@@ -85,6 +85,15 @@ session. `loom logout` revokes it on the server. `--profile NAME` (or
 `LOOM_PROFILE`) keeps sessions for several servers side by side; a profile's
 token is only ever sent to the server it signed in to.
 
+`loom login` takes the server's address alone: scheme, host, port and path,
+with an `@` in the path written `%40`. Given any other address, such as one
+that holds a `user:password@`, a query or a fragment, it sends nothing and
+stores nothing. Its refusal names the address to give where it can tell one,
+and otherwise says how to write the address. `loom login`, `loom whoami` and
+the messages of the Python SDK (the client, its transport and the commands of
+`python -m loom`) show a server's address without any `user:password@`, query
+or fragment, as a printed command does.
+
 A command `loom` prints for you to run next repeats the `--server` you gave as
 the address without any `user:password@`, query or fragment. Where it cannot
 show the address it prints `<server-url>`, which stands for the server's

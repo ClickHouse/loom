@@ -1,6 +1,7 @@
 """What the commands a person reads at a terminal share: the session, the check that the
 server serves an op, the sentences they print, how they print times, days and tables,
-the way the dashboard writes them, and whether a person or an agent's shell runs them."""
+the way the dashboard writes them, whether a person or an agent's shell runs them, and
+the consumer that tells the server which of the two answered a question."""
 
 from __future__ import annotations
 
@@ -41,6 +42,34 @@ TEXT: Mapping[str, str] = {
     "no_such_run": "No run you can read has this id",
     "not_served": "loom {cmd}: the server does not serve {op}",
 }
+# How an answer reached Loom, in the words the dashboard prints, and what an answer to a
+# question does. tests/fixtures/run_words.json holds both; the installed SDK cannot read
+# it, so tests/unit/test_cli_person.py keeps these equal to it. `<maker>` stands for the
+# agent that answered and `<person>` for the person a question is for.
+ANSWERED_VIA_WORDS: Mapping[str, str] = {
+    "dashboard": "answered in the dashboard",
+    "in_session": "answered in session",
+    "cli": "answered in a terminal",
+    "mcp": "answered by an agent (<maker>)",
+    "agent_http": "answered by an agent's shell (<maker>)",
+    "http": "answered through the API",
+}
+ANSWER_NOTES: Mapping[str, str] = {
+    "anyone": (
+        "Later questions like this one will be answered with your choice, without asking anyone."
+    ),
+    "you": (
+        "Later questions to you like this one will be answered with your choice, without "
+        "asking you."
+    ),
+    "other": "Your answer unblocks <person>'s agent. It is not reused for later questions.",
+    "final": "An answer can't be changed once it is sent.",
+}
+# The consumer a command's calls carry: a person at a terminal, or an agent's shell, which
+# speaks for the agent. The server records a question's answer as given in a terminal
+# (`cli`) or by an agent's shell (`agent_http`) from it.
+CLI_CONSUMER = "loom-cli"
+CLI_AGENT_CONSUMER = "loom-cli-agent"
 # The narrowest a `table` cell is cut to, unless the caller names another.
 CELL_FLOOR = 12
 # Variables a coding agent's shell carries: Claude Code's, a Loom plugin's run id, and the
@@ -138,8 +167,9 @@ def day_text(text: object) -> str:
         return ""
 
 
-def _cut(cell: str, width: int) -> str:
-    return cell if len(cell) <= width else cell[: max(width - 1, 0)] + _ELLIPSIS
+def cut(text: str, width: int) -> str:
+    """`text`, or its first `width - 1` characters and "…" when it is longer than `width`."""
+    return text if len(text) <= width else text[: max(width - 1, 0)] + _ELLIPSIS
 
 
 def table(
@@ -170,7 +200,7 @@ def table(
                 break
             widths[c] = max(min(floor, widths[c]), widths[c] - over)
     return [
-        "  ".join(_cut(cell, w).ljust(w) for cell, w in zip(line, widths, strict=True)).rstrip()
+        "  ".join(cut(cell, w).ljust(w) for cell, w in zip(line, widths, strict=True)).rstrip()
         for line in lines
     ]
 
@@ -198,3 +228,37 @@ def person_at_terminal(*, need_stdin: bool = False, env: Mapping[str, str] | Non
     except (AttributeError, OSError, ValueError):
         return False
     return terminal is True and not agent_session(env)
+
+
+def answer_consumer() -> str:
+    """The consumer of a command whose call can answer for a person: `CLI_CONSUMER` when
+    a person can answer at this terminal (`person_at_terminal(need_stdin=True)`), else
+    `CLI_AGENT_CONSUMER`, so an agent's shell or a script never answers as a person."""
+    return CLI_CONSUMER if person_at_terminal(need_stdin=True) else CLI_AGENT_CONSUMER
+
+
+def person_name(actor: str) -> str:
+    """A person's actor label as the dashboard names them: without `human:`."""
+    return actor.removeprefix("human:")
+
+
+def answered_via_words(via: str, maker: str = "") -> str:
+    """How an answer reached Loom, in `ANSWERED_VIA_WORDS`' words, the agent that answered
+    named when `maker` is known; "" for a value that names none."""
+    words = ANSWERED_VIA_WORDS.get(via, "")
+    return words.replace("<maker>", maker) if maker else words.replace(" (<maker>)", "")
+
+
+def answer_note(addressed_to: str, for_me: bool | None) -> str:
+    """What answering an open question does, in `ANSWER_NOTES`' words, then that the
+    answer is final. `for_me` says whether the question is for the caller; None when the
+    server could not tell, which leaves the final sentence alone."""
+    final = ANSWER_NOTES["final"]
+    if not addressed_to:
+        return f"{ANSWER_NOTES['anyone']} {final}"
+    if for_me is None:
+        return final
+    if for_me:
+        return f"{ANSWER_NOTES['you']} {final}"
+    other = ANSWER_NOTES["other"].replace("<person>", person_name(addressed_to))
+    return f"{other} {final}"

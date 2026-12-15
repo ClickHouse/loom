@@ -80,6 +80,12 @@ class TurnRow(TypedDict):
     version: int
 
 
+def _score(stored: float) -> float:
+    """A confidence as written, from its Float32 column: rounded to 7 significant digits,
+    about a Float32's precision, so 0.42 reads 0.42 rather than 0.41999998688697815."""
+    return float(f"{stored:.7g}")
+
+
 def turn_row(doc: DocumentRow, turn_map: TurnMap, *, version: int) -> TurnRow:
     """The row of `turn_map` at `doc`'s key, with its identity and `doc_id`. An unknown
     offset is -1, an unknown time NULL and an unknown confidence NaN."""
@@ -165,7 +171,7 @@ def turn_map_of(row: Mapping[str, Any], *, with_turns: bool) -> TurnMap:
                 char_start=int(char_start),
                 char_end=int(char_end),
                 permalink=str(permalink),
-                asr_confidence=None if math.isnan(score) else float(score),
+                asr_confidence=None if math.isnan(score) else _score(score),
                 recording_file=int(file),
             )
             for n, (
@@ -181,7 +187,7 @@ def turn_map_of(row: Mapping[str, Any], *, with_turns: bool) -> TurnMap:
                 score,
             ) in enumerate(columns, 1)
         )
-        spans = tuple((int(a), int(b), float(s), int(o)) for a, b, s, o in row["low_confidence"])
+        spans = tuple((int(a), int(b), _score(s), int(o)) for a, b, s, o in row["low_confidence"])
     return TurnMap(
         kind=cast(Kind, str(row["kind"])),  # the table holds what a TurnMap wrote
         item_type=str(row["item_type"]),
@@ -245,6 +251,25 @@ async def turn_maps_many(
     }
 
 
+# S-F1: the newest map's header of each document, no array of turns.
+_ITEM_ROWS = f"""SELECT source_uri, revision, topic, recording_link, participant_emails,
+  recording_files
+FROM {TABLE} FINAL
+WHERE org = {{org:String}} AND namespace = {{ns:String}} AND source_uri IN {{uris:Array(String)}}
+ORDER BY source_uri, revision DESC
+LIMIT 1 BY source_uri"""
+
+
+async def item_rows(
+    org: str, namespace: str, uris: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """source_uri -> the newest map's topic, recording link, participant emails and
+    recording file count, for each of `uris` that has a map. No uri, no read."""
+    params = {"org": org, "ns": namespace, "uris": sorted(set(uris))}
+    rows = await query_all_sliced(ch or _default_client(), _ITEM_ROWS, params, "uris")
+    return {str(r["source_uri"]): r for r in rows}
+
+
 async def has_turn_map(
     org: str, namespace: str, uri: str, revision: int, *, ch: _CHClient | None = None
 ) -> bool:
@@ -292,6 +317,7 @@ __all__ = [
     "TurnRow",
     "delete_revisions",
     "has_turn_map",
+    "item_rows",
     "revisions_of",
     "turn_map_of",
     "turn_maps",

@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from server.cli._client import server_shown
 from server.cli._paths import write_private
 from server.code.domain.clients import HOOK_CLIENTS
 from server.identity.app.token_clients import CONFIG_PATHS
@@ -205,7 +206,8 @@ def write_loom_config(
             return False
     existing["url"] = server_url.rstrip("/")
     existing["token"] = token
-    changes: dict[str, Any] = {"url": existing["url"], "token": "<token>"}
+    # What a dry run prints: no token, and no credential of the address.
+    changes: dict[str, Any] = {"url": server_shown(existing["url"]), "token": "<token>"}
     answer = (
         record_sessions.answer("codex", existing.get("record_sessions"), dry_run=dry_run)
         if record_sessions

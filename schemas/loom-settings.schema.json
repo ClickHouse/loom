@@ -4266,6 +4266,13 @@
           "type": "integer",
           "description": "Active shared and crawl document sources (knowledge.source.add) one namespace may register; an add past it is refused with SOURCE_QUOTA."
         },
+        "knowledge_transcript_low_confidence": {
+          "default": 0.6,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "Confidence (0 to 1) below which an uploaded transcript's words or turns are reported as low confidence beside the text; marks are made when the transcript is stored."
+        },
         "knowledge_upload_max_bytes": {
           "default": 67108864,
           "minimum": 1,

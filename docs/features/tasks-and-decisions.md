@@ -249,7 +249,9 @@ lease held by `loom-ui`; Mark done and Fail are `task.complete` / `task.fail`, f
 dragging a row or card onto another group, which runs the one-step move there (into To do accepts, unblocks, resumes
 or reopens; into In progress starts; into Waiting blocks; into Closed marks done or won't do). Groups a task cannot
 reach in one step are dimmed while it is held. Inbox settings pick posters from the identities Loom already knows in
-the org (`inbox.principals`, admin).
+the org (`inbox.principals`, admin). The page answers and dismisses questions too
+([answering on the Tasks page](#answering-on-the-tasks-page)), and a task's `origin` that is an `http(s)` address is
+a link.
 
 ### Settings
 
@@ -427,13 +429,13 @@ A decision record holds how its answer reached Loom and whom it was for, in thre
 `answered_via`, `addressed_to` and `question_id`. `decision.record` answers the first two, and `decision.precedents`,
 `decision.chain` and `run.get` read all three on each decision.
 
-| `answered_via`             | How the answer came                                                                               | Stored when                                                                                                                                |
-| -------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `in_session`               | The run's person answered in the agent's session                                                  | a `decision.record` call over HTTP with `answered_via: "in_session"` and a `run_id` that names a run of the caller in the call's namespace |
-| `mcp`                      | An agent recorded it over MCP                                                                     | every `decision.record` call over MCP, whatever the body says                                                                              |
-| `agent_http`               | A client recorded it as consumer `loom-cli-agent`, which speaks for an agent                      | every `decision.record` call whose consumer is `loom-cli-agent`, whatever the body says                                                    |
-| `dashboard`, `cli`, `http` | A person answered a question from the dashboard or a terminal, or another HTTP client answered it | never from a `decision.record` body                                                                                                        |
-| `''`                       | Not known                                                                                         | every other call                                                                                                                           |
+| `answered_via`             | How the answer came                                                                                                                                                                                                     | Stored when                                                                                                                                |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `in_session`               | The run's person answered in the agent's session                                                                                                                                                                        | a `decision.record` call over HTTP with `answered_via: "in_session"` and a `run_id` that names a run of the caller in the call's namespace |
+| `mcp`                      | An agent recorded it over MCP                                                                                                                                                                                           | every `decision.record` call over MCP, whatever the body says                                                                              |
+| `agent_http`               | A client recorded it as consumer `loom-cli-agent`, which speaks for an agent                                                                                                                                            | every `decision.record` call whose consumer is `loom-cli-agent`, whatever the body says                                                    |
+| `dashboard`, `cli`, `http` | A person answered a question from the dashboard or from a terminal (`cli`, consumer `loom-cli`, which [`loom questions`](#from-the-command-line) sends only at a person's terminal), or another HTTP client answered it | never from a `decision.record` body                                                                                                        |
+| `''`                       | Not known                                                                                                                                                                                                               | every other call                                                                                                                           |
 
 `dashboard`, `cli` and `in_session` mean a person answered; `mcp`, `agent_http` and `http` mean an agent or another
 program did. A reader reads a stored value it does not know as `''`.
@@ -450,6 +452,76 @@ program did. A reader reads a stored value it does not know as `''`.
 
 A namespace whose `decision` schema was registered before these fields existed gains them, as optional fields of the
 same schema, on its next `decision.record` or `decision.outcome`.
+
+### Where a decision came from
+
+Every read that serves a decision row says where the decision came from in `origin`: `memory.get`,
+`memory.get_by_id`, `memory.list`, `memory.search`, `memory.for_file`, `memory.related`, `memory.timeline`,
+`memory.stack`, `memory.inspect`, `memory.evidence`, `conflicts.list`, `namespace.worklist`, the `use_guidance`
+entries of `context.pack`, each decision `decision.precedents`, `decision.chain` and `run.get` serve, the decisions of
+the runs `code.why` and `code.review_brief` list, and the precedents `question.ask` finds (a poll serves the stored
+references, without them). A read that serves rows of every type answers these fields on its decision rows only.
+
+| `origin`   | The decision                                                                                  |
+| ---------- | --------------------------------------------------------------------------------------------- |
+| `meeting`  | was mined from a meeting transcript                                                           |
+| `chat`     | was mined from a Slack thread or a channel's day                                              |
+| `document` | was mined from any other document                                                             |
+| `recorded` | was recorded through `decision.record` by an agent or a person, or written under another name |
+
+A mined decision is a row of the extractor's identity (agent `loom-decisions`, user and session `-`). Its origin
+comes from its [lineage edge](../architecture/decision-lineage.md). For a row with no edge yet (one an older build
+mined), a read takes it from the document the row's `source_resource_id` cites, which is what the edge the
+`decision_cascade` worker writes will say. Some reads skip that second read and serve such a row without `origin`:
+
+- reads with a time bound: `memory.search` hits, within the bound of the search's other reads, and `conflicts.list`,
+  within 40 ms;
+- reads whose rows carry no citation: `namespace.worklist`, `memory.inspect`, and `memory.list` ordered by score.
+
+A decision record whose writer's row is gone, as `decision.chain` can serve one, takes the origin its key's edges name,
+else `document`. A read whose edge or document read fails serves the row without the fields it could not work out and
+names `decision_trust` in `degraded`.
+
+`check_flags`, the words of a meeting decision to check against its recording, is served empty.
+
+`memory.get` and `memory.get_by_id` also answer `quote` and `source_gone` for a decision, and leave both out for a row
+that is no decision. Each decision `decision.precedents`, `decision.chain` and `run.get` serve, and each decision of a
+run `code.why` and `code.review_brief` list, answers `quote`, and names its live row's `memory_id`, `content_sha256` and
+`version`, which `memory.get_by_id` takes with no other read (empty and 0 when the row was not read).
+
+- **`quote`**: the decision's outcome quote, the first of its edge's quotes, with the turn it was said in:
+  `speaker`, `said_at`, `turn_id`, `offset_start_ms` and `offset_end_ms`, `permalink` for a Slack message, and
+  `time_precision` (`turn`; `marker` when the transcript gives a turn's start alone; `section` when the quote was not
+  found in a turn). A recorded decision, or a mined one whose edge holds no quote, has none.
+- **Said by**: `offset_text` is how far into the recording the turn starts, written for people:
+  `12:34 into the recording`, `12:34 into the meeting` at `marker` precision, and empty for a chat quote or one with
+  no turn. A meeting that was stopped and started has one recording file per part, and each plays from 0:00, so an
+  offset alone would point into the wrong file: `recording_file` is the quoted turn's file (1 for the first, 0 for chat
+  or no turn) and `recording_files` the meeting's count (0 when not known), and a turn 5 seconds into the second of two
+  files reads `0:05 into recording 2 of 2`. Without the count, as when the document's namespace is one the caller cannot read, it
+  reads `0:05 into recording 2`. A quote with no turn in a meeting with one recording file gives the transcript
+  section's time span in `section_window` (`10:00–15:00`); it is empty with several files, since a section heading
+  counts from the start of the first.
+- **Link**: `link` opens the quote's source: the Slack message, or for a meeting its recording, else its transcript,
+  and `link_kind` says which (`chat`, `recording` or `transcript`; empty with no link). A recording link opens the recording at its start, not at the turn, so a reader goes to the offset by hand. A
+  document in another namespace than the decision's serves its link and file count only to a caller who may read that
+  namespace; anyone who may read the decision reads its quote's words. When that grant cannot be read, the link and
+  file count are left out and `degraded` names `identity: decision_source_unverified`.
+- **`source_gone`**: true when the decision's document was removed while a person kept the decision (pinned,
+  attested, edited or restored), which the `decision_cascade` worker records as a `kept` edge
+  ([the frozen rule](../architecture/decision-lineage.md#the-frozen-rule)).
+
+In the dashboard, the memory drawer shows a decision's origin as a badge ("From a meeting transcript", "From Slack",
+"From a document", "Recorded"). Under the value it shows who said the outcome and when: "Said by Ben · 0:05 into
+recording 2 of 2 · Nov 3, 2026, 14:20 UTC", or for a quote with no turn "Said between 10:00 and 15:00 into the
+recording". A button beside it opens what `link_kind` names: "Open recording", followed by "then go to 0:05 in
+recording 2 of 2" since the recording opens at its start, "Open transcript in Drive", or "Open in Slack". A decision whose source is gone
+shows "Source gone: the document this decision was mined from was removed. A person stood behind the decision, so it
+stays."
+
+An agent's `context.pack` decision line names where a mined decision's outcome was said, with the labels a meeting's
+knowledge line prints: `date=` and `at=` (the UTC day and time of the turn), `speaker=`, `offset=` (as `2/0:05` in the
+second of several recording files) and `link=`, each left out when unknown. A line with `date=` prints no other date.
 
 ### Decisions that rest on assumptions
 
@@ -697,7 +769,12 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   decision whose statement spans two windows of a long document can read as no longer stated in each.
 - **Citing the document**: each row the run writes, revises or finds unchanged gets a lineage edge on the document,
   with the section, the quotes that ground it and the document's revision
-  ([decision lineage](../architecture/decision-lineage.md)), and the run reads the extractor's rows of a document
+  ([decision lineage](../architecture/decision-lineage.md)). The edge keeps up to six quotes, the outcome's first,
+  each with its character range in the document when it is found there. In a meeting transcript or a Slack
+  conversation, each quote also takes the turn holding its first character, from the turn map of the document's
+  revision: the speaker, the time it was said, the offset into its recording file and the message's permalink come
+  from that map, never from the model ([where a decision came from](#where-a-decision-came-from)). A map that cannot
+  be read, or a text served with passages hidden from the run, leaves the quotes without turns. The run reads the extractor's rows of a document
   through those edges, pairing an edge with a row only when the edge names the row's `memory_id`. A failed edge write,
   or one that found the stored edge changed since the run read it, is reported apart from the refusals and leaves the
   row written: it does not change the exit code, and the sync does not mine the document again for it. A row in the namespace the rows go to that cites the document with no edge of
@@ -709,6 +786,10 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   `knowledge:<document namespace>/<source_uri>#<section>`, the namespace that holds the document (not where the row
   is), so a heading holding `#` (`C# bindings`) is no obstacle, unless a document `<source_uri>#<part>` it also starts
   with was ever ingested in that namespace: `doc#v2#Intro` cites `doc#v2` once that document exists.
+- **Said time**: a decision mined from a meeting transcript or a Slack conversation is written with `valid_at` set to
+  when its outcome quote's turn was said, else to the time the source gives the conversation (`source_modified_at`),
+  since the decision took effect then.
+  `decision.outcome` keeps it. A decision mined from any other document has no `valid_at`.
 - **Clearing `source-changed`**: when the run emits a candidate under a tagged row's key and the support check finds
   the row stated again, the run drops the tag, pinned or not, as long as the row is this document's. The retire step
   never drops it.
@@ -861,7 +942,8 @@ The decision carries `question_id`, whom the question was for, and how the answe
 
 | Refusal                                                                                                   | Answer                                                                |
 | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| Not a writer of the inbox's namespace, or not a question                                                  | 404, as for a missing question                                        |
+| Not a writer of the namespace the body names, such as the inbox's own                                     | 403 `AUTH_INSUFFICIENT`, before the handler runs                      |
+| Not a writer of the inbox's namespace, the body naming another, or not a question                         | 404, as for a missing question                                        |
 | Already answered                                                                                          | 409 `QUESTION_ANSWERED`, with `decision_key` and `decision_namespace` |
 | Dismissed                                                                                                 | 409 `QUESTION_DISMISSED`                                              |
 | Another answer is being recorded                                                                          | 409 `PRECONDITION_FAILED`; retry                                      |
@@ -872,6 +954,70 @@ The decision carries `question_id`, whom the question was for, and how the answe
 `text` sent with an option's id is named in `ignored_args` and stored nowhere. Where the namespace's review rule is on,
 an answer from a writer who is not a person, such as an agent's, is stored as a proposed decision, like any
 `decision.record` call of that writer.
+
+### Answering on the Tasks page
+
+The dashboard reads questions across the namespaces the person reads
+([which namespaces a person's view reads](runs.md#which-namespaces-a-persons-view-reads)), with one `task.counts`
+call a minute that the header's task bell and the Tasks page share.
+
+- **Counts.** The Tasks page's **Questions for you** tile counts the open questions for the person, says how long
+  the oldest has waited and how many wait in all, and opens the question inbox that holds the oldest, in its
+  namespace. With more than 20 namespaces it says "Counting 20 of N namespaces". The task bell counts the questions
+  for the person beside the tasks in triage and the tasks blocked on a person of the selected namespace, and names
+  each part ("2 questions for you, 1 task in triage"). Its list shows the questions for the person, oldest first;
+  choosing one opens it in its namespace.
+- **A question inbox.** The list shows the questions for the person (**For you**) or every one (**All questions in
+  this inbox**). A row says whom a question is for ("For you", "For maya", "For anyone"), and a closed one how
+  it ended: Answered, Settled by precedent or Dismissed. The open questions are read apart from the closed ones,
+  of which the list shows the 50 most recently asked, so a new question never falls past the list's limit.
+- **The panel.** A question's panel shows the question and its context, whom it is for, the options with the
+  recommendation, its links, up to three precedents like it and the run that asked. The precedents and the run are
+  read with the person's own grants, in the question's namespace and the run's namespace when the person reads it.
+  A closed question shows the option chosen and, when the person can read the decision, its own words, its
+  reasoning and who answered.
+- **Answer.** **Answer** opens a dialog with the whole question that starts on the recommended option: **Accept
+  recommendation** sends `recommended`; with another option or **Other** chosen, the button reads **Answer** and
+  sends that option, or the person's own words. An optional note becomes the decision's reasoning. The dialog says
+  whether the answer settles later questions: it does for a question for anyone or for the person, and not for a
+  teammate's. A question answered or dismissed meanwhile is refused with a sentence that says so.
+- **Dismiss.** **Dismiss…** cancels the question with a reason (`task.cancel`), and records no decision. When the
+  asking run has ended, **Dismiss** beside "Asking run ended" cancels it in one click.
+
+Both buttons need the writer role on the question's namespace.
+
+### From the command line
+
+`loom questions` lists the open questions for you and for anyone in the namespaces you read, picked as for every
+[person's view](runs.md#which-namespaces-a-persons-view-reads); `--namespace`, which repeats, names them instead.
+
+```bash
+loom questions                              # the open questions for you, oldest first
+loom questions list --all                   # and those for other people
+loom questions show 1a2b3c4d                # the question, its numbered options, links and precedents
+loom questions answer 1a2b3c4d 2 --note "The upstream rate-limits bursts."
+loom questions answer 1a2b3c4d other --text "Retry twice, then page the on-call."
+loom questions dismiss 1a2b3c4d --reason "Settled in the design review."
+```
+
+- **Ids.** A list prints the first 8 characters of each id. Four characters or more are enough: they are matched
+  against the open questions, up to 500 of each inbox, then against the 100 most recently asked closed questions of
+  each inbox known, so the id a list printed still reaches a question answered a moment ago. Several matches exit 2
+  and print them.
+- **Namespaces.** Each read is sent from a namespace of your memberships; with `--namespace`, from your token's. A
+  named namespace you cannot read is named on standard error, and the others are read.
+- **Choices.** `answer` takes an option's id, its number as `show` prints it (an option whose id is the same digit
+  wins), `recommended`, or `other` with `--text`. The answer goes to the question's inbox namespace, where you need the
+  writer role: a question you only read exits 1 and names that role, as `dismiss` does. A refusal the server marks
+  `retryable`, such as one whose grant check could not run, is printed as the server's, exit 2.
+- **Who answered.** At a terminal, with standard input and output both on it, the command sends consumer `loom-cli`
+  and the decision is `cli`, a person's answer that settles later questions. In an agent's shell or a pipe it sends
+  `loom-cli-agent` and the decision is `agent_http`, which settles none unless `LOOM_QUESTION_PRECEDENT_FROM_AGENTS` is
+  on; in an agent's shell `show` says the answer is recorded as the agent's.
+- **Closed questions.** An answered or dismissed question exits 1 and says which; the answered case names the
+  decision. `dismiss` calls `task.cancel`.
+
+`--json` prints each operation's answer. The [CLI reference](../reference/cli.md) lists the command.
 
 ### The question as a task
 

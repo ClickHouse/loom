@@ -237,12 +237,13 @@ def emit_agent_event(
     from server.operations.registry import OPERATIONS_BY_NAME, retains_no_payload
 
     # A payload-free op's row keeps only its closed outcome status; the error still sets
-    # the status class.
+    # the status class. No such op has a `memory_key` field, so one in the body is unread.
     private = retains_no_payload(op_name)
     private_status = ""
     if private:
         private_status = _private_status(result)
         raw_args = result = None
+        memory_key = ""
     acc = cost_accumulator.current()
     # A name no op has declares no `run_id`: its row takes the run bound to the request.
     op = OPERATIONS_BY_NAME.get(op_name)

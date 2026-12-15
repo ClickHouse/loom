@@ -447,6 +447,13 @@ def find_span(span: str, texts: Sequence[str]) -> str:
     return m.group(0) if m else ""
 
 
+def quote_range(span: str, text: str) -> tuple[int, int] | None:
+    """`[start, end)` in `text` of its first span that reads as `span` (`find_span`'s
+    rule), or None."""
+    m = _span_match(span, [text])
+    return (m.start(), m.end()) if m else None
+
+
 def _without_labels(span: str, texts: Sequence[str]) -> list[str] | None:
     """The pieces of the text's match of `span` between the label lines it read across
     (and the blank lines around them), or None when it is not found."""

@@ -2308,6 +2308,16 @@ fn memory_get_by_id() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["origin"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:origin"
+    );
+    assert_eq!(
+        encoded["check_flags"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:check_flags"
+    );
+    assert_eq!(
         encoded["verdict"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:verdict"
@@ -2521,6 +2531,16 @@ fn memory_get_by_id() {
         encoded["upstream_changes_more"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.get_by_id:upstream_changes_more"
+    );
+    assert_eq!(
+        encoded["quote"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:quote"
+    );
+    assert_eq!(
+        encoded["source_gone"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.get_by_id:source_gone"
     );
 }
 #[test]
@@ -3398,6 +3418,16 @@ fn memory_evidence() {
         serde_json::from_str("{\"found\":false}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["origin"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.evidence:origin"
+    );
+    assert_eq!(
+        encoded["check_flags"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.evidence:check_flags"
+    );
     assert_eq!(
         encoded["memory_key"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),

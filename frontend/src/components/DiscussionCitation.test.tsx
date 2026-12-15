@@ -2,7 +2,13 @@ import { cleanup, render, screen } from "../test/rtl";
 import { afterEach, describe, expect, it } from "vitest";
 import type { DiscussionHit, DiscussionTurn } from "../api";
 import { axeViolations } from "../test/axe";
-import { DiscussionCitation, DiscussionCitationLink, discussionLabel } from "./DiscussionCitation";
+import {
+  DiscussionCitation,
+  DiscussionCitationLink,
+  DiscussionExcerpt,
+  discussionLabel,
+  LowConfidenceLine,
+} from "./DiscussionCitation";
 
 // Who said a search row's passage and when: the speakers the agent's label lists, where the
 // passage plays, a chat's time in words a screen reader reads, and the link with the time to
@@ -123,5 +129,58 @@ describe("DiscussionCitationLink", () => {
     const unsafe = hit({ recording_link: "http://zoom.us/rec/share/xyz" });
     const { container } = render(<DiscussionCitationLink discussion={unsafe} name="Weekly" id="row-2" />);
     expect(container.innerHTML).toBe("");
+  });
+});
+
+describe("DiscussionExcerpt and LowConfidenceLine", () => {
+  // A hit's content and the spans its vendor scored low, counted in that content.
+  const CONTENT = "Ben: we ship   Rusk,\n\neighteen 😀 units.";
+  const spans = [
+    { char_start: 15, char_end: 19, asr_confidence: 0.42, offset_ms: 760_000 },
+    { char_start: 22, char_end: 30, asr_confidence: 0.31, offset_ms: -1 },
+  ];
+  const scored = hit({
+    confidence_available: true,
+    low_confidence_spans: spans,
+    turns: [turn({ char_start: 0, char_end: 39, offset_start_ms: 756_000 })],
+  });
+
+  it("marks the spans in the row's excerpt, its whitespace collapsed", async () => {
+    const { container } = render(
+      <p>
+        <DiscussionExcerpt content={CONTENT} discussion={scored} max={280} />
+      </p>,
+    );
+    const marks = [...container.querySelectorAll("mark")];
+    expect(marks.map((m) => m.firstChild?.textContent)).toEqual(["Rusk", "eighteen"]);
+    expect(marks[0].textContent).toBe("Rusk (low confidence 0.42, check the recording)");
+    const shown = [...container.querySelectorAll("mark .sr-only")].reduce(
+      (text, note) => text.replace(note.textContent ?? "", ""),
+      container.textContent ?? "",
+    );
+    expect(shown).toBe("Ben: we ship Rusk, eighteen 😀 units.");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("cuts the excerpt where the plain one is cut", () => {
+    const { container } = render(
+      <p>
+        <DiscussionExcerpt content={CONTENT} discussion={scored} max={17} />
+      </p>,
+    );
+    const marks = [...container.querySelectorAll("mark")];
+    expect(marks.map((m) => m.firstChild?.textContent)).toEqual(["Rus"]);
+    expect(container.textContent?.endsWith("…")).toBe(true);
+  });
+
+  it("lists the words with their scores and where they are said", () => {
+    const { container } = render(<LowConfidenceLine content={CONTENT} discussion={scored} />);
+    // The second span has no offset of its own: the time its turn starts.
+    expect(container.textContent).toBe(
+      "Low confidence: Rusk (0.42) at 12:40, eighteen (0.31) at 12:36. Check the recording.",
+    );
+    cleanup();
+    const none = render(<LowConfidenceLine content={CONTENT} discussion={hit()} />);
+    expect(none.container.innerHTML).toBe("");
   });
 });

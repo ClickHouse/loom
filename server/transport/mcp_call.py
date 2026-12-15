@@ -57,18 +57,13 @@ from server.transport import mcp_runs as _mcp_runs
 from server.transport._common import (
     begin_call,
     bind_request,
+    ledger_arguments,
     ledger_identity,
     sli_columns,
     validation_note,
 )
 from server.transport._common import validation_errors as _validation_errors
-from server.transport.arg_check import (
-    PRIVATE_ARGUMENT_NAME_ERROR,
-    asks_namespace,
-    named_argument_error,
-    private_argument_names_fit,
-    served_cut,
-)
+from server.transport.arg_check import asks_namespace, named_argument_error, served_cut
 from server.transport.arg_feedback import (
     feedback,
     filled_identity_keys,
@@ -519,9 +514,10 @@ async def _call_tool(
 
         with required_call_exit(
             op_name=op.name,
-            identity=ledger_identity(arguments),
+            # Read only for the `REQUEST_INTERRUPTED` row, a call that did not succeed.
+            identity=ledger_identity(arguments, failed=True),
             request_id=request_id,
-            run_id=run_id_of(arguments, op.input_model.model_fields),
+            run_id=run_id_of(ledger_arguments(arguments, failed=True), op.input_model.model_fields),
             **sli_columns(op.name, "mcp"),
         ):
             # Timed from the request's start, so the gates before the handler count.
@@ -1108,17 +1104,16 @@ def _validated_input(
 ) -> BaseModel | dict[str, Any]:
     """Phase 4 of `_call_tool`: the misspelled-argument refusal, then
     Pydantic validation. Returns the input model, or the refusal response
-    (a dict) when the call ends here."""
-    if op.retains_no_payload and not private_argument_names_fit(op.input_model, arguments):
-        _emit_refused(op.name, {}, error_code="VALIDATION_FAILED", request_id=request_id)
-        return _ok(
-            req_id,
-            tool_error(PRIVATE_ARGUMENT_NAME_ERROR, {"code": "VALIDATION_FAILED"}),
-        )
+    (a dict) when the call ends here. A call whose unread argument names cannot all be
+    listed ends here and names no key (`named_argument_error`); an op that retains no
+    payload files that refusal with no argument."""
     refused = named_argument_error(op, arguments)
     if refused is not None:
         _emit_refused(
-            op.name, arguments, error_code=refused.error_detail()["code"], request_id=request_id
+            op.name,
+            refused.ledger_body(arguments),
+            error_code=refused.error_detail()["code"],
+            request_id=request_id,
         )
         return _ok(req_id, refused_result(op, refused.error_detail()))
 
@@ -1237,7 +1232,8 @@ def _emit_refused(
     from server.observability.sli import row_status
     from server.transport._common import ledger_identity
 
-    org = ledger_identity(arguments)["org"]
+    # The org the row is filed under, which is not the call's when the row does not take it.
+    org = ledger_identity(arguments, failed=True)["org"]
     status = row_status(False, error_code, error, server_fault=answered_unverified())
     first = batch_allows_row(op_name, error_code, org, status)
     if first:

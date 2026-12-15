@@ -128,7 +128,7 @@ from the injected success response do not transfer to an error response.
 | Early charge         | `_charge` → `gates.charge_call`                   | 429 `RATE_LIMITED` with `Retry-After` when the token's org bucket or its credential's is empty. Sets the `X-RateLimit-*` headers.                                                                                                                           |
 | Org slot             | `_hold_tenant_slot` → `gates.tenant_slot`         | 429 `RATE_LIMITED` with `Retry-After` when the org's in-flight share is all in use. A call whose token names no org takes its slot after Authorize.                                                                                                         |
 | Session protection   | `gates.session_content`                           | On an op that carries session content: 409 `SESSION_PROTECTION_REQUIRED` or 503 `BACKEND_UNAVAILABLE` ([the session rule](document-sources.md#the-session-rule)).                                                                                           |
-| Check body           | `_checked_body`                                   | 422 `VALIDATION_FAILED` naming an identity field that holds a lone surrogate; 422 `UNKNOWN_ARGUMENT` when a write op's unknown key is close to one of its fields.                                                                                           |
+| Check body           | `_checked_body`                                   | 422 `VALIDATION_FAILED` naming an identity field that holds a lone surrogate, or when the unread argument names cannot all be listed; 422 `UNKNOWN_ARGUMENT` when a write op's unknown key is close to one of its fields.                                   |
 | Fill identity        | `gates.with_single_user_identity`                 | None. On a single-user server, for a call with no token: the install's org on every op but `code.*` and `tracker.*`, and its namespace and the op's agent on the everyday memory and search ops ([which ops](../reference/http-api.md#request)). HTTP only. |
 | Resolve branch       | `_resolve_branch_name` → `gates.with_branch_name` | 404 `UNKNOWN_BRANCH` when a code op names `<repository>@<branch>` and the caller can read no such branch; 403 `AUTH_INSUFFICIENT` when that read check could not run.                                                                                       |
 | Validate             | `gates.with_resolved_org`, `_validate_payload`    | 422 `VALIDATION_FAILED` naming the fields. A blank or `"-"` org is the org the call acts in, and a blank or `"-"` namespace is left out first, so an op that requires one is refused as missing on both transports.                                         |
@@ -168,13 +168,27 @@ joining the header components with commas; the JSON names stay unchanged. The na
 an operation takes are defined in `server/operations/arguments.py`, below the
 transports, so `skill.check` reports an example call by the same definition.
 A write op refuses a close match with 422
-`UNKNOWN_ARGUMENT`. Identity keys and keys the transport reads itself (`consumer`,
+`UNKNOWN_ARGUMENT`. Any op refuses, with 422 `VALIDATION_FAILED` and before validation, a
+call whose unread keys cannot all be listed (one is empty or not valid UTF-8, or together
+they pass 2,048 bytes), so both lists always name every unread key. Identity keys and keys
+the transport reads itself (`consumer`,
 `traffic_class`, `explain`, the idempotency key) are never reported. The nested objects
 of `memory.apply` refuse an unknown key at validation instead (422 `VALIDATION_FAILED`
 naming its path), so a misspelt predicate cannot widen a filter.
 
 **After the handler.** The ledger row carries latency and the embedding and LLM spend of the
-call. Latency runs from the outermost ASGI layer (`HTTPApplication`, whose entry stamps the
+call. Its `memory_key` column takes the key only as the string the call sent, and `args`
+keeps a key the column holds in the projection's identifier form, cut at 200 characters. The
+row of a call that did not succeed takes each identity field the same way: a list, an
+object, a number or a boolean in one of them is filed as unset. That row also files as unset
+a string the call sent past its field's bound: 1,024 characters for `agent`, `user_id`,
+`session_id` and `memory_key` on every such row, and 2,048 bytes for `org` and 128
+characters for `namespace` on the row of a call refused before admission. An `org` or
+`namespace` left unset that way is filed under the tenant the gate admitted the call in,
+and before admission `org` is the token's org. A row that does not take an identity field
+the call sent holds no `memory_key` and no argument of the call: the erasure of a user finds
+a row by the `user_id` the call sent, so a row filed without it holds nothing of the call.
+Latency runs from the outermost ASGI layer (`HTTPApplication`, whose entry stamps the
 request in `request_work.http_owner`) to the handler's return, so the middleware and the
 gates above count against the budget; `Server-Timing` carries it as `app` and the handler's
 part as `handler`. The budget judges Loom time (`budgets.loom_ms`): latency less the waits

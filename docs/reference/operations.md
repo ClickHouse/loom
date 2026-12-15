@@ -500,8 +500,8 @@ Fields for every `knowledge` op: [operations/knowledge.md](operations/knowledge.
 | [`knowledge.gaps.list`](operations/knowledge.md#knowledgegapslist) | The questions people keep asking in a namespace that nothing answers. | admin | idempotent | no |  |
 | [`knowledge.get`](operations/knowledge.md#knowledgeget) | Fetch a single document by source_uri. | viewer | read | yes |  |
 | [`knowledge.grep`](operations/knowledge.md#knowledgegrep) | Every line of the namespace's documents that matches a pattern, in path and line order. | viewer | read | no |  |
-| [`knowledge.ingest`](operations/knowledge.md#knowledgeingest) | Extract an uploaded file (the extractor service parses it, the server checks what it returns) and publish it as a document revision, asynchronously: the answer names the job, and… | writer | write | no |  |
-| [`knowledge.ingest_cancel`](operations/knowledge.md#knowledgeingest_cancel) | A pending job is cancelled at once; a running one stops before it publishes; a finished one stays as it ended. | writer | idempotent | no |  |
+| [`knowledge.ingest`](operations/knowledge.md#knowledgeingest) | Extract an uploaded file (the extractor service parses it, the server checks what it returns; the server converts a transcript upload, `.vtt` or `.transcript.json`, itself) and publish it as a… | writer | write | no |  |
+| [`knowledge.ingest_cancel`](operations/knowledge.md#knowledgeingest_cancel) | A pending job is cancelled at once; a running one stops before it publishes; a finished one, or one that published and waits only to write its turn map, stays as it is. | writer | idempotent | no |  |
 | [`knowledge.ingest_status`](operations/knowledge.md#knowledgeingest_status) | A knowledge.ingest job's state, stage, coverage, failure and published revision. | viewer | read | no |  |
 | [`knowledge.inspect`](operations/knowledge.md#knowledgeinspect) | Report a namespace's documents, read-only. | viewer | read | no |  |
 | [`knowledge.legal_hold.get`](operations/knowledge.md#knowledgelegal_holdget) | One legal hold, released ones too, and with `documents` a page of the documents it covers. | admin | idempotent | no |  |

@@ -28,16 +28,16 @@ text than the person typed.
 `loom call <op> --help` and `loom call /path`, which send no org, carry `--server` and
 `--profile` alone (`server_words`, `login_words`).
 
-The server address is printed without any `user:password@`, query or fragment
-(`server_shown`). `SERVER_PLACEHOLDER` stands in for an address that cannot be shown:
-`--server` is never left out for a run that gave it.
+The server address is printed without any `user:password@`, query or fragment, by the
+rule every text of the SDK that names a server shows it through
+(`loom._address.server_shown`). Its `SERVER_PLACEHOLDER` stands in for an address that
+cannot be shown: `--server` is never left out for a run that gave it.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
-import re
 import shlex
 import sys
 from collections.abc import Iterable, Mapping, Sequence
@@ -45,12 +45,12 @@ from typing import Any
 
 import httpx
 
+from loom._address import server_shown
 from loom.cli_declaration import WITHHELD_HINT, refusal_hint
 from loom.cli_docs import _escaped
 from loom.credentials import signed_in_server
 from loom.errors import LoomError
 from loom.session_protection import SessionProtectionUnavailable
-from loom.transport import _sendable, _without_userinfo
 
 # What a request that fails raises, a declared command's withheld answer included.
 FAILURES = (LoomError, httpx.HTTPError, ValueError, OSError, SessionProtectionUnavailable)
@@ -65,36 +65,6 @@ def option(flag: str, value: str) -> list[str]:
     """An option and its value as a printed command carries them: one word when the
     value begins with `-`, which as a word of its own a parser reads as an option."""
     return [f"{flag}={value}"] if value.startswith("-") else [flag, value]
-
-
-# What a printed command holds in place of a server address that cannot be shown. No
-# client takes it as an address, so the command sends no request until the reader
-# writes the server's address, without `user:password@`, in its place.
-SERVER_PLACEHOLDER = "<server-url>"
-
-# Where a credential can ride in a server address: before an `@`, in a query, in a
-# fragment.
-_CREDENTIAL_MARKS = "@?#"
-
-
-def server_shown(server: str) -> str:
-    """A server address as a printed command repeats it after `--server`, and as the line
-    that holds the command names it: without `user:password@`, query or fragment. Its
-    path is repeated as given: a deployment under a prefix needs it. An address that
-    holds none of `@`, `?` and `#` is repeated as given.
-
-    `SERVER_PLACEHOLDER` for an address that still holds `@` once its
-    `user:password@` is cut, where what stands before the `@` cannot be told from a
-    path, and for a value that is no `http` or `https` address with a host and holds
-    `@`, `?` or `#`."""
-    if not any(mark in server for mark in _CREDENTIAL_MARKS):
-        return server
-    if not _sendable(server):
-        return SERVER_PLACEHOLDER
-    shown = _without_userinfo(server)
-    if "@" in shown:
-        return SERVER_PLACEHOLDER
-    return re.split("[?#]", shown, maxsplit=1)[0]
 
 
 def session_words(args: argparse.Namespace, *, org: str | None = None) -> list[str]:

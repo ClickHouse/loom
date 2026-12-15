@@ -33,7 +33,7 @@ from server.knowledge.domain import discussion, source_fields
 from server.knowledge.domain.discussion import CitedSpan
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import discussion_turns
-from server.memory.domain.context_layout import label_part
+from server.memory.domain.context_layout import escape_data, label_part
 from server.memory.domain.served_label import TURN_SPEAKERS_SHOWN
 
 if TYPE_CHECKING:
@@ -74,6 +74,7 @@ def wire_turn(t: discussion.Turn, *, base: int = 0, limit: int | None = None) ->
         permalink=t.permalink,
         char_start=char_start,
         char_end=char_end,
+        asr_confidence=t.asr_confidence,
     )
 
 
@@ -362,6 +363,38 @@ def evidence_labels(
     return "".join(labels)
 
 
+LOW_CONFIDENCE_LEAD = "Low-confidence words, check the recording: "
+
+
+def _span_time(d: DiscussionHit, span: LowConfidenceSpan) -> str:
+    """Where in the recording the span's words are said: its own offset, else the start
+    of the listed turn that holds it, counted from that turn's file; '' when neither is
+    known, or when the file is unknown in a meeting recorded in several."""
+    turn = next((t for t in d.turns if t.char_start <= span.char_start < t.char_end), None)
+    ms = span.offset_ms if span.offset_ms >= 0 else None
+    if ms is None and turn is not None:
+        ms = turn.offset_start_ms
+    if ms is None or (turn is None and d.recording_files > 1):
+        return ""
+    file = turn.recording_file if turn is not None else 1
+    return discussion.offset_text(ms, d.time_precision, file=file, files=d.recording_files)
+
+
+def low_confidence_line(d: DiscussionHit, content: str) -> str:
+    """The line agent text prints after a passage whose words the transcript's vendor
+    heard with low confidence: `Low-confidence words, check the recording: Rusk at 12:40
+    into the recording, ...`, each span's words read from `content` (the served text its
+    ranges count in) as data; '' with no span."""
+    words = []
+    for span in d.low_confidence_spans:
+        text = " ".join(content[span.char_start : span.char_end].split())
+        if not text:
+            continue
+        at = _span_time(d, span)
+        words.append(escape_data(f"{text} at {at}" if at else text))
+    return LOW_CONFIDENCE_LEAD + ", ".join(words) if words else ""
+
+
 def said_day(d: DiscussionHit) -> str:
     """When the cited text was said, ISO 8601 in UTC: the first cited turn's time, else
     the meeting's or chat's item time; '' when neither is known. A line prints its day."""
@@ -374,6 +407,7 @@ __all__ = [
     "DISCUSSION_SHAPE",
     "INCLUDE_TURNS_PAST_TIME",
     "INCLUDE_TURNS_WITH_LINES",
+    "LOW_CONFIDENCE_LEAD",
     "TURNS_CURSOR_ALONE",
     "TURNS_SHAPE",
     "attach_discussion",
@@ -381,6 +415,7 @@ __all__ = [
     "evidence_labels",
     "hit_discussion",
     "kind_of",
+    "low_confidence_line",
     "row_source",
     "said_day",
     "turns_start",

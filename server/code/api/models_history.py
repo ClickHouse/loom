@@ -592,8 +592,11 @@ class CodeWhyInput(_NamedNamespace):
 
     The repository is `repo`, or the code `namespace` the identity names. A caller who
     cannot read its code namespace gets the answer an unknown repository gets. A linked run
-    in a namespace the caller cannot read is left out and not counted: with no run left the
-    verdict is `no_readable_run`, the same as for a pull request no run is linked to."""
+    in a namespace the caller cannot read is listed as presence (`presence_only`: its
+    checks and requirement coverage, no goal, summary or decisions) when the run shows
+    its presence and the caller is in its audience (by default the repository's
+    maintainers); any other is left out and not counted: with no run left the verdict is
+    `no_readable_run`, the same as for a pull request no run is linked to."""
 
     # The repository: owner/name, host/owner/name, a remote URL or a code namespace;
     # '' reads the code `namespace` the identity names.
@@ -640,9 +643,9 @@ class WhyPr(BaseModel):
 
 
 class CodeWhyOutput(BaseModel):
-    # `found` (a run the caller reads is linked), `no_readable_run` (no run the caller
-    # reads is linked: none exists, or none is readable; the answer does not say which)
-    # or `unknown` (`causes` says why).
+    # `found` (a run the caller reads or sees as presence is linked), `no_readable_run`
+    # (no such run is linked: none exists, or none is one the caller sees; the answer does
+    # not say which) or `unknown` (`causes` says why).
     verdict: Literal["found", "no_readable_run", "unknown"] = "unknown"
     # repo_not_indexed | pr_history_off | no_ledger | path_not_at_head |
     # line_changed_since_at | window_unresolved | range_past_end | blame_timed_out |
@@ -664,7 +667,8 @@ class CodeWhyOutput(BaseModel):
     prs: list[WhyPr] = Field(default_factory=list)
     # The runs the caller reads linked to those pull requests (by their `pr_number`), then
     # those that pushed a range's commit straight to the trunk (`pr_number` 0), each with
-    # its goal, summary, requirements, checks and decisions.
+    # its goal, summary, requirements, checks and decisions; and those it sees as presence
+    # (`presence_only`), each with its checks and requirement coverage alone.
     runs: list[LinkedRun] = Field(default_factory=list)
     # Up to 5 decisions and constraints of the repository linked to the file.
     related_decisions: list[CodeDecisionRef] = Field(default_factory=list)
@@ -678,8 +682,8 @@ class CodeWhyOutput(BaseModel):
 class CodeCatchUpInput(_NamedNamespace):
     """What merged in an area since you last caught up there: the merged pull requests,
     oldest first and grouped by module, each with its stored review brief's headline, the
-    changed definitions others call most, the runs you can read linked to it, its
-    decisions and a summary of those runs' checks. Needs PR history.
+    changed definitions others call most, the runs you can read or see as presence
+    linked to it, its decisions and a summary of those runs' checks. Needs PR history.
 
     Name exactly one of `path`, `prefix` or `symbol`. A read moves no position: only
     `remember: true` keeps the newest pull request returned as your position, which a
@@ -746,7 +750,7 @@ class CatchUpCoverage(BaseModel):
 
 
 class CatchUpChecks(BaseModel):
-    """The checks of the runs you can read linked to a pull request."""
+    """The checks of the runs you can read or see as presence linked to a pull request."""
 
     # How many check names last passed, over every listed run.
     passed: int = 0
@@ -784,10 +788,10 @@ class CatchUpPr(BaseModel):
     brief_stored: bool = False
     # The changed definitions others call, the most called first, at most 10.
     callers_changed: list[CatchUpCaller] = Field(default_factory=list)
-    # The runs you can read linked to it, each with its goal: at most 5, and 200 over the
-    # whole answer.
+    # The runs you can read linked to it, each with its goal, and those you see as
+    # presence (`presence_only`, no goal): at most 5, and 200 over the whole answer.
     runs: list[LinkedRun] = Field(default_factory=list)
-    # How many more runs you can read are linked to it than `runs` lists: past 5 a pull
+    # How many more of those runs are linked to it than `runs` lists: past 5 a pull
     # request, and past 200 in all, those of the highest-numbered pull requests.
     runs_left_out: int = 0
     # Up to 5 decisions and constraints: those linked to its files, then those its runs
@@ -1031,7 +1035,8 @@ class CodeHistoryOutput(BaseModel):
     # plus `reviews` / `review_count` when asked; number lookups return the history rows.
     # Each row has `runs`: up to 5 runs linked to the PR in namespaces the caller reads,
     # ordered by start, each {run_id, namespace, pr_number, agent, client, started_by,
-    # started_at, outcome, presence_only, link_source, goal (its first 200 characters)};
+    # started_at, outcome, presence_only, link_source, goal (its first 200 characters)},
+    # and those the caller sees as presence (`presence_only`: no agent or goal);
     # [] for a token narrowed below the namespace, for a namespace with no repository
     # configured, and on every row when the read failed (`degraded` names `runs_unread`).
     prs: list[dict[str, Any]]

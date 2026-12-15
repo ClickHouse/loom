@@ -812,7 +812,7 @@ def test_undo_command_names_where_the_rows_are(
     if case == "profile":
         argv = ("--server-url", "https://loom.example.com/", "--profile", "staging")
     args = _args(*argv, "--namespace", NS, "--client", "codex")
-    got = inm._target(args, TOKEN).undo_command("imp_0123456789abcdef")
+    got = inm.undo_command(inm._target(args, TOKEN), "imp_0123456789abcdef")
     where = {
         "defaults": "--server-url http://localhost:7777 --namespace acme --agent codex",
         "named": "--server-url https://loom.example.com --org other --namespace acme "
@@ -832,11 +832,36 @@ def test_the_printed_undo_names_its_server_whatever_the_shell_resolves(
     that has since signed in to another one would send the undo there."""
     home = empty_home(monkeypatch, tmp_path)
     args = _args("--server-url", DEFAULT_BASE_URL, "--namespace", NS, "--client", "codex")
-    undo = inm._target(args, TOKEN).undo_command("imp_0123456789abcdef")
+    undo = inm.undo_command(inm._target(args, TOKEN), "imp_0123456789abcdef")
     sign_in(home, default=("https://other.example", "T1"))
     later = _args(*shlex.split(undo)[2:], "--token", TOKEN)
     _client.connect(later)
     assert later.server_url == DEFAULT_BASE_URL
+
+
+def test_the_printed_undo_names_its_server_without_a_credential(env: Env) -> None:
+    """Fails when the undo prints the `user:password@` of the server the import wrote to,
+    or names another server than that one."""
+    address = "https://ci:s3cret@staging.example"
+    args = _args("--server-url", address, "--namespace", NS, "--client", "codex")
+    undo = inm.undo_command(inm._target(args, TOKEN), "imp_0123456789abcdef")
+    assert "s3cret" not in undo
+    assert _args(*shlex.split(undo)[2:]).server_url == "https://staging.example"
+
+
+def test_the_printed_undo_joins_a_value_that_begins_with_a_dash_to_its_option(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a namespace or an agent that begins with `-`, read from the
+    environment, is printed as a word of its own, which the parser of the undo reads as
+    an option."""
+    monkeypatch.setenv("LOOM_AGENT", "-agent")
+    args = _args("--server-url", DEFAULT_BASE_URL, "--namespace=-team", "--client", "codex")
+    undo = inm.undo_command(inm._target(args, TOKEN), "imp_0123456789abcdef")
+    words = shlex.split(undo)
+    assert "--namespace=-team" in words and "--agent=-agent" in words
+    again = _args(*words[2:])
+    assert (again.namespace, again.undo) == ("-team", "imp_0123456789abcdef")
 
 
 @pytest.mark.parametrize("case", ["token", "env", "project_scope", "project_named", "flag"])
@@ -1874,7 +1899,11 @@ def test_key_gone_with_its_history_is_new(env: Env, capsys: pytest.CaptureFixtur
         ("undo_unknown_batch", 3, "ERROR: no rows of import imp_0000000000000000 in acme"),
         ("undo_with_project", 2, "ERROR: --undo takes no --project or --include-* flag"),
         ("undo_bad_batch", 2, "ERROR: --undo takes a batch id like imp_0123456789abcdef"),
-        ("no_token", 2, "ERROR: not signed in; run `loom login`, or pass --token"),
+        (
+            "no_token",
+            2,
+            "ERROR: not signed in; run `loom login --server http://x`, or pass --token",
+        ),
         ("agent", 2, "ERROR:"),
     ],
 )

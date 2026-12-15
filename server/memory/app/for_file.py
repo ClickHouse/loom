@@ -28,6 +28,7 @@ from server.memory.api.models_for_file import (
     _MemoryForFilePrintedRow,
 )
 from server.memory.app.code_link_reads import guidance_code_states, relocated
+from server.memory.app.decision_trust import apply_trust, declared_trust_fields, trust_fields
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.instruction_hide import drop_stated_rows, present_refs
 from server.memory.app.read_receipts import note_selected
@@ -1610,7 +1611,11 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     # client loads: the agent has that line in its context.
     refs = await present_refs(input.org, op="memory.for_file")
     rows, stated = drop_stated_rows(rows, refs)
-    await guided_file_rows(input.org, rows)
+    # A decision's trust fields read nothing the guidance sets, so they are read beside it.
+    _, trust = await asyncio.gather(
+        guided_file_rows(input.org, rows),
+        trust_fields(input.org, rows, want=declared_trust_fields(_MemoryForFileHit)),
+    )
     # The rows the answer carries, past the head filter (`current_file_rows`): a row it
     # dropped has no receipt. Each row carries its namespace.
     note_selected(input.namespace, rows)
@@ -1624,6 +1629,7 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
         row = _with_ids(hit, r) | {"own": bool(r.get("own"))}
         # A taken-up row is read by its `files` alone, so it is never marked `unlinked`.
         to_render.append(row | {"taken_up": True} if r.get("taken_up") else _as_printed(row))
+        apply_trust(hit, trust.get(str(r["memory_id"])))
 
     shown: list[dict[str, Any]] = []
     rendered, tokens, truncated = render_block(

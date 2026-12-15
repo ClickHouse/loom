@@ -3,9 +3,9 @@
 A sync pass writes a meeting or chat item only through `write_item`, which hands its map
 to the document write; `writes.commit_text` writes it after the document's row, at the
 revision the row landed as. Every other write of a discussion row (a move's copy, a
-same-text rewrite) records its map after the row with `record_turn_map` or
-`record_turn_maps`. A map write that fails never fails the stored document: it is
-counted `deferred`, and the document reads `section`.
+same-text rewrite, an uploaded transcript's ingest) records its map after the row with
+`record_turn_map` or `record_turn_maps`. A map write that fails never fails the stored
+document: it is counted `deferred`, and the document reads `section`.
 """
 
 from __future__ import annotations
@@ -24,6 +24,15 @@ from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, row
 from server.observability.metrics import record_turn_map_write
 
 log = logging.getLogger(__name__)
+
+
+class TurnMapDeferred(Exception):
+    """A document row is in and the turn map written beside it is not (`record_turn_map`
+    answered False): its writer writes the map again later."""
+
+    def __init__(self, source_uri: str) -> None:
+        super().__init__(f"the turn map of {source_uri} was not written")
+        self.source_uri = source_uri
 
 
 async def write_item(
@@ -126,4 +135,4 @@ async def carried_maps(
     return {uri: found[key] for uri, key in keys.items() if key in found}
 
 
-__all__ = ["carried_maps", "record_turn_map", "record_turn_maps", "write_item"]
+__all__ = ["TurnMapDeferred", "carried_maps", "record_turn_map", "record_turn_maps", "write_item"]

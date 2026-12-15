@@ -580,6 +580,38 @@ def test_the_pull_command_of_a_status_row_holds_no_credential_of_the_server_addr
     assert report["pull"] == f"loom skill pull team/behind --to {to} --server '<server-url>'"
 
 
+def test_the_address_a_lock_holds_is_shown_without_credential_query_or_fragment(
+    server: _Server, to: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the status line, the `server` of a `--json` row or the refusal of a
+    pull into a folder that holds another skill shows the `user:password@`, the query
+    or the fragment of the address a lock holds."""
+    held, shown = "https://ci:made-up@loom.example/base?key=word#frag", "https://loom.example/base"
+    server.serve(_answer())
+    assert _pull(to) == 0
+    folder = to / "deploy-notes"
+    (folder / LOCK_FILE).write_text(json.dumps({**_lock(folder), "server": held}))
+
+    def printed() -> str:
+        # Without the folder's own path, which the test's name is part of.
+        both = capsys.readouterr()
+        text = (both.out + both.err).replace(str(to), "")
+        assert not any(mark in text for mark in ("ci:", "made-up", "@", "key=word", "frag"))
+        return text
+
+    printed()
+    assert cli.main(["skill", "status", str(to)]) == 1
+    assert f"unchanged, pulled from another server ({shown})\n" in printed()
+    (found, lock), *_ = cli_skill_pull._locks([str(to)])[0]
+    report = cli_skill_pull.copy_report(found, lock, "http://example.invalid", {}, [])
+    assert (lock.server, report["server"]) == (held, shown)
+    assert cli.main(["skill", "status", str(to), "--json"]) == 1
+    assert json.loads(printed())[0]["server"] == shown
+    server.serve(_answer(namespace="other"))
+    assert _pull(to, skill="other/deploy-notes") == 1
+    assert f"holds team/deploy-notes pulled from {shown}; `force` replaces it" in printed()
+
+
 BAD_PATHS = [
     "../up.md",
     "references/../../up.md",

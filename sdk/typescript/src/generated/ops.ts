@@ -929,7 +929,7 @@ export interface LinkedRun {
   run_id: string;
   namespace: string;
   pr_number?: number;
-  agent?: string;
+  agent?: string | null;
   client?: string;
   started_by?: string;
   started_at?: string;
@@ -964,8 +964,14 @@ export interface CheckSummaryView {
 }
 
 export interface DecisionRow {
+  origin?: "meeting" | "chat" | "document" | "recorded";
+  check_flags?: CheckFlagOut[];
   memory_key: string;
   namespace?: string;
+  memory_id?: string;
+  content_sha256?: string;
+  version?: number;
+  quote?: QuoteOut | null;
   category?: string;
   scenario?: string;
   reasoning?: string;
@@ -983,6 +989,36 @@ export interface DecisionRow {
   addressed_to?: string;
   question_id?: string;
   record_id?: string;
+}
+
+export interface CheckFlagOut {
+  category: "number" | "name" | "term" | "term_near";
+  text: string;
+  field: "outcome" | "reasoning" | "scenario" | "alternatives" | "quote";
+  quote_index?: number | null;
+  char_start: number;
+  char_end: number;
+  offset_ms?: number | null;
+  said_at?: string | null;
+  suggestion?: string;
+  reviewed?: boolean;
+}
+
+export interface QuoteOut {
+  text: string;
+  turn_id?: number | null;
+  speaker?: string;
+  offset_start_ms?: number | null;
+  offset_end_ms?: number | null;
+  said_at?: string | null;
+  permalink?: string;
+  recording_file?: number;
+  recording_files?: number;
+  offset_text?: string;
+  link?: string;
+  link_kind?: "recording" | "transcript" | "chat" | "";
+  time_precision?: "turn" | "marker" | "section";
+  section_window?: string;
 }
 
 export interface CodeDecisionRef {
@@ -3343,6 +3379,8 @@ export interface ConflictsListInput {
 }
 
 export interface ConflictRow {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   memory_id: string;
   memory_key: string;
   memory_type: string;
@@ -3595,6 +3633,8 @@ export interface ContextBlock {
 }
 
 export interface ContextUseGuidance {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   section: string;
   citation: string;
   /** Zero-based item index within the rendered section. */
@@ -3675,6 +3715,8 @@ export interface Turn {
   char_start: number;
   /** Where the turn ends (exclusive), counted as char_start is. */
   char_end: number;
+  /** The vendor's confidence for the turn, 0 to 1; null when the format has none. */
+  asr_confidence?: number | null;
 }
 
 export interface ScopedEnded {
@@ -10485,6 +10527,8 @@ export interface MemoryAskInput {
 }
 
 export interface MemorySearchHit {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   memory_key: string;
   memory_type: string;
   content_excerpt: string;
@@ -10779,6 +10823,8 @@ export interface MemoryBulkGetInput {
 }
 
 export interface MemoryGetOutput {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;
   recorded_at?: string | null;
   valid_from?: string | null;
@@ -10821,6 +10867,8 @@ export interface MemoryGetOutput {
   instruction_refs?: InstructionRef[];
   upstream_changes?: UpstreamChange[];
   upstream_changes_more?: number;
+  quote?: QuoteOut | null;
+  source_gone?: boolean;
   superseded_by?: string;
   duplicate_of?: string;
   conflict_verdict?: string;
@@ -11593,6 +11641,8 @@ export interface MemoryEvidenceItem {
 }
 
 export interface MemoryEvidenceOutput {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   found: boolean;
   memory_key?: string;
   memory_id?: string;
@@ -11757,6 +11807,8 @@ export interface MemoryForFileInput {
 }
 
 export interface MemoryForFileHit {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   memory_key: string;
   memory_type: string;
   value: string;
@@ -11933,6 +11985,8 @@ export interface MemoryGetByIdInput {
 }
 
 export interface MemoryGetByIdOutput {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;
   recorded_at?: string | null;
   valid_from?: string | null;
@@ -11977,6 +12031,8 @@ export interface MemoryGetByIdOutput {
   instruction_refs?: InstructionRef[];
   upstream_changes?: UpstreamChange[];
   upstream_changes_more?: number;
+  quote?: QuoteOut | null;
+  source_gone?: boolean;
 }
 
 export interface MemoryHealthInput {
@@ -12277,6 +12333,8 @@ export interface InspectCount {
 }
 
 export interface InspectRow {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   memory_key: string;
   memory_id: string;
   version: number;
@@ -12601,6 +12659,8 @@ export interface MemoryListInput {
 }
 
 export interface MemoryListEntry {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   verdict?: "value" | "no_recorded_assertion" | "not_retained" | "withdrawn" | "ended" | "redacted" | "pending" | null;
   recorded_at?: string | null;
   valid_from?: string | null;
@@ -13345,6 +13405,8 @@ export interface MemoryRelatedInput {
 }
 
 export interface MemoryRelatedHit {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   memory_key: string;
   memory_type: string;
   content_excerpt: string;
@@ -13776,6 +13838,8 @@ export interface MemoryStackInput {
 }
 
 export interface StackEntry {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   use_guidance?: UseGuidance | null;
   section: "profile" | "pinned" | "recent_recall" | "procedure" | "knowledge";
   memory_key?: string;
@@ -13851,6 +13915,8 @@ export interface MemoryTimelineInput {
 }
 
 export interface MemoryTimelineEntry {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   memory_key: string;
   memory_type: string;
   content_excerpt: string;
@@ -15296,9 +15362,12 @@ export interface WorklistKind {
 }
 
 export interface WorklistItem {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   kind: string;
   memory_key: string;
   memory_id: string;
+  memory_type?: string;
   version: number;
   agent: string;
   user_id: string;
@@ -16484,6 +16553,8 @@ export interface QuestionAskInput {
 }
 
 export interface QuestionPrecedent {
+  origin?: "meeting" | "chat" | "document" | "recorded" | null;
+  check_flags?: CheckFlagOut[] | null;
   memory_key: string;
   namespace: string;
   scenario?: string;

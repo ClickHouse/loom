@@ -53,6 +53,7 @@ from server.memory.api.models_crud import (
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.app import graph_write_marks, past_time, pg_admission, webhooks
+from server.memory.app.decision_trust import apply_trust, row_trust, wanted_trust_fields
 from server.memory.app.extract.line_isolation import in_line_rows
 from server.memory.app.get_output import (
     duplicate_of_shown,
@@ -721,14 +722,15 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             return [], 0
         return await upstream_changes(input.org, row, scope=request_scope(), op="memory.get")
 
-    successors, links, served_events, refs, (changed, more) = await asyncio.gather(
+    successors, links, served_events, refs, (changed, more), trust = await asyncio.gather(
         shown_successors(input.org, input.namespace, [row]),
         code(),
         events(),
         instruction_refs(),
         upstream(),
+        row_trust(input.org, row, wanted_trust_fields(input.fields)),
     )
-    return row_output(
+    out = row_output(
         row,
         sha=sha,
         canonical_key=(
@@ -746,6 +748,8 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         upstream_changes_more=more,
         **served,
     )
+    apply_trust(out, trust)
+    return out
 
 
 async def handle_memory_pin(input: MemorySetInput) -> MemorySetOutput:
@@ -2024,13 +2028,14 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         )
     from server.memory.app.instructions import instruction_refs_of
 
-    refs, (changed, more) = await asyncio.gather(
+    refs, (changed, more), trust = await asyncio.gather(
         instruction_refs_of(
             input.org, row.namespace, str(row.memory_id), sha, op="memory.get_by_id"
         ),
         upstream_changes(input.org, row, scope=request_scope(), op="memory.get_by_id"),
+        row_trust(input.org, row),
     )
-    return _by_id_output(
+    out = _by_id_output(
         row,
         sha=sha,
         omit_value=omit_value,
@@ -2038,3 +2043,5 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         upstream_changes=changed,
         upstream_changes_more=more,
     )
+    apply_trust(out, trust)
+    return out

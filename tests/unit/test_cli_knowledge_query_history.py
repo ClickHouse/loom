@@ -11,6 +11,7 @@ import argparse
 import getpass
 import io
 import json
+import shlex
 import sys
 import warnings
 from collections.abc import Callable
@@ -399,7 +400,9 @@ def test_no_token_is_refused_before_the_password_is_read(
     monkeypatch.setattr(knowledge_source, "connect", lambda args: ("", "none"))
     assert _go(["add", *SOURCE, "--namespace", "docs", "--server-url", "http://x"]) == 2
     streams = capsys.readouterr()
-    assert streams.err.splitlines() == [f"{_client.NOT_SIGNED_IN}, or pass --org"]
+    assert streams.err.splitlines() == [
+        "not signed in; run `loom login --server http://x`, or pass --org"
+    ]
     assert streams.out == "" and server.calls == []
 
 
@@ -489,10 +492,20 @@ def test_a_no_query_log_the_server_did_not_apply_exits_1(
         *named,
         "The server stored 'my source' as a drafting source: it does not know sources for "
         "schema checks only yet, so its query log is read to draft definitions. Remove it "
-        "with: loom knowledge query-history remove 'my source' --namespace 'team docs' --apply",
+        "with: loom knowledge query-history remove 'my source' --namespace 'team docs' --apply "
+        "--org acme",
     ]
     # The person decides: no remove is sent.
     assert [call["op"] for call in server.calls] == [ADD]
+    # The removal acts on the server the run was given.
+    _piped(monkeypatch)
+    server.answers(ADD, answer)
+    given = ["--namespace", "team docs", "--org", "acme", "--token", "t"]
+    assert _go([*argv, *given, "--server-url", "https://staging.example"]) == 1
+    printed = capsys.readouterr().err.splitlines()[-1].split("Remove it with: loom knowledge ")[1]
+    again = _parser().parse_args(shlex.split(printed))
+    assert (again.name, again.namespace, again.dry_run) == ("my source", "team docs", False)
+    assert (again.server_url, again.org, again.token) == ("https://staging.example", "acme", None)
 
 
 # ---- list --------------------------------------------------------------------------------

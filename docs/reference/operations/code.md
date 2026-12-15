@@ -2404,7 +2404,7 @@ Why these lines exist: the merged pull requests that last changed them, the runs
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `verdict` | `Literal['found', 'no_readable_run', 'unknown']` | `found` (a run the caller reads is linked), `no_readable_run` (no run the caller reads is linked: none exists, or none is readable; the answer does not say which) or `unknown` (`causes` says why). |
+| `verdict` | `Literal['found', 'no_readable_run', 'unknown']` | `found` (a run the caller reads or sees as presence is linked), `no_readable_run` (no such run is linked: none exists, or none is one the caller sees; the answer does not say which) or `unknown` (`causes` says why). |
 | `causes` | `list[str]` | repo_not_indexed \| pr_history_off \| no_ledger \| path_not_at_head \| line_changed_since_at \| window_unresolved \| range_past_end \| blame_timed_out \| blame_failed \| ledger_failed \| path_not_indexed \| before_pr_history \| links_unread \|… |
 | `repo` | `str` | The repository's owner/name; '' with `repo_not_indexed`. |
 | `namespace` | `str` | The code namespace read; '' with `repo_not_indexed`. |
@@ -2412,7 +2412,7 @@ Why these lines exist: the merged pull requests that last changed them, the runs
 | `range` | `dict[str, Any]` | The lines read at the indexed head: {start, end, truncated}. |
 | `mapped` | `dict[str, Any]` | Where `at_commit`'s lines are at the indexed head when the head moved them: {from_commit, to_commit, path, start_line, end_line}; {} otherwise. |
 | `prs` | `list[WhyPr]` | The merged pull requests that last changed lines of the range, most lines first. |
-| `runs` | `list[LinkedRun]` | The runs the caller reads linked to those pull requests (by their `pr_number`), then those that pushed a range's commit straight to the trunk (`pr_number` 0), each with its goal, summary, requirements, checks and decisions. |
+| `runs` | `list[LinkedRun]` | The runs the caller reads linked to those pull requests (by their `pr_number`), then those that pushed a range's commit straight to the trunk (`pr_number` 0), each with its goal, summary, requirements, checks and decisions; and those it… |
 | `related_decisions` | `list[CodeDecisionRef]` | Up to 5 decisions and constraints of the repository linked to the file. |
 | `pr_history_from` | `str` | The day of the PR history's oldest merge (ISO-8601); lines last changed before it name no pull request. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |

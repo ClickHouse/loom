@@ -2775,6 +2775,67 @@ pub struct ContextBlock {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum ContextUseGuidanceOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CheckFlagOutCategory {
+    #[serde(rename = "number")]
+    Number,
+    #[serde(rename = "name")]
+    Name,
+    #[serde(rename = "term")]
+    Term,
+    #[serde(rename = "term_near")]
+    TermNear,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CheckFlagOutField {
+    #[serde(rename = "outcome")]
+    Outcome,
+    #[serde(rename = "reasoning")]
+    Reasoning,
+    #[serde(rename = "scenario")]
+    Scenario,
+    #[serde(rename = "alternatives")]
+    Alternatives,
+    #[serde(rename = "quote")]
+    Quote,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CheckFlagOut {
+    pub category: CheckFlagOutCategory,
+    pub text: String,
+    pub field: CheckFlagOutField,
+    #[serde(default = "default_check_flag_out_quote_index")]
+    pub quote_index: Option<Integer>,
+    pub char_start: Integer,
+    pub char_end: Integer,
+    #[serde(default = "default_check_flag_out_offset_ms")]
+    pub offset_ms: Option<Integer>,
+    #[serde(default = "default_check_flag_out_said_at")]
+    pub said_at: Option<String>,
+    #[serde(default = "default_check_flag_out_suggestion")]
+    pub suggestion: String,
+    #[serde(default = "default_check_flag_out_reviewed")]
+    pub reviewed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum UseGuidanceNextStep {
     #[serde(rename = "inspect_only")]
     InspectOnly,
@@ -3045,6 +3106,10 @@ pub struct UseGuidance {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ContextUseGuidance {
+    #[serde(default = "default_context_use_guidance_origin")]
+    pub origin: Option<ContextUseGuidanceOrigin>,
+    #[serde(default = "default_context_use_guidance_check_flags")]
+    pub check_flags: Option<Vec<CheckFlagOut>>,
     pub section: String,
     pub citation: String,
     pub item_index: Integer,
@@ -3101,6 +3166,8 @@ pub struct Turn {
     pub permalink: String,
     pub char_start: Integer,
     pub char_end: Integer,
+    #[serde(default = "default_turn_asr_confidence")]
+    pub asr_confidence: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6249,6 +6316,19 @@ impl MemoryDeleteInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryGetOutputOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryGetOutputVerdict {
     #[serde(rename = "value")]
     Value,
@@ -6487,6 +6567,62 @@ pub struct UpstreamChange {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum QuoteOutLinkKind {
+    #[serde(rename = "recording")]
+    Recording,
+    #[serde(rename = "transcript")]
+    Transcript,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum QuoteOutTimePrecision {
+    #[serde(rename = "turn")]
+    Turn,
+    #[serde(rename = "marker")]
+    Marker,
+    #[serde(rename = "section")]
+    Section,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct QuoteOut {
+    pub text: String,
+    #[serde(default = "default_quote_out_turn_id")]
+    pub turn_id: Option<Integer>,
+    #[serde(default = "default_quote_out_speaker")]
+    pub speaker: String,
+    #[serde(default = "default_quote_out_offset_start_ms")]
+    pub offset_start_ms: Option<Integer>,
+    #[serde(default = "default_quote_out_offset_end_ms")]
+    pub offset_end_ms: Option<Integer>,
+    #[serde(default = "default_quote_out_said_at")]
+    pub said_at: Option<String>,
+    #[serde(default = "default_quote_out_permalink")]
+    pub permalink: String,
+    #[serde(default = "default_quote_out_recording_file")]
+    pub recording_file: Integer,
+    #[serde(default = "default_quote_out_recording_files")]
+    pub recording_files: Integer,
+    #[serde(default = "default_quote_out_offset_text")]
+    pub offset_text: String,
+    #[serde(default = "default_quote_out_link")]
+    pub link: String,
+    #[serde(default = "default_quote_out_link_kind")]
+    pub link_kind: QuoteOutLinkKind,
+    #[serde(default = "default_quote_out_time_precision")]
+    pub time_precision: QuoteOutTimePrecision,
+    #[serde(default = "default_quote_out_section_window")]
+    pub section_window: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryGetOutputSaidBy {
     #[serde(rename = "")]
     Empty,
@@ -6534,6 +6670,18 @@ pub struct RecallByAgent {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryGetOutput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub origin: Option<Option<MemoryGetOutputOrigin>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub check_flags: Option<Option<Vec<CheckFlagOut>>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -6786,6 +6934,18 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub upstream_changes_more: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub quote: Option<Option<QuoteOut>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub source_gone: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -7169,6 +7329,19 @@ impl MemoryGetInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemorySearchHitOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemorySearchHitMatchedOn {
     #[serde(rename = "vector")]
     Vector,
@@ -7268,6 +7441,10 @@ pub enum MemorySearchHitFactScope {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemorySearchHit {
+    #[serde(default = "default_memory_search_hit_origin")]
+    pub origin: Option<MemorySearchHitOrigin>,
+    #[serde(default = "default_memory_search_hit_check_flags")]
+    pub check_flags: Option<Vec<CheckFlagOut>>,
     pub memory_key: String,
     pub memory_type: String,
     pub content_excerpt: String,
@@ -13012,6 +13189,19 @@ pub struct CheckSummaryView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum DecisionRowOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum DecisionRowStage {
     #[serde(rename = "decided")]
     Decided,
@@ -13022,9 +13212,21 @@ pub enum DecisionRowStage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DecisionRow {
+    #[serde(default = "default_decision_row_origin")]
+    pub origin: DecisionRowOrigin,
+    #[serde(default = "default_decision_row_check_flags")]
+    pub check_flags: Vec<CheckFlagOut>,
     pub memory_key: String,
     #[serde(default = "default_decision_row_namespace")]
     pub namespace: String,
+    #[serde(default = "default_decision_row_memory_id")]
+    pub memory_id: String,
+    #[serde(default = "default_decision_row_content_sha256")]
+    pub content_sha256: String,
+    #[serde(default = "default_decision_row_version")]
+    pub version: Integer,
+    #[serde(default = "default_decision_row_quote")]
+    pub quote: Option<QuoteOut>,
     #[serde(default = "default_decision_row_category")]
     pub category: String,
     #[serde(default = "default_decision_row_scenario")]
@@ -13069,7 +13271,7 @@ pub struct LinkedRun {
     #[serde(default = "default_linked_run_pr_number")]
     pub pr_number: Integer,
     #[serde(default = "default_linked_run_agent")]
-    pub agent: String,
+    pub agent: Option<String>,
     #[serde(default = "default_linked_run_client")]
     pub client: String,
     #[serde(default = "default_linked_run_started_by")]
@@ -24530,9 +24732,34 @@ impl ConflictsBulkAcceptInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ConflictRowOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ConflictRow {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub origin: Option<Option<ConflictRowOrigin>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub check_flags: Option<Option<Vec<CheckFlagOut>>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -53137,6 +53364,19 @@ impl MemoryBriefInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryBulkGetOutputMemoryGetOutputOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryBulkGetOutputMemoryGetOutputVerdict {
     #[serde(rename = "value")]
     Value,
@@ -53223,6 +53463,18 @@ pub enum MemoryBulkGetOutputMemoryGetOutputFactScope {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryBulkGetOutputMemoryGetOutput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub origin: Option<Option<MemoryBulkGetOutputMemoryGetOutputOrigin>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub check_flags: Option<Option<Vec<CheckFlagOut>>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -53475,6 +53727,18 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub upstream_changes_more: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub quote: Option<Option<QuoteOut>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub source_gone: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -56708,6 +56972,19 @@ impl MemoryDigestsInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryEvidenceOutputOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryEvidenceItemScope {
     #[serde(rename = "cited")]
     Cited,
@@ -56750,6 +57027,10 @@ pub struct MemoryEvidenceItem {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryEvidenceOutput {
+    #[serde(default = "default_memory_evidence_output_origin")]
+    pub origin: Option<MemoryEvidenceOutputOrigin>,
+    #[serde(default = "default_memory_evidence_output_check_flags")]
+    pub check_flags: Option<Vec<CheckFlagOut>>,
     pub found: bool,
     #[serde(default = "default_memory_evidence_output_memory_key")]
     pub memory_key: String,
@@ -57420,6 +57701,19 @@ impl MemoryExtractionStatusMineInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryForFileHitOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryForFileHitSupersedesKind {
     #[serde(rename = "rule")]
     Rule,
@@ -57501,6 +57795,10 @@ pub enum MemoryForFileHitFactScope {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryForFileHit {
+    #[serde(default = "default_memory_for_file_hit_origin")]
+    pub origin: Option<MemoryForFileHitOrigin>,
+    #[serde(default = "default_memory_for_file_hit_check_flags")]
+    pub check_flags: Option<Vec<CheckFlagOut>>,
     pub memory_key: String,
     pub memory_type: String,
     pub value: String,
@@ -57934,6 +58232,19 @@ impl MemoryForFileInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryGetByIdOutputOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryGetByIdOutputVerdict {
     #[serde(rename = "value")]
     Value,
@@ -57983,6 +58294,10 @@ pub enum MemoryGetByIdOutputWithheld {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryGetByIdOutput {
+    #[serde(default = "default_memory_get_by_id_output_origin")]
+    pub origin: Option<MemoryGetByIdOutputOrigin>,
+    #[serde(default = "default_memory_get_by_id_output_check_flags")]
+    pub check_flags: Option<Vec<CheckFlagOut>>,
     #[serde(default = "default_memory_get_by_id_output_verdict")]
     pub verdict: Option<MemoryGetByIdOutputVerdict>,
     #[serde(default = "default_memory_get_by_id_output_recorded_at")]
@@ -58070,6 +58385,10 @@ pub struct MemoryGetByIdOutput {
     pub upstream_changes: Vec<UpstreamChange>,
     #[serde(default = "default_memory_get_by_id_output_upstream_changes_more")]
     pub upstream_changes_more: Integer,
+    #[serde(default = "default_memory_get_by_id_output_quote")]
+    pub quote: Option<QuoteOut>,
+    #[serde(default = "default_memory_get_by_id_output_source_gone")]
+    pub source_gone: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -59456,9 +59775,26 @@ pub struct InspectCount {
     pub rows: Integer,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum InspectRowOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct InspectRow {
+    #[serde(default = "default_inspect_row_origin")]
+    pub origin: Option<InspectRowOrigin>,
+    #[serde(default = "default_inspect_row_check_flags")]
+    pub check_flags: Option<Vec<CheckFlagOut>>,
     pub memory_key: String,
     pub memory_id: String,
     pub version: Integer,
@@ -60725,6 +61061,19 @@ impl MemoryLinkInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MemoryListEntryOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum MemoryListEntryVerdict {
     #[serde(rename = "value")]
     Value,
@@ -60811,6 +61160,18 @@ pub enum MemoryListEntryFactScope {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryListEntry {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub origin: Option<Option<MemoryListEntryOrigin>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub check_flags: Option<Option<Vec<CheckFlagOut>>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -65207,9 +65568,26 @@ impl MemoryRejectInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryRelatedHitOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryRelatedHit {
+    #[serde(default = "default_memory_related_hit_origin")]
+    pub origin: Option<MemoryRelatedHitOrigin>,
+    #[serde(default = "default_memory_related_hit_check_flags")]
+    pub check_flags: Option<Vec<CheckFlagOut>>,
     pub memory_key: String,
     pub memory_type: String,
     pub content_excerpt: String,
@@ -67498,6 +67876,19 @@ impl MemorySetFromMessagesInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum StackEntryOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum StackEntrySection {
     #[serde(rename = "profile")]
     Profile,
@@ -67514,6 +67905,10 @@ pub enum StackEntrySection {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct StackEntry {
+    #[serde(default = "default_stack_entry_origin")]
+    pub origin: Option<StackEntryOrigin>,
+    #[serde(default = "default_stack_entry_check_flags")]
+    pub check_flags: Option<Vec<CheckFlagOut>>,
     #[serde(default = "default_stack_entry_use_guidance")]
     pub use_guidance: Option<UseGuidance>,
     pub section: StackEntrySection,
@@ -67864,9 +68259,26 @@ impl MemorySweepExpiredInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryTimelineEntryOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryTimelineEntry {
+    #[serde(default = "default_memory_timeline_entry_origin")]
+    pub origin: Option<MemoryTimelineEntryOrigin>,
+    #[serde(default = "default_memory_timeline_entry_check_flags")]
+    pub check_flags: Option<Vec<CheckFlagOut>>,
     pub memory_key: String,
     pub memory_type: String,
     pub content_excerpt: String,
@@ -75738,12 +76150,31 @@ pub struct WorklistKind {
     pub groups_total: Option<Integer>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorklistItemOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct WorklistItem {
+    #[serde(default = "default_worklist_item_origin")]
+    pub origin: Option<WorklistItemOrigin>,
+    #[serde(default = "default_worklist_item_check_flags")]
+    pub check_flags: Option<Vec<CheckFlagOut>>,
     pub kind: String,
     pub memory_key: String,
     pub memory_id: String,
+    #[serde(default = "default_worklist_item_memory_type")]
+    pub memory_type: String,
     pub version: Integer,
     pub agent: String,
     pub user_id: String,
@@ -80835,9 +81266,26 @@ pub enum QuestionAskOutputStatus {
     Dismissed,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum QuestionPrecedentOrigin {
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "recorded")]
+    Recorded,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct QuestionPrecedent {
+    #[serde(default = "default_question_precedent_origin")]
+    pub origin: Option<QuestionPrecedentOrigin>,
+    #[serde(default = "default_question_precedent_check_flags")]
+    pub check_flags: Option<Vec<CheckFlagOut>>,
     pub memory_key: String,
     pub namespace: String,
     #[serde(default = "default_question_precedent_scenario")]
@@ -93892,6 +94340,27 @@ fn default_context_block_source_count() -> Integer {
 fn default_context_pack_output_blocks() -> Vec<ContextBlock> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_context_use_guidance_origin() -> Option<ContextUseGuidanceOrigin> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_check_flag_out_quote_index() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_check_flag_out_offset_ms() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_check_flag_out_said_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_check_flag_out_suggestion() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_check_flag_out_reviewed() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_context_use_guidance_check_flags() -> Option<Vec<CheckFlagOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_guidance_freshness_event() -> GuidanceFreshnessEvent {
     serde_json::from_str("\"not_applicable\"").expect("schema default")
 }
@@ -93951,6 +94420,9 @@ fn default_turn_said_at() -> Option<String> {
 }
 fn default_turn_permalink() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_turn_asr_confidence() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_discussion_hit_turns() -> Vec<Turn> {
     serde_json::from_str("[]").expect("schema default")
@@ -94856,7 +95328,52 @@ fn default_keep_call_arguments_successor_key() -> Option<String> {
 fn default_upstream_change_keep_call() -> Option<KeepCall> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_quote_out_turn_id() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_quote_out_speaker() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_quote_out_offset_start_ms() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_quote_out_offset_end_ms() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_quote_out_said_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_quote_out_permalink() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_quote_out_recording_file() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_quote_out_recording_files() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_quote_out_offset_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_quote_out_link() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_quote_out_link_kind() -> QuoteOutLinkKind {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_quote_out_time_precision() -> QuoteOutTimePrecision {
+    serde_json::from_str("\"section\"").expect("schema default")
+}
+fn default_quote_out_section_window() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_recall_by_agent_last_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_hit_origin() -> Option<MemorySearchHitOrigin> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_hit_check_flags() -> Option<Vec<CheckFlagOut>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_search_hit_below_threshold() -> Option<bool> {
@@ -96090,8 +96607,8 @@ fn default_catch_up_pr_callers_changed() -> Vec<CatchUpCaller> {
 fn default_linked_run_pr_number() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_linked_run_agent() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
+fn default_linked_run_agent() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_linked_run_client() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -96141,8 +96658,26 @@ fn default_check_summary_view_requirements() -> Option<Vec<String>> {
 fn default_linked_run_checks() -> Option<Vec<CheckSummaryView>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_decision_row_origin() -> DecisionRowOrigin {
+    serde_json::from_str("\"recorded\"").expect("schema default")
+}
+fn default_decision_row_check_flags() -> Vec<CheckFlagOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_decision_row_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_memory_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_version() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_decision_row_quote() -> Option<QuoteOut> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_decision_row_category() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -103230,6 +103765,12 @@ fn default_digest_row_version() -> Integer {
 fn default_memory_digests_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_memory_evidence_output_origin() -> Option<MemoryEvidenceOutputOrigin> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_evidence_output_check_flags() -> Option<Vec<CheckFlagOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_evidence_output_memory_key() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -103400,6 +103941,12 @@ fn default_memory_extraction_status_mine_output_pending() -> Integer {
 }
 fn default_memory_extraction_status_mine_output_failed() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_for_file_hit_origin() -> Option<MemoryForFileHitOrigin> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_for_file_hit_check_flags() -> Option<Vec<CheckFlagOut>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_for_file_hit_value_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -103575,6 +104122,12 @@ fn default_memory_for_file_output_anchored_more() -> Option<AnchoredMoreOut> {
 fn default_memory_for_file_output_repository_documents() -> Option<RepositoryDocumentsOut> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_get_by_id_output_origin() -> Option<MemoryGetByIdOutputOrigin> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_check_flags() -> Option<Vec<CheckFlagOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_get_by_id_output_verdict() -> Option<MemoryGetByIdOutputVerdict> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -103703,6 +104256,12 @@ fn default_memory_get_by_id_output_upstream_changes() -> Vec<UpstreamChange> {
 }
 fn default_memory_get_by_id_output_upstream_changes_more() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_get_by_id_output_quote() -> Option<QuoteOut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_get_by_id_output_source_gone() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_memory_health_output_harmed_ever() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -104015,6 +104574,12 @@ fn default_inspect_view_first_updated_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_inspect_view_last_updated_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_inspect_row_origin() -> Option<InspectRowOrigin> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_inspect_row_check_flags() -> Option<Vec<CheckFlagOut>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_inspect_row_content_sha256() -> String {
@@ -104843,6 +105408,12 @@ fn default_memory_reindex_output_next_cursor() -> Option<String> {
 fn default_memory_reject_output_rejected_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_related_hit_origin() -> Option<MemoryRelatedHitOrigin> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_related_hit_check_flags() -> Option<Vec<CheckFlagOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_related_output_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -105006,6 +105577,12 @@ fn default_memory_set_from_messages_output_llm_cache_hits() -> Integer {
 fn default_memory_set_from_messages_output_llm_cache_misses() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_stack_entry_origin() -> Option<StackEntryOrigin> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_stack_entry_check_flags() -> Option<Vec<CheckFlagOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_stack_entry_use_guidance() -> Option<UseGuidance> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -105071,6 +105648,12 @@ fn default_memory_sweep_expired_output_sample() -> Vec<std::collections::HashMap
 }
 fn default_memory_sweep_expired_output_failures() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_timeline_entry_origin() -> Option<MemoryTimelineEntryOrigin> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_timeline_entry_check_flags() -> Option<Vec<CheckFlagOut>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_timeline_entry_valid_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -106121,6 +106704,15 @@ fn default_worklist_kind_capped() -> bool {
 fn default_worklist_kind_groups_total() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_worklist_item_origin() -> Option<WorklistItemOrigin> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_item_check_flags() -> Option<Vec<CheckFlagOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_item_memory_type() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_worklist_item_verified_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -106652,6 +107244,12 @@ fn default_question_ask_output_inbox() -> String {
 }
 fn default_question_ask_output_addressed_to() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_question_precedent_origin() -> Option<QuestionPrecedentOrigin> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_question_precedent_check_flags() -> Option<Vec<CheckFlagOut>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_question_precedent_scenario() -> String {
     serde_json::from_str("\"\"").expect("schema default")

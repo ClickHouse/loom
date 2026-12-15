@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from server.cli._ch import OrgFree, connect_code_plane, connect_declared, reads, writes
-from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg
+from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg, code_command
 
 if TYPE_CHECKING:
     from server.observability.cost_accumulator import _Accumulator
@@ -79,8 +79,14 @@ async def _init(args: argparse.Namespace) -> int:
     await repo.set_state(org, ns, "repo_branch", cfg.git_branch)
     print(f"seeded code_index_state for ({org}, {ns})")
     await _register_after_init(cfg)
-    print("next: loom code backfill --embed   (or --phase index, then --phase embed)")
+    print(next_line(args))
     return 0
+
+
+def next_line(args: argparse.Namespace) -> str:
+    """What `loom code init` names to run next, on the code namespace it was given."""
+    backfill = code_command(args, "backfill", "--embed")
+    return f"next: {backfill}   (or --phase index, then --phase embed)"
 
 
 async def _export_pairs(args: argparse.Namespace) -> int:

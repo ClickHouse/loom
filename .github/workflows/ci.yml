@@ -1234,6 +1234,7 @@ jobs:
           tests/integration/test_run_presence_leakage.py
           tests/integration/test_decision_provenance.py
           tests/integration/test_questions.py
+          tests/integration/test_cli_questions.py
           tests/integration/test_run_retract_credit.py
           tests/integration/test_mcp_session_run_scope.py
           tests/integration/test_read_receipts_narrowed_token.py
@@ -1614,6 +1615,7 @@ jobs:
           tests/integration/test_decision_lineage.py
           tests/integration/test_decision_lineage_survivors.py
           tests/integration/test_decision_purge.py
+          tests/integration/test_decision_origin.py
           tests/integration/test_knowledge_pg_datasets.py
           tests/integration/test_knowledge_pg_jobs.py
           tests/integration/test_knowledge.py
