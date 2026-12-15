@@ -6087,7 +6087,38 @@ full stop covers it.
      window. Nothing new is stored, so a rollback leaves nothing behind and no erasure is
      affected. The mixed-version gate does not check this rule.
 
-316. **An MCP request's `id` is bounded by N only** (`POST /mcp`; no migration, no stored
+316. **A JVM-tier SCIP delta is `delta_version` 3** (producer `scip-jvm`, watermark
+     `scip_commit_jvm`, written by `scripts/scip_harness/run_jvm_delta.sh`; no
+     migration). N's `code_scip_apply` applies versions 1 to 3 and moves the watermark
+     of the tier the batch's producer names. N fails a batch whose producer maps to
+     `scip_commit_jvm` and that names no `indexed_at` before it writes a row, while N-1
+     applies a version 1 or 2 batch under `scip-java` as C++ rows that move
+     `scip_commit`: during the upgrade, the replica that picks such a batch decides
+     which. A delta file that a worker or
+     `scip-full --apply-delta` reads applies as the reader's own tier, so it stays at
+     versions 1 and 2. N-1 applies versions 1 and 2 only and maps a
+     producer it does not know to the C++ tier, so it fails a version-3 batch
+     (`unsupported delta_version 3`) and moves no watermark, instead of applying the
+     upload as C++ rows and advancing `scip_commit`; a rollback past N does the same.
+     The harness reads the failed batch from `code.scip_status` and exits nonzero, so
+     the window is uploaded again by its next run; `loom code scip-retry <batch_id>`
+     applies the failed batch once N runs the workers, as long as no later JVM batch has
+     applied. N-1 neither reads nor writes `scip_commit_jvm` or `scip_stale:jvm:` marks.
+     Its `scip_stale_paths` reads the JVM tier's `.java` and `.scala` compiler rows
+     against `scip_commit`: in a namespace with both a C++ tier and a JVM tier, a Java or
+     Scala file the fast tier rewrote reads as current once the C++ watermark passes
+     its file row, so N-1 serves that file's older JVM edges as current; in a
+     JVM-only namespace `scip_commit` is unset and those rows read as stale. N appends
+     `scip_commit_jvm` to the counts fingerprint only once it is set, so the builds agree
+     on the shared `coverage` row of every namespace without a JVM tier; in one with a
+     JVM tier each build computes and publishes that row again after the other
+     publishes it, once per counts fingerprint while both serve the namespace.
+     It still reports a failing `tier_health:jvm` record, which
+     `loom code entry-lock --tier jvm` on N writes, in `code_tier_failing` with a lag
+     of -1, but its status and gauges list no JVM tier, and it neither writes nor
+     forgets the record. The mixed-version gate does not check this rule.
+
+317. **An MCP request's `id` is bounded by N only** (`POST /mcp`; no migration, no stored
      form): N answers invalid request `-32600` under the id `loom-transport`, and runs
      nothing, for a request whose `id` is not a string of at most 4,096 bytes as JSON
      that is valid UTF-8 or an integer of at most 128 bits; N-1 serves such a request

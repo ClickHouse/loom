@@ -3,10 +3,11 @@
 Each compiler-tier producer keeps its own watermark in `code_index_state`
 (`watermark_key_for` in code_scip_apply: scip-clang advances `scip_commit`,
 scip-typescript `scip_commit_ts`, scip-go `scip_commit_go`, scip-python
-`scip_commit_py`). Reading the C++ and Python keys by name would make a TypeScript or Go
-repository report a tier it does not run and hide the one it does. This table is the one
-place that says, per producer, which key to read, what to call it and which workers move
-it; the status handler and the UI's Health tab read it.
+`scip_commit_py`, the JVM harness's uploads `scip_commit_jvm`). Reading the C++ and
+Python keys by name would make a TypeScript or Go repository report a tier it does not
+run and hide the one it does. This table is the one place that says, per producer, which
+key to read, what to call it and which workers move it; the status handler and the UI's
+Health tab read it.
 """
 
 from __future__ import annotations
@@ -59,6 +60,15 @@ TIERS: tuple[TierSpec, ...] = (
         ("code_scip_py_delta", "code_scip_apply"),
         "Per-merge delta in the tier's working tree; a first run indexes the tree.",
     ),
+    TierSpec(
+        "jvm",
+        "scip-java",
+        "Java / Scala",
+        "scip_commit_jvm",
+        ("code_scip_apply",),
+        "Uploaded through code.scip_ingest by scripts/scip_harness/run_jvm_delta.sh, one "
+        "delta a window over every Maven module; no worker of this deployment builds it.",
+    ),
 )
 WATERMARK_KEYS: tuple[str, ...] = tuple(t.watermark_key for t in TIERS)
 
@@ -84,6 +94,7 @@ SUFFIXES: dict[str, tuple[str, ...]] = {
     "typescript": (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"),
     "go": (".go",),
     "python": (".py", ".pyi"),
+    "jvm": (".java", ".scala"),
 }
 
 

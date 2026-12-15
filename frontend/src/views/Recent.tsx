@@ -12,14 +12,15 @@ import {
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
+import { MemoryReadScope } from "../components/MemoryReadScope";
 import { Select } from "@clickhouse/click-ui/Select";
 import {
   getMemory,
   pinMemory,
   restoreMemory,
-  conflictKeys as fetchConflictKeys,
   isAuthDisabled,
   storedToken,
+  type Identity,
   type MemoryListEntry,
 } from "../api";
 import { useStore, useIdentity } from "../lib/state";
@@ -57,7 +58,7 @@ import { canCall } from "../lib/canCall";
 import { parseSearchQuery, type SearchQuery, namesWriter, rowIdOf, toggleQueryToken } from "../lib/memoriesSearch";
 import { inFile } from "../lib/instructionRefs";
 import { factScopeOf } from "../lib/factScope";
-import { narrowedToken } from "./assistant/tokenScope";
+import { narrowedToken } from "../lib/readScope";
 import { oneOf } from "../lib/oneOf";
 import { isPublicationPending } from "../lib/errors";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
@@ -159,9 +160,28 @@ export function Recent() {
   const [time, setTime] = usePastTime();
   // `?changed_since=` shows what changed after that record time in place of a list.
   const changedSince = useUrlParam(CHANGED_SINCE);
-  if (changedSince) return <MemoriesChanged since={changedSince} />;
-  if (timeChosen(time)) return <MemoriesAtTime time={time} onTime={setTime} />;
-  return <MemoryList onTime={setTime} />;
+  return (
+    <MemoryReadScope active="memories">
+      {(listIdentity, fields) => {
+        if (changedSince) {
+          return (
+            <MemoriesChanged identity={listIdentity} since={changedSince}>
+              {fields}
+            </MemoriesChanged>
+          );
+        }
+        return timeChosen(time) ? (
+          <MemoriesAtTime identity={listIdentity} time={time} onTime={setTime}>
+            {fields}
+          </MemoriesAtTime>
+        ) : (
+          <MemoryList listIdentity={listIdentity} onTime={setTime}>
+            {fields}
+          </MemoryList>
+        );
+      }}
+    </MemoryReadScope>
+  );
 }
 
 /** Opens the assistant on its starters, nothing asked; while an answer streams the panel
@@ -188,7 +208,15 @@ function InsightsButton() {
   );
 }
 
-function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
+function MemoryList({
+  listIdentity,
+  onTime,
+  children,
+}: {
+  listIdentity: Identity;
+  onTime: (next: PastTime) => void;
+  children?: ReactNode;
+}) {
   const identity = useIdentity();
   // The two time fields wait behind the toolbar's button, so the first memory keeps its place.
   const [timeOpen, setTimeOpen] = useState(false);
@@ -209,7 +237,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   // refuses to a token narrowed to one user or session: Change, Expire and Delete stay in
   // the selection, unavailable with why. The drawer's Delete, its expiry, its tags and its
   // lock are open to such a token.
-  const narrowedCaller = narrowedToken(storedToken());
+  const narrowedCaller = !!whoami?.read_scope || narrowedToken(storedToken());
   const restoreReason = why("memory.restore");
   // Expire by filter stays in view for a role that cannot call it, unavailable with why.
   const expireReason = why("memory.apply");
@@ -233,9 +261,8 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   // Re-fetch the current page after a local mutation (bump drives the fetch
   // effect below), instead of reloading a fixed slice that ignores pagination.
   const bumpMemoriesVersion = useStore((s) => s.bumpMemoriesVersion);
-  // The "Out of date" chip, read for every role that reads the list and again after each
-  // memory write. On, the list shows the out-of-date memories in place of the browse.
-  const outOfDate = useOutOfDate(identity, why("memory.health") === null, memoriesVersion);
+  // The "Out of date" chip needs a namespace-wide report, even for one user's list.
+  const outOfDate = useOutOfDate(identity, !narrowedCaller && why("memory.health") === null, memoriesVersion);
   const [outOfDateOn, setOutOfDateOn] = useState(false);
   const outOfDateHealth = outOfDateOn && outOfDate && !outOfDate.view.disabled ? outOfDate.health : null;
   const outOfDateShown = outOfDateHealth !== null;
@@ -269,7 +296,6 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   // Zero-indexed page into the recency-ordered namespace list.
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = usePageSize("memories");
-  const [conflictKeys, setConflictKeys] = useState<Set<string>>(new Set());
   const [addOpen, setAddOpen] = useState(false);
   // A reason that appears while it is open closes it, so nothing is sent below the gate.
   useEffect(() => {
@@ -277,7 +303,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   }, [addReason]);
   const [membersOpen, setMembersOpen] = useState(false);
   const [query, setQuery] = useState("");
-  // Another namespace's conflict keys and agents are not this one's: they go during render,
+  // Another namespace's agents are not this one's: they go during render,
   // before the new namespace's first read or paint can use them (useMemorySearch drops its
   // results the same way). An open bulk expire closes with them: its preview was of the
   // namespace the page has left, and its write would go to this one.
@@ -285,7 +311,6 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   const [stateFor, setStateFor] = useState(namespaceKey);
   if (stateFor !== namespaceKey) {
     setStateFor(namespaceKey);
-    setConflictKeys(new Set());
     setAgentFilter(null);
     setSeenAgents([]);
     setExpireOpen(false);
@@ -393,7 +418,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     truncated,
     serverMatches,
     statusServed,
-    newKeys,
+    newRows,
     bulkValues,
     refreshing,
     entriesAt,
@@ -402,7 +427,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     listedIn,
     retry,
   } = useMemoryListRead({
-    identity,
+    identity: listIdentity,
     filter: listFilter,
     filtered: listFiltered,
     page,
@@ -420,18 +445,12 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   const authOff = isAuthDisabled();
   const onboarding = useOnboarding(whoami?.subject ?? "", namespaceKey);
   const plainRead =
-    entries !== null &&
-    listedIn === namespaceKey &&
-    filterRead &&
-    !filterPending &&
-    !loadError &&
-    page === 0 &&
-    !listFiltered &&
-    !showDeleted;
-  const memoryTotal = plainRead ? (browsedTotal ?? entries.length) : null;
+    entries !== null && listedIn === namespaceKey && filterRead && !loadError && !listFiltered && !showDeleted;
+  const firstPage = plainRead && !filterPending && page === 0;
+  const memoryTotal = firstPage ? (browsedTotal ?? entries.length) : null;
   const readEmpty = memoryTotal === 0;
   const agentSeen =
-    plainRead && entries.some((e) => !!e.agent && e.agent !== DASHBOARD_AGENT && !SENTINEL_AGENTS.has(e.agent));
+    firstPage && entries.some((e) => !!e.agent && e.agent !== DASHBOARD_AGENT && !SENTINEL_AGENTS.has(e.agent));
   const isNew = shouldShowGettingStarted({ mine, memoryTotal, authOff });
   const { start } = onboarding;
   useEffect(() => {
@@ -473,34 +492,10 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     reviewFilter,
     markerMissing,
     retry: retrySearch,
-  } = useMemorySearch(identity, rawQuery, searchFilter, entries, memoriesVersion, reviewedOnly);
+  } = useMemorySearch(listIdentity, rawQuery, searchFilter, entries, memoriesVersion, reviewedOnly);
   // The filter runs on a search: with none typed the choice shows no row.
   const reviewedUnsearched = reviewedOnly && rawQuery.trim().length < 2;
-  // Fetch conflicts once per identity change; cards consult this set to
-  // flag rows that need review. One namespace-wide read beats N per-card calls.
-  // Only when the role here is known to allow it: an unknown role sends nothing and the
-  // cards simply carry no conflict chip, instead of a token-only viewer drawing an
-  // AUTH_INSUFFICIENT per Memories load from this read.
   const conflictsReadable = canCall("conflicts.list", role, whoami);
-  useEffect(() => {
-    // A role here that cannot read conflicts, or a failed read, shows no chip (never
-    // another namespace's).
-    setConflictKeys(new Set());
-    if (!conflictsReadable) return;
-    let cancelled = false;
-    // The chips need the keys, not 500 rows with values.
-    fetchConflictKeys({ org: identity.org, namespace: identity.namespace })
-      .then((keys) => {
-        if (cancelled) return;
-        setConflictKeys(new Set(keys));
-      })
-      .catch(() => {
-        /* leave empty — cards just won't show the chip */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [identity.org, identity.namespace, conflictsReadable]);
 
   const flatList = useMemo(() => {
     // Under "Verified by another person" the rows are a filtered search's hits and nothing
@@ -770,8 +765,15 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   // The namespace is empty only when the read worked and no filter narrowed it; a filter
   // that matches nothing keeps the toolbar and says so below.
   const failed = entries !== null && entries.length === 0 && !!loadError;
+  const hiddenProfiles = plainRead && !searchActive ? entriesAt.hiddenProfiles : 0;
   const emptyNamespace =
-    entries !== null && entries.length === 0 && !loadError && !listFiltered && !filterPending && !showDeleted;
+    entries !== null &&
+    entries.length === 0 &&
+    !browsedTotal &&
+    !loadError &&
+    !listFiltered &&
+    !filterPending &&
+    !showDeleted;
   // A server a release behind ignored or refused "Applies to: ended": it cannot tell which
   // memories ended.
   const endedUnknown = status === "scope_ended" && filterRead && !filterPending && !statusServed;
@@ -822,8 +824,9 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   // The deleted view is fetched in one shot: the namespace's live total has nothing to do
   // with the deleted count. A filtered list counts its matches.
   const listTotal = showDeleted || listFiltered ? flatList.length : (browsedTotal ?? entries?.length ?? 0);
-  const rangeStart = pageList.length === 0 ? 0 : (showDeleted ? 0 : page * pageSize) + 1;
-  const rangeEnd = (showDeleted ? 0 : page * pageSize) + pageList.length;
+  const pageRows = pageList.length + hiddenProfiles;
+  const rangeStart = pageRows === 0 ? 0 : (showDeleted ? 0 : page * pageSize) + 1;
+  const rangeEnd = (showDeleted ? 0 : page * pageSize) + pageRows;
   // One count, at the end of the toolbar: the range while browsing, the
   // matches for a search or a filter, the last one while a read is in flight, nothing on an
   // error or before the first read.
@@ -974,6 +977,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
         </span>
       </PageHeader>
       <MemoryTabs active="memories" />
+      {children}
 
       <AddMemoryDialog
         open={addOpen}
@@ -1211,6 +1215,13 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
             />
           )}
 
+          {hiddenProfiles > 0 && (
+            <p className="mb-3 text-sm text-text-muted">
+              The total includes {hiddenProfiles} profile {hiddenProfiles === 1 ? "section" : "sections"} hidden on this
+              page.
+            </p>
+          )}
+
           {emptyNamespace && !checklist && (
             <ListState
               kind="empty"
@@ -1308,6 +1319,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
           {entries !== null &&
             !failed &&
             !emptyNamespace &&
+            !hiddenProfiles &&
             !reviewedOnly &&
             !markerMissing &&
             !endedUnknown &&
@@ -1364,8 +1376,8 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
                 {day && <SectionHeading level={2} label={day} count={items.length} />}
                 <div className={`space-y-2 ${day ? "mt-2" : ""}`}>
                   {items.map((e) => {
-                    const isNew = newKeys.has(e.memory_key);
                     const rowId = rowIdOf(identity.namespace, e);
+                    const isNew = newRows.has(rowId);
                     const isSelected = selected.has(rowId);
                     const isTombstoned = !!e.tombstoned_at;
                     // The open row is the one opened, not another row of its key.
@@ -1373,9 +1385,10 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
                       inspectedKey === e.memory_key &&
                       (e.namespace || identity.namespace) === (inspectedScope?.namespace || identity.namespace) &&
                       (!inspectedAgent || inspectedAgent === "*" || inspectedAgent === e.agent) &&
-                      (!inspectedOwner ||
-                        (inspectedOwner.user_id === (e.user_id || "-") &&
-                          inspectedOwner.session_id === (e.session_id || "-")));
+                      (inspectedOwner
+                        ? inspectedOwner.user_id === (e.user_id || "-") &&
+                          inspectedOwner.session_id === (e.session_id || "-")
+                        : inspectedAgent !== "-" || !namesWriter(e));
                     return (
                       <ListRow
                         key={rowId}
@@ -1403,9 +1416,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
                       >
                         <MemoryCard
                           embedded
-                          // A ranked preview is judged by its own status, as the Conflicted filter
-                          // judges it: the key set also holds another writer's conflict on the key.
-                          hasConflict={searchActive ? e.status === "conflicted" : conflictKeys.has(e.memory_key)}
+                          hasConflict={(searchActive || conflictsReadable) && e.status === "conflicted"}
                           identity={identity}
                           entry={e}
                           value={e.value !== undefined ? e.value : bulkValues.get(rowId)}
@@ -1469,7 +1480,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
               busy={refreshing}
               resetKey={String(pagedFor.scope)}
               pageSize={pageSize}
-              shown={(listFiltered && filterRead) || (!listFiltered && browsedCurrent) ? pageList.length : 0}
+              shown={(listFiltered && filterRead) || (!listFiltered && browsedCurrent) ? pageRows : 0}
               total={listFiltered ? (filterRead ? listTotal : undefined) : browsedTotal}
               // A tag, agent or server-filtered status read the server cut short holds its newest
               // matches, not every one. Verified is kept among the rows read, which the note under
