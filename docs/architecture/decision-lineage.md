@@ -399,7 +399,8 @@ of its keys a caller follows:
   cut inside one insert's run of equal versions resumes after the last key read.
 - `lapsed_since` reads by range the keys whose live rows' `expires_at`, `valid_to` or
   `invalid_at` falls in a window, and the next such time after it: nothing writes a row
-  when a stated end or an invalidation passes, so no version marks it.
+  when a stated end or an invalidation passes, so no version marks it. An expiry that
+  demotes the row is no lapse, since the row stays served.
 
 ## Storage and rolling upgrades
 

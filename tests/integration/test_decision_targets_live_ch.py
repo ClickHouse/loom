@@ -393,6 +393,10 @@ async def test_lapses_since_reads_a_passed_valid_to_with_no_write(org: str) -> N
     await _set_columns(org, d1, valid_to=t1)
     await _set_columns(org, d2, invalid_at=t2)
     await _set_columns(org, d3, expires_at=t3)
+    # An expiry that demotes keeps the row served: neither in the window nor ahead of it.
+    for n, at in ((1, t1), (2, t3 - timedelta(minutes=10))):
+        demoted = await _record(org, f"Pager rotation {n} {tag}")
+        await _set_columns(org, demoted, expires_at=at, on_expire="demote")
     await handle_memory_set(
         MemorySetInput(org=org, namespace=NS, agent=AGENT, memory_key="fact/freeze", value="on")
     )

@@ -310,19 +310,23 @@ _DECISION_RECORD_CHANGES_SQL = """
 # so its lapse changes no key's state.
 _LIVE_ROW = f"tombstoned_at IS NULL AND {served_status_sql()}"
 
+# An expiry that demotes the row keeps it served (`upstream._ends`), so it is no lapse.
+_LAPSING_EXPIRY = "if(on_expire != 'demote', expires_at, NULL)"
+
 # The decision keys of a namespace whose live rows lapse (expiry, stated end or
 # invalidation) after the cursor ({at}, {after}) and before {until}: each key once, at its
 # first such lapse, oldest first with the key as tiebreak, so a read cut by the limit
 # resumes after its last (lapse, key). PREWHERE reads the namespace's decision granules
 # (`memory_type`, which the `type_skip` index prunes) and the three lapse columns;
-# `memory_key` and the state columns only in the granules holding a lapse in the window.
-# No FINAL: an older version's lapse names a key whose state then reads unchanged.
-# Nothing writes a row when `valid_to` or `invalid_at` passes (the expiry worker acts on
-# `expires_at` only), so this read, not the version history, finds those lapses.
+# `memory_key` and the state columns, `on_expire` among them, only in the granules holding
+# a lapse in the window. No FINAL: an older version's lapse names a key whose state then
+# reads unchanged. Nothing writes a row when `valid_to` or `invalid_at` passes (the expiry
+# worker acts on `expires_at` only), so this read, not the version history, finds those
+# lapses.
 _DECISION_LAPSES_SQL = f"""
         SELECT memory_key, min(t) AS first
         FROM (
-            SELECT memory_key, arrayJoin([expires_at, valid_to, invalid_at]) AS t
+            SELECT memory_key, arrayJoin([{_LAPSING_EXPIRY}, valid_to, invalid_at]) AS t
             FROM loom.memory
             PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND memory_type = {{schema:String}}
@@ -341,7 +345,7 @@ _DECISION_LAPSES_SQL = f"""
 # FINAL, as above: an older version's lapse makes a caller look once for nothing). Each
 # column is NULL when no row has one.
 _DECISION_LAPSE_AHEAD_SQL = f"""
-        SELECT minIf(expires_at, expires_at >= {{until:DateTime}}) AS e,
+        SELECT minIf({_LAPSING_EXPIRY}, expires_at >= {{until:DateTime}}) AS e,
                minIf(valid_to, valid_to >= {{until:DateTime}}) AS v,
                minIf(invalid_at, invalid_at >= {{until:DateTime}}) AS i
         FROM loom.memory
