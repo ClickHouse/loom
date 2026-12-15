@@ -69,6 +69,7 @@ def test_an_admin_reads_the_matter_the_placer_and_the_date(held: HoldsWorld) -> 
     )
     assert "release" not in e.message.lower()
     assert e.extra == {
+        "namespace": NS,
         "source_uri": "docs://a/1",
         "held": ["docs://a/1"],
         "held_count": 1,
@@ -281,7 +282,12 @@ def test_the_funnel_refuses_a_held_tombstone_by_head_tags(
                 over={},
             )
         )
-    assert e.value.extra == {"source_uri": "docs://a/1", "held": ["docs://a/1"], "held_count": 1}
+    assert e.value.extra == {
+        "namespace": NS,
+        "source_uri": "docs://a/1",
+        "held": ["docs://a/1"],
+        "held_count": 1,
+    }
     assert "hold_ids" not in e.value.extra
     assert no_publish == []
 
@@ -579,7 +585,8 @@ async def test_a_move_with_one_held_document_moves_nothing(
     held.seed(4, ("document", "doc://2"), ns="src")
     with pytest.raises(LegalHoldError) as e:
         await run_move(uris=uris)
-    assert e.value.extra["held"] == ["doc://2"]
+    assert e.value.extra["held"] == ["doc://2"] and e.value.extra["namespace"] == "src"
+    assert "moved" not in e.value.extra  # refused before anything moved
     assert store["copied"] == [] and store["deleted"] == []
 
 
@@ -594,10 +601,60 @@ async def test_a_hold_placed_before_the_moves_delete_takes_its_copy_back(
         raise error("held")
 
     monkeypatch.setattr(move, "_delete_source", refused)
-    with pytest.raises(error):
+    with pytest.raises(error) as e:
         await run_move()
     assert store["copied"] == [MOVED] and store["taken_back"] == [MOVED]
-    assert store["deleted"] == []
+    assert store["deleted"] == [] and e.value.extra["moved"] == []
+    if error is HoldsUnreadableError:  # the funnel words a delete; the move answers a move
+        assert e.value.message == unreadable_message("move")
+
+
+# The funnel's refusals of a tombstone, as `documents._refuse_held_in` words them.
+FUNNEL = {
+    LegalHoldError: lambda uri: LegalHoldError(
+        "A namespace admin has preserved this document, so it can't be deleted or moved now.",
+        namespace="src",
+        source_uri=uri,
+        held=[uri],
+        held_count=1,
+    ),
+    HoldsUnreadableError: lambda uri: HoldsUnreadableError(unreadable_message("delete")),
+}
+
+
+@pytest.mark.parametrize("error", list(FUNNEL))
+async def test_a_refusal_under_one_documents_claims_says_the_others_moved(
+    held: HoldsWorld,
+    store: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    error: type[LegalHoldError | HoldsUnreadableError],
+) -> None:
+    uris = [MOVED, "doc://2", "doc://3"]
+    store["src"].update({u: move_doc("src", u, title=f"Plan {u[-1]}") for u in uris[1:]})
+
+    async def refused_one(doc: DocumentRow) -> None:
+        if doc.source_uri == "doc://2":
+            raise FUNNEL[error](doc.source_uri)
+        store["deleted"].append(doc.source_uri)
+
+    monkeypatch.setattr(move, "_delete_source", refused_one)
+    with pytest.raises(error) as e:
+        await run_move(uris=uris)
+    # Only doc://2 stays, its copy taken back; the call's other documents moved.
+    assert set(store["deleted"]) == {MOVED, "doc://3"} and store["taken_back"] == ["doc://2"]
+    assert e.value.extra["moved"] == [MOVED, "doc://3"]
+    said = "'Plan 2' was not moved; the call moved 2 of its 3 documents."
+    if error is LegalHoldError:
+        assert e.value.message == (
+            f"{said} A namespace admin has preserved this document, so it can't be deleted or "
+            "moved now."
+        )
+        assert e.value.extra["held"] == ["doc://2"] and e.value.extra["namespace"] == "src"
+    else:
+        assert e.value.message == (
+            f"Loom couldn't check legal holds, so {said} Try again in a minute."
+        )
+        assert e.value.extra["source_uri"] == "doc://2"
 
 
 DELETED_AT = datetime(2026, 12, 4, 10)
@@ -618,7 +675,7 @@ async def test_a_move_over_a_held_deleted_document_that_drops_its_tag_moves_noth
 ) -> None:
     with pytest.raises(LegalHoldError) as e:
         await run_move()
-    assert e.value.extra["held"] == [MOVED]
+    assert e.value.extra["held"] == [MOVED] and e.value.extra["namespace"] == "dst"
     assert e.value.message == (
         "The deleted document 'Old plan' at this address in dst is on legal hold H-5 "
         "(Matter 2026-14), placed by ana@acme.com on 2026-12-03, so a document moved over it "
@@ -684,6 +741,22 @@ async def test_a_hold_placed_on_the_deleted_document_there_refuses_under_the_cla
         await run_move()
     assert e.value.message.startswith("The deleted document 'Old plan' at this address in dst")
     assert store["copied"] == [] and store["deleted"] == []
+
+
+async def test_a_hold_placed_there_meanwhile_refuses_that_document_alone(
+    held_there: HoldsWorld, store: dict[str, Any]
+) -> None:
+    held_there.rows.clear()  # the call's check reads no hold
+    store["on_claim"] = lambda: held_there.seed(5, ("source", "a"), ns="dst")
+    store["src"]["doc://2"] = move_doc("src", "doc://2")
+    with pytest.raises(LegalHoldError) as e:
+        await run_move(uris=[MOVED, "doc://2"])
+    assert e.value.message.startswith(
+        "'A' was not moved; the call moved 1 of its 2 documents. The deleted document "
+        "'Old plan' at this address in dst is on legal hold H-5"
+    )
+    assert e.value.extra["moved"] == ["doc://2"] and e.value.extra["namespace"] == "dst"
+    assert store["deleted"] == ["doc://2"]
 
 
 # ---- a restore's undo ----

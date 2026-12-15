@@ -12,7 +12,7 @@ import time
 import uuid
 from dataclasses import dataclass, replace
 from datetime import UTC
-from typing import Any, Literal, TypeGuard
+from typing import Any, Literal, NoReturn, TypeGuard
 
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
@@ -145,7 +145,7 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
             to,
             {u: (t, docs[u].tags) for u, t in there.items() if not _live(t)},
             verb="move_over",
-            of=len(uris),
+            named=len(uris),
         )
         # One read of the required regression suites where the documents go, before the
         # first is moved: one held document refuses the call, and nothing moves. A
@@ -165,7 +165,7 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
         slots = asyncio.Semaphore(_AT_ONCE)
 
         reasons: dict[str, MoveReason] = {}
-        failures: list[Exception] = []
+        failures: list[tuple[str, Exception]] = []
         # Each source is added the moment its tombstone is in, under its claims: what
         # follows (their release, the table cleanup) may be cancelled.
         moved: set[str] = set()
@@ -175,7 +175,7 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
                 try:
                     reasons[uri] = await _move(docs.get(uri), to, started, moved, admission)
                 except Exception as e:  # noqa: BLE001 — raised below, after the others
-                    failures.append(e)
+                    failures.append((uri, e))
 
         try:
             await asyncio.gather(*(one(u) for u in uris))
@@ -183,9 +183,7 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
             # A cancel of the request too: the moves that were made are audited.
             await _audit_moved(input, to, [u for u in uris if u in moved])
     if failures:
-        for e in failures[1:]:
-            log.warning("knowledge.move: another source failed too", exc_info=e)
-        raise failures[0]
+        _raise_first(failures, docs, uris, moved)
     return KnowledgeMoveOutput(
         found=True,
         to_namespace=to,
@@ -198,6 +196,24 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
             for u in uris
         ],
     )
+
+
+def _raise_first(
+    failures: list[tuple[str, Exception]],
+    docs: dict[str, DocumentRow],
+    uris: list[str],
+    moved: set[str],
+) -> NoReturn:
+    """Raise the call's first failure; the others are logged. A hold refusal here was met
+    under one document's claims, by a hold placed, or the holds unread, since the call's
+    check: it refused that document alone, and its words say what the call moved."""
+    for _, e in failures[1:]:
+        log.warning("knowledge.move: another source failed too", exc_info=e)
+    uri, first = failures[0]
+    if isinstance(first, LegalHoldError | HoldsUnreadableError):
+        went = [u for u in uris if u in moved]
+        raise legal_holds.refused_in_move(first, docs[uri], named=len(uris), moved=went) from first
+    raise first
 
 
 async def _rows_there(org: str, dst: str, docs: list[DocumentRow]) -> dict[str, DocumentRow]:
@@ -595,8 +611,9 @@ async def _delete_and_record(
     went (`arrival`) and of its tombstone, once the move stands."""
     try:
         deleted = await _delete_source(doc)
-    # Refused under the Postgres authority, or a legal hold placed since the call's check
-    # (the store refuses its tombstone): not deleted, and its copy is taken back.
+    # Refused under the Postgres authority, or by a legal hold placed, or the holds unread,
+    # since the call's check (the store refuses its tombstone): not deleted, and its copy
+    # is taken back. The call's other documents still move (`_raise_first`).
     except (HeadMoved, DocumentErased, LegalHoldError, HoldsUnreadableError):
         if copy is not None:
             await _remove_copy(copy)

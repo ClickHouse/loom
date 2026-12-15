@@ -500,7 +500,7 @@ module ClickHouse
       CODE = "HIGH_SENSITIVITY_PROMOTION_REFUSED"
     end
 
-    # `HOLDS_UNREADABLE`: HTTP 503. 503 — the namespace's legal holds could not be read, so every document of it is held: nothing was changed.
+    # `HOLDS_UNREADABLE`: HTTP 503. 503 — the namespace's legal holds could not be read, so every document of it is held: nothing was changed, unless a move met it under one document's claims: that document stays, and every other…
     class HoldsUnreadable < Error
       CODE = "HOLDS_UNREADABLE"
     end

@@ -4446,7 +4446,7 @@ document:
   An ingest job whose publish would drop it fails with `error_code` `legal_hold`. A
   `knowledge.move` whose copy would replace a held deleted document at the same address
   in the destination without that document's `source:<name>` tags answers 423 too, and
-  its message names the deleted document and the destination.
+  its message names the deleted document and the destination, as `detail.namespace` does.
 - A sync leaves a held document that is gone from its source as it is, and a removed
   source's retirement skips held documents.
 - An interrupted `knowledge.restore` of a held document stays restored.
@@ -4454,6 +4454,11 @@ document:
 When the holds can't be read, these calls answer 503 `HOLDS_UNREADABLE` and change
 nothing. A namespace admin's refusal names the holds; anyone else's says a namespace admin
 preserves the document.
+
+A move checks again under each document's claims. A hold placed while it runs, or holds
+it can't read then, refuses that document alone: the call answers 423 or 503 for it, its
+words count what moved, and every other document it moved stays moved, named in
+`detail.moved`.
 
 ## Collection document counts
 

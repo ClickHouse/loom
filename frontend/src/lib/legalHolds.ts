@@ -225,28 +225,41 @@ export interface HoldRefusal {
   holdId: string | null;
   /** Every held address of the call. */
   held: string[];
+  /** What the refused call moved anyway: a move refused under one document's claims, by a
+   *  hold placed or the holds unread while it ran, moves its other documents. */
+  moved: string[];
 }
 
 const DONE: Record<HoldAction, string> = { delete: "deleted", move: "moved", edit: "saved" };
 
-export function holdErrorCopy(err: unknown, action: HoldAction, total = 1): HoldRefusal | null {
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : []);
+
+/** `total`, the documents the page sent; `namespace`, the one they are in. */
+export function holdErrorCopy(err: unknown, action: HoldAction, total = 1, namespace?: string): HoldRefusal | null {
   if (!(err instanceof ApiError)) return null;
+  if (err.code !== "HOLDS_UNREADABLE" && err.code !== "LEGAL_HOLD") return null;
+  // A refusal under one document's claims names what the call moved, and its words say so.
+  const underClaims = Array.isArray(err.detail.moved);
+  const moved = strings(err.detail.moved);
   if (err.code === "HOLDS_UNREADABLE") {
-    return {
-      text: `Loom couldn't check legal holds, so nothing was ${DONE[action]}. Try again in a minute.`,
-      holdId: null,
-      held: [],
-    };
+    const text = underClaims
+      ? err.serverMessage
+      : `Loom couldn't check legal holds, so nothing was ${DONE[action]}. Try again in a minute.`;
+    return { text, holdId: null, held: [], moved };
   }
-  if (err.code !== "LEGAL_HOLD") return null;
-  const ids = Array.isArray(err.detail.hold_ids) ? err.detail.hold_ids.map(String) : [];
-  const held = Array.isArray(err.detail.held) ? err.detail.held.map(String) : [];
+  const ids = strings(err.detail.hold_ids);
+  const held = strings(err.detail.held);
   const count = typeof err.detail.held_count === "number" ? err.detail.held_count : held.length;
-  if (total <= 1) return { text: err.serverMessage, holdId: ids[0] ?? null, held };
+  // Documents of another namespace (a move's copy over a held deleted document where it
+  // goes): the server's words name it, and its hold ids are that namespace's, so no link.
+  const elsewhere = namespace !== undefined && err.detail.namespace !== namespace;
+  if (total <= 1 || underClaims || elsewhere) {
+    return { text: err.serverMessage, holdId: elsewhere ? null : (ids[0] ?? null), held, moved };
+  }
   const verb = action === "move" ? "moved" : "deleted";
   const all = count >= total;
   const lead = all
     ? `All ${plural(total, "document")} are preserved by a namespace admin`
     : `Nothing was ${verb}: ${count.toLocaleString()} of ${total.toLocaleString()} documents ${count === 1 ? "is" : "are"} preserved by a namespace admin`;
-  return { text: `${lead}${ids.length ? ` (${ids.join(", ")})` : ""}.`, holdId: ids[0] ?? null, held };
+  return { text: `${lead}${ids.length ? ` (${ids.join(", ")})` : ""}.`, holdId: ids[0] ?? null, held, moved };
 }

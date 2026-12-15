@@ -61,26 +61,30 @@ tag fails with `error_code` `legal_hold`, worded for any reader of the job's sta
 1. **The ops refuse up front.** `knowledge.delete`, `knowledge.bulk_delete`,
    `knowledge.move` and `knowledge.source.exclude` call `assert_not_held` before they
    write, and answer 423 `LEGAL_HOLD`. A bulk delete or a move with any held document
-   writes nothing, and its `detail.held` names every held address of the call. A
-   namespace admin's refusal names the holds (`detail.hold_ids`); anyone else's names
-   none.
+   writes nothing, and its `detail.held` names every held address of the call, in the
+   namespace `detail.namespace` names (a move's destination for a deleted document
+   there). A namespace admin's refusal names the holds (`detail.hold_ids`); anyone
+   else's names none.
 2. **The funnel refuses every tombstone.** `server/knowledge/store/documents.py`
    `insert_many`, which every document write goes through, reads the holds of each
    namespace it tombstones in and refuses a held address with the same 423. Under the
    Postgres memory authority this runs before the head commits.
 3. **Internal callers keep the document.** The sync's retirement of an absent document,
-   a removed source's retirement, a repository's document retirement, a move's delete
-   of the source copy and the undo of an interrupted restore catch the refusal, log it and
-   leave the document as it is. A restore whose undo is refused that way answers the
-   failure that interrupted it (`PUBLICATION_PENDING` says the restore is committed), never
-   that the restore was taken back.
+   a removed source's retirement, a repository's document retirement and the undo of an
+   interrupted restore catch the refusal, log it and leave the document as it is. A
+   restore whose undo is refused that way answers the failure that interrupted it
+   (`PUBLICATION_PENDING` says the restore is committed), never that the restore was taken
+   back. A move whose delete of the source is refused takes that document's copy back,
+   and its other documents still move: the call answers the refusal for that document
+   alone, worded so, with `detail.moved` naming the documents it moved.
 
 ## Fail closed
 
 When the holds of a namespace can't be read, every document of it is held. The ops answer
-503 `HOLDS_UNREADABLE` with nothing changed; the funnel refuses the tombstone the same
-way; the internal callers keep the document. A namespace with more than 200 active holds,
-which the server never writes, also reads as unreadable.
+503 `HOLDS_UNREADABLE` with nothing changed, except a move that meets it under one
+document's claims, which keeps the other documents it moved (`detail.moved`); the funnel
+refuses the tombstone the same way; the internal callers keep the document. A namespace
+with more than 200 active holds, which the server never writes, also reads as unreadable.
 
 ## Why a hold refuses a table TTL
 
@@ -155,7 +159,8 @@ The namespace erasure's step `legal_holds.release_erased` runs after
   subjects scrubbed, and its older versions are deleted. Its number stays, so it is never
   reused.
 - An active hold outlives the erasure by design: it is marked `erased_at` and kept. When it
-  is released, the release writes it scrubbed and its older versions go.
+  is released, the release writes it scrubbed. Its older versions, with the matter and the
+  subjects, stay until a merge of the table folds them: this release deletes none of them.
 
 Org deletion (`org.delete`) is outside hold scope: it removes held documents and every
 hold with the org's other rows. Preserve what a matter needs (`erasure.export`, the

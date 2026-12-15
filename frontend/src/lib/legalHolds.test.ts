@@ -149,7 +149,46 @@ describe("holdErrorCopy", () => {
 
   it("shows the server's words for one document", () => {
     const copy = holdErrorCopy(held({ hold_ids: ["H-7"], held: ["docs://a"], held_count: 1 }), "delete");
-    expect(copy).toEqual({ text: "server words", holdId: "H-7", held: ["docs://a"] });
+    expect(copy).toEqual({ text: "server words", holdId: "H-7", held: ["docs://a"], moved: [] });
+  });
+
+  it("keeps the server's words for a held deleted document where a move goes", () => {
+    const over = held({ namespace: "dst", hold_ids: ["H-5"], held: ["docs://a"], held_count: 1 }, "names dst");
+    expect(holdErrorCopy(over, "move", 3, "src")).toEqual({
+      text: "names dst",
+      holdId: null,
+      held: ["docs://a"],
+      moved: [],
+    });
+    const own = held({ namespace: "src", hold_ids: ["H-5"], held: ["docs://a"], held_count: 1 });
+    expect(holdErrorCopy(own, "move", 3, "src")?.text).toBe(
+      "Nothing was moved: 1 of 3 documents is preserved by a namespace admin (H-5).",
+    );
+  });
+
+  it("keeps the server's words and what moved for a refusal under one document's claims", () => {
+    const met = held(
+      { namespace: "src", held: ["docs://b"], held_count: 1, moved: ["docs://a", "docs://c"] },
+      "b only",
+    );
+    expect(holdErrorCopy(met, "move", 3, "src")).toEqual({
+      text: "b only",
+      holdId: null,
+      held: ["docs://b"],
+      moved: ["docs://a", "docs://c"],
+    });
+    const unread = new ApiError({
+      status: 503,
+      code: "HOLDS_UNREADABLE",
+      message: "b not moved",
+      detail: { moved: ["docs://a"] },
+    });
+    expect(holdErrorCopy(unread, "move", 3, "src")).toEqual({
+      text: "b not moved",
+      holdId: null,
+      held: [],
+      moved: ["docs://a"],
+    });
   });
 
   it("counts several documents per action", () => {

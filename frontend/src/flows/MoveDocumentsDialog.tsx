@@ -118,16 +118,17 @@ export function MoveDocumentsDialog({
       onClose();
       return;
     }
-    const gone = new Set(moved);
+    const held = holdErrorCopy(r.error, "move", left.length, from);
+    // A call a legal hold refuses before its claims moves nothing; one refused under a
+    // document's claims, by a hold placed or the holds unread while it ran, moves its other
+    // documents, which its words count.
+    const gone = new Set([...moved, ...(held?.moved ?? [])]);
     setLeft(left.filter((u) => !gone.has(u)));
     // A selection sent in several calls may have moved some before the stop.
     const before = moved.length ? ` ${documents(moved.length)} moved before that.` : "";
-    const held = holdErrorCopy(r.error, "move", left.length);
     if (!r.found) {
       setError(`You can no longer add documents to ${target.label}.${before}`);
     } else if (held) {
-      // A call a legal hold refuses before its claims moves nothing; one refused under them,
-      // by a hold placed while it ran, keeps what it moved before.
       setError(`${held.text}${before}`);
     } else {
       // The failed call may have moved some of its own before it failed. The error

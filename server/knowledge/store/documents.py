@@ -1845,6 +1845,7 @@ async def _refuse_held_in(org: str, ns: str, rows: Sequence[DocumentInsertRow]) 
     if hit:
         raise LegalHoldError(
             "A namespace admin has preserved this document, so it can't be deleted or moved now.",
+            namespace=ns,
             source_uri=hit[0],
             held=hit,
             held_count=len(hit),

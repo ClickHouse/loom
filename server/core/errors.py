@@ -909,11 +909,13 @@ class LegalHoldError(LoomServerError):
     source:* tags (knowledge.delete, knowledge.bulk_delete, knowledge.move,
     knowledge.source.exclude, knowledge.add/upsert/bulk_add/update_metadata/ingest, and a
     knowledge.move whose copy would replace a deleted document at its destination).
-    Nothing was written, for any document of the call, unless a hold was placed while a
-    move ran: what it moved before then stays moved. A call over several documents names
-    every held one (`held`, `held_count`); a namespace admin's answer also names the holds
-    (`hold_ids`), anyone else's none. Leave the documents out and call again; a namespace
-    admin releases a hold when its matter closes."""
+    Nothing was written, for any document of the call, unless a move met a hold placed
+    while it ran, under one document's claims: that document stays, and every other
+    document the call moved stays moved (`moved` names them). It names every held
+    document of the call (`held`, `held_count`) and their namespace (`namespace`, a
+    move's destination for a deleted document there); a namespace admin's answer also
+    names the holds (`hold_ids`), anyone else's none. Leave the documents out and call
+    again; a namespace admin releases a hold when its matter closes."""
 
     code = "LEGAL_HOLD"
     status_code = 423
@@ -921,7 +923,9 @@ class LegalHoldError(LoomServerError):
 
 class HoldsUnreadableError(LoomServerError):
     """503 — the namespace's legal holds could not be read, so every document of it is held:
-    nothing was changed. Retry after `retry_after_s`."""
+    nothing was changed, unless a move met it under one document's claims: that document
+    stays, and every other document the call moved stays moved (`moved` names them).
+    Retry after `retry_after_s`."""
 
     code = "HOLDS_UNREADABLE"
     status_code = 503

@@ -212,13 +212,13 @@ async def assert_not_held(
     *,
     verb: str,
     caller_is_admin: bool | None = None,
-    of: int | None = None,
+    named: int | None = None,
 ) -> None:
     """Refuse a call that would delete, move (`verb` 'delete' or 'move') or strip the
     source tags of (`retag`) a held document of `uris`, or move a document over a held
     deleted one at its address in `namespace` without its source tags (`move_over`):
     LegalHoldError naming every held one, worded for a namespace admin (who reads the
-    holds) or anyone else (who reads none) and for the `of` documents the call names
+    holds) or anyone else (who reads none) and for the `named` documents the call names
     (`uris` by default). HoldsUnreadableError, worded by `verb`, when the holds cannot be
     read. None for `caller_is_admin` asks the caller's role only when something is held."""
     message = unreadable_message(verb)  # a verb no caller words fails before any read
@@ -241,7 +241,7 @@ async def assert_not_held(
         if caller_is_admin is not None
         else bool(await authz.row_reach(org, namespace, Role.ADMIN))
     )
-    named = len(uris) if of is None else of
+    named = len(uris) if named is None else named
     if admin and named == 1 and not presence:
         presence = await _titles(org, namespace, uris)
     raise _refusal(verb, namespace, named, uris, hits, holds, presence, admin=admin)
@@ -253,7 +253,7 @@ async def assert_tags_kept(
     writes: Mapping[str, tuple[DocumentRow | None, Sequence[str]]],
     *,
     verb: str = "retag",
-    of: int | None = None,
+    named: int | None = None,
     caller_is_admin: bool | None = None,
 ) -> None:
     """Refuse a write (address -> its prior row, live or deleted, and the tags it writes)
@@ -261,7 +261,7 @@ async def assert_tags_kept(
     documents carrying its tag, so dropping the tag would let the document go
     (`assert_not_held` with `verb`: `retag`, or `move_over` for a move's copies over
     deleted documents). Adding a tag is never refused, and a write that keeps every
-    source tag of its prior row reads nothing. `of`, the documents the call names, is
+    source tag of its prior row reads nothing. `named`, the documents the call names, is
     those of `writes` by default."""
     dropping = [
         uri
@@ -274,7 +274,7 @@ async def assert_tags_kept(
         dropping,
         verb=verb,
         caller_is_admin=caller_is_admin,
-        of=len(writes) if of is None else of,
+        named=len(writes) if named is None else named,
     )
 
 
@@ -288,7 +288,10 @@ async def _titles(org: str, namespace: str, uris: Sequence[str]) -> store.Presen
 
 
 def _title(presence: store.Presence, uri: str) -> str:
-    title = presence.get(uri, (frozenset(), ""))[1] or uri
+    return _cut(presence.get(uri, (frozenset(), ""))[1] or uri)
+
+
+def _cut(title: str) -> str:
     return title if len(title) <= _TITLE_CUT else title[: _TITLE_CUT - 1] + "…"
 
 
@@ -305,7 +308,14 @@ def _refusal(
 ) -> LegalHoldError:
     held = [u for u in uris if u in hits]
     labels = [hold_label(n) for n in sorted({n for u in held for n in hits[u]})]
-    detail: dict[str, Any] = {"source_uri": held[0], "held": held, "held_count": len(held)}
+    # The namespace of the held documents and their holds: a hold id names a hold only
+    # with it, and a move over a held deleted document is refused for its destination.
+    detail: dict[str, Any] = {
+        "namespace": namespace,
+        "source_uri": held[0],
+        "held": held,
+        "held_count": len(held),
+    }
     if admin:
         detail["hold_ids"] = labels
     first = next(h for h in holds if h.hold_no == hits[held[0]][0])
@@ -371,7 +381,8 @@ def _message(verb: str, said: _Said, admin: bool) -> str:
 def _over_message(said: _Said, admin: bool) -> str:
     """The refusal of a move whose copies would drop the source tags of held deleted
     documents at their addresses in `said.namespace`, where the move writes. One document
-    is worded alone: under its claims, the call may have moved others before it."""
+    is worded alone, as its check under the claims words it: `refused_in_move` adds what
+    the call moved."""
     n, m, ns = said.held, said.named, said.namespace
     if m > 1:
         what = "a deleted document" if n == 1 else "deleted documents"
@@ -389,6 +400,32 @@ def _over_message(said: _Said, admin: bool) -> str:
     return (
         f"The deleted document '{said.title}' at this address in {ns} {said.on_hold()}, so a "
         "document moved over it must keep its source tags while the hold covers it."
+    )
+
+
+def refused_in_move(
+    e: LegalHoldError | HoldsUnreadableError, doc: DocumentRow, *, named: int, moved: list[str]
+) -> LegalHoldError | HoldsUnreadableError:
+    """A move's refusal met under the claims of one of its `named` documents (`doc`), by a
+    hold placed, or the holds unread, since the call's check: it refused `doc` alone, and
+    the call's other documents moved on and stay moved. Worded so, with the call's
+    documents that moved in `moved`."""
+    if isinstance(e, HoldsUnreadableError):
+        words = (
+            unreadable_message("move")
+            if named == 1
+            else f"Loom couldn't check legal holds, so {_not_moved(doc, named, moved)} "
+            "Try again in a minute."
+        )
+        return HoldsUnreadableError(words, source_uri=doc.source_uri, moved=moved)
+    words = e.message if named == 1 else f"{_not_moved(doc, named, moved)} {e.message}"
+    return LegalHoldError(words, **{**e.extra, "moved": moved})
+
+
+def _not_moved(doc: DocumentRow, named: int, moved: list[str]) -> str:
+    return (
+        f"'{_cut(doc.title or doc.source_uri)}' was not moved; the call moved {len(moved)} "
+        f"of its {named} documents."
     )
 
 
