@@ -12,6 +12,7 @@ import {
 } from "../api";
 import { toastError } from "../components/Toast";
 import { readPlace } from "../lib/place";
+import { NO_RUN_HERE } from "../lib/runWords";
 import { useStore } from "../lib/state";
 import { Runs } from "./Runs";
 
@@ -81,7 +82,7 @@ const answer = (run: RunRow | null): RunGetResponse => ({
 const SCOPE = { org: "dev", namespace: "ns" };
 const HOME = "/runs?namespace=ns";
 const address = () => window.location.pathname + window.location.search;
-const MISSING = "No run with this id in this namespace.";
+const MISSING = NO_RUN_HERE;
 
 function show(at: string) {
   window.history.replaceState(null, "", at);
@@ -217,6 +218,51 @@ describe("Runs keeps the open run in its address", () => {
     await screen.findByRole("button", { name: "fix the thing" });
     expect(getRun.mock.calls.map(([id]) => id.namespace)).toEqual(["ns"]);
     expect(screen.queryByText(MISSING)).toBeNull();
+  });
+
+  // Fails when a run of another namespace is read in the page's, or keeps its namespace in
+  // the address after it closes.
+  it("opens a run of the namespace the address names, and closing drops both keys", async () => {
+    show(`${HOME}&run=r-linked&run_namespace=other`);
+    const dialog = await screen.findByRole("dialog", { name: "restore the backup" });
+    expect(getRun).toHaveBeenCalledTimes(1);
+    expect(getRun).toHaveBeenCalledWith({ org: "dev", namespace: "other" }, "r-linked");
+    // What it was served is read in the run's namespace too.
+    await waitFor(() => expect(vi.mocked(getRunReliance)).toHaveBeenCalled());
+    expect(vi.mocked(getRunReliance).mock.calls[0][0]).toEqual({ org: "dev", namespace: "other" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(address()).toBe(HOME);
+  });
+
+  // Fails when a run in a namespace the viewer cannot read says more than a missing one.
+  it("a run in a namespace that refuses the read shows the one not-found state", async () => {
+    getRun.mockRejectedValue(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "not this token's" }));
+    const page = show(`${HOME}&run=r-linked&run_namespace=private`);
+    await screen.findByText(MISSING);
+    expect(getRun).toHaveBeenCalledWith({ org: "dev", namespace: "private" }, "r-linked");
+    expect(page.container.textContent).not.toContain("private");
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  // Fails when a switch leaves the run's namespace in the address, so the namespace switched
+  // to reopens another namespace's run.
+  it("a namespace switch drops the run and its namespace", async () => {
+    show(`${HOME}&run=r-linked&run_namespace=other`);
+    await screen.findByRole("dialog", { name: "restore the backup" });
+    act(() => useStore.getState().setIdentity({ org: "dev", namespace: "third", agent: "loom-ui" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(address()).toBe("/runs?namespace=third");
+    expect(getRun).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when opening a listed run keeps another namespace's run key in the address.
+  it("a run opened from the list names no other namespace", async () => {
+    show(`${HOME}&run_namespace=other`);
+    await userEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    await screen.findByRole("dialog", { name: "fix the thing" });
+    expect(address()).toBe(`${HOME}&run=r-listed`);
+    expect(getRun).toHaveBeenCalledWith(SCOPE, "r-listed");
   });
 
   // Fails when the entry a navigation leaves does not name the open run, or when arriving
