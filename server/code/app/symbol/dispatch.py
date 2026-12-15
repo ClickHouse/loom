@@ -51,6 +51,35 @@ async def _widen_dispatch(
     return via_for, seed_ids, dispatch, note
 
 
+# Paths whose parser rows spell a member after a `.` (`<scope>::Outer.Inner.run`)
+_DOT_MEMBER_SUFFIXES = (".java",)
+# The JVM paths, whose classes may inherit from each other's: a base method is read under
+# both member spellings
+_JVM_SUFFIXES = (".java", ".kt", ".kts")
+# The kinds of a method seed's enclosing type the hierarchy walk starts from
+_DISPATCH_CLASS_KINDS = ("class", "struct", "enum", "type_extension", "record")
+
+
+def _type_and_member(q: str, path: str) -> tuple[str, str] | None:
+    """(type, member) of a method's qualified name: split at the last `::`, or for a Java
+    row at the last `.` after it (`m::Outer.Inner.run` → (`m::Outer.Inner`, `run`)); None
+    for a definition outside every type."""
+    if path.endswith(_DOT_MEMBER_SUFFIXES):
+        scope, sep, tail = q.rpartition("::")
+        owner, dot, member = tail.rpartition(".")
+        return (f"{scope}::{owner}", member) if sep and dot else None
+    cls, sep, method = q.rpartition("::")
+    return (cls, method) if sep else None
+
+
+def _member_owner(row: dict[str, Any]) -> str:
+    """The container a member row belongs to, in the row's own spelling."""
+    q = str(row["qualified_name"])
+    if str(row.get("path") or "").endswith(_DOT_MEMBER_SUFFIXES):
+        return q.rpartition(".")[0]
+    return q.rsplit("::", 1)[0]
+
+
 def _class_scoped(seeds: list[dict[str, Any]]) -> bool:
     return any(
         _in_class_scope(str(r.get("qualified_name") or ""))
@@ -153,7 +182,17 @@ async def _namespace_has_override_edges(repo: CodeRepo, org: str, ns: str) -> bo
 # is used through its methods, a Swift extension through the ones it adds). Distinct from
 # the large-container outline set (`outline._OUTLINE_CONTAINER_KINDS`).
 _MEMBER_FOLD_KINDS = frozenset(
-    {"class", "interface", "struct", "trait", "namespace", "module", "enum", "type_extension"}
+    {
+        "class",
+        "interface",
+        "struct",
+        "trait",
+        "namespace",
+        "module",
+        "enum",
+        "type_extension",
+        "record",
+    }
 )
 
 
@@ -171,9 +210,7 @@ async def _fold_members(
     if not member_rows:
         return {}, seed_ids, note
     owners = {str(r["qualified_name"]): str(r["qualified_name"]) for r in seeds}
-    via_member = {
-        str(r["symbol_id"]): str(r["qualified_name"]).rsplit("::", 1)[0] for r in member_rows
-    }
+    via_member = {str(r["symbol_id"]): _member_owner(r) for r in member_rows}
     via_member = {k: owners.get(v, v) for k, v in via_member.items()}
     fold_note = (
         f"seed is a container; callers of {len(member_rows)} member(s) are included, "
@@ -216,11 +253,13 @@ async def _dispatch_seeds(
     exact_for: set[str] = set()  # qualified names already resolved via an overrides edge
     for s in seeds:
         q = str(s.get("qualified_name") or "")
-        if "::" not in q or s.get("kind") not in (None, "method", "function"):
+        path = str(s.get("path") or "")
+        split = _type_and_member(q, path)
+        if split is None or s.get("kind") not in (None, "method", "function"):
             continue
         if q in exact_for:
             continue  # the tree-sitter row of a symbol the compiler row already resolved
-        cls, method = q.rsplit("::", 1)
+        cls, method = split
         # 0. exact: `overrides` edges from the compiler index (scip-clang
         #    relationships). When present they are authoritative and the
         #    hierarchy walk below is skipped for this seed.
@@ -258,20 +297,12 @@ async def _dispatch_seeds(
         # tier is known to be partial the bounded hierarchy walk (rung 1: the seed's type →
         # `inherits` → `Base::method`, three keyed reads) still runs.
         has_overrides = await _namespace_has_override_edges(repo, org, ns)
-        if has_overrides and not _partial_relationships(str(s.get("path") or "")):
+        if has_overrides and not _partial_relationships(path):
             continue
         # The seed class must reach each candidate base through indexed inheritance.
         bases: list[str] = []
         try:
-            # a Swift extension holds the conformances of the methods it adds, and a Swift
-            # enum conforms to protocols as a struct does. The read sorts by span before its
-            # limit, which covers a type and its extensions in the file, the smallest too.
-            cls_rows = await repo.symbols_by_name(org, ns, cls, limit=16)
-            frontier = [
-                str(r["symbol_id"])
-                for r in cls_rows
-                if r.get("kind") in ("class", "struct", "enum", "type_extension")
-            ]
+            frontier = await _class_ids(repo, org, ns, cls, path)
             for _ in range(3):
                 if not frontier:
                     break
@@ -293,9 +324,36 @@ async def _dispatch_seeds(
             degradations.partial("code_index", "inherited_dispatch_dropped", err)
             bases = []
         for b in bases:
-            for r in await repo.symbols_by_name(org, ns, f"{b}::{method}", limit=3):
+            for r in await _base_methods(repo, org, ns, b, method, path):
                 sid = str(r["symbol_id"])
                 if sid not in seen and str(r["qualified_name"]) != q:
                     seen.add(sid)
                     out.append({**r, "via": "inherits"})
     return out[:6]
+
+
+async def _class_ids(repo: CodeRepo, org: str, ns: str, cls: str, path: str) -> list[str]:
+    """The ids the hierarchy walk starts from for a method seed's type `cls`. A Java type is
+    read by qualified name in both tiers: no row's bare name holds the member chain
+    (`Outer.Inner`) `symbols_by_name` keys on, and the compiler tier's rows of the type hold
+    that tier's `inherits` edges. Elsewhere a Swift extension holds the conformances of the
+    methods it adds and a Swift enum conforms as a struct does; the read sorts by span
+    before its limit, which covers a type and its extensions in the file."""
+    if path.endswith(_DOT_MEMBER_SUFFIXES):
+        return (await repo.symbol_ids_for_names(org, ns, [cls])).get(cls, [])
+    rows = await repo.symbols_by_name(org, ns, cls, limit=16)
+    return [str(r["symbol_id"]) for r in rows if r.get("kind") in _DISPATCH_CLASS_KINDS]
+
+
+async def _base_methods(
+    repo: CodeRepo, org: str, ns: str, base: str, method: str, path: str
+) -> list[dict[str, Any]]:
+    """The declarations of `method` on `base`, three at most. Kotlin and Java classes extend
+    each other's, so a JVM seed's base method is read under both member spellings in one
+    keyed read of the tree-sitter rows, whichever tier's edge reached the base."""
+    if path.endswith(_JVM_SUFFIXES):
+        rows = await repo.parser_definitions(
+            org, ns, qualified_names=[f"{base}.{method}", f"{base}::{method}"]
+        )
+        return sorted(rows, key=lambda r: (str(r["path"]), int(r["start_line"])))[:3]
+    return await repo.symbols_by_name(org, ns, f"{base}::{method}", limit=3)

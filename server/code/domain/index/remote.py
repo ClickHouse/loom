@@ -11,6 +11,10 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 _REPO_ID = re.compile(r"[0-9a-f]{10}")
 _SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _SCP_RE = re.compile(r"^(?P<user>[A-Za-z0-9_.-]+)@(?P<host>[A-Za-z0-9.-]+):(?P<path>[^\s]+)$")
+# The user info of a URL with a scheme: its authority up to the last `@`, after any
+# remote-helper prefixes (`<helper>::`) too. `user@host:path` has no scheme and holds an
+# SSH login name alone.
+_USER_INFO = re.compile(r"^((?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*://)[^/?#]*@", re.IGNORECASE)
 # The one host a fork lookup asks (`code.repos`), as `repo_key` spells it.
 PUBLIC_HOST = "github.com"
 _KNOWN_HOSTS = {
@@ -219,6 +223,15 @@ def pr_web_url(repo: str, number: int, *, git_remote: str = "", forge: str = "")
     return f"https://github.com/{repo}/pull/{number}"
 
 
+def without_user_info(remote: str) -> str:
+    """A checkout's git remote, stripped, without the user info of a URL with a scheme,
+    which can be a credential; nothing else of the value changes. The plugins
+    (`withoutUserInfo` in lib/code-shunt.mjs) read a remote by the same rule; the Python
+    SDK (`origin_repo`) makes the same cut on the value git prints, which it does not
+    strip."""
+    return _USER_INFO.sub(r"\1", remote.strip())
+
+
 def remote_parts(remote: str) -> list[str]:
     """The path parts of a remote or a `host/owner/name` reference, lower-cased, with the
     scheme, user, port and `.git` dropped (the plugins' `repoIdentity`)."""
@@ -229,7 +242,7 @@ def remote_parts(remote: str) -> list[str]:
     return [p for p in u.split("/") if p]
 
 
-def _host_owner_name(remote: str) -> str:
+def host_owner_name(remote: str) -> str:
     """`host/owner/name` of a remote (`remote_parts`; the plugins' `repoIdentity`); ''
     when it has no owner/name."""
     parts = remote_parts(remote)
@@ -239,7 +252,7 @@ def _host_owner_name(remote: str) -> str:
 def repo_tag(remote: str) -> str:
     """The `repo:<id>` tag the coding plugins stamp on session memories for this remote:
     10 hex of sha256 over its `host/owner/name`. '' when the remote has no owner/name."""
-    path = _host_owner_name(remote)
+    path = host_owner_name(remote)
     return "repo:" + hashlib.sha256(path.encode()).hexdigest()[:10] if path else ""
 
 

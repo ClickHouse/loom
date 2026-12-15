@@ -63,7 +63,13 @@ from server.transport._common import (
     validation_note,
 )
 from server.transport._common import validation_errors as _validation_errors
-from server.transport.arg_check import asks_namespace, named_argument_error, served_cut
+from server.transport.arg_check import (
+    asks_namespace,
+    named_argument_error,
+    quoted_name,
+    served_cut,
+    shown_name,
+)
 from server.transport.arg_feedback import (
     feedback,
     filled_identity_keys,
@@ -693,8 +699,10 @@ def _assistant_refusal(req_id: Any, name: str, auth: Any) -> dict[str, Any] | No
         # A registry op the toolset leaves out is ledgered by its name; an unknown name,
         # chosen by the client, is not written to the ledger at all.
         emit_token_refusal(op.name, auth, error_code=UNKNOWN_OP, consumer=ASSISTANT_CONSUMER)
-    msg = f"Tool {name!r} is not available on the assistant toolset."
-    body = {"error": msg, "code": UNKNOWN_OP, "tool": name}
+    msg = f"Tool {quoted_name(name)} is not available on the assistant toolset."
+    body = {"error": msg, "code": UNKNOWN_OP}
+    if shown_name(name) is not None:
+        body["tool"] = name
     return _ok(
         req_id,
         {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body},
@@ -775,9 +783,11 @@ async def _resolve_tool(
         # Return a result-with-isError, not a JSON-RPC error frame: some
         # clients drop conversation state on JSON-RPC errors (surfaces as
         # "Tool result could not be submitted"). Both are spec-legal.
-        msg = f"Tool {name!r} is not available."
+        msg = f"Tool {quoted_name(name)} is not available."
         # The code loom_op answers for a name no op answers to.
-        body: dict[str, Any] = {"error": msg, "code": UNKNOWN_OP, "tool": name}
+        body: dict[str, Any] = {"error": msg, "code": UNKNOWN_OP}
+        if shown_name(name) is not None:
+            body["tool"] = name
         if op is not None:  # A hidden op says why and what instead
             body = {**(hidden_refusal(op.name, toolset, schema_profile) or {}), "tool": name}
             emit_token_refusal(op.name, auth, error_code="OP_NOT_ON_MCP")

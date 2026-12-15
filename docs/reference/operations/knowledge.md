@@ -673,6 +673,7 @@ Report a namespace's documents, read-only.
 | `document_budget_bytes` | `int` | `32768` | document_over_budget: a document written as text or a repository's document larger than this, in UTF-8 bytes, is reported; 1,024 to 16,777,216 (default 32,768). |
 | `section_budget_bytes` | `int` | `8192` | section_over_budget: a section of such a document larger than this, in UTF-8 bytes, is reported; 256 to 4,194,304 (default 8,192). |
 | `check_texts` | `list[CheckTextIn]` | *(computed)* | Check these Markdown files of a checkout as the repository mirror would parse them, against the trunk code index, storing nothing: at most 50, 1 MiB of text in all. |
+| `decisions_of` | `list[str]` | *(computed)* | Answer, for up to 50 addresses of the namespace, what removing each would do to the decisions mined from it (`removal_effects`); every other section is skipped. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -695,6 +696,8 @@ Report a namespace's documents, read-only.
 | `anchors` | `AnchorTotals` | The namespace's anchors and open marks. |
 | `repositories` | `list[RepoAnchorTotals]` | Each repository you can read that the namespace's documents describe, by name. |
 | `check_results` | `list[CheckTextResult]` | One per `check_texts` entry, in its order; empty without check_texts. |
+| `removal_effects` | `list[RemovalEffect]` | With `decisions_of`: one per address, in request order; empty otherwise. |
+| `cascade` | `CascadeCounts \| None` | The namespace report: decisions retired, deleted for good and kept after their document was removed; null with `source_uri` or `decisions_of`, or when unread. |
 | `skipped` | `list[str]` | Sections not read or read in part (under the Postgres authority, also what a read section may miss), as "section: reason"; an unread section's fields are null or empty, not zero. |
 
 ## `knowledge.legal_hold.get`
@@ -839,6 +842,7 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `mine` | `bool` | `False` | Only documents you are responsible for, as stewardship.list's `mine` means it. |
 | `holds_hidden_text` | `bool` | `False` | Only documents holding text their original hid (white text, hidden runs, invisible PDF text): the Library's Holds hidden text. |
 | `hidden_not_checked` | `bool` | `False` | Only DOCX, HTML and PDF documents whose latest extraction did not check for hidden text (loom docs recheck-hidden reads it). |
+| `deleted_only` | `bool` | `False` | List deleted documents still inside the 89-day restore window, newest deletion first (`deleted_at`), with why and by whom they were deleted and the decisions a restore brings back. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1162,6 +1166,8 @@ Undo a `knowledge.delete` or `knowledge.bulk_delete` of one document.
 | `revision` | `int \| None` | That document's revision; None when no document was found. |
 | `chunks_restored` | `int` | Chunks searchable again after the restore. |
 | `original` | `Literal['kept', 'gone', 'none']` | The stored original: `kept` (downloadable again), `gone` (the sweep had removed it, so the restored document has none) or `none` (it never had one). |
+| `decisions_restored` | `int` | Decisions mined from this document that the cascade had retired and this call restored (at most 200; the lineage worker restores the rest within 15 minutes). |
+| `decisions_not_restored` | `DecisionsNotRestored` | Retired decisions not restored: `replaced` (a newer row or another writer's took the key, or a person deleted it since) and `expired` (retired more than 14 days ago). |
 
 ## `knowledge.schema_checks.get`
 
@@ -1439,6 +1445,8 @@ One document source: its items, sync state, documents and who reads its copies.
 | `hold_ids` | `list[str] \| None` |  |
 | `documents_on_hold` | `int \| None` |  |
 | `deferred_deletions` | `dict[str, int] \| None` |  |
+| `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed. |
+| `decisions` | `SourceDecisions` | Decisions mined from this source's live documents: those a removal would retire or delete, and those a person stands behind that would stay. |
 
 ## `knowledge.source.list`
 

@@ -1,6 +1,7 @@
 """The state of a namespace's documents by address: what a reader that holds a stored
 reference to a document compares it with. `head_states` answers shared documents alone,
-`head_facts` every owner's. No title and no text is read."""
+`head_facts` every owner's, and `removal_events` how an address last left. No title and no
+text is read."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.core import ch_params
+from server.core.datetimes import as_aware_utc
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain.assigned_source import is_copy_address
 from server.knowledge.domain.sources import json_object
@@ -105,3 +107,29 @@ async def head_facts(org: str, namespace: str, keys: Iterable[str]) -> dict[str,
             rows = await documents_repo.head_facts(org, namespace, part)
             facts.update((uri, _facts(row)) for uri, row in rows.items())
     return facts
+
+
+class RemovalEvent(NamedTuple):
+    """How an address last left its namespace, by its audit row: a `knowledge.delete`,
+    `knowledge.bulk_delete` or `knowledge.move`, who wrote it and when (UTC)."""
+
+    event_type: str
+    actor: str
+    ts: datetime
+
+
+async def removal_events(
+    org: str, namespace: str, uris: Iterable[str], since: datetime
+) -> dict[str, RemovalEvent]:
+    """The newest delete, bulk delete or move of each address since `since`: the source
+    namespace's rows, and each move's own row, written where the documents went, that
+    names this namespace as where they came from. An address with none is absent."""
+    from server.knowledge.store import deletions
+
+    rows = await deletions.removal_events(org, namespace, list(uris), since)
+    return {
+        str(r["source_uri"]): RemovalEvent(
+            str(r["event_type"]), str(r["actor"]), as_aware_utc(r["ts"])
+        )
+        for r in rows
+    }

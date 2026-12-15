@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   addKnowledgeSource,
   checkKnowledgeSource,
+  inspectKnowledgeSource,
   removeKnowledgeSource,
   rotateKnowledgeSource,
   syncKnowledgeSourceNow,
@@ -45,6 +46,9 @@ vi.mock("../api/knowledgeSources", async (importOriginal) => {
     ...actual,
     addKnowledgeSource: vi.fn(),
     checkKnowledgeSource: vi.fn(),
+    inspectKnowledgeSource: vi.fn(async () => {
+      throw new Error("unread");
+    }),
     removeKnowledgeSource: vi.fn(),
     rotateKnowledgeSource: vi.fn(),
     syncKnowledgeSourceNow: vi.fn(),
@@ -875,6 +879,30 @@ describe("SyncNowDialog", () => {
 });
 
 describe("RetireSourceDialog", () => {
+  it("says what retiring the documents does to the decisions mined from them", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValueOnce({
+      decisions: { unfrozen: 5, frozen: 1 },
+    } as Awaited<ReturnType<typeof inspectKnowledgeSource>>);
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="namespace"
+        onRetired={vi.fn()}
+      />,
+    );
+    const said =
+      "5 decisions mined from them will be retired; 1 a person kept stays. The documents can be restored for 89 days; restoring within 14 days also brings back their decisions.";
+    // Only once the documents go too.
+    await waitFor(() => expect(inspectKnowledgeSource).toHaveBeenCalledWith(NS, "design-docs", expect.anything()));
+    expect(screen.queryByText(said)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(await screen.findByText(said)).toBeInTheDocument();
+  });
+
   function renderRetire(enabled: boolean, onRetired: () => void, access: string) {
     render(
       <RetireSourceDialog

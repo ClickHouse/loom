@@ -242,6 +242,17 @@ describe("the More sheet's New", () => {
     expect(useNewDialogs.getState().memory).toBe(false);
   });
 
+  // Fails if the sheet offers a repository's namespace a memory or a document, which the
+  // header's New leaves out there.
+  it("is left out on a code namespace", async () => {
+    useStore.setState({ whoami: writer, myNamespaces: [{ ...row("admin"), kind: "code" }] });
+    render(<MobileNav />);
+    await userEvent.setup().click(screen.getByRole("button", { name: "More" }));
+    const sheet = await screen.findByRole("dialog", { name: "More" });
+    expect(within(sheet).queryByRole("region", { name: "New" })).toBeNull();
+    expect(within(sheet).queryByRole("button", { name: "New memory" })).toBeNull();
+  });
+
   it("offers no Document while the Library shows a collection", async () => {
     useStore.setState({ whoami: writer, myNamespaces: [row("writer")], libraryElsewhere: true });
     try {

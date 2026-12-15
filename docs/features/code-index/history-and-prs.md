@@ -22,19 +22,30 @@ incident records join in through a linked [tracker](../tracker/overview.md).
 | Reading order of a review brief                                              | The repository in the code index, and a brief Loom can serve (stored, or built on the read from the PR ledger or the mirror). The steps' conventions need the PR's files and diff: a merged PR's row in the PR ledger (`LOOM_CODE_PR_HISTORY_ENABLED`) and its merge commit in the repository's git mirror on the host that answers (the read starts no clone), an open PR's head in that mirror, or the files and diff the caller posts | The brief keeps its stored order, and a server that does not order it names `order` in `ignored_args`. Without the PR's files or diff, no step has conventions and `reading_causes` names `conventions_unknown:<n>`                                                                                                   |
 | Why a line exists                                                            | The repository in the code index, PR history on (`LOOM_CODE_PR_HISTORY_ENABLED`), and a host whose PR history Loom reads (GitHub or Forgejo)                                                                                                                                                                                                                                                                                             | [`code.why`](../../reference/operations/code.md#codewhy) answers `verdict: unknown` with cause `pr_history_off` or `repo_not_indexed`                                                                                                                                                                                 |
 | Catch up on an area                                                          | The repository in the code index and PR history on (`LOOM_CODE_PR_HISTORY_ENABLED`). Keeping a position also needs read receipts on (`LOOM_READ_RECEIPTS_ENABLED`)                                                                                                                                                                                                                                                                       | [`code.catch_up`](../../reference/operations/code.md#codecatch_up) lists nothing, with `coverage.pr_history: "off"` or `coverage.indexed: false`. With receipts off, `since: "last"` reads the last 30 days and no position is kept (`remember_cause: "receipts_off"`)                                                |
+| Across people: overlaps with a teammate's run in a namespace you do not read | The other run begun with `presence: on`, its repository in the code index, a token that reads the repository's code namespace (admin on it to see who), and `LOOM_RUN_PRESENCE_SCOPE` not `off`                                                                                                                                                                                                                                          | Only the runs of namespaces you read are answered; any other run is left out and not counted ([who sees a run](../runs.md#who-sees-a-run))                                                                                                                                                                            |
 | Across people: a teammate's run in full (goal, summary, decisions, commands) | Read on the namespace the run was recorded in: a shared team namespace (the plugin's namespace setting) or a grant                                                                                                                                                                                                                                                                                                                       | A maintainer of the repository sees a run linked to its pull requests as presence: its person, client, checks and requirement coverage, with "Details hidden" ([linked-run presence](../runs.md#linked-run-presence)). Anyone else reads "No run you can read is linked.", the same sentence as when no run is linked |
 
-The runs linked to a pull request ([runs linked to a PR](#runs-linked-to-a-pr)) come from
-clients that report commits or a pull request number to `run.progress` or `run.complete`,
-such as the Claude Code and Codex plugins
-([commits and pull requests](../runs.md#commits-and-pull-requests),
-[client coverage](../runs.md#client-coverage)), a CI job or an SDK run, and from a
-`Loom-Run:` trailer in a merged pull request's body or in the commit that landed it
-([the Loom-Run trailer](../runs.md#the-loom-run-trailer)). A run is listed in full only
-to a reader of its namespace, and with its presence alone to a maintainer of the
-repository when the run shows its presence
+A run is listed in full only to a reader of its namespace, and with its presence alone to
+a maintainer of the repository when the run shows its presence
 ([linked-run presence](../runs.md#linked-run-presence)), and only where the code
 namespace read has its repository configured.
+
+### Client coverage
+
+The runs linked to a pull request ([runs linked to a PR](#runs-linked-to-a-pr)) come from
+the clients that report its commits or its number to `run.progress` or `run.complete`,
+and from the trailer. Which clients begin a run at all is in the runs page's
+[client coverage](../runs.md#client-coverage).
+
+- **Claude Code and Codex plugins.** The commits and the pull request a session's shell
+  calls made ([commits and pull requests](../runs.md#commits-and-pull-requests)).
+- **A CI job or an SDK run.** The `commits` and `pr_number` it sends for its run.
+- **The `Loom-Run:` trailer.** A merged pull request whose body, or the commit that
+  landed it, names a run ([the Loom-Run trailer](../runs.md#the-loom-run-trailer)).
+- **Other clients.** GitHub Copilot, Cursor and the other clients that reach Loom only
+  through MCP tools or the code hook report no commits of their own. A run an agent in
+  one begins with `run.begin` is linked by the commits or pull request number the agent
+  reports for it, or by a trailer that names it.
 
 ## The PR plane
 

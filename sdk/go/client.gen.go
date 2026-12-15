@@ -236,6 +236,9 @@ type CalibrationGetOutput = wire.CalibrationGetOutput
 // CarriedEdge is a model used by Loom operations.
 type CarriedEdge = wire.CarriedEdge
 
+// CascadeCounts is a model used by Loom operations.
+type CascadeCounts = wire.CascadeCounts
+
 // CatalogColumn is a model used by Loom operations.
 type CatalogColumn = wire.CatalogColumn
 
@@ -1402,6 +1405,9 @@ type DecisionTotals = wire.DecisionTotals
 
 // DecisionView is a model used by Loom operations.
 type DecisionView = wire.DecisionView
+
+// DecisionsNotRestored is a model used by Loom operations.
+type DecisionsNotRestored = wire.DecisionsNotRestored
 
 // DedupCluster is a model used by Loom operations.
 type DedupCluster = wire.DedupCluster
@@ -4352,6 +4358,9 @@ type RelatedEntity = wire.RelatedEntity
 // RelatedGrepEvidence is a model used by Loom operations.
 type RelatedGrepEvidence = wire.RelatedGrepEvidence
 
+// RemovalEffect is a model used by Loom operations.
+type RemovalEffect = wire.RemovalEffect
+
 // RenameCandidate is a model used by Loom operations.
 type RenameCandidate = wire.RenameCandidate
 
@@ -4816,6 +4825,9 @@ type SnapshotMemoryRow = wire.SnapshotMemoryRow
 
 // SnapshotTypeRow is a model used by Loom operations.
 type SnapshotTypeRow = wire.SnapshotTypeRow
+
+// SourceDecisions is a model used by Loom operations.
+type SourceDecisions = wire.SourceDecisions
 
 // SourceJobs is a model used by Loom operations.
 type SourceJobs = wire.SourceJobs
