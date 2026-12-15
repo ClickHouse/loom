@@ -168,8 +168,8 @@ the runs that read each, and `loom history compare` compares two of them by thei
 `loom history revisions --help` describes both.
 
 What the server did not apply or could not read is printed on standard error after the
-output, and with `--json` only after an object the command builds: an answer printed as
-JSON holds both.
+output; with `--json`, only when standard output does not hold the answer, which carries
+both.
 
 Exit 0 when the server answered for the time asked, whatever the verdict. Exit 1 when
 the server refuses the call, its answer carries no coverage, or it names a bound in

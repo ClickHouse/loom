@@ -891,7 +891,8 @@ async def _confirm_commit(args: argparse.Namespace, agent: Agent) -> int:
     for pairs in kept.values():
         for row, mark in pairs:
             print(line(_where(row, mark)), file=text_out(args))
-    print_note_lines(listed.notes)  # the listing's, which no answer --json prints holds
+    # --json prints the confirms' answers, which do not hold the listing's notes.
+    print_note_lines(listed.notes)
     left = False
     writable: list[tuple[str, str]] = []
     for key in kept:

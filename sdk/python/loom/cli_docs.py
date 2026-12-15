@@ -23,8 +23,8 @@ that repository's document when the checkout's origin is a repository this serve
 indexes.
 
 What the server did not apply or could not read is printed on standard error after the
-output, and with `--json` only after an object the command builds: an answer printed as
-JSON holds both.
+output; with `--json`, only when standard output does not hold the answer, which carries
+both.
 
 Exit 0 when the command did what was asked, 1 for a negative answer (nothing to print, no
 passage, a declined prompt, a section not confirmed), 2 when it could not run: a usage

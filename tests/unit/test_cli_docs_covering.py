@@ -513,8 +513,9 @@ def test_changed_prints_the_notes_of_every_answer_once(
 ) -> None:
     """`--changed` over files whose answers name the same part: each line once, after
     the last line. Under `--json` the object holds each answer, so no note is printed.
-    Fails when a line is repeated for each file, or when the notes change standard
-    output."""
+    An unknown repository ends the run at its note, and the answer's notes follow it.
+    Fails when a line is repeated for each file, when the notes change standard output,
+    or when the exit for an unknown repository drops them."""
     root = tmp_path / "widgets"
     changed_checkout(root)
     monkeypatch.chdir(root)
@@ -533,3 +534,6 @@ def test_changed_prints_the_notes_of_every_answer_once(
     code, out, err = docs(capsys, "covering", "--changed", "--json")
     assert (code, err) == (0, "")
     assert {f["path"]: f["answer"] for f in json.loads(out)["files"]} == noted
+    wired(InFlight({**unknown(), **NOTED}))
+    note = unknown()["checked"]["note"]
+    assert docs(capsys, "covering", "--changed") == (2, f"{note}\n", NOTES)

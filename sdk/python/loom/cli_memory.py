@@ -21,8 +21,8 @@ report or its out-of-date memories, its consolidation runs and its deferred extr
 batches (`loom memory health --help`).
 
 What the server did not apply or could not read is printed on standard error after the
-output, and with `--json` only after an object the command builds: an answer printed as
-JSON holds both.
+output; with `--json`, only when standard output does not hold the answer, which carries
+both.
 """
 
 from __future__ import annotations

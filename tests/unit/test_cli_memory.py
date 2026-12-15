@@ -2025,6 +2025,18 @@ def test_consolidate_apply_prints_the_notes_of_every_call_once(
     assert err.startswith(again + NOTES + "loom memory: another merge of these memories")
 
 
+def test_consolidate_apply_prints_the_notes_of_a_call_that_answers_no_cluster(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A call that answers for no cluster prints no result, and its notes still, in text
+    and under `--json`. Fails when an answer that printed nothing loses them."""
+    wire = _wired(monkeypatch, tmp_path, _Merges())
+    wire.apply = lambda clusters: httpx.Response(200, json={"clusters": [], **NOTED})
+    path = _file(tmp_path, _previewed(1))
+    for mode in ((), ("--json",)):
+        assert _merge(capsys, "--apply", path, *_only(1), *mode) == (1, "", NOTES)
+
+
 def test_consolidate_apply_without_only_prints_no_note(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

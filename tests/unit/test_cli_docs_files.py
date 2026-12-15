@@ -532,6 +532,25 @@ def test_cat_of_a_replaced_address_prints_the_notes_before_the_replacer(
     assert (code, err) == (2, "") and json.loads(out) == renamed
 
 
+def test_cat_lines_prints_the_notes_of_the_pages_read_when_a_later_page_ends_the_read(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The document is deleted or replaced between two pages: the notes of the page
+    printed come before the line that ends the read. Fails when that page loses them."""
+    first = "\n".join(f"l{i}" for i in range(1, cli_docs_files.CAT_PAGE_LINES + 1))
+    replacer = {"readable": True, "namespace": "team", "source_uri": "new.md", "title": "New"}
+    renamed = {"found": False, "replaced_by": replacer, "degraded": ["zz_part", "zz_other"]}
+    replaced = "loom docs cat: a.md: replaced by new.md: read that one instead\n"
+    for gone, ends in (
+        ({"found": False, "line_count": None}, "loom docs cat: a.md: no such document\n"),
+        (renamed, "degraded: zz_other\n" + replaced),
+    ):
+        wired(ScriptedServer(knowledge_get=[_got(first, 2001, **NOTED), gone]))
+        code, out, err = _docs(capsys, "cat", "a.md", "-n")
+        assert code == 2 and out.endswith("a.md:2000:l2000\n")
+        assert err == NOTES + ends
+
+
 def test_cat_ignored_lines_exits_2(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
     wired(ScriptedServer(knowledge_get=[_got("whole\ntext", None, ignored_args=["lines"])]))
     assert _docs(capsys, "cat", "a.md", "--lines", "1:1") == (
