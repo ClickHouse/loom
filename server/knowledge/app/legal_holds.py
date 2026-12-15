@@ -212,12 +212,15 @@ async def assert_not_held(
     *,
     verb: str,
     caller_is_admin: bool | None = None,
+    of: int | None = None,
 ) -> None:
     """Refuse a call that would delete, move (`verb` 'delete' or 'move') or strip the
-    source tags of (`retag`) a held document of `uris`: LegalHoldError naming every held
-    one, worded for a namespace admin (who reads the holds) or anyone else (who reads
-    none). HoldsUnreadableError, worded by `verb`, when the holds cannot be read. None
-    for `caller_is_admin` asks the caller's role only when something is held."""
+    source tags of (`retag`) a held document of `uris`, or move a document over a held
+    deleted one at its address in `namespace` without its source tags (`move_over`):
+    LegalHoldError naming every held one, worded for a namespace admin (who reads the
+    holds) or anyone else (who reads none) and for the `of` documents the call names
+    (`uris` by default). HoldsUnreadableError, worded by `verb`, when the holds cannot be
+    read. None for `caller_is_admin` asks the caller's role only when something is held."""
     message = unreadable_message(verb)  # a verb no caller words fails before any read
     uris = list(dict.fromkeys(uris))
     if not uris:
@@ -238,9 +241,10 @@ async def assert_not_held(
         if caller_is_admin is not None
         else bool(await authz.row_reach(org, namespace, Role.ADMIN))
     )
-    if admin and len(uris) == 1 and not presence:
+    named = len(uris) if of is None else of
+    if admin and named == 1 and not presence:
         presence = await _titles(org, namespace, uris)
-    raise _refusal(verb, uris, hits, {h.hold_no: h for h in holds}, presence, admin=admin)
+    raise _refusal(verb, namespace, named, uris, hits, holds, presence, admin=admin)
 
 
 async def assert_tags_kept(
@@ -248,19 +252,30 @@ async def assert_tags_kept(
     namespace: str,
     writes: Mapping[str, tuple[DocumentRow | None, Sequence[str]]],
     *,
+    verb: str = "retag",
+    of: int | None = None,
     caller_is_admin: bool | None = None,
 ) -> None:
     """Refuse a write (address -> its prior row, live or deleted, and the tags it writes)
     that drops a `source:*` tag of a held document: a hold on a source covers the
     documents carrying its tag, so dropping the tag would let the document go
-    (`assert_not_held` with `retag`). Adding a tag is never refused, and a write that
-    keeps every source tag of its prior row reads nothing."""
+    (`assert_not_held` with `verb`: `retag`, or `move_over` for a move's copies over
+    deleted documents). Adding a tag is never refused, and a write that keeps every
+    source tag of its prior row reads nothing. `of`, the documents the call names, is
+    those of `writes` by default."""
     dropping = [
         uri
         for uri, (prior, tags) in writes.items()
         if prior is not None and source_tags(prior.tags) - source_tags(list(tags))
     ]
-    await assert_not_held(org, namespace, dropping, verb="retag", caller_is_admin=caller_is_admin)
+    await assert_not_held(
+        org,
+        namespace,
+        dropping,
+        verb=verb,
+        caller_is_admin=caller_is_admin,
+        of=len(writes) if of is None else of,
+    )
 
 
 async def _titles(org: str, namespace: str, uris: Sequence[str]) -> store.Presence:
@@ -279,40 +294,57 @@ def _title(presence: store.Presence, uri: str) -> str:
 
 def _refusal(
     verb: str,
+    namespace: str,
+    named: int,
     uris: Sequence[str],
     hits: Mapping[str, tuple[int, ...]],
-    holds: Mapping[int, Hold],
+    holds: Sequence[Hold],
     presence: store.Presence,
     *,
     admin: bool,
 ) -> LegalHoldError:
     held = [u for u in uris if u in hits]
+    labels = [hold_label(n) for n in sorted({n for u in held for n in hits[u]})]
     detail: dict[str, Any] = {"source_uri": held[0], "held": held, "held_count": len(held)}
     if admin:
-        detail["hold_ids"] = [hold_label(n) for n in sorted({n for u in held for n in hits[u]})]
-    return LegalHoldError(
-        _refusal_message(verb, uris, held, hits, holds, presence, admin), **detail
-    )
+        detail["hold_ids"] = labels
+    first = next(h for h in holds if h.hold_no == hits[held[0]][0])
+    said = _Said(namespace, named, len(held), labels, first, _title(presence, held[0]))
+    words = _over_message(said, admin) if verb == "move_over" else _message(verb, said, admin)
+    return LegalHoldError(words, **detail)
 
 
-def _refusal_message(
-    verb: str,
-    uris: Sequence[str],
-    held: Sequence[str],
-    hits: Mapping[str, tuple[int, ...]],
-    holds: Mapping[int, Hold],
-    presence: store.Presence,
-    admin: bool,
-) -> str:
+@dataclass(frozen=True, slots=True)
+class _Said:
+    """What a refusal names: the namespace of the held documents, how many documents the
+    call names and how many of them are held, the labels of the holds covering them, and
+    the first held one's first hold and title."""
+
+    namespace: str
+    named: int
+    held: int
+    labels: list[str]
+    hold: Hold
+    title: str
+
+    def on_hold(self) -> str:
+        h = self.hold
+        return (
+            f"is on legal hold {h.label} ({h.reason}), placed by {placer_name(h.placed_by)} "
+            f"on {h.placed_at:%Y-%m-%d}"
+        )
+
+
+def _message(verb: str, said: _Said, admin: bool) -> str:
+    """The refusal of a delete, a move or a retag of held documents."""
     done = {"delete": "deleted", "move": "moved", "retag": "written"}[verb]
-    n, m = len(held), len(uris)
+    n, m = said.held, said.named
     if m > 1 and admin:
-        labels = ", ".join(hold_label(x) for x in sorted({x for u in held for x in hits[u]}))
         keep = " Keep their source tags in the write." if verb == "retag" else ""
         are = "is" if n == 1 else "are"
         return (
-            f"{n} of these {m} documents {are} on legal hold ({labels}), so nothing was "
-            f"{done}.{keep}"
+            f"{n} of these {m} documents {are} on legal hold ({', '.join(said.labels)}), so "
+            f"nothing was {done}.{keep}"
         )
     if m > 1:
         if verb == "retag":
@@ -328,17 +360,36 @@ def _refusal_message(
                 "changed now. Keep them in the write."
             )
         return "A namespace admin has preserved this document, so it can't be deleted or moved now."
-    hold = holds[hits[held[0]][0]]
-    said = (
-        f"'{_title(presence, held[0])}' is on legal hold {hold.label} ({hold.reason}), placed by "
-        f"{placer_name(hold.placed_by)} on {hold.placed_at:%Y-%m-%d}, so "
-    )
     if verb == "retag":
         return (
-            said
-            + "its source tags can't be removed while the hold covers it. Keep them in the write."
+            f"'{said.title}' {said.on_hold()}, so its source tags can't be removed while the "
+            "hold covers it. Keep them in the write."
         )
-    return said + f"it can't be {done} while the hold covers it."
+    return f"'{said.title}' {said.on_hold()}, so it can't be {done} while the hold covers it."
+
+
+def _over_message(said: _Said, admin: bool) -> str:
+    """The refusal of a move whose copies would drop the source tags of held deleted
+    documents at their addresses in `said.namespace`, where the move writes. One document
+    is worded alone: under its claims, the call may have moved others before it."""
+    n, m, ns = said.held, said.named, said.namespace
+    if m > 1:
+        what = "a deleted document" if n == 1 else "deleted documents"
+        where = "its address" if n == 1 else "their addresses"
+        by = f"on legal hold ({', '.join(said.labels)})" if admin else "a namespace admin preserved"
+        return (
+            f"{n} of these {m} documents would drop the source tags of {what} {by} at "
+            f"{where} in {ns}, so nothing was moved."
+        )
+    if not admin:
+        return (
+            f"A namespace admin has preserved a deleted document at this address in {ns}, so "
+            "a document moved over it must keep its source tags now."
+        )
+    return (
+        f"The deleted document '{said.title}' at this address in {ns} {said.on_hold()}, so a "
+        "document moved over it must keep its source tags while the hold covers it."
+    )
 
 
 async def active_hold_count(org: str, namespace: str) -> int:

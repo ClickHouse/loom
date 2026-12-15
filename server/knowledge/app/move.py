@@ -141,7 +141,11 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
         # own: one that drops a source tag a hold covers it by refuses the call, and
         # nothing moves. Checked again under the claims (`_claimed`).
         await legal_holds.assert_tags_kept(
-            input.org, to, {u: (t, docs[u].tags) for u, t in there.items() if not _live(t)}
+            input.org,
+            to,
+            {u: (t, docs[u].tags) for u, t in there.items() if not _live(t)},
+            verb="move_over",
+            of=len(uris),
         )
         # One read of the required regression suites where the documents go, before the
         # first is moved: one held document refuses the call, and nothing moves. A
@@ -353,7 +357,7 @@ async def _claimed(
     if not copying and (now_there is None or await _earlier_copy(doc, now_there) != "whole"):
         return "busy"
     if copying and not _live(now_there):  # a hold placed since the call's check
-        await legal_holds.assert_tags_kept(org, dst, {uri: (now_there, doc.tags)})
+        await legal_holds.assert_tags_kept(org, dst, {uri: (now_there, doc.tags)}, verb="move_over")
     copy = await _copy(doc, dst, there, originals, admission) if copying else None
     try:
         # An erasure registered since the call's first read may have passed the copy, this

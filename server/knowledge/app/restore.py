@@ -251,7 +251,8 @@ async def _write_back(
         # An erasure registered while this ran may have passed the rows already.
         covering = await _ledger_covering(doc, signed=signed)
     except BaseException as e:  # the claim's timeout cancels too: the undo must run
-        await _undo_after_failure(doc, ingestions, restored_version, at, signed=signed)
+        if not await _undo_after_failure(doc, ingestions, restored_version, at, signed=signed):
+            raise  # a legal hold kept the document restored: the failure says what happened
         if isinstance(e, DocumentErased):  # an erasure removed it since: as any erasure
             await chunk_writes.reset_after_erasure(org, ns)  # the index rows it filled
             return _answer(doc, restored=False, reason="not_restorable")
@@ -292,6 +293,8 @@ async def _erasure_found(doc: DocumentRow, *, signed: bool) -> bool:
 async def _undo_after_failure(
     doc: DocumentRow, ingestions: list[int], restored: int, at: datetime, *, signed: bool
 ) -> bool:
+    """`_undo` after a failed write-back: False when a legal hold kept the document
+    restored."""
     return await _undo(
         doc, ingestions, restored, at, erased=await _erasure_found(doc, signed=signed)
     )

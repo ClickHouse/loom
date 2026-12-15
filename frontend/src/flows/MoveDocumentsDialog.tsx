@@ -126,7 +126,8 @@ export function MoveDocumentsDialog({
     if (!r.found) {
       setError(`You can no longer add documents to ${target.label}.${before}`);
     } else if (held) {
-      // A legal hold refuses a call before it moves any of its documents.
+      // A call a legal hold refuses before its claims moves nothing; one refused under them,
+      // by a hold placed while it ran, keeps what it moved before.
       setError(`${held.text}${before}`);
     } else {
       // The failed call may have moved some of its own before it failed. The error

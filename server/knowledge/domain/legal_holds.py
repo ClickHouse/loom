@@ -52,11 +52,14 @@ def lease_name(org: str, namespace: str) -> str:
     return f"legal_holds:{org}:{namespace}"
 
 
-# HoldsUnreadableError's message by what the call would have done.
+_NOT_MOVED = "Loom couldn't check legal holds, so nothing was moved. Try again in a minute."
+# HoldsUnreadableError's message by what the call would have done: `move_over` is a move
+# whose copy replaces a deleted document.
 UNREADABLE: Final[Mapping[str, str]] = MappingProxyType(
     {
         "delete": "Loom couldn't check legal holds, so nothing was deleted. Try again in a minute.",
-        "move": "Loom couldn't check legal holds, so nothing was moved. Try again in a minute.",
+        "move": _NOT_MOVED,
+        "move_over": _NOT_MOVED,
         "retag": "Loom couldn't check legal holds, so nothing was written. Try again in a minute.",
         "remove": "Loom couldn't check legal holds, so nothing was removed. Try again in a minute.",
         "erase": (

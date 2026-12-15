@@ -71,7 +71,9 @@ tag fails with `error_code` `legal_hold`, worded for any reader of the job's sta
 3. **Internal callers keep the document.** The sync's retirement of an absent document,
    a removed source's retirement, a repository's document retirement, a move's delete
    of the source copy and the undo of an interrupted restore catch the refusal, log it and
-   leave the document as it is.
+   leave the document as it is. A restore whose undo is refused that way answers the
+   failure that interrupted it (`PUBLICATION_PENDING` says the restore is committed), never
+   that the restore was taken back.
 
 ## Fail closed
 
