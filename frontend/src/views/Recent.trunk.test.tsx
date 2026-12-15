@@ -9,7 +9,7 @@ import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { sharedCodeRepos } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
-import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import { Recent } from "./Recent";
 
 vi.mock("../lib/sharedReads", async (importOriginal) => ({
@@ -140,6 +140,28 @@ describe("Memories on a trunk", () => {
     await userEvent.clear(screen.getByLabelText("Search memories"));
     await waitFor(() => expect(new URLSearchParams(location.search).get("tag")).toBeNull());
     expect(new URLSearchParams(location.search).get("namespace")).toBe(NS);
+  });
+
+  // Fails if Back to an address without the link's keys keeps the link's Status and tag,
+  // which a reload of that address would not show.
+  it("Back from a review link to the page without one puts Status and the search back", async () => {
+    history.replaceState(null, "", `/memories?namespace=${NS}`);
+    seed("viewer");
+    render(<Recent />);
+    await waitFor(() => expect(lists().length).toBeGreaterThan(0), WAIT);
+    const status = () => within(toolbar()).getByRole("button", { name: "Status" });
+    act(() => useStore.getState().navigate("memories", { query: { stage: "proposed", tag: TAG } }));
+    await waitFor(() => expect(status()).toHaveTextContent("Undecided"));
+    expect(screen.getByLabelText("Search memories")).toHaveValue(`tag:${TAG}`);
+    history.back();
+    await waitFor(() => expect(status()).toHaveTextContent("Live"));
+    expect(screen.getByLabelText("Search memories")).toHaveValue("");
+    expect(new URLSearchParams(location.search).get("stage")).toBeNull();
+    expect(new URLSearchParams(location.search).get("tag")).toBeNull();
+    // Forward follows the link again.
+    history.forward();
+    await waitFor(() => expect(status()).toHaveTextContent("Undecided"));
+    expect(screen.getByLabelText("Search memories")).toHaveValue(`tag:${TAG}`);
   });
 
   it("header names the repository on a trunk", async () => {

@@ -192,6 +192,21 @@ describe("The Library on a trunk", () => {
     expect(within(preview).getByRole("button", { name: /^Download/ })).toBeInTheDocument();
   });
 
+  // Fails if the Possibly stale list tells a reader they need writer, a role a repository
+  // does not grant.
+  it("a reader's group confirm in the Possibly stale list names the maintainer, never Needs writer", async () => {
+    const back = mark({ mark_id: "m-back", section: "Setup", line: 1, trust: "back", demotes: false });
+    rows = [{ ...ROW, marks: [CONFIG, back] }];
+    seed("viewer");
+    render(<Documents />);
+    await screen.findByRole("button", { name: "Preview Setup" }, { timeout: 5000 });
+    await userEvent.click(screen.getByRole("button", { name: docsText("ui.label.possibly_stale") }));
+    const group = await screen.findByRole("button", { name: docsText("ui.callout.confirm_back", { n: "0" }) });
+    expect(group).toHaveAttribute("aria-disabled", "true");
+    await waitFor(() => expect(group).toHaveAccessibleDescription(MAINTAINER));
+    expect(screen.queryByText(/Needs writer/)).toBeNull();
+  });
+
   for (const role of ["viewer", "admin"] as const) {
     it(`on a trunk Add document, upload, Move, Replace, Delete and Share are absent for reader and maintainer (${role})`, async () => {
       seed(role);

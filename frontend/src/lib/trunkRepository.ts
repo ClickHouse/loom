@@ -7,9 +7,10 @@ import { knownCodeRepos, sharedCodeRepos } from "./sharedReads";
 /** Whether `namespace` is a repository's trunk, and which: `repository` is its `owner/name`,
  *  "" when it is not one. `code.repos` (shared, cached 120 s) is read only when `wanted` and
  *  the namespace is a code namespace; any other answers at once, with no read. `loading`
- *  holds until the read answers, and a failed read answers "not a trunk". An answer the
- *  shared read already holds (Memories mounts after App asked) answers from the first
- *  render, so a trunk's page draws no frame of the memory page's writes. */
+ *  holds until the read answers, and a failed read answers "not a trunk". The last answer
+ *  the shared read holds (Memories mounts after App asked, the drawer opens later), past its
+ *  120 s too, answers from the first render while the read is asked again, so a trunk's page
+ *  draws no frame of the memory page's writes. */
 export function useTrunkRepository(
   org: string,
   namespace: string,

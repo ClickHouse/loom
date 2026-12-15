@@ -8,9 +8,9 @@ import { needsMaintainer } from "../lib/callReason";
 import { ApiError } from "../lib/errors";
 import { needsRole, resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
+import { useTrunkWriterReason } from "../lib/trunkWriterReason";
 import { axeViolations } from "../test/axe";
 import { cleanup, render, screen, within } from "../test/rtl";
-import { useTrunkWriterReason } from "./RepoDocumentsPanel";
 import { groupByCommit, RepoStaleByCommit } from "./RepoStaleByCommit";
 
 vi.mock("../api", async (importOriginal) => ({
@@ -98,7 +98,7 @@ describe("RepoStaleByCommit", () => {
     render(<Stale />);
     await userEvent.click(await screen.findByRole("button", { name: ACTION }));
     const dialog = await screen.findByRole("dialog", { name: ACTION });
-    expect(within(dialog).getByText("Left out, needs writer: Runbook")).toBeInTheDocument();
+    expect(within(dialog).getByText(`Left out: Runbook. ${needsRole("writer", "ops")}`)).toBeInTheDocument();
     expect(within(dialog).queryByText("Deploy")).toBeNull();
     await userEvent.type(within(dialog).getByLabelText("Why it still holds (required)"), "Renames only");
     await userEvent.click(within(dialog).getByRole("button", { name: ACTION }));
@@ -123,7 +123,7 @@ describe("RepoStaleByCommit", () => {
     render(<Stale />);
     await userEvent.click(await screen.findByRole("button", { name: "Confirm all back to anchored text (2)" }));
     const dialog = await screen.findByRole("dialog", { name: "Confirm all back to anchored text (2)" });
-    expect(within(dialog).getByText("Left out, needs writer: Runbook")).toBeInTheDocument();
+    expect(within(dialog).getByText(`Left out: Runbook. ${needsRole("writer", "ops")}`)).toBeInTheDocument();
   });
 
   it("keeps the group action in view with the role it needs when the caller writes none of its documents", async () => {
@@ -151,6 +151,30 @@ describe("RepoStaleByCommit", () => {
     expect(action).toHaveAttribute("aria-disabled", "true");
     expect(action).toHaveAccessibleDescription(needsMaintainer("acme/shop"));
     expect(screen.queryByText(/Needs writer/)).toBeNull();
+  });
+
+  // Fails if a mixed group lists the trunk's documents as needing writer, a role a
+  // repository does not grant.
+  it("a mixed group names each left-out document under its own reason", async () => {
+    roles([
+      ["code-acme-api", "viewer"],
+      ["team", "writer"],
+      ["ops", "viewer"],
+    ]);
+    vi.mocked(listKnowledge).mockResolvedValue({
+      rows: [
+        row("team", "Setup", [moved({ mark_id: "m-1", section: "Install" })]),
+        row("code-acme-api", "Guide", [moved({ mark_id: "t-1", section: "Run" })]),
+        row("ops", "Runbook", [moved({ mark_id: "m-3", section: "Deploy" })]),
+      ],
+      next_cursor: null,
+    });
+    render(<Stale />);
+    await userEvent.click(await screen.findByRole("button", { name: ACTION }));
+    const dialog = await screen.findByRole("dialog", { name: ACTION });
+    expect(within(dialog).getByText(`Left out: Guide. ${needsMaintainer("acme/shop")}`)).toBeInTheDocument();
+    expect(within(dialog).getByText(`Left out: Runbook. ${needsRole("writer", "ops")}`)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Needs writer on code-acme-api/)).toBeNull();
   });
 
   it("says a server that ignores the stale filter listed nothing", async () => {

@@ -890,7 +890,8 @@ says "No memories in acme/shop yet" and that its rows are the file rules and tea
 decisions agents save for the repository and, with **Read decisions from merged PR
 descriptions** on, the decisions those pull requests state.
 
-In the drawer a reader reads the value, provenance, evidence, links and history, and
+In the drawer a reader reads the value, provenance, evidence, links and history, the
+upstream changes of the rows it rests on (with **Open upstream** and **Compare**), and
 copies the memory. **Edit** and **Delete** are available on a row the reader wrote (its
 `actor` is the reader's), as
 [a repository's members write its team rows](../guides/tokens-and-grants.md#namespace-access).
@@ -899,10 +900,11 @@ On another member's row, and for **Pin and decide** (**Unpin**), **This helped**
 that." A maintainer has all of them. **Verify**, **Still true**, **Stewardship…**,
 **Apply everywhere**, **Copy to…**, **Lock…**, sharing, **Rename**, **Runs that read
 this**, **Report a problem…**, **Mark as wrong…**, **Amend**, **Redact**, a version's
-**Bring back**, **Restore** and adding or removing a link are not offered there. Deciding
-a trunk row says it "is served before an edit of its files and in searches from a
-checkout, not at session start." A decision read from a pull request's description cites
-it as `pr:<host>/<owner>/<name>#<number>`: the drawer's **Cited source** links to the pull
+**Bring back**, **Restore**, **Schema check**, settling an upstream change and adding,
+removing or re-pointing a link are not offered there. Deciding a trunk row says it "is
+served before an edit of its files and in searches from a checkout, not at session
+start." A decision read from a pull request's description cites it as
+`pr:<host>/<owner>/<name>#<number>`: the drawer's **Cited source** links to the pull
 request (`/pull/<number>` on GitHub, `/pulls/<number>` on another host) and shows the
 decision's quote under it.
 
@@ -910,7 +912,9 @@ Two address keys set the list on any Memories page. `stage=proposed` selects **S
 Undecided**, and `tag=<tag>` puts `tag:<tag>` in the search, as in
 `/memories?namespace=code-shop&stage=proposed&tag=source-kind:pr_description`. `stage`
 leaves the address when another status is picked, and `tag` when its token leaves the
-search, so a reload shows what the page shows.
+search, so a reload shows what the page shows. Back and Forward set the list from the
+address they reach: without `stage` an **Undecided** status returns to **Live**, and
+without the link's `tag` its token leaves the search.
 
 The Library on a trunk is titled **Documents in acme/shop** and lists the trunk's
 documents with Preview, **Copy URI**, download, the document view with its callouts and
@@ -920,9 +924,11 @@ selection and every row write (**Replace content**, **Edit details**, **Move to�
 **Add to collection…**, **Stewardship…**, **Place legal hold…**, **Delete**), and in the
 preview **Edit content**, **Re-upload**, the replaced documents, **Leave out of checks**
 and **Report a problem…**. All documents keeps to memory namespaces and collections.
-**Publish**, **Reject** and the review's note, and **Still accurate** on a callout (also
-in the repository card's documents), need the maintainer: a reader reads "Needs
-maintainer on acme/shop. A maintainer of it can grant that." The server serves a draft
+**Publish**, **Reject** and the review's note, and **Still accurate** on a callout and
+the Possibly stale list's group confirms (also in the repository card's documents), need
+the maintainer: a reader reads "Needs maintainer on acme/shop. A maintainer of it can
+grant that." A group confirm that leaves documents out names them under that line, and
+documents of another namespace under the writer it needs. The server serves a draft
 only to the namespace's writers and its author, so the Library lists no draft to a
 reader, and a reader's link to one reads "This draft is gone, or only maintainers of
 acme/shop can review it." A trunk with no document says "No documents in acme/shop yet"

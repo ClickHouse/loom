@@ -124,10 +124,14 @@ export function repoLabel(repo: string): string {
   return repo.split("/").slice(-2).join("/");
 }
 
-/** The repository whose trunk code namespace `namespace` is, as `owner/name`: the `code.repos`
- *  row naming it as `primary_namespace`; "" for a branch namespace or any other. */
+/** The repository whose trunk code namespace `namespace` is, as `owner/name`: the trunk's own
+ *  `code.repos` row, which names itself as `primary_namespace` only when the caller reads it
+ *  (a branch row names the trunk whether or not they do); "" for a branch namespace, a trunk
+ *  the caller cannot read, or any other. */
 export function trunkRepository(namespace: string, repos: readonly CodeRepoSummary[] | undefined): string {
-  const row = namespace ? repos?.find((r) => r.primary_namespace === namespace) : undefined;
+  const row = namespace
+    ? repos?.find((r) => r.namespace === namespace && r.primary_namespace === namespace)
+    : undefined;
   return row ? repoLabel(row.repo) : "";
 }
 

@@ -33,7 +33,7 @@ import { countSkillDrafts } from "../api/skillDrafts";
 import { readUpstreamProbe, type UpstreamProbe } from "../api/upstreamProbe";
 import { isRecord } from "./guards";
 
-// `answer` holds the read's value once it resolves, for `settled`.
+// `answer` holds the read's last value, kept while the read is asked again, for `settled`.
 const cache = new Map<string, { at: number; p: Promise<unknown>; answer?: { value: unknown } }>();
 
 export function shared<T>(key: string, ttlMs: number, fetcher: () => Promise<T>): Promise<T> {
@@ -42,7 +42,7 @@ export function shared<T>(key: string, ttlMs: number, fetcher: () => Promise<T>)
   // Cast: one cache holds every caller's type; the key identifies the fetcher that stored it.
   if (hit && now - hit.at < ttlMs) return hit.p as Promise<T>;
   const p = fetcher();
-  const entry: { at: number; p: Promise<unknown>; answer?: { value: unknown } } = { at: now, p };
+  const entry: { at: number; p: Promise<unknown>; answer?: { value: unknown } } = { at: now, p, answer: hit?.answer };
   cache.set(key, entry);
   p.then(
     (value) => {
@@ -55,12 +55,12 @@ export function shared<T>(key: string, ttlMs: number, fetcher: () => Promise<T>)
   return p;
 }
 
-/** The answer `shared` already holds for `key` within `ttlMs`, or undefined: a component
- *  mounted after another one asked draws it in its first frame. */
-function settled<T>(key: string, ttlMs: number): T | undefined {
-  const hit = cache.get(key);
+/** The last answer `shared` holds for `key`, past its TTL too, or undefined once a read
+ *  failed or it was forgotten: a component mounted after another one asked draws it in its
+ *  first frame, while its own read asks again. */
+function settled<T>(key: string): T | undefined {
   // Cast: as in `shared`, the key identifies the fetcher that stored it.
-  return hit?.answer && Date.now() - hit.at < ttlMs ? (hit.answer.value as T) : undefined;
+  return cache.get(key)?.answer?.value as T | undefined;
 }
 
 /** Forget cached reads whose key starts with `prefix` (all when omitted). */
@@ -74,16 +74,14 @@ export function sharedMine(org: string): Promise<MyNamespaceEntry[]> {
   return shared(`mine:${org}`, 30_000, () => listMine(org));
 }
 
-const CODE_REPOS_TTL_MS = 120_000;
-
 /** The org's repositories (name, branch, classification, standing). */
 export function sharedCodeRepos(org: string): Promise<CodeRepoSummary[]> {
-  return shared(`repos:${org}`, CODE_REPOS_TTL_MS, () => listCodeRepos(org));
+  return shared(`repos:${org}`, 120_000, () => listCodeRepos(org));
 }
 
-/** `sharedCodeRepos(org)`'s answer when it already holds one, else undefined. */
+/** `sharedCodeRepos(org)`'s last answer when it holds one, else undefined. */
 export function knownCodeRepos(org: string): CodeRepoSummary[] | undefined {
-  return settled(`repos:${org}`, CODE_REPOS_TTL_MS);
+  return settled(`repos:${org}`);
 }
 
 /** One repository's index status, shared between the Health and Access tabs. */

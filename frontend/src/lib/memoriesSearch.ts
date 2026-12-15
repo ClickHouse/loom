@@ -191,6 +191,13 @@ export function parseSearchQuery(query: string): SearchQuery {
   return { text: rest.join(" "), tags, agent };
 }
 
+/** The query with `token` taken out wherever it is (any case); without it, the query as it is. */
+export function removeQueryToken(query: string, token: string): string {
+  const tokens = query.trim().split(/\s+/).filter(Boolean);
+  const kept = tokens.filter((t) => t.toLowerCase() !== token.toLowerCase());
+  return kept.length < tokens.length ? kept.join(" ") : query;
+}
+
 /** The query with `token` added at the end, or taken out wherever it is (any case). */
 export function toggleQueryToken(query: string, token: string): string {
   const tokens = query.trim().split(/\s+/).filter(Boolean);

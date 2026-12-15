@@ -6,9 +6,11 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemoryDetail, MemoryProvenance, MyNamespaceEntry, WhoAmI } from "../api";
 import type { CodeRepoSummary } from "../api/code";
+import type { UpstreamChange } from "../api/upstream";
 import { needsMaintainer } from "../lib/callReason";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
-import { sharedCodeRepos } from "../lib/sharedReads";
+import { invalidateShared, shared, sharedCodeRepos } from "../lib/sharedReads";
+import * as U from "../lib/upstream";
 import { useStore } from "../lib/state";
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import { MemoryInspector } from "./MemoryInspector";
@@ -92,11 +94,17 @@ function seed(role: MyNamespaceEntry["role"], row: MemoryDetail = ROW) {
   });
 }
 
-async function open(host = "github.com") {
-  vi.mocked(sharedCodeRepos).mockResolvedValue([
+const trunkRows = (host = "github.com") =>
+  [
     { org: "acme", namespace: NS, repo: `${host}/acme/shop`, branch: "main", primary_namespace: NS },
-  ] as CodeRepoSummary[]);
+  ] as CodeRepoSummary[];
+
+const draw = () =>
   render(<MemoryInspector identity={identity} memoryKey={KEY} onClose={() => {}} onChanged={() => {}} />);
+
+async function open(host = "github.com") {
+  vi.mocked(sharedCodeRepos).mockResolvedValue(trunkRows(host));
+  draw();
   await screen.findByText("Retries stay under the client's budget.", {}, { timeout: 5000 });
   // The trunk is known once code.repos answers: the footer then names its maintainer.
   await waitFor(() => expect(sharedCodeRepos).toHaveBeenCalled());
@@ -119,6 +127,7 @@ describe("MemoryInspector on a trunk", () => {
   });
   afterEach(() => {
     cleanup();
+    invalidateShared();
     useStore.setState({ whoami: null, myNamespaces: null, identity: null, inspectedMemoryKey: null });
   });
 
@@ -170,6 +179,57 @@ describe("MemoryInspector on a trunk", () => {
       expect(names).toEqual(["Pin and decide", "Copy", "This helped", "This misled"]);
     });
   }
+
+  // Fails if a drawer opened after the shared code.repos answer's 120 s draws the writes a
+  // trunk leaves out, or Edit on another member's row, until code.repos answers again.
+  it("a drawer opened past the shared answer's time keeps the trunk's review while code.repos is asked again", async () => {
+    seed("viewer");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() - 121_000);
+    await shared("repos:acme", 120_000, async () => trunkRows());
+    clock.mockRestore();
+    vi.mocked(sharedCodeRepos).mockReturnValue(new Promise(() => {}));
+    draw();
+    await screen.findByText("Retries stay under the client's budget.", {}, { timeout: 5000 });
+    const edit = within(footer()).getByRole("button", { name: "Edit" });
+    expect(edit).toHaveAttribute("aria-disabled", "true");
+    await waitFor(() => expect(edit).toHaveAccessibleDescription(MAINTAINER));
+    const items = await menu();
+    await within(items).findByRole("menuitem", { name: "Copy" });
+    expect(within(items).queryByRole("menuitem", { name: "Stewardship…" })).toBeNull();
+  });
+
+  // Fails if a trunk's drawer hides that a row this one rests on changed, or offers the
+  // link writes its review leaves out.
+  it("on a trunk the upstream changes are listed with no settle", async () => {
+    const changed: UpstreamChange = {
+      key: "decision/timeouts",
+      memory_id: "u-1",
+      agent: "pr-reader",
+      user_id: "-",
+      session_id: "-",
+      relation: "depends_on",
+      change: "revised",
+      changed_at: "2026-12-12 14:05:00",
+      since: "2026-12-03 09:00:00",
+      also_settles_other_writers: 0,
+      keep_call: {
+        op: "memory.link",
+        arguments: {
+          namespace: NS,
+          from_key: KEY,
+          to_key: "decision/timeouts",
+          relation: "depends_on",
+          reaffirm: true,
+        },
+      },
+    };
+    seed("admin", { ...ROW, upstream_changes: [changed] });
+    await open();
+    const section = await screen.findByRole("region", { name: U.SECTION });
+    expect(within(section).getByRole("button", { name: U.lineNames.openUpstream("decision/timeouts") })).toBeVisible();
+    expect(within(section).queryByRole("button", { name: U.lineNames.stillHolds("decision/timeouts") })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Still true" })).toBeNull();
+  });
 
   // Fails if a maintainer is told a trunk's decided row loads at session start, which no
   // trunk row does.

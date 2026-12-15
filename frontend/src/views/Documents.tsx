@@ -85,6 +85,7 @@ import { ListRow, Loading, LoadingSkeleton, PageHeader, TagList, Tip, Unavailabl
 import { canWrite, needsRole, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { ROLE_LOADING, callReason, needsLine, roleReason } from "../lib/callReason";
 import { useTrunkRepository } from "../lib/trunkRepository";
+import { useTrunkWriterReason } from "../lib/trunkWriterReason";
 import { BusyButton } from "../components/ui/BusyButton";
 import { ListState } from "../components/ui/ListState";
 import { DropZone } from "../components/ui/DropZone";
@@ -161,7 +162,6 @@ import {
   usePlacement,
 } from "../lib/legalHolds";
 import type { LegalHold } from "../api/legalHolds";
-import { useWriterReason } from "../lib/namespaceRole";
 import { notApplied, refusedField } from "../lib/notApplied";
 import { mergeChecks, type TrustPart, trustWord } from "../lib/trust";
 import {
@@ -1658,7 +1658,9 @@ export function Documents() {
   const previewNs = previewEntry ? placeOf(previewEntry).namespace : identity.namespace;
   // The repositories' link templates for View change, and who may confirm a mark.
   const templateOf = useLinkTemplates(identity.org, checked);
-  const writerReason = useWriterReason();
+  // A section's namespace's writer, as the stale list's group confirms ask it: on a trunk
+  // its maintainer.
+  const writerReason = useTrunkWriterReason(repository ? picked.namespace : "", repository);
   // Still accurate and the document's panels: on a trunk they need its maintainer.
   const documentReason = repository ? writeReason : writerReason(previewNs);
   const previewCollection = byName.get(previewNs);
@@ -2950,7 +2952,7 @@ export function Documents() {
       )}
 
       {living.stale && rows !== null && !failed && !notSupported && (
-        <StaleHeader org={identity.org} checks={checked} rows={rows} onChanged={reload} />
+        <StaleHeader org={identity.org} checks={checked} rows={rows} writerReason={writerReason} onChanged={reload} />
       )}
 
       {livingOn && rows !== null && rows.length === 0 && !failed && (

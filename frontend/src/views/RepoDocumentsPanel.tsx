@@ -4,7 +4,7 @@
  * only here: Fix in opens the file). Above them, what was checked of the repository (the
  * server's line), its 30-day trend of open marks, and its possibly stale sections by commit.
  */
-import { lazy, Suspense, useCallback, useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Link } from "@clickhouse/click-ui/Link";
 import {
   type CheckStateOut,
@@ -25,10 +25,9 @@ import { BusyButton } from "../components/ui/BusyButton";
 import { Modal } from "../components/ui/Modal";
 import { docsText } from "../lib/docsText";
 import { errorLine } from "../lib/errorWords";
-import { needsMaintainer } from "../lib/callReason";
 import { useAbortableEffect } from "../lib/hooks";
-import { useWriterReason } from "../lib/namespaceRole";
 import { mergeChecks, trustWord } from "../lib/trust";
+import { useTrunkWriterReason } from "../lib/trunkWriterReason";
 import { RepoStaleByCommit } from "./RepoStaleByCommit";
 
 const DocumentPanels = lazy(() =>
@@ -122,20 +121,6 @@ function FileDialog({
         </>
       )}
     </Modal>
-  );
-}
-
-/** `useWriterReason` on a repository's card. A repository grants no writer: a write on its
- *  trunk code namespace `trunk` needs its maintainer, and one in another namespace keeps that
- *  namespace's reason. */
-export function useTrunkWriterReason(trunk: string, repository: string): (namespace: string) => string | null {
-  const writerReason = useWriterReason();
-  return useCallback(
-    (ns: string) => {
-      const r = writerReason(ns);
-      return r !== null && ns === trunk ? needsMaintainer(repository) : r;
-    },
-    [writerReason, trunk, repository],
   );
 }
 

@@ -741,12 +741,8 @@ export function MemoryInspector({
   // A repository's trunk, by its `owner/name` ("" elsewhere): the drawer offers its review
   // alone there (decide, edit or delete), and every reason names its maintainer, the one
   // role a repository grants that its writes need.
-  const { repository } = useTrunkRepository(
-    identity.org,
-    identity.namespace,
-    useStore((s) => s.myNamespaces),
-    true,
-  );
+  const myNamespaces = useStore((s) => s.myNamespaces);
+  const { repository } = useTrunkRepository(identity.org, identity.namespace, myNamespaces, true);
   // Each role-gated action stays in view for a role that cannot call it, unavailable with
   // the role it needs (`callReason`), so nobody is sent a request the server would refuse.
   const why = (op: Parameters<typeof callReason>[0]) =>
@@ -808,7 +804,8 @@ export function MemoryInspector({
   // The upstreams the row rests on that changed, less what a settle here cleared; the
   // replaced ones are re-pointed first, as ticked, by Still true and by a save.
   const upstreamNow = useUpstreamNow(detail);
-  const repoints = useRepoints(detail?.memory_id, upstreamNow);
+  // A trunk's review changes no link: an edit there re-points nothing.
+  const repoints = useRepoints(detail?.memory_id, repository ? [] : upstreamNow);
   const linkReason = why("memory.link");
   // How many memories rest on this key, said before an edit, a delete or a restore.
   const resting = useRestingOn(identity, detail?.found ? [memoryKey] : []);
@@ -1786,7 +1783,7 @@ export function MemoryInspector({
                     </Unavailable>
                   )}
                 </OutOfDateEvents>
-                {!repository && detail.memory_id && hitRow && (
+                {detail.memory_id && hitRow && (
                   <UpstreamChangesSection
                     key={detail.memory_id}
                     scope={identity}
@@ -1796,6 +1793,7 @@ export function MemoryInspector({
                     unknown={upstreamUnknown(detail)}
                     linkReason={linkReason}
                     repointBoxes={repoints.boxes}
+                    readOnly={!!repository}
                     stillTrue={
                       <Unavailable reason={stillTrueReason}>
                         <Button type="secondary" htmlType="button" iconLeft="check" onClick={onStillTrue}>

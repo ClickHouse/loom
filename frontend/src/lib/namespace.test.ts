@@ -459,6 +459,13 @@ describe("trunkRepository", () => {
     expect(trunkRepository("", [repoRow("", "", "")])).toBe("");
   });
 
+  // Fails if a caller who reads a branch, but holds only a pending or token-scoped row on the
+  // trunk, is shown the trunk's page, whose reads the server refuses.
+  it("a trunk the caller cannot read is no trunk, though a readable branch row names it", () => {
+    const rows = [repoRow("acme/shop", "code-shop", ""), repoRow("acme/shop", "code-shop-b1", "code-shop")];
+    expect(trunkRepository("code-shop", rows)).toBe("");
+  });
+
   it("repoLabel", () => {
     expect(repoLabel("acme/shop")).toBe("acme/shop");
     expect(repoLabel("git.example.com/acme/shop")).toBe("acme/shop");

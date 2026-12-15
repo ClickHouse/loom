@@ -102,7 +102,7 @@ export const DOCS_TEXT = {
   "ui.repo.source_group": "Built from a source",
   "ui.repo.no_commit_group": "Commit not shown",
   "ui.repo.none_stale": "No section that describes this repository is marked.",
-  "ui.repo.others": "Left out, needs writer: {names}",
+  "ui.repo.left_out": "Left out: {names}. {reason}",
   "ui.repo.none_writable": "None of these documents is one you can write.",
   // The worklist's kind of sections with an open mark, and Stewardship's count of them.
   "ui.worklist.stale_section": "Possibly stale sections",

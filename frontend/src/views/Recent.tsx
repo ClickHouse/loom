@@ -15,7 +15,7 @@ import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { MemoryReadScope } from "../components/MemoryReadScope";
 import { Select } from "@clickhouse/click-ui/Select";
 import { getMemory, pinMemory, isAuthDisabled, storedToken, type Identity, type MemoryListEntry } from "../api";
-import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
+import { pathnameView, setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { useTrunkRepository } from "../lib/trunkRepository";
 import { loadDockRuntime, useDock } from "../lib/assistantDock";
 import { STARTERS_WAIT } from "./assistant/startersWait";
@@ -49,7 +49,14 @@ import { DeletedMemoryFooter, useDocumentsOfDecisions } from "./recent/DeletedMe
 import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { type GatedNamespaceOp, callReason, codeMember, needsLine } from "../lib/callReason";
 import { canCall } from "../lib/canCall";
-import { parseSearchQuery, type SearchQuery, namesWriter, rowIdOf, toggleQueryToken } from "../lib/memoriesSearch";
+import {
+  parseSearchQuery,
+  type SearchQuery,
+  namesWriter,
+  removeQueryToken,
+  rowIdOf,
+  toggleQueryToken,
+} from "../lib/memoriesSearch";
 import { inFile } from "../lib/instructionRefs";
 import { factScopeOf } from "../lib/factScope";
 import { narrowedToken } from "../lib/readScope";
@@ -371,14 +378,31 @@ function MemoryList({
     if (typedNow.tags.some((t) => t.toLowerCase() === memoryTagFilter.toLowerCase())) return;
     applyQuery(`${query} tag:${memoryTagFilter}`.trim());
   }, [memoryTagFilter, setMemoryTagFilter, query, typedNow, applyQuery]);
-  // A link followed again or reached by Back sets its Status and tag filter again.
-  const linkedStage = useUrlParam("stage");
-  const linkedTag = useUrlParam("tag");
+  // A link followed (a navigation, a second Review click) or an entry reached by Back or
+  // Forward sets Status and the tag filter from the address: Undecided with `stage=proposed`
+  // and Live in its place without it; the link's `tag:` token, the last link's leaving once
+  // the address names it no more. The page's own writes to the address are no move.
+  const linkedTag = useRef(urlParam("tag"));
   const navSeq = useStore((s) => s.navSeq);
   useEffect(() => {
-    if (linkedStage === "proposed") setStatus("undecided");
-    if (linkedTag) setMemoryTagFilter(linkedTag);
-  }, [linkedStage, linkedTag, navSeq, setMemoryTagFilter]);
+    const follow = () => {
+      // Back to another page's entry is that page's to read.
+      if (pathnameView() !== "memories") return;
+      const proposed = urlParam("stage") === "proposed";
+      setStatus((s) => (proposed ? "undecided" : s === "undecided" ? "live" : s));
+      const tag = urlParam("tag");
+      const left = linkedTag.current;
+      linkedTag.current = tag;
+      if (left && left.toLowerCase() !== tag?.toLowerCase()) {
+        const kept = removeQueryToken(queryRef.current, `tag:${left}`);
+        if (kept !== queryRef.current) applyQuery(kept);
+      }
+      if (tag) setMemoryTagFilter(tag);
+    };
+    follow();
+    window.addEventListener("popstate", follow);
+    return () => window.removeEventListener("popstate", follow);
+  }, [navSeq, applyQuery, setMemoryTagFilter]);
   // The link's tag leaves the address with its token, so a reload keeps what the page shows.
   const tagsText = typedNow.tags.map((t) => t.toLowerCase()).join(" ");
   const searchedTags = useRef(tagsText);
@@ -386,7 +410,9 @@ function MemoryList({
     const before = searchedTags.current.split(" ");
     searchedTags.current = tagsText;
     const tag = urlParam("tag")?.toLowerCase();
-    if (tag && before.includes(tag) && !tagsText.split(" ").includes(tag)) setViewParam("tag", null);
+    if (!tag || !before.includes(tag) || tagsText.split(" ").includes(tag)) return;
+    setViewParam("tag", null);
+    linkedTag.current = null;
   }, [tagsText]);
   // A search another surface opened the page with (an assistant card's agent) replaces it.
   const pendingSearch = useStore((s) => s.pendingMemoriesSearch);
