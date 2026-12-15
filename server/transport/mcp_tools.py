@@ -1240,9 +1240,9 @@ def search_answer(
     summary clients read first — the tracker verdict, the counts, a line for each
     name a person marked not an entity, then each section's hits — and the lean
     structured result. `payload` is the op's output as the handler assembled it;
-    `namespace` the one it addressed. A
-    `reviewed_only` answer counts its memory hits alone and names what it did not
-    search (`_count_lines`)."""
+    `namespace` the one it addressed.
+    A `reviewed_only` answer counts its memory hits alone and names what it did
+    not search (`_count_lines`)."""
     top_k = int(arguments.get("top_k") or 5)
     explain = bool(arguments.get("explain") or False)
     mem_hits = payload["memory"].get("results") or []

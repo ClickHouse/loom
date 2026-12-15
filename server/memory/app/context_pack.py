@@ -1511,7 +1511,7 @@ async def _pack_memories(st: _PackState) -> None:
     with scope:
         out = await handle_memory_search(search_input)
     found = list(out.results or [])
-    taken_up_found = list(getattr(out, "taken_up_results", None) or [])
+    taken_up_found = list(out.taken_up_results)
     if input.mode == "startup":
         # An undecided memory answers queries, never the primer.
         found = _decided_only(found)
@@ -1556,7 +1556,7 @@ def _put_memories(
     input = st.input
     hidden = "\n".join(
         hidden_name_line(entry.asked, entry.namespace, input.namespace)
-        for entry in getattr(out, "identity", None) or ()
+        for entry in out.identity or ()
         if entry.hidden
     )
     if not hits:
