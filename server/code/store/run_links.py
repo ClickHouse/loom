@@ -64,16 +64,17 @@ LINK_GROUP_COLUMNS = """pr_number, namespace, run_id,
        argMinIf(client, version, client != '') AS link_client,
        if(minIf(presence = 'on', source != 'trailer') = 1, 'on', 'off') AS link_presence"""
 # Rows one link-set read answers: a call's shas and the run's markers come first.
+# not a setting: the resolver links the pending commits left out by the run's marker
 RUN_LINKS_LIMIT = 1000
-# Rows `for_run` answers for `run.get`.
+# not a setting: the rows `for_run` answers for `run.get`
 FOR_RUN_LIMIT = 500
-# Pending rows one resolver pass reads for a repository, oldest first.
+# not a setting: one resolver page of a repository's pending rows; the next starts at the cursor
 PENDING_BATCH = 500
-# Rows one marker read answers: a slice of pairs or PR numbers has a handful a pair.
+# not a setting: rows one marker read answers; a slice of pairs or PRs has a handful each
 MARKERS_LIMIT = 5000
-# (PR, run) rows one `for_prs` read answers: a slice of PR numbers has a handful of runs a PR.
+# not a setting: (PR, run) rows one `for_prs` read answers; a PR has a handful of runs
 PR_RUNS_LIMIT = 5000
-# Runs one `direct_for_shas` read answers for a blame's commits that no PR claims.
+# not a setting: runs one `direct_for_shas` read answers for a blame's commits no PR claims
 DIRECT_RUNS_LIMIT = 500
 # The pending scan's FINAL: every version of a key keeps its first `recorded_at`, so no key
 # spans two partitions.

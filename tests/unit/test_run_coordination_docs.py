@@ -32,8 +32,14 @@ from tests.unit._docs_tables import (
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs"
-PAGES = {"runs": DOCS / "features" / "runs.md"}
-SURFACES = {"runs": "## Every action on every surface"}
+PAGES = {
+    "runs": DOCS / "features" / "runs.md",
+    "history": DOCS / "features" / "code-index" / "history-and-prs.md",
+}
+SURFACES = {
+    "runs": "## Every action on every surface",
+    "history": "## Every action on every surface",
+}
 COLUMNS = [
     "Action",
     "Op and fields",
@@ -55,22 +61,31 @@ ACTIONS: dict[str, list[str]] = {
         "List active runs with their state",
         "Change the deployment's run settings",
         "Record what a run is changing and hear of overlaps",
+        "Find the runs of a pull request",
+    ],
+    "history": [
+        "Read a review brief in call order",
+        "List the runs linked to merged pull requests",
+        "Review an open pull request with its runs' evidence",
     ],
 }
-BEFORE = {"runs": "## Before you start"}
+BEFORE = {"runs": "## Before you start", "history": "## Before you start"}
 BEFORE_COLUMNS = ["Capability", "Needs", "Without it"]
 BEFORE_ROWS: dict[str, list[str]] = {
     "runs": [
         "Live state of a run",
         "Radius overlaps and `changed_on_trunk`",
         "Commits and PRs linked to merged pull requests",
-    ]
+        "Runs of a PR by number",
+    ],
+    "history": ["Reading order of a review brief"],
 }
 # The hand-written Python SDK classes a cell may name, by module.
 PY_CLASSES = {
     "RunClient": "loom.run",
     "RunScope": "loom.run",
     "DeploymentClient": "loom.deployment",
+    "CodeClient": "loom.code",
 }
 _ARCHITECTURE = DOCS / "architecture" / "run-coordination.md"
 # The dashboard's sidebar, which names each admin page, and the client of its admin routes.
@@ -272,12 +287,21 @@ def test_settings_the_pages_name_exist() -> None:
         assert named <= known, f"{page.name}: {sorted(named - known)}"
 
 
+def test_client_coverage() -> None:
+    """The runs page holds the client coverage; every other page links to it."""
+    assert section(PAGES["runs"], "### Client coverage").strip()
+    for page, path in PAGES.items():
+        if page != "runs":
+            assert "runs.md#client-coverage" in path.read_text(), page
+
+
 def test_the_sections_the_pages_link_to_exist() -> None:
     for heading in (
         "## Live state",
         "### How a call names its run",
         "### States",
         "### Client coverage",
+        "### Runs of a pull request",
         "## Intents and overlaps",
     ):
         assert section(PAGES["runs"], heading).strip(), heading

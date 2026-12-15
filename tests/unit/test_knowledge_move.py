@@ -13,9 +13,11 @@ from typing import Any
 import pytest
 
 from server.core import org_quota, pg
-from server.core.errors import ValidationError
+from server.core.ch import sequential_reads_active
+from server.core.errors import HoldsUnreadableError, LegalHoldError, ValidationError
 from server.core.leases import ClaimExpired
 from server.core.object_store import ObjectStoreError
+from server.core.pg_lease import PublicationPending
 from server.identity.app import retention_stamp
 from server.knowledge.api.models_knowledge import KnowledgeMoveInput
 from server.knowledge.app import move
@@ -63,6 +65,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "erasing_reads": {},
         "fail": {},
         "copied": [],
+        "copied_maps": [],
         "deleted": [],
         "taken_back": [],
         "audited": [],
@@ -124,12 +127,19 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["blobs_deleted"] = True
 
     async def copy(
-        doc: DocumentRow, dst: str, there: Any, originals: Any, admission: Any
+        doc: DocumentRow,
+        dst: str,
+        there: Any,
+        originals: Any,
+        admission: Any,
+        *,
+        turn_map: Any = None,
     ) -> move._Copy:
         failure = state["fail"].get(doc.source_uri)
         if failure is not None:
             raise failure
         state["copied"].append(doc.source_uri)
+        state["copied_maps"].append(turn_map)
         row = documents_repo.build_document_row(doc, namespace=dst, version=99)
         return move._Copy(doc, dst, 99, [], ["m"], row, there)
 
@@ -880,7 +890,7 @@ async def test_a_cancel_after_one_source_moved_still_audits_it(
     gate = asyncio.Event()
 
     async def copy(
-        doc: DocumentRow, dst: str, there: Any, originals: Any, admission: Any
+        doc: DocumentRow, dst: str, there: Any, originals: Any, admission: Any, **_: Any
     ) -> move._Copy:
         if doc.source_uri == "doc://2":
             await gate.wait()  # still copying when the request is cancelled
@@ -1264,3 +1274,217 @@ async def test_a_move_with_one_held_document_moves_none(
     assert asked == [(ORG, "dst", [URI, other])]
     assert store["copied"] == [] and store["deleted"] == [] and store["originals"] == []
     assert store["events"] == [] and store["audited"] == []
+
+
+# ------------------------------------------------- a meeting's turn map moves with it
+
+_MEETING = '{"ingested_format": "transcript"}'
+
+
+def _turn_map(topic: str = "Weekly") -> Any:
+    from server.knowledge.domain.discussion import TurnMap
+
+    return TurnMap(
+        "meeting", "meeting_transcript", None, "turn", None, "", topic, (), (), (), False, 1
+    )
+
+
+@pytest.fixture
+def maps(store: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """`store` over a meeting transcript whose revision 3 has a turn map; the map reads,
+    writes and deletes, in order with the source's delete."""
+    from server.knowledge.app import discussion_writes
+
+    state: dict[str, Any] = {
+        "stored": {("src", URI, 3): _turn_map()},
+        "reads": [],
+        "has": [],
+        # Whether each `has_turn_map` read ran with sequential consistency.
+        "has_sequential": [],
+        "order": [],
+        "fail_write": None,
+    }
+    store["src"][URI] = _doc("src", metadata=_MEETING, revision=3)
+
+    async def turn_maps_many(org: str, keys: list[Any], **_: Any) -> dict[Any, Any]:
+        state["reads"].append(list(keys))
+        return {k: state["stored"][k] for k in keys if k in state["stored"]}
+
+    async def has_turn_map(org: str, ns: str, uri: str, revision: int, **_: Any) -> bool:
+        state["has"].append((ns, uri, revision))
+        state["has_sequential"].append(sequential_reads_active())
+        return (ns, uri, revision) in state["stored"]
+
+    async def write_turn_maps(items: list[Any], **_: Any) -> None:
+        if state["fail_write"] is not None:
+            raise state["fail_write"]
+        for doc, tm in items:
+            state["stored"][(doc.namespace, doc.source_uri, doc.revision)] = tm
+            state["order"].append(f"map {doc.namespace}")
+
+    async def delete(doc: DocumentRow) -> None:
+        store["deleted"].append(doc.source_uri)
+        state["order"].append(f"delete {doc.namespace}")
+
+    monkeypatch.setattr(move.discussion_turns, "turn_maps_many", turn_maps_many)
+    monkeypatch.setattr(move.discussion_turns, "has_turn_map", has_turn_map)
+    monkeypatch.setattr(discussion_writes.discussion_turns, "write_turn_maps", write_turn_maps)
+    monkeypatch.setattr(move, "_delete_source", delete)
+    return state
+
+
+async def test_a_moved_transcript_hands_its_turn_map_to_the_copy(
+    store: dict[str, Any], maps: dict[str, Any]
+) -> None:
+    assert _answers(await _run()) == [(URI, True, "")]
+    assert store["copied_maps"] == [maps["stored"][("src", URI, 3)]]
+    assert maps["reads"] == [[("src", URI, 3)]] and maps["has"] == []
+
+
+async def test_a_transcript_without_a_map_moves_without_one(
+    store: dict[str, Any], maps: dict[str, Any]
+) -> None:
+    maps["stored"].clear()
+    assert _answers(await _run()) == [(URI, True, "")]
+    assert store["copied_maps"] == [None]
+
+
+async def test_a_document_that_is_no_discussion_reads_no_map(
+    store: dict[str, Any], maps: dict[str, Any]
+) -> None:
+    store["src"][URI] = _doc("src", revision=3)
+    assert _answers(await _run()) == [(URI, True, "")]
+    assert maps["reads"] == [] and maps["has"] == [] and store["copied_maps"] == [None]
+
+
+async def test_an_earlier_whole_copy_without_its_map_gets_it_before_the_delete(
+    store: dict[str, Any], maps: dict[str, Any]
+) -> None:
+    store["dst"][URI] = _doc("dst", version=20, metadata=_MEETING, revision=1)
+    assert _answers(await _run()) == [(URI, True, "")]
+    assert maps["has"] == [("dst", URI, 1)]
+    # A lagging replica must not hide the map an earlier call wrote.
+    assert maps["has_sequential"] == [True]
+    assert maps["order"] == ["map dst", "delete src"]
+    assert maps["stored"][("dst", URI, 1)] == maps["stored"][("src", URI, 3)]
+
+
+async def test_a_failed_map_write_for_an_earlier_copy_keeps_the_source(
+    store: dict[str, Any], maps: dict[str, Any]
+) -> None:
+    store["dst"][URI] = _doc("dst", version=20, metadata=_MEETING, revision=1)
+    maps["fail_write"] = RuntimeError("ClickHouse is down")
+    with pytest.raises(RuntimeError, match="ClickHouse is down"):
+        await _run()
+    assert store["deleted"] == [] and store["audited"] == []
+    # A retry writes the map, then deletes the source.
+    maps["fail_write"] = None
+    assert _answers(await _run()) == [(URI, True, "")]
+    assert maps["order"] == ["map dst", "delete src"]
+
+
+async def test_an_earlier_whole_copy_with_its_map_reads_and_writes_none(
+    store: dict[str, Any], maps: dict[str, Any]
+) -> None:
+    store["dst"][URI] = _doc("dst", version=20, metadata=_MEETING, revision=1)
+    maps["stored"][("dst", URI, 1)] = _turn_map()
+    assert _answers(await _run()) == [(URI, True, "")]
+    assert maps["reads"] == [] and maps["order"] == ["delete src"]
+
+
+async def test_a_copy_whose_map_fails_is_taken_back_with_its_map(
+    real_copy: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.app import discussion_writes
+
+    real_copy["copy_gate"].set()
+    real_copy["src"][URI] = _doc("src", metadata=_MEETING, revision=3)
+    deleted: list[tuple[str, list[Any]]] = []
+
+    async def turn_maps_many(org: str, keys: list[Any], **_: Any) -> dict[Any, Any]:
+        return {k: _turn_map() for k in keys}
+
+    async def fails(items: list[Any], **_: Any) -> None:
+        raise RuntimeError("ClickHouse is down")
+
+    async def delete_revisions(ch: Any, org: str, ns: str, pairs: list[Any]) -> None:
+        deleted.append((ns, list(pairs)))
+
+    monkeypatch.setattr(move.discussion_turns, "turn_maps_many", turn_maps_many)
+    monkeypatch.setattr(discussion_writes.discussion_turns, "write_turn_maps", fails)
+    monkeypatch.setattr(move.discussion_turns, "delete_revisions", delete_revisions)
+    monkeypatch.setattr(move, "_default_client", lambda: None)
+    with pytest.raises(RuntimeError, match="ClickHouse is down"):
+        await _run()
+    assert "taken back" in real_copy["events"] and real_copy["deleted"] == []
+    # The copy's own revision: the first where it goes.
+    assert deleted == [("dst", [(URI, 1)])]
+
+
+@pytest.mark.parametrize("error", [LegalHoldError, HoldsUnreadableError])
+async def test_a_hold_that_refuses_the_sources_delete_takes_the_copys_map_back(
+    real_copy: dict[str, Any], monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    """A hold placed since the call's check refuses the source's tombstone after the copy's
+    map is in: the copy is taken back with its map, at the copy's own revision."""
+    from server.knowledge.app import discussion_writes
+
+    real_copy["copy_gate"].set()
+    real_copy["src"][URI] = _doc("src", metadata=_MEETING, revision=3)
+    written: list[tuple[str, int]] = []
+    deleted: list[tuple[str, list[Any]]] = []
+
+    async def turn_maps_many(org: str, keys: list[Any], **_: Any) -> dict[Any, Any]:
+        return {k: _turn_map() for k in keys}
+
+    async def write_turn_maps(items: list[Any], **_: Any) -> None:
+        written.extend((d.namespace, d.revision) for d, _ in items)
+
+    async def delete_revisions(ch: Any, org: str, ns: str, pairs: list[Any]) -> None:
+        deleted.append((ns, list(pairs)))
+
+    async def landed(row: Any, **_: Any) -> None:
+        real_copy["dst"][URI] = _doc("dst", version=row["version"], revision=row["revision"])
+
+    async def refused(doc: DocumentRow) -> None:  # the funnel's backstop
+        raise error("held")
+
+    monkeypatch.setattr(move.discussion_turns, "turn_maps_many", turn_maps_many)
+    monkeypatch.setattr(discussion_writes.discussion_turns, "write_turn_maps", write_turn_maps)
+    monkeypatch.setattr(move.discussion_turns, "delete_revisions", delete_revisions)
+    monkeypatch.setattr(move, "_default_client", lambda: None)
+    monkeypatch.setattr(move.documents_repo, "insert_one", landed)
+    monkeypatch.setattr(move, "_delete_source", refused)
+    with pytest.raises(error):
+        await _run()
+    assert "taken back" in real_copy["events"] and real_copy["audited"] == []
+    assert written == [("dst", 1)] and deleted == [("dst", [(URI, 1)])]
+
+
+async def test_a_pending_copy_still_gets_its_map(
+    real_copy: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy committed under the Postgres authority and owed to ClickHouse has its row in:
+    its map is written at the copy's key, and nothing is taken back."""
+    from server.knowledge.app import discussion_writes
+
+    real_copy["copy_gate"].set()
+    real_copy["src"][URI] = _doc("src", metadata=_MEETING, revision=3)
+    written: list[tuple[str, str, int, str]] = []
+
+    async def turn_maps_many(org: str, keys: list[Any], **_: Any) -> dict[Any, Any]:
+        return {k: _turn_map("Weekly") for k in keys}
+
+    async def write_turn_maps(items: list[Any], **_: Any) -> None:
+        written.extend((d.namespace, d.source_uri, d.revision, tm.topic) for d, tm in items)
+
+    async def committed(row: Any, **_: Any) -> None:
+        real_copy["dst"][URI] = _doc("dst", version=row["version"], revision=row["revision"])
+        raise PublicationPending
+
+    monkeypatch.setattr(move.discussion_turns, "turn_maps_many", turn_maps_many)
+    monkeypatch.setattr(discussion_writes.discussion_turns, "write_turn_maps", write_turn_maps)
+    monkeypatch.setattr(move.documents_repo, "insert_one", committed)
+    await _run()
+    assert written == [("dst", URI, 1, "Weekly")]
+    assert "taken back" not in real_copy["events"]

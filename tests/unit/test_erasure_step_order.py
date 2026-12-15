@@ -116,6 +116,9 @@ _LIVING_DOCUMENTS_NS = (
 )
 # Agents' held edits, lightweight in every mode: a user's drafts whole, every version.
 _DOCUMENT_DRAFTS = ("document_drafts.delete", ((L, "loom.document_drafts"),))
+# The turn maps, lightweight deletes: a user's by whole key.
+_DISCUSSION_TURNS_USER = ("discussion_turns.delete_by_user", ((L, "loom.discussion_turns"),))
+_DISCUSSION_TURNS_NS = ("discussion_turns.delete", ((L, "loom.discussion_turns"),))
 
 # The stub answers one namespace that holds sources: its lease taken and released (every
 # erased namespace's lease and the turn lease are only read, which writes nothing).
@@ -239,6 +242,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _DOCUMENT_DRAFTS,
     _LIVING_DOCUMENTS_NS,
     _release_erased(1),
+    _DISCUSSION_TURNS_NS,
     (
         "conversations.tombstone",
         (
@@ -506,6 +510,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     _DOCUMENT_DRAFTS,
     _LIVING_DOCUMENTS_USER,
+    _DISCUSSION_TURNS_USER,
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     (

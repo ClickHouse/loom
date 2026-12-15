@@ -102,6 +102,21 @@ def test_show_prints_the_hold_and_how_to_list_its_documents(
     assert op == "knowledge.legal_hold.get" and body["hold_id"] == "h-7"
 
 
+def test_show_prints_what_the_server_left_out_after_the_hold(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The text goes to stdout and the answer's notes to stderr after it; under --json
+    the notes stay in the answer."""
+    degraded = ["identity: holds_unverified"]
+    answer = {"hold": HOLD, "documents": [], "next_cursor": None, "degraded": degraded}
+    wired((200, answer), (200, answer))
+    code, out, err = _run(capsys, "show", "h-7", "--namespace", "legal")
+    assert code == 0 and out.startswith("H-7 · legal · Matter 2026-14")
+    assert err.splitlines() == ["degraded: identity: holds_unverified"]
+    code, out, err = _run(capsys, "show", "h-7", "--namespace", "legal", "--json")
+    assert (code, err) == (0, "") and json.loads(out)["degraded"] == degraded
+
+
 def test_a_release_with_nothing_waiting_applies_at_once(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -176,6 +191,31 @@ def test_at_a_terminal_the_person_types_the_hold_id(
     sent = wire.calls[2][1]
     assert sent["confirm"] == "H-7" and sent["preview_sha256"] == "c" * 64
     assert out.splitlines()[-1] == "Released H-7 in legal. The deletions start within 15 minutes."
+
+
+def test_at_a_terminal_the_previews_notes_come_before_the_prompt(
+    wired: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the server could not read for the preview is shown before the person types
+    the hold id, not only after the change is applied."""
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", _typed("H-7"))
+    refusal = {"detail": {"code": "CONFIRM_REQUIRED", "message": "confirm", "would_run": WAITING}}
+    preview = {
+        "released": False,
+        "would_run": WAITING,
+        "hold": HOLD,
+        "degraded": ["knowledge: deferred_deletions_unread"],
+    }
+    wired(
+        (422, refusal),
+        (200, preview),
+        (200, {"released": True, "would_run": WAITING, "hold": HOLD}),
+    )
+    code, out, err = _run(capsys, "release", "H-7", "--namespace", "legal", "--json")
+    assert code == 0 and json.loads(out)["released"] is True
+    # Under --json every line for a person is on stderr, in the order it was printed.
+    assert err.index("degraded: knowledge: deferred_deletions_unread") < err.index("Type H-7")
 
 
 STALE = {

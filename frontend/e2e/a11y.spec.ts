@@ -491,6 +491,72 @@ test.describe("open overlays", () => {
     expect(await violations(page)).toEqual([]);
   });
 
+  // A Zoom recording (`turn`) and a Meet export (`marker`), whose muted precision line is
+  // audited for contrast with the rest.
+  const meetings = {
+    turn: { link: "https://zoom.us/rec/share/abc", files: 1, file: 1, end: 4000, at: "12:34 into the recording" },
+    marker: { link: null, files: 0, file: 0, end: null, at: "12:34 into the meeting" },
+  } as const;
+  for (const width of [1400, 375]) {
+    for (const [precision, m] of Object.entries(meetings)) {
+      test(`the Library preview of a meeting with its turn list at ${precision} precision at ${width} px`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width, height: 900 });
+        await installApi(page, { knowledgeRows: 4 });
+        const content = "Ana: we ship on Friday.\n\nBen: latency is fine.";
+        const turn = (id: number, speaker: string, start: number, end: number, ms: number) => ({
+          turn_id: id,
+          speaker,
+          offset_start_ms: ms,
+          offset_end_ms: m.end === null ? null : ms + m.end,
+          recording_file: m.file,
+          said_at: precision === "turn" ? "2026-09-18T14:00:00Z" : null,
+          permalink: "",
+          char_start: start,
+          char_end: end,
+        });
+        await page.route("**/v1/knowledge.get", (route) => {
+          const body = route.request().postDataJSON() as Record<string, unknown>;
+          return route.fulfill({
+            json: {
+              found: true,
+              source_uri: body.source_uri,
+              title: "Runbook 0: lane 0 recovery",
+              content,
+              revision: 2,
+              tags: [],
+              discussion: {
+                kind: "meeting",
+                title: "Weekly",
+                topic: "",
+                item_time: "2026-09-18T14:00:00Z",
+                recording_link: m.link,
+                recording_files: m.files,
+                time_precision: precision,
+                confidence_available: false,
+                low_confidence_spans: [],
+                participants: [{ name: "Ana Ruiz", email: null }],
+                turns: body.include_turns ? [turn(1, "Ana", 0, 23, 1000), turn(2, "Ben", 25, 46, 754000)] : [],
+                next_turns_cursor: null,
+              },
+            },
+          });
+        });
+        await page.goto("/library");
+        await page.getByRole("button", { name: "Preview Runbook 0: lane 0 recovery", exact: true }).click();
+        const dialog = page.getByRole("dialog");
+        await expect(dialog.getByText(m.at)).toBeVisible();
+        if (precision === "turn") await expect(dialog.getByText("Opens at the start.")).toBeVisible();
+        else
+          await expect(
+            dialog.getByText("Times are the transcript's time markers; turns have no end time."),
+          ).toBeVisible();
+        expect(await violations(page)).toEqual([]);
+      });
+    }
+  }
+
   test("the Library's collections, a collection's menu, Share and the New collection dialog", async ({ page }) => {
     // Under 1280 px, where the select lists the places (the tree's own scan is in
     // library-tree.spec.ts).

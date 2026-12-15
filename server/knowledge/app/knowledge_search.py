@@ -107,6 +107,8 @@ class _SearchRenderer:
     vector: vector_index_read.Report = dataclasses.field(default_factory=vector_index_read.Report)
     # The pages the search's lexical legs returned, recorded the same way.
     lexical: lexical_leg.Report = dataclasses.field(default_factory=lexical_leg.Report)
+    # Whether a render that answers nothing records a miss (`_missed`).
+    gaps: bool = True
 
     async def render(
         self,
@@ -165,7 +167,8 @@ class _SearchRenderer:
                 # Publication checks establish access to this revision, independent of
                 # factual review.
                 hit.use_guidance = document_guidance(hit.source_class, hit._source_state)
-        if _missed(self.input, top, skipped=bool(self.skipped), dropped=bool(dropped)):
+        missed = _missed(self.input, top, skipped=bool(self.skipped), dropped=bool(dropped))
+        if self.gaps and missed:
             gaps_app.record_miss(
                 op="knowledge.search",
                 org=self.input.org,
@@ -191,6 +194,7 @@ class _SearchRenderer:
             # Set, null included, only by a search ordered by date: the answer of a
             # ranked search, which is not paged, carries no such key.
             output.next_cursor = next_cursor
+        output._query_vec, output._missed = self.query_vec, missed
         return output
 
 
@@ -283,6 +287,12 @@ class SearchRequest:
     document_fields: bool = True
     # The position the request's `cursor` names; None for a first page.
     after: Position | None = None
+    # Whether a search that answers nothing records a miss. Off for a pass the search
+    # runs for itself, such as the glossary's, and for a search whose caller judges the
+    # miss on its own answer (`KnowledgeSearchOutput.missed`).
+    gaps: bool = True
+    # The query's vector, when a pass reuses its search's instead of embedding its own.
+    query_vec: tuple[float, ...] = ()
 
 
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
@@ -299,15 +309,28 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
         from server.knowledge.app import past_time
 
         return await past_time.search_past(input)
-    if input.live_sources:
-        output = await _search_with_live_sources(input)
+    if input.glossary:
+        from server.knowledge.app import glossary_search
+
+        output = await glossary_search.search(
+            input, functools.partial(_ordinary_search, gaps=False)
+        )
     else:
-        checked = await checked_knowledge_search(input)
-        source_publication.retain(checked.proofs)
-        output = checked.output
-    # on the reply, not the render: a checked search can render again
+        output = await _ordinary_search(input)
+    # on the reply, not the render: a checked search can render again, and the glossary
+    # adds and drops hits
     request_work.note_served_hits(hit_marks.served_key(hit) for hit in output.results)
     return output
+
+
+async def _ordinary_search(
+    input: KnowledgeSearchInput, *, gaps: bool = True
+) -> KnowledgeSearchOutput:
+    if input.live_sources:
+        return await _search_with_live_sources(input)  # records no miss (`_missed`)
+    checked = await checked_knowledge_search(input, gaps=gaps)
+    source_publication.retain(checked.proofs)
+    return checked.output
 
 
 def _check_live_request(input: KnowledgeSearchInput) -> None:
@@ -480,10 +503,12 @@ async def resolve_search(input: KnowledgeSearchInput) -> SearchRequest:
     return SearchRequest(input, tuple(namespaces), tuple(skipped), after=after)
 
 
-async def checked_knowledge_search(input: KnowledgeSearchInput) -> CheckedSearch:
+async def checked_knowledge_search(
+    input: KnowledgeSearchInput, *, gaps: bool = True
+) -> CheckedSearch:
     from server.knowledge.app.source_access import prepare
 
-    request = await resolve_search(input)
+    request = dataclasses.replace(await resolve_search(input), gaps=gaps)
     plan = await prepare(request.input.org, list(request.namespaces))
     return await run_checked_search(request, plan)
 
@@ -508,10 +533,9 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     # A search ordered by date embeds nothing and takes no reranker, the deployment's
     # default included: its statement reads no vector and its page is in date order.
     recent = input.order == "recent"
-    query_vec: list[float] = []
-    if not recent:
-        # Bounded as the memory search's: a stalled provider answers EMBED_TIMEOUT, and
-        # memory.ask drops its knowledge read, within the bound.
+    query_vec: list[float] = list(request.query_vec)
+    if not recent and not query_vec:
+        # Bound embedding as in memory search so a stalled provider releases the request.
         with traced("embed.compute.query", model=embedder.model_name):
             query_vec = await bounded_embed(embedder, input.query)
     endpoint = "" if recent else _rerank_endpoint(input)
@@ -546,6 +570,7 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         dropped.ordinary,
         vector,
         lexical,
+        gaps=request.gaps,
     )
     lost = False
     try:

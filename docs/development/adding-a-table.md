@@ -66,7 +66,7 @@ For a `_CENSUS` table:
 - A resumed saga re-runs the owner step of any table the last census found rows in
   (`steps_to_reopen`), so the step must be idempotent.
 - A code-plane table keyed by `(org, namespace)` usually belongs in
-  `CODE_INDEX_STEP_ONLY_TABLES` (removed by the saga's `code_index.purge` step); a unit test holds that tuple
+  `CODE_INDEX_TABLES` (removed by the saga's `code_index.purge` step); a unit test holds that tuple
   to the schema.
 
 Test the step's statement shape with a stub client, as `tests/unit/test_erasure_repo.py` and

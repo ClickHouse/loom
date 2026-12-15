@@ -1606,6 +1606,11 @@ class CodeSettings(BaseModel):
     # entries run side by side.
     # `loom code entry-lock` takes the same lock.
     code_scip_lock_dir: str = "var/cron/locks"
+    # Seconds a compiler-tier pass (the four delta tiers and the C/C++ full re-index)
+    # waits, instead of its interval, after it ended before an entry whose last run
+    # would not fit the time the pass had left; the next pass starts at that entry
+    # (1 to 300).
+    code_tier_behind_interval_seconds: int = Field(default=5, ge=1, le=300)
     # TypeScript compiler-tier deltas: scip-typescript over an entry with
     # `scip_producer` "typescript" when git_head outruns scip_commit_ts. The
     # worker prepares dependencies with lifecycle scripts disabled; needs Node
@@ -2375,7 +2380,8 @@ class CodeSettings(BaseModel):
     # Changed paths the `rationale` section reads, source paths first; paths past it make
     # `rationale` say `unknown` (`paths_not_read`).
     code_review_brief_rationale_paths: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
-    # Decision and constraint rows the `rationale` section serves.
+    # Decision and constraint rows the `rationale` section serves in `rows`. It caps the
+    # linked runs' decisions in `run_rows` separately, so a section can cite twice as many.
     code_review_brief_rationale_rows: Annotated[int, LIVE] = Field(default=8, ge=1, le=50)
     # The `rationale` section's own token budget; 0 means unlimited.
     code_review_brief_rationale_tokens: Annotated[int, LIVE] = Field(default=0, ge=0)
@@ -3286,8 +3292,9 @@ class MemorySettings(BaseModel):
     # many definitions memory.definitions.disputes compares, the first by key
     # (docs/concepts/identities-and-namespaces.md).
     memory_shared_definitions_max: Annotated[int, LIVE] = Field(default=500, ge=1)
-    # How much longer memory.search waits for its term leg once the other legs are done;
-    # past it the leg adds nothing (docs/concepts/identities-and-namespaces.md).
+    # How much longer memory.search waits for its term leg once the other legs are done,
+    # and knowledge.search for its `glossary` match once its ordinary search is done; past
+    # it nothing is added (docs/concepts/identities-and-namespaces.md).
     memory_term_leg_wait_ms: Annotated[int, LIVE] = Field(default=100, ge=1)
 
     # ---- prompt safety and search priors ----
@@ -7255,7 +7262,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # real calls through handle_code_grep in process, caches warm and cold (the
     # replica-restart worst case). `message` also ranks templates in Python.
     "code.grep": 600,
-    "code.history": 300,
+    # the ledger read beside the review read, then one link read and one run read for the
+    # page's PRs (at most 50)
+    "code.history": 400,
     # <= 200 events checked in memory + the hook-events insert wait
     "code.hook_events": 300,
     # Two edge hops + test map + PR co-change.
@@ -7600,7 +7609,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.suites.dismiss_drafts": 400,
     # The row read, with the document's open marks and parse record read beside it; a
     # document with an open code mark then reads its repositories' code reads and check
-    # states, never its tracking sections.
+    # states, never its tracking sections. A meeting or chat document's read is the
+    # `discussion` or `turns` shape.
     "knowledge.get": 30,
     # One read of the anchors on a path's point ranges, then four keyed reads of the page.
     "knowledge.covering": 150,
@@ -8281,6 +8291,18 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "knowledge.corrections.close": {"plan": 800},
     "knowledge.corrections.get": {"plan": 800},
     "knowledge.corrections.open": {"plan": 800},
+    # "discussion": a meeting or chat document read without `include_turns`. Once its row
+    # is read, it reads its turn map's header (one row of under 1 KB) with the row read's
+    # sequential consistency, so on a replicated store a second Keeper round trip (about
+    # 10 ms) follows the row read's. Fifteen runs of 300 warm calls of a 600-turn hour on
+    # a local server, where that consistency costs nothing, measured p99 21-29 ms in
+    # fourteen and 41 ms in one, against 15-22 ms for the same text as a plain document.
+    # "turns": the same read with `include_turns`, a page of up to 200 turns: the map read
+    # takes the turn arrays too (one row, about 40 KB for a 600-turn hour) and the page is
+    # served beside the text. Fifteen such runs measured p99 30-39 ms, the map read's own
+    # p99 6-8 ms; a replicated store adds the same round trip. Any other document's read
+    # keeps the op's budget, `include_turns` or not.
+    "knowledge.get": {"discussion": 50, "turns": 60},
     # "directory": a folder (`delimiter`): one aggregation over the keys under the prefix,
     # then up to 500 keyed rows and their chunk counts. Not measured.
     "knowledge.list": {"directory": 300},

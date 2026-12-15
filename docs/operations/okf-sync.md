@@ -40,7 +40,7 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import-okf /tmp/bundle --server-url "$PUBLIC_
   one). Pruning tombstones the row and permanently refuses its removed content.
 
 The last line reports the counts:
-`500 rows from the bundle into acme/shared-lessons: 0 written, 500 unchanged, 0 failed …,
+`500 rows from the bundle into namespace shared-lessons: 0 written, 500 unchanged, 0 failed …,
 0 pruned`.
 A concept refused because a
 [required regression suite](../architecture/regression-suites.md#a-batch-write) covers its

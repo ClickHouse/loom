@@ -494,6 +494,28 @@ def statement_timeout(seconds: float) -> Iterator[None]:
         statement_timeout_var.reset(token)
 
 
+# The check each attempt of an insert or statement in a `checked_attempts` block runs
+# before it is sent: the client retries inside one call, so a check made before the call
+# does not cover a retry sent later.
+_attempt_check: ContextVar[Callable[[], None] | None] = ContextVar("ch_attempt_check", default=None)
+
+
+@contextmanager
+def checked_attempts(check: Callable[[], None]) -> Iterator[None]:
+    """Run `check` before every attempt of each insert and statement the block sends; what
+    it raises ends the call without sending that attempt."""
+    token = _attempt_check.set(check)
+    try:
+        yield
+    finally:
+        _attempt_check.reset(token)
+
+
+def _check_attempt() -> None:
+    if (check := _attempt_check.get()) is not None:
+        check()
+
+
 def _leading_keyword(sql: str) -> str:
     m = _LEAD_RE.match(sql or "")
     return (m.group(1) if m else "").upper()
@@ -1977,7 +1999,9 @@ class CHClient:
         driver's retry after a peer close cannot land it twice. `settings` are
         this statement's own ClickHouse settings. Large typed batches can use
         `external_data` instead of oversized HTTP parameter fields. Each attempt of an
-        INSERT starts only before the request's write deadline (`write_deadline`)."""
+        INSERT starts only before the request's write deadline (`write_deadline`), and
+        each attempt of any statement only once the block's check passes
+        (`checked_attempts`)."""
         bound = driver_params(params)  # refused before the schema guard and the pool slot
         cls = statement_class(sql)
         inserts = _leading_keyword(sql) == "INSERT"
@@ -1991,6 +2015,7 @@ class CHClient:
             extra = dedup_settings(token, extra)
 
         async def _q() -> None:
+            _check_attempt()
             if inserts:
                 write_deadline.check("a ClickHouse insert")
             payload: dict[str, Any] = (
@@ -2028,7 +2053,8 @@ class CHClient:
 
         `required_columns` must occur in every row and every INSERT attempt;
         they are never projected away when cached or live schema is behind. Each attempt
-        starts only before the request's write deadline (`write_deadline`)."""
+        starts only before the request's write deadline (`write_deadline`) and once the
+        block's check passes (`checked_attempts`)."""
         if not rows:
             return
         # Refused before the reads and the bookkeeping it makes for the rows; each attempt
@@ -2192,6 +2218,7 @@ class CHClient:
             from server.core import retention_stamps
 
             # Every attempt, a retry's included: a plain insert has no start fence.
+            _check_attempt()
             write_deadline.check("a ClickHouse insert")
             # No attempt starts with stamps older than a writer may keep them.
             retention_stamps.refuse_late_send(table)
@@ -2265,9 +2292,10 @@ class CHClient:
             from server.core.errors import LoomServerError
 
             # The re-describe ladder below re-runs the INSERT; never for a
-            # refused slot or a cut deadline.
+            # refused slot, a cut deadline or an attempt check that refuses.
             if isinstance(e, LoomServerError) or error_code(e) == WIDTH_MISMATCH_CODE:
                 raise
+            _check_attempt()
             _validate_required_insert_columns(table, rows, required_columns)
             had_cache = type_names is not None or table in _COLUMN_TYPES
             _COLUMN_TYPES.pop(table, None)

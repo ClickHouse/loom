@@ -1379,7 +1379,7 @@ CI calls this right after a merge lands: run one ingest pass now instead of wait
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `expected_head` | `str` | `''` | The commit CI just merged; advisory, recorded in `last_refresh_detail` and never checked. |
 | `wait` | `bool` | `False` | wait=True blocks until the pass completes (CI wants a sync signal), then rechecks the memories linked to the namespace's code unless another pass is checking them or the recheck fails; default fire-and-forget returns immediately. |
-| `wait_timeout_seconds` | `int` | `300` | With `wait`: seconds to wait for the pass (10..900); the call fails when the pass outlasts it, and a link recheck that outlasts it is left to the link worker. |
+| `wait_timeout_seconds` | `int` | `300` | With `wait`: seconds to wait for the pass (10..900), and in Postgres mode first for a pass that holds the namespace's lease; the call fails when they outlast it, and a link recheck that outlasts it is left to the link worker. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1804,6 +1804,7 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 | `sections` | `dict[str, dict[str, Any]]` | name -> {status, verdict, epistemic, causes, rows, rows_total, tokens, truncated}; `rows_total` counts every row, of which `paths` stores the first 200; `failed` names the reads of a section that raised, or the PR's diff when the brief… |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 | `order` | `Literal['stored', 'reading']` | The order the symbols section was served in: `reading` when the request asked for it and the section was served (its `steps`), else `stored`, which is left off the wire. |
+| `runs` | `list[LinkedRun]` | The runs linked to the PR (by the run naming it, a `Loom-Run:` trailer, its branch or its head) in namespaces the caller reads, ordered by start, at most 10: each with its summary, its requirements and whether checks cover them, its check… |
 
 ## `code.scip_ingest`
 
