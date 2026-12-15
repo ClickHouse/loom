@@ -286,9 +286,16 @@ def _text(value: Any) -> str:
 
 
 def rewritten(row: Mapping[str, Any], **changes: Any) -> dict[str, Any]:
-    """A new version of a stored record: every column carried, `changes` replaced, and
-    `changed_at` now."""
-    return {**{c: row[c] for c in _STORED}, "changed_at": utc_now(), **changes}
+    """A new version of a stored record: every column carried and `changes` replaced.
+    `changed_at` is when the record entered its state: now when `changes` moves the
+    state, kept when it does not (a retried removal keeps its removal time, which the
+    purge lag and the vector window's close count from)."""
+    moved = changes.get("state", row["state"]) != row["state"]
+    return {
+        **{c: row[c] for c in _STORED},
+        **({"changed_at": utc_now()} if moved else {}),
+        **changes,
+    }
 
 
 async def rewrite(
@@ -300,19 +307,21 @@ async def rewrite(
     hold_ids: Sequence[int] | None,
     pass_id: str | None,
     ch: _CHClient | None = None,
-) -> int:
-    """A new version of each stored record in `state`, every other column carried;
-    `hold_ids` and `pass_id` replaced unless None. Answers the records written: a key
-    with no stored row is left."""
-    heads = await stored(org, namespace, [(r.address_sha256, r.removal_id) for r in records], ch=ch)
+) -> set[Key]:
+    """A new version of each record in `state`, every other column carried; `hold_ids`
+    and `pass_id` replaced unless None. Only a record whose stored row is still in the
+    state it was read in is written: one another writer moved since (a removal over a
+    candidate being cancelled) or with no stored row is left. Answers the keys written."""
+    read = {(r.address_sha256, r.removal_id): r.state for r in records}
+    heads = await stored(org, namespace, list(read), ch=ch)
     changes: dict[str, Any] = {"state": state}
     if hold_ids is not None:
         changes["hold_ids"] = [int(h) for h in hold_ids]
     if pass_id is not None:
         changes["pass_id"] = pass_id
-    rows = [rewritten(row, **changes) for row in heads.values()]
-    await insert(rows, ch=ch)
-    return len(rows)
+    kept = {key: row for key, row in heads.items() if row["state"] == read.get(key)}
+    await insert([rewritten(row, **changes) for row in kept.values()], ch=ch)
+    return set(kept)
 
 
 async def due_for_purge(

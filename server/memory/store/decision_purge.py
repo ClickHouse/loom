@@ -37,7 +37,7 @@ DECISION_PURGE_TABLES: Final = {
     "pg:loom.memory_redactions": "redaction rows of the ids, in delete_pg_memory_keys",
     # pinned to pg_followers.DELETE_CONTENT_KEYS_SQL in tests/unit/test_pg_authority.py
     "pg:loom.content_keys": "the ids' content keys, in delete_pg_memory_keys",
-    "pg:loom.jobs": "a transfer payload's copy of an id, scrubbed (jobs.scrub_memory)",
+    "pg:loom.jobs": "a transfer payload's copy of an id, scrubbed (jobs.scrub_memories)",
     "loom.memory_embeddings": "lightweight delete by identity and key, then the vectors request",
     "loom.memory_vectors": (
         "request_purge_within or request_purge(MEMORY_INDEX), by `vectors`: a purge rebuild"

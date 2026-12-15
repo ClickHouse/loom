@@ -4408,8 +4408,9 @@ removed it, so the restored document has none) or `none`. Otherwise `reason` say
 | `purged`            | The document was removed for privacy and its versions and copies deleted for good; `purge_cause` says why.         |
 
 With `purged`, `purge_cause` names what removed the document (`retention`,
-`store_deleted`, `rule`, `channel_change`, `optout` or `erasure`) and `purged_at` when, and
-`doc_id` the removed document. Restore answers it whether or not the purge has run yet,
+`store_deleted`, `rule`, `channel_change`, `optout` or `erasure`), `purged_at` when it
+was purged (when it was removed, while the purge is still to run), and `doc_id` the
+removed document. Restore answers it whether or not the purge has run yet,
 and before `not_found` when no row is left. A removal a legal hold deferred answers
 nothing: the document restores as any deleted one
 ([decision lineage](../architecture/decision-lineage.md#purge)).

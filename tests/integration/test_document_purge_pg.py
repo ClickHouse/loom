@@ -2,13 +2,16 @@
 LOOM_STORAGE_AUTHORITY=postgres: a purged document has no head or delivery left in
 Postgres, the removed `doc_id` and every older one ClickHouse still holds are kept as
 evidence, and a write built from a version read before the purge is refused
-(`DocumentErased`), so nothing republishes it.
+(`DocumentErased`), so nothing republishes it. On a database of the test's own, a head
+the purge's floors did not account for keeps its rows (`pg_documents.locked_floors`).
 
-Skipped against a server of the ClickHouse authority.
+The first case is skipped against a server of the ClickHouse authority; the second
+needs LOOM_PG_DSN only.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import time
 import uuid
@@ -18,6 +21,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
 from tests.unit.document_admission import admitting
 
@@ -122,3 +126,79 @@ async def test_a_purge_leaves_no_head_and_fences_the_ids_it_finds(pg_conn: Any) 
     assert await documents_repo.get_one(org, ns, uri) is None
     (record,) = await document_removals.removals_where(org, ns, state="purged", limit=10)
     assert record.cause == "optout"
+
+
+@pytest.fixture
+async def own_pg(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    """A connection to a migrated database of the test's own, the process's pool on it."""
+    import asyncpg
+
+    from server.core import pg
+    from server.settings import settings
+
+    async with own_database() as target:
+        monkeypatch.setattr(settings, "pg_dsn", target)
+        monkeypatch.setattr(settings, "storage_authority", "postgres")
+        conn = await asyncpg.connect(target)
+        try:
+            yield conn
+        finally:
+            await conn.close()
+            await pg.close_pool()
+
+
+async def _seed(conn: Any, uri: str, revision: int, *, deleted: bool, owed: list[int]) -> None:
+    """A head at `revision` and a delivery of each revision of `owed`, its lease ended."""
+    row = json.dumps({"source_uri": uri, "revision": revision, "doc_id": f"d-{uri}-{revision}"})
+    await conn.execute(
+        "INSERT INTO loom.knowledge_heads (org, namespace, source_uri, version, revision,"
+        " deleted, user_id, row) VALUES ('o', 'ns', $1, $2, $3, $4, '-', $5::text::jsonb)",
+        uri,
+        100 + revision,
+        revision,
+        deleted,
+        row,
+    )
+    for rev in owed:
+        await conn.execute(
+            "INSERT INTO loom.knowledge_deliveries (org, namespace, source_uri, version,"
+            " user_id, row, targets, lease_until) VALUES ('o', 'ns', $1, $2, '-',"
+            " $3::text::jsonb, 1, now() - interval '1 hour')",
+            uri,
+            100 + rev,
+            json.dumps({"revision": rev, "doc_id": f"d-{uri}-{rev}"}),
+        )
+
+
+async def test_a_head_written_since_step_zero_keeps_its_rows(own_pg: Any) -> None:
+    """Step 0 read `gone.md` deleted at revision 3, `back.md` deleted at revision 4 and
+    found nothing of `new.md`. By the purge's lock `back.md` was written again at 5 and
+    `new.md` written at 1: their heads and deliveries stay, `gone.md`'s go."""
+    from server.knowledge.store import pg_documents
+
+    await _seed(own_pg, "gone.md", 3, deleted=True, owed=[2, 3])
+    await _seed(own_pg, "back.md", 5, deleted=False, owed=[4, 5])
+    await _seed(own_pg, "new.md", 1, deleted=False, owed=[1])
+    whole = pg_documents.WHOLE
+    await pg_documents.delete_pg_knowledge_by_uris(
+        "o",
+        "ns",
+        ["gone.md", "back.md", "new.md"],
+        doc_ids=["d-gone.md-3"],
+        floors=[4, 5, whole],
+        floor_versions=[104, 105, whole],
+        whole=[True, True, True],
+    )
+    heads = {
+        r["source_uri"] for r in await own_pg.fetch("SELECT source_uri FROM loom.knowledge_heads")
+    }
+    owed = {
+        (r["source_uri"], r["version"])
+        for r in await own_pg.fetch("SELECT source_uri, version FROM loom.knowledge_deliveries")
+    }
+    assert heads == {"back.md", "new.md"}
+    assert owed == {("back.md", 105), ("new.md", 101)}
+    left = await pg_documents.purge_residue(
+        "o", "ns", ["gone.md", "back.md"], [4, 5], [True, False]
+    )
+    assert left == []

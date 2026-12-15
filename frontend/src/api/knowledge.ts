@@ -575,7 +575,8 @@ export type KnowledgeRestoreResult = {
   original: "kept" | "gone" | "none";
   /** With reason `purged`: what removed it. */
   purge_cause?: PurgeCause | "";
-  /** With reason `purged`: when it was removed (UTC). */
+  /** With reason `purged`: when it was purged, or when it was removed while its purge is
+   *  still to run (UTC). */
   purged_at?: string | null;
 } & ({ restored: true; reason: "" } | { restored: false; reason: RestoreRefusal });
 

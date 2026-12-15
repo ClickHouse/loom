@@ -108,6 +108,30 @@ async def test_due_by_only_ever_pulls_a_window_in(held: list[IndexState]) -> Non
     assert len(_writes(ch)) == 2
 
 
+async def test_a_naive_due_by_as_clickhouse_reads_one_is_compared(
+    held: list[IndexState],
+) -> None:
+    """The purge worker's `due_by` is a removal's `changed_at` read from a DateTime64
+    column, naive UTC."""
+    held.append(_state(due_ms=HOUR_MS, past_ms=-11 * HOUR_MS))
+    ch = RecordingCH()
+    naive = (utc_now() + timedelta(hours=3)).replace(tzinfo=None)
+    await index_state.request_purge_within(DOCUMENT_INDEX, ORG, NS, actor="w", due_by=naive, ch=ch)
+    assert _writes(ch)[0].params["due_by"] == naive
+    await index_state.request_purge_within(
+        DOCUMENT_INDEX, ORG, NS, actor="w", due_by=naive + timedelta(hours=17), ch=ch
+    )
+    assert len(_writes(ch)) == 1
+
+
+def test_the_write_keeps_a_pending_window_that_closes_sooner() -> None:
+    """A writer that could not read the state still never pushes a window later: the
+    statement reads the held row's `due_at` and keeps it while it is still to come."""
+    write = index_state.sql(DOCUMENT_INDEX).write_purge_due
+    assert "argMax(detail, written_at), 'due_at')" in write
+    assert "if(held_due > now64(3, 'UTC'), assumeNotNull(held_due)" in write
+
+
 async def test_an_unreadable_state_writes_the_request(monkeypatch: pytest.MonkeyPatch) -> None:
     async def has_method(spec: Any, org: str, ns: str) -> bool:
         return True

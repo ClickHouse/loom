@@ -1717,7 +1717,8 @@ class KnowledgeRestoreOutput(BaseModel):
     purge_cause: Literal[
         "", "retention", "store_deleted", "rule", "channel_change", "optout", "erasure"
     ] = ""
-    # With reason `purged`: when it was removed (UTC); null otherwise.
+    # With reason `purged`: when it was purged, or when it was removed while its purge is
+    # still to run (UTC); null otherwise.
     purged_at: datetime | None = None
     # The id of the document the answer is about: the restored one, the live one, or the
     # deleted one left retired.

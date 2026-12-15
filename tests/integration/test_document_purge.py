@@ -1,12 +1,15 @@
 """The privacy removal and purge of documents on the real schema: a removed document
 leaves every read at once, a purge batch deletes every version and copy of it in every
-table that holds one, `knowledge.restore` answers `purged`, and the audit trail names the
-document by its address hash alone.
+table that holds one, its original and, at the purge window's rebuild, its vector copies,
+`knowledge.restore` answers `purged`, and the audit trail names the document by its
+address hash alone.
 
 A defect these fail on: a table of `PURGED_TABLES` a statement does not reach or refuses,
-a document written again at the address losing its live version, a live head still
-carrying the removed `doc_id` read as written again, a record marked `purged` while a
-row is left, and an audit row that carries the title or the address.
+a read that still serves a removed document, an original or a vector copy left, a
+document written again at the address losing its live version (before the purge or while
+it runs), a live head still carrying the removed `doc_id` read as written again, a record
+marked `purged` while a row is left, and an audit row that carries the title or the
+address.
 
 Each case runs the worker's batch on its own records, not a pass, so another test's
 records are left alone. Skips without LOOM_CH_HOST.
@@ -14,18 +17,26 @@ records are left alone. Skips without LOOM_CH_HOST.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
-from server.knowledge.api.models_knowledge import KnowledgeRestoreInput, KnowledgeUpsertInput
+from server.knowledge.api.models_knowledge import (
+    KnowledgeGetInput,
+    KnowledgeRestoreInput,
+    KnowledgeSearchInput,
+    KnowledgeUpsertInput,
+)
 from server.knowledge.app import document_removals, writes
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.restore import handle_knowledge_restore
 from server.knowledge.domain.removals import NoHolds, Removal
-from server.knowledge.store import document_purge, documents
+from server.knowledge.store import blobs, document_purge, documents
+from server.knowledge.store import document_removals as removals_store
 from server.knowledge.workers import document_purge as worker
 from tests.integration._eventually import wait_until
 from tests.integration._in_process import run
@@ -35,9 +46,16 @@ ACTOR = "worker:knowledge-retention"
 TITLE = "Quarterly roadmap secrets"
 
 
-async def _add(org: str, ns: str, uri: str, content: str) -> Any:
+async def _add(org: str, ns: str, uri: str, content: str, *, original: bytes = b"") -> Any:
     out = await writes.handle_knowledge_upsert(
-        KnowledgeUpsertInput(org=org, namespace=ns, source_uri=uri, content=content, title=TITLE)
+        KnowledgeUpsertInput(
+            org=org,
+            namespace=ns,
+            source_uri=uri,
+            content=content,
+            title=TITLE,
+            original_bytes_b64=base64.b64encode(original).decode() if original else None,
+        )
     )
     assert out.written, out
     return out
@@ -84,6 +102,12 @@ def _left(ch_client: Any, org: str, ns: str, uri: str) -> dict[str, int]:
     return out
 
 
+def _gone(ch_client: Any, org: str, ns: str, uri: str) -> None:
+    """No row of the address in any table. The postings' last delete is not waited for
+    (`chunk_terms.delete_versions`), so its rows may stay a moment."""
+    wait_until(lambda: _left(ch_client, org, ns, uri) == {}, description=f"no row of {uri}")
+
+
 def _audit(ch_client: Any, org: str, ns: str) -> list[tuple[str, str]]:
     return [
         (str(e), str(s))
@@ -104,23 +128,47 @@ def _restore(org: str, ns: str, uri: str) -> Any:
     )
 
 
+# One row of each mark table for the address, as a living document's code marks leave
+# them: no op writes a mark on a document without a repo.
+_MARKS = (
+    "INSERT INTO loom.document_open_marks (org, namespace, source_uri, section_key, cause,"
+    " mark_id, worst_state, opened_at, changed_at, version) SELECT {o:String}, {n:String},"
+    " {u:String}, 's1', 'code', generateUUIDv4(), 'changed', now64(3), now64(3), 1",
+    "INSERT INTO loom.document_marks (org, namespace, source_uri, section_key, cause, mark_id,"
+    " open, worst_state, opened_at, changed_at, version) SELECT {o:String}, {n:String},"
+    " {u:String}, 's1', 'code', generateUUIDv4(), 1, 'changed', now64(3), now64(3), 1",
+    "INSERT INTO loom.document_mark_events (org, day, namespace, source_uri, mark_id, at,"
+    " cause, event, opened_at) SELECT {o:String}, today(), {n:String}, {u:String},"
+    " generateUUIDv4(), now64(3), 'code', 'opened', now64(3)",
+)
+
+
 def test_a_removed_document_leaves_every_table(ch_client: Any) -> None:
     org, ns, uri = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}", "notes/roadmap.md"
+    original = f"%PDF roadmap original {uuid.uuid4().hex}".encode()
 
     async def write_and_remove() -> tuple[document_removals.RemoveResult, Any]:
         await _add(org, ns, uri, "First draft of the roadmap.\n\nIt names the launch.")
-        await _add(org, ns, uri, "Second draft of the roadmap.\n\nIt names the price.")
+        await _add(
+            org, ns, uri, "Second draft of the roadmap.\n\nIt names the price.", original=original
+        )
         return await _remove(org, ns, uri), await documents.get_one(org, ns, uri)
 
+    for insert in _MARKS:
+        ch_client.command(insert, parameters={"o": org, "n": ns, "u": uri})
     removed, live = run(write_and_remove)
     assert removed.removed == [uri] and live is None
     before = _restore(org, ns, uri)
     assert (before.restored, before.reason, before.purge_cause) == (False, "purged", "retention")
     held = _left(ch_client, org, ns, uri)
     assert {"documents", "chunks", "chunk_supersessions", "document_parses"} <= set(held)
+    assert {"document_open_marks", "document_marks", "document_mark_events"} <= set(held)
+    sha = hashlib.sha256(original).hexdigest()
+    assert run(lambda: blobs.locate(org, ns, sha)) is not None
 
     assert run(lambda: _purge(org, ns)) == (1, 0)
-    assert _left(ch_client, org, ns, uri) == {}
+    _gone(ch_client, org, ns, uri)
+    assert run(lambda: blobs.locate(org, ns, sha)) is None
     (record,) = run(lambda: _records(org, ns, "purged"))
     assert record.source_uri == uri and record.pass_id == "p_t2"
     after = _restore(org, ns, uri)
@@ -180,7 +228,7 @@ def test_a_live_head_with_the_removed_id_is_tombstoned_again(ch_client: Any) -> 
     run(write_and_record)
     assert run(lambda: _purge(org, ns)) == (1, 0)
     assert run(lambda: documents.get_one(org, ns, uri)) is None
-    assert _left(ch_client, org, ns, uri) == {}
+    _gone(ch_client, org, ns, uri)
     events = wait_until(
         lambda: (rows := _audit(ch_client, org, ns)) and len(rows) == 3 and rows,
         description="the removed, removed again and purged audit rows",
@@ -212,7 +260,7 @@ def test_a_transcripts_turn_map_is_purged(ch_client: Any) -> None:
     assert turns() == 1
     assert run(lambda: _purge(org, ns)) == (1, 0)
     assert turns() == 0
-    assert _left(ch_client, org, ns, f["uri"]) == {}
+    _gone(ch_client, org, ns, f["uri"])
 
 
 @pytest.mark.parametrize("cause", ["source_retired", "deleted"])
@@ -237,3 +285,142 @@ def test_the_record_keeps_the_removal_time(ch_client: Any) -> None:
     record = run(write_and_remove)
     assert record is not None and record.state == "removed" and record.changed_at is not None
     assert record.changed_at.replace(tzinfo=None) >= start.replace(tzinfo=None, microsecond=0)
+
+
+def test_a_removed_document_leaves_every_read_at_once() -> None:
+    """The removal's tombstone takes the document out of `knowledge.get`, search,
+    `knowledge.grep`, `context.pack` and `knowledge.citations.check` before any purge."""
+    from server.core import request_work
+    from server.knowledge.api.models_citations import KnowledgeCitationsCheckInput
+    from server.knowledge.api.models_grep import KnowledgeGrepInput
+    from server.knowledge.app.citations import handle_knowledge_citations_check
+    from server.knowledge.app.document_reads import handle_knowledge_get
+    from server.knowledge.app.grep import handle_knowledge_grep
+    from server.knowledge.app.knowledge_search import handle_knowledge_search
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+
+    org, ns, uri = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}", "notes/vault.md"
+    word = f"vault{uuid.uuid4().hex[:10]}"
+    quote = f"the {word} ledger lists the north keys"
+    at = {"org": org, "namespace": ns}
+
+    async def reads(revision: int) -> dict[str, bool]:
+        with request_work.bind(request_work.RequestWork()):
+            got = await handle_knowledge_get(KnowledgeGetInput(**at, source_uri=uri))
+            hits = await handle_knowledge_search(
+                KnowledgeSearchInput(
+                    **at, query=word, namespace_scope="this", search_mode="lexical"
+                )
+            )
+            grep = await handle_knowledge_grep(KnowledgeGrepInput(**at, pattern=word))
+            pack = await handle_context_pack(
+                ContextPackInput(**at, agent="a", query=word, include_knowledge=True)
+            )
+            cited = await handle_knowledge_citations_check(
+                KnowledgeCitationsCheckInput(
+                    **at, citations=[{"ref": {"key": uri, "version": revision}, "quote": quote}]
+                )
+            )
+        return {
+            "get": got.found,
+            "search": any(h.source_uri == uri for h in hits.results),
+            "grep": any(line.source_uri == uri for line in grep.lines),
+            "context.pack": word in pack.rendered,
+            "citations.check": cited.citations[0].verdict == "found",
+        }
+
+    async def write_read_remove_read() -> tuple[dict[str, bool], dict[str, bool]]:
+        out = await _add(org, ns, uri, f"Vault notes.\n\nIn short, {quote}.")
+        before = await reads(int(out.revision))
+        await _remove(org, ns, uri)
+        return before, await reads(int(out.revision))
+
+    before, after = run(write_read_remove_read)
+    assert all(before.values()), before
+    assert not any(after.values()), after
+
+
+def test_a_write_while_the_purge_runs_keeps_its_version(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write that lands after step 0 read the floors and before the deletes numbers a
+    revision above every one step 0 read: no delete reaches it, in `loom.documents` or
+    in the tables with no revision column (a mark of the new document stays)."""
+    org, ns, uri = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}", "notes/race-write.md"
+    purge_slice = document_purge._purge_slice
+    written: list[int] = []
+
+    async def write_then_purge(*args: Any, **kw: Any) -> int:
+        if not written:
+            out = await _add(org, ns, uri, "Written while the purge ran.")
+            written.append(int(out.revision))
+            ch_client.command(_MARKS[1], parameters={"o": org, "n": ns, "u": uri})
+        return await purge_slice(*args, **kw)
+
+    async def write_and_remove() -> None:
+        await _add(org, ns, uri, "The removed text names a customer.")
+        await _remove(org, ns, uri)
+
+    run(write_and_remove)
+    monkeypatch.setattr(document_purge, "_purge_slice", write_then_purge)
+    run(lambda: _purge(org, ns))
+    doc = run(lambda: documents.get_one(org, ns, uri))
+    assert doc is not None and doc.content == "Written while the purge ran."
+    assert doc.revision == written[0]
+    assert _left(ch_client, org, ns, uri)["document_marks"] == 1
+
+
+def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(ch_client: Any) -> None:
+    """In a namespace with a document vector index, the purge joins the purge window,
+    closed by the removal's time plus `PURGE_DUE_BY` (the record's `changed_at` reads as
+    naive UTC), and the audit after the window closed rebuilds the index without the
+    purged document's copies; another document's copies stay."""
+    from server.core.vectors.index import domain as vi
+    from tests.integration import _vector_index
+
+    org, ns = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}"
+    uri, kept = "notes/indexed.md", "notes/kept.md"
+
+    def copies(address: str) -> int:
+        return int(
+            ch_client.query(
+                "SELECT count() FROM loom.chunk_vectors WHERE org = {o:String}"
+                " AND namespace = {n:String} AND source_uri = {u:String}",
+                parameters={"o": org, "n": ns, "u": address},
+            ).result_rows[0][0]
+        )
+
+    async def index_and_remove() -> str:
+        await _vector_index.set_method(org, ns)
+        out = await _add(org, ns, uri, "The indexed text names a customer.")
+        await _add(org, ns, kept, "Another document of the namespace stays.")
+        await _vector_index.build_until_ready(org, ns, model=out.embedding_model)
+        await _remove(org, ns, uri)
+        # the removal 23 hours old: its window closes at once
+        (record,) = await _records(org, ns, "removed")
+        (row,) = (
+            await removals_store.stored(org, ns, [(record.address_sha256, record.removal_id)])
+        ).values()
+        old = datetime.now(UTC) - timedelta(hours=23)
+        await removals_store.insert([{**row, "changed_at": old}])
+        return str(out.embedding_model)
+
+    model = run(index_and_remove)
+    assert copies(uri) > 0 and copies(kept) > 0
+    assert run(lambda: _purge(org, ns)) == (1, 0)
+    (due,) = ch_client.query(
+        "SELECT JSONExtractString(detail, 'due_at') FROM loom.chunk_vector_state FINAL"
+        " WHERE org = {o:String} AND namespace = {n:String} AND slot = 'purge_due'",
+        parameters={"o": org, "n": ns},
+    ).result_rows
+    closes = datetime.fromisoformat(due[0]).replace(tzinfo=UTC)
+    assert closes < datetime.now(UTC) - timedelta(minutes=50)
+
+    async def audit() -> vi.IndexState:
+        await _vector_index.audit_due(org, ns)
+        return await _vector_index.build_until_ready(org, ns, model=model)
+
+    rebuilt = run(audit)
+    assert rebuilt.build == vi.READY
+    assert copies(uri) == 0 and copies(kept) > 0

@@ -175,10 +175,9 @@ async def test_a_rewrite_carries_every_column(kept: KeptCH) -> None:
     (record,) = (await store.removed_records(ORG, NS, [address_sha256("doc://a")], ch=kept))[
         address_sha256("doc://a")
     ]
-    assert (
-        await store.rewrite(ORG, NS, [record], state="purged", hold_ids=None, pass_id="p2", ch=kept)
-        == 1
-    )
+    assert await store.rewrite(
+        ORG, NS, [record], state="purged", hold_ids=None, pass_id="p2", ch=kept
+    ) == {(record.address_sha256, record.removal_id)}
     (row,) = await kept.query_all(
         "SELECT state, rule_id, change_id, pass_id, toString(doc_id) AS doc_id"
         " FROM loom.document_removals FINAL"
@@ -190,6 +189,28 @@ async def test_a_rewrite_carries_every_column(kept: KeptCH) -> None:
         "pass_id": "p2",
         "doc_id": DOC,
     }
+
+
+@needs_clickhouse
+async def test_a_record_another_writer_moved_since_its_read_is_left(kept: KeptCH) -> None:
+    """A cancellation that read the record as a candidate does not undo the removal
+    written over it since."""
+    await _versions(kept, _row("doc://a", "candidate"))
+    (candidate,) = await store.removals_where(ORG, NS, state="candidate", limit=10, ch=kept)
+    await _versions(kept, _row("doc://a", "removed"))
+    written = await store.rewrite(
+        ORG, NS, [candidate], state="cancelled", hold_ids=None, pass_id=None, ch=kept
+    )
+    assert written == set()
+    (row,) = await kept.query_all("SELECT state FROM loom.document_removals FINAL")
+    assert row == {"state": "removed"}
+
+
+def test_a_rewrite_in_the_same_state_keeps_when_the_record_entered_it() -> None:
+    row = _row("doc://a", "removed", days_ago=2)
+    assert store.rewritten(row, state="removed", pass_id="p2")["changed_at"] == row["changed_at"]
+    moved = store.rewritten(row, state="purged")["changed_at"]
+    assert moved != row["changed_at"] and moved > datetime.now(UTC) - timedelta(minutes=1)
 
 
 def test_the_table_has_no_ttl() -> None:

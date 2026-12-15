@@ -104,13 +104,14 @@ class FakeRemovals:
 
     async def set_state(
         self, org: str, ns: str, removals: Sequence[Removal], state: str, **_: Any
-    ) -> None:
+    ) -> list[Removal]:
         names = {r.removal_id for r in removals}
         self.states.append((state, sorted(r.source_uri for r in removals)))
         self.records = [
             (o, n, r if r.removal_id not in names else _with_state(r, state))
             for o, n, r in self.records
         ]
+        return list(removals)
 
     async def tombstone_again(
         self, org: str, ns: str, removals: Sequence[Removal], **_: Any
@@ -154,12 +155,15 @@ class FakePurge:
     mutations: list[int] = field(default_factory=list)  # one answer a check; then 0
     calls: list[dict[str, Any]] = field(default_factory=list)
     checks: list[bool] = field(default_factory=list)
+    failing: set[str] = field(default_factory=set)  # orgs whose purge raises
 
     async def purge_documents(
         self, org: str, ns: str, uris: Sequence[str], **kw: Any
     ) -> PurgeResult:
         self.clock.advance(self.batch_seconds)
         self.calls.append({"org": org, "ns": ns, "uris": list(uris), **kw})
+        if org in self.failing:
+            raise RuntimeError("the bucket refused the delete")
         unremoved = [u for u in uris if u in self.unremoved]
         self.unremoved = [u for u in self.unremoved if u not in unremoved]
         done = [u for u in uris if u not in unremoved]

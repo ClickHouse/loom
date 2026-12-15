@@ -122,6 +122,9 @@ async def _purge_group(
         }
         for k in group
     ]
+    # The group's keys in parts whose keys, ids and record ids each fit one form field;
+    # the deletes and the residue check bind one part at a time.
+    parts = list(ch_params.chunks_multi(group, widths=_widths(ids, records)))
     fence = refusals.forget_fence(rows)
     try:
         async with lease_writes.fenced_many(
@@ -131,7 +134,7 @@ async def _purge_group(
                 pairs = [(namespace, i) for k in group for i in ids.get(k, ())]
                 await pg_memory.delete_pg_memory_keys(org, pairs, rows=rows)
             uncertain(True)
-            await _delete(org, namespace, group, ids, records, shared, vectors, due_by)
+            await _delete(org, namespace, parts, ids, records, shared, vectors, due_by)
             uncertain(False)
     except lease_writes.FenceUnavailableError as e:
         log.warning(
@@ -152,24 +155,27 @@ async def _purge_group(
         await webhooks.announce(
             [("memory.tombstoned", memory_change(r, int(r.version))) for r in live]
         )
-    return await _confirm(org, namespace, group, ids, cause=cause, pass_id=pass_id)
+    return await _confirm(org, namespace, parts, ids, cause=cause, pass_id=pass_id)
+
+
+def _ids_of(part: Sequence[str], ids: Mapping[str, Collection[str]]) -> dict[str, Collection[str]]:
+    return {k: ids[k] for k in part if k in ids}
 
 
 async def _delete(
     org: str,
     namespace: str,
-    group: list[str],
+    parts: Sequence[list[str]],
     ids: Mapping[str, Collection[str]],
     records: Mapping[str, Collection[str]],
     shared: set[str],
     vectors: Literal["now", "window"],
     due_by: datetime | None,
 ) -> None:
-    """Step 4 inside the fence: every ClickHouse copy, the history and the heads last. A
-    part of the group is cut when its keys, ids or record ids would not fit one form
-    field."""
-    for part in ch_params.chunks_multi(group, widths=_widths(ids, records)):
-        part_ids = {k: ids[k] for k in part if k in ids}
+    """Step 4 inside the fence, a part of the group at a time: every ClickHouse copy, the
+    history and the heads last."""
+    for part in parts:
+        part_ids = _ids_of(part, ids)
         part_records = sorted({r for k in part for r in records.get(k, ())})
         await store.delete_embeddings(org, namespace, part, vectors=vectors, due_by=due_by)
         await store.delete_rows(org, namespace, part, part_ids, part_records)
@@ -196,17 +202,21 @@ async def _delete(
 async def _confirm(
     org: str,
     namespace: str,
-    group: list[str],
+    parts: Sequence[list[str]],
     ids: Mapping[str, Collection[str]],
     *,
     cause: str,
     pass_id: str,
 ) -> int:
-    """The residue check, then the edges of the keys with nothing left written `deleted`:
-    no edge reads `deleted` while a row of its key is readable. Answers the keys
-    confirmed."""
-    left = await store.residue(org, namespace, group, ids)
-    clean = [(namespace, EXTRACTOR_AGENT, "-", "-", k) for k in group if k not in left]
+    """The residue check, a part at a time as the deletes bound them, then the edges of
+    the keys with nothing left written `deleted`: no edge reads `deleted` while a row of
+    its key is readable. Answers the keys confirmed."""
+    left: dict[str, int] = {}
+    for part in parts:
+        left |= await store.residue(org, namespace, part, _ids_of(part, ids))
+    clean = [
+        (namespace, EXTRACTOR_AGENT, "-", "-", k) for part in parts for k in part if k not in left
+    ]
     if not clean:
         return 0
     edges = await decision_sources.edges_of_decisions(org, clean)

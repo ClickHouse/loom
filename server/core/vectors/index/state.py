@@ -54,7 +54,7 @@ from typing import Any, NamedTuple
 
 from server.core import instances
 from server.core.ch import own_write_reads
-from server.core.datetimes import utc_now
+from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.repo_base import _CHClient, _default_client
@@ -98,6 +98,8 @@ _PENDING_DETAIL = (
 )
 # A reset whose newest row is an erasure's with its partition drop to come.
 _DROP_PENDING = f"slot = '{RESET}' AND {_PENDING_DETAIL}"
+# The close of a purge window opened now.
+_WINDOW_END = "now64(3, 'UTC') + toIntervalSecond({window:UInt32})"
 # A reset's version, never older than the slot's newest row: `newest` is that row's
 # time, and the epoch for a namespace that holds no reset. A reset run on a replica
 # whose clock is behind the one that wrote the row before it still replaces that row.
@@ -197,8 +199,9 @@ class StateSql(NamedTuple):
     write_purge: str
     write_size: str
     # A `purge_due` row of the namespace, newer than the one it holds, whose `detail`
-    # holds `due_at`: the window's length from now, or `due_by` when that is sooner, on
-    # ClickHouse's clock.
+    # holds `due_at`: the window's length from now, or `due_by` or the held row's
+    # `due_at` still to come when sooner, on ClickHouse's clock, so a writer that could
+    # not read the state never pushes a window later.
     write_purge_due: str
 
 
@@ -308,11 +311,14 @@ def sql(spec: IndexSpec) -> StateSql:
         write_purge_due=(
             f"INSERT INTO {t} {_STATE_COLUMNS} "
             f"SELECT {{org:String}}, {{ns:String}}, '{PURGE_DUE}', '', "
-            "toJSONString(map('due_at', toString(least("
-            "now64(3, 'UTC') + toIntervalSecond({window:UInt32}), "
-            "ifNull({due_by:Nullable(DateTime64(3, 'UTC'))}, "
-            "now64(3, 'UTC') + toIntervalSecond({window:UInt32})))))), "
-            f"{{actor:String}}, {NEXT_VERSION} " + newest.replace("<slot>", PURGE_DUE)
+            f"toJSONString(map('due_at', toString(least({_WINDOW_END}, "
+            f"ifNull({{due_by:Nullable(DateTime64(3, 'UTC'))}}, {_WINDOW_END}), "
+            f"if(held_due > now64(3, 'UTC'), assumeNotNull(held_due), {_WINDOW_END}))))), "
+            f"{{actor:String}}, {NEXT_VERSION} "
+            "FROM (SELECT max(written_at) AS newest, parseDateTime64BestEffortOrNull("
+            "JSONExtractString(argMax(detail, written_at), 'due_at'), 3, 'UTC') AS held_due "
+            f"FROM {t} FINAL "
+            f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{PURGE_DUE}')"
         ),
     )
 
@@ -789,7 +795,8 @@ async def request_purge_within(
     `request_purge` writes nothing; nothing when a `purge` request newer than the build's
     start is pending, or a `purge_due` one newer than it closes no later than `due_by` (any,
     with None). Else one `purge_due` row whose window closes `PURGE_WINDOW_SECONDS` from
-    now, or at `due_by` when that is sooner: a window is only ever pulled in. A state that
+    now, or at `due_by` or the pending row's close when that is sooner: a window is only
+    ever pulled in. `due_by` may be naive UTC, as a ClickHouse time reads. A state that
     cannot be read writes the row; a failed write raises."""
     if not await _has_method(spec, org, namespace):
         return
@@ -804,7 +811,8 @@ async def request_purge_within(
             if held.purge_pending():
                 return
         elif held.purged_since_start() or held.purge_due_by(
-            int((due_by - utc_now()).total_seconds() * 1000)
+            # a time read from ClickHouse is naive UTC
+            int((as_aware_utc(due_by) - utc_now()).total_seconds() * 1000)
         ):
             return
     await client.execute(

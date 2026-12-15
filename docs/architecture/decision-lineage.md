@@ -220,7 +220,10 @@ the state, the source's name, the item's type and time, the numbers of the holds
 deferred it, and the change, rule and pass that wrote it. No title and no text. A record
 moves `candidate` to `removed` to `purged`, `candidate` to `cancelled`, and from an open
 state or `removed` to `deferred` while a hold covers its document; `set_state` refuses
-any other move before it writes. One open record (`candidate` or `deferred`) exists per
+any other move before it writes, and writes only a record still stored in the state it
+was read in, so a cancellation that read a candidate never undoes a removal written over
+it since. `changed_at` is when the record entered its state: a retried removal keeps it.
+One open record (`candidate` or `deferred`) exists per
 address and cause, and a removal writes over it, or over its own `removed` record of the
 same document when it is retried. Only a privacy record in state `removed` or `purged`
 makes a privacy removal (`removals.privacy_removal`): a `deferred` one never does.
@@ -245,12 +248,18 @@ order and purges up to 16 batches a pass, each of at most 1,000 addresses of one
 namespace, then reads the residue and writes `purged` for each address that reads clean.
 It starts no batch past 80% of its 900-second deadline and stops while a mutation of a
 table it purges is unfinished; a pass cut by the batch bound, a full page or the
-deadline runs again after `knowledge_document_purge_behind_interval_seconds`. After its
-batches it deletes the finished records, selecting them at most every 6 hours.
+deadline runs again after `knowledge_document_purge_behind_interval_seconds`. A batch
+that raises (a bucket that refuses a delete, a store error) is noted on the pass and
+counted `left`: its records stay `removed`, and the walk moves past it to the batches of
+the orgs after it. After its batches it deletes the finished records, selecting them at
+most every 6 hours.
 
 `document_purge.purge_documents` reads, before any delete, every version of each
 address: the revision of the live head when one is left, every `doc_id` the address
-held, and each table's floor. A whole purge (no live head) takes every version. A live
+held, and each table's floor. A whole purge (no live head) takes every version that read
+saw: its floor is one past the highest revision it read, and its version floors one past
+the highest versions, so a version written while the purge runs numbers above them and
+stays. A live
 head whose `doc_id` is one the record removed is never treated as written again: the
 address is answered in `unremoved`, the worker tombstones it again
 (`tombstone_again`) and purges it whole at the same pass. A live head of another
@@ -260,16 +269,25 @@ per slice of addresses that fits one form field:
 1. Under the Postgres authority, the document's heads, deliveries, jobs and datasets, in
    one transaction that keeps each `doc_id` as evidence (`loom.erased_documents`), so a
    commit from a removed document answers `DocumentErased` and nothing republishes what
-   follows.
+   follows. A head that transaction locks and the floors did not account for (live, or
+   written since the read) keeps its revision and what is newer
+   (`pg_documents.locked_floors`).
 2. The chunks, then their postings.
 3. The chunk supersessions: removed before the chunks, they would make those chunks live.
 4. A request that the document index drop its copies at its next rebuild (below).
 5. Parses (section paths hold transcript words), discussion turns, anchors, dataset rows
    and datasets.
 6. On a whole purge only, the tables without a revision column: ingestions, marks, links
-   and drafts.
+   and drafts, and none of an address with a `loom.documents` row written since the read
+   (checked just before, with sequential consistency).
 7. The originals in the document bucket that no remaining version names.
 8. `loom.documents` last, so a retry before it still finds every key.
+
+An address the read found no head and no row of (an earlier pass deleted them and left a
+mark or an open job) keeps the whole floor for its derived rows: a write over no head
+numbers revision 1, like the rows a purge may have left, so no revision tells them
+apart. Its `loom.documents` delete is skipped when the check before step 6 finds a row
+written since.
 
 Each delete names literal keys or a floor read before the first delete, so a repeat is a
 no-op. `document_purge.residue_by_uri` counts what is left by the same floors in
@@ -283,7 +301,8 @@ An HNSW index holds a copy of each vector until it is built again. An automatic 
 joins the namespace's purge window (`index_state.request_purge_within`): the first
 request writes a `purge_due` row whose window closes 12 hours later, or at the caller's
 `due_by` when that is sooner, and later requests write nothing while that window closes
-in time. The first audit after the window closes rebuilds the index once for every purge
+in time. The write itself keeps a pending window's close while it is still to come, so a
+writer that could not read the state never pushes the rebuild later. The first audit after the window closes rebuilds the index once for every purge
 of the window, and the rebuild drops the partition holding the copies. The worker passes
 `due_by` as its batch's oldest removal plus 22 hours, the 24 hours less an audit period
 and a rebuild. A caller that asks for its copies to go now writes a `purge` row, which the
@@ -305,7 +324,11 @@ namespace, in groups of at most 500 keys:
    the graph rows no other key links, the key links, entity vectors, by-id references,
    cached answers and precedents, the history and the heads last.
 3. Outside the fence: the consolidated summaries that cited a key are downgraded, a
-   `memory.tombstoned` webhook for each live head, then the residue check.
+   `memory.tombstoned` webhook for each live head, then the residue check, bound a part
+   of the group at a time as the deletes are, so its keys and ids fit one form field.
+
+A transfer job whose payload carries one of the ids loses it in the same Postgres
+transaction, every pair in one statement (`jobs.scrub_memories`).
 
 `memory_versions`, `entity_edge_rows` and `entity_triple_rows` carry projections, so their
 deletes are `ALTER TABLE ... DELETE` mutations that nothing waits for. The history names
@@ -319,7 +342,8 @@ unfinished mutations.
 ### Restore
 
 `knowledge.restore` of a document a privacy removal deleted answers `restored: false`,
-`reason: "purged"`, with `purge_cause` and `purged_at`, before `not_found` (a purged
+`reason: "purged"`, with `purge_cause` and `purged_at` (when the purge ran, or when the
+document was removed while it is still to run), before `not_found` (a purged
 document has no row left) and again under the source's claim, so a removal recorded
 during the restore writes nothing back. A deferred removal answers nothing: its document
 restores as any deleted one.

@@ -14,7 +14,9 @@ erasures): every version and copy of a removed document, or every version below 
 revision, in every table of `PURGED_TABLES`, the Postgres authority first and
 `loom.documents` last, so a retry finds every key and nothing republishes
 (docs/architecture/decision-lineage.md, "Purge"). Each delete names literal keys or a
-floor read before the first delete, so a repeat is a no-op. A live head is never purged,
+floor read before the first delete, so a repeat is a no-op. A floor never passes what
+step 0 read: a whole purge goes up to one past the highest revision it saw, so a version
+written while the purge runs numbers above it and stays. A live head is never purged,
 and a live head still carrying a removed `doc_id` is never treated as written again: it is
 answered in `PurgeResult.unremoved` for its caller to tombstone. `residue` counts what a
 purge leaves, by the same floors.
@@ -223,18 +225,28 @@ class _Plan:
     revs: list[int] = field(default_factory=list)
     vers: list[int] = field(default_factory=list)
     pvers: list[int] = field(default_factory=list)
+    # The addresses purged whole: every version step 0 read, and the tables with no
+    # revision column. Their floor is one past the highest revision step 0 saw; `FULL`
+    # only for an address it found no head and no row of.
+    whole: list[str] = field(default_factory=list)
     unremoved: list[str] = field(default_factory=list)
     doc_ids: list[str] = field(default_factory=list)
     shas: list[str] = field(default_factory=list)
     reads: int = 0
 
-    @property
-    def full(self) -> list[str]:
-        return [u for u, f in zip(self.uris, self.revs, strict=True) if f == FULL]
-
     def bind(self, org: str, namespace: str, floor: str) -> dict[str, Any]:
         """The scope, the address array and one floor array aligned with it."""
         return {"org": org, "ns": namespace, "uris": self.uris, floor: getattr(self, floor)}
+
+    def whole_flags(self) -> list[bool]:
+        whole = set(self.whole)
+        return [u in whole for u in self.uris]
+
+    def seen(self) -> dict[str, int]:
+        """Each whole address's first revision step 0 did not see: its floor, or 0 for
+        an address it found nothing of."""
+        floors = dict(zip(self.uris, self.revs, strict=True))
+        return {u: 0 if floors[u] == FULL else floors[u] for u in self.whole}
 
 
 def _checked(
@@ -297,8 +309,10 @@ async def _plan(
     counting: bool = False,
 ) -> _Plan:
     """Step 0: the heads, each address's floors, and the doc_ids and originals of what
-    goes, every version read (no FINAL). `counting` (residue) keeps an unremoved address
-    at the whole floor, so it never reads clean."""
+    goes, every version read (no FINAL). A floor stops one past the highest revision read
+    (`_bounded`), and the version floors one past the highest version, so a version
+    written while the purge runs stays. `counting` (residue) purges an unremoved address
+    whole, so it never reads clean."""
     heads = await documents.head_facts(org, namespace, uris, ch=ch)
     plan = _Plan(reads=1)
     for uri in uris:
@@ -310,29 +324,39 @@ async def _plan(
             floor = FULL
         plan.uris.append(uri)
         plan.revs.append(floor)
+        if floor == FULL:
+            plan.whole.append(uri)
     if not plan.uris:
         return plan
     f = _FLOOR % "revs"
-    params = {**plan.bind(org, namespace, "revs"), "n": len(plan.uris)}
+    n = len(plan.uris)
+    # A version step 0 does not read (written since) has a higher revision and version
+    # than every one it reads, so each floor without a row at or above it stops one past
+    # the highest it read.
     per_uri = {
         str(r["source_uri"]): r
         for r in await ch.query_all(
-            "SELECT source_uri,"
-            f" ifNull(minIfOrNull(version, revision >= {f}), toUInt64({FULL})) AS vfloor,"
+            "SELECT source_uri, max(revision) AS top,"
+            f" ifNull(minIfOrNull(version, revision >= {f}), max(version) + 1) AS vfloor,"
             f" groupUniqArrayIf(blob_path, revision < {f} AND blob_path != '') AS blobs,"
             f" groupUniqArrayIf(artifact_sha256, revision < {f} AND artifact_sha256 != '')"
             " AS artifacts,"
             f" groupUniqArrayIf(toString(doc_id), revision < {f}) AS doc_ids"
             f" FROM loom.documents WHERE {_SCOPE} GROUP BY source_uri LIMIT {{n:UInt32}}",
-            params,
+            {**plan.bind(org, namespace, "revs"), "n": n},
         )
     }
+    plan.revs = [
+        _bounded(floor, heads.get(uri), per_uri.get(uri))
+        for uri, floor in zip(plan.uris, plan.revs, strict=True)
+    ]
     parsed = {
         str(r["source_uri"]): int(r["pfloor"])
         for r in await ch.query_all(
-            "SELECT source_uri, min(version) AS pfloor FROM loom.document_parses"
-            f" WHERE {_SCOPE} AND revision >= {f} GROUP BY source_uri LIMIT {{n:UInt32}}",
-            params,
+            "SELECT source_uri,"
+            f" ifNull(minIfOrNull(version, revision >= {f}), max(version) + 1) AS pfloor"
+            f" FROM loom.document_parses WHERE {_SCOPE} GROUP BY source_uri LIMIT {{n:UInt32}}",
+            {**plan.bind(org, namespace, "revs"), "n": n},
         )
     }
     plan.reads += 2
@@ -341,6 +365,14 @@ async def _plan(
     plan.doc_ids = sorted({str(i) for r in per_uri.values() for i in r["doc_ids"]})
     plan.shas = sorted({str(x) for r in per_uri.values() for x in (*r["blobs"], *r["artifacts"])})
     return plan
+
+
+def _bounded(floor: int, head: Mapping[str, Any] | None, row: Mapping[str, Any] | None) -> int:
+    """`floor`, no higher than one past the highest revision step 0 saw in the head or
+    any row: a version written since numbers above both. Unchanged when it saw none (a
+    write over no head numbers 1, like the rows a purge may have left)."""
+    seen = [int(r) for r in ((row or {}).get("top"), (head or {}).get("revision")) if r is not None]
+    return min(floor, max(seen) + 1) if seen else floor
 
 
 async def purge_documents(
@@ -417,6 +449,7 @@ async def _purge_slice(
             doc_ids=plan.doc_ids,
             floors=plan.revs,
             floor_versions=plan.vers,
+            whole=plan.whole_flags(),
         )
         sent += 1
     scope = {"org": org, "ns": namespace}
@@ -462,21 +495,42 @@ async def _purge_slice(
         plan.bind(org, namespace, "revs"),
     )
     sent += 1
-    # 8, 8b: no revision column, so whole purges only; a mark written after this step is
-    # counted by `residue` and goes at the next pass
-    if full := plan.full:
+    # 8, 8b: no revision column, so whole purges only, and none of an address written
+    # since step 0; a mark written after this step is counted by `residue` and goes at
+    # the next pass
+    since = await _written_since(org, namespace, plan, ch)
+    sent += 1 if plan.whole else 0
+    if full := [u for u in plan.whole if u not in since]:
         for table in WHOLE_ONLY:
             await ch.execute(
                 f"DELETE FROM {table} WHERE {_WHOLE_SCOPE}{_SYNC}", {**scope, "full": full}
             )
             sent += 1
     sent += await _delete_originals(org, namespace, plan.shas, ch)  # 9: documents name them
-    # 10: last, so a retry before it still finds every key
+    # 10: last, so a retry before it still finds every key; an address step 0 found
+    # nothing of and that was written since keeps its new rows
+    revs = [0 if f == FULL and u in since else f for u, f in zip(plan.uris, plan.revs, strict=True)]
     await ch.execute(
         f"DELETE FROM loom.documents WHERE {_SCOPE} AND {REV}{_SYNC}",
-        plan.bind(org, namespace, "revs"),
+        {**plan.bind(org, namespace, "revs"), "revs": revs},
     )
     return sent + 1
+
+
+async def _written_since(org: str, namespace: str, plan: _Plan, ch: _CHClient) -> set[str]:
+    """The whole purge's addresses with a `loom.documents` row step 0 did not see: one at
+    or above its floor, or any for an address step 0 found nothing of. Read with
+    sequential consistency, just before the deletes it guards."""
+    if not plan.whole:
+        return set()
+    seen = plan.seen()
+    with sequential_reads():
+        rows = await ch.query_all(
+            f"SELECT DISTINCT source_uri FROM loom.documents WHERE {_WHOLE_SCOPE} AND revision"
+            " >= transform(source_uri, {full:Array(String)}, {seen:Array(UInt64)}, toUInt64(0))",
+            {"org": org, "ns": namespace, "full": list(seen), "seen": list(seen.values())},
+        )
+    return {str(r["source_uri"]) for r in rows}
 
 
 async def _delete_originals(org: str, namespace: str, shas: list[str], ch: _CHClient) -> int:
@@ -525,7 +579,7 @@ async def residue_by_uri(
                 (table, f"{_SCOPE} AND {below}", plan.bind(org, namespace, floor))
                 for table, floor, below in _FLOORED
             ]
-            if full := plan.full:
+            if full := plan.whole:
                 bound = {"org": org, "ns": namespace, "full": full}
                 counted += [(table, _WHOLE_SCOPE, bound) for table in WHOLE_ONLY]
             for table, where, params in counted:
@@ -537,7 +591,7 @@ async def residue_by_uri(
                     out[str(r["source_uri"])][table] = int(r["n"])
         if pg.enabled():
             for uri, table, n in await pg_documents.purge_residue(
-                org, namespace, plan.uris, plan.revs
+                org, namespace, plan.uris, plan.revs, plan.whole_flags()
             ):
                 out[uri][table] = n
     return {uri: tables for uri, tables in out.items() if any(tables.values())}

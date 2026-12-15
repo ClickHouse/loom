@@ -117,14 +117,17 @@ export function utcDay(day: string): string {
   if (!d) return day;
   return d.getUTCFullYear() === new Date().getUTCFullYear()
     ? fmt("utc-month-day", { month: "short", day: "numeric", timeZone: "UTC" }).format(d)
-    : fmt("utc-month-day-year", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).format(d);
+    : utcMonthDayYear(d);
 }
 
 /** A time's UTC calendar day with its year: "Dec 3, 2026"; "" for no time or one that
  *  does not parse. */
 export function utcDate(time: string | null | undefined): string {
   const d = parseChTime(time);
-  if (!d) return "";
+  return d ? utcMonthDayYear(d) : "";
+}
+
+function utcMonthDayYear(d: Date): string {
   return fmt("utc-month-day-year", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).format(d);
 }
 

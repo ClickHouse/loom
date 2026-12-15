@@ -336,6 +336,31 @@ async def test_tombstone_again_takes_only_the_document_its_record_removed(
     assert event == REMOVED and subjects[0]["pass_id"] == "p2"
 
 
+async def test_tombstone_again_matches_any_record_of_the_address(world: _World) -> None:
+    """Two records of one address, of two causes and two doc_ids: the one that removed
+    the live head's doc_id decides and names the audit row, wherever it is in the list."""
+    world.heads = {"doc://a": _head(DOC_A)}
+    records = [
+        Removal(
+            removal_id=f"r-{cause}",
+            kind="privacy",
+            cause=cause,
+            state="removed",
+            source_name="tracker",
+            item_type="slack_thread",
+            item_time=None,
+            hold_ids=(),
+            pass_id="p",
+            source_uri="doc://a",
+            doc_id=doc_id,
+        )
+        for cause, doc_id in (("optout", DOC_A), ("retention", DOC_B))
+    ]
+    assert await app.tombstone_again(ORG, NS, records, actor=ACTOR, pass_id="p2") == ["doc://a"]
+    ((_, _, subjects),) = world.audits
+    assert subjects[0]["cause"] == "optout"
+
+
 async def test_removed_records_are_keyed_by_address(world: _World) -> None:
     world.heads = {"doc://a": _head(), "doc://b": _head(NIL_DOC_ID)}
     await _remove(["doc://a", "doc://b"])

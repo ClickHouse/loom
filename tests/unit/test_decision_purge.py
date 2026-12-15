@@ -360,14 +360,23 @@ async def test_a_group_too_wide_for_one_field_is_cut(
         k[4]: {f"{i:08d}-0000-0000-0000-{j:012d}" for j in range(40)} for i, k in enumerate(keys)
     }
     parts: list[dict] = []
+    checked: list[tuple[list[str], dict]] = []
 
     async def delete_rows(org: str, ns: str, part: list[str], ids: dict, records: list) -> int:
         parts.append(ids)
         return 1
 
+    async def residue(org: str, ns: str, part: list[str], ids: dict) -> dict[str, int]:
+        checked.append((list(part), ids))
+        return {}
+
     monkeypatch.setattr(app.store, "delete_rows", delete_rows)
-    await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now")
-    assert len(parts) > 1
+    monkeypatch.setattr(app.store, "residue", residue)
+    confirmed = await app.purge_decisions(ORG, keys, cause="retention", pass_id="p", vectors="now")
+    assert len(parts) > 1 and confirmed == 500
+    # the residue check binds the same parts as the deletes, never the whole group
+    assert [ids for _, ids in checked] == parts
+    assert sorted(k for part, _ in checked for k in part) == sorted(k[4] for k in keys)
     for ids in parts:
         width = 2 + sum(ch_params.rendered_width(i) for v in ids.values() for i in v)
         assert width <= ch_params.FIELD_BYTES
@@ -451,8 +460,8 @@ async def test_the_postgres_delete_is_one_transaction_in_the_commits_order(
     async def lock(conn: Any, rows: Any, **_: Any) -> None:
         sent.append("lock_postgres")
 
-    async def scrub(conn: Any, org: str, ns: str, memory_id: Any) -> list[float]:
-        sent.append(f"scrub_memory {ns} {memory_id}")
+    async def scrub(conn: Any, org: str, pairs: Any) -> list[float]:
+        sent.append(f"scrub_memories {[(ns, str(m)) for ns, m in pairs]}")
         return [1.0]
 
     async def apply(conn: Any, org: str, kind: Any, delta: int, **_: Any) -> None:
@@ -467,7 +476,7 @@ async def test_the_postgres_delete_is_one_transaction_in_the_commits_order(
     monkeypatch.setattr(pg_memory.pg, "dedicated", dedicated)
     monkeypatch.setattr(pg_memory.pg, "wait_out", wait_out)
     monkeypatch.setattr(refusals, "lock_postgres", lock)
-    monkeypatch.setattr(pg_memory.jobs, "scrub_memory", scrub)
+    monkeypatch.setattr(pg_memory.jobs, "scrub_memories", scrub)
     monkeypatch.setattr(pg_memory.usage_counts, "apply", apply)
     one = "00000000-0000-0000-0000-000000000001"
     pairs = [("team", one), ("team", one)]
@@ -484,14 +493,15 @@ async def test_the_postgres_delete_is_one_transaction_in_the_commits_order(
         "DELETE FROM loom.memory_revisions",
         "DELETE FROM loom.memory_current",
         pg_followers.DELETE_CONTENT_KEYS_SQL,
-        f"scrub_memory team {one}",
+        f"scrub_memories {[('team', one)]}",
         "usage_counts.apply -1",
         "COMMIT",
         "wait_out",
     ]
     at = [next(i for i, sql in enumerate(sent) if needle in sql) for needle in order]
     assert at == sorted(at)
-    assert sent.count(f"scrub_memory team {one}") == 1
+    # one statement scrubs every pair's jobs
+    assert sum(sql.startswith("scrub_memories") for sql in sent) == 1
     assert waited == [[2.5, 1.0]]
 
 

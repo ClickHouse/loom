@@ -955,10 +955,14 @@ async def release_held() -> int:
     return int(done.split()[-1])
 
 
-# A purge's addresses with their floors: every revision below `floor` goes, and every
-# dataset catalog row below `vfloor` (`loom.documents` versions).
-_FLOORS = "unnest($3::text[], $4::bigint[], $5::bigint[]) AS f(source_uri, floor, vfloor)"
-# The floor of a whole purge: every version of the address (`document_purge.FULL`).
+# A purge's addresses with their floors: every revision below `floor` goes, every
+# dataset catalog row below `vfloor` (`loom.documents` versions), and with `whole` the
+# finished jobs.
+_FLOORS = (
+    "unnest($3::text[], $4::bigint[], $5::bigint[], $6::bool[]) AS f(source_uri, floor, vfloor,"
+    " whole)"
+)
+# The floor of a whole purge of an address step 0 found nothing of (`document_purge.FULL`).
 WHOLE = 2**63 - 1
 _PURGE_STEPS = (
     # deliveries below the floor, with what their publishers may still send
@@ -976,7 +980,7 @@ _PURGE_STEPS = (
     "DELETE FROM loom.knowledge_jobs j USING "
     + _FLOORS
     + " WHERE j.org = $1 AND j.namespace = $2 AND j.source_uri = f.source_uri"
-    f" AND f.floor = {WHOLE} AND j.state NOT IN ('pending', 'processing')"
+    " AND f.whole AND j.state NOT IN ('pending', 'processing')"
     " RETURNING NULL AS doc_id, NULL::float8 AS left_s",
     "DELETE FROM loom.knowledge_datasets k USING "
     + _FLOORS
@@ -993,14 +997,16 @@ async def delete_pg_knowledge_by_uris(
     doc_ids: Sequence[str],
     floors: Sequence[int],
     floor_versions: Sequence[int],
+    whole: Sequence[bool],
 ) -> int:
-    """Below each address's floor (`floors`, `floor_versions` aligned with `uris`), in one
-    transaction under the namespace's document lock: deleted heads (never a live one),
-    deliveries, finished jobs (whole purges only) and dataset catalog rows; every removed
-    `doc_id` and each of `doc_ids` kept as deletion evidence, a live head's aside, so no
-    write built from a purged revision commits. Then the wait for the removed deliveries'
-    publishers. Answers the rows removed. A deadlock with a concurrent erasure runs the
-    transaction again, three times in all."""
+    """Below each address's floor (`floors`, `floor_versions`, `whole` aligned with
+    `uris`), in one transaction under the namespace's document lock: deleted heads (never
+    a live one), deliveries, finished jobs (whole purges only) and dataset catalog rows;
+    every removed `doc_id` and each of `doc_ids` kept as deletion evidence, a live head's
+    aside, so no write built from a purged revision commits. A head the lock finds that the
+    floors did not account for (`locked_floors`) keeps its revision and what is newer.
+    Then the wait for the removed deliveries' publishers. Answers the rows removed. A
+    deadlock with a concurrent erasure runs the transaction again, three times in all."""
     import asyncpg
 
     if not uris:
@@ -1008,7 +1014,11 @@ async def delete_pg_knowledge_by_uris(
     for attempt in range(3):
         try:
             removed, leases = await _purge_by_uris(
-                org, namespace, list(uris), list(doc_ids), list(floors), list(floor_versions)
+                org,
+                namespace,
+                list(uris),
+                list(doc_ids),
+                (list(floors), list(floor_versions), list(whole)),
             )
             break
         except asyncpg.exceptions.DeadlockDetectedError:
@@ -1018,28 +1028,51 @@ async def delete_pg_knowledge_by_uris(
     return removed
 
 
+def locked_floors(
+    uris: Sequence[str],
+    floors: tuple[list[int], list[int], list[bool]],
+    heads: Sequence[Mapping[str, Any]],
+) -> tuple[list[int], list[int], list[bool]]:
+    """The floors as the heads locked now leave them. A live head keeps its revision and
+    its version's dataset rows (a restore or a write since step 0); a deleted head at or
+    above the floor was written since and keeps its own; a head where step 0 found none
+    (`WHOLE`) keeps everything. Each ends a whole purge of its address."""
+    revs, vers, whole = list(floors[0]), list(floors[1]), list(floors[2])
+    at = {u: i for i, u in enumerate(uris)}
+    for h in heads:
+        i, rev = at[str(h["source_uri"])], int(h["revision"])
+        if revs[i] == WHOLE:
+            revs[i] = vers[i] = 0
+        elif not h["deleted"] or rev >= revs[i]:
+            revs[i], vers[i] = min(revs[i], rev), min(vers[i], int(h["version"]))
+        else:
+            continue
+        whole[i] = False
+    return revs, vers, whole
+
+
 async def _purge_by_uris(
     org: str,
     namespace: str,
     uris: list[str],
     doc_ids: list[str],
-    floors: list[int],
-    floor_versions: list[int],
+    floors: tuple[list[int], list[int], list[bool]],
 ) -> tuple[int, list[float]]:
-    args = (org, namespace, uris, floors, floor_versions)
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
         await conn.execute(
             f"SET LOCAL idle_in_transaction_session_timeout = {pg.idle_across_ch_read_ms()}"
         )
         await conn.execute(f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, namespace)
         heads = await conn.fetch(
-            "SELECT row->>'doc_id' AS doc_id, deleted FROM loom.knowledge_heads "
+            "SELECT source_uri, revision, version, deleted, row->>'doc_id' AS doc_id "
+            "FROM loom.knowledge_heads "
             "WHERE org = $1 AND namespace = $2 AND source_uri = ANY($3::text[]) "
             f"{_KEY_ORDER} FOR UPDATE",
             org,
             namespace,
             uris,
         )
+        args = (org, namespace, uris, *locked_floors(uris, floors, heads))
         removed = [r for sql in _PURGE_STEPS for r in await conn.fetch(sql, *args)]
         left = [float(r["left_s"]) for r in removed if r["left_s"] is not None]
         live = {r["doc_id"] for r in heads if not r["deleted"]}
@@ -1059,7 +1092,7 @@ async def _purge_by_uris(
     return len(removed), left
 
 
-_RESIDUE_FLOORS = "unnest($3::text[], $4::bigint[]) AS f(source_uri, floor)"
+_RESIDUE_FLOORS = "unnest($3::text[], $4::bigint[], $5::bool[]) AS f(source_uri, floor, whole)"
 _RESIDUE = (
     "SELECT h.source_uri, 'pg:loom.knowledge_heads' AS tbl, count(*) AS n"
     f" FROM loom.knowledge_heads h JOIN {_RESIDUE_FLOORS} ON h.source_uri = f.source_uri"
@@ -1071,17 +1104,19 @@ _RESIDUE = (
     " AND COALESCE((d.row->>'revision')::bigint, 0) < f.floor GROUP BY d.source_uri"
     " UNION ALL SELECT j.source_uri, 'pg:loom.knowledge_jobs', count(*)"
     f" FROM loom.knowledge_jobs j JOIN {_RESIDUE_FLOORS} ON j.source_uri = f.source_uri"
-    f" WHERE j.org = $1 AND j.namespace = $2 AND f.floor = {WHOLE} GROUP BY j.source_uri"
+    " WHERE j.org = $1 AND j.namespace = $2 AND f.whole GROUP BY j.source_uri"
 )
 
 
 async def purge_residue(
-    org: str, namespace: str, uris: Sequence[str], floors: Sequence[int]
+    org: str, namespace: str, uris: Sequence[str], floors: Sequence[int], whole: Sequence[bool]
 ) -> list[tuple[str, str, int]]:
     """What a purge by `delete_pg_knowledge_by_uris` leaves of these addresses: deleted
     heads and deliveries below each floor, and every job of a whole purge, open ones
     included. (source_uri, table, rows) for each table with a row left."""
     if not uris:
         return []
-    rows = await pg.fetch(_RESIDUE, org, namespace, list(uris), [int(f) for f in floors])
+    rows = await pg.fetch(
+        _RESIDUE, org, namespace, list(uris), [int(f) for f in floors], list(whole)
+    )
     return [(str(r["source_uri"]), str(r["tbl"]), int(r["n"])) for r in rows]

@@ -323,8 +323,10 @@ async def cancel_candidates(org: str, namespace: str, change_id: str) -> int:
     while page := await store.removals_where(
         org, namespace, state="candidate", change_id=change_id, limit=store.WHERE_MAX
     ):
-        cancelled += await store.rewrite(
-            org, namespace, page, state="cancelled", hold_ids=None, pass_id=None
+        cancelled += len(
+            await store.rewrite(
+                org, namespace, page, state="cancelled", hold_ids=None, pass_id=None
+            )
         )
         if len(page) < store.WHERE_MAX:
             break
@@ -392,16 +394,18 @@ async def set_state(
     *,
     hold_ids: Sequence[int] = (),
     pass_id: str = "",
-) -> None:
+) -> list[Removal]:
     """Rewrite each record in `state`, every other column carried: `hold_ids` replaced
     when the state is `deferred` (kept on leaving it), `pass_id` when given. A transition
-    `TRANSITIONS` does not allow raises ValueError before anything is written."""
+    `TRANSITIONS` does not allow raises ValueError before anything is written. A record
+    whose stored state another writer changed since it was read is left, so the check
+    holds for what is written. Answers the records written."""
     for r in removals:
         if state not in TRANSITIONS.get(r.state, frozenset()):
             raise ValueError(f"a {r.state} removal record does not become {state}")
     if not removals:
-        return
-    await store.rewrite(
+        return []
+    written = await store.rewrite(
         org,
         namespace,
         removals,
@@ -409,6 +413,7 @@ async def set_state(
         hold_ids=list(hold_ids) if state == "deferred" else None,
         pass_id=pass_id or None,
     )
+    return [r for r in removals if (r.address_sha256, r.removal_id) in written]
 
 
 async def defer_restorable(
@@ -465,30 +470,32 @@ async def tombstone_again(
     is left. Answers the addresses tombstoned."""
     wanted = _unique([r.source_uri for r in removals], MAX_ADDRESSES, "tombstone_again")
     heads = await document_state.head_facts(org, namespace, wanted)
-    by_uri = {r.source_uri: r for r in removals}
-    live = [
-        uri
+    # An address may hold several records (two causes, two doc_ids): the one that
+    # removed the live head's doc_id decides and names the audit row.
+    removed_by = {(r.source_uri, r.doc_id): r for r in removals}
+    live = {
+        uri: r
         for uri in wanted
         if (h := heads.get(uri)) is not None
         and not h.deleted
-        and record_doc_id(h.doc_id) == by_uri[uri].doc_id
-    ]
-    await _tombstone(org, namespace, live, actor)
+        and (r := removed_by.get((uri, record_doc_id(h.doc_id)))) is not None
+    }
+    await _tombstone(org, namespace, list(live), actor)
     await audit_removed(
         [
             RemovedRow(
                 org=org,
                 namespace=namespace,
                 source_uri=uri,
-                item_type=by_uri[uri].item_type,
-                item_time=by_uri[uri].item_time,
-                cause=by_uri[uri].cause,
-                source_name=by_uri[uri].source_name,
+                item_type=r.item_type,
+                item_time=r.item_time,
+                cause=r.cause,
+                source_name=r.source_name,
             )
-            for uri in live
+            for uri, r in live.items()
         ],
         event_type=REMOVED,
         pass_id=pass_id,
         actor=actor,
     )
-    return live
+    return list(live)

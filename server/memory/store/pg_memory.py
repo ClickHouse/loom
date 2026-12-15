@@ -69,6 +69,11 @@ from server.memory.domain.content_keys import (
 )
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
 from server.memory.domain.memory_types import is_embedded, is_namespace_definition
+from server.memory.domain.pg_followers import (
+    DELETE_CONTENT_KEYS_SQL,
+    delete_followers_sql,
+    evidence_cte,
+)
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
     Version,
@@ -4439,11 +4444,6 @@ async def delete_pg_memory_keys(
     for the scope's refusal locks: `refusals.RefusalLocked` while an erasure holds the
     scope. Called inside `purge_decisions`' fence; takes none of its own.
     Answers the rows removed."""
-    from server.memory.domain.pg_followers import (
-        DELETE_CONTENT_KEYS_SQL,
-        delete_followers_sql,
-        evidence_cte,
-    )
     from server.memory.store import refusals
 
     wanted = sorted({(str(ns), str(i)) for ns, i in pairs})
@@ -4510,9 +4510,7 @@ async def delete_pg_memory_keys(
         )
         await conn.execute(DELETE_CONTENT_KEYS_SQL, *args)
         # A transfer job's payload carrying a memory's content loses it, as at a redaction.
-        job_leases = [
-            left for ns, mid in wanted for left in await jobs.scrub_memory(conn, org, ns, UUID(mid))
-        ]
+        job_leases = await jobs.scrub_memories(conn, org, list(zip(args[1], args[2], strict=True)))
         await usage_counts.apply(conn, org, org_quota.MEMORIES, -int(heads["live"]), key=org)
     await pg.wait_out([*(float(x) for x in removed["left_s"]), *job_leases])
     return int(removed["n"] or 0) + int(heads["n"]) + int(follow or 0)

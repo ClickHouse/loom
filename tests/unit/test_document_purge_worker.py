@@ -140,6 +140,22 @@ async def test_a_mutation_mid_pass_keeps_the_cursor(
     assert ran.after[1] == "ns0" and not ran.behind and not ran.idle
 
 
+async def test_a_failing_batch_is_left_and_the_walk_goes_on(
+    monkeypatch: pytest.MonkeyPatch, clock: FakeClock, removals: FakeRemovals, purge: FakePurge
+) -> None:
+    for org in ("acme", "beta", "corp"):
+        removals.add_removed(org, "team", _uris(org, 2), clock.now())
+    purge.failing = {"acme"}
+    run = install(monkeypatch, removals=removals, purge=purge, clock=clock)
+    ran = await run()
+    assert [c["org"] for c in purge.calls] == ["acme", "beta", "corp"]
+    assert ran.outcome["purged"] == 4 and ran.outcome["left"] == 2
+    assert ran.failures == ["document purge batch"] and ran.behind
+    assert ran.after == ["", "", "", ""]
+    assert [uris for _, uris in removals.states] == [_uris("beta", 2), _uris("corp", 2)]
+    assert {r.state for o, _, r in removals.records if o == "acme"} == {"removed"}
+
+
 async def test_an_address_still_live_is_tombstoned_and_purged_again(
     monkeypatch: pytest.MonkeyPatch, clock: FakeClock, removals: FakeRemovals, purge: FakePurge
 ) -> None:

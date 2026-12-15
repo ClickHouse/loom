@@ -22,6 +22,8 @@ class _World:
 
     def __init__(self, heads: Mapping[str, Mapping[str, Any]] | None = None) -> None:
         self.heads = dict(heads or {})
+        # addresses written between step 0 and the deletes
+        self.written_since: set[str] = set()
         self.log: list[str] = []
         self.versions: list[list[tuple[str, int]]] = []
         self.windows: list[dict[str, Any]] = []
@@ -39,16 +41,23 @@ def _head(revision: int, doc_id: str, *, live: bool) -> dict[str, Any]:
 
 def _client(world: _World, *, versions: int = 1, blobs: bool = True) -> RecordingCH:
     def per_uri(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """One row per address with a head: its revisions up to the head's, version
+        100 + revision."""
         return [
             {
                 "source_uri": u,
-                "vfloor": FULL if f == FULL else 100 + f,
+                "top": world.heads[u]["revision"],
+                "vfloor": 100 + min(f, world.heads[u]["revision"] + 1),
                 "blobs": [f"blob-{u}"] if blobs else [],
                 "artifacts": [],
                 "doc_ids": [f"old-{u}"],
             }
             for u, f in zip(params["uris"], params["revs"], strict=True)
+            if u in world.heads
         ]
+
+    def written(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"source_uri": u} for u in params["full"] if u in world.written_since]
 
     def chunk_versions(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         return [
@@ -56,7 +65,8 @@ def _client(world: _World, *, versions: int = 1, blobs: bool = True) -> Recordin
         ]
 
     ch = RecordingCH()
-    ch.on("FROM loom.documents WHERE", per_uri)
+    ch.on("AS vfloor", per_uri)
+    ch.on("SELECT DISTINCT source_uri FROM loom.documents", written)
     ch.on("FROM loom.document_parses", [])
     ch.on("FROM loom.chunks WHERE", chunk_versions)
     ch.on("SELECT DISTINCT dataset_id", [{"dataset_id": "ds1"}])
@@ -140,7 +150,10 @@ async def test_the_statements_run_in_their_order(world: _World) -> None:
     for s in _deletes(ch):
         assert "lightweight_deletes_sync = 2" in s.sql
     turns = ch.statements("DELETE FROM loom.discussion_turns")[0]
-    assert "revision < transform(source_uri" in turns.sql and turns.params["revs"] == [FULL, FULL]
+    # a whole purge stops one past the highest revision step 0 read
+    assert "revision < transform(source_uri" in turns.sql and turns.params["revs"] == [4, 3]
+    assert ch.statements("DELETE FROM loom.chunk_supersessions")  # literal keys
+    assert ch.statements("DELETE FROM loom.dataset_rows")[0].params["vers"] == [104, 103]
 
 
 async def test_vectors_has_no_default_and_now_asks_for_the_rebuild(world: _World) -> None:
@@ -163,7 +176,7 @@ async def test_step_zero_reads_one_row_per_address_of_every_version(world: _Worl
     await document_purge.purge_documents(
         ORG, NS, ["a.md"], below_revision={"a.md": 3}, vectors="window", ch=ch
     )
-    read = ch.statements("FROM loom.documents WHERE")[0]
+    read = ch.statements("AS vfloor")[0]
     assert "GROUP BY source_uri LIMIT {n:UInt32}" in read.sql and read.params["n"] == 1
     assert "FINAL" not in read.sql
     assert read.params["revs"] == [3]
@@ -227,7 +240,7 @@ async def test_a_live_head_with_the_removed_doc_id_is_never_named(world: _World)
         ORG, NS, ["a.md"], removed_doc_ids={"a.md": {"A"}}, vectors="window", ch=ch
     )
     assert result.done == ["a.md"]
-    assert ch.statements("DELETE FROM loom.documents")[0].params["revs"] == [FULL]
+    assert ch.statements("DELETE FROM loom.documents")[0].params["revs"] == [5]
 
 
 async def test_written_and_deleted_again_keeps_its_own_restore(world: _World) -> None:
@@ -237,6 +250,43 @@ async def test_written_and_deleted_again_keeps_its_own_restore(world: _World) ->
         ORG, NS, ["a.md"], removed_doc_ids={"a.md": {"A"}}, vectors="window", ch=ch
     )
     assert ch.statements("DELETE FROM loom.documents")[0].params["revs"] == [5]
+
+
+async def test_a_version_written_after_step_zero_stays(world: _World) -> None:
+    """A write between step 0 and the deletes numbers above every revision step 0 read:
+    no floor reaches it, and the tables with no revision column leave the address."""
+    world.heads = {"a.md": _head(3, "A", live=False), "b.md": _head(2, "B", live=False)}
+    world.written_since = {"a.md"}
+    ch = _client(world)
+    result = await document_purge.purge_documents(
+        ORG,
+        NS,
+        ["a.md", "b.md"],
+        removed_doc_ids={"a.md": {"A"}, "b.md": {"B"}},
+        vectors="window",
+        ch=ch,
+    )
+    assert result.done == ["a.md", "b.md"]
+    (since,) = ch.statements("SELECT DISTINCT source_uri FROM loom.documents")
+    assert since.params["full"] == ["a.md", "b.md"] and since.params["seen"] == [4, 3]
+    for table in document_purge.WHOLE_ONLY:
+        (delete,) = ch.statements(f"DELETE FROM {table}")
+        assert delete.params["full"] == ["b.md"]
+    assert ch.statements("DELETE FROM loom.documents")[0].params["revs"] == [4, 3]
+
+
+async def test_an_address_found_empty_and_written_since_keeps_its_rows(world: _World) -> None:
+    """Step 0 found no head and no row (an earlier pass deleted them): its floor is every
+    version, so a row written since keeps its address out of the documents delete."""
+    world.written_since = {"gone.md"}
+    ch = _client(world)
+    await document_purge.purge_documents(
+        ORG, NS, ["gone.md"], removed_doc_ids={"gone.md": {"A"}}, vectors="window", ch=ch
+    )
+    assert ch.statements("SELECT DISTINCT source_uri FROM loom.documents")[0].params["seen"] == [0]
+    assert not ch.statements("DELETE FROM loom.knowledge_ingestions")
+    assert ch.statements("DELETE FROM loom.documents")[0].params["revs"] == [0]
+    assert ch.statements("DELETE FROM loom.document_parses")[0].params["revs"] == [FULL]
 
 
 async def test_a_whole_purge_names_the_removed_doc_ids(world: _World) -> None:
@@ -257,7 +307,7 @@ async def test_a_mixed_batch_purges_ingestions_of_the_whole_address_only(world: 
         vectors="window",
         ch=ch,
     )
-    assert ch.statements("DELETE FROM loom.documents")[0].params["revs"] == [FULL, 2]
+    assert ch.statements("DELETE FROM loom.documents")[0].params["revs"] == [2, 2]
     ingestions = ch.statements("DELETE FROM loom.knowledge_ingestions")
     assert len(ingestions) == 1 and ingestions[0].params["full"] == ["x.md"]
 
@@ -375,7 +425,9 @@ async def test_an_unremoved_address_never_reads_clean(world: _World) -> None:
     ch = _residue_client({"loom.documents": [{"source_uri": "a.md", "n": 3}]})
     left = await document_purge.residue(ORG, NS, ["a.md"], removed_doc_ids={"a.md": {"A"}}, ch=ch)
     assert left == {"loom.documents": 3}
-    assert ch.statements("count() AS n FROM loom.documents")[0].params["revs"] == [FULL]
+    # purged whole, so its live head's own revision counts
+    assert ch.statements("count() AS n FROM loom.documents")[0].params["revs"] == [4]
+    assert ch.statements("FROM loom.knowledge_ingestions")[0].params["full"] == ["a.md"]
 
 
 async def test_unfinished_mutations_names_every_purged_table() -> None:
@@ -385,3 +437,24 @@ async def test_unfinished_mutations_names_every_purged_table() -> None:
     assert {"discussion_turns", "document_marks", "document_open_marks", "chunk_terms"} <= tables
     await document_purge.unfinished_mutations(postings=False, ch=ch)
     assert set(ch.calls[1].params["tables"]) == tables - {"chunk_terms"}
+
+
+def test_the_postgres_floors_keep_what_the_locked_heads_hold() -> None:
+    """Under the head lock: a live head keeps its revision and version, a deleted head at
+    or above its floor was written since and keeps its own, a head where step 0 found
+    none keeps everything; each ends its whole purge. A deleted head below its floor goes."""
+    from server.knowledge.store.pg_documents import WHOLE, locked_floors
+
+    uris = ["live.md", "since.md", "new.md", "gone.md"]
+    floors = ([4, 4, WHOLE, 4], [104, 104, WHOLE, 104], [True, True, True, True])
+    heads = [
+        {"source_uri": "live.md", "revision": 3, "version": 103, "deleted": False},
+        {"source_uri": "since.md", "revision": 5, "version": 105, "deleted": True},
+        {"source_uri": "new.md", "revision": 1, "version": 900, "deleted": False},
+        {"source_uri": "gone.md", "revision": 3, "version": 103, "deleted": True},
+    ]
+    revs, vers, whole = locked_floors(uris, floors, heads)
+    assert revs == [3, 4, 0, 4]
+    assert vers == [103, 104, 0, 104]
+    assert whole == [False, False, False, True]
+    assert floors[0] == [4, 4, WHOLE, 4]  # the caller's lists are left as they were
