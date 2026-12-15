@@ -481,8 +481,8 @@ subquery still reads the statement's snapshot, taken before the commit inserted 
 read that locks heads selects again, under the lock, the key of each head that came back
 without one (`pg_memory._with_keys`). No statement reads content in SQL: the length filter
 reads `value_len`, and a guidance read takes a procedure's whole body to open it, and of
-another head only the plain fields it serves, without its key. The delivery claim opens a
-row before its ClickHouse insert, so ClickHouse rows stay plain.
+another head its row without the ciphertext (`row - 'enc'`) and without its key. The
+delivery claim opens a row before its ClickHouse insert, so ClickHouse rows stay plain.
 
 An erasure page deletes, in its transaction and after its rows, the key of each of its
 memories that no head or revision still holds ([erasure](#erasure)): a user's page
@@ -596,23 +596,24 @@ heads and deliveries, replay answers; `server/boot.py` names them) in key order,
 rows a transaction, seals each plain row under its key, rewrites the five tables with
 `VACUUM FULL`, so no plain copy an update left in a freed page stays, and sets the mark.
 `VACUUM FULL` keeps a dead row version that an older snapshot can still see, and its own
-snapshot counts every transaction of the server as running, so before it the boot waits
-until no snapshot of a session of the database or a standby (through its feedback), no
-replication slot and no transaction of any database, prepared ones included, older than its
-last seal remains, naming each every 30 s; a lazy `VACUUM`, which holds back no row version,
-is not waited for. Readers open sealed rows only, so nothing serves before the walk ends. A
-memory row that an earlier build redacted and left its rejection reason in is sealed with
-the reason cleared, as a redaction now clears it: SQL cannot read a sealed reason, so a
-repeated redaction could no longer find the row to scrub it again. A page is up to 1,000
-rows, and past the first only while the rows before it store under 32 MiB, as a document's
-text can be megabytes. Its keys are read with each row's stored size alone, which reads no
-document; only the rows of the page are then read whole, to lock and seal those stored
-plain. A boot cut short walks again and skips the sealed rows. A boot that finds no mark
-follows the [full stop](rolling-upgrades.md#the-first-release-after-14-needs-a-full-stop) or
-the [authority switch](authority-migration.md), and every booting process takes the lock
-before it serves, so no request waits on the walk or the rewrite. A process tries the lock
-every second rather than waiting in it: a statement waiting for a lock holds a snapshot,
-which the walk's wait before the rewrite would then wait for.
+snapshot counts every transaction of the server that holds an xid as running, so before it
+the boot waits until no snapshot of a session of the database or a standby (through its
+feedback) and no replication slot older than its last seal remains, nor a transaction of any
+database, prepared ones included, that holds an xid older than that seal, naming each every
+30 s; a lazy `VACUUM`, which holds back no row version, is not waited for. Readers open
+sealed rows only, so nothing serves before the walk ends. A memory row that an earlier build
+redacted and left its rejection reason in is sealed with the reason cleared, as a redaction
+now clears it: SQL cannot read a sealed reason, so a repeated redaction could no longer find
+the row to scrub it again. A page is up to 1,000 rows, and past the first only while the
+rows before it store under 32 MiB, as a document's text can be megabytes. Its keys are read
+with each row's stored size alone, which reads no document; only the rows of the page are
+then read whole, to lock and seal those stored plain. A boot cut short walks again and skips
+the sealed rows. A boot that finds no mark follows the
+[full stop](rolling-upgrades.md#the-first-release-after-14-needs-a-full-stop) or the
+[authority switch](authority-migration.md), and every booting process takes the lock before
+it serves, so no request waits on the walk or the rewrite. A process tries the lock every
+second rather than waiting in it: a statement waiting for a lock holds a snapshot, which the
+walk's wait before the rewrite would then wait for.
 
 A job's payload ([jobs](#jobs)) is stored plain. The memory and user content a job's kind
 carries in it is deleted or scrubbed with its job by an erasure or a redaction, but its
