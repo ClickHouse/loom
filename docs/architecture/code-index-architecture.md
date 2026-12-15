@@ -1961,7 +1961,8 @@ no valid output. `tests/unit/test_cursor_plugin.py` keeps a `hooks/` directory a
 - Cursor's hook reference lists `permission` as the one required `preToolUse` output and
   says output its schema rejects blocks the call. Its allow output is `{}`, which names
   no permission, where `{"permission":"allow"}` would grant one past the user's own
-  rules; no hook has run in Cursor, so whether Cursor accepts `{}` is not verified.
+  rules; in a recorded Grok Build 3.34.14 session Cursor ran `Shell`, `Grep` and `Read`
+  calls with it.
 - Copilot CLI denies a call whose hook exits non-zero, which the entry never does.
 - A call a Copilot CLI program makes (`run_program`) is judged like any other call, since
   no recorded payload shows how Copilot CLI marks one, and a refusal of one reaches the

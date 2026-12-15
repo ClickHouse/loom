@@ -63,16 +63,18 @@ Grok Build 3.34.14 session, Cursor ran `Shell`, `Grep` and `Read` calls whose `p
 hook printed the output the hook prints for a call it lets run. Before it changes
 `~/.cursor/hooks.json`, `loom install --client cursor` runs the installed hook on a shell
 call it lets run, and refuses to install unless the hook exits 0 printing exactly that
-output within 5 seconds. Cursor puts your email address in every hook payload (`user_email`); the
-hook neither records nor sends it.
+output within 5 seconds. Cursor puts your email address in every hook payload
+(`user_email`); the hook neither records nor sends it.
 
 The same command asks whether to keep full session transcripts (`--record-sessions`
 answers it). Yes installs Cursor's
 [transcript capture](../features/integrations/cursor.md#transcript-capture) as a
-`sessionEnd` entry, for a token that names one namespace. A rerun keeps an installed
-capture without asking; `--no-record-sessions` takes it out and says so. With `codex` in
-the same command, one question covers both clients and shows what the answer means for
-each. Without `--client cursor`, or with `--no-hook`, `--record-sessions` and
+`sessionEnd` entry, for a token that names one namespace. The capture entry is written
+with the hook's, so it needs Node 18 and a passing self-test too: when the hook fails,
+the command changes nothing in `~/.cursor/hooks.json`, capture included. A rerun keeps an
+installed capture without asking; `--no-record-sessions` takes it out and says so. With
+`codex` in the same command, one question covers both clients and shows what the answer
+means for each. Without `--client cursor`, or with `--no-hook`, `--record-sessions` and
 `--no-record-sessions` leave `~/.cursor/hooks.json` alone: when capture is not installed,
 the first prints the command that installs it, and when it is, the second says it stays
 on and prints the command that takes it out.

@@ -943,6 +943,33 @@ def test_the_cursor_self_test_refuses_when_the_hook_prints_another_allow(
     assert not (home / ".cursor" / "hooks.json").exists()
 
 
+@pytest.mark.parametrize("failure", ["no_node", "self_test"])
+def test_a_cursor_hook_that_fails_installs_no_transcript_capture(
+    home: Path,
+    failure: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Capture's entry goes into hooks.json in the code hook's own write, so a hook that
+    is not installed leaves the file as it was and writes no wrapper."""
+    if failure == "no_node":
+        monkeypatch.setattr(hooks.shutil, "which", lambda name: None)
+    else:
+        monkeypatch.setenv("FAKE_ALLOW", '{"permission":"allow"}')
+        monkeypatch.setenv("FAKE_HOOK", "{}")
+    path = home / ".cursor" / "hooks.json"
+    path.parent.mkdir()
+    text = '{"version": 1, "hooks": {"stop": [{"command": "x"}]}}\n'
+    path.write_text(text)
+    assert _install("--client", "cursor", "--record-sessions") == 1
+    err = capsys.readouterr().err
+    assert "ERROR (cursor): " in err
+    assert "installed: none; failed: cursor" in err
+    assert path.read_text() == text
+    assert not (_bundle(home) / "cursor" / "loom-session-hook.sh").exists()
+    assert (home / ".cursor" / "mcp.json").is_file()
+
+
 @pytest.mark.skipif(REAL_NODE is None, reason="needs node on PATH")
 def test_the_shipped_hook_passes_the_cursor_self_test(home: Path) -> None:
     bundle, _ = hooks.install_bundle(dry_run=False)

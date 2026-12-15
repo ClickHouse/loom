@@ -1,9 +1,9 @@
 // Cursor's (Grok Build's) side of the code hook: its preToolUse payload as the
 // policy's call, and the verdict as the hook output Cursor reads. Cursor names
-// the session `conversation_id` (`session_id` at sessionEnd, the same id) and
-// the prompt `generation_id`, runs a shell command in `tool_input.cwd`, a
-// relative one under the workspace root (`workspace_roots[0]`), and passes an
-// MCP tool as `MCP:<tool>`.
+// the session `conversation_id` (and `session_id`, the same id) and the prompt
+// `generation_id`, runs a shell command in `tool_input.cwd`, a relative one
+// under the workspace root (`workspace_roots[0]`), and passes an MCP tool as
+// `MCP:<tool>`.
 //
 // A Read payload carries no offset or limit, so a ranged Read would be judged
 // as a whole-file one: a Read is only observed (`enforce: false`). So is a

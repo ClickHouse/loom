@@ -76,7 +76,9 @@ loom install --client cursor --server-url https://loom.example.com --token "$LOO
 ```
 
 This merges a `mcpServers.loom` entry (`url` plus an `Authorization` header) into
-`~/.cursor/mcp.json`. Restart Cursor afterwards. Toolsets, the agent label and the
+`~/.cursor/mcp.json`. It also installs the
+[code hook](../../guides/code-hook-in-other-clients.md#cursor-grok-build); `--no-hook`
+writes the MCP entry only. Restart Cursor afterwards. Toolsets, the agent label and the
 per-client file table are in [MCP clients](mcp-clients.md#wire-a-client-with-loom-install).
 
 Then add `.cursor/rules/loom.mdc` from [agent instructions](agent-instructions.md), so
@@ -172,8 +174,13 @@ the token in `~/.loom/config.json`, writes a wrapper,
 `~/.loom/code-hook/<version>/cursor/loom-session-hook.sh`, that sets `LOOM_BASE_URL`,
 `LOOM_NAMESPACE` (the token's one namespace) and the `loom` CLI's directory on `PATH`
 before it runs the hook, and adds the wrapper to `~/.cursor/hooks.json` as a `sessionEnd`
-entry. A first install with a token that names several namespaces adds no capture; a rerun
-with such a token keeps the installed capture as it is. Step 5 below is still yours.
+entry. Capture is installed with the
+[code hook](../../guides/code-hook-in-other-clients.md#cursor-grok-build), in one write of
+`~/.cursor/hooks.json`, so it needs what the hook needs: macOS or Linux, Node 18 or newer
+on `PATH` and a passing self-test. When the code hook fails, the command changes nothing
+in `~/.cursor/hooks.json`, capture included, and exits 1; the steps by hand below need
+neither. A first install with a token that names several namespaces adds no capture; a
+rerun with such a token keeps the installed capture as it is. Step 5 below is still yours.
 `loom install --client cursor --no-record-sessions` takes the entry and the wrapper out.
 `loom install --remove --client cursor` takes them out too, and also removes the MCP entry
 `loom install` wrote.

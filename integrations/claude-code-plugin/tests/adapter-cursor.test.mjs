@@ -302,6 +302,16 @@ const hOutline = (head) => ({
   as_of: { commit: head },
 });
 
+/** The recorded Grep, its file_path narrowed to the file src/a.h. */
+function fileGrep(dir) {
+  const grep = payload("cursor", "grep", dir);
+  return {
+    ...grep,
+    tool_use_id: "tool_06grep",
+    tool_input: { ...grep.tool_input, file_path: path.join(dir, "src", "a.h") },
+  };
+}
+
 test("a Cursor Grep whose file_path names a file is judged like a one-file grep, and one of a directory runs", async () => {
   const session = await indexedSession({
     "/v1/code.symbol": () => ({ definitions: [H_SYMBOL] }),
@@ -309,12 +319,7 @@ test("a Cursor Grep whose file_path names a file is judged like a one-file grep,
   });
   try {
     const { dir } = session;
-    const grep = payload("cursor", "grep", dir);
-    const one = await session.run(["PreToolUse", "cursor"], {
-      ...grep,
-      tool_use_id: "tool_06grep",
-      tool_input: { ...grep.tool_input, file_path: path.join(dir, "src", "a.h") },
-    });
+    const one = await session.run(["PreToolUse", "cursor"], fileGrep(dir));
     assert.equal(one.status, 0);
     const out = JSON.parse(one.stdout);
     assert.equal(out.permission, "deny");
@@ -324,7 +329,7 @@ test("a Cursor Grep whose file_path names a file is judged like a one-file grep,
       /^Answered from the Loom code index at [0-9a-f]{7} instead of running Grep on src\/a\.h; this is the result, not an error\.\n"renameTempPartAndAdd" names a symbol\. renameTempPartAndAdd is defined at src\/a\.h:1 /,
     );
     // The recorded Grep: its file_path is the workspace root, a tree search, never refused.
-    const tree = await session.run(["PreToolUse", "cursor"], grep);
+    const tree = await session.run(["PreToolUse", "cursor"], payload("cursor", "grep", dir));
     assert.deepEqual([tree.status, tree.stdout, tree.stderr], [0, `${CURSOR_ALLOW}\n`, ""]);
     assert.deepEqual(
       session.spooled().map((l) => [l.ev.tool, l.ev.path, l.ev.decision, l.ev.reason]),
@@ -341,9 +346,10 @@ test("a Cursor Grep whose file_path names a file is judged like a one-file grep,
 /** Every file under `dir`, as text. */
 function filesUnder(dir) {
   return fs
-    .readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((e) => e.isFile())
-    .map((e) => fs.readFileSync(path.join(e.parentPath, e.name), "utf8"));
+    .readdirSync(dir, { recursive: true })
+    .map((rel) => path.join(dir, rel))
+    .filter((p) => fs.lstatSync(p).isFile())
+    .map((p) => fs.readFileSync(p, "utf8"));
 }
 
 test("the email address Cursor puts in every payload is neither printed, recorded, kept nor sent", async () => {
@@ -354,22 +360,21 @@ test("the email address Cursor puts in every payload is neither printed, recorde
   });
   try {
     const { dir, tmp } = session;
-    const email = payload("cursor", "grep", dir).user_email;
-    assert.match(email, /@example\.com$/, "the fixtures carry an address to look for");
-    const runs = [];
-    for (const name of ["read", "grep", "shell", "mcp-symbol"]) {
-      const p = payload("cursor", name, dir);
-      assert.equal(p.user_email, email, name);
-      runs.push(await session.run(["PreToolUse", "cursor"], p));
-    }
     const grep = payload("cursor", "grep", dir);
-    runs.push(
-      await session.run(["PreToolUse", "cursor"], {
-        ...grep,
-        tool_use_id: "tool_06grep",
-        tool_input: { ...grep.tool_input, file_path: path.join(dir, "src", "a.h") },
-      }),
-    );
+    const email = grep.user_email;
+    assert.match(email, /@example\.com$/, "the fixtures carry an address to look for");
+    const calls = [
+      payload("cursor", "read", dir),
+      grep,
+      payload("cursor", "shell", dir),
+      payload("cursor", "mcp-symbol", dir),
+      fileGrep(dir),
+    ];
+    const runs = [];
+    for (const call of calls) {
+      assert.equal(call.user_email, email, call.tool_use_id);
+      runs.push(await session.run(["PreToolUse", "cursor"], call));
+    }
     const events = session.spooled();
     assert.ok(
       events.some((l) => l.ev.decision === "answered"),
