@@ -170,9 +170,10 @@ class EntityIdentity:
         return next((n for n in self.matching(raw) if n in held), None)
 
     def _stored(self, name: str) -> bool:
-        """Whether a stored node is known to hold `name`: it shares a cluster with another
-        name, or has a map row or a co-occurrence. A spelling `matching` adds that none
-        holds fails all three."""
+        """Whether the gather knows a stored node holds `name`: it has a map row or a
+        co-occurrence, or shares a cluster with another name. A name a person's `same`
+        joined counts before any row holds it. A spelling `matching` adds that none holds
+        fails all three."""
         cluster = self.by_name.get(name)
         return (
             (cluster is not None and len(cluster.names) > 1)
@@ -185,15 +186,25 @@ class EntityIdentity:
         *,
         scope: ReadFilters | None = None,
         matched: Iterable[str] = (),
+        bound: Iterable[str] | None = None,
         namespace: str | None = None,
     ) -> list[IdentityEntry]:
         """One entry for each asked name the identity widened or hides, and each
-        extracted one it hides. Under a narrowed read scope an entry names only the
-        asked name and the stored names in `matched` (the names the answer's own rows
-        matched), and shows the asked name: the cluster's other names come from the
-        whole namespace."""
+        extracted one it hides. An entry lists the names of `matching` a stored node
+        holds: for a search, the names its legs bound (`bound`, from `search_names`); for
+        another read, the names its own rows matched (`matched`) and the ones `_stored`
+        knows of. Under a narrowed read scope an entry names only the asked name and the
+        names in `matched`, and shows the asked name: the cluster's other names come from
+        the whole namespace."""
         narrowed = scope is not None and scope.narrowed
         seen = set(matched)
+        bound_names = None if bound is None else set(bound)
+
+        def listed(n: str) -> bool:
+            if bound_names is not None:
+                return n in bound_names
+            return n in seen or self._stored(n)
+
         entries: list[IdentityEntry] = []
         for name in (*self.asked, *self.extracted):
             cluster = self.by_name.get(name)
@@ -214,7 +225,7 @@ class EntityIdentity:
                 continue
             if name in self.extracted or not self.widened(name):
                 continue
-            names = tuple(n for n in self.matching(name) if n == name or self._stored(n))
+            names = tuple(n for n in self.matching(name) if n == name or listed(n))
             if narrowed:
                 names = tuple(n for n in names if n == name or n in seen)
                 if len(names) < 2:

@@ -146,6 +146,27 @@ async def test_an_entry_lists_no_spelling_that_no_stored_node_holds() -> None:
     assert entry.members_total == 3
 
 
+@pytest.mark.parametrize("held_by", ["its own map row", "a co-occurrence", "a served row"])
+async def test_an_entry_lists_a_spelling_alone_in_its_cluster_that_a_stored_node_holds(
+    held_by: str,
+) -> None:
+    """Asked `thomas`, the spelling `thoma` is alone in its cluster but a stored node
+    holds it: through its own map row, a co-occurrence, or a row the answer served. The
+    entry lists and counts it. Fails when an entry drops a stored spelling for being
+    alone in its cluster."""
+    joins = {"tom": "thomas", "tommy": "thomas"}
+    ch = _ch({**joins, "thoma": "thoma"} if held_by == "its own map row" else joins)
+    if held_by == "a co-occurrence":
+        ch.on(
+            "FROM loom.entity_degree",
+            lambda _s, p: [{"entity": n, "n": 2} for n in p["names"] if n == "thoma"],
+        )
+    identity = await _resolve(ch, "thomas")
+    [entry] = identity.block(matched=["thoma"] if held_by == "a served row" else ())
+    assert sorted(entry.members_used) == ["thoma", "thomas", "tom", "tommy"]
+    assert entry.members_total == 4
+
+
 async def test_a_namespace_in_the_window_reads_its_decisions_sequentially() -> None:
     """I11: the key read runs beside round 1; a namespace whose key is in the window reads
     round 1's decisions again with sequential consistency, and every later round's. Map
