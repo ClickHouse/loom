@@ -202,9 +202,7 @@ def flag_faults(page: Path) -> list[str]:
             for span in code_spans(cell):
                 if span.startswith("loom "):
                     last = _walk(_words(span.removeprefix("loom ")))[0]
-                elif span.startswith("--") and (
-                    last is None or _unknown_flags(last, span.split()[:1])
-                ):
+                elif span.startswith("--") and (last is None or _unknown_flags(last, span.split())):
                     faults.append(f"{row[VIEW]}: {span} is no flag of the command before it")
     return faults
 
@@ -353,6 +351,7 @@ def _all_families_but_one() -> str:
         (command_faults, "`loom reports lst`"),
         (flag_faults, "`loom history versions <key> --dif`"),
         (flag_faults, _table([("Memories", "`--apply` writes it", "")])),
+        (flag_faults, _table([("Memories", "`loom history versions <key>`, `--diff --dif`", "")])),
         (operation_faults, "`loom call memory.serch query=x`"),
         (field_faults, "`loom call memory.search topk=5`"),
         (operation_faults, _table([("Memories", "`memory.histroy`", "")])),
