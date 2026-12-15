@@ -4,12 +4,11 @@ runs.
 The fast-tier parse of a `.java` file — type declarations as `class` / `interface` / `enum`
 / `record`, methods and constructors as `function` symbols qualified `<pkg
 path>::<Class>.<method>`, imports as include specifiers resolved by `jvm_imports` — plus
-the SQL islands:
-the argument of a JDBC (`prepareStatement`, `executeQuery`, `executeUpdate`, `execute`,
-`addBatch`), Spring `JdbcTemplate` (`query`, `queryForObject`, `queryForList`, `update`,
-`batchUpdate`), JPA (`createQuery`, `createNativeQuery`) or jOOQ (`fetch`, `execute`,
-`resultQuery`) client method (`JAVA_CLIENT_METHODS`), the value of a `@Query` /
-`@NativeQuery` / MyBatis `@Select` `@Insert` `@Update` `@Delete` annotation
+the SQL islands: the argument of a JDBC (`prepareStatement`, `executeQuery`,
+`executeUpdate`, `execute`, `addBatch`), Spring `JdbcTemplate` (`query`, `queryForObject`,
+`queryForList`, `update`, `batchUpdate`), JPA (`createQuery`, `createNativeQuery`) or jOOQ
+(`fetch`, `execute`, `resultQuery`) client method (`JAVA_CLIENT_METHODS`), the value of a
+`@Query` / `@NativeQuery` / MyBatis `@Select` `@Insert` `@Update` `@Delete` annotation
 (`JAVA_SQL_ANNOTATIONS`), `String.format` with `%s` holes, `+` concatenation, text blocks,
 and bare SQL-shaped literals. Outside the extractor stamp with the other lane parsers.
 """
