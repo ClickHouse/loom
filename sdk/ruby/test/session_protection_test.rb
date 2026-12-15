@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require "minitest/mock"
 require_relative "test_helper"
 
 # A client with a session protection store: the declaration header, answers checked
@@ -686,6 +685,18 @@ class SessionProtectionTest < LoomTest
     assert_equal [:protected, 1], [store.state, store.marks]
   end
 
+  # JSON.parse answered by +double+ while the block runs, and by the parser after it.
+  def with_json_parse(double)
+    parsers = JSON.singleton_class
+    parsers.send(:alias_method, :parse_of_the_parser, :parse)
+    parsers.send(:define_method, :parse, &double)
+    yield
+  ensure
+    parsers.send(:remove_method, :parse)
+    parsers.send(:alias_method, :parse, :parse_of_the_parser)
+    parsers.send(:remove_method, :parse_of_the_parser)
+  end
+
   # An application's bundle may hold a parser that skips a leading byte order mark. The
   # client checks for the mark itself, so the answer is withheld whatever the parser reads.
   def test_a_body_led_by_a_byte_order_mark_is_withheld_whatever_the_parser_reads
@@ -697,7 +708,7 @@ class SessionProtectionTest < LoomTest
 
     assert_equal({ "found" => false }, lenient.call("#{mark}{\"found\": false}".b))
 
-    error, store = JSON.stub(:parse, lenient) { answered("#{mark}{\"found\": false}".b) }
+    error, store = with_json_parse(lenient) { answered("#{mark}{\"found\": false}".b) }
 
     assert_withheld(error)
     assert_equal [:protected, 1], [store.state, store.marks]
