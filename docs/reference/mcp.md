@@ -532,6 +532,11 @@ holds each roster under a token ceiling. Prefer leaving an op callable by name
 over listing it; [Adding an operation](../development/adding-an-operation.md) covers
 when and how to list one.
 
+A listing with a `coding` part lists `loom_memory_set` without the recheck fields
+(`recheck_at`, `recheck_after_seconds`, `clear_recheck`): that roster is at its end-state
+ceiling, and the code links keep a coding agent's facts about code fresh. The call still
+accepts them ([facts to recheck](../features/memory/writing.md#facts-to-recheck)).
+
 ## Results
 
 `structuredContent` (and the JSON in `content[0].text`) is the op's output,

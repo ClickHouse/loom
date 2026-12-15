@@ -14,6 +14,7 @@ import pytest
 
 from server.code.domain.bundle import MCP_EFFECTIVE_MAX, MCP_MAX
 from server.code.domain.scope import reset_code_scope, set_code_scope
+from server.memory.api.models_crud import MemorySetInput
 from server.operations.registry import ALL_OPERATIONS
 from server.operations.toolsets import (
     _MCP_ATOMIC_OPS,
@@ -711,9 +712,9 @@ def test_listing_budget_chars_over_four():
     # on the coding listing: no curated listing carries the diagram op.
     # `repo_group` on code.search, code.grep and code.symbol, with the code.search
     # sentence that names it and the op its names come from (40 tokens).
-    # The write tool carries the recheck fields on every listing here, and the pin tool
-    # where it is listed (38 tokens a tool): an agent that writes a fact about the world
-    # sets when it wants the fact looked at again.
+    # The write tool carries the recheck fields on every listing here but `coding`, and
+    # the pin tool where it is listed (38 tokens a tool): an agent that writes a fact about
+    # the world sets when it wants the fact looked at again.
     # `repo_group` on code.callers, with the clause on its `cross_repo` block (40 tokens).
     # `loom_search`'s last sentence names knowledge.grep and knowledge.search (37 tokens),
     # on every listing here: no curated listing carries the op a string or a regex in
@@ -1085,7 +1086,7 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # the clause naming code.repo_group.list 31 tokens.
     # `loom_code_rename_plan` and the impact text's pointer to it cost the union 286
     # tokens.
-    assert _tok({"tools": union}) <= 12_598
+    assert _tok({"tools": union}) <= 12_558
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 
@@ -1157,3 +1158,21 @@ def test_memory_set_explains_repository_tags_without_tagging_unrelated_facts(too
     assert "For a fact about the primer's repository" in description
     assert "`repo:<id>` tag" in description
     assert "omit that tag for unrelated facts" in description
+
+
+def test_a_coding_listing_leaves_the_recheck_fields_out_of_the_write_tool():
+    """The coding listing sits at its end-state ceiling; the op still takes the fields."""
+    recheck = {"recheck_at", "recheck_after_seconds", "clear_recheck"}
+
+    def props(tools):
+        tool = next(t for t in tools if t["name"] == "loom_memory_set")
+        return set(tool["inputSchema"]["properties"])
+
+    assert recheck <= props(_listing("core", False)) and recheck <= props(_listing("atomic", False))
+    union = asyncio.run(mt._tools_descriptor(toolset="coding+tracker"))
+    for tools in (_listing("coding", False), _listing("coding", False, "plugin"), union):
+        assert not recheck & props(tools)
+    sent = MemorySetInput(
+        org="o", namespace="n", agent="a", memory_key="k", value="v", recheck_after_seconds=60
+    )
+    assert sent.recheck_after_seconds == 60
