@@ -62,6 +62,14 @@ else
   # scalar LOOM_CODE_ORG / LOOM_CODE_NAMESPACE.
   ORG_ARG=${3:-}
   NS_ARG=${4:-}
+  # A partial module selection cannot advance the repository-wide watermark:
+  # modules outside MODULES keep their changed sources unindexed at head. It is
+  # safe only for offline output, where the caller owns what it does with the
+  # delta; an upload refuses it before reading the store or fetching.
+  if [[ -n "${MODULES:-}" ]]; then
+    echo "jvm harness: MODULES selects part of the tree — use DELTA_OUT for offline output, or omit it for an upload" >&2
+    exit 2
+  fi
   # watermark read needs the server package + .env — run from the loom root,
   # NOT the checkout (a cwd of the indexed repo can import neither).
   # One read: org, namespace, watermark (org/namespace MUST reach the
@@ -182,15 +190,6 @@ parent_dir() {
   if [[ "$1" == */* ]]; then printf '%s' "${1%/*}"; else printf '.'; fi
 }
 
-# A partial module selection cannot advance the repository-wide watermark:
-# modules outside MODULES keep their changed sources unindexed at head. It is
-# safe only for offline output, where the caller owns what it does with the
-# delta.
-if [[ -z "${DELTA_OUT:-}" && -n "${MODULES:-}" ]]; then
-  echo "jvm harness: MODULES selects part of the tree — use DELTA_OUT for offline output, or omit it for an upload" >&2
-  exit 2
-fi
-
 # a window's base must be a commit here, or the window reads empty
 if [[ -n "$BASE" && "$BASE" != "--full" ]]; then
   require_base "$BASE" "$CHECKOUT"
@@ -229,50 +228,14 @@ if [[ -n "$BASE" ]]; then
   # A pom can change what the compiler emits from UNCHANGED sources
   # (declaring or removing the semanticdb plugin, compiler excludes), and not
   # only below it: a child names its parent by <relativePath>, anywhere in the
-  # tree. A changed pom puts every tracked JVM source in the change list, so
-  # each document is re-emitted and the retirement rule after the merge
-  # retires a source no build documents any more. The pass builds every
-  # module either way; only the delta grows.
-  if grep -qzE '(^|/)pom\.xml$' "$WORK/changed.txt"; then
+  # tree. A changed or deleted pom puts every tracked JVM source in the change
+  # list, so each document is re-emitted and the retirement rule after the
+  # merge retires a source no build documents any more, one a deleted pom left
+  # outside every module included. The pass builds every module either way;
+  # only the delta grows.
+  if grep -qzE '(^|/)pom\.xml$' "$WORK/changed.txt" "$WORK/deleted.txt"; then
     head_files '*.java' '*.scala' >>"$WORK/changed.txt"
     sort -zu "$WORK/changed.txt" -o "$WORK/changed.txt"
-  fi
-  # A DELETED pom leaves sources without compiler configuration. A source
-  # under a surviving module below the root (nested under the deleted pom, or
-  # a parent above it) joins the change list: the retirement rule after the
-  # merge retires it when no build documents it. A source no such module
-  # claims is retired here.
-  if grep -qzE '(^|/)pom\.xml$' "$WORK/deleted.txt"; then
-    head_files 'pom.xml' '**/pom.xml' >"$WORK/live_poms.txt"
-    LIVE_MODS=()
-    while IFS= read -r -d '' m; do
-      LIVE_MODS+=("$(parent_dir "$m")")
-    done <"$WORK/live_poms.txt"
-    grep -zE '(^|/)pom\.xml$' "$WORK/deleted.txt" >"$WORK/deleted_poms.txt"
-    while IFS= read -r -d '' pom; do
-      dir=$(parent_dir "$pom")
-      if [[ "$dir" == "." ]]; then
-        head_files '*.java' '*.scala'
-      else
-        head_files "$dir/*.java" "$dir/*.scala"
-      fi
-    done <"$WORK/deleted_poms.txt" >"$WORK/unclaimed.txt"
-    while IFS= read -r -d '' src; do
-      live=0
-      for mod in "${LIVE_MODS[@]}"; do
-        if [[ "$mod" != "." && "$src" == "$mod/"* ]]; then
-          live=1
-          break
-        fi
-      done
-      if ((live)); then
-        printf '%s\0' "$src" >>"$WORK/changed.txt" # still configured: rebuild
-      else
-        printf '%s\0' "$src" >>"$WORK/deleted.txt" # no pom left: retire
-      fi
-    done <"$WORK/unclaimed.txt"
-    sort -zu "$WORK/changed.txt" -o "$WORK/changed.txt"
-    sort -zu "$WORK/deleted.txt" -o "$WORK/deleted.txt"
   fi
   CHANGE_LIST=$WORK/changed.txt
   # no changed file can yield a document (a docs file): a full rebuild's
@@ -297,7 +260,7 @@ else
   # javac compiles out of untracked derived sources (target/generated-sources),
   # and those rows would land and never be re-emitted or tombstoned
   head_files '*.java' '*.scala' >"$WORK/tracked.txt"
-  : >"$WORK/deleted.txt" # the stray check reads the same two paths in both modes
+  : >"$WORK/deleted.txt" # the retirement rule adds to it; a MODULES run leaves it empty
   # every tracked source is the change list, so the retirement rule after the
   # merge still retires one no build documents (a module without the plugin)
   CHANGE_LIST=$WORK/tracked.txt
@@ -317,23 +280,11 @@ on_exit "git -C $(printf '%q' "$CHECKOUT") worktree remove --force $(printf '%q'
 # (a plugin that records the commit) and never writes it.
 GIT_COMMON=$(cd "$CHECKOUT" && cd "$(git rev-parse --git-common-dir)" && pwd)
 
-# The root build: sibling artifacts into the local repository (a module's
-# scip-java build resolves them from there, not from the reactor), and the
-# .semanticdb files wherever a pom declares the plugin. A tree without JVM
-# sources skips it — no module below has anything to index either.
+# Each pom.xml directory is a module. A module deleted with its last source is
+# not in this list — its files ride the window's deletions, and the pass delta
+# tombstones them.
 git_paths -C "$TREE" ls-files -z -- '*.java' '*.scala' >"$WORK/jvm_files.txt"
 jvm_files=$(path_count "$WORK/jvm_files.txt")
-ROOT_BUILD_OK=1
-if ((jvm_files > 0)); then
-  if ! run_build "$TREE" "$(mktemp -d)" "$MAVEN" -B -ntp install -DskipTests \
-    >"$WORK/mvn.log" 2>&1; then
-    echo "skip jvm: mvn failed: $(tail -1 "$WORK/mvn.log")" >&2
-    ROOT_BUILD_OK=0
-  fi
-fi
-
-# A module deleted with its last source is not in this list — its files ride
-# the window's deletions, and the pass delta tombstones them.
 if [[ -n "${MODULES:-}" ]]; then
   mapfile -t DIRS <<<"$MODULES"
 else
@@ -341,6 +292,27 @@ else
     git_paths -C "$TREE" ls-files -z -- '**/pom.xml' 'pom.xml' \
       | while IFS= read -r -d '' m; do printf '%s\0' "$(parent_dir "$m")"; done | sort -zu
   )
+fi
+# JVM sources and no pom at all (an sbt or Gradle build, or a Maven build whose
+# last pom was deleted): the Maven harness has nothing to build, and failing
+# holds the watermark rather than retiring every source. A source outside every
+# module in a tree that has one is not built, and the retirement rule retires it.
+if ((jvm_files > 0 && ${#DIRS[@]} == 0)); then
+  echo "jvm harness: JVM sources and no pom.xml in the tree — nothing for the Maven harness to build" >&2
+  exit 1
+fi
+
+# The root build: sibling artifacts into the local repository (a module's
+# scip-java build resolves them from there, not from the reactor), and the
+# .semanticdb files wherever a pom declares the plugin. A tree without JVM
+# sources skips it — no module below has anything to index either.
+ROOT_BUILD_OK=1
+if ((jvm_files > 0)); then
+  if ! run_build "$TREE" "$(mktemp -d)" "$MAVEN" -B -ntp install -DskipTests \
+    >"$WORK/mvn.log" 2>&1; then
+    echo "jvm harness: the root mvn install failed ($(tail -1 "$WORK/mvn.log")); a Scala-only module fails the pass" >&2
+    ROOT_BUILD_OK=0
+  fi
 fi
 
 INDEX="$WORK/index.scip"
@@ -379,7 +351,29 @@ module_sources() {
 # pass (nothing uploads; the next pass retries the whole window) — a partial
 # upload would advance the watermark past an un-indexed module.
 build_module() {
-  local dir=$1 work prefix
+  local dir=$1 work prefix coord pkg ver packaging
+  # the module's maven coordinate (the Scala symbols carry it) and packaging; no
+  # single quote inside: the snippet is shell-single-quoted
+  coord=$("$PYTHON" -c '
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+    g = root.findtext("{*}groupId") or root.findtext("{*}parent/{*}groupId") or ""
+    a = root.findtext("{*}artifactId") or ""
+    v = root.findtext("{*}version") or root.findtext("{*}parent/{*}version") or "0.0.0"
+    print((g or "jvm") + ":" + (a or "index"), v, root.findtext("{*}packaging") or "jar")
+except Exception:  # a malformed pom must not kill the module: the fallback stands
+    print("jvm:index", "0.0.0", "jar")
+' "$TREE/$dir/pom.xml" 2>/dev/null || true)
+  [[ -n "$coord" ]] || coord="jvm:index 0.0.0 jar"
+  read -r pkg ver packaging <<<"$coord"
+  # Maven compiles nothing for pom packaging (a reactor's root, a parent): the
+  # module has no sources of its own, so one a deleted child pom left in its
+  # tree is built by no module and the retirement rule retires it.
+  if [[ "$packaging" == "pom" ]]; then
+    echo "skip $dir (pom packaging)"
+    return 0
+  fi
   work=$(mktemp -d)
   # A RETURN trap stays set once the function returns, where `work` is unset:
   # it clears itself.
@@ -426,26 +420,6 @@ build_module() {
     FAIL=1
     return 0
   fi
-  # The module's maven coordinate: what its Scala symbols carry (the
-  # scip-java ones carry their own, from its run). Plain concatenation —
-  # a backslash-escaped quote inside an f-string is a syntax error on
-  # every Python the harness may run under, and the shell's single-quoted
-  # string cannot carry a single quote.
-  local coord pkg ver
-  coord=$("$PYTHON" -c '
-import sys, xml.etree.ElementTree as ET
-ns = "{http://maven.apache.org/POM/4.0.0}"
-try:
-    root = ET.parse(sys.argv[1]).getroot()
-    g = root.findtext(f"{ns}groupId") or root.findtext(f"{ns}parent/{ns}groupId") or ""
-    a = root.findtext(f"{ns}artifactId") or ""
-    v = root.findtext(f"{ns}version") or root.findtext(f"{ns}parent/{ns}version") or "0.0.0"
-    print((g or "jvm") + ":" + (a or "index"), v)
-except Exception:  # a malformed pom must not kill the module: the fallback stands
-    print("jvm:index", "0.0.0")
-' "$TREE/$dir/pom.xml" 2>/dev/null || true)
-  [[ -n "$coord" ]] || coord="jvm:index 0.0.0"
-  read -r pkg ver <<<"$coord"
   # The Scala documents join the module's scip-java ones in the pass index
   # (scip-java emits .java, the converter .scala: a path never comes from
   # both). No payloads where no pom declares the plugin: Java-only, a skip
@@ -509,32 +483,6 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
 for dir in "${DIRS[@]}"; do
   build_module "$dir"
 done
-if [[ -z "${MODULES:-}" ]] && ((jvm_files > 0)); then
-  # every tracked JVM file must lie under a module's tree: a source outside
-  # every pom (a stray, or a build the Maven harness does not index) would
-  # be silently un-indexed while the watermark advances. MODULES names a
-  # deliberate partial run and is exempt.
-  declare -A gone=()
-  while IFS= read -r -d '' f; do gone["$f"]=1; done <"$WORK/deleted.txt"
-  strays=()
-  while IFS= read -r -d '' f; do
-    [[ -n "${gone["$f"]+set}" ]] && continue
-    under=0
-    for d in "${DIRS[@]}"; do
-      if [[ "$d" == "." || "$f" == "$d/"* ]]; then
-        under=1
-        break
-      fi
-    done
-    if ((under == 0)); then
-      strays+=("$f")
-    fi
-  done <"$WORK/jvm_files.txt"
-  if ((${#strays[@]} > 0)); then
-    echo "jvm harness: JVM sources outside every module (${strays[0]} …) — no pom claims them" >&2
-    exit 1
-  fi
-fi
 if [[ -n "$FAIL" ]]; then
   echo "jvm harness: a module's producer failed — nothing uploaded, the window retries" >&2
   exit 1
@@ -555,8 +503,8 @@ fi
 
 # The one retirement rule: a Java or Scala source of the pass's change list
 # that the pass index holds no document for retires, whatever kept it out
-# (its pom deleted under a surviving parent, compiler <excludes>, a moved
-# source directory, a module without the SemanticDB plugin): its earlier
+# (its pom deleted, a source outside every module, compiler <excludes>, a
+# moved source directory, a module without the SemanticDB plugin): its earlier
 # compiler rows would otherwise read as current. The apply tombstones only
 # the compiler tier's rows of a deleted path; the fast tier's stay. A failed
 # module never gets here: the pass exited above. A MODULES run builds part of

@@ -339,9 +339,10 @@ spelling, one branch for both:
   definition) falls back to the chain map's first definer — the split-package
   ambiguity;
 - a reference to a function is a `calls` edge from the nearest preceding
-  definition (neither JVM producer emits enclosing ranges — scip-clang's
-  fallback regime); targets the index defines nowhere (the JDK, another
-  module not in this one) emit no edge.
+  callable by line and column (neither JVM producer emits enclosing ranges),
+  and no edge when any other definition lies between them (a field
+  initializer); targets the pass index defines nowhere (the JDK, a
+  dependency) emit no edge.
 
 ```bash
 # scip-java: the release jar on PATH as a launcher, or SCIP_JAVA=<command>
@@ -386,24 +387,27 @@ from scip-java's own build. A module without semanticdb
 payloads after a successful build simply indexes Java-only (the plugin is
 not declared). A window of deletions only emits the tombstones without a
 rebuild; a window with no JVM change at all uploads one empty delta so the
-watermark still advances. A window that changes a pom carries every tracked JVM
-source, since a pom reaches modules outside its directory (a child names its
-parent by `<relativePath>`) and the pass builds every module either way. A full
-backfill emits only the tracked JVM files
+watermark still advances. A window that changes or deletes a pom carries every
+tracked JVM source, since a pom reaches modules outside its directory (a child
+names its parent by `<relativePath>`) and the pass builds every module either
+way. A full backfill emits only the tracked JVM files
 — scip-java also indexes what javac compiles out of untracked derived
-sources, and those rows would never be re-emitted or tombstoned. A JVM
-source outside every module's tree (a stray, or a build the Maven harness
-does not index) fails the pass rather than advancing over it. One rule retires
-compiler rows: a Java or Scala source of the pass's change list (every tracked
-source in a full run) that the pass index holds no document for (its pom
-deleted under a surviving parent, compiler excludes, a moved source directory,
-a module without the SemanticDB plugin) is retired: the delta lists it as
-deleted, which tombstones its compiler rows and leaves the fast tier's.
+sources, and those rows would never be re-emitted or tombstoned. Each
+`pom.xml` directory is a module; a module of `pom` packaging (a reactor's root,
+a parent) compiles nothing, so it claims no source and the harness runs no
+build there. A tree with JVM sources and no `pom.xml` at all fails the pass.
+One rule retires compiler rows: a Java or Scala source of the pass's change
+list (every tracked source in a full run) that the pass index holds no
+document for (its pom deleted, a source outside every module, compiler
+excludes, a moved source directory, a module without the SemanticDB plugin)
+is retired: the delta lists it as deleted, which tombstones its compiler rows
+and leaves the fast tier's. A source a deleted pom left outside every module is
+retired by every pass whose change list holds it.
 scip-java writes its own Java payloads to `--targetroot` in the build's
 temporary directory, so the payload scan of a module's `target/` reads only
 what the Scala plugin (or a declared `semanticdb-javac`) wrote there. The
-`MODULES` env runs named modules only (exempt from the stray check and from
-that retirement), in `DELTA_OUT` mode only: an upload refuses it, since the
+`MODULES` env runs named modules only (exempt from that retirement), in
+`DELTA_OUT` mode only: an upload refuses it before reading the store, since the
 watermark would pass the other modules.
 A 431-file Scala module converts its 293,714 occurrences in about 3 s. The
 pass needs `mvn`, a JDK 11+, and the protobuf runtime the converter already

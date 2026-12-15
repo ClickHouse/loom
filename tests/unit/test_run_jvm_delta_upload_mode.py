@@ -22,9 +22,9 @@ import pytest
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_jvm_delta.sh"
 
 _FAKE_PYTHON = """#!/usr/bin/env bash
-# the path-list filter and the build helper are real; the converters and the
-# identity query are stubbed
-if [[ "$1" == *utf8_paths.py ]]; then exec "__REAL_PYTHON__" "$@"; fi
+# the path-list filter, the pom reader and the build helper are real; the
+# converters and the identity query are stubbed
+if [[ "$1" == *utf8_paths.py || "$1" == "-c" ]]; then exec "__REAL_PYTHON__" "$@"; fi
 if [[ "$1" == *jvm_build.py ]]; then
   # The real helper, in the directory the harness runs it from, on a host
   # without the sandbox: it starts the build as a plain child with its
@@ -150,6 +150,67 @@ def _commit(work: Path, text: str, name: str) -> str:
     return _git(work, "rev-parse", "HEAD")
 
 
+def _commit_all(work: Path, message: str) -> str:
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message)
+    return _git(work, "rev-parse", "HEAD")
+
+
+def _bins(
+    tmp_path: Path,
+    *,
+    mvn: str = _FAKE_MVN,
+    scip_java: str = _FAKE_SCIP_JAVA,
+    python: str = _FAKE_PYTHON,
+) -> Path:
+    """The stub `python`, `scip-java` and `mvn` in `tmp_path/bin`, which log to
+    `tmp_path/calls`."""
+    bins = tmp_path / "bin"
+    bins.mkdir(exist_ok=True)
+    for name, body in (("python", python), ("scip-java", scip_java), ("mvn", mvn)):
+        (bins / name).write_text(body)
+        (bins / name).chmod(0o755)
+    return bins
+
+
+def _harness(
+    bins: Path,
+    *args: str,
+    script: Path = _SCRIPT,
+    cwd: Path | None = None,
+    unset: tuple[str, ...] = (),
+    **env: str,
+) -> subprocess.CompletedProcess[str]:
+    """The script with `args` and the stub bins in `bins`, in this process's
+    environment less the names in `unset`, plus `env`."""
+    full = {name: value for name, value in os.environ.items() if name not in unset}
+    full |= {
+        "PYTHON": str(bins / "python"),
+        "SCIP_JAVA": str(bins / "scip-java"),
+        "MAVEN": str(bins / "mvn"),
+        **env,
+    }
+    return subprocess.run(
+        ["bash", str(script), *args], env=full, cwd=cwd, capture_output=True, text=True
+    )
+
+
+def _offline_pass(
+    tmp_path: Path, work: Path, base: str, head: str, **env: str
+) -> subprocess.CompletedProcess[str]:
+    """An offline pass over `work` from `base` (or `--full`) to `head` with the stub
+    bins under `tmp_path`, writing `tmp_path/delta.json`."""
+    env = {"DELTA_OUT": str(tmp_path / "delta.json"), **env}
+    return _harness(tmp_path / "bin", str(work), base, head, **env)
+
+
+def _offline(tmp_path: Path, work: Path, base: str, head: str, **env: str) -> str:
+    """An `_offline_pass` that succeeds; the stubs' call log."""
+    done = _offline_pass(tmp_path, work, base, head, **env)
+    assert done.returncode == 0, done.stderr
+    return (tmp_path / "calls").read_text()
+
+
 def _repos(tmp_path: Path, name: str, text: str, second_file: str = "") -> dict[str, object]:
     """A bare clone at c1 and a checkout cloned from it, plus the stub bins.
     `second_file`: the file the second commit touches instead of `name` (a
@@ -164,21 +225,12 @@ def _repos(tmp_path: Path, name: str, text: str, second_file: str = "") -> dict[
     subprocess.run(["git", "clone", "-q", str(bare), str(checkout)], check=True)
     c2 = _commit(work, text.upper(), second_file or name)
     _git(work, "push", "-q", str(bare), "main")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    for fname, body in (
-        ("python", _FAKE_PYTHON),
-        ("scip-java", _FAKE_SCIP_JAVA),
-        ("mvn", _FAKE_MVN),
-    ):
-        (bin_dir / fname).write_text(body)
-        (bin_dir / fname).chmod(0o755)
     return {
         "c1": c1,
         "c2": c2,
         "bare": bare,
         "checkout": checkout,
-        "bin": bin_dir,
+        "bin": _bins(tmp_path),
         "calls": tmp_path / "calls",
     }
 
@@ -194,21 +246,13 @@ def scala_repos(tmp_path: Path) -> dict[str, object]:
 
 
 def _script(r: dict[str, object], *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
-    """The script with the stub bins, `extra` in its env, no DELTA_OUT."""
-    env = {
-        **os.environ,
-        "CALLS": str(r["calls"]),
-        "PYTHON": str(Path(str(r["bin"])) / "python"),
-        "SCIP_JAVA": str(Path(str(r["bin"])) / "scip-java"),
-        "MAVEN": str(Path(str(r["bin"])) / "mvn"),
-        "LOOM_API_KEY": "k",
-    }
-    env.pop("DELTA_OUT", None)  # the ambient one, not the one `extra` carries
-    env.pop("DELTA_OUT_DIR", None)
-    env.update(extra)
+    """The script with the stub bins, `extra` in its env, no ambient DELTA_OUT."""
     default = (str(r["checkout"]), "http://loom", "org", "code-x")
-    return subprocess.run(
-        ["bash", str(_SCRIPT), *(args or default)], env=env, capture_output=True, text=True
+    return _harness(
+        Path(str(r["bin"])),
+        *(args or default),
+        unset=("DELTA_OUT", "DELTA_OUT_DIR"),
+        **{"LOOM_API_KEY": "k", **extra},
     )
 
 
@@ -548,29 +592,13 @@ def test_a_name_holding_a_newline_reaches_the_converter_whole(tmp_path: Path) ->
     _git(work, "add", "-A")
     _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
     head = _git(work, "rev-parse", "HEAD")
-    bins = tmp_path / "bin"
-    bins.mkdir()
     keep_list = _FAKE_PYTHON.replace(
         'echo "py $(basename "$1") $*"',
         'for a in "$@"; do [[ "$prev" == "--changed-files" ]] && cp "$a" "$(dirname "$0")/../changed.list"; prev=$a; done\n'
         'echo "py $(basename "$1") $*"',
     )
-    for name, body in (("python", keep_list), ("scip-java", _FAKE_SCIP_JAVA), ("mvn", _FAKE_MVN)):
-        (bins / name).write_text(body)
-        (bins / name).chmod(0o755)
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env={
-            **os.environ,
-            "PYTHON": str(bins / "python"),
-            "SCIP_JAVA": str(bins / "scip-java"),
-            "MAVEN": str(bins / "mvn"),
-            "DELTA_OUT": str(tmp_path / "delta.json"),
-        },
-        capture_output=True,
-        text=True,
-    )
-    assert done.returncode == 0, done.stderr
+    _bins(tmp_path, python=keep_list)
+    _offline(tmp_path, work, "--full", head)
     listed = (tmp_path / "changed.list").read_bytes()
     assert sorted(n for n in listed.split(b"\0") if n) == [b"A.java", b"odd\nname.java"]
 
@@ -611,30 +639,44 @@ def _coord_snippet() -> str:
 @pytest.mark.parametrize(
     ("pom", "want"),
     [
-        ("tests/fixtures/scip_jvm/reactor/java-mod/pom.xml.template", "com.example:java-mod 0.1.0"),
-        ("tests/fixtures/scip_jvm/reactor/pom.xml.template", "com.example:reactor 0.1.0"),
+        (
+            "tests/fixtures/scip_jvm/reactor/java-mod/pom.xml.template",
+            "com.example:java-mod 0.1.0 jar",
+        ),
+        ("tests/fixtures/scip_jvm/reactor/pom.xml.template", "com.example:reactor 0.1.0 pom"),
     ],
 )
 def test_the_coordinate_reader_reads_a_module_pom(monkeypatch, capsys, pom: str, want: str) -> None:
-    """The snippet is real Python the script runs per module — a fake `python`
-    in the other tests never executes it, so this one does."""
-    import sys
-
+    """The snippet the script runs per module gives the coordinate the Scala
+    symbols carry and the packaging that says whether the module compiles."""
     monkeypatch.setattr(sys, "argv", ["reader", str(Path(__file__).resolve().parents[2] / pom)])
     exec(_coord_snippet(), {})
     assert capsys.readouterr().out.strip() == want
 
 
+def test_the_coordinate_reader_reads_a_pom_without_the_maven_namespace(
+    monkeypatch, capsys, tmp_path
+) -> None:
+    """Maven reads a pom that declares no namespace, and so does the reader: an
+    aggregator written that way is still pom packaging."""
+    pom = tmp_path / "pom.xml"
+    pom.write_text(
+        "<project><groupId>g</groupId><artifactId>a</artifactId><version>1</version>"
+        "<packaging>pom</packaging></project>"
+    )
+    monkeypatch.setattr(sys, "argv", ["reader", str(pom)])
+    exec(_coord_snippet(), {})
+    assert capsys.readouterr().out.strip() == "g:a 1 pom"
+
+
 def test_the_coordinate_reader_falls_back_on_an_unreadable_pom(
     monkeypatch, capsys, tmp_path
 ) -> None:
-    import sys
-
     broken = tmp_path / "pom.xml"
     broken.write_text("<project")
     monkeypatch.setattr(sys, "argv", ["reader", str(broken)])
     exec(_coord_snippet(), {})
-    assert capsys.readouterr().out.strip() == "jvm:index 0.0.0"
+    assert capsys.readouterr().out.strip() == "jvm:index 0.0.0 jar"
 
 
 @pytest.fixture
@@ -686,29 +728,13 @@ def test_a_module_whose_producer_fails_fails_the_whole_pass(tmp_path: Path) -> N
     _git(work, "add", "-A")
     _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
     head = _git(work, "rev-parse", "HEAD")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
     failer = _FAKE_SCIP_JAVA.replace(
         'echo "scip-java $*" >>"$(dirname "$0")/../calls"',
         'if [[ "$PWD" == */m2 ]]; then echo "boom" >&2; exit 1; fi\necho "scip-java $*" >>"$(dirname "$0")/../calls"',
     )
-    for fname, body in (("python", _FAKE_PYTHON), ("scip-java", failer), ("mvn", _FAKE_MVN)):
-        (bin_dir / fname).write_text(body)
-        (bin_dir / fname).chmod(0o755)
+    _bins(tmp_path, scip_java=failer)
     delta = tmp_path / "delta.json"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env={
-            **os.environ,
-            "CALLS": str(tmp_path / "calls"),
-            "PYTHON": str(bin_dir / "python"),
-            "SCIP_JAVA": str(bin_dir / "scip-java"),
-            "MAVEN": str(bin_dir / "mvn"),
-            "DELTA_OUT": str(delta),
-        },
-        capture_output=True,
-        text=True,
-    )
+    done = _offline_pass(tmp_path, work, "--full", head)
     assert done.returncode != 0
     assert "fail m2: scip-java failed" in done.stderr
     assert "a module's producer failed" in done.stderr
@@ -740,30 +766,8 @@ def test_the_standard_nested_maven_layout_counts_and_prefixes(tmp_path: Path) ->
     _git(work, "add", "-A")
     _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
     head = _git(work, "rev-parse", "HEAD")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    for fname, body in (
-        ("python", _FAKE_PYTHON),
-        ("scip-java", _FAKE_SCIP_JAVA),
-        ("mvn", _FAKE_MVN),
-    ):
-        (bin_dir / fname).write_text(body)
-        (bin_dir / fname).chmod(0o755)
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env={
-            **os.environ,
-            "CALLS": str(tmp_path / "calls"),
-            "PYTHON": str(bin_dir / "python"),
-            "SCIP_JAVA": str(bin_dir / "scip-java"),
-            "MAVEN": str(bin_dir / "mvn"),
-            "DELTA_OUT": str(tmp_path / "delta.json"),
-        },
-        capture_output=True,
-        text=True,
-    )
-    done.check_returncode()
-    calls = (tmp_path / "calls").read_text()
+    _bins(tmp_path)
+    calls = _offline(tmp_path, work, "--full", head)
     assert "scip-java index" in calls  # the nested sources were counted
     assert "--prefix m2" in calls  # and merged under the module directory
     assert "--changed-files" in calls  # the full run is bounded to tracked files
@@ -780,22 +784,8 @@ def test_every_conversion_writes_its_own_part_and_one_merge_reads_them(tmp_path:
     _git(work, "add", "-A")
     _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "lib")
     head = _git(work, "rev-parse", "HEAD")
-    bins = _bins(tmp_path)
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env={
-            **os.environ,
-            "CALLS": str(tmp_path / "calls"),
-            "PYTHON": str(bins / "python"),
-            "SCIP_JAVA": str(bins / "scip-java"),
-            "MAVEN": str(bins / "mvn"),
-            "DELTA_OUT": str(tmp_path / "delta.json"),
-        },
-        capture_output=True,
-        text=True,
-    )
-    assert done.returncode == 0, done.stderr
-    lines = [line.split() for line in (tmp_path / "calls").read_text().splitlines()]
+    _bins(tmp_path)
+    lines = [line.split() for line in _offline(tmp_path, work, "--full", head).splitlines()]
     runs = [args for args in lines if args[:2] == ["py", "semanticdb_to_scip.py"]]
     *conversions, merge = runs
     parts = [args[args.index("--out") + 1] for args in conversions]
@@ -870,31 +860,12 @@ def test_a_scala_module_with_no_payloads_after_a_failed_root_build_fails_the_pas
     _git(work, "add", "-A")
     _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
     head = _git(work, "rev-parse", "HEAD")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
     broken_mvn = _FAKE_MVN.replace("mkdir -p", "exit 1\nmkdir -p")
-    for fname, body in (
-        ("python", _FAKE_PYTHON),
-        ("scip-java", _FAKE_SCIP_JAVA),
-        ("mvn", broken_mvn),
-    ):
-        (bin_dir / fname).write_text(body)
-        (bin_dir / fname).chmod(0o755)
+    _bins(tmp_path, mvn=broken_mvn)
     delta = tmp_path / "delta.json"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env={
-            **os.environ,
-            "CALLS": str(tmp_path / "calls"),
-            "PYTHON": str(bin_dir / "python"),
-            "SCIP_JAVA": str(bin_dir / "scip-java"),
-            "MAVEN": str(bin_dir / "mvn"),
-            "DELTA_OUT": str(delta),
-        },
-        capture_output=True,
-        text=True,
-    )
+    done = _offline_pass(tmp_path, work, "--full", head)
     assert done.returncode != 0
+    assert "the root mvn install failed" in done.stderr  # not a skip: the pass goes on
     assert "cannot be refreshed" in done.stderr
     calls = (tmp_path / "calls").read_text()
     assert "scip_to_delta.py" not in calls  # nothing uploaded, the watermark holds
@@ -933,8 +904,6 @@ def test_stale_payloads_after_a_failed_root_build_fail_the_pass(tmp_path: Path) 
     _git(work, "add", "-A")
     _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
     head = _git(work, "rev-parse", "HEAD")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
     # a root build that leaves a payload behind AND fails
     # the root build leaves the payload behind AND fails — the stale shape
     # fail AFTER the payload has been written (stale payloads from an
@@ -943,27 +912,9 @@ def test_stale_payloads_after_a_failed_root_build_fail_the_pass(tmp_path: Path) 
         'done < <(find . -name pom.xml -not -path "*/target/*")',
         'done < <(find . -name pom.xml -not -path "*/target/*")\nexit 1',
     )
-    for fname, body in (
-        ("python", _FAKE_PYTHON),
-        ("scip-java", _FAKE_SCIP_JAVA),
-        ("mvn", stale_mvn),
-    ):
-        (bin_dir / fname).write_text(body)
-        (bin_dir / fname).chmod(0o755)
+    _bins(tmp_path, mvn=stale_mvn)
     delta = tmp_path / "delta.json"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env={
-            **os.environ,
-            "CALLS": str(tmp_path / "calls"),
-            "PYTHON": str(bin_dir / "python"),
-            "SCIP_JAVA": str(bin_dir / "scip-java"),
-            "MAVEN": str(bin_dir / "mvn"),
-            "DELTA_OUT": str(delta),
-        },
-        capture_output=True,
-        text=True,
-    )
+    done = _offline_pass(tmp_path, work, "--full", head)
     assert done.returncode != 0
     assert "cannot be refreshed" in done.stderr
     calls = (tmp_path / "calls").read_text()
@@ -974,48 +925,25 @@ def test_stale_payloads_after_a_failed_root_build_fail_the_pass(tmp_path: Path) 
 
 def test_jvm_sources_without_any_pom_fail_the_pass(tmp_path: Path) -> None:
     """A tree with JVM sources and no pom.xml at all (an sbt or Gradle build
-    with the producer set) cannot be indexed by the Maven harness — failing
-    beats an empty delta silently advancing the watermark."""
+    with the producer set) cannot be indexed by the Maven harness: the pass
+    fails before any build, rather than retiring every source and advancing the
+    watermark."""
     work = tmp_path / "work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
     (work / "a.scala").write_text("object A {}\n")
-    _git(work, "add", "-A")
-    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
-    head = _git(work, "rev-parse", "HEAD")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    for fname, body in (
-        ("python", _FAKE_PYTHON),
-        ("scip-java", _FAKE_SCIP_JAVA),
-        ("mvn", _FAKE_MVN),
-    ):
-        (bin_dir / fname).write_text(body)
-        (bin_dir / fname).chmod(0o755)
-    delta = tmp_path / "delta.json"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env={
-            **os.environ,
-            "CALLS": str(tmp_path / "calls"),
-            "PYTHON": str(bin_dir / "python"),
-            "SCIP_JAVA": str(bin_dir / "scip-java"),
-            "MAVEN": str(bin_dir / "mvn"),
-            "DELTA_OUT": str(delta),
-        },
-        capture_output=True,
-        text=True,
-    )
+    head = _commit_all(work, "init")
+    _bins(tmp_path)
+    done = _offline_pass(tmp_path, work, "--full", head)
     assert done.returncode != 0
-    assert "outside every module" in done.stderr
-    calls = (tmp_path / "calls").read_text()
-    assert "scip_to_delta.py" not in calls
+    assert "no pom.xml" in done.stderr
+    assert not (tmp_path / "calls").exists()  # no build ran and no converter
 
 
-def test_a_stray_jvm_source_outside_every_module_fails_the_pass(tmp_path: Path) -> None:
-    """A module tree plus a stray JVM source at the root: the stray lies
-    under no pom, nothing will ever index it, and failing beats advancing
-    the watermark over silently un-indexed sources."""
+def test_a_jvm_source_outside_every_module_is_retired(tmp_path: Path) -> None:
+    """A module tree plus a JVM source under no pom: no build compiles it, so the
+    pass retires its compiler rows as it does for any source no build documents,
+    and the module's own source keeps its document."""
     work = tmp_path / "work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
@@ -1023,37 +951,11 @@ def test_a_stray_jvm_source_outside_every_module_fails_the_pass(tmp_path: Path) 
     (work / "mod" / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "mod"))
     (work / "mod" / "a.java").write_text("class A {}\n")
     (work / "stray.scala").write_text("object S {}\n")
-    _git(work, "add", "-A")
-    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
-    head = _git(work, "rev-parse", "HEAD")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    for fname, body in (
-        ("python", _FAKE_PYTHON),
-        ("scip-java", _FAKE_SCIP_JAVA),
-        ("mvn", _FAKE_MVN),
-    ):
-        (bin_dir / fname).write_text(body)
-        (bin_dir / fname).chmod(0o755)
-    delta = tmp_path / "delta.json"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env={
-            **os.environ,
-            "CALLS": str(tmp_path / "calls"),
-            "PYTHON": str(bin_dir / "python"),
-            "SCIP_JAVA": str(bin_dir / "scip-java"),
-            "MAVEN": str(bin_dir / "mvn"),
-            "DELTA_OUT": str(delta),
-        },
-        capture_output=True,
-        text=True,
-    )
-    assert done.returncode != 0
-    assert "outside every module" in done.stderr
-    assert "stray.scala" in done.stderr
-    calls = (tmp_path / "calls").read_text()
-    assert "scip_to_delta.py" not in calls
+    head = _commit_all(work, "init")
+    _bins(tmp_path)
+    calls = _offline(tmp_path, work, "--full", head)
+    assert "deleted stray.scala" in calls
+    assert "deleted mod/a.java" not in calls
 
 
 def test_upload_mode_refuses_a_partial_module_selection(repos) -> None:
@@ -1061,19 +963,14 @@ def test_upload_mode_refuses_a_partial_module_selection(repos) -> None:
     selection emits documents at the repository head but leaves other
     modules' changed sources unindexed — and the applied batch advances the
     watermark past them. A partial selection is only safe for an offline
-    output, where no watermark moves."""
+    output, where no watermark moves. The upload refuses it before reading the
+    store (an identity read that would fail here) or fetching into the
+    checkout."""
     r = repos
-    done = _script(
-        r,
-        str(r["checkout"]),
-        "http://loom",
-        "org",
-        "code-x",
-        FAKE_IDENT=_ident(r["c1"], r["c2"], r["bare"]),
-        MODULES="a-module",
-    )
-    assert done.returncode != 0
+    done = _script(r, FAKE_IDENT_EXIT="1", MODULES="a-module")
+    assert done.returncode == 2
     assert "MODULES" in done.stderr and "offline" in done.stderr
+    assert "identity failed" not in done.stderr
     calls = Path(str(r["calls"]))
     assert not calls.exists() or calls.read_text() == ""
 
@@ -1099,8 +996,6 @@ def test_a_pom_only_change_reindexes_the_modules_it_touches(tmp_path: Path) -> N
     Scala sources indexable. A pom-only window must therefore emit the whole
     module's documents, not an empty delta that advances the watermark past
     sources whose rows never land."""
-    import subprocess
-
     work = tmp_path / "work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
@@ -1117,31 +1012,8 @@ def test_a_pom_only_change_reindexes_the_modules_it_touches(tmp_path: Path) -> N
     _git(work, "add", "mod/pom.xml")
     _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "pom")
     head = _git(work, "rev-parse", "HEAD")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    for fname, body in (
-        ("python", _FAKE_PYTHON),
-        ("scip-java", _FAKE_SCIP_JAVA),
-        ("mvn", _FAKE_MVN),
-    ):
-        (bin_dir / fname).write_text(body)
-        (bin_dir / fname).chmod(0o755)
-    delta = tmp_path / "delta.json"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), base, head],
-        env={
-            **os.environ,
-            "CALLS": str(tmp_path / "calls"),
-            "PYTHON": str(bin_dir / "python"),
-            "SCIP_JAVA": str(bin_dir / "scip-java"),
-            "MAVEN": str(bin_dir / "mvn"),
-            "DELTA_OUT": str(delta),
-        },
-        capture_output=True,
-        text=True,
-    )
-    done.check_returncode()
-    calls = (tmp_path / "calls").read_text()
+    _bins(tmp_path)
+    calls = _offline(tmp_path, work, base, head)
     changed = calls.split("changed ", 1)[1].splitlines() if "changed " in calls else []
     assert "mod/src/main/java" not in str(changed)  # paths are tracked as written
     assert any(c.endswith("a.scala") for c in changed), changed
@@ -1167,31 +1039,8 @@ def test_a_root_pom_only_change_reindexes_the_whole_tree(tmp_path: Path) -> None
     _git(work, "add", "pom.xml")
     _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "pom")
     head = _git(work, "rev-parse", "HEAD")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    for fname, body in (
-        ("python", _FAKE_PYTHON),
-        ("scip-java", _FAKE_SCIP_JAVA),
-        ("mvn", _FAKE_MVN),
-    ):
-        (bin_dir / fname).write_text(body)
-        (bin_dir / fname).chmod(0o755)
-    delta = tmp_path / "delta.json"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), base, head],
-        env={
-            **os.environ,
-            "CALLS": str(tmp_path / "calls"),
-            "PYTHON": str(bin_dir / "python"),
-            "SCIP_JAVA": str(bin_dir / "scip-java"),
-            "MAVEN": str(bin_dir / "mvn"),
-            "DELTA_OUT": str(delta),
-        },
-        capture_output=True,
-        text=True,
-    )
-    done.check_returncode()
-    calls = (tmp_path / "calls").read_text()
+    _bins(tmp_path)
+    calls = _offline(tmp_path, work, base, head)
     changed = calls.split("changed ", 1)[1].splitlines() if "changed " in calls else []
     assert any(c.endswith("a.scala") for c in changed), changed
     assert any(c.endswith("b.java") for c in changed), changed
@@ -1203,8 +1052,6 @@ def test_a_parent_module_does_not_convert_its_nested_modules_payloads(tmp_path: 
     map keeps the first (wrong) qualified name and cross-module edges bind
     to the parent-prefixed copy. The semanticdb walk excludes nested module
     trees, just as the source count does."""
-    import subprocess
-
     work = tmp_path / "work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
@@ -1216,31 +1063,8 @@ def test_a_parent_module_does_not_convert_its_nested_modules_payloads(tmp_path: 
     _git(work, "add", "-A")
     _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
     head = _git(work, "rev-parse", "HEAD")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    for fname, body in (
-        ("python", _FAKE_PYTHON),
-        ("scip-java", _FAKE_SCIP_JAVA),
-        ("mvn", _FAKE_MVN),
-    ):
-        (bin_dir / fname).write_text(body)
-        (bin_dir / fname).chmod(0o755)
-    delta = tmp_path / "delta.json"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env={
-            **os.environ,
-            "CALLS": str(tmp_path / "calls"),
-            "PYTHON": str(bin_dir / "python"),
-            "SCIP_JAVA": str(bin_dir / "scip-java"),
-            "MAVEN": str(bin_dir / "mvn"),
-            "DELTA_OUT": str(delta),
-        },
-        capture_output=True,
-        text=True,
-    )
-    done.check_returncode()
-    calls = (tmp_path / "calls").read_text()
+    _bins(tmp_path)
+    calls = _offline(tmp_path, work, "--full", head)
     # the root's conversion must never name the child's semanticdb tree
     root_conversions = [line for line in calls.splitlines() if "semanticdb_to_scip.py" in line]
     for line in root_conversions:
@@ -1254,8 +1078,6 @@ def test_a_non_root_parent_does_not_convert_its_child_payloads(tmp_path: Path) -
     with its own sources must still exclude its child's payloads — the
     root-only comparison missed this and pinned the child's qualified names
     under the parent's prefix."""
-    import subprocess
-
     work = tmp_path / "work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
@@ -1268,87 +1090,35 @@ def test_a_non_root_parent_does_not_convert_its_child_payloads(tmp_path: Path) -
     _git(work, "add", "-A")
     _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
     head = _git(work, "rev-parse", "HEAD")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    for fname, body in (
-        ("python", _FAKE_PYTHON),
-        ("scip-java", _FAKE_SCIP_JAVA),
-        ("mvn", _FAKE_MVN),
-    ):
-        (bin_dir / fname).write_text(body)
-        (bin_dir / fname).chmod(0o755)
-    delta = tmp_path / "delta.json"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env={
-            **os.environ,
-            "CALLS": str(tmp_path / "calls"),
-            "PYTHON": str(bin_dir / "python"),
-            "SCIP_JAVA": str(bin_dir / "scip-java"),
-            "MAVEN": str(bin_dir / "mvn"),
-            "DELTA_OUT": str(delta),
-        },
-        capture_output=True,
-        text=True,
-    )
-    done.check_returncode()
-    calls = (tmp_path / "calls").read_text()
+    _bins(tmp_path)
+    calls = _offline(tmp_path, work, "--full", head)
     for line in calls.splitlines():
         if "semanticdb_to_scip.py" in line and "--prefix parent" in line:
             assert "--semanticdb-dir ./child/" not in line, line
     assert any("--prefix parent/child" in line for line in calls.splitlines())
 
 
-def test_a_deleted_pom_retires_the_sources_no_surviving_pom_claims(tmp_path: Path) -> None:
-    """A module's pom is deleted while its sources remain, and no surviving pom
-    claims them: their compiler rows are retired without a build, so the window
-    stays a deletions-only one."""
+def test_a_tree_whose_last_pom_is_deleted_fails_every_pass(tmp_path: Path) -> None:
+    """The only pom is deleted while its source remains: the tree has JVM sources
+    and no pom, so the deletion pass fails, and so does a later window that changes
+    the source. Nothing is written and the watermark holds."""
     work = tmp_path / "deletion-work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
     (work / "mod").mkdir()
     (work / "mod" / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "mod"))
     (work / "mod" / "A.java").write_text("class A {}\n")
-    _git(work, "add", "-A")
-    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
-    base = _git(work, "rev-parse", "HEAD")
-    _git(work, "rm", "-q", "mod/pom.xml")
-    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "pom gone")
-    head = _git(work, "rev-parse", "HEAD")
-    bare = tmp_path / "deletion.git"
-    subprocess.run(["git", "clone", "-q", "--bare", str(work), str(bare)], check=True)
-    checkout = tmp_path / "deletion-checkout"
-    subprocess.run(["git", "clone", "-q", str(bare), str(checkout)], check=True)
-    _git(checkout, "fetch", "-q", "origin")
-    _git(checkout, "checkout", "-q", "--force", head)
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    for fname, body in (
-        ("python", _FAKE_PYTHON),
-        ("scip-java", _FAKE_SCIP_JAVA),
-        ("mvn", _FAKE_MVN),
-    ):
-        (bin_dir / fname).write_text(body)
-        (bin_dir / fname).chmod(0o755)
-    calls = tmp_path / "calls"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(checkout), base, head],
-        env={
-            **os.environ,
-            "CALLS": str(calls),
-            "PYTHON": str(bin_dir / "python"),
-            "SCIP_JAVA": str(bin_dir / "scip-java"),
-            "MAVEN": str(bin_dir / "mvn"),
-            "DELTA_OUT": str(tmp_path / "delta.json"),
-        },
-        capture_output=True,
-        text=True,
-    )
-    assert done.returncode == 0, done.stderr
-    text = calls.read_text()
-    assert "deleted mod/A.java" in text  # the source's compiler rows are retired
-    assert "scip-java index" not in text  # no pom, no build
-    assert "deletions only" in done.stdout
+    base = _commit_all(work, "init")
+    (work / "mod" / "pom.xml").unlink()
+    head = _commit_all(work, "pom gone")
+    (work / "mod" / "A.java").write_text("class A { int n; }\n")
+    later = _commit_all(work, "edit A")
+    _bins(tmp_path)
+    for window in ((base, head), (head, later)):
+        done = _offline_pass(tmp_path, work, *window)
+        assert done.returncode != 0, window
+        assert "no pom.xml" in done.stderr
+        assert not (tmp_path / "delta.json").exists()
 
 
 def test_the_build_commands_see_only_an_allowlisted_environment(tmp_path: Path) -> None:
@@ -1363,8 +1133,6 @@ def test_the_build_commands_see_only_an_allowlisted_environment(tmp_path: Path) 
     _git(work, "add", "-A")
     _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
     head = _git(work, "rev-parse", "HEAD")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
     leaky_mvn = _FAKE_MVN.replace(
         'echo "mvn $*" >>"$(dirname "$0")/../calls"',
         'echo "mvn $*" >>"$(dirname "$0")/../calls"\n[[ -n "${CLICKHOUSE_PASSWORD:-}" ]] && echo "CREDENTIAL LEAK mvn" >>"$(dirname "$0")/../calls"',
@@ -1373,26 +1141,11 @@ def test_the_build_commands_see_only_an_allowlisted_environment(tmp_path: Path) 
         'echo "scip-java $*" >>"$(dirname "$0")/../calls"',
         'echo "scip-java $*" >>"$(dirname "$0")/../calls"\n[[ -n "${CLICKHOUSE_PASSWORD:-}" ]] && echo "CREDENTIAL LEAK scip-java" >>"$(dirname "$0")/../calls"',
     )
-    for fname, body in (("python", _FAKE_PYTHON), ("scip-java", leaky_java), ("mvn", leaky_mvn)):
-        (bin_dir / fname).write_text(body)
-        (bin_dir / fname).chmod(0o755)
-    calls = tmp_path / "calls"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env={
-            **os.environ,
-            "CLICKHOUSE_PASSWORD": "synthetic-deployment-secret",
-            "CALLS": str(calls),
-            "PYTHON": str(bin_dir / "python"),
-            "SCIP_JAVA": str(bin_dir / "scip-java"),
-            "MAVEN": str(bin_dir / "mvn"),
-            "DELTA_OUT": str(tmp_path / "delta.json"),
-        },
-        capture_output=True,
-        text=True,
+    _bins(tmp_path, scip_java=leaky_java, mvn=leaky_mvn)
+    calls = _offline(
+        tmp_path, work, "--full", head, CLICKHOUSE_PASSWORD="synthetic-deployment-secret"
     )
-    assert done.returncode == 0, done.stderr
-    assert "CREDENTIAL LEAK" not in calls.read_text()
+    assert "CREDENTIAL LEAK" not in calls
 
 
 # What a build may see: jvm_build.py's allowlist and what bash sets in every process
@@ -1435,57 +1188,34 @@ def test_an_upload_s_builds_see_no_variable_outside_the_allowlist(repos) -> None
 
 def test_a_deleted_parent_pom_does_not_retire_a_surviving_child_module(tmp_path: Path) -> None:
     """The parent pom is deleted, but the child module still has its own pom
-    and its Java source is live. Expanding the deleted parent must not copy the
-    child's source into the deletion list — those rows belong to a module that
-    is still configured and must be rebuilt instead."""
-    work = tmp_path / "parent-work"
-    work.mkdir()
-    _git(work, "init", "-q", "-b", "main")
-    (work / "child").mkdir()
-    (work / "child" / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "child"))
-    (work / "child" / "A.java").write_text("class A {}\n")
-    (work / "pom.xml").write_text(_POM.replace("__ARTIFACT__", "parent"))
-    (work / "Root.java").write_text("class Root {}\n")
-    _git(work, "add", "-A")
-    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
-    base = _git(work, "rev-parse", "HEAD")
-    _git(work, "rm", "-q", "pom.xml")
-    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "parent pom gone")
-    head = _git(work, "rev-parse", "HEAD")
-    bare = tmp_path / "parent.git"
-    subprocess.run(["git", "clone", "-q", "--bare", str(work), str(bare)], check=True)
-    checkout = tmp_path / "parent-checkout"
-    subprocess.run(["git", "clone", "-q", str(bare), str(checkout)], check=True)
-    _git(checkout, "fetch", "-q", "origin")
-    _git(checkout, "checkout", "-q", "--force", head)
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    for fname, body in (
-        ("python", _FAKE_PYTHON),
-        ("scip-java", _FAKE_SCIP_JAVA),
-        ("mvn", _FAKE_MVN),
-    ):
-        (bin_dir / fname).write_text(body)
-        (bin_dir / fname).chmod(0o755)
-    calls = tmp_path / "calls"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(checkout), base, head],
-        env={
-            **os.environ,
-            "CALLS": str(calls),
-            "PYTHON": str(bin_dir / "python"),
-            "SCIP_JAVA": str(bin_dir / "scip-java"),
-            "MAVEN": str(bin_dir / "mvn"),
-            "DELTA_OUT": str(tmp_path / "delta.json"),
+    and its Java source is live: the child's source is rebuilt, not retired.
+    `Root.java`, which no module claims any more, is retired on the deletion
+    pass and again by a later window that changes it, which succeeds as the
+    deletion pass did."""
+    work = _payload_work(
+        tmp_path,
+        "parent-work",
+        {
+            "child/pom.xml": _POM.replace("__ARTIFACT__", "child"),
+            "child/A.java": "class A {}\n",
+            "Root.java": "class Root {}\n",
         },
-        capture_output=True,
-        text=True,
     )
-    assert done.returncode == 0, done.stderr
-    text = calls.read_text()
-    assert "deleted child/A.java" not in text  # the live child is not tombstoned
-    assert "changed child/A.java" in text  # it is rebuilt instead
-    assert "scip-java index" in text
+    base = _git(work, "rev-parse", "HEAD")
+    (work / "pom.xml").unlink()
+    head = _commit_all(work, "parent pom gone")
+    _bins(tmp_path)
+    text = _offline(tmp_path, work, base, head)
+    assert "changed child/A.java" in text  # the live child is rebuilt
+    assert "deleted child/A.java" not in text
+    assert "deleted Root.java" in text
+    for name in ("Root.java", "child/A.java"):
+        (work / name).write_text("class Edited {}\n")
+    later = _commit_all(work, "edit both")
+    (tmp_path / "calls").unlink()
+    text = _offline(tmp_path, work, head, later)
+    assert "deleted Root.java" in text
+    assert "deleted child/A.java" not in text
 
 
 def test_offline_builds_install_into_the_pass_cache_not_the_host(tmp_path: Path) -> None:
@@ -1500,37 +1230,13 @@ def test_offline_builds_install_into_the_pass_cache_not_the_host(tmp_path: Path)
     _git(work, "add", "-A")
     _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
     head = _git(work, "rev-parse", "HEAD")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
     checking_mvn = _FAKE_MVN.replace(
         'echo "mvn $*" >>"$(dirname "$0")/../calls"',
         'echo "mvn $*" >>"$(dirname "$0")/../calls"\n'
         '[[ "$MAVEN_OPTS" == *"-Dmaven.repo.local="* ]] && echo "PASS CACHE" >>"$(dirname "$0")/../calls"',
     )
-    for fname, body in (
-        ("python", _FAKE_PYTHON),
-        ("scip-java", _FAKE_SCIP_JAVA),
-        ("mvn", checking_mvn),
-    ):
-        (bin_dir / fname).write_text(body)
-        (bin_dir / fname).chmod(0o755)
-    calls = tmp_path / "calls"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env={
-            **os.environ,
-            "MAVEN_OPTS": "",
-            "CALLS": str(calls),
-            "PYTHON": str(bin_dir / "python"),
-            "SCIP_JAVA": str(bin_dir / "scip-java"),
-            "MAVEN": str(bin_dir / "mvn"),
-            "DELTA_OUT": str(tmp_path / "delta.json"),
-        },
-        capture_output=True,
-        text=True,
-    )
-    assert done.returncode == 0, done.stderr
-    assert "PASS CACHE" in calls.read_text()
+    _bins(tmp_path, mvn=checking_mvn)
+    assert "PASS CACHE" in _offline(tmp_path, work, "--full", head, MAVEN_OPTS="")
 
 
 def test_jvm_flags_in_maven_opts_still_use_the_pass_cache(tmp_path: Path) -> None:
@@ -1544,38 +1250,14 @@ def test_jvm_flags_in_maven_opts_still_use_the_pass_cache(tmp_path: Path) -> Non
     _git(work, "add", "-A")
     _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
     head = _git(work, "rev-parse", "HEAD")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
     checking_mvn = _FAKE_MVN.replace(
         'echo "mvn $*" >>"$(dirname "$0")/../calls"',
         'echo "mvn $*" >>"$(dirname "$0")/../calls"\n'
         '[[ "$MAVEN_OPTS" == *"-Dmaven.repo.local="* ]] && echo "PASS CACHE" >>"$(dirname "$0")/../calls"\n'
         '[[ "$MAVEN_OPTS" == *"-Xmx2g"* ]] && echo "JVM FLAG KEPT" >>"$(dirname "$0")/../calls"',
     )
-    for fname, body in (
-        ("python", _FAKE_PYTHON),
-        ("scip-java", _FAKE_SCIP_JAVA),
-        ("mvn", checking_mvn),
-    ):
-        (bin_dir / fname).write_text(body)
-        (bin_dir / fname).chmod(0o755)
-    calls = tmp_path / "calls"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env={
-            **os.environ,
-            "MAVEN_OPTS": "-Xmx2g",
-            "CALLS": str(calls),
-            "PYTHON": str(bin_dir / "python"),
-            "SCIP_JAVA": str(bin_dir / "scip-java"),
-            "MAVEN": str(bin_dir / "mvn"),
-            "DELTA_OUT": str(tmp_path / "delta.json"),
-        },
-        capture_output=True,
-        text=True,
-    )
-    assert done.returncode == 0, done.stderr
-    text = calls.read_text()
+    _bins(tmp_path, mvn=checking_mvn)
+    text = _offline(tmp_path, work, "--full", head, MAVEN_OPTS="-Xmx2g")
     assert "PASS CACHE" in text and "JVM FLAG KEPT" in text
 
 
@@ -1590,29 +1272,15 @@ def test_the_sandbox_requirement_reaches_the_build_job(tmp_path: Path) -> None:
     _git(work, "add", "-A")
     _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
     head = _git(work, "rev-parse", "HEAD")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    for fname, body in (
-        ("python", _FAKE_PYTHON),
-        ("scip-java", _FAKE_SCIP_JAVA),
-        ("mvn", _FAKE_MVN),
-    ):
-        (bin_dir / fname).write_text(body)
-        (bin_dir / fname).chmod(0o755)
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "http://loom", "org", "code-x"],
-        env={
-            **os.environ,
-            "LOOM_CODE_SANDBOX_REQUIRED": "true",
-            "FAKE_IDENT": _ident("", head, ""),
-            "CALLS": str(tmp_path / "calls"),
-            "PYTHON": str(bin_dir / "python"),
-            "SCIP_JAVA": str(bin_dir / "scip-java"),
-            "MAVEN": str(bin_dir / "mvn"),
-            "LOOM_API_KEY": "k",
-        },
-        capture_output=True,
-        text=True,
+    done = _harness(
+        _bins(tmp_path),
+        str(work),
+        "http://loom",
+        "org",
+        "code-x",
+        LOOM_CODE_SANDBOX_REQUIRED="true",
+        FAKE_IDENT=_ident("", head, ""),
+        LOOM_API_KEY="k",
     )
     assert done.returncode != 0
     assert "sandbox" in done.stderr.lower()
@@ -1627,32 +1295,8 @@ def _delta_out_build(tmp_path: Path):
     _git(work, "add", "-A")
     _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
     head = _git(work, "rev-parse", "HEAD")
-    bins = tmp_path / "bin"
-    bins.mkdir()
-    for name, body in (
-        ("python", _FAKE_PYTHON),
-        ("scip-java", _FAKE_SCIP_JAVA),
-        ("mvn", _FAKE_MVN),
-    ):
-        (bins / name).write_text(body)
-        (bins / name).chmod(0o755)
-    calls = tmp_path / "calls"
-    env = {
-        **os.environ,
-        "CALLS": str(calls),
-        "PYTHON": str(bins / "python"),
-        "SCIP_JAVA": str(bins / "scip-java"),
-        "MAVEN": str(bins / "mvn"),
-        "DELTA_OUT": str(tmp_path / "delta.json"),
-    }
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    assert done.returncode == 0, done.stderr
-    return calls.read_text()
+    _bins(tmp_path)
+    return _offline(tmp_path, work, "--full", head)
 
 
 def test_a_standalone_offline_run_still_sandboxes_its_build(tmp_path: Path) -> None:
@@ -1675,32 +1319,17 @@ def test_a_sandbox_requirement_from_a_settings_file_reaches_the_build_job(tmp_pa
     _git(work, "add", "-A")
     _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
     head = _git(work, "rev-parse", "HEAD")
-    bins = tmp_path / "bin"
-    bins.mkdir()
-    for name, body in (
-        ("python", _FAKE_PYTHON),
-        ("scip-java", _FAKE_SCIP_JAVA),
-        ("mvn", _FAKE_MVN),
-    ):
-        (bins / name).write_text(body)
-        (bins / name).chmod(0o755)
-    env = {
-        **os.environ,
-        "LOOM_SETTINGS_FILE": str(settings_file),
-        "LOOM_ENV_FILE": "",
-        "FAKE_IDENT": _ident("", head, ""),
-        "CALLS": str(tmp_path / "calls"),
-        "PYTHON": str(bins / "python"),
-        "SCIP_JAVA": str(bins / "scip-java"),
-        "MAVEN": str(bins / "mvn"),
-        "LOOM_API_KEY": "k",
-    }
-    env.pop("LOOM_CODE_SANDBOX_REQUIRED", None)
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "http://loom", "org", "code-x"],
-        env=env,
-        capture_output=True,
-        text=True,
+    done = _harness(
+        _bins(tmp_path),
+        str(work),
+        "http://loom",
+        "org",
+        "code-x",
+        unset=("LOOM_CODE_SANDBOX_REQUIRED",),
+        LOOM_SETTINGS_FILE=str(settings_file),
+        LOOM_ENV_FILE="",
+        FAKE_IDENT=_ident("", head, ""),
+        LOOM_API_KEY="k",
     )
     assert done.returncode != 0
     assert "sandbox" in done.stderr.lower()
@@ -1721,23 +1350,15 @@ def test_a_sandbox_requirement_in_the_loom_root_env_file_holds_from_any_director
     elsewhere.mkdir()
     work = _payload_work(tmp_path, "root-env-work", {"A.java": "class A {}\n"})
     head = _git(work, "rev-parse", "HEAD")
-    bins = _bins(tmp_path)
-    env = {
-        **os.environ,
-        "CALLS": str(tmp_path / "calls"),
-        "PYTHON": str(bins / "python"),
-        "SCIP_JAVA": str(bins / "scip-java"),
-        "MAVEN": str(bins / "mvn"),
-        "DELTA_OUT": str(tmp_path / "delta.json"),
-    }
-    for name in ("LOOM_ENV_FILE", "LOOM_SETTINGS_FILE", "LOOM_CODE_SANDBOX_REQUIRED"):
-        env.pop(name, None)
-    done = subprocess.run(
-        ["bash", str(root / "scripts" / "scip_harness" / _SCRIPT.name), str(work), "--full", head],
+    done = _harness(
+        _bins(tmp_path),
+        str(work),
+        "--full",
+        head,
+        script=root / "scripts" / "scip_harness" / _SCRIPT.name,
         cwd=elsewhere,
-        env=env,
-        capture_output=True,
-        text=True,
+        unset=("LOOM_ENV_FILE", "LOOM_SETTINGS_FILE", "LOOM_CODE_SANDBOX_REQUIRED"),
+        DELTA_OUT=str(tmp_path / "delta.json"),
     )
     assert done.returncode != 0
     assert "LOOM_CODE_SANDBOX_REQUIRED is set" in done.stderr
@@ -1779,35 +1400,12 @@ def test_a_successful_build_does_not_publish_a_stale_payload(tmp_path: Path) -> 
     stale = work / "target" / "classes" / "META-INF" / "semanticdb"
     stale.mkdir(parents=True)
     (stale / "A.scala.semanticdb").write_bytes(b"stale payload from the previous pass")
-    bins = tmp_path / "bin"
-    bins.mkdir()
     # a successful root build that emits NO payload of its own
     quiet_mvn = """#!/usr/bin/env bash
 echo "mvn $*" >>"$(dirname "$0")/../calls"
 """
-    for name, body in (
-        ("python", _FAKE_PYTHON),
-        ("scip-java", _FAKE_SCIP_JAVA),
-        ("mvn", quiet_mvn),
-    ):
-        (bins / name).write_text(body)
-        (bins / name).chmod(0o755)
-    calls = tmp_path / "calls"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env={
-            **os.environ,
-            "CALLS": str(calls),
-            "PYTHON": str(bins / "python"),
-            "SCIP_JAVA": str(bins / "scip-java"),
-            "MAVEN": str(bins / "mvn"),
-            "DELTA_OUT": str(tmp_path / "delta.json"),
-        },
-        capture_output=True,
-        text=True,
-    )
-    assert done.returncode == 0, done.stderr
-    text = calls.read_text()
+    _bins(tmp_path, mvn=quiet_mvn)
+    text = _offline(tmp_path, work, "--full", head)
     assert "semanticdb_to_scip.py" not in text  # no payload was found to convert
     assert "deleted A.scala" in text  # its old compiler rows are retired
     assert (stale / "A.scala.semanticdb").read_bytes() == b"stale payload from the previous pass"
@@ -1825,19 +1423,6 @@ def _payload_work(tmp_path: Path, name: str, scala_files: dict[str, str]):
     _git(work, "add", "-A")
     _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
     return work
-
-
-def _bins(tmp_path: Path, mvn_body: str | None = None) -> Path:
-    bins = tmp_path / "bin"
-    bins.mkdir(exist_ok=True)
-    for fname, body in (
-        ("python", _FAKE_PYTHON),
-        ("scip-java", _FAKE_SCIP_JAVA),
-        ("mvn", mvn_body or _FAKE_MVN),
-    ):
-        (bins / fname).write_text(body)
-        (bins / fname).chmod(0o755)
-    return bins
 
 
 def test_a_pass_deletes_nothing_in_the_checkout(tmp_path: Path) -> None:
@@ -1859,26 +1444,11 @@ def test_a_pass_deletes_nothing_in_the_checkout(tmp_path: Path) -> None:
     stale = work / "target" / "classes" / "META-INF" / "semanticdb" / "A.scala.semanticdb"
     stale.write_bytes(b"stale output")
     head = _git(work, "rev-parse", "HEAD")
-    bins = _bins(tmp_path, '#!/usr/bin/env bash\necho "mvn $*" >>"$(dirname "$0")/../calls"\n')
-    calls = tmp_path / "calls"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env={
-            **os.environ,
-            "CALLS": str(calls),
-            "PYTHON": str(bins / "python"),
-            "SCIP_JAVA": str(bins / "scip-java"),
-            "MAVEN": str(bins / "mvn"),
-            "DELTA_OUT": str(tmp_path / "delta.json"),
-        },
-        capture_output=True,
-        text=True,
-    )
-    assert done.returncode == 0, done.stderr
+    _bins(tmp_path, mvn='#!/usr/bin/env bash\necho "mvn $*" >>"$(dirname "$0")/../calls"\n')
+    text = _offline(tmp_path, work, "--full", head)
     assert _git(work, "status", "--porcelain", "--untracked-files=no") == ""
     assert len(list(fixtures.iterdir())) == 3000
     assert stale.read_bytes() == b"stale output"
-    text = calls.read_text()
     assert text.count("--exclude ") == 3000  # each tracked fixture, by its path in the tree
     assert "deleted A.scala" in text
     # the worktree is gone with the pass
@@ -1902,23 +1472,8 @@ echo "mvn $*" >>"$(dirname "$0")/../calls"
 mkdir -p child/target/classes/META-INF/semanticdb
 : >child/target/classes/META-INF/semanticdb/A.scala.semanticdb
 """
-    bins = _bins(tmp_path, child_mvn)
-    calls = tmp_path / "calls"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env={
-            **os.environ,
-            "CALLS": str(calls),
-            "PYTHON": str(bins / "python"),
-            "SCIP_JAVA": str(bins / "scip-java"),
-            "MAVEN": str(bins / "mvn"),
-            "DELTA_OUT": str(tmp_path / "delta.json"),
-        },
-        capture_output=True,
-        text=True,
-    )
-    assert done.returncode == 0, done.stderr
-    text = calls.read_text()
+    _bins(tmp_path, mvn=child_mvn)
+    text = _offline(tmp_path, work, "--full", head)
     assert "deleted Root.scala" in text
     assert "deleted child/A.scala" not in text
 
@@ -1928,21 +1483,14 @@ def test_a_failed_settings_resolve_refuses_the_build(tmp_path: Path) -> None:
     sandbox requirement: no build runs and the pass fails."""
     work = _payload_work(tmp_path, "settings-work", {"A.java": "class A {}\n"})
     head = _git(work, "rev-parse", "HEAD")
-    bins = _bins(tmp_path)
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env={
-            **os.environ,
-            "LOOM_SETTINGS_FILE": str(tmp_path / "missing.yaml"),
-            "LOOM_ENV_FILE": "",
-            "CALLS": str(tmp_path / "calls"),
-            "PYTHON": str(bins / "python"),
-            "SCIP_JAVA": str(bins / "scip-java"),
-            "MAVEN": str(bins / "mvn"),
-            "DELTA_OUT": str(tmp_path / "delta.json"),
-        },
-        capture_output=True,
-        text=True,
+    _bins(tmp_path)
+    done = _offline_pass(
+        tmp_path,
+        work,
+        "--full",
+        head,
+        LOOM_SETTINGS_FILE=str(tmp_path / "missing.yaml"),
+        LOOM_ENV_FILE="",
     )
     assert done.returncode != 0
     assert "missing.yaml" in done.stderr
@@ -1965,23 +1513,8 @@ echo "mvn $*" >>"$(dirname "$0")/../calls"
 mkdir -p target/classes/META-INF/semanticdb/a
 : >target/classes/META-INF/semanticdb/a/A.scala.semanticdb
 """
-    bins = _bins(tmp_path, sem)
-    calls = tmp_path / "calls"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env={
-            **os.environ,
-            "CALLS": str(calls),
-            "PYTHON": str(bins / "python"),
-            "SCIP_JAVA": str(bins / "scip-java"),
-            "MAVEN": str(bins / "mvn"),
-            "DELTA_OUT": str(tmp_path / "delta.json"),
-        },
-        capture_output=True,
-        text=True,
-    )
-    assert done.returncode == 0, done.stderr
-    text = calls.read_text()
+    _bins(tmp_path, mvn=sem)
+    text = _offline(tmp_path, work, "--full", head)
     assert "deleted a/B.scala" in text
     assert "deleted a/A.scala" not in text
 
@@ -2007,23 +1540,8 @@ echo "mvn $*" >>"$(dirname "$0")/../calls"
 mkdir -p parent/target/classes/META-INF/semanticdb
 : >parent/target/classes/META-INF/semanticdb/Root.scala.semanticdb
 """
-    bins = _bins(tmp_path, parent_mvn)
-    calls = tmp_path / "calls"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env={
-            **os.environ,
-            "CALLS": str(calls),
-            "PYTHON": str(bins / "python"),
-            "SCIP_JAVA": str(bins / "scip-java"),
-            "MAVEN": str(bins / "mvn"),
-            "DELTA_OUT": str(tmp_path / "delta.json"),
-        },
-        capture_output=True,
-        text=True,
-    )
-    assert done.returncode == 0, done.stderr
-    text = calls.read_text()
+    _bins(tmp_path, mvn=parent_mvn)
+    text = _offline(tmp_path, work, "--full", head)
     assert "deleted parent/child/A.scala" in text  # the payload-less child's stale rows retire
     assert "deleted parent/Root.scala" not in text  # the parent emitted a document
 
@@ -2043,24 +1561,9 @@ def test_a_tracked_payload_inside_target_is_not_converted(tmp_path: Path) -> Non
     quiet = """#!/usr/bin/env bash
 echo "mvn $*" >>"$(dirname "$0")/../calls"
 """
-    bins = _bins(tmp_path, quiet)
-    calls = tmp_path / "calls"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env={
-            **os.environ,
-            "CALLS": str(calls),
-            "PYTHON": str(bins / "python"),
-            "SCIP_JAVA": str(bins / "scip-java"),
-            "MAVEN": str(bins / "mvn"),
-            "DELTA_OUT": str(tmp_path / "delta.json"),
-        },
-        capture_output=True,
-        text=True,
-    )
-    assert done.returncode == 0, done.stderr
+    _bins(tmp_path, mvn=quiet)
+    text = _offline(tmp_path, work, "--full", head)
     assert tracked.is_file(), "the tracked fixture was deleted"
-    text = calls.read_text()
     # the tracked file is excluded by file (not the whole directory)
     assert "/tree/target/classes/META-INF/semanticdb/A.scala.semanticdb" in text  # --exclude
     assert "deleted A.scala" in text  # the source's old row is retired
@@ -2087,23 +1590,8 @@ echo "mvn $*" >>"$(dirname "$0")/../calls"
 mkdir -p target/classes/META-INF/semanticdb
 : >target/classes/META-INF/semanticdb/A.scala.semanticdb
 """
-    bins = _bins(tmp_path, mvn)
-    calls = tmp_path / "calls"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), "--full", head],
-        env={
-            **os.environ,
-            "CALLS": str(calls),
-            "PYTHON": str(bins / "python"),
-            "SCIP_JAVA": str(bins / "scip-java"),
-            "MAVEN": str(bins / "mvn"),
-            "DELTA_OUT": str(tmp_path / "delta.json"),
-        },
-        capture_output=True,
-        text=True,
-    )
-    assert done.returncode == 0, done.stderr
-    text = calls.read_text()
+    _bins(tmp_path, mvn=mvn)
+    text = _offline(tmp_path, work, "--full", head)
     assert "semanticdb_to_scip.py" in text  # the fresh payload converts
     assert "--exclude" in text  # the tracked fixture is excluded by file
     assert "deleted A.scala" not in text  # the fresh source keeps its row
@@ -2122,33 +1610,6 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 """
-
-
-def _commit_all(work: Path, message: str) -> str:
-    _git(work, "add", "-A")
-    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message)
-    return _git(work, "rev-parse", "HEAD")
-
-
-def _offline(tmp_path: Path, work: Path, base: str, head: str, **extra: str) -> str:
-    """An offline pass over `work` from `base` (or `--full`) to `head` with the stub
-    bins under `tmp_path`; the stubs' call log."""
-    bins = tmp_path / "bin"
-    done = subprocess.run(
-        ["bash", str(_SCRIPT), str(work), base, head],
-        env={
-            **os.environ,
-            "PYTHON": str(bins / "python"),
-            "SCIP_JAVA": str(bins / "scip-java"),
-            "MAVEN": str(bins / "mvn"),
-            "DELTA_OUT": str(tmp_path / "delta.json"),
-            **extra,
-        },
-        capture_output=True,
-        text=True,
-    )
-    assert done.returncode == 0, done.stderr
-    return (tmp_path / "calls").read_text()
 
 
 def test_a_deleted_child_pom_under_a_surviving_parent_retires_the_child_s_sources(
@@ -2171,7 +1632,7 @@ def test_a_deleted_child_pom_under_a_surviving_parent_retires_the_child_s_source
     (work / "a" / "b" / "pom.xml").unlink()
     (work / "a" / "src" / "main" / "java" / "P.java").write_text("class P { int n; }\n")
     head = _commit_all(work, "child pom gone")
-    (_bins(tmp_path) / "scip-java").write_text(_SRC_MAIN_SCIP_JAVA)
+    _bins(tmp_path, scip_java=_SRC_MAIN_SCIP_JAVA)
     calls = _offline(tmp_path, work, base, head)
     assert "scip-java index" in calls
     assert "deleted a/b/src/main/java/X.java" in calls
@@ -2193,7 +1654,7 @@ def test_a_changed_java_source_the_pass_index_lacks_is_retired(tmp_path: Path, r
     for name in ("src/main/java/A.java", "legacy/Old.java"):
         (work / name).write_text("class Edited {}\n")
     head = _commit_all(work, "edit both")
-    (_bins(tmp_path) / "scip-java").write_text(_SRC_MAIN_SCIP_JAVA)
+    _bins(tmp_path, scip_java=_SRC_MAIN_SCIP_JAVA)
     calls = _offline(tmp_path, work, base if run == "window" else "--full", head)
     assert "changed legacy/Old.java" in calls
     assert "deleted legacy/Old.java" in calls
@@ -2240,7 +1701,7 @@ echo "mvn $*" >>"$(dirname "$0")/../calls"
 mkdir -p target/classes/META-INF/semanticdb/src/main/java
 : >target/classes/META-INF/semanticdb/src/main/java/A.java.semanticdb
 """
-    (_bins(tmp_path, java_payloads_mvn) / "scip-java").write_text(_SRC_MAIN_SCIP_JAVA)
+    _bins(tmp_path, mvn=java_payloads_mvn, scip_java=_SRC_MAIN_SCIP_JAVA)
     calls = _offline(tmp_path, work, base, head)
     assert "--semanticdb-dir ./target/classes/META-INF/semanticdb" in calls
     assert "changed src/main/scala/S.scala" in calls
@@ -2262,7 +1723,8 @@ def test_two_deleted_poms_leave_a_surviving_module_s_unchanged_source_live(
 ) -> None:
     """Whichever deleted pom the window lists last, a module that still has its
     pom keeps its unchanged source: it is rebuilt, not retired. The sources no
-    surviving module claims are retired."""
+    surviving module claims are retired, on the deletion pass and again by a
+    later window that changes them, which succeeds as the deletion pass did."""
     files = {
         f"{survivor}/pom.xml": _POM.replace("__ARTIFACT__", "survivor"),
         f"{survivor}/src/main/java/B.java": "class B {}\n",
@@ -2276,12 +1738,71 @@ def test_two_deleted_poms_leave_a_surviving_module_s_unchanged_source_live(
     for pom in deleted_poms:
         (work / pom).unlink()
     head = _commit_all(work, "two poms gone")
-    (_bins(tmp_path) / "scip-java").write_text(_SRC_MAIN_SCIP_JAVA)
+    _bins(tmp_path, scip_java=_SRC_MAIN_SCIP_JAVA)
     calls = _offline(tmp_path, work, base, head)
     assert f"changed {survivor}/src/main/java/B.java" in calls
     assert f"deleted {survivor}/src/main/java/B.java" not in calls
     for path in retired:
         assert f"deleted {path}" in calls
+    for path in (f"{survivor}/src/main/java/B.java", *retired):
+        (work / path).write_text("class Edited {}\n")
+    later = _commit_all(work, "edit every source")
+    (tmp_path / "calls").unlink()
+    calls = _offline(tmp_path, work, head, later)
+    assert f"deleted {survivor}/src/main/java/B.java" not in calls
+    for path in retired:
+        assert f"deleted {path}" in calls
+
+
+# scip-java at a pom-packaged module (a reactor's root): the build runs and writes
+# no index.
+_NO_INDEX_AT_AN_AGGREGATOR = _SRC_MAIN_SCIP_JAVA.replace(
+    'echo "scip-java $*" >>"$(dirname "$0")/../calls"\n',
+    'echo "scip-java $*" >>"$(dirname "$0")/../calls"\n'
+    "grep -q '<packaging>pom</packaging>' pom.xml && exit 0\n",
+)
+
+
+@pytest.mark.parametrize("later_pass", ["window", "full"])
+def test_a_source_a_deleted_pom_leaves_under_a_reactor_root_is_retired_on_every_pass(
+    tmp_path: Path, later_pass: str
+) -> None:
+    """`mod/pom.xml` is deleted under a reactor root that survives. The root is pom
+    packaging, so Maven compiles nothing there and claims none of the tree's
+    sources: no build runs scip-java at it, which would write no index and fail the
+    pass. `mod`'s source, which no module builds now, is retired by the deletion
+    pass and by every later pass, a window or a full run; `core`'s keeps its
+    document."""
+    aggregator = _POM.replace("__ARTIFACT__", "reactor").replace(
+        "</version>\n", "</version>\n  <packaging>pom</packaging>\n"
+    )
+    work = _payload_work(
+        tmp_path,
+        "reactor",
+        {
+            "pom.xml": aggregator,
+            "core/pom.xml": _POM.replace("__ARTIFACT__", "core"),
+            "core/src/main/java/C.java": "class C {}\n",
+            "mod/pom.xml": _POM.replace("__ARTIFACT__", "mod"),
+            "mod/src/main/java/A.java": "class A {}\n",
+        },
+    )
+    base = _git(work, "rev-parse", "HEAD")
+    (work / "mod" / "pom.xml").unlink()
+    head = _commit_all(work, "mod pom gone")
+    _bins(tmp_path, scip_java=_NO_INDEX_AT_AN_AGGREGATOR)
+    calls = _offline(tmp_path, work, base, head)
+    assert calls.count("scip-java index") == 1  # core's build, none at the root
+    assert "deleted mod/src/main/java/A.java" in calls
+    assert "deleted core/src/main/java/C.java" not in calls
+    for path in ("mod/src/main/java/A.java", "core/src/main/java/C.java"):
+        (work / path).write_text("class Edited {}\n")
+    later = _commit_all(work, "edit both")
+    (tmp_path / "calls").unlink()
+    calls = _offline(tmp_path, work, head if later_pass == "window" else "--full", later)
+    assert calls.count("scip-java index") == 1
+    assert "deleted mod/src/main/java/A.java" in calls
+    assert "deleted core/src/main/java/C.java" not in calls
 
 
 def test_scip_java_s_own_payloads_stay_out_of_the_payload_scan(tmp_path: Path) -> None:
@@ -2303,7 +1824,7 @@ mkdir -p "$root/META-INF/semanticdb/src/main/java"
 : >"$root/META-INF/semanticdb/src/main/java/A.java.semanticdb"
 """
     quiet_mvn = '#!/usr/bin/env bash\necho "mvn $*" >>"$(dirname "$0")/../calls"\n'
-    (_bins(tmp_path, quiet_mvn) / "scip-java").write_text(targetroot_java)
+    _bins(tmp_path, mvn=quiet_mvn, scip_java=targetroot_java)
     calls = _offline(tmp_path, work, "--full", head)
     assert "--semanticdb-dir" not in calls
     targetroot = calls.split("TARGETROOT ", 1)[1].splitlines()[0]
@@ -2340,7 +1861,7 @@ def test_a_changed_parent_pom_beside_its_child_re_emits_the_child_s_sources(
     )
     head = _commit_all(work, "parent pom drops the plugin")
     quiet_mvn = '#!/usr/bin/env bash\necho "mvn $*" >>"$(dirname "$0")/../calls"\n'
-    (_bins(tmp_path, quiet_mvn) / "scip-java").write_text(_SRC_MAIN_SCIP_JAVA)
+    _bins(tmp_path, mvn=quiet_mvn, scip_java=_SRC_MAIN_SCIP_JAVA)
     calls = _offline(tmp_path, work, base, head)
     assert "changed app/src/main/scala/S.scala" in calls
     assert "deleted app/src/main/scala/S.scala" in calls
