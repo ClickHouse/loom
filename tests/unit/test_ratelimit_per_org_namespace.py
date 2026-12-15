@@ -63,7 +63,12 @@ def app(monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, Limiter, list[str]
         authorized.append(call.auth.subject)
         if call.auth.org != payload.org:
             raise HTTPException(status_code=403, detail={"code": "AUTH_INSUFFICIENT"})
-        return gates.authz_target(op, org=payload.org, namespace=payload.namespace, auth=call.auth)
+        target = gates.authz_target(
+            op, org=payload.org, namespace=payload.namespace, auth=call.auth
+        )
+        # As `http._authorize` fills them.
+        call.identity.update(org=target.org or "-", namespace=target.register_namespace or "-")
+        return target
 
     async def _noop(*_a: Any, **_k: Any) -> None:
         return None

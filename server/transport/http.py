@@ -242,9 +242,9 @@ def _stamp_timing(response: Response, elapsed_ms: int, handler_ms: int | None = 
 class _HttpCall:
     """What one request's phases hand each other: its id, the body as admitted
     (parsed, plus the single-user fill and the `@me` mapping), the verified
-    token (None when anonymous) and the org, namespace and agent its rows name:
-    the ledger row's (`ledger_identity`), with the org and namespace the gate
-    resolved once `_authorize` ran."""
+    token (None when anonymous) and, in `identity`, the org and namespace the gate
+    resolved in `_authorize`. A row's agent, user and session are read from
+    `ledger_identity` once the call is admitted."""
 
     request_id: str
     raw_body: dict[str, Any] = field(default_factory=dict)
@@ -950,7 +950,6 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
 
             # The token is verified: its `consumer` claim, else the body's field, else its class.
             bind_current_consumer(raw_body, auth)
-            call.identity = ledger_identity(op.name, raw_body)
 
             # The shared admission sequence (server/transport/gates.py): authorization,
             # the namespace tier, what an admitted call leaves, read scope, policy.
