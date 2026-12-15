@@ -4,13 +4,14 @@
 The JVM harness executes the repository's own Maven build plugins,
 so the build is a repository job: `run_job` puts it inside the sandbox when
 the host has one, and refuses it when `LOOM_CODE_SANDBOX_REQUIRED` is set and
-the host does not. The whole checkout is mounted writable so a module build
-can read its parent pom and sibling modules, with its `.git` read-only. The
-caller passes an already allowlisted environment (no writer token, no
-deployment credentials); this module never widens it.
+the host does not. The whole tree the pass builds is mounted writable so a
+module build can read its parent pom and sibling modules, with its `.git`
+read-only, and so is each `--readonly` path (the repository a worktree's `.git`
+names). The caller passes an already allowlisted environment (no writer token,
+no deployment credentials); this module never widens it.
 
-    jvm_build.py --cwd DIR --checkout DIR --writable DIR --m2 DIR
-        --timeout SECONDS -- <command> [args...]
+    jvm_build.py --cwd DIR --checkout DIR [--readonly DIR] --writable DIR
+        --m2 DIR --timeout SECONDS -- <command> [args...]
 """
 
 from __future__ import annotations
@@ -30,7 +31,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cwd", required=True, help="the module directory the build runs in")
-    ap.add_argument("--checkout", required=True, help="the whole checkout, mounted writable")
+    ap.add_argument("--checkout", required=True, help="the tree the pass builds, mounted writable")
+    ap.add_argument(
+        "--readonly",
+        action="append",
+        default=[],
+        help="a path the build reads and never writes (the repository of a worktree)",
+    )
     ap.add_argument(
         "--writable",
         action="append",
@@ -67,7 +74,11 @@ def main() -> int:
 
     cwd, checkout = Path(args.cwd), Path(args.checkout)
     writable = [checkout, *(Path(p) for p in args.writable)]
-    readonly = [checkout / ".git", Path(__file__).resolve().parent]
+    readonly = [
+        checkout / ".git",
+        *(Path(p) for p in args.readonly),
+        Path(__file__).resolve().parent,
+    ]
     env = dict(os.environ)
     # Every build in the pass shares one local repository: the root
     # `mvn install` publishes sibling artifacts there for module builds to

@@ -7,7 +7,8 @@
 # delta's paths are repository-relative like the parser tier's. The root
 # `mvn install -DskipTests` puts sibling artifacts in the local repository
 # where a module's build resolves them, and emits the .semanticdb files
-# wherever a pom declares the plugin.
+# wherever a pom declares the plugin. Every build runs in a worktree of the
+# indexed commit under the pass's temp dir, never in the checkout.
 #
 # One batch means the watermark advances only when the whole window applied —
 # a partial application cannot strand an un-indexed module behind an advanced
@@ -176,7 +177,7 @@ run_build() {
   local cwd=$1 work=$2
   shift 2
   "${BUILD_ENV[@]}" "$PYTHON" "$HARNESS_DIR/jvm_build.py" \
-    --cwd "$cwd" --checkout "$CHECKOUT" --writable "$WORK" --writable "$work" \
+    --cwd "$cwd" --checkout "$TREE" --readonly "$GIT_COMMON" --writable "$WORK" --writable "$work" \
     --m2 "$M2" --timeout "${JVM_BUILD_TIMEOUT:-7200}" -- "$@"
 }
 
@@ -231,19 +232,37 @@ if [[ -n "$BASE" && "$BASE" != "--full" ]]; then
   require_base "$BASE" "$CHECKOUT"
 fi
 
+# The pass lists and builds a worktree of HEAD_SHA under WORK, never the
+# checkout itself. Every source compiles from scratch there, so each payload a
+# scan finds is this pass's output: a reused checkout's target/ keeps the
+# payloads of an earlier build, which a build that emits none for a file (the
+# plugin removed, an incremental compile that skipped it) would leave behind to
+# be published at this commit. The checkout keeps its tracked files, its local
+# edits and its build output: the harness deletes nothing in it.
+if ! git -C "$CHECKOUT" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
+  echo "jvm harness: commit $HEAD_SHA is not in $CHECKOUT" >&2
+  exit 2
+fi
+TREE="$WORK/tree"
+env -u LOOM_API_KEY git -C "$CHECKOUT" "${NO_GC[@]}" worktree add --quiet --detach "$TREE" "$HEAD_SHA"
+on_exit "git -C $(printf '%q' "$CHECKOUT") worktree remove --force $(printf '%q' "$TREE") >/dev/null 2>&1"
+# The worktree's metadata lives in the checkout's repository: a build reads it
+# (a plugin that records the commit) and never writes it.
+GIT_COMMON=$(cd "$CHECKOUT" && cd "$(git rev-parse --git-common-dir)" && pwd)
+
 # A window with no JVM change at all: no module would contribute, and without
 # a batch the watermark never reaches head — each pass would rebuild the root
 # build again. The pass uploads one empty delta (the python tier's
 # mechanism); the worker advances the watermark itself.
 if [[ -n "$BASE" ]]; then
-  (cd "$CHECKOUT" && window_files "$WORK" "$BASE" "$HEAD_SHA" '*.java' '*.scala' 'pom.xml' '**/pom.xml')
+  (cd "$TREE" && window_files "$WORK" "$BASE" "$HEAD_SHA" '*.java' '*.scala' 'pom.xml' '**/pom.xml')
   if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" ]]; then
     echo ">> no jvm changes in $BASE..$HEAD_SHA — advancing watermark via empty delta"
     if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi
     : >"$WORK/index.scip"
     convert_delta --indexed-at "$INDEXED_AT" --index "$WORK/index.scip" --commit "$HEAD_SHA" --base "$BASE" \
       --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt" \
-      --source-root "$CHECKOUT" --producer scip-jvm --delta-version 3
+      --source-root "$TREE" --producer scip-jvm --delta-version 3
     exit 0
   fi
   # A pom can change what the compiler emits from UNCHANGED sources —
@@ -260,9 +279,9 @@ if [[ -n "$BASE" ]]; then
       if [[ "$dir" == "." ]]; then
         # the usual single-module layout: a root pom's compiler settings
         # affect every source, not none
-        git_paths -C "$CHECKOUT" ls-files -z -- '*.java' '*.scala'
+        git_paths -C "$TREE" ls-files -z -- '*.java' '*.scala'
       else
-        git_paths -C "$CHECKOUT" ls-files -z -- "$dir/*.java" "$dir/*.scala"
+        git_paths -C "$TREE" ls-files -z -- "$dir/*.java" "$dir/*.scala"
       fi
     done <"$WORK/changed_poms.txt" >>"$WORK/changed.txt"
     sort -zu "$WORK/changed.txt" -o "$WORK/changed.txt"
@@ -271,7 +290,7 @@ if [[ -n "$BASE" ]]; then
   # nested module that still has its own pom is live. Retire only sources
   # that no surviving pom claims; rebuild the rest so their rows stay exact.
   if grep -qzE '(^|/)pom\.xml$' "$WORK/deleted.txt"; then
-    git_paths -C "$CHECKOUT" ls-files -z -- 'pom.xml' '**/pom.xml' >"$WORK/live_poms.txt"
+    git_paths -C "$TREE" ls-files -z -- 'pom.xml' '**/pom.xml' >"$WORK/live_poms.txt"
     LIVE_MODS=()
     while IFS= read -r -d '' m; do
       LIVE_MODS+=("$(parent_dir "$m")")
@@ -280,9 +299,9 @@ if [[ -n "$BASE" ]]; then
     while IFS= read -r -d '' pom; do
       dir=$(parent_dir "$pom")
       if [[ "$dir" == "." ]]; then
-        git_paths -C "$CHECKOUT" ls-files -z -- '*.java' '*.scala'
+        git_paths -C "$TREE" ls-files -z -- '*.java' '*.scala'
       else
-        git_paths -C "$CHECKOUT" ls-files -z -- "$dir/*.java" "$dir/*.scala"
+        git_paths -C "$TREE" ls-files -z -- "$dir/*.java" "$dir/*.scala"
       fi
     done <"$WORK/deleted_poms.txt" >"$WORK/unclaimed.txt"
     while IFS= read -r -d '' src; do
@@ -316,7 +335,7 @@ if [[ -n "$BASE" ]]; then
     : >"$WORK/index.scip"
     convert_delta --indexed-at "$INDEXED_AT" --index "$WORK/index.scip" --commit "$HEAD_SHA" --base "$BASE" \
       --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt" \
-      --source-root "$CHECKOUT" --producer scip-jvm --delta-version 3
+      --source-root "$TREE" --producer scip-jvm --delta-version 3
     exit 0
   fi
 else
@@ -324,7 +343,7 @@ else
   # a full run emits only the tracked JVM files: scip-java also indexes what
   # javac compiles out of untracked derived sources (target/generated-sources),
   # and those rows would land and never be re-emitted or tombstoned
-  git_paths -C "$CHECKOUT" ls-files -z -- '*.java' '*.scala' >"$WORK/tracked.txt"
+  git_paths -C "$TREE" ls-files -z -- '*.java' '*.scala' >"$WORK/tracked.txt"
   : >"$WORK/deleted.txt" # the stray check reads the same two paths in both modes
   # A full run still retires rows: a Scala module whose plugin was removed
   # emits no payload, and its old compiler rows must not survive the pass.
@@ -335,36 +354,11 @@ fi
 # scip-java build resolves them from there, not from the reactor), and the
 # .semanticdb files wherever a pom declares the plugin. A tree without JVM
 # sources skips it — no module below has anything to index either.
-git_paths -C "$CHECKOUT" ls-files -z -- '*.java' '*.scala' >"$WORK/jvm_files.txt"
+git_paths -C "$TREE" ls-files -z -- '*.java' '*.scala' >"$WORK/jvm_files.txt"
 jvm_files=$(path_count "$WORK/jvm_files.txt")
 ROOT_BUILD_OK=1
 if ((jvm_files > 0)); then
-  # A reused checkout keeps target/ from the previous pass. If the plugin
-  # was removed, a successful build emits no payload but the stale files
-  # would still be converted and published at the new commit. Delete them
-  # before the build: everything the scan finds is then fresh output.
-  if ! find "$CHECKOUT" -type d -path '*META-INF/semanticdb' -print0 \
-    >"$WORK/clean-list.txt" 2>"$WORK/clean.log"; then
-    echo "jvm harness: cannot list stale payload directories: $(tail -1 "$WORK/clean.log")" >&2
-    exit 1
-  fi
-  while IFS= read -r -d '' semdir; do
-    rel=${semdir#"$CHECKOUT"/}
-    # Only a build's own output under target/ is stale. A tracked fixture
-    # (or a local edit) that happens to live under META-INF/semanticdb is
-    # user data and must survive.
-    if [[ "$rel" != *"/target/"* && "$rel" != target/* ]]; then
-      continue
-    fi
-    if git_paths -C "$CHECKOUT" ls-files -z -- "$rel/" | grep -qz .; then
-      continue
-    fi
-    if ! rm -rf -- "$semdir" 2>>"$WORK/clean.log"; then
-      echo "jvm harness: cannot remove stale payload $rel — refusing to publish stale output" >&2
-      exit 1
-    fi
-  done <"$WORK/clean-list.txt"
-  if ! run_build "$CHECKOUT" "$WORK" "$MAVEN" -B -ntp install -DskipTests \
+  if ! run_build "$TREE" "$WORK" "$MAVEN" -B -ntp install -DskipTests \
     >"$WORK/mvn.log" 2>&1; then
     echo "skip jvm: mvn failed: $(tail -1 "$WORK/mvn.log")" >&2
     ROOT_BUILD_OK=0
@@ -377,7 +371,7 @@ if [[ -n "${MODULES:-}" ]]; then
   mapfile -t DIRS <<<"$MODULES"
 else
   mapfile -d '' -t DIRS < <(
-    git_paths -C "$CHECKOUT" ls-files -z -- '**/pom.xml' 'pom.xml' \
+    git_paths -C "$TREE" ls-files -z -- '**/pom.xml' 'pom.xml' \
       | while IFS= read -r -d '' m; do printf '%s\0' "$(parent_dir "$m")"; done | sort -zu
   )
 fi
@@ -414,7 +408,7 @@ module_sources() {
       fi
     done
     if ((skip == 0)); then printf '%s\0' "$src"; fi
-  done < <(git_paths -C "$CHECKOUT" ls-files -z -- "${specs[@]}")
+  done < <(git_paths -C "$TREE" ls-files -z -- "${specs[@]}")
 }
 
 build_module() {
@@ -442,8 +436,8 @@ build_module() {
     scala_specs=("$dir/*.scala")
   fi
   local n_java n_scala
-  n_java=$(git_paths -C "$CHECKOUT" ls-files -z -- "${java_specs[@]}" "${excludes[@]}" | tr -cd '\0' | wc -c)
-  n_scala=$(git_paths -C "$CHECKOUT" ls-files -z -- "${scala_specs[@]}" "${excludes[@]}" | tr -cd '\0' | wc -c)
+  n_java=$(git_paths -C "$TREE" ls-files -z -- "${java_specs[@]}" "${excludes[@]}" | tr -cd '\0' | wc -c)
+  n_scala=$(git_paths -C "$TREE" ls-files -z -- "${scala_specs[@]}" "${excludes[@]}" | tr -cd '\0' | wc -c)
   if ((n_java == 0 && n_scala == 0)); then
     echo "skip $dir (no JVM sources)"
     return 0
@@ -453,11 +447,11 @@ build_module() {
   # never sees the writer token. Exiting 0 without an index is a Scala-only
   # module's norm; a module with Java sources and no index is a failure.
   if ((n_java > 0)); then
-    if run_build "$CHECKOUT/$dir" "$work" "$SCIP_JAVA" index --build-tool=Maven \
+    if run_build "$TREE/$dir" "$work" "$SCIP_JAVA" index --build-tool=Maven \
       --output "$work/mod.scip" >"$work/scip-java.log" 2>&1 \
       && [[ -e "$work/mod.scip" ]]; then
       if ! "$PYTHON" "$HARNESS_DIR/semanticdb_to_scip.py" \
-        --sourceroot "$CHECKOUT" --out "$INDEX" --merge-from "$work/mod.scip" \
+        --sourceroot "$TREE" --out "$INDEX" --merge-from "$work/mod.scip" \
         --prefix "$prefix" >"$work/merge.log" 2>&1; then
         echo "fail $dir: index merge failed: $(tail -1 "$work/merge.log")" >&2
         FAIL=1
@@ -470,9 +464,9 @@ build_module() {
     fi
   fi
   if ((n_scala > 0 && n_java == 0 && ROOT_BUILD_OK == 0)); then
-    # the root build is this module's only payload producer, and it failed —
-    # whatever sits in target may be stale from an earlier compile (found or
-    # not). Failing holds the watermark; the next pass retries the window.
+    # the root build is this module's only payload producer, and it failed:
+    # the payloads it left, if any, cover part of the module. Failing holds
+    # the watermark; the next pass retries the window.
     echo "fail $dir: the root build failed and this Scala-only module's payloads cannot be refreshed" >&2
     FAIL=1
     return 0
@@ -494,7 +488,7 @@ try:
     print((g or "jvm") + ":" + (a or "index"), v)
 except Exception:  # a malformed pom must not kill the module: the fallback stands
     print("jvm:index", "0.0.0")
-' "$CHECKOUT/$dir/pom.xml" 2>/dev/null || true)
+' "$TREE/$dir/pom.xml" 2>/dev/null || true)
   [[ -n "$coord" ]] || coord="jvm:index 0.0.0"
   read -r pkg ver <<<"$coord"
   # The Scala documents join the module's scip-java ones in the pass index
@@ -507,11 +501,11 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
   done < <(
     # Only a build's own target/ output is a payload. A tracked fixture
     # under META-INF/semanticdb is repository data, not compiler output.
-    cd "$CHECKOUT/$dir" && find . -type d -path '*META-INF/semanticdb' -print0 | sort -z \
+    cd "$TREE/$dir" && find . -type d -path '*META-INF/semanticdb' -print0 | sort -z \
       | grep -zE '(^|/)target/' \
       | while IFS= read -r -d '' cand; do
         skip=0
-        # `find` starts in $CHECKOUT/$dir, so $cand is relative to that
+        # `find` starts in $TREE/$dir, so $cand is relative to that
         # module; DIRS entries are repository-relative. A child module's
         # directory relative to this module is the DIRS entry with the
         # current module's prefix removed.
@@ -538,10 +532,10 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
     # beside fresh output. Skip each tracked payload file; convert the rest.
     local -a excludes=()
     while IFS= read -r -d '' tracked_file; do
-      excludes+=(--exclude "$tracked_file")
-    done < <(git_paths -C "$CHECKOUT" ls-files -z -- "$dir/${semdir#./}/")
-    if ! (cd "$CHECKOUT/$dir" && "$PYTHON" "$HARNESS_DIR/semanticdb_to_scip.py" \
-      --sourceroot "$CHECKOUT" --semanticdb-dir "$semdir" \
+      excludes+=(--exclude "$TREE/$tracked_file")
+    done < <(git_paths -C "$TREE" ls-files -z -- "$dir/${semdir#./}/")
+    if ! (cd "$TREE/$dir" && "$PYTHON" "$HARNESS_DIR/semanticdb_to_scip.py" \
+      --sourceroot "$TREE" --semanticdb-dir "$semdir" \
       --package-name "$pkg" --package-version "$ver" \
       --out "$INDEX" --prefix "$prefix" "${excludes[@]}" \
       >"$work/converter.log" 2>&1); then
@@ -560,11 +554,11 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
   if ((n_scala > 0)); then
     : >"$work/emitted.txt"
     for semdir in "${semdirs[@]}"; do
-      (cd "$CHECKOUT/$dir" && find "$semdir" -name '*.semanticdb' -print0) 2>/dev/null \
+      (cd "$TREE/$dir" && find "$semdir" -name '*.semanticdb' -print0) 2>/dev/null \
         | while IFS= read -r -d '' f; do
           # A tracked payload was excluded from conversion, so it is not
           # "emitted" either: its source's old row must still retire.
-          if git -C "$CHECKOUT" ls-files --error-unmatch -- "${dir:+$dir/}${f#./}" >/dev/null 2>&1; then
+          if git -C "$TREE" ls-files --error-unmatch -- "${dir:+$dir/}${f#./}" >/dev/null 2>&1; then
             continue
           fi
           rel=${f#*META-INF/semanticdb/}
@@ -630,4 +624,4 @@ fi
 
 # upload mode addresses the entry the watermark was read for (ORG / NS)
 convert_delta --indexed-at "$INDEXED_AT" --index "$INDEX" --commit "$HEAD_SHA" ${BASE:+--base "$BASE"} \
-  "${CHANGED_ARGS[@]}" --source-root "$CHECKOUT" --producer scip-jvm --delta-version 3
+  "${CHANGED_ARGS[@]}" --source-root "$TREE" --producer scip-jvm --delta-version 3

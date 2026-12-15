@@ -90,7 +90,9 @@ def test_a_failed_build_reports_its_diagnostic(tmp_path: Path) -> None:
     assert "cannot resolve sibling artifact" in done.stderr
 
 
-def _module_args(tmp_path: Path, maven_opts: str) -> list[str]:
+def _module_args(
+    tmp_path: Path, maven_opts: str, *extra: str, mounts: str = "writable"
+) -> list[str]:
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     (checkout / ".git").mkdir()
@@ -129,13 +131,14 @@ def _module_args(tmp_path: Path, maven_opts: str) -> list[str]:
                 str(work),
                 "--m2",
                 str(work / "m2"),
+                *extra,
                 "--",
                 "true",
             ],
         ),
     ):
         assert _jvm_build.main() == 0
-    return [str(p) for p in captured.get("writable", [])]
+    return [str(p) for p in captured.get(mounts, [])]
 
 
 def test_the_operator_maven_cache_is_mounted_in_the_sandbox(tmp_path: Path) -> None:
@@ -148,6 +151,18 @@ def test_the_operator_maven_cache_is_mounted_in_the_sandbox(tmp_path: Path) -> N
 def test_the_pass_cache_is_mounted_when_no_operator_override(tmp_path: Path) -> None:
     paths = _module_args(tmp_path, "")
     assert str(tmp_path / "work" / "m2") in paths
+
+
+def test_the_repository_a_worktree_names_is_mounted_read_only(tmp_path: Path) -> None:
+    """The harness builds a worktree whose `.git` names the checkout's repository: the
+    build reads it and never writes it."""
+    repo = tmp_path / "checkout-repo.git"
+    readonly = _module_args(tmp_path, "", "--readonly", str(repo), mounts="readonly")
+    assert str(repo) in readonly
+    assert str(tmp_path / "checkout" / ".git") in readonly
+    again = tmp_path / "again"
+    again.mkdir()
+    assert str(repo) not in _module_args(again, "", "--readonly", str(repo))
 
 
 def test_a_first_time_operator_cache_is_created_before_the_bind(tmp_path: Path) -> None:

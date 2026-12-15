@@ -283,6 +283,15 @@ puts sibling artifacts in the local repository where a module's own build
 resolves them. mvn, scip-java and the git checkout never see
 `LOOM_API_KEY` — the writer credential stays with the uploader.
 
+Every build runs in a worktree of the indexed commit under the pass's temp
+directory (`git worktree add --detach`), removed when the pass ends. Each
+source compiles from scratch there, so every payload a scan finds is this
+pass's output; a reused checkout's `target/` would keep payloads an earlier
+build wrote, which a build that emits none for a file (the plugin removed, an
+incremental compile that skipped it) would leave to be published. The checkout
+is neither written nor cleaned: its tracked files, local edits and build output
+stay as they are. A `DELTA_OUT` run needs `<head>` in the checkout.
+
 The Scala route rides the same build: wherever a pom declares the
 [semanticdb-scalac](https://scalameta.org/docs/semanticdb/guide.html)
 compiler plugin, the build emits `.semanticdb` files under
@@ -348,9 +357,9 @@ it as the C++ tier's. The path lists are NUL-separated, as every harness's are
 A module's producer failure (scip-java nonzero, a merge failure) fails the
 pass BEFORE anything uploads — nothing advances, the next pass retries the
 whole window. The root `mvn install` failing fails a Scala-only module
-unconditionally: the root build is its only payload producer, and whatever
-sits in target may be stale from an earlier compile — a mixed module's
-payloads come from scip-java's own build. A module without semanticdb
+unconditionally: the root build is its only payload producer, and the payloads
+it left, if any, cover part of the module — a mixed module's payloads come
+from scip-java's own build. A module without semanticdb
 payloads after a successful build simply indexes Java-only (the plugin is
 not declared). A window of deletions only emits the tombstones without a
 rebuild; a window with no JVM change at all uploads one empty delta so the

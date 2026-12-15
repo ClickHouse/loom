@@ -241,7 +241,7 @@ def test_a_scala_pass_logs_no_line_per_payload_or_source(scala_repos) -> None:
 
 def test_delta_out_mode_converts_without_uploading(repos) -> None:
     delta = Path(str(repos["calls"])).parent / "delta.json"
-    done = _script(repos, str(repos["checkout"]), "--full", str(repos["c2"]), DELTA_OUT=str(delta))
+    done = _script(repos, str(repos["checkout"]), "--full", str(repos["c1"]), DELTA_OUT=str(delta))
     done.check_returncode()
     calls = Path(str(repos["calls"])).read_text()
     assert f"--dry-run {delta}" in calls  # one delta for the whole pass
@@ -850,7 +850,7 @@ def test_offline_mode_allows_a_partial_module_selection(repos) -> None:
         r,
         str(r["checkout"]),
         "--full",
-        str(r["c2"]),
+        str(r["c1"]),
         DELTA_OUT=str(delta),
         MODULES=".",
     )
@@ -1496,8 +1496,10 @@ def test_a_sandbox_requirement_from_a_settings_file_reaches_the_build_job(tmp_pa
 
 def test_a_successful_build_does_not_publish_a_stale_payload(tmp_path: Path) -> None:
     """On a reused checkout, removing the semanticdb plugin leaves its old
-    output on disk. A successful build that emits no fresh payload must not
-    convert those stale documents; the sources' old rows are retired."""
+    output on disk. A successful build that emits no fresh payload converts
+    none of it, and the source's old rows are retired: the pass builds a
+    worktree of the commit, which holds no earlier output, and leaves the
+    checkout's own output where it is."""
     work = tmp_path / "stale-work"
     work.mkdir()
     _git(work, "init", "-q", "-b", "main")
@@ -1511,7 +1513,6 @@ def test_a_successful_build_does_not_publish_a_stale_payload(tmp_path: Path) -> 
     (stale / "A.scala.semanticdb").write_bytes(b"stale payload from the previous pass")
     bins = tmp_path / "bin"
     bins.mkdir()
-    # a successful root build that emits NO payload of its own
     # a successful root build that emits NO payload of its own
     quiet_mvn = """#!/usr/bin/env bash
 echo "mvn $*" >>"$(dirname "$0")/../calls"
@@ -1539,8 +1540,9 @@ echo "mvn $*" >>"$(dirname "$0")/../calls"
     )
     assert done.returncode == 0, done.stderr
     text = calls.read_text()
-    assert "semanticdb_to_scip.py" not in text  # the stale payload was purged
+    assert "semanticdb_to_scip.py" not in text  # no payload was found to convert
     assert "deleted A.scala" in text  # its old compiler rows are retired
+    assert (stale / "A.scala.semanticdb").read_bytes() == b"stale payload from the previous pass"
 
 
 def _payload_work(tmp_path: Path, name: str, scala_files: dict[str, str]):
@@ -1570,18 +1572,23 @@ def _bins(tmp_path: Path, mvn_body: str | None = None) -> Path:
     return bins
 
 
-def test_cleanup_keeps_a_tracked_fixture_but_purges_stale_target_output(tmp_path: Path) -> None:
-    """Cleanup is limited to a build's own target/ output: a tracked
-    SemanticDB fixture (or a local edit) must survive, while stale generated
-    output from a previous pass must not be published."""
+def test_a_pass_deletes_nothing_in_the_checkout(tmp_path: Path) -> None:
+    """A reused checkout holds tracked SemanticDB fixtures under target/ (enough of
+    them that a tracked-file listing cut short by a reader that stops at the first
+    line would read as "untracked") and an earlier build's output beside them. The
+    pass deletes and writes neither: the build runs in a worktree of the commit,
+    the tracked fixtures are excluded from the conversion file by file, the earlier
+    output is never converted, and the source no fresh payload names is retired."""
     work = _payload_work(tmp_path, "clean-work", {"A.scala": "object A {}\n"})
-    tracked = work / "fixtures" / "META-INF" / "semanticdb" / "keep.scala.semanticdb"
-    tracked.parent.mkdir(parents=True)
-    tracked.write_bytes(b"tracked fixture")
-    _git(work, "add", "-A")
-    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fixture")
+    fixtures = work / "target" / "classes" / "META-INF" / "semanticdb" / "fixtures"
+    fixtures.mkdir(parents=True)
+    for n in range(3000):
+        (
+            fixtures / f"fixture-{n:05d}-with-a-long-name-to-fill-the-pipe.scala.semanticdb"
+        ).write_bytes(b"tracked fixture")
+    _git(work, "add", "-f", "target")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fixtures")
     stale = work / "target" / "classes" / "META-INF" / "semanticdb" / "A.scala.semanticdb"
-    stale.parent.mkdir(parents=True)
     stale.write_bytes(b"stale output")
     head = _git(work, "rev-parse", "HEAD")
     bins = _bins(tmp_path, '#!/usr/bin/env bash\necho "mvn $*" >>"$(dirname "$0")/../calls"\n')
@@ -1600,9 +1607,14 @@ def test_cleanup_keeps_a_tracked_fixture_but_purges_stale_target_output(tmp_path
         text=True,
     )
     assert done.returncode == 0, done.stderr
-    assert tracked.is_file(), "a tracked fixture was deleted"
-    assert not stale.exists(), "stale target output survived"
-    assert "semanticdb_to_scip.py" not in calls.read_text()
+    assert _git(work, "status", "--porcelain", "--untracked-files=no") == ""
+    assert len(list(fixtures.iterdir())) == 3000
+    assert stale.read_bytes() == b"stale output"
+    text = calls.read_text()
+    assert text.count("--exclude ") == 3000  # each tracked fixture, by its path in the tree
+    assert "deleted A.scala" in text
+    # the worktree is gone with the pass
+    assert _git(work, "worktree", "list", "--porcelain").count("worktree ") == 1
 
 
 def test_a_parent_without_payload_does_not_retire_a_live_childs_scala(tmp_path: Path) -> None:
@@ -1779,7 +1791,7 @@ echo "mvn $*" >>"$(dirname "$0")/../calls"
     assert tracked.is_file(), "the tracked fixture was deleted"
     text = calls.read_text()
     # the tracked file is excluded by file (not the whole directory)
-    assert "--exclude target/classes/META-INF/semanticdb/A.scala.semanticdb" in text
+    assert "/tree/target/classes/META-INF/semanticdb/A.scala.semanticdb" in text  # --exclude
     assert "deleted A.scala" in text  # the source's old row is retired
 
 
