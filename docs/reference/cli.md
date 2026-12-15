@@ -64,8 +64,9 @@ Commands fall into two kinds:
     number of calls that carried it,
     `not applied by the server: <field>, ... (in <n> calls)` or
     `degraded: <entry> (in <n> calls)`, the highest number of calls first and then by text,
-    at most 20 lines and then `and <n> more distinct notes not shown`; the `dry run:` line
-    a dry run closes with follows them.
+    at most 20 lines and then `and <n> more distinct notes not shown`;
+    `dry run: nothing was written; re-run with --apply to write`, where a dry run ends with
+    it, follows them.
 
   For an agent (`LOOM_CLIENT_ID` with a workload token) they use only `--token` or
   `LOOM_API_KEY`, never a saved token or a `loom login` session, and refuse (exit 2) without

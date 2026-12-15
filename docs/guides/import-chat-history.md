@@ -135,11 +135,11 @@ recorded and carries `source_class` `imported`, the client id in `metadata.sourc
 run's batch id in `metadata.import_batch`. A second run writes only the turns that are
 new. While a scan or the off-the-record check runs longer than two seconds, a terminal
 shows one status line on standard error, cleared before any other line; a pipe or a file
-gets none. A run whose answers name fields the server did not apply, or a part it could
-not read, ends with one line for each distinct list of fields and one for each part on
-standard error, with the number of calls that carried it:
+gets none. A run or a dry run whose answers name fields the server did not apply, or a
+part it could not read, prints after its output, on standard error, one line for each
+distinct list of fields and one for each part, with the number of calls that carried it:
 `not applied by the server: <field>, ... (in <n> calls)` or
-`degraded: <entry> (in <n> calls)`.
+`degraded: <entry> (in <n> calls)`. A dry run's `dry run:` line follows them.
 
 A Claude Code or Codex session that the plugin already recorded in the target namespace
 is skipped whole, with `skipped: already recorded in <namespace> by another agent, such
