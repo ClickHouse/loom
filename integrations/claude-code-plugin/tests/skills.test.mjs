@@ -39,7 +39,7 @@ test("the loom-code skill stays short and names the MCP tools; the tables live i
   // loom_code_symbol call, and Claude Code pays it on invocation too. The file
   // is about 5,300 chars and 87 lines (about 1,330 tokens), of which the section
   // on other runs is about 1,130 chars and the rows for code.why, review briefs
-  // and catch-up about 420. Keep the short form short.
+  // and catch-up about 430. Keep the short form short.
   assert.ok(skill.length <= 5300, `SKILL.md is ${skill.length} chars`);
   assert.ok(skill.split("\n").length <= 88, "SKILL.md is over 88 lines");
   for (const tool of [
@@ -60,17 +60,22 @@ test("the loom-code skill stays short and names the MCP tools; the tables live i
 });
 
 test("the loom-code skill routes why a line exists, PR review evidence and catch-up through loom_op", () => {
-  const row = (op) => skill.split("\n").find((line) => line.includes(`| \`${op}\` via \`loom_op\``)) ?? "";
+  const row = (op) => skill.split("\n").find((line) => line.includes(`| \`${op}\` through \`loom_op\``)) ?? "";
   assert.match(row("code.why"), /`path`, `start_line`, `end_line`/);
   // An answer with no run names none the caller can read, not that none exists.
   assert.match(row("code.why"), /no run you can read is linked, not that none exists/);
   assert.match(row("code.review_brief"), /`pr_number`; `open: true` while open/);
   // An agent's catch-up must not move the person's position.
   assert.match(row("code.catch_up"), /`remember: true` only if the person asks/);
+  // The pointer to reference.md names these rows, so an agent opens it for them.
+  assert.match(skill, /why, review briefs, catch-up\)/);
   const reference = fs.readFileSync(path.join(here, "..", "skills", "loom-code", "reference.md"), "utf8");
+  const referenceRow = (op) => reference.split("\n").find((line) => line.includes(`| \`${op}\` with`)) ?? "";
   for (const op of ["code.why", "code.review_brief", "code.catch_up"]) {
-    assert.ok(reference.includes(`| \`${op}\` with`), `reference.md has a row for ${op}`);
+    assert.ok(referenceRow(op), `reference.md has a row for ${op}`);
   }
+  // Marking the area as read ends at the read's list, so a PR merged after it stays unread.
+  assert.match(referenceRow("code.catch_up"), /`until` set to the read's `until_at`, and `remember: true`/);
 });
 
 test("every plugin skill's SKILL.md stays under the size a host reads whole; long ones carry a reference.md", () => {
