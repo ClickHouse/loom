@@ -9,11 +9,11 @@ embedding space: search keeps serving it, and a pass rewrites it under the serve
 space's key. A pass calibrates the first configured namespace that has no row naming the
 served space and has finished embedding under it: its first index is built, no stub is
 left to embed, and one live chunk carries a vector under the served label. Only when no
-namespace needs a row, it takes the first whose row is recorded as taken from the fixed
-corpus before its chunks reached the running chunk-stage stamp, so a release that moves
-that stamp queues no namespace ahead of one with no row. A row written before its probe
-source was recorded is kept. Only one namespace is calibrated a pass, so the cost stays
-bounded.
+namespace without such a row is ready, it takes the first whose row is recorded as taken
+from the fixed corpus before its chunks reached the running chunk-stage stamp, so a
+release that moves that stamp queues no namespace ahead of a ready one with no row. A
+row written before its probe source was recorded is kept. Only one namespace is
+calibrated a pass, so the cost stays bounded.
 
 The predicate is stateless, so a restart or a second replica repeats nothing: the
 namespace's row, once written, answers it. The one thing a process remembers is which
@@ -145,7 +145,7 @@ async def _run(result: CodeCalibrationResult) -> None:
 
     def candidates() -> Any:
         yield from ((c, False) for c in configured_repos())
-        # Only when no namespace needs a row: an outgrown fixed-corpus row.
+        # Only when no namespace without a row is ready: an outgrown fixed-corpus row.
         yield from ((c, True) for c in current)
 
     for cfg, outgrown in candidates():

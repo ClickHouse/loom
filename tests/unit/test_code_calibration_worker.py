@@ -55,15 +55,17 @@ def _stored(model: str) -> str:
 
 
 class _CH:
-    """`loom.namespace_calibration_result`: the `embedder_model` each namespace's row stores."""
+    """`loom.namespace_calibration_result`: the `embedder_model` each namespace's row
+    stores, and the namespaces whose row was read, in order."""
 
     def __init__(self, rows: dict[str, str]) -> None:
         self.rows = rows
         self.reads: list[str] = []
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
-        self.reads.append(str((params or {})["ns"]))
-        model = self.rows.get(self.reads[-1])
+        ns = str((params or {})["ns"])
+        self.reads.append(ns)
+        model = self.rows.get(ns)
         if model is None:
             return None
         return {
@@ -284,6 +286,15 @@ async def test_a_namespace_with_no_row_is_calibrated_before_an_outgrown_fixture_
     result = await _pass()
     assert world.calibrated == ["fixture"], "with no namespace missing a row, it is taken"
     assert result.checked == 2 and ch.reads == ["fixture", "new"], "each row is read once"
+    world.calibrated.clear()
+    _namespaces(
+        monkeypatch,
+        {"new": (3, 5), "fixture": (0, 5)},
+        {"fixture": _stored(SERVED)},
+        index_state={"fixture": outgrown},
+    )
+    await _pass()
+    assert world.calibrated == ["fixture"], "a no-row namespace still embedding holds nothing back"
 
 
 async def test_an_outgrown_fixture_row_in_a_gated_namespace_is_left_alone(
