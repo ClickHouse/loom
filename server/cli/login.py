@@ -1,6 +1,6 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | history | corrections | reports | worklist | holds | memory |
-namespace | instructions | repo-group | docs | agent-use | rename-plan | suites |
+copy-rule | proposals | review | history | corrections | reports | worklist | holds |
+memory | namespace | instructions | repo-group | docs | agent-use | rename-plan | suites |
 definitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why |
 catch-up | questions`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
