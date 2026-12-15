@@ -351,9 +351,10 @@ async def test_a_link_with_no_key_is_judged_by_its_value_read_by_id(ch: Any, mon
 
 
 async def _facts_of(ch: Any, org: str, obj: str) -> list[tuple[Any, ...]]:
-    """How each stored observation of `alice lives_in <obj>` stands."""
+    """How each stored observation of `alice lives_in <obj>` stands, and who wrote it."""
     rows = await ch.query_all(
-        "SELECT valid_from, valid_to, invalid_at, seen_at, last_seen FROM loom.entity_triples "
+        "SELECT valid_from, valid_to, invalid_at, seen_at, last_seen, confidence, adapter_name"
+        " FROM loom.entity_triples "
         "WHERE org = {org:String} AND namespace = {ns:String} AND object = {o:String} "
         "ORDER BY seen_at SETTINGS select_sequential_consistency = 1",
         params={"org": org, "ns": NS, "o": obj},
@@ -404,6 +405,7 @@ async def test_a_superseded_value_stays_superseded_under_its_rederived_name(
     assert old and all(valid_to is not None for _, valid_to, *_ in old)
     assert {o for _, _, o in await _triples(ch, org)} == {"porto", "london"}
     # Closed as the old row was, and seen when it was: London is still the value seen last.
+    # Its extractor still owns it, so expiring that extractor's triples removes it.
     assert await _facts_of(ch, org, "porto") == old
 
 

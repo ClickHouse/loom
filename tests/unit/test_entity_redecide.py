@@ -271,7 +271,15 @@ def test_a_link_whose_value_no_stored_version_holds_is_counted_and_left() -> Non
 def _stored(start: Any, seen: datetime, end: Any = None, **more: Any) -> dict[str, Any]:
     """A stored aggregate row as `observations` reads it."""
     last = seen.replace(microsecond=0)
-    stood = {"invalid_at": None, "closed_by": "", "co_occur": 1, "restore_id": "", **more}
+    stood = {
+        "invalid_at": None,
+        "closed_by": "",
+        "co_occur": 1,
+        "restore_id": "",
+        "confidence": 0.75,
+        "adapter_name": "extractor-model",
+        **more,
+    }
     return {"valid_from": start, "valid_to": end, "seen": seen, "last_seen": last, **stood}
 
 
@@ -292,6 +300,10 @@ def test_a_rederived_fact_stands_as_the_old_one_did_for_its_value() -> None:
     assert fact["object"] == "acme labs"
     assert (fact["valid_from"], fact["valid_to"], fact["invalid_at"]) == (None, closed, closed)
     assert (fact["seen_at"], fact["last_seen"]) == (own["seen"], own["last_seen"])
+    # The extractor that wrote the old row still owns it, its key link too.
+    (key_link,) = page.memories
+    for row in (fact, key_link):
+        assert (row["adapter_name"], row["confidence"]) == ("extractor-model", 0.75)
 
     edge = _stored(None, WRITTEN.replace(microsecond=0), closed, closed_by="c1")
     pairs = {("acme corp", "alice"): [edge]}
@@ -931,9 +943,13 @@ def _registry(monkeypatch):
     async def changed(seq: int, at: datetime) -> list[str]:
         return []
 
+    async def no_summary(ch: Any, *, org: str, namespace: str) -> None:
+        return None
+
     monkeypatch.setattr(org_registry, "work_refused", refused)
     monkeypatch.setattr(org_registry, "changed_since", changed)
     monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
+    monkeypatch.setattr(app.identity_store, "pass_summary", no_summary)
 
 
 def _fleet(monkeypatch, *, at: bool = True, mutations: tuple[int, str] = (0, "")) -> None:
@@ -1143,6 +1159,61 @@ async def test_the_walk_runs_each_step_over_every_namespace_then_catches_up(monk
     end = caught.cursor
     assert (end.catch_at, end.org) == ("", "")
     assert end.orgs_at > at.orgs_at and not end.may_visit("c")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_registry")
+async def test_a_walk_started_over_writes_nothing_where_it_swept(monkeypatch) -> None:
+    # Fails when a walk that starts again with no cursor (its status rows expired) repairs
+    # or sweeps a namespace it swept, which writes its summary back to pending and resets
+    # its repair counts.
+    swept = replace(
+        _decision("pass_summary", ""), reason=Summary(5, 1, 2, 3, 4, "2026-01-02T00:00:00").text()
+    )
+    summaries = {
+        ("a", "1"): swept,
+        ("b", "1"): replace(swept, reason=Summary(5, 1, 2).text()),  # repaired, not swept
+    }
+    done: list[tuple[str, str, str]] = []
+
+    async def next_namespace(
+        ch: Any, *, org: str, namespace: str, refused: Any, within_org: bool = False
+    ) -> tuple[str, str] | None:
+        later = [space for space in (*summaries, ("c", "1")) if space > (org, namespace)]
+        return later[0] if later else None
+
+    async def pass_summary(ch: Any, *, org: str, namespace: str) -> DecisionRow | None:
+        return summaries.get((org, namespace))
+
+    async def clock(ch: Any) -> int:
+        return 9
+
+    async def count(ch: Any) -> int:
+        return 3
+
+    def step(name: str) -> Any:
+        async def run(self: Any, org: str, namespace: str) -> None:
+            done.append((name, org, namespace))
+
+        return run
+
+    _fleet(monkeypatch)
+    monkeypatch.setattr(app.identity_store, "next_namespace", next_namespace)
+    monkeypatch.setattr(app.identity_store, "namespace_count", count)
+    monkeypatch.setattr(app.identity_store, "pass_summary", pass_summary)
+    monkeypatch.setattr(app.repair, "clock_ns", clock)
+    for name in ("keys", "repair", "sweep"):
+        monkeypatch.setattr(app._Pass, f"_{name}", step(name))
+
+    walked = await app.run(None, Cursor(), deadline=time.monotonic() + 900)
+    assert done == [
+        ("keys", "b", "1"),
+        ("keys", "c", "1"),
+        ("repair", "c", "1"),
+        ("sweep", "b", "1"),
+        ("sweep", "c", "1"),
+    ]
+    assert walked.cursor.walked
 
 
 @pytest.mark.asyncio

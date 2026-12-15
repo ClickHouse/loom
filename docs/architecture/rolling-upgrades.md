@@ -5773,7 +5773,8 @@ full stop covers it.
      rule 290 or later reads the flattened and variant map rows and the re-derived links
      as N does, and every build reads past the `upgrade_separated` entries; an older build
      can re-point a map row the pass healed, and the pass, which runs once, does not heal
-     it again.
+     it again: a walk that starts over once its cursor expires with the status rows, as
+     after a rollback longer than their retention, passes every namespace it has swept.
 
 ## What checks them
 

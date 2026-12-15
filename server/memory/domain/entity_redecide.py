@@ -36,8 +36,7 @@ LINK_PAGE_IDS: Final = 200
 MAX_PASS_S: Final = 900.0
 # not a setting: what a pass keeps before its deadline beyond the flush bound
 FLUSH_MARGIN_S: Final = 60.0
-# The longest cursor the status row keeps (`pass_context.MAX_CURSOR`).
-# not a setting: the width the status row stores
+# not a setting: the width the status row stores (`pass_context.MAX_CURSOR`)
 MAX_CURSOR: Final = 512
 
 _COMPACT = (",", ":")

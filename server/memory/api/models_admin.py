@@ -389,9 +389,10 @@ class UserCorrectionRate(BaseModel):
 class MemoryHealthIdentity(BaseModel):
     """Where the one-time identity pass stands in the namespace, and what it changed."""
 
-    # `swept` once the pass has swept the namespace; `pending` while it will still reach
-    # it; `not_needed` when it never will: the namespace held no names when the pass
-    # passed it, or was created after.
+    # `swept` once the pass has swept the namespace. `pending` until then while it has
+    # repaired the namespace, its walk over every namespace has not ended, or a
+    # catch-up in hand has not passed the namespace's org. `not_needed` otherwise: the
+    # walk has ended and no catch-up in hand can still reach the namespace's org.
     pass_state: Literal["pending", "swept", "not_needed"]
     # Joins the identifier gate refuses that the pass cut, each with an entry.
     healed: int | None = None

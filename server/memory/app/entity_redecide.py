@@ -76,7 +76,7 @@ log = logging.getLogger(__name__)
 KEYS_MIGRATION: Final = 240
 # The source class of the rows the pass writes in `loom.entity_decisions`.
 _SOURCE_CLASS: Final = "derived"
-# The adapter name of the triples the repair re-derives.
+# The adapter of a re-derived triple whose old fact holds no row: the pass wrote it.
 _ADAPTER: Final = "entity_redecide"
 # not a setting: what a flush statement leaves of the pass deadline
 _FLUSH_TAIL_S: Final = 30.0
@@ -286,8 +286,8 @@ class _Pass:
     async def _steps(
         self, *, skipped: Collection[str] = frozenset(), within_org: bool = False
     ) -> None:
-        """Run the steps from the cursor's on: over every namespace of the deployment
-        but `skipped`'s, or `within_org` over the cursor org's namespaces not yet swept.
+        """Run the steps from the cursor's on over the namespaces not yet swept: of the
+        deployment but `skipped`'s orgs, or `within_org` of the cursor's org.
         The repair step's end flushes what it holds and ends the pass, so no sweep runs
         with deletes pending."""
         first = STEPS.index(self.cursor.step)
@@ -304,7 +304,7 @@ class _Pass:
         while True:
             at = self.cursor
             if at.namespace:
-                if await self._visits(step, at.org, at.namespace, skipped, within_org):
+                if await self._visits(step, at.org, at.namespace, skipped):
                     pass_context.set_namespace(at.namespace)
                     await run_step(at.org, at.namespace)
             nxt = await self._read(
@@ -322,21 +322,18 @@ class _Pass:
             swept = self.cursor.swept + (1 if at.namespace else 0)
             self._move(_restart(self.cursor, org=nxt[0], namespace=nxt[1], swept=swept))
 
-    async def _visits(
-        self, step: str, org: str, namespace: str, skipped: Collection[str], within_org: bool
-    ) -> bool:
-        """Whether the step acts on the namespace: its org takes work, and in a catch-up
-        the sweep has not passed it. A catch-up's repair skips a namespace with a summary
-        row: its repair finished and the flush covering it returned."""
+    async def _visits(self, step: str, org: str, namespace: str, skipped: Collection[str]) -> bool:
+        """Whether the step acts on the namespace: its org takes work and the sweep has
+        not passed it. The repair skips a namespace with a summary row: its repair
+        finished and the flush covering it returned. So a walk that starts again, as
+        once its cursor expires with the status rows, writes nothing where it swept."""
         if org in skipped or not org_registry.takes_work(org, self.refused):
             if org_registry.gate_shut():
                 raise _End("")  # the gate shut mid-pass: the next pass starts here
             return False
-        if not within_org:
-            return True
         row = await self._read(
             identity_store.pass_summary(self.ch, org=org, namespace=namespace),
-            self._paging_end(True),
+            self._paging_end(step == "repair"),
         )
         if row is None:
             return True
@@ -995,8 +992,9 @@ def _observation(
     """How the old link's fact stands for `value`: of the old fact's write rows `old`
     (no marker), the one the value's write stored, with the start the writer gave it and
     seen nearest the value's first version; else the row the writer would store at that
-    version. Its interval, close, times and weight carry over, so a value a later one
-    superseded stays superseded under its new name."""
+    version, written by the pass. Its interval, close, times and weight carry over, so a
+    value a later one superseded stays superseded under its new name, and a triple's
+    confidence and adapter, so an operator still expires it by its extractor."""
     written = version_time(int(value["version"]))
     start = value.get("valid_at")
     if table is TRIPLES and start is None:
@@ -1013,6 +1011,8 @@ def _observation(
         "last_seen": written.replace(microsecond=0),
         "co_occur": 1,
         "restore_id": "",
+        "confidence": float(value.get("confidence") or 1.0),
+        "adapter_name": _ADAPTER,
     }
 
 
@@ -1060,8 +1060,8 @@ def _add_link(
             "object": o,
             "memory_key": key.memory_key,
             "seen_at": now.replace(microsecond=0),
-            "confidence": float(value.get("confidence") or 1.0),
-            "adapter_name": _ADAPTER,
+            "confidence": float(observed["confidence"]),
+            "adapter_name": str(observed["adapter_name"]),
         }
     )
 
@@ -1075,7 +1075,9 @@ def _fact_row(
     observed: Mapping[str, Any],
 ) -> dict[str, Any]:
     """The aggregate row of the re-derived link `r`, dated, closed, seen and weighed as
-    the stored row `observed` is, and a marker when that row is one."""
+    the stored row `observed` is, and a marker when that row is one. A triple's
+    provenance is judged again: the writer judged the old name, which the text does not
+    name."""
     stood = {
         "valid_from": observed["valid_from"],
         "valid_to": observed["valid_to"],
@@ -1094,8 +1096,8 @@ def _fact_row(
         v,
         o,
         provenance=classify(s, o, normalize(claim_text(str(value["value"])))),
-        confidence=float(value.get("confidence") or 1.0),
-        adapter_name=_ADAPTER,
+        confidence=float(observed["confidence"]),
+        adapter_name=str(observed["adapter_name"]),
         last_seen=observed["last_seen"],
         seen_at=observed["seen"],
         **stood,

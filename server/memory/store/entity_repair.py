@@ -192,18 +192,21 @@ async def observations(
 ) -> dict[tuple[str, ...], list[dict[str, Any]]]:
     """Each aggregate row of the `facts` (a link's names: (entity_a, entity_b), or
     (subject, relation, object)): its interval, the close that ended it, when it was
-    seen (`seen`, to the microsecond for a triple), its weight and the restore whose
-    marker it is ('' for none). A close still queued reads as made."""
+    seen (`seen`, to the microsecond for a triple), its weight, the restore whose marker
+    it is ('' for none) and, for a triple, its confidence and the adapter that wrote it.
+    A close still queued reads as made."""
     names, types = ", ".join(table.fact), ", ".join(["String"] * len(table.fact))
-    closed_by, seen = (
-        ("closed_by", "last_seen") if table is EDGES else ("'' AS closed_by", "seen_at")
+    closed_by, seen, written_by = (
+        ("closed_by", "last_seen", "")
+        if table is EDGES
+        else ("'' AS closed_by", "seen_at", ", confidence, adapter_name")
     )
     found: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     for part in chunks(list(facts)):
         rows = await ch.query_all(
             f"""
             SELECT {names}, valid_from, valid_to, invalid_at, {closed_by}, last_seen,
-                   {seen} AS seen, co_occur, restore_id
+                   {seen} AS seen, co_occur, restore_id{written_by}
             FROM {table.facts}
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND ({names}) IN {{facts:Array(Tuple({types}))}}
@@ -220,10 +223,11 @@ async def type_rows(
     ch: _CHClient, *, org: str, namespace: str, names: Sequence[str], ids: Sequence[str]
 ) -> list[dict[str, Any]]:
     """The type votes the rows `ids` gave the entities `names`, each value named by its
-    `id` and `sha`."""
-    if not names or not ids:
+    `id` and `sha`. The names are bound a slice at a time: nothing bounds their length."""
+    if not ids:
         return []
-    return await ch.query_all(
+    return await query_all_sliced(
+        ch,
         """
         SELECT entity, entity_type, toString(memory_id) AS id, user_id,
                toString(content_sha256) AS sha, agent, session_id, memory_key
@@ -231,7 +235,8 @@ async def type_rows(
         WHERE org = {org:String} AND namespace = {ns:String}
           AND entity IN {names:Array(String)} AND memory_id IN {ids:Array(UUID)}
         """,
-        params={"org": org, "ns": namespace, "names": list(names), "ids": list(ids)},
+        {"org": org, "ns": namespace, "names": list(names), "ids": list(ids)},
+        "names",
     )
 
 

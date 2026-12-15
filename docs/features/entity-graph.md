@@ -573,10 +573,11 @@ The `entity_redecide` worker runs once over every namespace, after every replica
    name it and names exactly one other name of its group is re-derived to that name, with its aggregate and type rows,
    and the old link row is deleted. The text is matched as `entity.decide` matches it when it counts the rows a decision
    cannot separate. Each aggregate row stands as the old name's row did for that memory: its validity, the close that
-   ended it and when it was seen, so a value a later value superseded stays superseded under its new name. A value
-   stated again after that close (an Undo, a restore, or the settle that gives a single-valued relation back the value a
-   live row holds) stays current under its new name: the marker row that stated it again goes to the new name too. A
-   link stays as stored, counted as not re-derived, when its text names no single other name of its group for an
+   ended it and when it was seen, so a value a later value superseded stays superseded under its new name, and for a
+   triple its confidence and adapter, so `facts.expire_by_adapter` still removes it with its extractor's other triples.
+   A value stated again after that close (an Undo, a restore, or the settle that gives a single-valued relation back the
+   value a live row holds) stays current under its new name: the marker row that stated it again goes to the new name
+   too. A link stays as stored, counted as not re-derived, when its text names no single other name of its group for an
    endpoint, when both its ends would become one name, or when no stored version holds its memory's value. A link whose
    ends would become one name is still deleted when another link of the same memory re-derives one of its endpoints: the
    delete takes every row of that memory holding the endpoint, and the memory keeps the other link's replacement.
@@ -589,8 +590,10 @@ The `entity_redecide` worker runs once over every namespace, after every replica
 Reads answer the same before and after the flatten; only the variant joins change what they serve. The pass waits
 while an erasure may reach the namespace in hand, while a link-table mutation is unfinished and, in the repair, until
 the `graph_relink` worker has keyed the namespace's links. An org that is suspended or deleting, or whose registry row
-changed while the pass walked, is stepped past and caught up once it takes work again. `memory.health` reports the
-pass in `identity`: `pending`, `swept` or `not_needed`, with the namespace's counts once it has swept it.
+changed while the pass walked, is stepped past and caught up once it takes work again. A namespace the pass has swept
+is never visited again, also by a walk that starts over once its cursor expires with the worker's status rows.
+`memory.health` reports the pass in `identity`: `pending`, `swept` or `not_needed`, with the namespace's counts once it
+has swept it.
 
 ## Settings
 
