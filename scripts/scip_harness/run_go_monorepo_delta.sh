@@ -123,7 +123,13 @@ run_module() {
   work=$(mktemp -d)
   trap 'rm -rf "$work"' RETURN
   local n
-  n=$(cd "$CHECKOUT/$dir" && git_paths ls-files -z -- '*.go' ':!:*/vendor/*' | grep -zc '')
+  # Read as no Go file, a failed listing would skip the module as empty while the worker
+  # ends its marks and its retry.
+  (cd "$CHECKOUT/$dir" && git_paths ls-files -z -- '*.go' ':!:*/vendor/*') >"$work/go_files.txt" || {
+    echo "$(dir_token "$dir"): git ls-files of its Go files failed" >&2
+    return 1
+  }
+  n=$(path_count "$work/go_files.txt")
   if ((n < MIN_GO_FILES)); then
     echo "skip $(dir_token "$dir") ($n go files)"
     return 0
@@ -185,6 +191,6 @@ run_module() {
   fi
   echo "done $(dir_token "$dir")"
 }
-export -f run_module dir_token literal_pathspec git_paths window_files convert_delta
+export -f run_module dir_token literal_pathspec git_paths path_count window_files convert_delta
 export CHECKOUT SCIP_GO PYTHON HARNESS_DIR HEAD_SHA BASE LOOM_BASE_URL ORG NS MIN_GO_FILES DELTA_OUT_DIR LOOM_API_KEY EXCLUDE_GENERATED
 printf '%s\0' "${DIRS[@]}" | xargs -0 -P "$JOBS" -I{} bash -c 'run_module "$@"' _ {}

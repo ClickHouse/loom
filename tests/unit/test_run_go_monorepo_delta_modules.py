@@ -198,3 +198,29 @@ def test_a_directory_cannot_forge_a_failure_line_in_the_other_lines(tmp_path: Pa
     printed = Unmasked(os.fsencode(proc.stdout + proc.stderr))
     assert printed.module_failures() == ([], [])
     assert printed.module_dirs() == ([], [])
+
+
+@pytest.mark.parametrize("listing", ["empty", "failed"])
+def test_a_failed_go_file_listing_fails_the_run_where_an_empty_one_skips(
+    tmp_path: Path, listing: str
+) -> None:
+    """A module with no Go file is skipped as empty, and the worker ends its marks and
+    its retry. A listing git could not read (here an index cut short) fails the run
+    instead: read as no Go file, it would skip the module the same way while nothing
+    built it."""
+    repo = _repo(tmp_path, ["svc/api"])
+    modules = tmp_path / "selected"
+    modules.write_bytes(b"svc/api\0")
+    if listing == "empty":
+        _git(repo, "rm", "-q", "svc/api/main.go")
+    else:
+        (repo / ".git" / "index").write_bytes(b"DIRC")
+    proc, indexed = _run(tmp_path, repo, {"MODULES_FILE": str(modules)})
+    assert _indexed_dirs(indexed, repo) == []
+    if listing == "empty":
+        assert proc.returncode == 0, proc.stderr
+        assert "skip svc/api (0 go files)" in proc.stdout
+    else:
+        assert proc.returncode != 0
+        assert "svc/api: git ls-files of its Go files failed" in proc.stderr, proc.stderr
+        assert "go files)" not in proc.stdout
