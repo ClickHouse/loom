@@ -1,9 +1,9 @@
 """The release leg's run of an erasure's waiting documents (`hold_waits.run_released`),
 against fakes: a released document runs its erasure's runner and its row is made `done`
-with one audit row, a document a hold still covers is not run, a runner's ReleaseLeft or
-failure leaves rows waiting, the index is rebuilt once per call, a stop leaves later pages
-waiting, and done rows past 90 days are deleted with every version at or below the `done`
-one."""
+with one audit row (one insert per call), a document a hold still covers is not run, a
+runner's ReleaseLeft or failure leaves rows waiting, the index is rebuilt once per call, a
+stop leaves later pages waiting, and done rows past 90 days are deleted with every version
+at or below the `done` one."""
 
 from __future__ import annotations
 
@@ -52,6 +52,7 @@ class World:
         self.held = HeldSet(sources={}, docs={})
         self.written: list[dict[str, Any]] = []
         self.audits: list[dict[str, Any]] = []
+        self.audit_inserts = 0
         self.runs: list[tuple[str, list[str]]] = []
         self.finished: list[list[str]] = []
         self.rebuilds: list[str] = []
@@ -74,8 +75,9 @@ def w(monkeypatch: pytest.MonkeyPatch) -> World:
     async def write(rows: Sequence[dict[str, Any]], **_k: Any) -> None:
         world.written.extend(rows)
 
-    async def emit(event: str, **kw: Any) -> None:
-        world.audits.append({"event": event, **kw})
+    async def emit_many(event: str, *, subjects: Sequence[Any], **kw: Any) -> None:
+        world.audit_inserts += 1
+        world.audits.extend({"event": event, "subject": s, **kw} for s in subjects)
 
     async def expired(_org: str, _ns: str, **_k: Any) -> dict[tuple[str, str], int]:
         return dict(world.expired)
@@ -112,7 +114,7 @@ def w(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(store, "expired_done_keys", expired)
     monkeypatch.setattr(store, "delete_done", delete_done)
     monkeypatch.setattr(store, "released_vectors_left", vectors_left)
-    monkeypatch.setattr(hold_waits.audit, "emit", emit)
+    monkeypatch.setattr(hold_waits.audit, "emit_many", emit_many)
     monkeypatch.setattr(saga_steps, "rebuild_document_index", rebuild)
     monkeypatch.setitem(
         hold_waits.RELEASE_RUNNERS, "test", hold_waits.ReleaseRunner(run=run, finished=finished)
@@ -132,6 +134,7 @@ def test_a_released_document_runs_and_is_made_done(w: World) -> None:
     assert all(r["state"] == "done" and r["finished_at"] is not None for r in w.written)
     assert {r["version"] for r in w.written} == {101}  # a wait recorded since outranks it
     assert [a["event"] for a in w.audits] == ["erasure.hold_wait.finished"] * 3
+    assert w.audit_inserts == 1  # one insert for the call, not one per row
     subject = w.audits[0]["subject"]
     assert set(subject) == {"erasure_id", "address_sha256", "scope_type"}
     assert "doc://a" not in str(subject)

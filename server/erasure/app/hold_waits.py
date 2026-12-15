@@ -457,18 +457,21 @@ def load_runners() -> None:
 
 
 async def _audit_finished(org: str, namespace: str, rows: Sequence[Mapping[str, Any]]) -> None:
-    for r in rows:
-        await audit.emit(
-            "erasure.hold_wait.finished",
-            org=org,
-            namespace=namespace,
-            actor=SYNC_WORKER_ACTOR,
-            subject={
+    # One insert for the call: a 30,000-row call audited row by row spends minutes on it.
+    await audit.emit_many(
+        "erasure.hold_wait.finished",
+        org=org,
+        namespace=namespace,
+        actor=SYNC_WORKER_ACTOR,
+        subjects=[
+            {
                 "erasure_id": str(r["erasure_id"]),
                 "address_sha256": address_sha256(str(r["source_uri"])),
                 "scope_type": str(r["scope_type"]),
-            },
-        )
+            }
+            for r in rows
+        ],
+    )
 
 
 def _done_row(row: Mapping[str, Any], at: datetime) -> dict[str, Any]:
