@@ -31,6 +31,7 @@ from server.core.errors import (
 from server.core.naming import SENTINEL, named
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import row_in_read_scope
 from server.knowledge.app.readable import readable_namespaces
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_decision import (
@@ -179,21 +180,31 @@ async def _decision_rows(
 ) -> dict[str, DecisionRow]:
     """The decisions read from `recs` with their writers' live rows' ids and trust fields:
     one read of those rows and one `trust_fields` call for the page. A record whose
-    writer's row is gone serves `memory_id` ''."""
-    from server.memory.app.decision_trust import apply_trust, trust_fields
+    writer's row is gone, or lies outside the read scope, serves `memory_id` '', and its
+    origin from its edges when the extractor wrote it."""
+    from server.memory.app.decision_trust import apply_trust, trust_fields, unread_row_origins
     from server.memory.app.write import served_sha256
 
     idents = {key: (org, namespace, *rec["_identity"], key) for key, rec in recs.items()}
-    heads = await memory_rows_by_identity_keys(list(idents.values()))
-    trust = await trust_fields(org, list(heads.values()), with_links=True)
+    # A writer's row outside the read scope is never read: its id would tell of the row.
+    scope = request_scope()
+    heads = await memory_rows_by_identity_keys(
+        [i for i in idents.values() if row_in_read_scope(scope, i[3], i[4])]
+    )
+    trust, unread = await asyncio.gather(
+        trust_fields(org, list(heads.values()), with_links=True),
+        unread_row_origins(org, [i[1:] for i in idents.values() if i not in heads]),
+    )
     rows: dict[str, DecisionRow] = {}
     for key, rec in recs.items():
         rows[key] = row = _row(key, rec, sims.get(key, 0.0), namespace=namespace)
         head = heads.get(idents[key])
-        if head is not None:
-            row.memory_id, row.version = str(head.memory_id), head.version
-            row.content_sha256 = served_sha256(head)
-            apply_trust(row, trust.get(row.memory_id))
+        if head is None:
+            apply_trust(row, unread.get(idents[key][1:]))
+            continue
+        row.memory_id, row.version = str(head.memory_id), head.version
+        row.content_sha256 = served_sha256(head)
+        apply_trust(row, trust.get(row.memory_id))
     return rows
 
 

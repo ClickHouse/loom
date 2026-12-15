@@ -25,6 +25,7 @@ const MEETING: DecisionQuote = {
   recording_files: 1,
   offset_text: "12:34 into the recording",
   link: "https://zoom.us/rec/share/abc",
+  link_kind: "recording",
   time_precision: "turn",
   section_window: "",
 };
@@ -74,6 +75,7 @@ describe("SaidBy", () => {
       offset_text: "12:34 into the meeting",
       time_precision: "marker",
       link: "https://drive.google.com/file/d/x",
+      link_kind: "transcript",
     });
     render(<SaidBy quote={marker} origin="meeting" />);
     expect(screen.getByText("Said by Ben · 12:34 into the meeting · Nov 3, 2026, 14:12 UTC")).toBeInTheDocument();
@@ -90,6 +92,7 @@ describe("SaidBy", () => {
       recording_files: 0,
       offset_text: "",
       link: "https://acme.slack.com/archives/C1/p1",
+      link_kind: "chat",
     });
     render(<SaidBy quote={chat} origin="chat" />);
     expect(screen.getByText("Said by Ana · Dec 3, 2026, 09:41 UTC")).toBeInTheDocument();
@@ -133,7 +136,7 @@ describe("SaidBy", () => {
 describe("QuoteLink", () => {
   it("opens the recording, saying where to go in it", async () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
-    render(<QuoteLink quote={MEETING} origin="meeting" />);
+    render(<QuoteLink quote={MEETING} />);
     const button = screen.getByRole("button", { name: "Open recording" });
     expect(button).toHaveAccessibleName("Open recording");
     expect(button).toHaveAccessibleDescription("then go to 12:34");
@@ -143,7 +146,7 @@ describe("QuoteLink", () => {
 
   it("names the recording file of a meeting recorded in several", () => {
     const later = quote({ offset_start_ms: 5_000, recording_file: 2, recording_files: 2 });
-    render(<QuoteLink quote={later} origin="meeting" />);
+    render(<QuoteLink quote={later} />);
     expect(screen.getByRole("button", { name: "Open recording" })).toHaveAccessibleDescription(
       "then go to 0:05 in recording 2 of 2",
     );
@@ -155,10 +158,20 @@ describe("QuoteLink", () => {
       recording_files: 0,
       time_precision: "marker",
       link: "https://drive.google.com/file/d/x",
+      link_kind: "transcript",
     });
-    const { container } = render(<QuoteLink quote={marker} origin="meeting" />);
+    const { container } = render(<QuoteLink quote={marker} />);
     const button = screen.getByRole("button", { name: "Open transcript in Drive" });
     expect(button).not.toHaveAttribute("aria-describedby");
+    expect(container.textContent).not.toMatch(/then go to/);
+  });
+
+  it("opens the transcript of a recording whose link is not kept, with no place to go", () => {
+    // A recorded meeting whose recording link is off: the server links the transcript.
+    const transcript = quote({ link: "https://drive.google.com/file/d/x", link_kind: "transcript" });
+    const { container } = render(<QuoteLink quote={transcript} />);
+    expect(screen.getByRole("button", { name: "Open transcript in Drive" })).not.toHaveAttribute("aria-describedby");
+    expect(screen.queryByRole("button", { name: "Open recording" })).toBeNull();
     expect(container.textContent).not.toMatch(/then go to/);
   });
 
@@ -168,13 +181,14 @@ describe("QuoteLink", () => {
       recording_file: 0,
       recording_files: 0,
       link: "https://acme.slack.com/archives/C1/p1",
+      link_kind: "chat",
     });
-    render(<QuoteLink quote={chat} origin="chat" />);
+    render(<QuoteLink quote={chat} />);
     expect(screen.getByRole("button", { name: "Open in Slack" })).not.toHaveAttribute("aria-describedby");
   });
 
   it("shows no button without a link", () => {
-    render(<QuoteLink quote={quote({ link: "" })} origin="meeting" />);
+    render(<QuoteLink quote={quote({ link: "", link_kind: "" })} />);
     expect(screen.queryByRole("button")).toBeNull();
   });
 

@@ -8937,6 +8937,7 @@ class QuoteOut(TypedDict, total=False):
     recording_files: NotRequired[int]
     offset_text: NotRequired[str]
     link: NotRequired[str]
+    link_kind: NotRequired[Literal["recording", "transcript", "chat", ""]]
     time_precision: NotRequired[Literal["turn", "marker", "section"]]
     section_window: NotRequired[str]
 

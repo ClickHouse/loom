@@ -21,7 +21,7 @@ from server.memory.api.models_lifecycle import (
     MemoryProvenanceOutput,
 )
 from server.memory.app import evidence_turns
-from server.memory.app.decision_trust import apply_trust, trust_fields
+from server.memory.app.decision_trust import apply_page_trust
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.provenance import classify_trace
@@ -253,7 +253,7 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
         derived=counts["derived"],
     )
     if trust_row is not None:
-        apply_trust(out, (await trust_fields(input.org, [trust_row])).get(memory_id))
+        await apply_page_trust(input.org, [(out, trust_row)])
     return out
 
 

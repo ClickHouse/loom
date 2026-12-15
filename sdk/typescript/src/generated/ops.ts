@@ -1016,6 +1016,7 @@ export interface QuoteOut {
   recording_files?: number;
   offset_text?: string;
   link?: string;
+  link_kind?: "recording" | "transcript" | "chat" | "";
   time_precision?: "turn" | "marker" | "section";
   section_window?: string;
 }

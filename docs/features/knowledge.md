@@ -1933,8 +1933,10 @@ worklist's `evidence_changed` kind list it `source_gone`, and `memory.get` and
 A decision mined from a meeting transcript or a Slack conversation cites the turn of each
 quote: its edge's quotes, up to six with the outcome's first, take the speaker, the time
 said, the offset into the recording file and the permalink from the document's turn map,
-never from the model. The decision is written with `valid_at` set to when its outcome
-quote was said, else to the conversation's time. Every read serves where a decision came
+never from the model. A document read without its hidden passages stores its quotes
+without a turn or character range, since the text read no longer lines up with the
+revision's. The decision is written with `valid_at` set to when its outcome quote was
+said, else to the conversation's time. Every read serves where a decision came
 from in `origin` (`meeting`, `chat`, `document` or `recorded`), and the single-row reads
 and the decision reads its outcome quote in `quote`
 ([where a decision came from](tasks-and-decisions.md#where-a-decision-came-from)).

@@ -37,6 +37,7 @@ const DECISION: MemoryDetail = {
     recording_files: 1,
     offset_text: "12:34 into the recording",
     link: "https://zoom.us/rec/share/abc",
+    link_kind: "recording",
     time_precision: "turn",
     section_window: "",
   },

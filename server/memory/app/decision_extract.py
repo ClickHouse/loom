@@ -585,12 +585,15 @@ async def _located(org: str, namespace: str, source_uri: str, doc: Any) -> _Loca
     """The mined document as the run reads it: its text, kind, item time and, for a
     meeting or chat, the turn map of its revision. A map that cannot be read leaves the
     quotes without turns; mining goes on. A text served without hidden passages no longer
-    holds the map's character offsets, so it is located without one."""
+    holds the revision's character offsets, which an edge's quote ranges count in, so its
+    quotes are stored unlocated: no range and no turn."""
     meta = doc.metadata or {}
     origin = origin_of(meta)
+    if doc.hidden_omitted:
+        return _Located("", None, origin, item_time_of(meta))
     revision = int(doc.revision or 0)
     turn_map = None
-    if origin in ("meeting", "chat") and not doc.hidden_omitted:
+    if origin in ("meeting", "chat"):
         try:
             maps = await discussion_reads.turn_maps(org, namespace, [(source_uri, revision)])
             turn_map = maps.get((source_uri, revision))
@@ -1132,7 +1135,8 @@ class _Kept:
 
 @dataclass(frozen=True, slots=True)
 class _Located:
-    """The mined document's text, turn map (None for a document, or a map not read), kind
+    """The mined document's text to locate quotes in ('' when it was served without its
+    hidden passages), turn map (None for a document, or a map not read), kind
     (`lineage.origin_of`) and item time."""
 
     doc_text: str
@@ -1451,13 +1455,15 @@ def _own_tags(tags: list[str]) -> set[str]:
     return {t for t in tags if t == CONSTRAINT_TAG or t.startswith("repo:")}
 
 
-def _said(inp: DecisionRecordInput, cand: dx.Candidate, state: _Kept) -> DecisionRecordInput:
-    """`inp`, with the candidate's quotes located for its edge (`state.quotes`) and, for a
-    meeting or chat, `valid_at` = when its outcome was said: the decision took effect
-    then."""
+def _said(
+    inp: DecisionRecordInput, key: str, cand: dx.Candidate, state: _Kept
+) -> DecisionRecordInput:
+    """`inp`, the record of `key`, with the candidate's quotes located for its edge
+    (`state.quotes`) and, for a meeting or chat, `valid_at` = when its outcome was said:
+    the decision took effect then."""
     loc = state.located
     quotes = _quotes(cand, loc)
-    state.quotes[svc.decision_key(inp.category, inp.scenario)] = quotes
+    state.quotes[key] = quotes
     if loc is None or loc.origin not in ("meeting", "chat"):
         return inp
     return inp.model_copy(update={"valid_at": said_time(quotes, loc.item_time)})
@@ -1485,10 +1491,10 @@ async def _reconcile(
     )
     # A path the document writes out (`src/Storages/MergeTreeData.cpp`) is a file too; the
     # explicit list turns off decision.record's own detection, so it is merged in here.
-    cited = "\n".join(cand.quotes())
-    files = normalize_files([*files, *detect_value_files(cited)])
-    inp = _said(_record_input(org, t, source_uri, cand, section, files), cand, state)
+    files = normalize_files([*files, *detect_value_files("\n".join(cand.quotes()))])
+    inp = _record_input(org, t, source_uri, cand, section, files)
     key = svc.decision_key(inp.category, inp.scenario)
+    inp = _said(inp, key, cand, state)
     rec = RecordReport(key, "written", record_body(inp), signals, unresolved)
     writer = await live_writer_record(org, namespace, key)
     if writer is None:

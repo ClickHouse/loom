@@ -579,6 +579,10 @@ _MINED = NS(
 )
 
 
+# When the record was written, after the meeting: a line with the said day prints no other.
+_RECORDED_AT = "2026-11-05T09:00:00"
+
+
 def _mined_world(monkeypatch: pytest.MonkeyPatch, quote: Any, files: int) -> None:
     """d1, mined from a meeting whose outcome quote is `quote`, with the meeting's facts."""
     from datetime import UTC, datetime
@@ -591,7 +595,14 @@ def _mined_world(monkeypatch: pytest.MonkeyPatch, quote: Any, files: int) -> Non
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search_stub([_MINED]))
 
     async def _records(ch: Any, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
-        return {"d1": {"scenario": "pick a store", "outcome": "ClickHouse", "stage": "decided"}}
+        return {
+            "d1": {
+                "scenario": "pick a store",
+                "outcome": "ClickHouse",
+                "stage": "decided",
+                "made_at": _RECORDED_AT,
+            }
+        }
 
     key = ("ns", "loom-decisions", "-", "-", "d1")
     edge = LineageEdge(
@@ -673,6 +684,8 @@ def test_a_mined_meeting_decision_says_who_said_it_when_and_where(
     )
     for part in (served_label.SPEAKER_PART, served_label.AT_PART, served_label.OFFSET_PART):
         assert part in dec
+    # One date on the line: the said day, not the record's.
+    assert _RECORDED_AT[:10] not in dec
 
 
 def test_a_later_recording_file_is_named_in_the_offset(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -699,6 +712,8 @@ def test_each_turn_part_of_the_legend_prints_only_with_its_label(
     _mined_world(monkeypatch, _quote(said_at=None, offset_start_ms=None), files=1)
     dec = _pack().sections["decisions"]
     assert " by=unknown speaker=Ben link=" in dec
+    # No said day in the bracket: the record's date follows it.
+    assert f"link=https://zoom.us/rec/share/x] {_RECORDED_AT[:10]}" in dec
     assert served_label.SPEAKER_PART in dec
     assert served_label.AT_PART not in dec and served_label.OFFSET_PART not in dec
 

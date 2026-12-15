@@ -17550,6 +17550,7 @@ type QuoteOut struct {
 	RecordingFiles *int64           `json:"recording_files,omitempty"`
 	OffsetText     *string          `json:"offset_text,omitempty"`
 	Link           *string          `json:"link,omitempty"`
+	LinkKind       *string          `json:"link_kind,omitempty"`
 	TimePrecision  *string          `json:"time_precision,omitempty"`
 	SectionWindow  *string          `json:"section_window,omitempty"`
 }

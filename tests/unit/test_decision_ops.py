@@ -1402,3 +1402,73 @@ def test_an_outcome_keeps_when_a_decision_took_effect(env) -> None:
         )
     )
     assert calls["set"][-1].valid_at == said
+
+
+def test_a_mined_chain_node_whose_writer_row_is_gone_reads_its_edges_origin(
+    env, monkeypatch
+) -> None:
+    """A record the extractor wrote, its row gone: never `recorded`, but the origin its
+    key's edges name, else `document`."""
+    from server.memory.api.models_decision import DecisionChainInput
+    from server.memory.app import decision_trust
+    from server.memory.domain.lineage import EXTRACTOR_AGENT
+
+    ch, _calls, h = env
+    seed = asyncio.run(h.handle_decision_record(record_input()))
+    mined = asyncio.run(
+        h.handle_decision_record(
+            record_input(agent=EXTRACTOR_AGENT, user_id="-", session_id="-", scenario="Ship day?")
+        )
+    )
+    ch.edges.append((seed.memory_key, mined.memory_key, "caused"))
+    ch.deleted.add(mined.memory_key)
+    served_edges: list[Any] = []
+
+    async def edges(org, keys):
+        return {k: list(served_edges) for k in keys}
+
+    monkeypatch.setattr(decision_trust.decision_sources, "edges_of_decisions", edges)
+
+    def node_origin() -> str:
+        out = asyncio.run(
+            h.handle_decision_chain(
+                DecisionChainInput(org="o", namespace="n", memory_key=seed.memory_key)
+            )
+        )
+        (node,) = [n for n in out.nodes if n.memory_key == mined.memory_key]
+        assert node.decision is not None and node.decision.memory_id == ""
+        return node.decision.origin
+
+    assert node_origin() == "document"
+    served_edges.append(SimpleNamespace(origin="meeting", state="refused", memory_id="id-old"))
+    assert node_origin() == "meeting"
+
+
+def test_a_writer_row_outside_the_read_scope_is_not_named(env, monkeypatch) -> None:
+    """Under a read scope bounded to one user, a record another user wrote serves no row
+    id, hash or version of theirs: a chain node keeps its place without them, and is no
+    precedent."""
+    from server.identity.domain.read_scope import ReadFilters
+    from server.memory.api.models_decision import DecisionChainInput
+
+    ch, _calls, h = env
+    seed = asyncio.run(h.handle_decision_record(record_input(user_id="u1")))
+    theirs = asyncio.run(
+        h.handle_decision_record(record_input(user_id="u2", scenario="Pin the runner image?"))
+    )
+    ch.edges.append((seed.memory_key, theirs.memory_key, "caused"))
+    monkeypatch.setattr(h, "request_scope", lambda: ReadFilters("own_user", "u1", None))
+    out = asyncio.run(
+        h.handle_decision_chain(
+            DecisionChainInput(org="o", namespace="n", memory_key=seed.memory_key)
+        )
+    )
+    assert out.seed_decision is not None
+    assert out.seed_decision.memory_id == f"id-{seed.memory_key}"
+    (node,) = [n for n in out.nodes if n.memory_key == theirs.memory_key]
+    assert node.decision is not None
+    assert (node.decision.memory_id, node.decision.content_sha256, node.decision.version) == (
+        "",
+        "",
+        0,
+    )

@@ -5,6 +5,7 @@ decision's own copy of the words and no link."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -21,8 +22,10 @@ from server.memory.app import decision_trust
 from server.memory.app.decision_trust import (
     TrustFields,
     apply_head_trust,
+    apply_page_trust,
     apply_trust,
     trust_fields,
+    unread_row_origins,
 )
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Quote
 from server.observability import degradations
@@ -209,9 +212,19 @@ async def test_a_meeting_edge_serves_its_outcome_quote(reads):
     assert (t.quote.text, t.quote.speaker, t.quote.turn_id) == (QUOTE.text, "Ben", 4)
     assert t.quote.offset_text == "12:34 into the recording"
     assert t.quote.time_precision == "turn"
-    assert t.quote.link == "https://zoom.us/rec/share/x"
+    assert (t.quote.link, t.quote.link_kind) == ("https://zoom.us/rec/share/x", "recording")
     assert t.quote.recording_files == 1
     assert t.source_gone is False
+
+
+@pytest.mark.asyncio
+async def test_a_recording_whose_link_is_not_kept_links_its_transcript(reads):
+    row = _row()
+    _with_edge(reads, row, _edge(row))
+    reads.facts[(NS, "zoom://m")] = replace(_facts(), recording_link="")
+    t = await _one(row, with_links=True)
+    assert t.quote is not None
+    assert (t.quote.link, t.quote.link_kind) == ("https://drive.google.com/file/d/x", "transcript")
 
 
 @pytest.mark.asyncio
@@ -286,6 +299,7 @@ async def test_a_chat_quote_links_its_message_with_no_facts_read(reads):
     assert t.origin == "chat"
     assert t.quote is not None
     assert t.quote.link == t.quote.permalink == "https://acme.slack.com/archives/C1/p2"
+    assert t.quote.link_kind == "chat"
     assert (t.quote.offset_text, t.quote.time_precision) == ("", "turn")
     assert reads.facts_calls == []
 
@@ -425,7 +439,10 @@ async def test_related_and_timeline_decisions_carry_their_origin(reads, monkeypa
     mined, recorded = _row("beta-date"), _row("by-agent", agent="claude-code")
     _with_edge(reads, mined, _edge(mined))
 
+    asked: list[Any] = []
+
     async def guidance_heads(keys):
+        asked.extend(keys)
         return {
             (ORG, *_key(r)): {
                 "memory_id": r["memory_id"],
@@ -451,6 +468,7 @@ async def test_related_and_timeline_decisions_carry_their_origin(reads, monkeypa
     ]
     await apply_head_trust(ORG, list(zip(related, no_ids, strict=True)))
     assert [h.origin for h in related] == ["meeting", "recorded"]
+    assert asked == [(ORG, *_key(mined))]  # a recorded decision needs nothing of its head
     timeline = [
         _MemoryTimelineEntry(
             memory_key=r["memory_key"],
@@ -489,6 +507,7 @@ async def test_an_unreadable_document_namespace_serves_the_words_and_no_link(rea
     assert t.quote is not None
     assert (t.quote.text, t.quote.speaker, t.quote.said_at) == (QUOTE.text, "Ben", SAID)
     assert (t.quote.link, t.quote.permalink, t.quote.recording_files) == ("", "", 0)
+    assert t.quote.link_kind == ""
     assert reads.scope_calls == [OTHER]
     assert reads.facts_calls == []  # no fact of a namespace the caller may not read
 
@@ -531,3 +550,48 @@ async def test_a_chat_permalink_of_an_unreadable_namespace_is_withheld(reads):
     t = await _one(row)
     assert t.quote is not None
     assert (t.quote.text, t.quote.link, t.quote.permalink) == ("Ship it Friday.", "", "")
+
+
+@pytest.mark.asyncio
+async def test_a_page_that_serves_no_quote_reads_no_cited_document(reads):
+    """A list entry declares `origin` and `check_flags` alone: no viewer check, no item
+    fact, and so no unverifiable grant named in `degraded`."""
+    row = _foreign(reads)
+    reads.readable = None
+    entry = _list_entry(row["memory_key"])
+    with degradations.scoped() as noted:
+        await apply_page_trust(ORG, [(entry, row)])
+    assert entry.origin == "meeting"
+    assert (reads.scope_calls, reads.facts_calls) == ([], [])
+    assert not any("decision_source_unverified" in n for n in noted)
+
+
+@pytest.mark.asyncio
+async def test_a_record_whose_row_is_gone_reads_its_origin_from_its_edges(reads):
+    """A decision record whose writer's row is gone: the extractor's key reads the origin
+    its edges name (a refused one too), else `document`; never `recorded`. Another
+    writer's key is absent."""
+    gone, bare, recorded = _row("gone"), _row("bare"), _row("by-agent", agent="claude-code")
+    _with_edge(reads, gone, _edge(gone, state="refused", memory_id="id-old"))
+    got = await unread_row_origins(ORG, [_key(gone), _key(bare), _key(recorded)])
+    assert got == {
+        _key(gone): TrustFields(origin="meeting"),
+        _key(bare): TrustFields(origin="document"),
+    }
+    assert reads.edge_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_a_record_whose_edges_are_unread_reads_document_and_says_so(reads):
+    gone = _row("gone")
+    reads.edge_error = RuntimeError("down")
+    with degradations.scoped() as noted:
+        got = await unread_row_origins(ORG, [_key(gone)])
+    assert got == {_key(gone): TrustFields(origin="document")}
+    assert any("decision_trust: edges_unread" in n for n in noted)
+
+
+@pytest.mark.asyncio
+async def test_no_recorded_key_reads_edges(reads):
+    assert await unread_row_origins(ORG, [_key(_row("by-agent", agent="claude-code"))]) == {}
+    assert reads.edge_calls == 0

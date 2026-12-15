@@ -734,6 +734,9 @@ export interface DecisionQuote {
   /** The recording's share link (opens at its start), the transcript's own link, or the
    *  chat message; '' when none is known or the document's namespace is not readable. */
   link: string;
+  /** What `link` opens; '' with no link. A meeting whose recording link is not kept links
+   *  its transcript, where no offset applies. */
+  link_kind: "recording" | "transcript" | "chat" | "";
   time_precision: "turn" | "marker" | "section";
   /** "10:00–15:00" for a quote with no turn in a meeting with one recording file; else ''. */
   section_window: string;

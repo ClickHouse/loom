@@ -13,6 +13,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
+from server.memory.domain.quote_turns import LinkKind
+
 # Where a decision came from (lineage.ORIGINS).
 Origin = Literal["meeting", "chat", "document", "recorded"]
 
@@ -49,6 +51,9 @@ class QuoteOut(BaseModel):
     # or the chat message; '' when none is known. A recording link opens the recording at
     # its start.
     link: str = ""
+    # What `link` opens: recording, transcript or chat; '' with no link. A meeting whose
+    # recording link is not kept links its transcript, where no offset applies.
+    link_kind: LinkKind = ""
     # turn | marker | section: how precisely the quote's time is known.
     time_precision: Literal["turn", "marker", "section"] = "section"
     # "10:00–15:00" for a quote with no turn, from its 5-minute section heading, when the

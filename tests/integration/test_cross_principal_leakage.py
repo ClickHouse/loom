@@ -2888,11 +2888,15 @@ async def test_a_decision_quoting_another_namespaces_meeting_links_it_only_for_i
             assert alone[name]["origin"] == "meeting", alone[name]
             assert (quote["text"], quote["speaker"]) == (lineage.MEETING_OUTCOME, "Ben"), quote
             assert (quote["link"], quote["permalink"], quote["recording_files"]) == ("", "", 0)
+        # The pack's decision line says who said it, and links nothing of X.
+        (line,) = [ln for ln in alone["pack"]["rendered"].splitlines() if key in ln]
+        assert " speaker=Ben" in line and " link=" not in line, line
 
         both = await reads(person([ns_x, ns_y]))
         for name in ("get", "get_by_id", "precedent"):
             assert both[name]["origin"] == "meeting", both[name]
             assert both[name]["quote"]["link"] == lineage.RECORDING_LINK, both[name]["quote"]
+        assert f"link={lineage.RECORDING_LINK}" in both["pack"]["rendered"], both["pack"]
 
 
 def test_a_session_delete_without_reach_answers_as_for_an_unknown_session(

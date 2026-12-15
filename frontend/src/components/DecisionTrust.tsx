@@ -24,7 +24,7 @@ export function SaidBy({ quote, origin }: { quote: DecisionQuote; origin: Decisi
   return (
     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">
       {line && <span>{line}</span>}
-      <QuoteLink quote={quote} origin={origin} />
+      <QuoteLink quote={quote} />
     </div>
   );
 }
@@ -41,19 +41,26 @@ function saidLine(quote: DecisionQuote, origin: DecisionOrigin): string {
   return origin === "meeting" && from && to ? `Said between ${from} and ${to} into the recording` : "";
 }
 
+// The button's words for what the quote's link opens, as the server names it.
+const LINK_LABELS: Record<DecisionQuote["link_kind"], string> = {
+  recording: "Open recording",
+  transcript: "Open transcript in Drive",
+  chat: "Open in Slack",
+  "": "",
+};
+
 /** The button that opens the quote's words: the recording, the transcript or the Slack
  *  message. A recording opens at its start, so no label promises a position; beside
  *  "Open recording" the muted text says where to go in it. */
-export function QuoteLink({ quote, origin }: { quote: DecisionQuote; origin: DecisionOrigin }) {
+export function QuoteLink({ quote }: { quote: DecisionQuote }) {
   const id = useId();
-  if (!quote.link) return null;
-  // A meeting read from recording files links its recording; one with none (a Meet export)
-  // links its transcript.
-  const recording = origin === "meeting" && quote.recording_files >= 1;
-  const label = origin === "chat" ? "Open in Slack" : recording ? "Open recording" : "Open transcript in Drive";
-  const goTo = recording
-    ? goToText(quote.offset_start_ms, quote.time_precision, quote.recording_file, quote.recording_files)
-    : "";
+  const label = quote.link ? LINK_LABELS[quote.link_kind] : "";
+  if (!label) return null;
+  // Only a recording plays on the offset's timeline; a transcript or a message has none.
+  const goTo =
+    quote.link_kind === "recording"
+      ? goToText(quote.offset_start_ms, quote.time_precision, quote.recording_file, quote.recording_files)
+      : "";
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
       <Button

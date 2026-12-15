@@ -13,7 +13,7 @@ defaults and names itself in `degraded` (`decision_trust: …`).
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Coroutine, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from server.auth.authz import row_reach
 from server.knowledge.app import discussion_reads
 from server.knowledge.app.discussion_reads import ItemFacts
-from server.memory.api.models_trust import CheckFlagOut, QuoteOut
+from server.memory.api.models_trust import CheckFlagOut, DecisionTrustOut, QuoteOut
 from server.memory.domain.lineage import (
     EXTRACTOR_AGENT,
     REMOVAL_CAUSES,
@@ -66,14 +66,18 @@ def wanted_trust_fields(fields: Iterable[str] | None) -> frozenset[str] | None:
     return TRUST_WIRE & frozenset(fields) if fields else None
 
 
-def apply_trust(model: BaseModel, t: TrustFields | None) -> None:
-    """Set each trust field `model` declares from `t`; nothing when `t` is None."""
+def declared_trust_fields(*models: type[BaseModel]) -> frozenset[str]:
+    """The trust fields the model classes declare: all a read serving them computes."""
+    return TRUST_WIRE.intersection(name for m in models for name in m.model_fields)
+
+
+def apply_trust(model: BaseModel, t: TrustFields | DecisionTrustOut | None) -> None:
+    """Set each trust field `model` declares from `t`, a row's computed fields or a decision
+    row that carries them; nothing when `t` is None."""
     if t is None:
         return
-    declared = type(model).model_fields
-    for name in TRUST_WIRE:
-        if name in declared:
-            setattr(model, name, getattr(t, name))
+    for name in declared_trust_fields(type(model)):
+        setattr(model, name, getattr(t, name))
 
 
 def quote_out(
@@ -87,7 +91,7 @@ def quote_out(
     precision = precision_of(origin, q)
     meeting = origin == "meeting"
     permalink = q.permalink if doc_readable else ""
-    link = quote_link(
+    link, link_kind = quote_link(
         origin,
         permalink=permalink,
         recording_link=facts.recording_link if facts else "",
@@ -111,7 +115,8 @@ def quote_out(
             if meeting
             else ""
         ),
-        link=link if doc_readable else "",
+        link=link,
+        link_kind=link_kind,
         time_precision=precision,
         section_window=(
             section_window_text(section) if meeting and q.turn_id is None and one_file else ""
@@ -134,14 +139,23 @@ def _key(row: Row) -> MemoryKey:
     )
 
 
+def _mined_key(key: MemoryKey) -> bool:
+    """Whether `key` is under the extractor's identity."""
+    return key[1:4] == (EXTRACTOR_AGENT, "-", "-")
+
+
 def _mined(row: Row) -> bool:
-    return _key(row)[1:4] == (EXTRACTOR_AGENT, "-", "-")
+    return _mined_key(_key(row))
+
+
+def _speaking_edge(edges: Iterable[LineageEdge]) -> LineageEdge | None:
+    """The edge among `edges` that speaks for its row (`_EDGE_RANK`); None without one."""
+    return min(edges, key=lambda e: _EDGE_RANK.get(e.state, len(_EDGE_RANK)), default=None)
 
 
 def _own_edge(memory_id: str, edges: Sequence[LineageEdge]) -> LineageEdge | None:
     """The row's own edge (`memory_id` its own) that speaks for it; None without one."""
-    own = [e for e in edges if e.memory_id == memory_id]
-    return min(own, key=lambda e: _EDGE_RANK.get(e.state, len(_EDGE_RANK)), default=None)
+    return _speaking_edge(e for e in edges if e.memory_id == memory_id)
 
 
 async def _bounded[T](read: Awaitable[T], timeout_s: float | None) -> T:
@@ -327,7 +341,10 @@ async def apply_page_trust(
     timeout_s: float | None = None,
 ) -> None:
     """Set the trust fields of each served model from its row, one `trust_fields` call
-    for the page."""
+    for the page computing only the fields the models declare (and `want` names): a page
+    that serves no quote reads no cited document."""
+    declared = declared_trust_fields(*{type(m) for m, _r in pairs})
+    want = declared if want is None else declared & want
     trust = await trust_fields(org, [r for _m, r in pairs], want=want, timeout_s=timeout_s)
     for model, row in pairs:
         apply_trust(model, trust.get(str(_field(row, "memory_id"))))
@@ -336,14 +353,16 @@ async def apply_page_trust(
 async def apply_head_trust(org: str, pairs: Sequence[tuple[BaseModel, Mapping[str, Any]]]) -> None:
     """Set the trust fields of each served decision whose row names its identity and key
     but not its head (memory.related, memory.timeline): one head read of the decision
-    rows for their memory ids and citations, then one `trust_fields` call. An extractor's
-    row whose head was not read is left without them."""
+    rows for their memory ids and citations, then one `trust_fields` call. Only the
+    extractor's rows are read: a recorded decision needs nothing of its head. An
+    extractor's row whose head was not read is left without them."""
     decisions = [(m, r) for m, r in pairs if r.get("memory_type") == "decision"]
     if not decisions:
         return
     keys = [(org, *_key(r)) for _m, r in decisions]
+    mined = [k for k, (_m, r) in zip(keys, decisions, strict=True) if _mined(r)]
     try:
-        heads = await guidance_heads(keys)
+        heads = await guidance_heads(mined) if mined else {}
     except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
         degradations.partial("decision_trust", "heads_unread", e)
         heads = {}
@@ -357,16 +376,49 @@ async def apply_head_trust(org: str, pairs: Sequence[tuple[BaseModel, Mapping[st
     await apply_page_trust(org, rows)
 
 
-async def row_trust(
+async def unread_row_origins(org: str, keys: Iterable[MemoryKey]) -> dict[MemoryKey, TrustFields]:
+    """The trust fields of each extractor key among `keys` whose row was not read (a
+    decision record whose writer's row is gone): the origin its speaking edge names, else
+    `document`, so a mined decision never reads `recorded`. Other keys are absent. Never
+    raises."""
+    mined = [k for k in keys if _mined_key(k)]
+    if not mined:
+        return {}
+    try:
+        edges = await decision_sources.edges_of_decisions(org, mined)
+    except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
+        degradations.partial("decision_trust", "edges_unread", e)
+        edges = {}
+    out: dict[MemoryKey, TrustFields] = {}
+    for k in mined:
+        edge = _speaking_edge(edges.get(k, ()))
+        out[k] = TrustFields(origin=edge.origin if edge else "document")
+    return out
+
+
+def _reads_trust(row: MemoryRow, want: frozenset[str] | None) -> bool:
+    """Whether `row_trust` reads for `row`: a mined decision whose read wants a trust field.
+    A recorded decision's fields need no read."""
+    return row.memory_type == "decision" and want != frozenset() and _mined(row)
+
+
+def row_trust(
     org: str, row: MemoryRow, want: frozenset[str] | None = None
-) -> TrustFields | None:
-    """The trust fields of a row read alone (memory.get, memory.get_by_id), with the cited
-    document's facts; None for a row that is no decision or a read that wants none of
-    them. Prices the request as its decision shape."""
+) -> Coroutine[Any, Any, TrustFields | None]:
+    """The read of the trust fields of a row read alone (memory.get, memory.get_by_id),
+    with the cited document's facts: None for a row that is no decision or a read that
+    wants none of them. The request is priced as its decision shape when the call is made,
+    not when the read runs: a shape noted inside a task `asyncio.gather` makes is lost to
+    the request, so this is no coroutine function."""
+    if _reads_trust(row, want):
+        audited = current_budget_shape() == "audited"
+        note_budget_shape("audited_decision" if audited else "decision")
+    return _row_trust(org, row, want)
+
+
+async def _row_trust(org: str, row: MemoryRow, want: frozenset[str] | None) -> TrustFields | None:
     if row.memory_type != "decision" or want == frozenset():
         return None
-    shape = current_budget_shape()
-    note_budget_shape("audited_decision" if shape == "audited" else "decision")
     return (await trust_fields(org, [row], with_links=True, want=want)).get(str(row.memory_id))
 
 
@@ -376,8 +428,10 @@ __all__ = [
     "apply_head_trust",
     "apply_page_trust",
     "apply_trust",
+    "declared_trust_fields",
     "quote_out",
     "row_trust",
     "trust_fields",
+    "unread_row_origins",
     "wanted_trust_fields",
 ]

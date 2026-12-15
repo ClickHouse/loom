@@ -201,11 +201,16 @@ def test_quote_link_by_origin():
         "recording_link": "https://zoom/r",
         "source_link": "https://drive/f",
     }
-    assert quote_link("chat", **links) == "https://slack/p"
-    assert quote_link("meeting", **links) == "https://zoom/r"
-    assert quote_link("meeting", **{**links, "recording_link": ""}) == "https://drive/f"
-    assert quote_link("meeting", permalink="", recording_link="", source_link="") == ""
-    assert quote_link("document", **links) == ""
+    assert quote_link("chat", **links) == ("https://slack/p", "chat")
+    assert quote_link("chat", **{**links, "permalink": ""}) == ("", "")
+    assert quote_link("meeting", **links) == ("https://zoom/r", "recording")
+    # A recording whose link is not kept links its transcript, and says so.
+    assert quote_link("meeting", **{**links, "recording_link": ""}) == (
+        "https://drive/f",
+        "transcript",
+    )
+    assert quote_link("meeting", permalink="", recording_link="", source_link="") == ("", "")
+    assert quote_link("document", **links) == ("", "")
 
 
 @pytest.mark.parametrize(

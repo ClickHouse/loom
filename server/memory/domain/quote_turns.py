@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Final
+from typing import Final, Literal
 
 from server.knowledge.domain.discussion import TimePrecision, TurnMap, clock_text, offset_text
 from server.memory.domain.context_layout import label_part
@@ -22,6 +22,8 @@ from server.memory.domain.lineage import QUOTES_MAX, Quote, cut_quote
 # A transcript section heading `mm:ss–mm:ss: <first words>`
 # (server/knowledge/domain/transcripts.py), at the start of a section path or after a `/`.
 _SECTION_HEADING: Final = re.compile(r"(?:^|/)(\d+):(\d{2})–(\d+):(\d{2}):")
+# What a quote's link opens: a meeting's recording, its transcript, or a chat message.
+LinkKind = Literal["recording", "transcript", "chat", ""]
 
 
 def locate_quotes(
@@ -85,14 +87,19 @@ def section_window_text(section: str) -> str:
     return f"{clock_text(window[0])}–{clock_text(window[1])}" if window else ""
 
 
-def quote_link(origin: str, *, permalink: str, recording_link: str, source_link: str) -> str:
-    """Where a quote can be opened: a chat message's permalink; a meeting's recording link,
-    else the document's own link; '' when none is known."""
-    if origin == "chat":
-        return permalink
-    if origin == "meeting":
-        return recording_link or source_link
-    return ""
+def quote_link(
+    origin: str, *, permalink: str, recording_link: str, source_link: str
+) -> tuple[str, LinkKind]:
+    """Where a quote can be opened and what the link opens: a chat message's permalink
+    (`chat`); a meeting's recording link (`recording`), else the transcript's own link
+    (`transcript`); `("", "")` when none is known."""
+    if origin == "chat" and permalink:
+        return permalink, "chat"
+    if origin == "meeting" and recording_link:
+        return recording_link, "recording"
+    if origin == "meeting" and source_link:
+        return source_link, "transcript"
+    return "", ""
 
 
 def quote_offset_text(ms: int | None, precision: str, *, file: int, files: int) -> str:

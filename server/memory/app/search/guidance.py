@@ -14,7 +14,12 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.code_link_reads import guidance_code_states, unlinked
-from server.memory.app.decision_trust import TrustFields, apply_trust, trust_fields
+from server.memory.app.decision_trust import (
+    TrustFields,
+    apply_trust,
+    declared_trust_fields,
+    trust_fields,
+)
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.search.dispute_mark import (
     MARK_TIMEOUT_S,
@@ -249,6 +254,10 @@ def attach_stage(hit: _MemorySearchHit, row: dict[str, Any]) -> None:
     hit.fact_scope, hit.fact_branch = fact_scope.wire_of(tags)
 
 
+# The trust fields a search hit serves; no quote, so no cited document is read.
+_HIT_TRUST = declared_trust_fields(_MemorySearchHit)
+
+
 def hit_trust_row(hit: _MemorySearchHit, namespace: str, index: int) -> dict[str, Any] | None:
     """The row `trust_fields` reads for a decision hit: its identity, key, citation and its
     head's memory id (`hit:<index>` when no head was read); None for a hit that is no
@@ -278,7 +287,7 @@ async def _hit_trust(
         for i, hit in enumerate(hits)
         if i not in denied and (row := hit_trust_row(hit, input.namespace, i))
     }
-    trust = await trust_fields(input.org, list(rows.values()), timeout_s=timeout_s)
+    trust = await trust_fields(input.org, list(rows.values()), want=_HIT_TRUST, timeout_s=timeout_s)
     return {i: trust[mid] for i, r in rows.items() if (mid := str(r["memory_id"])) in trust}
 
 

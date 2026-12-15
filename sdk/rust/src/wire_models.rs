@@ -6565,6 +6565,19 @@ pub struct UpstreamChange {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum QuoteOutLinkKind {
+    #[serde(rename = "recording")]
+    Recording,
+    #[serde(rename = "transcript")]
+    Transcript,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum QuoteOutTimePrecision {
     #[serde(rename = "turn")]
     Turn,
@@ -6598,6 +6611,8 @@ pub struct QuoteOut {
     pub offset_text: String,
     #[serde(default = "default_quote_out_link")]
     pub link: String,
+    #[serde(default = "default_quote_out_link_kind")]
+    pub link_kind: QuoteOutLinkKind,
     #[serde(default = "default_quote_out_time_precision")]
     pub time_precision: QuoteOutTimePrecision,
     #[serde(default = "default_quote_out_section_window")]
@@ -95325,6 +95340,9 @@ fn default_quote_out_offset_text() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_quote_out_link() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_quote_out_link_kind() -> QuoteOutLinkKind {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_quote_out_time_precision() -> QuoteOutTimePrecision {

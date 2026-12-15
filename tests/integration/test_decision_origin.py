@@ -18,7 +18,8 @@ Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
@@ -27,7 +28,7 @@ import pytest
 
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from tests.integration import _lineage as lineage
-from tests.integration._eventually import wait_until
+from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -56,19 +57,23 @@ def _utc(text: str) -> datetime:
     return at.replace(tzinfo=UTC) if at.tzinfo is None else at
 
 
-def _caller(base: str, token: str, org: str) -> Callable[[str, dict[str, Any]], dict[str, Any]]:
-    def call(op: str, body: dict[str, Any]) -> dict[str, Any]:
-        r = httpx.post(
-            f"{base}/v1/{op}",
-            json={"org": org, **body},
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=120,
-        )
-        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:500]}"
-        out: dict[str, Any] = r.json()
-        return out
+Call = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
 
-    return call
+
+@asynccontextmanager
+async def _caller(base: str, token: str, org: str) -> AsyncIterator[Call]:
+    """A call of an op over HTTP as `token`, inside the org; it asserts a 200."""
+    async with httpx.AsyncClient(
+        base_url=base, headers={"Authorization": f"Bearer {token}"}, timeout=120
+    ) as client:
+
+        async def call(op: str, body: dict[str, Any]) -> dict[str, Any]:
+            r = await client.post(f"/v1/{op}", json={"org": org, **body})
+            assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:500]}"
+            out: dict[str, Any] = r.json()
+            return out
+
+        yield call
 
 
 async def test_a_meeting_decision_cites_the_turn_of_its_quote_on_every_read(
@@ -85,10 +90,22 @@ async def test_a_meeting_decision_cites_the_turn_of_its_quote_on_every_read(
     (edge,) = await lineage.edges(org, namespace=ns, memory_key=key)
     assert edge["origin"] == "meeting"
 
-    call = _caller(
-        control_plane_url, mint_test_token(org=org, namespaces=[ns], roles=["writer"]), org
-    )
-    by_id = call("memory.get_by_id", {"memory_id": row["memory_id"]})
+    token = mint_test_token(org=org, namespaces=[ns], roles=["writer"])
+    async with _caller(control_plane_url, token, org) as call:
+        by_id = await call("memory.get_by_id", {"memory_id": row["memory_id"]})
+        got = await call(
+            "memory.get",
+            {"namespace": ns, "agent": EXTRACTOR_AGENT, "user_id": "-", "memory_key": key},
+        )
+        body = {"namespace": ns, "query": "ship the export on Friday", "top_k": 5}
+
+        async def precedent() -> dict[str, Any] | None:
+            found = (await call("decision.precedents", body))["precedents"]
+            return next((p for p in found if p["memory_key"] == key), None)
+
+        served = await eventually(
+            precedent, max_wait=60, description="the decision to be a precedent"
+        )
     assert by_id["origin"] == "meeting" and by_id["source_gone"] is False, by_id
     assert _utc(by_id["valid_at"]) == SAID_AT, by_id["valid_at"]
     quote = by_id["quote"]
@@ -100,23 +117,12 @@ async def test_a_meeting_decision_cites_the_turn_of_its_quote_on_every_read(
     }, quote
     assert quote["turn_id"] is not None and _utc(quote["said_at"]) == SAID_AT
     assert (quote["offset_text"], quote["time_precision"]) == ("12:34 into the recording", "turn")
-    assert (quote["link"], quote["recording_files"]) == (RECORDING, 1), quote
-
-    got = call(
-        "memory.get",
-        {"namespace": ns, "agent": EXTRACTOR_AGENT, "user_id": "-", "memory_key": key},
-    )
+    assert (quote["link"], quote["link_kind"], quote["recording_files"]) == (
+        RECORDING,
+        "recording",
+        1,
+    ), quote
     assert (got["origin"], got["quote"], got["source_gone"]) == ("meeting", quote, False), got
-
-    body = {"namespace": ns, "query": "ship the export on Friday", "top_k": 5}
-
-    def precedent() -> dict[str, Any] | None:
-        found = [
-            p for p in call("decision.precedents", body)["precedents"] if p["memory_key"] == key
-        ]
-        return found[0] if found else None
-
-    served = wait_until(precedent, max_wait=60, description="the decision to be a precedent")
     assert served is not None
     assert (served["origin"], served["memory_id"]) == ("meeting", row["memory_id"]), served
     assert (served["quote"]["speaker"], served["quote"]["turn_id"]) == ("Ben", quote["turn_id"])
@@ -127,30 +133,30 @@ async def test_a_recorded_decision_reads_recorded_with_no_quote(
 ) -> None:
     """Fails when a decision an agent records reads as mined, or serves a quote."""
     ns = "recorded"
-    call = _caller(
-        control_plane_url, mint_test_token(org=org, namespaces=[ns], roles=["writer"]), org
-    )
-    rec = call(
-        "decision.record",
-        {
-            "namespace": ns,
-            "agent": "claude-code",
-            "category": "deploy",
-            "scenario": "runner image for the export jobs",
-            "reasoning": "The runner image drifted twice this month.",
-            "outcome": "pin the runner image by digest",
-        },
-    )
-    got = call(
-        "memory.get", {"namespace": ns, "agent": "claude-code", "memory_key": rec["memory_key"]}
-    )
+    token = mint_test_token(org=org, namespaces=[ns], roles=["writer"])
+    async with _caller(control_plane_url, token, org) as call:
+        rec = await call(
+            "decision.record",
+            {
+                "namespace": ns,
+                "agent": "claude-code",
+                "category": "deploy",
+                "scenario": "runner image for the export jobs",
+                "reasoning": "The runner image drifted twice this month.",
+                "outcome": "pin the runner image by digest",
+            },
+        )
+        got = await call(
+            "memory.get",
+            {"namespace": ns, "agent": "claude-code", "memory_key": rec["memory_key"]},
+        )
+        by_id = await call("memory.get_by_id", {"memory_id": got["memory_id"]})
     assert (got["origin"], got["check_flags"], got["quote"], got["source_gone"]) == (
         "recorded",
         [],
         None,
         False,
     ), got
-    by_id = call("memory.get_by_id", {"memory_id": got["memory_id"]})
     assert (by_id["origin"], by_id["quote"]) == ("recorded", None), by_id
 
 
@@ -183,15 +189,14 @@ async def test_a_kept_decision_whose_document_is_gone_reads_source_gone(
     kept = await lineage.edges(org, namespace=ns, memory_key=gone)
     assert [(e["state"], e["kept_by"]) for e in kept] == [("kept", "pinned")], kept
 
-    call = _caller(
-        control_plane_url, mint_test_token(org=org, namespaces=[ns], roles=["writer"]), org
-    )
     rows = await lineage.rows(org, ns)
-    for key, want in ((gone, True), (live, False)):
-        got = call(
-            "memory.get",
-            {"namespace": ns, "agent": EXTRACTOR_AGENT, "user_id": "-", "memory_key": key},
-        )
-        by_id = call("memory.get_by_id", {"memory_id": rows[key]["memory_id"]})
-        for out in (got, by_id):
-            assert (out["origin"], out["source_gone"]) == ("document", want), (key, out)
+    token = mint_test_token(org=org, namespaces=[ns], roles=["writer"])
+    async with _caller(control_plane_url, token, org) as call:
+        for key, want in ((gone, True), (live, False)):
+            got = await call(
+                "memory.get",
+                {"namespace": ns, "agent": EXTRACTOR_AGENT, "user_id": "-", "memory_key": key},
+            )
+            by_id = await call("memory.get_by_id", {"memory_id": rows[key]["memory_id"]})
+            for out in (got, by_id):
+                assert (out["origin"], out["source_gone"]) == ("document", want), (key, out)

@@ -107,7 +107,12 @@ def _row(key: str, **over: Any) -> _Row:
 
 
 def _doc(
-    content: str, title: str = "", *, found: bool = True, metadata: dict[str, Any] | None = None
+    content: str,
+    title: str = "",
+    *,
+    found: bool = True,
+    metadata: dict[str, Any] | None = None,
+    hidden_omitted: int = 0,
 ) -> SimpleNamespace:
     """What `knowledge.get` answers for the extracted document."""
     return SimpleNamespace(
@@ -117,7 +122,7 @@ def _doc(
         revision=3,
         metadata=metadata or {},
         tags=[],
-        hidden_omitted=0,
+        hidden_omitted=hidden_omitted,
     )
 
 
@@ -232,6 +237,8 @@ class _World:
         self.title = ""
         # The document's metadata, which says whether it is a meeting or a chat.
         self.metadata: dict[str, Any] = {}
+        # How many hidden passages the served text leaves out.
+        self.hidden_omitted = 0
         # Support-check behaviour: claim ids it does not support, stored keys it finds no
         # longer stated (on every check), stored key -> candidate index that restates it.
         self.unsupported: set[str] = set()
@@ -356,6 +363,7 @@ class _World:
                 world.title,
                 found=inp.source_uri in world.docs,
                 metadata=world.metadata,
+                hidden_omitted=world.hidden_omitted,
             )
 
         async def chunks(org, ns, uri):
@@ -5552,6 +5560,24 @@ async def test_a_meeting_edge_holds_its_located_quotes_in_order(monkeypatch) -> 
         assert DOC[q.char_start : q.char_end] == q.text
         assert (q.turn_id, q.speaker, q.recording_file) == (2, "Ben", 2)
         assert (q.offset_start_ms, q.said_at) == (5_000, _SAID)
+
+
+@pytest.mark.asyncio
+async def test_a_text_without_its_hidden_passages_stores_its_quotes_unlocated(monkeypatch) -> None:
+    """The served text's offsets are not the revision's, which an edge's ranges count in:
+    no range, no turn, no map read, and the decision dated by its item time."""
+    world = _World(monkeypatch, [_candidate()])
+    world.keep_written = True
+    world.edges = []
+    reads = _meeting(monkeypatch, world)
+    world.hidden_omitted = 1
+    await _run()
+    (inp,) = world.recorded
+    assert inp.valid_at == datetime.fromisoformat(_HELD)
+    (edge,) = world.edge_writes
+    assert all(q.char_start is None and q.char_end is None for q in edge.quotes)
+    assert all(q.turn_id is None for q in edge.quotes)
+    assert reads == []
 
 
 @pytest.mark.asyncio

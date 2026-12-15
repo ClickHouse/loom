@@ -149,7 +149,8 @@ class _StackFill:
             ("profile", "pinned", "recent_recall", "procedure", "knowledge"), 0
         )
     )
-    # Each memory row's entry with its row, for a decision's trust fields.
+    # Each pinned and recent row's entry with its row, for a decision's trust fields; the
+    # procedures read after them add none.
     rows: list[tuple[_StackEntry, dict[str, Any]]] = field(default_factory=list)
 
     def fits(self, cost: int) -> bool:
@@ -555,14 +556,16 @@ async def run_checked_stack(input: MemoryStackInput, plan: ReadPlan) -> CheckedS
             most_recent_excerpt = await _stack_recent(ch, input, fill)
             seed = (input.seed_query or "").strip() or most_recent_excerpt
             # The procedures fill the stack and the knowledge is rendered after them; the
-            # two read nothing of each other, so they are collected together. Both search:
-            # under the Postgres authority their reads share one claim on the org's scan
-            # slots, in a pack the pack's.
+            # two read nothing of each other, so they are collected together, beside the
+            # trust fields of the memory rows already in. Both search: under the Postgres
+            # authority their reads share one claim on the org's scan slots, in a pack the
+            # pack's.
             with scan_slots.counting(input.org):
-                _, knowledge = await asyncio.gather(
-                    _stack_procedures(input, fill), _stack_knowledge(input, seed, plan)
+                _, knowledge, _ = await asyncio.gather(
+                    _stack_procedures(input, fill),
+                    _stack_knowledge(input, seed, plan),
+                    apply_page_trust(input.org, list(fill.rows)),
                 )
-            await apply_page_trust(input.org, fill.rows)
         # held as it stands, with its groups and `unkeepable` mark
         return CheckedStack(fill, knowledge, plan.marked, degradations.hold(noted))
 

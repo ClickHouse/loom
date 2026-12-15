@@ -1188,22 +1188,10 @@ async def _pack_decisions_from_hits(
     input = st.input
     # a decision recorded in several sessions is one line
     decision_hits = one_per_key(decision_hits, input.namespace)
-    keys = [str(h.memory_key) for h in decision_hits]
-    records: dict[str, dict[str, Any]] = {}
-    # The records are read by key alone, across users: a bounded read keeps the hit's excerpt.
-    # So does a `reviewed_only` pack: a record read by key may be another writer's row, or
-    # may have changed after the review, and the hit's text is what the review covers.
-    by_key = not request_scope().narrowed and not input.reviewed_only
-    try:
-        from server.core.ch import get_client
-        from server.memory.app.decision import _decision_records
-
-        if by_key:
-            records = await _decision_records(get_client(), input.org, input.namespace, keys)
-    except Exception as e:  # noqa: BLE001 — the excerpt is the fallback
-        degradations.partial("context.pack", "decision_records_unread", e)
-        log.warning("context.pack: decision records unavailable: %s", e)
-    trusts = await _decision_trust(input, decision_hits)
+    records, trusts = await asyncio.gather(
+        _pack_records(input, [str(h.memory_key) for h in decision_hits]),
+        _decision_trust(input, decision_hits),
+    )
     lines: list[str] = []
     citations: list[str] = []
     labels: list[str] = []  # the label each line prints, "" for none
@@ -1238,7 +1226,8 @@ async def _pack_decisions_from_hits(
             excerpt, stage, str(getattr(h, "memory_type", "") or ""), json_text=True
         )
         scenario = str(rec.get("scenario") or "").strip() or served
-        made = str(rec.get("made_at") or "")[:10]
+        # One date per line: the said day in the bracket replaces the record's after it.
+        made = "" if " date=" in turn else str(rec.get("made_at") or "")[:10]
         author = _hit_author(actors, input, h)
         line = f"- [{label_part(f'{ns}/{h.memory_key}')}{author}{turn}]"
         # The event's or upstream label is the line's one parenthetical: no code note
@@ -1269,6 +1258,24 @@ async def _pack_decisions_from_hits(
     for entry, t in zip(st.item_guidance.get("decisions") or [], trusts, strict=False):
         if entry is not None:
             apply_trust(entry, t)
+
+
+async def _pack_records(input: ContextPackInput, keys: list[str]) -> dict[str, dict[str, Any]]:
+    """The decision records of `keys`, read by key alone, across users; none under a
+    bounded read, which keeps each hit's excerpt. So does a `reviewed_only` pack: a record
+    read by key may be another writer's row, or may have changed after the review, and the
+    hit's text is what the review covers."""
+    if request_scope().narrowed or input.reviewed_only:
+        return {}
+    try:
+        from server.core.ch import get_client
+        from server.memory.app.decision import _decision_records
+
+        return await _decision_records(get_client(), input.org, input.namespace, keys)
+    except Exception as e:  # noqa: BLE001 — the excerpt is the fallback
+        degradations.partial("context.pack", "decision_records_unread", e)
+        log.warning("context.pack: decision records unavailable: %s", e)
+        return {}
 
 
 async def _decision_trust(input: ContextPackInput, hits: list[Any]) -> list[TrustFields | None]:

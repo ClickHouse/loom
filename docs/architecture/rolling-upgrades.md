@@ -6008,8 +6008,8 @@ full stop covers it.
 
 312. **Decision trust fields are served by N only** (no migration): N serves a decision
      row's `origin`, `check_flags` (`[]`), and on `memory.get` and `memory.get_by_id` its
-     `quote` (with `recording_file` and `recording_files`) and `source_gone`, and on
-     `decision.precedents`, `decision.chain` and `run.get` its `quote` and the row's
+     `quote` (with `recording_file`, `recording_files` and `link_kind`) and `source_gone`,
+     and on `decision.precedents`, `decision.chain` and `run.get` its `quote` and the row's
      `memory_id`, `content_sha256` and `version`; N-1 serves none of them, which the
      dashboard reads as no origin badge, no "Said by" line and no source-gone banner. A
      stored quote without the `recording_file` key reads 0 and prints no file; only N writes

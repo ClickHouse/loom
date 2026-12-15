@@ -468,10 +468,16 @@ type answers these fields on its decision rows only.
 | `recorded` | was recorded through `decision.record` by an agent or a person, or written under another name |
 
 A mined decision is a row of the extractor's identity (agent `loom-decisions`, user and session `-`). Its origin
-comes from its [lineage edge](../architecture/decision-lineage.md), and for a row with no edge yet (one an older build
-mined) from the document its `source_resource_id` cites, which is what the edge the `decision_cascade` worker writes
-will say. `conflicts.list` makes that second read only within its own time bound, so such a row can come without
-`origin` there. A read whose edge or document read fails serves the row without the fields it could not work out and
+comes from its [lineage edge](../architecture/decision-lineage.md). For a row with no edge yet (one an older build
+mined), a read takes it from the document the row's `source_resource_id` cites, which is what the edge the
+`decision_cascade` worker writes will say. Some reads skip that second read and serve such a row without `origin`:
+
+- reads with a time bound: `memory.search` hits, within the bound of the search's other reads, and `conflicts.list`,
+  within 40 ms;
+- reads whose rows carry no citation: `namespace.worklist`, `memory.inspect`, and `memory.list` ordered by score.
+
+A decision record whose writer's row is gone, as `decision.chain` can serve one, takes the origin its key's edges name,
+else `document`. A read whose edge or document read fails serves the row without the fields it could not work out and
 names `decision_trust` in `degraded`.
 
 `check_flags`, the words of a meeting decision to check against its recording, is served empty.
@@ -485,17 +491,17 @@ names its live row's `memory_id`, `content_sha256` and `version`, which `memory.
   `speaker`, `said_at`, `turn_id`, `offset_start_ms` and `offset_end_ms`, `permalink` for a Slack message, and
   `time_precision` (`turn`; `marker` when the transcript gives a turn's start alone; `section` when the quote was not
   found in a turn). A recorded decision, or a mined one whose edge holds no quote, has none.
-- **Said by**: `offset_text` is how far into the recording the turn starts, written for people: `12:34 into the
-recording`, `12:34 into the meeting` at `marker` precision, and empty for a chat quote or one with no turn. A
-  meeting that was stopped and started has one recording file per part, and each plays from 0:00, so an offset alone
-  would point into the wrong file: `recording_file` is the quoted turn's file (1 for the first, 0 for chat or no turn)
-  and `recording_files` the meeting's count (0 when not known), and a turn 5 seconds into the second of two files reads
-  `0:05 into recording 2 of 2`. Without the count, as when the document's namespace is one the caller cannot read, it
+- **Said by**: `offset_text` is how far into the recording the turn starts, written for people:
+  `12:34 into the recording`, `12:34 into the meeting` at `marker` precision, and empty for a chat quote or one with
+  no turn. A meeting that was stopped and started has one recording file per part, and each plays from 0:00, so an
+  offset alone would point into the wrong file: `recording_file` is the quoted turn's file (1 for the first, 0 for chat
+  or no turn) and `recording_files` the meeting's count (0 when not known), and a turn 5 seconds into the second of two
+  files reads `0:05 into recording 2 of 2`. Without the count, as when the document's namespace is one the caller cannot read, it
   reads `0:05 into recording 2`. A quote with no turn in a meeting with one recording file gives the transcript
   section's time span in `section_window` (`10:00–15:00`); it is empty with several files, since a section heading
   counts from the start of the first.
-- **Link**: `link` opens the quote's source: the Slack message, or for a meeting its recording, else its transcript.
-  A recording link opens the recording at its start, not at the turn, so a reader goes to the offset by hand. A
+- **Link**: `link` opens the quote's source: the Slack message, or for a meeting its recording, else its transcript,
+  and `link_kind` says which (`chat`, `recording` or `transcript`; empty with no link). A recording link opens the recording at its start, not at the turn, so a reader goes to the offset by hand. A
   document in another namespace than the decision's serves its link and file count only to a caller who may read that
   namespace; anyone who may read the decision reads its quote's words. When that grant cannot be read, the link and
   file count are left out and `degraded` names `identity: decision_source_unverified`.
@@ -506,14 +512,14 @@ recording`, `12:34 into the meeting` at `marker` precision, and empty for a chat
 In the dashboard, the memory drawer shows a decision's origin as a badge ("From a meeting transcript", "From Slack",
 "From a document", "Recorded"). Under the value it shows who said the outcome and when: "Said by Ben · 0:05 into
 recording 2 of 2 · Nov 3, 2026, 14:20 UTC", or for a quote with no turn "Said between 10:00 and 15:00 into the
-recording". A button beside it opens the source: "Open recording", followed by "then go to 0:05 in recording 2 of 2"
-since the recording opens at its start, "Open transcript in Drive", or "Open in Slack". A decision whose source is gone
+recording". A button beside it opens what `link_kind` names: "Open recording", followed by "then go to 0:05 in
+recording 2 of 2" since the recording opens at its start, "Open transcript in Drive", or "Open in Slack". A decision whose source is gone
 shows "Source gone: the document this decision was mined from was removed. A person stood behind the decision, so it
 stays."
 
 An agent's `context.pack` decision line names where a mined decision's outcome was said, with the labels a meeting's
 knowledge line prints: `date=` and `at=` (the UTC day and time of the turn), `speaker=`, `offset=` (as `2/0:05` in the
-second of several recording files) and `link=`, each left out when unknown.
+second of several recording files) and `link=`, each left out when unknown. A line with `date=` prints no other date.
 
 ### Decisions that rest on assumptions
 
