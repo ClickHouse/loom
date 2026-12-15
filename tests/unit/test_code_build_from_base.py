@@ -1659,9 +1659,10 @@ async def test_a_changed_file_heal_retires_copied_other_model_rows_and_keeps_fre
             *,
             max_version: int | None = None,
             include_served: bool = True,
+            served_model: str = "",
         ) -> int:
             events.append(("retire", list(paths), max_version, include_served))
-            kept = served_chunk_tables() if include_served is False else set()
+            kept = served_chunk_tables(served_model) if include_served is False else set()
             for k, _tombstoned in list(self.rows.items()):
                 table, path, v, _chunk = k
                 if table in kept:
@@ -1758,7 +1759,12 @@ async def test_the_retire_that_leaves_the_served_model_out_also_leaves_its_prefi
 
     try:
         await CodeRepo(_Ch()).seed_retire_chunks(
-            _ORG, "code-feat", ["src/a.py"], max_version=7, include_served=False
+            _ORG,
+            "code-feat",
+            ["src/a.py"],
+            max_version=7,
+            include_served=False,
+            served_model="text-embedding-3-large",
         )
     finally:
         code_tables.reset()

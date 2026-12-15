@@ -724,6 +724,7 @@ async def _heal_batch(
             stale[:budget],
             max_version=mark,
             include_served=False,
+            served_model=embedder.model_name,
         )
     healed = await reconcile.heal(
         repo, cfg, head, stale[:budget], embedder=embedder, stop_after=stop_after

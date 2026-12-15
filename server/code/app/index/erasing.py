@@ -45,14 +45,13 @@ async def erased_since(org: str, namespace: str, since_s: int) -> bool:
     the snapshot read. The ledger cannot be read: skipped."""
     from server.erasure.app import ledger_reads
     from server.erasure.domain.scopes import may_cover
-    from server.erasure.store import org_deletions
 
     since, margin = int(since_s), ledger_reads.LEDGER_CLOCK_MARGIN_S
     try:
         rows = await ledger_reads.unfinished_reaching(
             org, namespace, "", since, margin, skip_abandoned=True
         )
-        retired = await org_deletions.retired_orgs([org])
+        retired = await ledger_reads.retired_orgs([org])
     except Exception as e:  # noqa: BLE001 — no work starts that the purge may miss
         log.warning("%s/%s: erasure ledger not read, skipped: %s", org, namespace, type(e).__name__)
         return True

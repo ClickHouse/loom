@@ -38,10 +38,10 @@ import time
 from collections.abc import Iterator
 from typing import Any
 
+from server.code.domain.index.seed_document import PREFIX, key_for, split_key
 from server.core import control_state as cs
 from server.core.ttl_cache import TtlCache
 
-PREFIX = "seed/"
 CHOOSE, COPY, HEAL, EDGES, DEPENDENTS, FINISH = (
     "choose",
     "copy",
@@ -107,15 +107,6 @@ class SeedMoved(Exception):
     up or taken by another seeder since the step read it."""
 
 
-def key_for(org: str, ns: str) -> str:
-    return f"{PREFIX}{org}:{ns}"
-
-
-def _split(key: str) -> tuple[str, str]:
-    org, _, ns = key[len(PREFIX) :].partition(":")
-    return org, ns
-
-
 async def read(org: str, ns: str) -> cs.Versioned | None:
     return await cs.control_state().read(key_for(org, ns))
 
@@ -133,7 +124,7 @@ async def read_many(pairs: list[tuple[str, str]]) -> list[cs.Versioned | None]:
 
 async def read_all() -> dict[tuple[str, str], dict[str, Any]]:
     """Every namespace's document body."""
-    return {_split(d.key): d.body for d in await cs.control_state().read_prefix(PREFIX)}
+    return {split_key(d.key): d.body for d in await cs.control_state().read_prefix(PREFIX)}
 
 
 async def offer(org: str, ns: str, candidates: list[str]) -> None:
@@ -328,7 +319,7 @@ async def count_namespaces(
     wanted = set(namespaces)
     state = cs.control_state(ch)
     docs = await state.read_prefix(f"{PREFIX}{org}:")
-    return sum(1 for doc in docs if _split(doc.key)[1] in wanted)
+    return sum(1 for doc in docs if split_key(doc.key)[1] in wanted)
 
 
 def _head_query_allowed(now: float) -> bool:
@@ -349,7 +340,7 @@ async def _is_dead(doc: cs.Versioned) -> bool:
     sweep does not query ClickHouse once per done document every time."""
     if doc.body.get("phase") != DONE or time.time() - int(doc.body.get("at") or 0) < _GRACE_S:
         return False
-    org, ns = _split(doc.key)
+    org, ns = split_key(doc.key)
     if _LIVE_HEADS.get((org, ns)):
         return False
     now = time.monotonic()

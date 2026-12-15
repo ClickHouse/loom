@@ -107,7 +107,7 @@ def test_a_mutation_reported_done_over_surviving_rows_is_residue_that_names_the_
 
 def test_the_census_counts_every_table_the_purge_deletes_from() -> None:
     owned = set(erasure_census.step_owners("namespace")["code_index.purge"])
-    assert owned == set(erasure_census.CODE_INDEX_TABLES)
+    assert owned == set(erasure_census.CODE_INDEX_TABLES) | {erasure_census.SEED_DOCUMENTS}
     assert "loom.code_files" in owned and "loom.code_symbols" in owned
     # a table a refreshable view replaces whole is rebuilt, not counted
     assert "loom.code_term_df" not in owned

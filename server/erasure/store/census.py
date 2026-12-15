@@ -1426,10 +1426,12 @@ async def seed_documents_residue(
     org: str, scope_value: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """The seed documents of `org`'s namespaces in the scope, whatever the authority."""
-    from server.code.app.index import seed_state
+    from server.code.domain.index.seed_document import org_prefix, split_key
+    from server.core import control_state as cs
 
-    names = [scope_value] if isinstance(scope_value, str) else [str(n) for n in scope_value]
-    return await seed_state.count_namespaces(org, names, ch=ch)
+    names = {str(n) for n in ([scope_value] if isinstance(scope_value, str) else scope_value)}
+    docs = await cs.control_state(ch).read_prefix(org_prefix(org))
+    return sum(1 for doc in docs if split_key(doc.key)[1] in names)
 
 
 async def residue_census(

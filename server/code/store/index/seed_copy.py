@@ -50,15 +50,14 @@ def chunk_tables() -> list[str]:
     return tables
 
 
-def served_chunk_tables() -> set[str]:
+def served_chunk_tables(served_model: str) -> set[str]:
     """The served model's chunk tables: the default table and its configured prefix
     twins (a twin mirrors the served-label rows, not another model)."""
     from server.code.domain.index.prefix_twin import prefix_twins_for
     from server.core.vectors.code_tables import DEFAULT_TABLE
-    from server.embedding.embedder import get_embedder
 
     tables = {DEFAULT_TABLE}
-    for _label, _dim, table in prefix_twins_for(get_embedder().model_name):
+    for _label, _dim, table in prefix_twins_for(served_model):
         tables.add(table)
     return tables
 
@@ -169,20 +168,21 @@ class SeedCopyMixin(CodeRepoBase):
         *,
         max_version: int | None = None,
         include_served: bool = True,
+        served_model: str = "",
     ) -> int:
         """Tombstone every live chunk row of `paths` in every chunk table, whatever its
         model: the copy brought each table's rows, and `ingest.tombstone_file` retires
         the served model's rows of the default table alone. With `max_version`, only rows
         at or below it (the copy's mark): the heal's fresh rows of the same paths stay.
-        With `include_served` False the served model's table and its prefix twins (the
-        mirrors of the served-label rows) are left to the reconcile.
+        With `include_served` False the served model's table (`served_model`) and its
+        prefix twins (the mirrors of the served-label rows) are left to the reconcile.
         Returns the rows tombstoned.
         """
         if not paths:
             return 0
         tables = chunk_tables()
         if not include_served:
-            served = served_chunk_tables()
+            served = served_chunk_tables(served_model)
             tables = [t for t in tables if t not in served]
         total = 0
         for table in tables:
