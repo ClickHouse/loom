@@ -60,16 +60,13 @@ class _Person:
 
 
 @pytest.fixture
-async def person(control_plane_url: str) -> AsyncIterator[_Person]:
-    from server.auth.jwt import mint_token
-
+async def person(control_plane_url: str, mint_test_token: Any) -> AsyncIterator[_Person]:
     org = unique_org("entity-mcp")
-    token = mint_token(
-        subject="ana@loom.test",
+    token = mint_test_token(
         org=org,
         namespaces=[NS],
         roles=["admin"],
-        ttl_seconds=600,
+        subject="ana@loom.test",
         is_service_account=False,
     )
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as http:
@@ -115,14 +112,14 @@ async def test_an_agent_cannot_decide_and_reads_the_history_through_loom_op(
     decided = await _person_decides(person)
 
     listed = await person.mcp("tools/list", {})
-    assert not [t["name"] for t in listed["tools"] if "entity" in t["name"]], listed["tools"]
+    assert "loom_entity_decide" not in {t["name"] for t in listed["tools"]}, listed["tools"]
 
+    # A revoke the handler would write if MCP passed it on.
     refused = await person.loom_op(
         "entity.decide",
-        decision="different",
-        entity=NAMES[0],
-        other=NAMES[1],
-        reason="the agent thinks they differ",
+        decision="revoke",
+        decision_id=decided,
+        reason="the agent undoes it",
         dry_run=False,
     )
     assert refused.get("isError") is True, refused

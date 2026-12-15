@@ -1,5 +1,5 @@
-"""No write path stores a name the alias map resolved: rows, edges, triples, types and
-vectors hold each name as written, and only reads resolve it.
+"""No write path stores a name the alias map resolved: rows, edges, triples, derived facts,
+types and vectors hold each name as written, and only reads resolve it.
 
 Before any write the namespace's map joins `tom` to `thomas`, and holds `acme-corp`, which
 a new `acme corp` joins as a spelling variant when a write names it. A point write, a
@@ -39,6 +39,7 @@ NAME_COLUMNS = {
     "loom.entity_triples": "[subject, object]",
     "loom.entity_triple_rows": "[subject, object]",
     "loom.entity_triple_memories": "[subject, object]",
+    "loom.derived_facts": "[subject, object]",
     "loom.entity_type_rows": "[entity]",
     "loom.entity_vectors": "[entity_text]",
 }
@@ -147,7 +148,7 @@ async def test_a_point_write_stores_the_names_as_written(ch: Any, ns: tuple[str,
 
 async def test_a_bulk_write_stores_the_names_as_written(ch: Any, ns: tuple[str, str]) -> None:
     """Fails when `memory.bulk_set` stores `thomas` for `tom` on its row, edges, triples,
-    type rows or vectors."""
+    derived facts, type rows or vectors."""
     from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
     from server.memory.app.bulk_set import handle_memory_bulk_set
 
@@ -163,6 +164,7 @@ async def test_a_bulk_write_stores_the_names_as_written(ch: Any, ns: tuple[str, 
                     value="Tom works at Acme Corp.",
                     entities=ENTITIES,
                     relations=[RELATION],
+                    derived=[{"subject": "Tom", "predicate": "works_at", "object": "Acme Corp"}],
                 )
             ],
         ),
@@ -173,6 +175,7 @@ async def test_a_bulk_write_stores_the_names_as_written(ch: Any, ns: tuple[str, 
         "loom.memory",
         "loom.entity_edges",
         "loom.entity_triples",
+        "loom.derived_facts",
         "loom.entity_type_rows",
         "loom.entity_vectors",
     }
@@ -196,7 +199,7 @@ async def test_a_replayed_projection_stores_the_names_as_written(
 
     org, namespace = ns
     memory_id = await _point_write(org, namespace, "job", relations=False)
-    (version,) = await ch.query_all(
+    (head,) = await ch.query_all(
         "SELECT version FROM loom.memory FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String} AND memory_id = {id:UUID}"
         " SETTINGS select_sequential_consistency = 1",
@@ -215,7 +218,7 @@ async def test_a_replayed_projection_stores_the_names_as_written(
             )
         ],
     )
-    results = [_BulkSetResult(memory_key="job", version=version["version"], memory_id=memory_id)]
+    results = [_BulkSetResult(memory_key="job", version=head["version"], memory_id=memory_id)]
     payload = {
         **bulk_projection_payload(write, results),
         "triples_entity_map": {"tom": "thomas", "acme corp": "acme-corp"},

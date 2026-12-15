@@ -2,15 +2,15 @@
 allows, however many names a key holds.
 
 `loom.entity_name_keys` is copied into a private database, one part after a merge, so
-the rows and granules a read selects follow from the rows it asks for. Two hot `p:` keys
-hold 200,000 names each: `north`, spread over 200 lengths, which the new
-`northwind analytcs` reads at five of them, and `south`, all at the lengths of the known
-`southwind trading`, which a read of that name's keys would read whole. The rows and
+the granules a read selects are those of the rows it asks for. Two hot `p:` keys hold
+200,000 names each: `north`, spread over 200 lengths, which the new `northwind analytcs`
+reads at five of them, and `south`, all at the lengths of the known `southwind trading`,
+which a read of that name's keys would read whole. The resolver's granules are compared
+with those of a read of exactly the rows the new name's keys ask for. The rows and
 granules come from `system.query_log`. Skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
-import math
 import secrets
 from collections.abc import AsyncIterator
 from typing import Any
@@ -28,7 +28,6 @@ NS = "keys"
 HOT = 200_000
 # The lengths the `north` key's names spread over, 1,000 names at each.
 HOT_LENGTHS = 200
-GRANULE = 1024  # index_granularity of loom.entity_name_keys
 STORED, KNOWN, NEW = "northwind analytics", "southwind trading", "northwind analytcs"
 
 
@@ -90,22 +89,25 @@ async def _key_reads(ch: Any, table: str, tag: str) -> list[dict[str, Any]]:
     )
 
 
-async def _asked(ch: Any, table: str, org: str, mention: str) -> tuple[int, int]:
-    """The rows `mention`'s keys match at the lengths they allow, and the key ranges they
-    read: each key one range, its window's lengths sitting side by side in the sort key."""
+async def _asked(ch: Any, table: str, org: str, mention: str) -> int:
+    """The granules a read of exactly the rows `mention`'s keys match, at the lengths they
+    allow, selects."""
     keys = query_keys(mention)
     windowed = sorted(
         {(k.kind, k.key, clen) for k in keys if k.windowed for clen in range(k.lo, k.hi + 1)}
     )
     plain = sorted({(k.kind, k.key) for k in keys if not k.windowed})
-    (row,) = await ch.query_all(
-        f"SELECT count() AS n FROM {table}"
-        " WHERE org = {org:String} AND namespace = {ns:String}"
-        " AND ((kind, key, clen) IN {windowed:Array(Tuple(String, String, UInt16))}"
-        " OR (kind, key) IN {plain:Array(Tuple(String, String))})",
-        params={"org": org, "ns": NS, "windowed": windowed, "plain": plain},
-    )
-    return int(row["n"]), len({(k.kind, k.key) for k in keys})
+    tag = f"it.entity_keys.asked.{secrets.token_hex(4)}"
+    with query_tag(tag):
+        await ch.query_all(
+            f"SELECT count() FROM {table}"
+            " WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND ((kind, key, clen) IN {windowed:Array(Tuple(String, String, UInt16))}"
+            " OR (kind, key) IN {plain:Array(Tuple(String, String))})",
+            params={"org": org, "ns": NS, "windowed": windowed, "plain": plain},
+        )
+    (read,) = await _key_reads(ch, table, tag)
+    return int(read["marks"])
 
 
 async def _resolve(ch: Any, org: str, mentions: list[str]) -> str:
@@ -142,14 +144,13 @@ async def test_a_write_reads_its_new_names_keys_at_the_lengths_they_allow(ch: An
     tag = await _resolve(keys, org, [KNOWN.title()])
     assert await _key_reads(ch, keys.table, tag) == []
 
+    # Asked before the write, which files the new name's own keys after its reads.
+    asked = await _asked(ch, keys.table, org, NEW)
     tag = await _resolve(keys, org, [KNOWN.title(), NEW.title()])
     reads = await _key_reads(ch, keys.table, tag)
-    asked, ranges = await _asked(ch, keys.table, org, NEW)
     read_rows = sum(int(r["read_rows"]) for r in reads)
     marks = sum(int(r["marks"]) for r in reads)
-    # Each range reads at most the two granules it starts and ends in beyond its rows.
-    assert reads and read_rows <= asked + 2 * ranges * GRANULE, (read_rows, asked, ranges)
-    assert marks <= math.ceil(asked / GRANULE) + 2 * ranges, (marks, asked, ranges)
+    assert reads and marks <= asked, (marks, asked)
     # Five of the `north` key's 200 lengths, about 5,000 names; read whole, either hot key
     # alone is 200,000.
     assert read_rows < HOT // 10, read_rows

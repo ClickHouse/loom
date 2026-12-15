@@ -42,7 +42,9 @@ trip for a sequential read: measure the window's cost on a replicated or shared 
     PYTHONPATH=$PWD .venv/bin/python bench/entity_identity_cost.py --org entity-cost --erase
 
 Point it only at a ClickHouse you started for it: `--build` writes about 10^7 key rows a
-namespace and refuses an org that holds map rows already.
+namespace and refuses a ClickHouse that holds another org's memory, or an org that holds
+map rows already; `--erase` refuses an org that holds memory or a decision the harness
+did not write.
 """
 
 from __future__ import annotations
@@ -77,6 +79,7 @@ LONG_NAMES = 2_000
 TOP_N = 500  # the Graph view's `top_n_entities`
 BATCH = 50_000  # names built and inserted at a time
 WRITE_SIZES = (1, 10, 100)  # new names a measured write maps
+ACTOR = "human:bench"  # the actor of every decision the harness writes
 _SYLLABLES = [c + v for c in "bdfgklmnprstvz" for v in "aeiou"]
 
 
@@ -116,7 +119,7 @@ class Names:
 def names(count: int) -> Names:
     """`count` short names, two six-letter words, and `LONG_NAMES` file names of about
     200 characters, the same for a count on every run."""
-    rng = random.Random(3513)
+    rng = random.Random(1_000_000)
     side = int(count**0.5) + 1
     words = sorted({"".join(rng.sample(_SYLLABLES, 3)) for _ in range(4 * side)})
     firsts, seconds = words[:side], words[side : 2 * side]
@@ -147,7 +150,7 @@ def decisions(org: str, namespace: str, short: list[str], count: int) -> list[di
             other=other,
             keep="entity" if kind == "same" else "",
             reason="bench",
-            actor="human:bench",
+            actor=ACTOR,
             source_class="direct",
             decided_at=now,
             version=1,
@@ -155,11 +158,24 @@ def decisions(org: str, namespace: str, short: list[str], count: int) -> list[di
     return rows
 
 
+async def _count(ch: Any, sql: str, **params: str) -> int:
+    (row,) = await ch.query_all(sql, params=params)
+    return int(row["n"])
+
+
 async def build(ch: Any, org: str, count: int, decision_count: int) -> None:
-    held = await ch.query_all(
-        f"SELECT count() AS n FROM {store.MAP} WHERE org = {{org:String}}", params={"org": org}
+    # The harness writes millions of rows: only into a store started for it.
+    others = await _count(
+        ch, "SELECT count() AS n FROM loom.memory WHERE org != {org:String}", org=org
     )
-    if int(held[0]["n"]):
+    if others:
+        raise HarnessError(
+            f"this ClickHouse holds {others} memory rows of other orgs: point the harness"
+            " only at a store started for it"
+        )
+    if await _count(
+        ch, f"SELECT count() AS n FROM {store.MAP} WHERE org = {{org:String}}", org=org
+    ):
         raise HarnessError(f"{org} holds map rows already: run --erase first")
     built = names(count)
     pairs = list(built.joined())
@@ -257,6 +273,9 @@ async def identity_reads(
             await namespace_write_marks.land_identity_key(org, DECIDED, ch=ch)
             landed[0] = time.monotonic()
 
+    async def past_window() -> None:
+        await asyncio.sleep(max(0.0, landed[0] + window - time.monotonic()))
+
     report, gathered = [], []
     for size, lists in asked.items():
         for arm, namespace, before in (
@@ -266,7 +285,7 @@ async def identity_reads(
         ):
             if arm == "decided":
                 # Past the window the previous size's last arm opened.
-                await asyncio.sleep(max(0.0, landed[0] + window - time.monotonic()))
+                await past_window()
             measured, found = await measure(
                 ch,
                 f"resolve_{size}_{arm}",
@@ -279,6 +298,8 @@ async def identity_reads(
             )
             report.append(measured)
             gathered += [f for f in found if not f.degraded][:20]
+    # The reads measured next run outside the window too.
+    await past_window()
     return report, gathered
 
 
@@ -329,15 +350,32 @@ async def history_prefixes(ch: Any, org: str, built: Names, calls: int) -> list[
     return report
 
 
+async def new_spellings(
+    ch: Any, org: str, built: Names, count: int, rng: random.Random
+) -> list[str]:
+    """`count` spellings of stored names (the second last letter dropped) that `plain`
+    maps to nothing: an earlier run mapped the spellings its writes named."""
+    drawn = list(dict.fromkeys(n[:-2] + n[-1] for n in rng.sample(built.short, len(built.short))))
+    new: list[str] = []
+    for start in range(0, len(drawn), count):
+        part = drawn[start : start + count]
+        mapped = await store.map_rows(ch, org=org, namespace=PLAIN, names=part)
+        new += [s for s in part if s not in mapped]
+        if len(new) >= count:
+            return new[:count]
+    raise HarnessError(f"{org} maps every spelling a run writes: run --erase and --build")
+
+
 async def write_resolutions(
     ch: Any, org: str, built: Names, calls: int, rng: random.Random
 ) -> list[Measured]:
-    """A write's resolution of 1, 10 and 100 new spellings of stored names (the second
-    last letter dropped), in `plain`: the rows its key reads select."""
-    spellings = iter(n[:-2] + n[-1] for n in rng.sample(built.short, len(built.short)))
+    """A write's resolution of 1, 10 and 100 new spellings of stored names, in `plain`:
+    the rows its key reads select."""
+    writes_each = max(5, calls // 10)
+    spellings = iter(await new_spellings(ch, org, built, sum(WRITE_SIZES) * writes_each, rng))
     report = []
     for size in WRITE_SIZES:
-        writes = [[next(spellings) for _ in range(size)] for _ in range(max(5, calls // 10))]
+        writes = [[next(spellings) for _ in range(size)] for _ in range(writes_each)]
         measured, _ = await measure(
             ch,
             f"resolve_write_{size}",
@@ -415,6 +453,22 @@ async def run(ch: Any, org: str, count: int, calls: int) -> dict[str, Any]:
 
 
 async def erase(ch: Any, org: str) -> None:
+    # Only an org the harness built: it writes no memory and decides only as `ACTOR`.
+    memory = await _count(
+        ch, "SELECT count() AS n FROM loom.memory WHERE org = {org:String}", org=org
+    )
+    decided = await _count(
+        ch,
+        f"SELECT count() AS n FROM {store.DECISIONS}"
+        " WHERE org = {org:String} AND actor != {actor:String}",
+        org=org,
+        actor=ACTOR,
+    )
+    if memory or decided:
+        raise HarnessError(
+            f"{org} holds {memory} memory rows and {decided} decision rows the harness did"
+            " not write: erase it some other way"
+        )
     for table in (store.MAP, store.KEYS, store.DECISIONS):
         await ch.execute(
             f"ALTER TABLE {table} DELETE WHERE org = {{org:String}}",
