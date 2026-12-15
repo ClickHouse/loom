@@ -262,7 +262,7 @@ async def domain_claim(org: str, domain: str) -> str:
 async def domains(org: str) -> list[dict[str, Any]]:
     """The domains `org` verified, by name, each with when."""
     answer = await _ask("domain list", "domains", {"org": org}, org)
-    return list(answer.get("domains") or [])
+    return list(answer["domains"])
 
 
 async def domain_release(org: str, domain: str) -> bool:
