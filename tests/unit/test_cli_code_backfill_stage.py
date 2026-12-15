@@ -210,6 +210,36 @@ def test_a_backfill_rerun_settles_an_entry_already_in_embedding(
     assert store.state[STAGE_KEY] == stage
 
 
+def _lagging_stage(store: Any) -> None:
+    """An ordinary read answers from a replica that has not seen the stage row yet and
+    finds no stage; a sequential read finds it."""
+    read = store.get_state
+
+    async def _get_state(org: str, ns: str, key: str) -> str:
+        from server.core.ch import sequential_reads_active
+
+        if key == STAGE_KEY and not sequential_reads_active():
+            return ""
+        return str(await read(org, ns, key))
+
+    store.get_state = _get_state
+
+
+@pytest.mark.parametrize(("embedded", "stage"), [(10, "ready"), (0, "embedding")])
+def test_a_full_backfill_moves_a_queued_entry_a_lagging_replica_hides(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, embedded: int, stage: str
+) -> None:
+    """Another replica just wrote `queued`. A run that took the lagging answer for no
+    stage would write the watermark and leave `queued`, which no pass moves on."""
+    store, _plan = _harness(monkeypatch, tmp_path, ["a.py"])
+    store.state[STAGE_KEY] = "queued"
+    _lagging_stage(store)
+    _coverage(store, embeddable=10, embedded=embedded)
+    assert _backfill() == 0
+    assert store.state["git_head"] == "f" * 40
+    assert store.state[STAGE_KEY] == stage
+
+
 def test_a_limited_backfill_does_not_settle_an_entry_in_embedding(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:

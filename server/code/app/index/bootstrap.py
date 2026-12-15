@@ -860,8 +860,13 @@ async def enter_embedding(repo: Any, org: str, ns: str) -> bool:
     leaves a stage `maybe_finish_embedding` finishes; a `queued` entry with a watermark
     and no such write is what an older build's `--limit` sample leaves, and no pass may
     certify it. Any other stage is left to its writer. Returns whether the entry is
-    `embedding` now, moved here or already there."""
-    stage = await repo.get_state(org, ns, STAGE_KEY)
+    `embedding` now, moved here or already there.
+
+    The stage is read with sequential consistency: a replica that has not seen the
+    `queued` row of a new entry yet answers with no stage, the run would then write the
+    watermark over it, and no pass moves a `queued` entry that has a watermark."""
+    with sequential_reads():
+        stage = await repo.get_state(org, ns, STAGE_KEY)
     if stage == "queued":
         await set_stage(repo, org, ns, "embedding")
         return True
