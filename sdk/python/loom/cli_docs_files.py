@@ -370,6 +370,11 @@ def offset_text(ms: int, precision: str, *, file: int = 1, files: int = 1) -> st
     return f"{_clock_text(ms)} into the recording"
 
 
+def said_time(said_at: object) -> str:
+    """A turn's `said_at` as `2026-11-03 14:12 UTC`; '' for none."""
+    return datetime.fromisoformat(str(said_at)).strftime("%Y-%m-%d %H:%M UTC") if said_at else ""
+
+
 def _turn_header(turn: Mapping[str, Any], found: Mapping[str, Any], *, first: bool) -> str:
     """A turn's header: its speaker, where it starts in the recording, its UTC time and
     its link (a chat message's own, or the meeting's recording link on the first turn)."""
@@ -384,9 +389,8 @@ def _turn_header(turn: Mapping[str, Any], found: Mapping[str, Any], *, first: bo
                 files=int(found.get("recording_files") or 0),
             )
         )
-    said_at = turn.get("said_at")
-    if said_at:
-        parts.append(datetime.fromisoformat(str(said_at)).strftime("%Y-%m-%d %H:%M UTC"))
+    if said := said_time(turn.get("said_at")):
+        parts.append(said)
     if turn.get("permalink"):
         parts.append(str(turn["permalink"]))
     elif first and found.get("recording_link"):

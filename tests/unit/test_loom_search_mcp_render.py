@@ -1163,3 +1163,89 @@ def test_teammate_marked_hit_names_writer_and_clause(monkeypatch: pytest.MonkeyP
     # a reply holding only the caller's own marked hit has no clause
     shown, _ = lines(_marked_hits(teammate=False))
     assert shown[0] == f"{served_label.OUT_OF_DATE_PART}."
+
+
+def test_a_meeting_hit_names_its_turns_under_one_legend() -> None:
+    """Fails when a knowledge hit of a meeting prints no speaker, time or offset in its
+    bracket, prints its link twice, or when the legend under the hits header explains a
+    label no line prints."""
+    from datetime import UTC, datetime
+
+    from server.knowledge.api.models_discussion import DiscussionHit, Turn
+    from server.knowledge.api.models_knowledge import _SearchHit
+    from server.knowledge.domain.synced_from import HITS_HEADER
+    from server.memory.domain import served_label
+    from server.transport.mcp_tools import search_answer
+
+    link = "https://zoom.us/rec/share/xyz"
+    said = DiscussionHit(
+        kind="meeting",
+        title="Weekly sync",
+        time_precision="turn",
+        recording_link=link,
+        turns=[
+            Turn(
+                turn_id=1,
+                speaker="Ben",
+                offset_start_ms=754_000,
+                said_at=datetime(2026, 11, 3, 14, 12, tzinfo=UTC),
+                char_start=0,
+                char_end=20,
+            )
+        ],
+        turn_count=2,
+        speakers=["Ben", "Ana"],
+    )
+
+    def hit(uri: str, discussion: DiscussionHit | None) -> dict[str, Any]:
+        h = _SearchHit(
+            source_uri=uri,
+            chunk_idx=0,
+            content="Ben: drop the cache",
+            tags=[],
+            distance=0.4,
+            similarity=0.6,
+            title="Weekly sync" if discussion else "",
+            source_link=link if discussion else None,
+        )
+        h.discussion = discussion
+        return h.model_dump()
+
+    payload = {
+        "memory": {"results": []},
+        "knowledge": {"results": [hit("zoom://abc", said), hit("docs/a.md", None)]},
+        "profile": {"results": []},
+        "conversations": {"results": []},
+    }
+    text = search_answer(payload, {"query": "q"}, "team", "")["content"][0]["text"]
+    lines = text.splitlines()
+    header = lines.index(HITS_HEADER.strip())
+    assert lines[header + 1] == served_label.legend([" speaker=Ben at=14:12Z offset=12:34"])
+    assert lines[header + 2] == (
+        f"  - [zoom://abc date=2026-11-03 speaker=Ben,Ana at=14:12Z offset=12:34] Weekly sync "
+        f"({link}) Ben: drop the cache"
+    )
+    assert lines[header + 3] == "  - [docs/a.md] Ben: drop the cache"
+    # a page with no meeting or chat hit prints no legend
+    plain = {**payload, "knowledge": {"results": [hit("docs/a.md", None)]}}
+    text = search_answer(plain, {"query": "q"}, "team", "")["content"][0]["text"]
+    assert served_label.SPEAKER_PART not in text
+    # A turn said after midnight UTC of a meeting dated the day before prints its own
+    # day: `at=` is read on `date=`, never on the meeting's date the title part prints.
+    late = said.model_copy(
+        update={
+            "turns": [
+                said.turns[0].model_copy(
+                    update={"said_at": datetime(2026, 11, 4, 0, 20, tzinfo=UTC)}
+                )
+            ]
+        }
+    )
+    dated = hit("zoom://abc", late) | {"source_modified_at": "2026-11-03T23:30:00+00:00"}
+    text = search_answer(
+        {**payload, "knowledge": {"results": [dated]}}, {"query": "q"}, "team", ""
+    )["content"][0]["text"]
+    assert (
+        f"  - [zoom://abc date=2026-11-04 speaker=Ben,Ana at=00:20Z offset=12:34] Weekly sync "
+        f"({link}, 2026-11-03) Ben: drop the cache"
+    ) in text.splitlines()

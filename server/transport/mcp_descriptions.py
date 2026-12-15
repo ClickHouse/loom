@@ -2274,13 +2274,35 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "run.active": (
         "WHAT: The active runs (coding sessions and SDK runs) of `namespace` and the "
-        "`namespaces` you name, each with its state (working, waiting_on_person, stuck "
-        "or unknown), the reason and since when, repository, branch, last activity and "
-        "checks; your own runs first. Filter by states, mine, actors, clients, repos or "
-        "task_id; closed_within_seconds adds runs closed since. One entry in repos plus "
-        "pr_number lists the runs linked to that pull request.\n"
+        "`namespaces` you name, plus, in the repositories of repos or my_repos, those "
+        "of other namespaces that show presence. Each has its state (working, "
+        "waiting_on_person, stuck or unknown), the reason and since when, repository, "
+        "branch, last activity and checks; your own runs first. A run of another "
+        "namespace you cannot read is listed only in a repository you maintain (by "
+        "default), with presence fields alone and presence_only true. with_intents adds "
+        "each run's files and its overlaps with other live runs. Filter by states, mine, "
+        "actors, clients, repos or task_id; closed_within_seconds adds runs closed since. "
+        "One entry in repos plus pr_number lists the runs linked to that pull request.\n"
         "WHEN: You orchestrate runs and poll which wait on a person or are stuck.\n"
         "WHEN NOT: A coding session does not need it. One run in full — run.get."
+    ),
+    "question.ask": (
+        "WHAT: Ask a person for a decision you cannot make alone: one question, 2 to 6 "
+        "options each with why, and your recommended option with its reason. A question a "
+        "person already answered comes back settled_by_precedent without asking anyone. "
+        "While it is open, call again with question_id, to set to the answer's inbox, and "
+        "wait_seconds (up to 30) to wait for the answer.\n"
+        "WHEN: No person attends this conversation (a headless or orchestrated run), or "
+        "your person asks you to queue the question.\n"
+        "WHEN NOT: Your person is in this conversation: ask them here. Each question "
+        "blocks you and costs a person's attention."
+    ),
+    "question.answer": (
+        "WHAT: Answer a question an agent asked, as the person or orchestrator it was "
+        "asked of; the answer is recorded as a decision.\n"
+        "WHEN: You orchestrate agents and answer your own workers' questions.\n"
+        "WHEN NOT: A question meant for your person: tell them it waits; never answer it "
+        "yourself."
     ),
     "inbox.list": (
         "WHAT: The inboxes in an org you can see: owner agent and namespace, "

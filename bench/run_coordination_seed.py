@@ -69,6 +69,41 @@ bytes, duration and memory beside the same read without its live filter, and
 `EXPLAIN indexes = 1` of `run.get`'s read of one run's intents, which the `run_id` bloom
 index narrows inside the repository.
 
+`--table tasks` writes `loom.tasks` as the question reads meet it: `--tasks` current tasks
+of one org over `--namespaces` namespaces, `--open-questions` of them open questions (five a
+run, half addressed to a person) in the namespaces' `questions-` inboxes and the rest
+ordinary tasks in one work inbox a namespace, every status; then `--history-days` days of
+closed questions, `--questions-per-day` a day in each namespace, in the same question
+inboxes. Each task is one row, as a merged table holds it, and each namespace's two inboxes
+are registered in `loom.task_inboxes`. Then it reads `--point-reads` seeded runs' open
+questions (`open_for_run`, `question.ask`'s limit) and questions (`for_run`, `run.get`),
+`--point-reads` open questions by id as a poll does (`fetch_task` in the question's inbox)
+and by id alone as a poll whose inbox hint missed does, and `--fleet-reads` times each
+namespace's worklist read (`open_for_namespace`) and the counts of twenty namespaces at once
+(`question_counts`), each reported from `system.query_log` with its p95, and the same
+worklist read over every question inbox of the org for comparison. It ends with
+`EXPLAIN indexes = 1` of a run's read (the `q_run_id` bloom index) and of a poll's read.
+
+`--table board` measures `run.active` against a server as the Active board calls it,
+at `--active` active runs (of `--runs`) over `--namespaces` namespaces and `--repos`
+repositories, each repository registered in the code registry with
+`--intents-per-repo` intent rows of closed runs over the 30 days the TTL keeps, and
+each active run with 20 path rows and 5 symbol rows of today, a few on files and symbols
+many runs share. Every live-state row has its run row. The caller reads half the
+namespaces and maintains every repository, so the other half's runs with presence on
+come back as presence. Three cases follow, `--board-reads` calls of each of four
+variants each (with and without `repos`, with and without `with_intents`, at `--limit`
+500): every live run begun today; one of them begun 20 days ago; and, after a rolling
+upgrade, a run the previous build closed 25 days ago that `run_state` still holds as
+active in a namespace the call reads. For each it prints the calls' p50/p99 latency,
+what they listed, and per statement (the fleet read, the presence read, the run rows,
+the check summaries, the two contested statements, the path counts and the other runs'
+live state) their count, p50/p99 duration, rows, bytes and peak memory from
+`system.query_log`, joined to the calls by their request id; then each case's board
+read rate at 10 visible tabs (one call per 15 s each) and 10 board calls sent at once.
+`--token` is a bearer that reads the namespaces and is admin on the code namespaces;
+without one it is minted here, with the server's signing secret in the environment.
+
 Free: no provider is called. The rows land under the org `--org` (default
 `run-coord-<run>`, one per run), and nothing is deleted, so point it at a private
 ClickHouse.
@@ -86,8 +121,14 @@ ClickHouse.
         --point-reads 200
     PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --table code_pr_history \
         --prs 100000 --namespaces 5 --days 1095 --point-reads 200
+    PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --table tasks \
+        --tasks 100000 --open-questions 10000 --namespaces 50 --history-days 365 \
+        --questions-per-day 20 --point-reads 200 --fleet-reads 4
     PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --progress-rate 500 \
         --seconds 60 --namespaces 10 --senders 4 --base-url http://localhost:7790
+    PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --table board \
+        --runs 20000 --active 5000 --namespaces 20 --repos 10 --intents-per-repo 1000000 \
+        --board-reads 20 --base-url http://localhost:7790
 """
 
 from __future__ import annotations
@@ -96,9 +137,11 @@ import argparse
 import asyncio
 import json
 import multiprocessing
+import os
 import random
 import time
 import uuid
+from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta
 from typing import Any
@@ -111,6 +154,9 @@ from server.code.store.index import CodeRepo
 from server.core.ch import get_client, own_write_reads, query_tag
 from server.core.ch_names import database
 from server.core.datetimes import naive_utc_now_ms
+from server.tasks.domain.questions import QUESTION_KIND, default_inbox
+from server.tasks.store import questions as question_store
+from server.tasks.store import repo as task_repo
 from server.tasks.store import run_checks
 from server.tasks.store.run_intents import overlap_hits
 from server.tasks.store.run_state import fetch_state, namespace_states
@@ -153,6 +199,32 @@ WHERE NOT (namespace = {ns:String} AND run_id = {rid:String})
 GROUP BY repo_id, path, symbol, namespace, run_id, kind, source
 ORDER BY seen_last DESC, repo_id, path, symbol, namespace, run_id, kind, source
 LIMIT 5000
+"""
+# Every status an ordinary task takes, in turn.
+_TASK_STATUSES = (
+    "triage",
+    "todo",
+    "in_progress",
+    "blocked",
+    "deferred",
+    "done",
+    "wont_do",
+    "failed",
+    "cancelled",
+)
+# The persons the seeded questions are addressed to, and the one whose view is read.
+_PEOPLE = 20
+_READER = "human:dev-3@acme.test"
+# The namespace worklist's read over every question inbox of the org, for comparison with
+# the store's read of the namespace's own inboxes.
+_ORG_WIDE_WORKLIST_SQL = """
+SELECT task_id, inbox, from_agent, q_addressed_to AS addressed, created_at
+FROM loom.tasks FINAL
+PREWHERE org = {org:String} AND inbox LIKE 'questions-%' AND kind = 'question'
+     AND namespace = {ns:String}
+WHERE status = 'blocked' AND is_deleted = 0
+  AND (q_addressed_to = '' OR has({me:Array(String)}, q_addressed_to))
+ORDER BY created_at, task_id LIMIT {limit:UInt32}
 """
 
 
@@ -765,8 +837,10 @@ async def _logged(tag: str, since: float, until: float) -> dict[str, Any]:
         """
         SELECT count() AS statements,
                quantile(0.5)(query_duration_ms) AS p50_ms,
+               quantile(0.95)(query_duration_ms) AS p95_ms,
                quantile(0.99)(query_duration_ms) AS p99_ms,
                avg(read_rows) AS read_rows,
+               max(query_log.read_rows) AS max_read_rows,
                avg(read_bytes) AS read_bytes,
                max(memory_usage) AS max_memory
         FROM system.query_log
@@ -794,6 +868,372 @@ async def _explain_for_run(org: str, repo_id: str) -> list[str]:
         {"org": org, "repo_id": repo_id},
     )
     return [str(next(iter(r.values()))) for r in rows]
+
+
+# The variants of a board call: whether it names `repos`, and whether it asks
+# `with_intents`.
+_BOARD_VARIANTS = {
+    "plain": (False, False),
+    "repos": (True, False),
+    "intents": (False, True),
+    "board": (True, True),
+}
+# The intent rows of the closed runs of the 30 days the TTL keeps: 100 rows a run, each
+# repository in turn, seen from an hour ago back to 29 days, 7 in 10 rows a file, 2 a
+# symbol (half of them at a file) and 1 a radius row.
+_HISTORY_SQL = """
+INSERT INTO loom.run_intents
+    (org, repo_id, path, symbol, namespace, run_id, source, kind, agent, user_id,
+     session_id, actor, source_class, branch, summary, subagent, first_seen, last_seen)
+SELECT {org:String},
+       {repo_ids:Array(String)}[number % length({repo_ids:Array(String)}) + 1],
+       if(number % 10 IN (7, 8) AND number % 20 < 10, '',
+          concat('src/m', toString(cityHash64(number) % 20000), '.py')),
+       if(number % 10 < 7, '', concat('pkg.m', toString(cityHash64(number, 1) % 5000), '.f')),
+       concat('ns-', toString(intDiv(number, 100) % {namespaces:UInt32})),
+       concat('done-', toString(intDiv(number, 100))),
+       'edited',
+       multiIf(number % 10 < 7, 'path', number % 10 < 9, 'symbol', 'radius'),
+       'agent', '-', '-', 'human:dev@acme.test', 'observed', 'feature/done', '', '',
+       now64(3) - toIntervalSecond(3600 + (number * 7919) % (29 * 86400)) AS seen,
+       seen
+FROM numbers({rows:UInt64})
+"""
+# Each active run's intents of today: 20 files, the first two of 50 a repository many
+# runs change, and 5 symbols, the first of 50 a repository many runs change.
+_LIVE_INTENTS_SQL = """
+INSERT INTO loom.run_intents
+    (org, repo_id, path, symbol, namespace, run_id, source, kind, agent, user_id,
+     session_id, actor, source_class, branch, summary, subagent, first_seen, last_seen)
+SELECT org, repo_id,
+       multiIf(j >= 20, '', j < 2, concat('src/hot/h', toString(cityHash64(run_id, j) % 50), '.py'),
+               concat('src/', run_id, '/f', toString(j), '.py')),
+       multiIf(j < 20, '', j = 20, concat('pkg.hot.f', toString(cityHash64(run_id) % 50)),
+               concat('pkg.', run_id, '.f', toString(j))),
+       namespace, run_id, 'edited', if(j < 20, 'path', 'symbol'), agent, user_id,
+       session_id, actor, 'observed', branch, '', '', started_at, last_activity_at
+FROM loom.run_state FINAL
+ARRAY JOIN range(25) AS j
+WHERE org = {org:String} AND status = 'active'
+"""
+# The run row of every live-state row, as run.begin writes it.
+_RUN_ROWS_SQL = """
+INSERT INTO loom.agent_runs
+    (org, namespace, agent, user_id, session_id, run_id, goal, environment, status,
+     started_at, completed_at, version)
+SELECT org, namespace, agent, user_id, session_id, run_id, concat('goal of ', run_id),
+       client, status, started_at, closed_at, 1
+FROM loom.run_state FINAL
+WHERE org = {org:String}
+"""
+# Each statement of a call by its text, in the order a statement matches.
+_STATEMENT_LABEL = """
+multiIf(position(query, 'GROUP BY repo_id, path') > 0, 'contested_paths',
+        position(query, 'GROUP BY repo_id, symbol') > 0, 'contested_symbols',
+        position(query, 'uniqExact(path) AS n') > 0, 'path_counts',
+        position(query, 'loom.run_state') > 0 AND position(query, 'NOT has(') > 0, 'presence',
+        position(query, 'loom.run_state') > 0
+            AND position(query, '(namespace, run_id) IN') > 0, 'states_of',
+        position(query, 'loom.run_state') > 0, 'fleet',
+        position(query, 'loom.agent_runs') > 0, 'run_heads',
+        position(query, 'loom.run_checks') > 0, 'check_summaries',
+        'other')
+"""
+
+
+def _board_names(repos: int) -> list[str]:
+    """The owner/name of each seeded repository, as `state_rows` names its remote."""
+    return [f"acme/repo-{i}" for i in range(repos)]
+
+
+async def _register(org: str, names: list[str]) -> list[str]:
+    """Register each repository of `names` at an indexed head with no file, as an
+    operator's `code.add_repo` does; the repository ids, in order."""
+    from server.code.app.index import repo_registry
+    from server.code.store.index import CodeRepo
+
+    for i, name in enumerate(names):
+        await repo_registry.insert_entry(
+            org=org,
+            namespace=f"code-repo-{i}",
+            repo=name,
+            branch="main",
+            classification="standard",
+            join_policy="approval",
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+            created_by="bench",
+        )
+        await CodeRepo().set_state(org, f"code-repo-{i}", "git_head", f"{i + 1:040x}")
+    return [repo_tag(repo_registry.remote_for(n)).removeprefix("repo:") for n in names]
+
+
+async def _seed_board(args: argparse.Namespace, repo_ids: list[str]) -> dict[str, Any]:
+    """The live-state rows, their run rows, the intent history of every repository and
+    the live runs' intents of today, then the table's rows and parts once merges are
+    idle."""
+    ch = get_client()
+    sync = {"async_insert": 0}
+    rows = state_rows(
+        args.org, args.runs, args.namespaces, args.repos, args.active, now=naive_utc_now_ms()
+    )
+    started = time.perf_counter()
+    for at in range(0, len(rows), _BATCH):
+        await ch.insert("loom.run_state", rows[at : at + _BATCH], settings=sync)
+    await ch.execute(_RUN_ROWS_SQL, {"org": args.org}, settings=sync)
+    history = {
+        "org": args.org,
+        "repo_ids": repo_ids,
+        "namespaces": args.namespaces,
+        "rows": args.intents_per_repo * len(repo_ids),
+    }
+    await ch.execute(_HISTORY_SQL, history, settings=sync)
+    await ch.execute(_LIVE_INTENTS_SQL, {"org": args.org}, settings=sync)
+    await _merges_idle("run_intents")
+    table = await ch.query_one(
+        "SELECT count() AS rows, uniqExact(_part) AS parts, uniqExact(_partition_id) AS "
+        "partitions FROM loom.run_intents WHERE org = {org:String}",
+        {"org": args.org},
+    )
+    return {
+        "runs_written": len(rows),
+        "seconds": round(time.perf_counter() - started, 2),
+        **{f"intent_{k}": int(v) for k, v in (table or {}).items()},
+    }
+
+
+async def _restate(run: dict[str, Any], **over: Any) -> None:
+    """A new version of the live-state row `run` with `over`, as a later report writes it."""
+    row = {**run, **over, "version": time.time_ns()}
+    await get_client().insert("loom.run_state", [row], settings={"async_insert": 0})
+
+
+def _board_body(
+    args: argparse.Namespace, names: list[str], *, repos: bool, with_intents: bool
+) -> dict[str, Any]:
+    """A `run.active` call of the first half of the namespaces, `ns-0` its own."""
+    body: dict[str, Any] = {
+        "org": args.org,
+        "namespace": "ns-0",
+        "namespaces": [f"ns-{k}" for k in range(1, max(args.namespaces // 2, 1))],
+        "limit": args.limit,
+    }
+    if repos:
+        body["repos"] = names
+    if with_intents:
+        body["with_intents"] = True
+    return body
+
+
+async def _board_case(
+    args: argparse.Namespace, names: list[str], case: str, client: httpx.AsyncClient
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """`--board-reads` calls of each variant, what they listed and what the query log
+    says of them; and the board variant's last answer."""
+    out: dict[str, Any] = {}
+    answer: dict[str, Any] = {}
+    for variant, (repos, with_intents) in _BOARD_VARIANTS.items():
+        body = _board_body(args, names, repos=repos, with_intents=with_intents)
+        prefix = f"{args.nonce}-{case}-{variant}-"
+        latencies: list[float] = []
+        errors: dict[str, int] = {}
+        # One call first, not counted: the caller's grants and the registry are then read.
+        await client.post("/v1/run.active", json=body)
+        since = time.time()
+        for i in range(args.board_reads):
+            t0 = time.perf_counter()
+            r = await client.post(
+                "/v1/run.active", json=body, headers={"X-Request-Id": f"{prefix}{i}"}
+            )
+            if r.status_code != 200:
+                errors[str(r.status_code)] = errors.get(str(r.status_code), 0) + 1
+                continue
+            latencies.append((time.perf_counter() - t0) * 1000)
+            answer = r.json()
+        out[variant] = {
+            "p50_ms": _percentile(latencies, 0.50),
+            "p99_ms": _percentile(latencies, 0.99),
+            "errors": errors,
+            **_listed(answer),
+            **await _call_reads(f"run.active {prefix}", since, time.time()),
+        }
+    per_call = out["board"]["per_call"]
+    # Ten visible tabs, one board call each 15 s, and ten polls that fall together.
+    out["board_at_10_tabs"] = {
+        "calls_per_s": round(10 / 15, 2),
+        "read_rows_per_s": round(per_call.get("read_rows", 0.0) * 10 / 15, 1),
+        "read_bytes_per_s": round(per_call.get("read_bytes", 0.0) * 10 / 15, 1),
+        "ten_at_once": await _burst(args, names, case, client),
+    }
+    return out, answer
+
+
+def _listed(answer: dict[str, Any]) -> dict[str, Any]:
+    """What a call listed: its runs, those shown as presence, the overlaps on them, and
+    whether it was cut."""
+    runs = answer.get("runs") or []
+    return {
+        "runs": len(runs),
+        "presence_runs": sum(1 for r in runs if r.get("presence_only")),
+        "overlaps": sum(len((r.get("intents") or {}).get("overlaps") or []) for r in runs),
+        "truncated": bool(answer.get("truncated")),
+    }
+
+
+async def _call_reads(tag: str, since: float, until: float) -> dict[str, Any]:
+    """The statements of the calls whose query tag starts with `tag`, by kind, and the
+    rows and bytes one call read in all."""
+    ch = get_client()
+    await ch.execute("SYSTEM FLUSH LOGS query_log")
+    window = {"since": int(since), "until": int(until) + 2, "tag": tag}
+    where = """
+        WHERE type = 'QueryFinish'
+          AND event_time BETWEEN toDateTime({since:UInt32}) AND toDateTime({until:UInt32})
+          AND startsWith(log_comment, {tag:String})
+    """
+    rows = await ch.query_all(
+        f"""
+        SELECT {_STATEMENT_LABEL} AS statement,
+               count() AS statements,
+               quantile(0.5)(query_duration_ms) AS p50_ms,
+               quantile(0.99)(query_duration_ms) AS p99_ms,
+               avg(read_rows) AS read_rows,
+               avg(read_bytes) AS read_bytes,
+               max(memory_usage) AS max_memory
+        FROM system.query_log
+        {where}
+        GROUP BY statement
+        ORDER BY statement
+        """,
+        window,
+    )
+    call = await ch.query_one(
+        f"""
+        SELECT avg(rows) AS read_rows, avg(bytes) AS read_bytes FROM (
+            SELECT sum(read_rows) AS rows, sum(read_bytes) AS bytes
+            FROM system.query_log
+            {where}
+            GROUP BY log_comment
+        )
+        """,
+        window,
+    )
+    return {
+        "per_call": {k: round(float(v), 1) for k, v in (call or {}).items()},
+        "statements": {
+            str(r["statement"]): {k: round(float(v), 1) for k, v in r.items() if k != "statement"}
+            for r in rows
+        },
+    }
+
+
+async def _burst(
+    args: argparse.Namespace, names: list[str], case: str, client: httpx.AsyncClient
+) -> dict[str, Any]:
+    """Ten board calls sent at once, as ten visible tabs whose polls fall together."""
+    body = _board_body(args, names, repos=True, with_intents=True)
+
+    async def one(i: int) -> float:
+        t0 = time.perf_counter()
+        headers = {"X-Request-Id": f"{args.nonce}-{case}-burst-{i}"}
+        r = await client.post("/v1/run.active", json=body, headers=headers)
+        r.raise_for_status()
+        return (time.perf_counter() - t0) * 1000
+
+    latencies = list(await asyncio.gather(*(one(i) for i in range(10))))
+    return {"p50_ms": _percentile(latencies, 0.50), "max_ms": round(max(latencies), 1)}
+
+
+async def _board_token(args: argparse.Namespace) -> str:
+    """A bearer that reads the namespaces the calls name and is admin on every code
+    namespace: the maintainer the board is measured for."""
+    if args.token:
+        return str(args.token)
+    from server.auth import keyring
+    from server.auth.jwt import mint_token
+
+    await keyring.load_for_connected_mint(ch=get_client())
+    namespaces = [f"ns-{k}" for k in range(max(args.namespaces // 2, 1))]
+    return mint_token(
+        subject="bench-board",
+        org=args.org,
+        namespaces=[*namespaces, *(f"code-repo-{i}" for i in range(args.repos))],
+        roles=["admin"],
+        ttl_seconds=6 * 3600,
+        is_service_account=False,
+    )
+
+
+async def _listed_state(org: str, answer: dict[str, Any]) -> dict[str, Any]:
+    """The live-state row of the first run a board call listed in full: the run whose
+    start the next case moves back, which the call lists, so its own files are counted
+    from then too."""
+    run = next(r for r in answer["runs"] if not r.get("presence_only"))
+    row = await get_client().query_one(
+        "SELECT * FROM loom.run_state FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND run_id = {rid:String}",
+        {"org": org, "ns": run["namespace"], "rid": run["run_id"]},
+    )
+    assert row is not None, run
+    return dict(row)
+
+
+async def _seed_board_and_read(args: argparse.Namespace) -> dict[str, Any]:
+    names = _board_names(args.repos)
+    repo_ids = await _register(args.org, names)
+    registered = time.monotonic()
+    out: dict[str, Any] = {"org": args.org, "table": "board", **await _seed_board(args, repo_ids)}
+    # The server reads the registry again once a refresh has passed since the write.
+    refresh = float(os.environ.get("LOOM_CODE_REPOS_REFRESH_SECONDS", "30"))
+    await asyncio.sleep(max(0.0, registered + refresh + 2.0 - time.monotonic()))
+    args.nonce = uuid.uuid4().hex[:8]
+    ch, sync = get_client(), {"async_insert": 0}
+    now = naive_utc_now_ms()
+    cases: dict[str, Any] = {}
+    async with _client(args.base_url, await _board_token(args)) as client:
+        cases["today"], answer = await _board_case(args, names, "today", client)
+        live = await _listed_state(args.org, answer)
+        ns, repo_id = str(live["namespace"]), str(live["repo_id"])
+        # A listed run began 20 days ago and reported a shared file then.
+        long_ago = now - timedelta(days=20)
+        await _restate(live, started_at=long_ago)
+        row = _intent_row(
+            args.org, repo_id, ns, str(live["run_id"]), "src/hot/h0.py", "", "path", long_ago
+        )
+        await ch.insert("loom.run_intents", [row], settings=sync)
+        cases["begun_20_days_ago"], _ = await _board_case(args, names, "begun20", client)
+        await _restate(live, started_at=live["started_at"])
+        # A run the previous build closed 25 days ago: its run row says so, while its live
+        # state, which that build never writes, still says active, so it counts in the
+        # live set's arm of the namespaces the call reads.
+        closed, stale = now - timedelta(days=25), "closed-by-previous-build"
+        await _restate(
+            live,
+            run_id=stale,
+            presence="off",
+            started_at=closed,
+            last_activity_at=closed,
+            live_signal_at=closed,
+            updated_at=closed,
+        )
+        head = {
+            "org": args.org,
+            "namespace": ns,
+            "agent": "agent",
+            "run_id": stale,
+            "goal": "closed by the previous build",
+            "status": "completed",
+            "started_at": closed,
+            "completed_at": closed,
+            "version": 1,
+        }
+        await ch.insert("loom.agent_runs", [head], settings=sync)
+        row = _intent_row(args.org, repo_id, ns, stale, "src/hot/h1.py", "", "path", closed)
+        await ch.insert("loom.run_intents", [row], settings=sync)
+        cases["after_upgrade"], _ = await _board_case(args, names, "upgrade", client)
+    out["cases"] = cases
+    return out
 
 
 def _percentile(values: list[float], q: float) -> float:
@@ -960,6 +1400,306 @@ async def _progress_rate(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def _question_brief(run_ns: str, run_id: str, addressed_to: str, n: int) -> str:
+    return json.dumps(
+        {
+            "v": 1,
+            "question": f"Which way for module {n % 97}?",
+            "context": "",
+            "options": [{"id": "a", "label": "Keep", "why": ""}, {"id": "b", "label": "Split"}],
+            "recommended": "a",
+            "recommended_reason": "",
+            "links": {"files": [], "pr_number": 0, "urls": []},
+            "run_id": run_id,
+            "run_namespace": run_ns,
+            "addressed_to": addressed_to,
+            "asked_via": "mcp",
+            "precedents": [],
+        },
+        sort_keys=True,
+    )
+
+
+def _task_row(
+    org: str, inbox: str, ns: str, kind: str, status: str, at: datetime, version: int, **over: Any
+) -> dict[str, Any]:
+    row = dict.fromkeys(task_repo.TASK_FIELDS)
+    row |= {
+        "org": org,
+        "inbox": inbox,
+        "namespace": ns,
+        "task_id": str(uuid.uuid4()),
+        "kind": kind,
+        "priority": 2,
+        "disclosure": "internal",
+        "status": status,
+        "reason": "",
+        "blocked_on": "human" if status == "blocked" else "",
+        "defer_count": 0,
+        "title": f"{kind} {version}",
+        "brief": "{}",
+        "from_agent": "claude-code",
+        "from_subject": "sa:runner",
+        "origin": "",
+        "idempotency_key": "",
+        "owner": "",
+        "attempt": 0,
+        "fence": 0,
+        "outcome": "{}",
+        "last_actor": "",
+        "created_at": at,
+        "updated_at": at,
+        "version": version,
+        "is_deleted": 0,
+    }
+    return row | over
+
+
+def task_rows(
+    org: str,
+    tasks: int,
+    namespaces: int,
+    open_questions: int,
+    history_days: int,
+    per_day: int,
+    *,
+    now: datetime,
+) -> Iterator[dict[str, Any]]:
+    """The seeded `loom.tasks` rows of `org`, one a task: `open_questions` open questions
+    (five a run, every other one addressed to a person) asked over the last week, the rest
+    of `tasks` ordinary tasks of every status over the last 90 days, then `per_day`
+    closed questions a day in each namespace for `history_days` days."""
+    n_ns = max(namespaces, 1)
+    base = time.time_ns()
+    for j in range(open_questions):
+        ns = f"ns-{(j // 5) % n_ns}"
+        run_id = f"run-{j // 5:06d}"
+        person = f"human:dev-{j % _PEOPLE}@acme.test" if j % 2 else ""
+        yield _task_row(
+            org,
+            default_inbox(ns),
+            ns,
+            QUESTION_KIND,
+            "blocked",
+            now - timedelta(seconds=(j * _SPREAD) % (7 * 86_400)),
+            base + j,
+            brief=_question_brief(ns, run_id, person, j),
+        )
+    for i in range(max(tasks - open_questions, 0)):
+        ns = f"ns-{i % n_ns}"
+        yield _task_row(
+            org,
+            f"work-{ns}",
+            ns,
+            "task",
+            _TASK_STATUSES[i % len(_TASK_STATUSES)],
+            now - timedelta(seconds=(i * _SPREAD) % (90 * 86_400)),
+            base + open_questions + i,
+        )
+    k = 0
+    for day in range(history_days):
+        for n in range(n_ns):
+            ns = f"ns-{n}"
+            for q in range(per_day):
+                run_id = f"hist-{day:03d}-{n:02d}-{q // 4}"
+                person = f"human:dev-{q % _PEOPLE}@acme.test" if q % 2 else ""
+                yield _task_row(
+                    org,
+                    default_inbox(ns),
+                    ns,
+                    QUESTION_KIND,
+                    "done" if q % 5 else "cancelled",
+                    now - timedelta(days=day, seconds=q * 600 + 3600),
+                    base + tasks + k,
+                    brief=_question_brief(ns, run_id, person, q),
+                )
+                k += 1
+
+
+def _inbox_rows(org: str, namespaces: int, now: datetime) -> list[dict[str, Any]]:
+    """Each namespace's question inbox and work inbox, as `question.ask` and
+    `inbox.register` write them."""
+    rows = []
+    for n in range(max(namespaces, 1)):
+        ns = f"ns-{n}"
+        for inbox, agent in ((default_inbox(ns), "questions"), (f"work-{ns}", "worker")):
+            rows.append(
+                {
+                    "org": org,
+                    "inbox": inbox,
+                    "owner_agent": agent,
+                    "owner_namespace": ns,
+                    "description": "",
+                    "posters": [],
+                    "accept_disclosure": ["confidential", "internal", "public_ok"],
+                    "default_lease_seconds": 1800,
+                    "max_attempts": 3,
+                    "max_defers": 5,
+                    "triage_escalate_after_seconds": 14_400,
+                    "webhook_url": "",
+                    "webhook_secret_ref": "",
+                    "created_by": "process:question_inbox",
+                    "created_at": now,
+                    "updated_at": now,
+                    "version": time.time_ns(),
+                    "is_deleted": 0,
+                }
+            )
+    return rows
+
+
+async def _seed_tasks(args: argparse.Namespace) -> dict[str, Any]:
+    ch = get_client()
+    now = naive_utc_now_ms()
+    await ch.insert(
+        "loom.task_inboxes",
+        _inbox_rows(args.org, args.namespaces, now),
+        settings={"async_insert": 0},
+    )
+    started = time.perf_counter()
+    written, batch = 0, []
+    open_runs: dict[tuple[str, str], None] = {}
+    asked: list[tuple[str, str]] = []
+    for row in task_rows(
+        args.org,
+        args.tasks,
+        args.namespaces,
+        args.open_questions,
+        args.history_days,
+        args.questions_per_day,
+        now=now,
+    ):
+        if row["kind"] == QUESTION_KIND and row["status"] == "blocked":
+            brief = json.loads(row["brief"])
+            open_runs[(brief["run_namespace"], brief["run_id"])] = None
+            asked.append((str(row["inbox"]), str(row["task_id"])))
+        batch.append(row)
+        if len(batch) == _BATCH:
+            await ch.insert("loom.tasks", batch, settings={"async_insert": 0})
+            written, batch = written + len(batch), []
+    if batch:
+        await ch.insert("loom.tasks", batch, settings={"async_insert": 0})
+        written += len(batch)
+    await _merges_idle("tasks")
+    table = await ch.query_one(
+        "SELECT count() AS rows, countIf(kind = 'question') AS questions, "
+        "uniqExact(_part) AS parts FROM loom.tasks WHERE org = {org:String}",
+        {"org": args.org},
+    )
+    granules = await ch.query_one(
+        "SELECT sum(marks) AS granules FROM system.parts "
+        "WHERE database = {db:String} AND table = 'tasks' AND active",
+        {"db": database()},
+    )
+    namespaces = [f"ns-{n}" for n in range(max(args.namespaces, 1))]
+    return {
+        "org": args.org,
+        "table": "tasks",
+        "rows_written": written,
+        "seconds": round(time.perf_counter() - started, 2),
+        **{k: int(v) for k, v in (table or {}).items()},
+        "table_granules": int((granules or {}).get("granules") or 0),
+        "reads": await _question_reads(
+            args.org, list(open_runs), asked, namespaces, args.point_reads, args.fleet_reads
+        ),
+    }
+
+
+async def _question_reads(
+    org: str,
+    runs: list[tuple[str, str]],
+    asked: list[tuple[str, str]],
+    namespaces: list[str],
+    n: int,
+    fleet: int,
+) -> dict[str, Any]:
+    """The question reads at the seeded scale, from the query log: `n` runs' open
+    questions and questions, `n` polls by id in the question's inbox and by id alone,
+    `fleet` rounds of every namespace's worklist read, in its own inboxes and over every
+    question inbox of the org, and of the counts of twenty namespaces; then the plans of
+    a run's read and a poll's read."""
+    ch = get_client()
+    rand = random.Random(0)
+    sample_runs = rand.sample(runs, min(n, len(runs)))
+    sample_ids = rand.sample(asked, min(n, len(asked)))
+    me = [_READER]
+    reads: list[tuple[str, Any]] = [
+        (
+            "bench.questions_open_for_run",
+            lambda: [
+                question_store.open_for_run(org, ns, rid, limit=6, ch=ch) for ns, rid in sample_runs
+            ],
+        ),
+        (
+            "bench.questions_for_run",
+            lambda: [question_store.for_run(org, ns, rid, ch=ch) for ns, rid in sample_runs],
+        ),
+        (
+            "bench.questions_poll_in_inbox",
+            lambda: [task_repo.fetch_task(org, tid, inbox=box, ch=ch) for box, tid in sample_ids],
+        ),
+        (
+            "bench.questions_poll_by_id",
+            lambda: [task_repo.fetch_task(org, tid, ch=ch) for _, tid in sample_ids],
+        ),
+        (
+            "bench.questions_worklist",
+            lambda: [
+                question_store.open_for_namespace(org, ns, me, limit=1001, ch=ch)
+                for _ in range(fleet)
+                for ns in namespaces
+            ],
+        ),
+        (
+            "bench.questions_worklist_org_wide",
+            lambda: [
+                ch.query_all(
+                    _ORG_WIDE_WORKLIST_SQL, {"org": org, "ns": ns, "me": me, "limit": 1001}
+                )
+                for _ in range(fleet)
+                for ns in namespaces
+            ],
+        ),
+        (
+            "bench.questions_counts",
+            lambda: [
+                question_store.question_counts(org, namespaces[at : at + 20], me, ch=ch)
+                for _ in range(fleet)
+                for at in range(0, len(namespaces), 20)
+            ],
+        ),
+    ]
+    out: dict[str, Any] = {}
+    for tag, calls in reads:
+        since = time.time()
+        with query_tag(tag):
+            for call in calls():
+                await call
+        out[tag] = await _logged(tag, since, time.time())
+    ns, rid = sample_runs[0]
+    box, tid = sample_ids[0]
+    out["explain_open_for_run"] = await _explain(
+        "SELECT task_id, title FROM loom.tasks FINAL "
+        "PREWHERE org = {org:String} AND inbox LIKE 'questions-%' AND kind = 'question' "
+        "AND q_run_namespace = {run_ns:String} AND q_run_id = {rid:String} "
+        "WHERE status = 'blocked' AND is_deleted = 0 "
+        "ORDER BY created_at, task_id LIMIT 6 "
+        "SETTINGS use_skip_indexes_if_final_exact_mode = 0",
+        {"org": org, "run_ns": ns, "rid": rid},
+    )
+    out["explain_poll_in_inbox"] = await _explain(
+        "SELECT task_id FROM loom.tasks FINAL WHERE org = {org:String} "
+        "AND inbox = {inbox:String} AND task_id = {tid:UUID} AND is_deleted = 0 LIMIT 1",
+        {"org": org, "inbox": box, "tid": tid},
+    )
+    return out
+
+
+async def _explain(sql: str, params: dict[str, Any]) -> list[str]:
+    rows = await get_client().query_all(f"EXPLAIN indexes = 1 {sql}", params)
+    return [str(next(iter(r.values()))) for r in rows]
+
+
 async def _main(args: argparse.Namespace) -> dict[str, Any]:
     await get_client().connect()
     try:
@@ -975,6 +1715,10 @@ async def _main(args: argparse.Namespace) -> dict[str, Any]:
             return await _seed_code_run_links(args)
         if args.table == "code_pr_history":
             return await _seed_code_pr_history(args)
+        if args.table == "tasks":
+            return await _seed_tasks(args)
+        if args.table == "board":
+            return await _seed_board_and_read(args)
         raise SystemExit(f"unknown table {args.table!r}")
     finally:
         await get_client().disconnect()
@@ -985,7 +1729,15 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument(
         "--table",
         default="run_state",
-        choices=["run_state", "run_checks", "run_intents", "code_run_links", "code_pr_history"],
+        choices=[
+            "run_state",
+            "run_checks",
+            "run_intents",
+            "code_run_links",
+            "code_pr_history",
+            "tasks",
+            "board",
+        ],
     )
     p.add_argument("--org", default="", help="the org the rows go under (run-coord-<run>)")
     p.add_argument("--runs", type=int, default=10_000, help="runs to write (--table)")
@@ -1027,6 +1779,35 @@ def main(argv: list[str] | None = None) -> None:
         help="days of finished runs, 50 a day (at most 30, the TTL)",
     )
     p.add_argument("--overlap-reads", type=int, default=50, help="overlap reads to measure")
+    p.add_argument("--tasks", type=int, default=100_000, help="current tasks (--table tasks)")
+    p.add_argument(
+        "--open-questions",
+        type=int,
+        default=10_000,
+        help="of them, open questions (--table tasks)",
+    )
+    p.add_argument(
+        "--history-days",
+        type=int,
+        default=365,
+        help="days of closed questions (--table tasks)",
+    )
+    p.add_argument(
+        "--questions-per-day",
+        type=int,
+        default=20,
+        help="closed questions a day in each namespace (--table tasks)",
+    )
+    p.add_argument(
+        "--intents-per-repo",
+        type=int,
+        default=1_000_000,
+        help="intent rows of closed runs in each repository (--table board)",
+    )
+    p.add_argument(
+        "--board-reads", type=int, default=20, help="calls of each variant (--table board)"
+    )
+    p.add_argument("--limit", type=int, default=500, help="runs a board call lists")
     p.add_argument("--namespaces", type=int, default=20)
     p.add_argument("--repos", type=int, default=10)
     p.add_argument("--progress-rate", type=float, default=0.0, help="run.progress calls a second")
