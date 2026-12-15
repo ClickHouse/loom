@@ -87,8 +87,9 @@ import {
  *
  * Identity: the walk's `identity` block says when the seed matched through other names of
  * its cluster, or is marked not an entity (with Revoke…). A decision made from the
- * Inspector's Identity section walks again, and the walk after it selects and focuses where
- * `afterDecision` (`./notices`) lands; later walks keep the person's own selection.
+ * Inspector's Identity section reads the walk or the path again, and that read selects and
+ * focuses where `afterDecision` (`./notices`) lands; later reads keep the person's own
+ * selection.
  * `?panel=identity` (Open identity) selects the seed once walked and focuses its Identity
  * section.
  */
@@ -228,6 +229,12 @@ function focusAfterWalk(focus: "node" | "search" | "identity", entity: string | 
   else document.getElementById("graph-seed")?.focus();
 }
 
+/** The selection names a node or an edge the model still holds. */
+function inModel(s: Selection, m: WalkModel): boolean {
+  if (s?.kind === "node") return m.nodes.has(s.entity) || s.entity === m.seed;
+  return s?.kind === "edge" && m.nodes.has(s.child);
+}
+
 function readHistoryState(raw: unknown): GraphHistoryState | null {
   if (isRecord(raw) && "graphSeed" in raw) {
     const p: [string, string] | null =
@@ -274,10 +281,11 @@ export function Explorer() {
   const [trail, setTrail] = useState<string[]>([]);
   const [inspectKey, setInspectKey] = useState<string | null>(null);
   const [walkedAs, setWalkedAs] = useState<string | null>(null);
-  // The walk's identity block, its decisions' count and what a decision asks to select.
+  // The walk's identity block, its decisions' count, the canvas read again after a decision
+  // and what the decision asks that read to select.
   const [walkIdentity, setWalkIdentity] = useState<IdentityEntry[] | null>(null);
   const [identityVersion, setIdentityVersion] = useState(0);
-  const [rewalk, setRewalk] = useState(0);
+  const [reread, setReread] = useState(0);
   const [focusDecision, setFocusDecision] = useState<string | null>(null);
   const afterWalk = useRef<{ select: string | null; focus: "node" | "search" | "identity" | null }>({
     select: null,
@@ -416,6 +424,20 @@ export function Explorer() {
     cancelExpand();
   }, [cancelExpand]);
 
+  // A walk or a path has landed. What a decision (or Open identity) asked to select and focus
+  // holds for this one read; otherwise the selection stays while the model still holds it.
+  const landSelection = (m: WalkModel | null) => {
+    const want = afterWalk.current;
+    afterWalk.current = { select: null, focus: null };
+    const select = m && want.focus === "identity" ? m.seed : want.select;
+    const found = m !== null && select !== null && (m.nodes.has(select) || select === m.seed);
+    setSelection((prev) => (found ? { kind: "node", entity: select } : m && inModel(prev, m) ? prev : null));
+    if (want.focus) {
+      const focus = found ? want.focus : "search";
+      window.setTimeout(() => focusAfterWalk(focus, select, identityHeading.current), 0);
+    }
+  };
+
   // The walk. Settings re-walk and keep the selection when the entity is
   // still in the result; a new seed drops it.
   useAbortableEffect(
@@ -449,24 +471,7 @@ export function Explorer() {
         const m = fromTraverse(r);
         replaceModel(m);
         setWalkedAs(r.seed !== seed ? r.seed : null);
-        // A decision's selection and focus hold for the one walk after it.
-        const want = afterWalk.current;
-        afterWalk.current = { select: null, focus: null };
-        const select = want.focus === "identity" ? m.seed : want.select;
-        const found = select !== null && (m.nodes.has(select) || select === m.seed);
-        setSelection((prev) =>
-          found
-            ? { kind: "node", entity: select }
-            : prev &&
-                ((prev.kind === "node" && (m.nodes.has(prev.entity) || prev.entity === m.seed)) ||
-                  (prev.kind === "edge" && m.nodes.has(prev.child)))
-              ? prev
-              : null,
-        );
-        if (want.focus) {
-          const focus = found ? want.focus : "search";
-          window.setTimeout(() => focusAfterWalk(focus, select, identityHeading.current), 0);
-        }
+        landSelection(m);
         setTrail((t) => (t[t.length - 1] === r.seed ? t : [...t, r.seed].slice(-12)));
         setPinned((p) => new Set([...p].filter((e) => m.nodes.has(e))));
         setCollapsed((c) => new Set([...c].filter((e) => m.nodes.has(e) || e === m.seed)));
@@ -478,10 +483,11 @@ export function Explorer() {
         if (live()) setLoading(false);
       }
     },
-    [mode, seed, hops, perHop, typed, asOf, identity.org, identity.namespace, rewalk],
+    [mode, seed, hops, perHop, typed, asOf, identity.org, identity.namespace, reread],
   );
 
-  // After a decision the canvas walks again, nodes being keyed by name (`afterDecision`).
+  // After a decision the canvas reads the walk or the path again, nodes being keyed by name
+  // (`afterDecision`). A walk moves to the landing when the seed was a name of the cluster.
   const onDecided = useCallback(
     (done: Decided[], line?: string) => {
       const last = done.at(-1);
@@ -497,7 +503,7 @@ export function Explorer() {
         rememberInEntry(land.from, null, null);
         setDraft(land.from);
         setSeed(land.from);
-      } else setRewalk((n) => n + 1);
+      } else setReread((n) => n + 1);
     },
     [seed, mode, selection],
   );
@@ -529,14 +535,7 @@ export function Explorer() {
         const m = fromPath(r);
         replaceModel(m);
         setWalkedAs(null);
-        setSelection((prev) =>
-          prev &&
-          m &&
-          ((prev.kind === "node" && (m.nodes.has(prev.entity) || prev.entity === m.seed)) ||
-            (prev.kind === "edge" && m.nodes.has(prev.child)))
-            ? prev
-            : null,
-        );
+        landSelection(m);
       } catch (e) {
         if (!live()) return;
         setError(humanizeError(e, { read: true }));
@@ -546,7 +545,7 @@ export function Explorer() {
         if (live()) setLoading(false);
       }
     },
-    [mode, pathQuery?.[0], pathQuery?.[1], hops, perHop, typed, asOf, identity.org, identity.namespace],
+    [mode, pathQuery?.[0], pathQuery?.[1], hops, perHop, typed, asOf, identity.org, identity.namespace, reread],
   );
 
   const walkFrom = useCallback(

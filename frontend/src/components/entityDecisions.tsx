@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import type { DecideAnswer, DecideInput } from "../api/entity";
 import { useStore } from "../lib/state";
 
@@ -53,25 +53,41 @@ export function openDecision(request: DecisionRequest): void {
   useStore.getState().navigate("setup", { query: { tab: "structure" }, namespace: request.scope.namespace });
 }
 
-/** Where the decision dialog opens for the surface that mounts it. */
-export function DecisionHost() {
+/** Where the decision dialog opens for the surface that mounts it. A toast's Revoke… tells the
+ *  surface that raised it only while that surface's host is mounted; `onOther` hears a commit
+ *  made here for a request that tells no surface, such as one whose surface is gone. */
+export function DecisionHost({ onOther }: { onOther?: () => void }) {
   // Numbered, so a request made from inside the dialog (a Revoke… on a refusal) starts afresh.
   const [open, setOpen] = useState<{ request: DecisionRequest; n: number } | null>(null);
+  const mounted = useRef(false);
+  const other = useRef(onOther);
+  other.current = onOther;
   useEffect(() => {
-    const host = (request: DecisionRequest) => setOpen((o) => ({ request, n: (o?.n ?? 0) + 1 }));
+    mounted.current = true;
+    const host = (request: DecisionRequest) =>
+      setOpen((o) => ({
+        request: request.onDone ? request : { ...request, onDone: () => other.current?.() },
+        n: (o?.n ?? 0) + 1,
+      }));
     hosts.push(host);
     if (pending) {
       host(pending);
       pending = null;
     }
     return () => {
+      mounted.current = false;
       hosts.splice(hosts.indexOf(host), 1);
     };
   }, []);
   if (!open) return null;
   return (
     <Suspense fallback={null}>
-      <EntityDecisionModal key={open.n} request={open.request} onClose={() => setOpen(null)} />
+      <EntityDecisionModal
+        key={open.n}
+        request={open.request}
+        live={() => mounted.current}
+        onClose={() => setOpen(null)}
+      />
     </Suspense>
   );
 }

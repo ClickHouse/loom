@@ -21,6 +21,7 @@ vi.mock("../api/entity", async (importOriginal) => ({
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("../components/Toast", () => ({ toast, toastError: vi.fn(), ToastViewport: () => null }));
 import { entityDecide, entityHistory, readIdentityPass } from "../api/entity";
+import { openDecision } from "../components/entityDecisions";
 
 const scope = { org: "acme", namespace: "team" };
 const AT = "2026-03-02 10:00:00";
@@ -240,6 +241,24 @@ describe("Settings → Structure → Entity identity", () => {
     await userEvent.type(within(names).getByLabelText(E.FIND_NAME), "ay");
     expect(await within(names).findByText("2 co-mentions")).toBeInTheDocument();
     expect(entityHistory).toHaveBeenCalledWith(scope, { prefix: "pay", only: "matches" }, expect.anything());
+  });
+
+  // Fails if a revoke the panel hosts for a surface that is gone leaves its lists as they were.
+  it("reads its lists again after a toast's Revoke… whose surface is gone", async () => {
+    render(<EntityIdentityPanel readReason={null} decideReason={null} />);
+    const list = await region(E.DECISIONS);
+    await within(list).findByText("memorycard.tsx and memory-card.tsx are not the same");
+    const undone = { ...active, revoked_by: "ana@x", revoked_at: AT };
+    vi.mocked(entityHistory).mockImplementation(
+      async (_s, input) => (input.only === "decisions" ? { decisions: [undone, revoked] } : answer(input)) as never,
+    );
+    // Such a toast's Revoke… brings no surface to tell.
+    act(() => openDecision({ scope, input: { decision: "revoke", decision_id: "d1" } }));
+    const dialog = await screen.findByRole("dialog", { name: E.TITLE.revoke });
+    await waitFor(() => expect(entityDecide).toHaveBeenCalled());
+    await userEvent.type(within(dialog).getByRole("textbox", { name: E.REASON }), "wrong");
+    await userEvent.click(within(dialog).getByRole("button", { name: E.CONFIRM }));
+    expect(await within(list).findByText(E.revokedLine(undone))).toBeInTheDocument();
   });
 
   it("lists decisions, a revoked one with who revoked it and no Revoke…", async () => {

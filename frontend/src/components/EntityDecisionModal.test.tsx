@@ -48,6 +48,8 @@ const preview = (over: Partial<DecideAnswer> = {}): DecideAnswer => ({
 });
 
 const dialog = (name: string) => screen.findByRole("dialog", { name });
+// The host that shows the dialog is mounted.
+const live = () => true;
 
 describe("the entity decision dialog", () => {
   beforeEach(() => {
@@ -65,7 +67,11 @@ describe("the entity decision dialog", () => {
       }),
     );
     render(
-      <EntityDecisionModal request={{ scope, input: { decision: "not_entity", entity: "todo" } }} onClose={vi.fn()} />,
+      <EntityDecisionModal
+        live={live}
+        request={{ scope, input: { decision: "not_entity", entity: "todo" } }}
+        onClose={vi.fn()}
+      />,
     );
     const d = await dialog(E.TITLE.not_entity);
     expect(await within(d).findByText(E.notCounted("facts_by_name"))).toBeInTheDocument();
@@ -90,7 +96,11 @@ describe("the entity decision dialog", () => {
   it("offers no Confirm for a decision already in force or a revoke already made", async () => {
     vi.mocked(entityDecide).mockResolvedValueOnce(preview({ decision: inForce() }));
     render(
-      <EntityDecisionModal request={{ scope, input: { decision: "not_entity", entity: "todo" } }} onClose={vi.fn()} />,
+      <EntityDecisionModal
+        live={live}
+        request={{ scope, input: { decision: "not_entity", entity: "todo" } }}
+        onClose={vi.fn()}
+      />,
     );
     let d = await dialog(E.TITLE.not_entity);
     expect(await within(d).findByText(E.alreadyInForce(inForce()))).toBeInTheDocument();
@@ -100,7 +110,11 @@ describe("the entity decision dialog", () => {
     const revoked = inForce({ revoked_at: AT, revoked_by: "<erased>" });
     vi.mocked(entityDecide).mockResolvedValueOnce({ dry_run: true, applied: false, decision: revoked });
     render(
-      <EntityDecisionModal request={{ scope, input: { decision: "revoke", decision_id: "h0" } }} onClose={vi.fn()} />,
+      <EntityDecisionModal
+        live={live}
+        request={{ scope, input: { decision: "revoke", decision_id: "h0" } }}
+        onClose={vi.fn()}
+      />,
     );
     d = await dialog(E.TITLE.revoke);
     expect(await within(d).findByText(`Already revoked on ${E.day(AT)} by a removed account`)).toBeInTheDocument();
@@ -130,6 +144,7 @@ describe("the entity decision dialog", () => {
       vi.mocked(entityDecide).mockRejectedValueOnce(error);
       render(
         <EntityDecisionModal
+          live={live}
           request={{ scope, input: { decision: "same", entity: "k8s", other: "kubernetes" } }}
           onClose={vi.fn()}
         />,
@@ -149,6 +164,7 @@ describe("the entity decision dialog", () => {
     const onClose = vi.fn();
     render(
       <EntityDecisionModal
+        live={live}
         request={{ scope, input: { decision: "not_entity", entity: "todo" }, onDone }}
         onClose={onClose}
       />,
@@ -194,6 +210,7 @@ describe("the entity decision dialog", () => {
     const onDone = vi.fn();
     render(
       <EntityDecisionModal
+        live={live}
         request={{
           scope,
           batch: "not_entity",
@@ -228,8 +245,9 @@ describe("the entity decision dialog", () => {
     expect(await within(d).findByText(E.refusedLine("tbd", E.alreadyInForce(inForce())))).toBeInTheDocument();
   });
 
-  // Fails if the batch toast's Revoke all undoes the batch without telling the surface that made it.
-  it("tells the surface of a batch when its toast's Revoke all undoes it", async () => {
+  // Fails if the batch toast's Revoke all undoes the batch without telling the surface that made
+  // it, or tells it once its host is gone.
+  it("tells the surface of a batch when its toast's Revoke all undoes it, while its host is mounted", async () => {
     vi.mocked(entityDecide).mockImplementation(async (_s, input) => {
       const decision = inForce({ decision_id: "d1" });
       const commit = input.dry_run === false;
@@ -237,6 +255,7 @@ describe("the entity decision dialog", () => {
       return commit ? { dry_run: false, applied: true, decision_id: "d1", decision } : preview();
     });
     const onDone = vi.fn();
+    let mounted = true;
     const confirm = async (title: string) => {
       const d = await dialog(title);
       await userEvent.type(within(d).getByRole("textbox", { name: E.REASON }), "noise");
@@ -244,6 +263,7 @@ describe("the entity decision dialog", () => {
     };
     render(
       <EntityDecisionModal
+        live={() => mounted}
         request={{
           scope,
           batch: "not_entity",
@@ -259,12 +279,17 @@ describe("the entity decision dialog", () => {
 
     toast.mock.calls.at(-1)?.[2].action.run();
     const revoke = vi.mocked(openDecision).mock.calls[0][0] as BatchDecision;
-    render(<EntityDecisionModal request={revoke} onClose={vi.fn()} />);
+    render(<EntityDecisionModal live={live} request={revoke} onClose={vi.fn()} />);
     await confirm(E.BATCH_TITLE.revoke);
     await waitFor(() => expect(onDone).toHaveBeenCalledTimes(2));
     expect(onDone).toHaveBeenLastCalledWith(
       [expect.objectContaining({ input: { decision: "revoke", decision_id: "d1" } })],
       E.batchDone("revoke", 1, 1),
     );
+
+    // Once the host is gone, the host that opens the revoke hears it instead.
+    mounted = false;
+    toast.mock.calls[0][2].action.run();
+    expect(vi.mocked(openDecision).mock.calls.at(-1)?.[0].onDone).toBeUndefined();
   });
 });

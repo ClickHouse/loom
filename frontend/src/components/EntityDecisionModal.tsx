@@ -19,16 +19,18 @@ import { Modal, ModalFooter } from "./ui/Modal";
  * for it is acknowledged. A failed call shows its state and keeps the pick and the reason. A
  * commit closes the dialog, tells the surface (`onDone`) and raises a toast whose Revoke… (a
  * batch's Revoke all) opens this dialog again for the decisions just made, telling the same
- * surface. A commit that applied nothing (the decision was already in force, or already
- * revoked) says so in the toast and tells no one.
+ * surface while its host is mounted (`live`). A commit that applied nothing (the decision was
+ * already in force, or already revoked) says so in the toast and tells no one.
  */
-export function EntityDecisionModal({ request, onClose }: { request: DecisionRequest; onClose: () => void }) {
+export function EntityDecisionModal({ request, live, onClose }: ModalProps<DecisionRequest>) {
   return isBatch(request) ? (
-    <BatchModal request={request} onClose={onClose} />
+    <BatchModal request={request} live={live} onClose={onClose} />
   ) : (
-    <OneModal request={request} onClose={onClose} />
+    <OneModal request={request} live={live} onClose={onClose} />
   );
 }
+
+type ModalProps<R> = { request: R; live: () => boolean; onClose: () => void };
 
 /** A refusal in the dialog's words, with what can follow it. */
 type Refusal =
@@ -185,8 +187,9 @@ function RefusalLines({
   );
 }
 
-/** The toast after a commit: its Revoke… opens the revoke dialog of the decision made. */
-function doneToast(request: OneDecision, input: DecideInput, answer: DecideAnswer) {
+/** The toast after a commit: its Revoke… opens the revoke dialog of the decision made. A toast
+ *  outlives its surface: once the host is gone, the host that opens the revoke hears it. */
+function doneToast(request: OneDecision, live: () => boolean, input: DecideInput, answer: DecideAnswer) {
   const line = E.doneLine(input, answer);
   const made = answer.decision_id;
   if (input.decision === "revoke" || !made) return toast(line, "ok");
@@ -197,13 +200,13 @@ function doneToast(request: OneDecision, input: DecideInput, answer: DecideAnswe
         openDecision({
           scope: request.scope,
           input: { decision: "revoke", decision_id: made },
-          onDone: request.onDone,
+          onDone: live() ? request.onDone : undefined,
         }),
     },
   });
 }
 
-function OneModal({ request, onClose }: { request: OneDecision; onClose: () => void }) {
+function OneModal({ request, live, onClose }: ModalProps<OneDecision>) {
   const { scope } = request;
   const [other, setOther] = useState(request.input.other ?? "");
   const [keep, setKeep] = useState<"entity" | "other">(request.input.keep ?? "other");
@@ -266,7 +269,7 @@ function OneModal({ request, onClose }: { request: OneDecision; onClose: () => v
       });
       if (answer.applied) {
         request.onDone?.(input, answer);
-        doneToast(request, input, answer);
+        doneToast(request, live, input, answer);
       } else toast(settledLine(input, answer) ?? E.NOTHING_CHANGED, "ok");
       onClose();
     } catch (e) {
@@ -410,7 +413,7 @@ function itemLine(item: Item, s: ItemState | undefined): string {
   return E.factCounts(total.triples, total.rows);
 }
 
-function BatchModal({ request, onClose }: { request: BatchDecision; onClose: () => void }) {
+function BatchModal({ request, live, onClose }: ModalProps<BatchDecision>) {
   const { scope } = request;
   const items = request.items.slice(0, E.BATCH_NAMES);
   const [ticked, setTicked] = useState<Set<number>>(new Set(items.map((_, i) => i)));
@@ -470,7 +473,7 @@ function BatchModal({ request, onClose }: { request: BatchDecision; onClose: () 
                 label: d.input.entity ?? "",
                 input: { decision: "revoke", decision_id: d.answer.decision_id ?? "" },
               })),
-              onDone: request.onDone,
+              onDone: live() ? request.onDone : undefined,
             }),
         },
       });

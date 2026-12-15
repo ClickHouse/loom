@@ -43,11 +43,14 @@ export function EntityIdentityPanel({ readReason, decideReason }: { readReason: 
   const scope = { org: identity.org, namespace: identity.namespace };
   // A server a release behind answers UNKNOWN_OP: every list waits for the rollout.
   const [rollout, setRollout] = useState(false);
-  const lists = { scope, decideReason, onRollout: () => setRollout(true) };
+  // A commit hosted here for another surface (a toast's Revoke… whose surface is gone) moves
+  // every list: each reads its first page again behind its rows.
+  const [outside, setOutside] = useState(0);
+  const lists = { scope, decideReason, onRollout: () => setRollout(true), outside };
   return (
     <Panel>
       <SectionHeading label={E.PANEL} level={2} caption={E.PANEL_CAPTION} />
-      <DecisionHost />
+      <DecisionHost onOther={() => setOutside((n) => n + 1)} />
       {readReason || rollout ? (
         <p className="mt-2 text-sm text-text-muted">{readReason ?? E.ROLLOUT}</p>
       ) : (
@@ -62,18 +65,20 @@ export function EntityIdentityPanel({ readReason, decideReason }: { readReason: 
   );
 }
 
-type ListProps = { scope: Scope; decideReason: Reason; onRollout: () => void };
+type ListProps = { scope: Scope; decideReason: Reason; onRollout: () => void; outside: number };
 
 /**
  * One list's pages. `key` names what the list holds (its filters): a change drops the rows,
  * the cursor and every answer still in flight, and reads the first page. `reread` reads the
- * first page again behind the rows shown and merges it by the list's order (`mergeReRead`).
+ * first page again behind the rows shown and merges it by the list's order (`mergeReRead`), as
+ * a move of `outside` does.
  */
 function usePaged<T>(
   key: string,
   read: (cursor: string | undefined, signal?: AbortSignal) => Promise<Page<T>>,
   order: (a: T, b: T) => number,
   onRollout: () => void,
+  outside: number,
 ) {
   const [s, setS] = useState<{ rows: T[] | null; cursor: string | null; answer: HistoryAnswer | null; error: unknown }>(
     { rows: null, cursor: null, answer: null, error: null },
@@ -131,6 +136,9 @@ function usePaged<T>(
       // The rows the decision's answer patched stay; the next read of the list catches up.
       .catch(() => undefined);
   };
+  useEffect(() => {
+    if (outside) reread();
+  }, [outside]);
   const patch = (f: (rows: T[]) => T[]) => setS((v) => (v.rows ? { ...v, rows: f(v.rows) } : v));
   return { ...s, more, showMore, reread, patch, retry: () => setReload((n) => n + 1) };
 }
@@ -236,7 +244,7 @@ interface NameRow {
 const TAXONOMY_NAMES = 50;
 const noOrder = () => 0;
 
-function Names({ scope, decideReason, onRollout }: ListProps) {
+function Names({ scope, decideReason, onRollout, outside }: ListProps) {
   const [prefix, setPrefix] = useState("");
   const list = usePaged<NameRow>(
     `${scope.namespace}|${prefix}`,
@@ -275,6 +283,7 @@ function Names({ scope, decideReason, onRollout }: ListProps) {
     },
     noOrder,
     onRollout,
+    outside,
   );
   // A taxonomy row's members and how many names its cluster holds, read when it is opened or
   // ticked.
@@ -486,7 +495,7 @@ function Names({ scope, decideReason, onRollout }: ListProps) {
 
 const KINDS = Object.keys(E.KIND_LABEL) as DecisionKind[];
 
-function Decisions({ scope, decideReason, onRollout }: ListProps) {
+function Decisions({ scope, decideReason, onRollout, outside }: ListProps) {
   const list = usePaged<DecisionView>(
     scope.namespace,
     async (cursor, signal) => {
@@ -495,6 +504,7 @@ function Decisions({ scope, decideReason, onRollout }: ListProps) {
     },
     E.decisionOrder,
     onRollout,
+    outside,
   );
   // The server lists every kind: the filter narrows the rows read, and Revoke selected takes
   // only the ticked rows it shows.
@@ -606,7 +616,7 @@ function Decisions({ scope, decideReason, onRollout }: ListProps) {
 
 // ─── Automatic joins ───────────────────────────────────────────────────
 
-function AutomaticJoins({ scope, decideReason, onRollout }: ListProps) {
+function AutomaticJoins({ scope, decideReason, onRollout, outside }: ListProps) {
   const [hideDecided, setHideDecided] = useState(true);
   const list = usePaged<AutomaticJoin>(
     `${scope.namespace}|${hideDecided}`,
@@ -620,6 +630,7 @@ function AutomaticJoins({ scope, decideReason, onRollout }: ListProps) {
     },
     E.joinOrder,
     onRollout,
+    outside,
   );
   const { box, leave } = useRowFocus(list.rows);
   // A decision on a join: the row carries it, or leaves under Hide decided. Rows are found by
@@ -738,7 +749,7 @@ function Separated(props: ListProps) {
   return <SeparatedList {...props} passLine={line} />;
 }
 
-function SeparatedList({ scope, decideReason, onRollout, passLine }: ListProps & { passLine: ReactNode }) {
+function SeparatedList({ scope, decideReason, onRollout, outside, passLine }: ListProps & { passLine: ReactNode }) {
   const [hideRestored, setHideRestored] = useState(true);
   const [reason, setReason] = useState<GateReason | "">("");
   const [prefix, setPrefix] = useState("");
@@ -761,6 +772,7 @@ function SeparatedList({ scope, decideReason, onRollout, passLine }: ListProps &
     },
     E.separatedOrder(prefix),
     onRollout,
+    outside,
   );
   const { box, leave } = useRowFocus(list.rows);
   const counts = list.answer?.upgrade_separated_counts ?? {};

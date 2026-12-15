@@ -112,8 +112,10 @@ the surfaces print and the list merge, pinned by its test.
 | Entity identity panel | `views/EntityIdentityPanel.tsx`      | one `entity.history` call per list, `namespace.taxonomy` for the Names list under 2 characters, `memory.health` for the pass |
 
 The dialog is a lazy chunk. Every surface that records decisions mounts a host for it
-(`components/entityDecisions.tsx`); a toast's **Revoke…** that outlives its surface opens Settings →
-Structure, whose panel hosts it. Controls ask `callReason` (`entity.decide` is an admin's op,
+(`components/entityDecisions.tsx`); a toast's **Revoke…** tells the surface that raised it only
+while that surface's host is mounted. One that outlives its surface opens in the newest host still
+mounted, or else on Settings → Structure, and the Entity identity panel reads its lists again after
+such a commit it hosts. Controls ask `callReason` (`entity.decide` is an admin's op,
 `entity.history` a viewer's), and an `UNKNOWN_OP` or `SCHEMA_PENDING` answer from a server a release
 behind turns them off with the rollout line. A commit made from one of the panel's lists patches its
 rows from the answer, then reads the list's first page again behind them and merges it by the list's
@@ -124,7 +126,8 @@ commits applied. After a commit in the Graph, the canvas walks again (`afterDeci
 `views/explorer/notices.ts`) from the current seed, or from the node it lands on when the seed was a
 name of the changed cluster: the joined node after a `same`, the node the Inspector showed after a
 `different` or a revoke, and what is left of the node after a `not_entity`, or nothing once every name
-of it is hidden.
+of it is hidden. In path mode the path is read again and selects the same node when the path holds
+it.
 
 ## Erasure and upgrades
 
