@@ -1582,8 +1582,8 @@ def _jvm_in_body(
     lines: list[str] | None, d_line: int, d_col: int, line: int, col: int, ends: dict[int, int]
 ) -> bool:
     """Is the reference at (`line`, `col`) inside the body of the callable defined at
-    (`d_line`, `d_col`), 1-based lines? A JVM index carries no body spans, so the
-    source bounds the body: on the definition's line it ends at the first `;` or `}`
+    (`d_line`, `d_col`), 1-based lines? A JVM document has no span the converter reads,
+    so the source bounds the body: on the definition's line it ends at the first `;` or `}`
     after the definition. It reaches below that line only when no `{`, `}` or `;`
     precedes the definition there (`object Main { def helper() = 1` keeps the rest of
     its line alone), so that the line's indentation is the callable's own, and ends at
@@ -1781,7 +1781,9 @@ def _convert_document(doc, run: _Run) -> dict | None:
             # the nearest-preceding fallback is scip-clang's regime
             # (no enclosing_range); scip-typescript has spans, and an
             # import line between two functions must bind to neither.
-            # A JVM index has no body spans either: `_jvm_fallback` bounds
+            # A JVM document has no span the converter reads (the Scala
+            # converter writes none, and scip-java's typed enclosing ranges
+            # are not read, `_read_typed_ranges`): `_jvm_fallback` bounds
             # the body before the edge binds.
             i = bisect.bisect_right(fn_starts, (line, col))
             if i:

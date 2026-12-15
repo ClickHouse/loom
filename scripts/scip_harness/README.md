@@ -323,10 +323,7 @@ What the converter makes of a maven symbol — scip-java's
 `scip-java maven maven/<group>/<artifact> <version> example/App#main().`
 (older releases spell the scheme `semanticdb`; the package is `jdk` for a JDK
 symbol and `.` for one outside any artifact) and the Scala converter's
-`scip maven <group>:<artifact> <version>` spelling, one branch for all of them.
-scip-java writes each occurrence's range in SCIP's typed form
-(`single_line_range` or `multi_line_range`), which the converter reads as the
-range in a document whose first occurrence has no untyped range:
+`scip maven <group>:<artifact> <version>` spelling, one branch for all of them:
 
 - the qualified name is the fast tier's Java lane spelling: the document's
   path dotted with the extension dropped, then the type/member chain
@@ -386,6 +383,10 @@ range in a document whose first occurrence has no untyped range:
   line at the method's indent, and scalafmt's default dangling `)` puts a
   multi-line signature's `): T = {` at the def's indent, so in both the next
   line ends the body before any statement.
+
+scip-java writes each occurrence's range in SCIP's typed form
+(`single_line_range` or `multi_line_range`), which the converter reads as the
+range in a document whose first occurrence has no untyped range.
 
 ```bash
 # scip-java: the image's /opt/loom-jvm/bin/scip-java (on a host,

@@ -11,9 +11,9 @@
 # --arch    the JDK build to install (default: this machine's)
 # --pins    another pins file, for assets mirrored elsewhere; its checksums still apply
 #
-# Exit 0 installed, 1 a download or checksum failed, 2 an argument, the pins file, the OS,
-# the arch or the prefix refused. A failed download or checksum leaves an existing prefix
-# as it was.
+# Exit 0 installed, 1 a download, checksum or install step failed, 2 an argument, the pins
+# file, the OS, the arch or the prefix refused. A failed download or checksum leaves an
+# existing prefix as it was.
 set -euo pipefail
 
 usage() {
@@ -103,6 +103,9 @@ fetch() {
 fetch temurin-jdk "$jdk_url" "$downloads/jdk.tar.gz" sha256sum "$jdk_sha256"
 fetch apache-maven "$MAVEN_URL" "$downloads/maven.tar.gz" sha512sum "$MAVEN_SHA512"
 fetch scip-java "$SCIP_JAVA_URL" "$downloads/scip-java.jar" sha256sum "$SCIP_JAVA_SHA256"
+# Any failure from here exits 1, not the step's own status (tar's fatal status is 2, the
+# refusal code); the exit trap still removes the stage.
+trap 'echo "install-jvm-toolchain: installing into $prefix failed" >&2; exit 1' ERR
 
 # Staged beside the prefix, on its filesystem, so the last step is a rename.
 mkdir -p -- "$(dirname -- "$prefix")"

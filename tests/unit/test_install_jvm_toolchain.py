@@ -203,13 +203,17 @@ def test_checksum_mismatch_exits_1_and_keeps_the_prefix(installer: Installer) ->
 
 def test_failed_extraction_removes_its_stage_and_keeps_the_prefix(installer: Installer) -> None:
     """A JDK tarball that matches its pin but is not gzip data fails `tar` once the stage
-    exists: the exit trap removes the stage, and the prefix stays as it was."""
+    exists: the run exits 1, not tar's own 2, the exit trap removes the stage, and the
+    prefix stays as it was."""
     assert installer.run().returncode == 0
     installed = _tree(installer.prefix)
     (installer.assets / "jdk-x64.tar.gz").write_bytes(b"not gzip data")
     installer.write_pins()
     done = installer.run()
-    assert done.returncode != 0 and "tar: " in done.stderr, done.stderr
+    assert done.returncode == 1 and "tar: " in done.stderr, done.stderr
+    assert done.stderr.endswith(
+        f"install-jvm-toolchain: installing into {installer.prefix} failed\n"
+    )
     assert _tree(installer.prefix) == installed
     assert list(installer.prefix.parent.glob("jvm.new.*")) == []
 
