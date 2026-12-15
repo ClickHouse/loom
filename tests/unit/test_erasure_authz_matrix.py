@@ -30,6 +30,7 @@ from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.core.errors import LoomServerError
 from server.core.naming import not_reserved_sql
+from server.core.principals import COLLECTION_PREFIX
 from server.erasure.api.erasure import (
     ErasureExportInput,
     ErasureListInput,
@@ -338,6 +339,24 @@ async def test_the_status_of_a_namespaces_erasure_notes_that_namespace_for_its_r
     request_work.begin()
     assert await _status(scope, monkeypatch) == answer
     assert request_work.row_namespace() == filed
+
+
+async def test_a_status_read_that_no_namespace_check_admitted_notes_none_for_its_row(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the status of a namespace's erasure notes that namespace for the call's
+    ledger row although no check admitted the caller on it: an org admin reads the status
+    of a collection's erasure as the org's admin, which admits to the org and not to the
+    collection, and a server that verifies no token checks no namespace."""
+    monkeypatch.setitem(SCOPES, "collection", ("namespace", f"{COLLECTION_PREFIX}handbook"))
+    set_current_auth(PRINCIPALS["org_admin"])
+    request_work.begin()
+    assert await _status("collection", monkeypatch) == "ok"
+    assert request_work.row_namespace() is None
+    set_current_auth(None)
+    request_work.begin()
+    assert await _status("ns_own", monkeypatch) == "ok"
+    assert request_work.row_namespace() is None
 
 
 async def test_no_auth_context_passes_every_handler(
