@@ -605,6 +605,37 @@ def test_a_run_never_prints_a_credential_of_its_address(
     ]
 
 
+def test_a_dry_run_for_a_named_client_prints_no_credential_of_its_address(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a dry run for a client named with `--client`, whose code hook it
+    installs, prints the `user:password@` of its address: in the entry it would merge
+    into the client's JSONC file, or in what it would write to ~/.loom/config.json."""
+    argv = ["--client", "opencode", "--dry-run", "--token", TOKEN]
+    assert cli._cmd_install(_parsed(*argv, "--server-url", "https://robot:s3cret@loom.test")) == 0
+    printed = capsys.readouterr()
+    for stream in (printed.out, printed.err):
+        assert "s3cret" not in stream and "robot" not in stream
+    # Both previews are printed, each with the address it would store less the credential.
+    assert '"url": "https://loom.test/mcp?toolset=coding"' in printed.out
+    assert '"url": "https://loom.test",\n' in printed.out
+
+
+def test_a_dry_run_of_the_claude_code_capture_previews_no_credential_of_its_address(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the `env` block a dry run previews for Claude Code's settings holds
+    the `user:password@` of the address. The `claude plugin install` line printed below
+    the preview is another program's command, which stores the address it names."""
+    address = "https://robot:s3cret@loom.test"
+    assert cli._install_claude_code_capture(address, TOKEN, dry_run=True)
+    preview, kept, _ = capsys.readouterr().out.partition("  (every other key in the file is kept")
+    assert kept
+    assert json.loads(preview.partition("\n")[2]) == {
+        "env": {"LOOM_BASE_URL": "https://loom.test", "LOOM_API_KEY": "<token>"}
+    }
+
+
 @pytest.mark.parametrize(
     "given",
     [

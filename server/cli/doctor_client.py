@@ -81,7 +81,7 @@ _FLUSH_RE = re.compile(r"^loom-(?:flush|record-[A-Za-z]+)-(\d{13})-\d+\.json$")
 
 
 # ---- the commands a line names -----------------------------------------------------
-# A command a line names for the person to run goes through the printer of
+# A `loom` command a line names for the person to run goes through the printer of
 # `server.cli._client`, and the address the doctor checked is shown as that printer shows
 # it: no line holds a `user:password@`, a query or a fragment of it.
 

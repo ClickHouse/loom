@@ -40,7 +40,7 @@ def parsed(line: str) -> argparse.Namespace:
 
 # The functions that hold a command's words and print no option of the run, each with
 # why. `<module>` is the text a module holds outside its functions. No entry is a
-# command a person copies.
+# `loom` command a person copies.
 _SENTENCE = "names a command in a sentence: what wrote a file, a refusal, where to run it"
 _HELP = "a parser's help, passed by name"
 _LABEL = "the label stored with a status row"
@@ -218,7 +218,7 @@ def test_a_printed_server_address_holds_no_credential(address: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "row", [("--base-url", "base_url"), ("--server", "base_url"), ("--base-url", "target")]
+    "row", [("--base-url", "base_url"), ("--to", "base_url"), ("--base-url", "target")]
 )
 def test_a_server_row_is_shown_without_a_credential_whatever_its_option_is_called(
     row: tuple[str, str],

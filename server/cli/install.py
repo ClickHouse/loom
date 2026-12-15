@@ -397,16 +397,16 @@ def _install_jsonc(
     entry: dict[str, Any],
     *,
     dry_run: bool,
-    shown_url: str = "",
+    shown_url: str,
 ) -> bool:
     """Merge the entry under `sections` (Zed's `context_servers`, OpenCode's
     `mcp.servers`) without a full rewrite, so the file's comments and trailing
-    commas stay. A dry run prints `shown_url`, when given, in place of the entry's
-    address."""
+    commas stay. A dry run prints `shown_url` in place of the entry's address."""
     import json as _json
 
-    preview = _install_entry(client, shown_url or str(entry["url"]), "<token>")
-    changes: dict[str, Any] = {name: preview if dry_run else entry}
+    changes: dict[str, Any] = {
+        name: _install_entry(client, shown_url, "<token>") if dry_run else entry
+    }
     for key in reversed(sections):
         changes = {key: changes}
     section = ".".join(sections)
