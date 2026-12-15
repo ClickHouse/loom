@@ -6005,6 +6005,7 @@ full stop covers it.
      keys with the same statements N-1's erasure runs. A rollback leaves the records,
      which N-1 neither reads nor writes, stops the purge worker, and leaves `purge_due`
      rows for the next N build; the mixed-version gate does not check this rule.
+
 312. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
