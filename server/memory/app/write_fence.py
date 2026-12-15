@@ -16,18 +16,27 @@ A plain write takes no key lock, so a delete_version can tombstone the key after
 fence read and before the insert. Right after the insert, a row that sits under such a
 tombstone (one aimed at an older version) is written again above it.
 
+A copy of the row the write replaces is passed over the same way, before the insert and
+after it. memory.apply's label and demotion, a pin and the other writes that carry a
+row's value forward draw their version when they run and check the head they copy, which
+a write still embedding has not replaced yet: the copy would land above the write and
+serve the value the write replaced. A committed version that keeps the content_sha256 of
+the live row the write read counts as a delete's tombstone here, for a write that changes
+that value. A version with another value is a concurrent write: the later-drawn one wins.
+
 On the ClickHouse authority only: under Postgres the callers skip both lifts. The commit
 locks the key's head and refuses a write whose head moved since it was read (a delete, a
-delete_version, a tombstone over a key it found empty too: `pg_memory.write_recheck`), so
-the write starts over with a version drawn after it, and ClickHouse holds only what has
-been published (storage-authority.md, "Publication"), so a read of it could not fence a
-write anyway.
+delete_version, a tombstone over a key it found empty too, a copy of the value it
+replaces: `pg_memory.write_recheck`), so the write starts over with a version drawn after
+it, and ClickHouse holds only what has been published (storage-authority.md,
+"Publication"), so a read of it could not fence a write anyway.
 """
 
 from __future__ import annotations
 
 import logging
 import zlib
+from collections.abc import Mapping
 from typing import Any
 
 from fastapi import HTTPException
@@ -52,9 +61,20 @@ def _key(row: dict[str, Any]) -> Key:
     return (row["agent"], row["user_id"], row["session_id"], row["memory_key"])
 
 
+def _replaced(rows: list[dict[str, Any]], read_sha: Mapping[str, str] | None) -> str:
+    """The content_sha256 of the live row one key's `rows` replace (`read_sha`, by memory
+    key), which a copy of that row keeps. '' when the write read no live row or one
+    stored without a hash, or restates its value: a copy of a value the write restates
+    takes nothing from it."""
+    sha = (read_sha or {}).get(str(rows[0]["memory_key"]), "")
+    if len(sha) != 64 or any(r.get("content_sha256") == sha for r in rows):
+        return ""
+    return sha
+
+
 async def _committed_above(
     org: str, namespace: str, memory_rows: list[dict[str, Any]], ch: Any
-) -> dict[Key, list[tuple[int, bool, int]]] | None:
+) -> dict[Key, list[tuple[int, bool, int, str]]] | None:
     """`versions_above` for the rows, or None (and a noted degradation) when it fails: the
     fence must not fail the write it guards."""
     import server.memory.store as memory_repo
@@ -100,13 +120,15 @@ async def lift_above_deletes(
     embedding_rows: list[dict[str, Any]],
     *,
     conditional: bool = False,
+    read_sha: Mapping[str, str] | None = None,
     ch: Any = None,
 ) -> dict[tuple[str, int], int]:
     """Before the insert: new versions for the rows of each key whose committed versions
-    above them are all delete tombstones, just above the newest, in the rows' own order;
-    their embedding rows follow. (memory_key, old version) → new, for each row moved. A
-    `conditional` write (its precondition read the row the delete removed) is refused
-    instead (409)."""
+    above them are all delete tombstones or copies of the live row they replace (one whose
+    content_sha256 `read_sha` names by memory key), just above the newest, in the rows' own
+    order; their embedding rows follow. (memory_key, old version) → new, for each row
+    moved. A `conditional` write (its precondition read the row the delete removed) is
+    refused instead (409)."""
     committed = await _committed_above(org, namespace, memory_rows, ch)
     lifted: dict[tuple[str, int], int] = {}
     if not committed:
@@ -116,10 +138,11 @@ async def lift_above_deletes(
         by_key.setdefault(_key(row), []).append(row)
     for key, rows in by_key.items():
         lowest = min(int(r["version"]) for r in rows)
-        above = [(v, deleted) for v, deleted, _t in committed.get(key, []) if v > lowest]
-        if not above or not all(deleted for _, deleted in above):
+        copied = _replaced(rows, read_sha)
+        above = [(v, d, sha) for v, d, _t, sha in committed.get(key, []) if v > lowest]
+        if not above or not all(d or (copied and sha == copied) for _v, d, sha in above):
             continue
-        if conditional:
+        if conditional and any(d for _v, d, _sha in above):
             raise HTTPException(
                 status_code=409,
                 detail={
@@ -137,12 +160,14 @@ async def lift_after_insert(
     memory_rows: list[dict[str, Any]],
     embedding_rows: list[dict[str, Any]],
     *,
+    read_sha: Mapping[str, str] | None = None,
     ch: Any = None,
 ) -> dict[tuple[str, int], int]:
-    """After the insert: the rows of each key that sit under memory.delete_version
-    tombstones only, each aimed at a version older than the rows, are written again just
-    above the newest (their embedding rows too), and the rows given carry the new versions.
-    (memory_key, old version) → new, for each row written again."""
+    """After the insert: the rows of each key that sit only under memory.delete_version
+    tombstones, each aimed at a version older than the rows, and copies of the live row
+    they replace (`lift_above_deletes`), are written again just above the newest (their
+    embedding rows too), and the rows given carry the new versions. (memory_key, old
+    version) → new, for each row written again."""
     import server.memory.store as memory_repo
 
     committed = await _committed_above(org, namespace, memory_rows, ch)
@@ -156,8 +181,11 @@ async def lift_after_insert(
         lowest = min(int(r["version"]) for r in rows)
         # The batch's own rows are in by now: the key's other versions decide.
         own = {int(r["version"]) for r in rows}
-        above = [(v, d, t) for v, d, t in committed.get(key, []) if v > lowest and v not in own]
-        if above and all(d and 0 < t < lowest for _v, d, t in above):
+        copied = _replaced(rows, read_sha)
+        above = [a for a in committed.get(key, []) if a[0] > lowest and a[0] not in own]
+        if above and all(
+            (d and 0 < t < lowest) or (copied and sha == copied) for _v, d, t, sha in above
+        ):
             _lift(rows, embedding_rows, above[0][0], lifted)
     if not lifted:
         return lifted

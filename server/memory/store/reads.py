@@ -1907,13 +1907,14 @@ async def versions_above(
     rows: list[dict[str, Any]],
     *,
     ch: _CHClient | None = None,
-) -> dict[tuple[str, str, str, str], list[tuple[int, bool, int]]]:
+) -> dict[tuple[str, str, str, str], list[tuple[int, bool, int, str]]]:
     """Every committed version of each row's key (agent, user_id, session_id, memory_key)
     above the lowest version among `rows`, newest first, with whether it is a delete's
-    tombstone (a blacklist sweep's is not one) and, for memory.delete_version's tombstone,
-    the version it removed (0 otherwise). From loom.memory_versions, which keeps
-    every version (a merge of loom.memory keeps only the newest). Read with sequential
-    consistency, since the answer feeds the write."""
+    tombstone (a blacklist sweep's is not one), for memory.delete_version's tombstone the
+    version it removed (0 otherwise), and a live version's content_sha256 ('' for any
+    tombstone). From loom.memory_versions, which keeps every version (a merge of
+    loom.memory keeps only the newest). Read with sequential consistency, since the
+    answer feeds the write."""
     if not rows:
         return {}
     ch = ch or _default_client()
@@ -1929,9 +1930,10 @@ async def versions_above(
     found = await ch.query_all(
         f"""
         SELECT agent, user_id, session_id, memory_key,
-               arrayReverseSort(groupArray((version, deleted, target))) AS versions
+               arrayReverseSort(groupArray((version, deleted, target, live_sha))) AS versions
         FROM (
             SELECT agent, user_id, session_id, memory_key, version,
+                   if(tombstoned_at IS NULL, toString(content_sha256), '') AS live_sha,
                    tombstoned_at IS NOT NULL
                        AND NOT startsWith(expire_reason, {{sweep:String}}) AS deleted,
                    if(
@@ -1952,7 +1954,7 @@ async def versions_above(
     )
     return {
         (f["agent"], f["user_id"], f["session_id"], f["memory_key"]): [
-            (int(v), bool(d), int(t)) for v, d, t in f["versions"]
+            (int(v), bool(d), int(t), hash_text(sha)) for v, d, t, sha in f["versions"]
         ]
         for f in found
     }

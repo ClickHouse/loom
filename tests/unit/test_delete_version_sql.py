@@ -2174,3 +2174,62 @@ async def test_a_worker_pass_runs_at_most_its_batch(
     assert sorted(c["done"] for c in await _recorded_checks(ch)) == [0, 1]
     assert await delete_version_check.run_pass() == 1
     assert [c["done"] for c in await _recorded_checks(ch)] == [1, 1]
+
+
+def _label(row: dict[str, Any], version: int) -> dict[str, Any]:
+    """memory.apply's label of `row`: its value carried forward at a later version."""
+    return {**row, "version": version, "tags": ["reviewed"]}
+
+
+async def _replacing(ch: KeptCH, head_row: dict[str, Any]) -> set_commit._SetWrite:
+    """A set of a new value that read `head_row` live and drew its version 5 ms after it."""
+    await ch.insert("loom.memory", [head_row])
+    w = _in_flight_set(int(head_row["version"]) + 5_000_000)
+    w.existing = await _read_back(ch)
+    return w
+
+
+@pytest.mark.asyncio
+async def test_a_set_lands_above_a_label_of_the_row_it_replaces(ch: KeptCH) -> None:
+    # memory.apply labels the head while a set of a new value embeds: the label, drawn
+    # after the set, keeps the value the set replaces and would hide the set's answered
+    # write. The set's fence moves it above the label.
+    head_row = _row("Tuesdays", _FIXED_HEAD)
+    w = await _replacing(ch, head_row)
+    label = _label(head_row, w.version + 5_000_000)
+    await ch.insert("loom.memory", [label])
+    await set_commit._lift_above_deletes(w, ch)
+    assert label["version"] < w.version == w.memory_row["version"]
+    assert w.version <= label["version"] + 1_000
+
+
+@pytest.mark.asyncio
+async def test_a_set_stays_under_a_later_drawn_write_of_another_value(ch: KeptCH) -> None:
+    # A concurrent write of another value is no copy of the row the set replaces: the
+    # later-drawn one wins, as before.
+    head_row = _row("Tuesdays", _FIXED_HEAD)
+    w = await _replacing(ch, head_row)
+    drawn = w.version
+    await ch.insert("loom.memory", [_row("Fridays", drawn + 5_000_000)])
+    await set_commit._lift_above_deletes(w, ch)
+    assert w.version == drawn == w.memory_row["version"]
+
+
+@pytest.mark.asyncio
+async def test_a_set_is_written_again_above_a_label_that_landed_after_its_fence_read(
+    ch: KeptCH,
+) -> None:
+    # The label lands between the set's fence read and its insert: right after the insert
+    # the set's row is written again above it.
+    from server.memory.app.write_fence import lift_after_insert
+
+    head_row = _row("Tuesdays", _FIXED_HEAD)
+    w = await _replacing(ch, head_row)
+    label = _label(head_row, w.version + 5_000_000)
+    await ch.insert("loom.memory", [w.memory_row, label])
+    read_sha = {_KEY: head_row["content_sha256"]}
+    lifted = await lift_after_insert("o", "n", [w.memory_row], [], read_sha=read_sha, ch=ch)
+    got = await _read_back(ch)
+    assert lifted == {(_KEY, w.version): w.memory_row["version"]}
+    assert got is not None and got.value == "Thursdays"
+    assert got.version == w.memory_row["version"] > label["version"]

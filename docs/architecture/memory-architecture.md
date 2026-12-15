@@ -2059,6 +2059,17 @@ version; `memory.set`'s answer names the degradation. Under the Postgres authori
 no fence: a delete since the write read the key's head refuses its commit, and the write
 starts over with a version drawn after it ([storage authority](storage-authority.md#the-write-path)).
 
+A copy of the row a write replaces is passed over the same way. `memory.apply`'s label and
+demotion, and the other writes that carry a row's value forward, draw their version when
+they run and check the head they copy, which a write still embedding has not replaced yet:
+the copy would land above the write and keep serving the value the write replaced. A
+version above the write that keeps the `content_sha256` of the live row the write read
+counts as a delete's tombstone, before the insert and, for one that landed after the fence
+read, right after it. Under the Postgres authority such a version refuses the commit, and
+the write starts over above it. A write that restates the value it read is not moved, since
+the copy holds that value. A version with another value is a concurrent write, and the
+later-drawn one wins.
+
 `memory.delete_version` removes one version a caller read (`memory.get` and the list ops
 return it as `version` and, exact for a JavaScript caller, as the decimal string
 `version_text`) and nothing when the row has moved on; the key lock orders it against

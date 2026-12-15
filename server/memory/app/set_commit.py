@@ -385,16 +385,26 @@ async def commit_set_rows(
         raise VerdictStale() from moved
 
 
+def _read_sha(w: _SetWrite) -> dict[str, str]:
+    """The content_sha256 of the live row the write read, by its key: a copy of it that
+    committed while the write was in flight does not keep the write under it."""
+    if w.existing is None:
+        return {}
+    return {w.input.memory_key: str(getattr(w.existing, "content_sha256", "") or "")}
+
+
 async def _lift_above_deletes(w: _SetWrite, ch: Any) -> None:
-    """Move the row's version just above a delete of the key that committed while it was
-    in flight (`write_fence`); the embedding row is built from it afterwards. A write with
-    `if_match_sha256` checked the row the delete removed, so it is refused."""
+    """Move the row's version just above a delete of the key, or a copy of the row it
+    replaces, that committed while it was in flight (`write_fence`); the embedding row is
+    built from it afterwards. A write with `if_match_sha256` checked the row the delete
+    removed, so it is refused."""
     await lift_above_deletes(
         w.input.org,
         w.input.namespace,
         [w.memory_row],
         [],
         conditional=bool(w.input.if_match_sha256),
+        read_sha=_read_sha(w),
         ch=ch,
     )
     w.version = int(w.memory_row["version"])
@@ -404,11 +414,17 @@ async def _lift_after_insert(
     w: _SetWrite, ch: Any, embedding_rows: list[dict[str, Any]] | None = None
 ) -> int:
     """The row's version once it is in: written again above a memory.delete_version
-    tombstone that landed after the fence read (`write_fence`). A conditional write holds
-    the key lock, which the delete takes too, so it never needs this."""
+    tombstone, or a copy of the row it replaces, that landed after the fence read
+    (`write_fence`). A conditional write holds the key lock, which the delete takes too,
+    so it never needs this."""
     if not w.input.if_match_sha256:
         await lift_after_insert(
-            w.input.org, w.input.namespace, [w.memory_row], embedding_rows or [], ch=ch
+            w.input.org,
+            w.input.namespace,
+            [w.memory_row],
+            embedding_rows or [],
+            read_sha=_read_sha(w),
+            ch=ch,
         )
         w.version = int(w.memory_row["version"])
     return w.version

@@ -632,7 +632,10 @@ sequenceDiagram
      see. A `memory.set` or `memory.bulk_set` that found no live row is held to the
      tombstone it read, if any: a tombstone since, which its version would land under, sends
      it back. A plain write of either op may find a newer value there: of two unconditional
-     writes of a key, the newer version wins, as in ClickHouse. A write of either op that
+     writes of a key, the newer version wins, as in ClickHouse. A newer version that keeps
+     the value of the live row the write read (a copy such as `memory.apply`'s label) sends
+     back a write that changes that value, which would land under it
+     ([write fence](memory-architecture.md#lifecycle)). A write of either op that
      restates a pinned row with no `if_match_sha256` (a pin or a plain write) keeps the pin
      and is held to the value and pin it read, so restatements do not refuse each other. A
      `memory.set` with `if_match_sha256`, a pin of either op that changes the value or adds

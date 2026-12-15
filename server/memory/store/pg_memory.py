@@ -286,13 +286,15 @@ def write_recheck(
     value the same as the one read. A compare-and-set, and a pin that changes the value or
     adds the pin, need that very head when one was read. A pin restating a pinned row needs
     its value and protection, so restatements do not refuse each other; any other write
-    needs its protection. A tombstone other than `read` refuses each one. Raises
-    HeadMoved."""
+    needs its protection. A tombstone other than `read` refuses each one, and so does a
+    copy of the live row read, above the row's version, under a write that changes
+    its value (`_copy_above`). Raises HeadMoved."""
     pins = bool(row["pinned"])
     restates_pin = (
         restates and pins and protection(read) is not None and bool(_field(read, "pinned"))
     )
     exact = read is not None and (compare or (pins and not restates_pin))
+    replaces = read is not None and not restates and _field(read, "tombstoned_at") is None
 
     def recheck(head: dict[str, Any] | None) -> None:
         if exact:
@@ -303,10 +305,26 @@ def write_recheck(
                 or (restates_pin and _value(read) != _value(head))
                 or _deleted_since(read, head)
             )
-        if moved:
+        if moved or (replaces and _copy_above(read, head, row)):
             raise HeadMoved()
 
     return recheck
+
+
+def _copy_above(read: Any, head: Any, row: Mapping[str, Any]) -> bool:
+    """Whether `head` is a live version above `row`'s that keeps the value `read`
+    held: a copy of the row the write replaces (memory.apply's label or demotion, a pin),
+    drawn after the write's version, that would leave the write under it serving the
+    value it replaced. A head with another value is a concurrent write, and the
+    later-drawn one wins."""
+    version = row.get("version")
+    return (
+        head is not None
+        and version is not None
+        and _field(head, "tombstoned_at") is None
+        and int(_field(head, "version")) > int(version)
+        and _value(head) == _value(read)
+    )
 
 
 def _deleted_since(read: Any, head: Any) -> bool:

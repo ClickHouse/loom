@@ -1652,6 +1652,24 @@ def _version_row(**over: Any) -> dict[str, Any]:
     return build_memory_version_row(_memory_head(), **over)
 
 
+def test_a_copy_of_the_row_a_write_replaces_drawn_above_it_sends_it_back() -> None:
+    """memory.apply labels the head while a set of a new value is in flight: the label,
+    drawn after the set's version, keeps the value the set replaces, and the head would
+    keep serving it over the set's answered write. The set starts over above it. A
+    later-drawn write of another value, a copy below the set, and a set that restates the
+    value it read commit as before."""
+    read = _version_row(version=7)
+    row = {**read, "version": 8, "content_sha256": "b"}
+    label = {**read, "version": 9, "tags": ["reviewed"]}
+    with pytest.raises(pg_memory.HeadMoved):
+        pg_memory.write_recheck(_hydrate(read), row)(label)
+    with pytest.raises(pg_memory.HeadMoved):  # the row it read, drawn after it
+        pg_memory.write_recheck(_hydrate(read), {**row, "version": 6})(read)
+    pg_memory.write_recheck(_hydrate(read), row)({**label, "value": json.dumps("Fridays")})
+    pg_memory.write_recheck(_hydrate(read), {**row, "version": 10})(label)
+    pg_memory.write_recheck(_hydrate(read), row, restates=True)(label)
+
+
 def test_a_tombstone_over_a_key_a_write_found_empty_sends_it_back() -> None:
     """A write draws its version above the head it read, a tombstone included. A write and
     a delete_version of it, both landed after that read, leave a newer tombstone that would
@@ -8674,7 +8692,9 @@ async def test_a_clickhouse_bulk_batch_is_fenced_after_a_failed_lift(
     monkeypatch.setattr(bulk_set, "_high_winners", lambda state: winners)
     monkeypatch.setattr(bulk_set, "fence_high", _fence)
     monkeypatch.setattr(bulk_set, "_bulk_announce", _announce)
-    state = SimpleNamespace(memory_rows=[{"org": "o", "namespace": "n"}], strict_append=False)
+    state = SimpleNamespace(
+        memory_rows=[{"org": "o", "namespace": "n"}], strict_append=False, existing_sha={}
+    )
     state.embedding_rows = []
     with pytest.raises(RuntimeError, match="lift failed"):
         await bulk_set._land_batch(None, state, None, {})
