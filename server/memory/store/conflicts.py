@@ -317,7 +317,7 @@ async def lookup_target(
     namespace restored from another's snapshot keeps its memory ids).
 
     Used by `conflicts.propose_revision`. A resolve reads the authority's head
-    instead (`conflicts_ops._sides`): its answer decides a tombstone.
+    instead (`conflicts_ops._sides`): its answer decides a retirement.
     """
     ch = ch or _default_client()
     r = await ch.query_one(

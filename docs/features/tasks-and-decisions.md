@@ -372,8 +372,8 @@ superseded in the record plane and does not keep the record.
   tombstone rows another way; `memory.move` with `keep_redirect=true`, whose redirect row still counts as the
   writer's live row under the old key; a `memory.set` under the writer's identity that rewrites the key with another
   `memory_type`; the expiry sweep's tombstone of an expired writer row; a supersession of the writer's row, by the
-  conflict resolver or by a `conflicts.resolve` `revise` that keeps another row, after which `decision.outcome`
-  answers not-found for it.
+  conflict resolver or by a `conflicts.resolve` `revise` that keeps another row, after which `decision.chain` keeps
+  serving the record and `decision.outcome` answers not-found for it.
 - **A record with no decision row**: `memory.record.write` on the `decision` schema writes the record alone.
   `decision.chain` serves it, and `decision.outcome` answers not-found for it; record decisions with `decision.record`.
 - **`decision.outcome`**: writes under the record's writer, keeping a pinned row's pin, and answers not-found when
@@ -383,8 +383,8 @@ superseded in the record plane and does not keep the record.
   leaves the row's value as it was, so the outcome also checks the writer's record before its row write and again
   before its record write, and answers the same 409 when it moved; caught at the second check, the row holds the
   outcome's statement and outcome tags until the call is made again, and that call counts as a restatement of the
-  row. The condition is on the row's value, not its pin: a `memory.unpin` that lands between the outcome's read and
-  its write is undone, as the outcome writes the row pinned again.
+  row. The condition is on the row's value, not its pin or status: a `memory.unpin` or a supersession that lands
+  between the outcome's read and its write is undone, as the outcome writes the row pinned and serves it again.
 
 | Operation             | Role   | Does                                                                                                                                                           |
 | --------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |

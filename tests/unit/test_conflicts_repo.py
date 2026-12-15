@@ -258,10 +258,10 @@ async def test_activation_settlement_guards_reviewed_heads(
 @pytest.mark.parametrize(
     ("trace", "written"),
     [
-        ("old", "old | resolve:revise:reason:by"),
+        ("old", "old | resolve:contract:reason:by"),
         # A live row an older build restored keeps memory.delete_version's marker; the
         # resolution's tombstone does not carry it.
-        ("memory.delete_version:42", "resolve:revise:reason:by"),
+        ("memory.delete_version:42", "resolve:contract:reason:by"),
     ],
 )
 async def test_settle_writes_rmt_versions(
@@ -306,7 +306,7 @@ async def test_settle_writes_rmt_versions(
         namespace="ns",
         retire=["id-1", "id-2"],
         activate=["id-3"],
-        audit_note="resolve:revise:reason:by",
+        audit_note="resolve:contract:reason:by",
         when=datetime(2026, 5, 17, tzinfo=UTC),
         ch=ch,
     )

@@ -2,7 +2,7 @@
 
 memory.set flags semantically-close-but-different rows `status='conflicted'`
 and cross-links them via `conflict_with`. `resolve` decisions:
-  - revise:   chosen memory wins; peer(s) contracted
+  - revise:   chosen memory wins; peer(s) superseded behind it
   - contract: chosen memory is wrong; tombstone it, restore peer(s)
   - allow:    both legitimate; reactivate both + allowlist the pair
 

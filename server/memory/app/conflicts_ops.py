@@ -369,7 +369,7 @@ async def _head(input: ConflictsResolveInput, memory_id: str) -> Any:
     """A row's live head in the body's namespace, the only one a resolve reads or writes:
     a conflict is surfaced within one namespace, whose ADMIN or owning agent the transport
     admitted (`agents.owns`), and a namespace restored from another's snapshot keeps the
-    memory ids. Read current, from the authority: the answer decides what is tombstoned,
+    memory ids. Read current, from the authority: the answer decides what is retired,
     and ClickHouse may not hold the Postgres authority's last write of the row yet."""
     import server.memory.store as memory_repo
 
@@ -424,7 +424,7 @@ async def _sides(
     request may spell the target's id another way, and the write knows a row by the id
     it reads. A `peer_id` is matched as the target names it.
 
-    An ordinary fact is not a resolve's to tombstone, and a proposal awaiting review is
+    An ordinary fact is not a resolve's to retire, and a proposal awaiting review is
     not a resolve's to serve. A row keeps its `conflict_with` once its conflict is
     settled, so a target names peers settled earlier beside the ones flagged now: a
     resolve writes the flagged ones and leaves the others as they are. A peer flagged
@@ -688,10 +688,9 @@ async def _resolve_reviewed_pair(
     from server.memory.store.key_write_lock import key_write_locks, lock_name
 
     winner, loser = await _bulk_memory_pair(memory_repo, input, item)
-    # A pair settled earlier left its loser superseded (a revise) or tombstoned.
-    if any(
-        row is None or row.tombstoned_at or row.status == "superseded" for row in (winner, loser)
-    ):
+    # A pair settled earlier left its loser superseded (a revise) or deleted, which reads
+    # as None.
+    if any(row is None or row.status == "superseded" for row in (winner, loser)):
         return _bulk_accept_result(item, "stale", "A memory is no longer live")
     # The resolver settles a pair under the same key locks.
     names = sorted(
@@ -794,7 +793,7 @@ def _bulk_pair_is_protected(winner: Any, loser: Any) -> bool:
 
 
 def _bulk_loser_is_locked(row: Any, winner_id: str) -> bool:
-    """Recheck the losing head's deletion lock at the tombstone write fence."""
+    """Recheck the losing head's deletion lock at the retirement write fence."""
     if str(row.memory_id) == winner_id:
         return False
     from server.memory.domain.lock import refuses_retirement

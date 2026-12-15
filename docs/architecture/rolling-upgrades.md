@@ -5932,13 +5932,17 @@ full stop covers it.
      builds read both forms: either keeps the peer out of search, answers its key with
      its status and serves it again on `memory.restore`, and a memory that rests on it
      reads `superseded` naming the kept row when N settled the pair, `retired` when N-1
-     did. A webhook receiver gets either event for a `revise` until every replica runs N,
-     and a decision row superseded by N keeps its record where N-1 would retire it.
+     did. A webhook receiver gets either event for a `revise` until every replica runs N.
+     A decision row N supersedes keeps its record, which `decision.chain` on either build
+     serves; N-1's `revise` retires it. N's `decision.outcome` answers not-found for a
+     decision row that either resolver superseded, and N-1's writes the outcome over it
+     and serves it again.
      `conflicts.bulk_accept` on either build answers a pair whose row an earlier pair
      superseded as `stale`. A rollback leaves the superseded peers, which N-1 serves as
      the conflict resolver's supersessions. `tests/unit/test_conflicts_resolve_writes.py`,
-     `tests/unit/test_tombstone_cascade.py` and `tests/integration/test_upstream_notes.py`
-     check N's side, and the mixed-version gate does not check this rule
+     `tests/unit/test_tombstone_cascade.py`, `tests/unit/test_decision_ops.py` and
+     `tests/integration/test_upstream_notes.py` check N's side, and the mixed-version gate
+     does not check this rule
      ([resolving conflicts](../features/memory/conflicts-and-refusal.md#resolving-conflicts)).
 
 ## What checks them

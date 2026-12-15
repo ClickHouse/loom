@@ -806,9 +806,12 @@ async def handle_decision_outcome(input: DecisionOutcomeInput) -> DecisionOutcom
     )
 
     async def read_row() -> Any:
-        return await get_by_key(
+        row = await get_by_key(
             identity, input.memory_key, fresh=True, strong=True, scope=request_scope()
         )
+        # A superseded row keeps its record but is out of service: a write over it would
+        # serve it again and undo the resolution that kept another row.
+        return None if row is None or row.status == "superseded" else row
 
     row = await read_row()
     if row is None:
