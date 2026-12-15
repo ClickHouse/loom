@@ -117,6 +117,26 @@ async def test_repeated_reports_merge_into_their_key(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_run_read_with_no_repository_lists_its_rows_in_every_one(tmp_path: Path) -> None:
+    ch = await _kept(tmp_path)
+    await store.insert(
+        ch,
+        [
+            _intent("r1", "src/a.py"),
+            _intent("r1", "svc/use.py", "pkg.f", "radius", repo_id=MEMBER),
+            _intent("r2", "src/a.py"),
+            _intent("r1", "src/a.py", namespace="other"),
+        ],
+    )
+    rows = await store.for_run(ch, ORG, "", NS, "r1")
+    assert sorted((r["path"], r["kind"]) for r in rows) == [
+        ("src/a.py", "path"),
+        ("svc/use.py", "radius"),
+    ]
+    assert await store.for_run(ch, ORG, "", NS, "r3") == []
+
+
+@pytest.mark.asyncio
 async def test_two_principals_reports_of_one_key_read_as_one(tmp_path: Path) -> None:
     """A service run's key reported by two principals stays two rows through a merge,
     and both reads answer it once: the earliest first report, the latest last one, and

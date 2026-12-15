@@ -87,6 +87,20 @@ _BY_SYMBOL = _OVERLAP_SQL.format(
     "AND path = '' AND symbol IN {symbols:Array(String)}",
     limit=OVERLAP_ROWS,
 )
+# One run's keys, the most recently seen first, in one repository or, with no repository
+# prefix, in all of them.
+_FOR_RUN_SQL = """
+SELECT path, symbol, source, kind,
+       min(first_seen) AS seen_first, max(last_seen) AS seen_last
+FROM loom.run_intents
+PREWHERE org = {{org:String}}{repo}
+WHERE namespace = {{ns:String}} AND run_id = {{rid:String}}
+GROUP BY path, symbol, source, kind
+ORDER BY seen_last DESC, path, symbol, source, kind
+LIMIT {{lim:UInt32}}
+"""
+_FOR_RUN_IN_REPO = _FOR_RUN_SQL.format(repo=" AND repo_id = {repo_id:String}")
+_FOR_RUN_ANY_REPO = _FOR_RUN_SQL.format(repo="")
 
 
 async def insert(ch: Any, rows: Sequence[RunIntentRow]) -> None:
@@ -142,19 +156,10 @@ async def for_run(
 ) -> list[dict[str, Any]]:
     """Run `(ns, run_id)`'s intents in repository `repo_id`, one row a key, the most
     recently seen first: the repository prefix, then the `run_id` bloom index. A run's
-    radius rows keyed by a group member's repository are not among them."""
-    return list(
-        await ch.query_all(
-            """
-            SELECT path, symbol, source, kind,
-                   min(first_seen) AS seen_first, max(last_seen) AS seen_last
-            FROM loom.run_intents
-            PREWHERE org = {org:String} AND repo_id = {repo_id:String}
-            WHERE namespace = {ns:String} AND run_id = {rid:String}
-            GROUP BY path, symbol, source, kind
-            ORDER BY seen_last DESC, path, symbol, source, kind
-            LIMIT {lim:UInt32}
-            """,
-            {"org": org, "repo_id": repo_id, "ns": ns, "rid": run_id, "lim": limit},
-        )
-    )
+    radius rows keyed by a group member's repository are not among them. With `repo_id`
+    '' (the run's live state, expired or never written, names no repository), its
+    intents in every repository: the bloom index alone skips other runs' granules."""
+    params = {"org": org, "ns": ns, "rid": run_id, "lim": limit}
+    if not repo_id:
+        return list(await ch.query_all(_FOR_RUN_ANY_REPO, params))
+    return list(await ch.query_all(_FOR_RUN_IN_REPO, params | {"repo_id": repo_id}))

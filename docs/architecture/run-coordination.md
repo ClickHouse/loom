@@ -494,9 +494,10 @@ record version it reads.
    callers (`callers_depth1` in `server/code/app/symbol/edges.py`), in the repository and
    in the members of its repository groups that the caller reads. A member's callers are
    those of the member's own definitions of the same qualified names, keyed by that
-   member's `repo_id`. Any other repository answers `repo_not_indexed` and
-   records its files and named symbols with no read of the index, the same answer for a
-   repository that is not indexed and one the caller cannot read.
+   member's `repo_id`. A touched symbol defined in an excluded file is left out, and a
+   caller is kept only of a symbol the call records. Any other repository answers
+   `repo_not_indexed` and records its files and named symbols with no read of the index,
+   the same answer for a repository that is not indexed and one the caller cannot read.
 4. On a `declared` call of a run whose live state has a `base_commit`, it starts the
    trunk read (`trunk_changes`): with PR history on and the base a merge commit the ledger
    holds (`newest_merge_among`), the PRs merged after it that touch the files
@@ -602,9 +603,11 @@ carries the run's identity tuple from its `agent_runs` row, the caller's princip
 `declared`), the branch the call or the run names, and on a declared call its `summary`,
 cut to 200 characters and checked against the namespace's blacklist as a run's other texts
 are (`masked`). `run.get` lists a run's intents in the repository of its live state
-(`for_run`: the repository prefix, then the `run_id` bloom index), at most 500, and
-`intents_expired` says that a run whose live state names a repository, begun more than
-30 days ago, lists none: any intents it reported have expired.
+(`for_run`: the repository prefix, then the `run_id` bloom index), at most 500. A run
+with no live state naming a repository (one an older build began, or one whose state
+row expired 30 days after its last write) lists those of every repository, through the
+bloom index alone. `intents_expired`, read from the run's row, says that a run begun
+more than 30 days ago lists none: any intents it reported have expired.
 
 `settings.run_intent_hook_enabled` is advertised in `GET /v1/health` as
 `run_intent_hook`, for a coding plugin to read at session start and call `run.intent`

@@ -2383,12 +2383,13 @@ def test_the_fleet_read_lists_no_run_of_an_unreadable_namespace(
 
 
 def test_an_intent_names_no_run_of_a_namespace_the_caller_cannot_read(
-    control_plane_url, seed, tokens
+    control_plane_url, seed, tokens, mint_test_token
 ) -> None:
     """run.intent names its run inside the call's namespace: B's writer naming A's run
     from namespace B, and another org's token naming it in A, are answered as for a run
     that does not exist. And B's own run, changing the file A's run changes in the same
-    repository, hears of no overlap: A's run is in a namespace B cannot read."""
+    repository, hears of no overlap: A's run is in a namespace B cannot read. A writer
+    of both namespaces, changing the same file, hears of A's run."""
     assert seed.run_id, "the seed began no run"
     probe = {"run_id": seed.run_id, "paths": ["src/canary.py"]}
     for who, namespace, statuses in (
@@ -2404,20 +2405,24 @@ def test_an_intent_names_no_run_of_a_namespace_the_caller_cannot_read(
         assert r.status_code in statuses, (who, r.status_code, r.text[:200])
         assert not seed.leaked(r.text)
     repo = f"github.com/acme/intents-{uuid.uuid4().hex[:8]}"
-    runs = {}
-    for who, namespace in (("a_writer", seed.ns_a), ("b_writer", seed.ns_b)):
+    both = mint_test_token(
+        org=seed.org, namespaces=[seed.ns_a, seed.ns_b], roles=["writer"], subject="erin"
+    )
+    callers = (("a_writer", tokens["a_writer"]), ("b_writer", tokens["b_writer"]), ("both", both))
+    runs, heard = {}, {}
+    for who, token in callers:
+        namespace = seed.ns_a if who == "a_writer" else seed.ns_b
         begun = _post(
             control_plane_url,
-            tokens[who],
+            token,
             "run.begin",
             {"org": seed.org, "namespace": namespace, "agent": "a", "goal": "g", "repo": repo},
         )
         assert begun.status_code == 200, begun.text[:200]
         runs[who] = begun.json()["run_id"]
-    for who, namespace in (("a_writer", seed.ns_a), ("b_writer", seed.ns_b)):
         r = _post(
             control_plane_url,
-            tokens[who],
+            token,
             "run.intent",
             {
                 "org": seed.org,
@@ -2427,8 +2432,15 @@ def test_an_intent_names_no_run_of_a_namespace_the_caller_cannot_read(
             },
         )
         assert r.status_code == 200, r.text[:200]
-    assert r.json()["overlaps"] == [], r.text[:300]
-    assert runs["a_writer"] not in r.text and not seed.leaked(r.text)
+        out = r.json()
+        # The file is recorded, so a later run's read meets it.
+        assert (out["recorded"], out["cause"]) == (1, "repo_not_indexed"), r.text[:300]
+        heard[who] = r
+    assert heard["b_writer"].json()["overlaps"] == [], heard["b_writer"].text[:300]
+    assert runs["a_writer"] not in heard["b_writer"].text
+    assert not seed.leaked(heard["b_writer"].text)
+    named = {o.get("run_id") for o in heard["both"].json()["overlaps"]}
+    assert runs["a_writer"] in named, heard["both"].text[:300]
 
 
 def test_guarded_write_names_nothing_across_namespaces(control_plane_url, seed, tokens) -> None:

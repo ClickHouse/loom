@@ -137,11 +137,11 @@ async def _member_callers(
 async def trunk_changes(
     org: str, code_ns: str, base_commit: str, paths: Sequence[str], *, limit: int = TRUNK_LIMIT
 ) -> list[dict[str, Any]]:
-    """The files of `paths` that changed on trunk since `base_commit`, newest first, as
+    """The files of `paths` that changed on trunk since `base_commit`, as
     `{path, pr_number, merged_at}`. With PR history on and the base a merge commit in the
-    ledger, the PRs merged after it that touch them; otherwise the files the mirror
-    shows changed between the base and the indexed head, with `pr_number` 0; with
-    neither, none."""
+    ledger, the PRs merged after it that touch them, the newest PR first; otherwise the
+    files the mirror shows changed between the base and the indexed head, in the order
+    of `paths` and with `pr_number` 0; with neither, none."""
     if not paths or not base_commit:
         return []
     repo = CodeRepo()

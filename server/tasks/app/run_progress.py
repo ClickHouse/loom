@@ -710,9 +710,8 @@ def _check_views(rows: Sequence[Mapping[str, Any]]) -> list[CheckRowView]:
 async def run_story(ch: Any, run: RunLedgerRow, input: RunGetInput) -> RunStory:
     """The summary and requirements the run's row `run` stores, each requirement with its
     coverage, the run's checks, the decisions recorded under its id, its live state
-    (computed with its checks), whether it is the caller's own, and its intents in the
-    repository of its state. The reads run concurrently, and any that fails answers
-    empty."""
+    (computed with its checks), whether it is the caller's own, and its intents. The
+    reads run concurrently, and any that fails answers empty."""
     async with asyncio.TaskGroup() as tg:
         checks = tg.create_task(_optional("checks", _checks(ch, run), RunChecks([], [])))
         decisions = tg.create_task(_optional("decisions", _decisions(input), []))
@@ -721,8 +720,9 @@ async def run_story(ch: Any, run: RunLedgerRow, input: RunGetInput) -> RunStory:
     state, own, intents = live.result()
     requirements = _stored(_REQUIREMENTS, run.get("requirements"), [])
     covered = coverage((r.id for r in requirements), found.summaries)
-    # Not when a read failed or the state names no repository: neither says anything of
-    # their expiry.
+    # Read from the run's row, which outlives its state and its intents: a run begun
+    # longer ago than intents are kept that lists none has lost any it reported. Not
+    # when the read failed, or for a run that records none (None for both).
     started = to_naive_utc(run.get("started_at"))
     kept_from = naive_utc_now_ms() - INTENTS_KEPT
     expired = intents == [] and started is not None and started < kept_from
@@ -743,10 +743,10 @@ async def _live(
     ch: Any, run: RunLedgerRow, checks: Awaitable[RunChecks]
 ) -> tuple[RunStateView | None, bool, list[IntentView] | None]:
     """The live state of the run `run`, computed with its `checks` once they are read,
-    whether it is the caller's own, and its intents in the repository its state names,
-    from one read of the state. An MCP session's run and a curator's have no live state
-    and record no intents: None for both. Intents that could not be read, or of a run
-    whose state names no repository, are None too: none of them can have expired."""
+    whether it is the caller's own, and its intents, from one read of the state: those in
+    the repository the state names, else (no state, or one with no repository) those in
+    any repository. An MCP session's run and a curator's have no live state and record
+    no intents: None for both. Intents that could not be read are None too."""
     if is_reserved_run_id(str(run["run_id"])):
         return None, False, None
     org, ns, run_id = str(run["org"]), str(run["namespace"]), str(run["run_id"])
@@ -758,9 +758,7 @@ async def _live(
     return _view(run, stored, (await checks).summaries), own, intents
 
 
-async def _intents(ch: Any, run: RunLedgerRow, repo_id: str) -> list[IntentView] | None:
-    if not repo_id:
-        return None
+async def _intents(ch: Any, run: RunLedgerRow, repo_id: str) -> list[IntentView]:
     rows = await intent_store.for_run(
         ch, str(run["org"]), repo_id, str(run["namespace"]), str(run["run_id"])
     )

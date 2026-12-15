@@ -251,10 +251,14 @@ class _Intent:
 def _intent(repo_id: str, paths: list[str], symbols: list[str], radius: Radius | None) -> _Intent:
     """The rows' keys: the files named, each touched or declared symbol at its definition,
     and each caller of one, cut to the per-kind caps. Excluded files are left out
-    wherever they appear."""
+    wherever they appear: a symbol defined in one, and so its callers, too. A caller
+    is kept only of a symbol the call records."""
     touched = radius.touched if radius is not None else [(s, "") for s in symbols]
     named = [(p, s) for s, p in touched if s and not (p and _excluded(p))][:SYMBOL_ROWS]
-    callers = [c for c in (radius.callers if radius else []) if not _excluded(c[1])]
+    kept = {s for _, s in named}
+    callers = [
+        c for c in (radius.callers if radius else []) if c[2] in kept and not _excluded(c[1])
+    ]
     callers = list(dict.fromkeys(callers))[:RADIUS_ROWS]
     caller_paths: dict[RepoPath, set[str]] = {}
     for crepo, cpath, called in callers:

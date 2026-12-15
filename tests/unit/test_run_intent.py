@@ -406,6 +406,48 @@ async def test_an_excluded_path_is_neither_stored_nor_answered(world: _World) ->
 
 
 @pytest.mark.asyncio
+async def test_a_symbol_of_an_excluded_file_and_its_callers_are_not_recorded(
+    world: _World,
+) -> None:
+    """A diff that regenerates a file touches its definitions: neither they nor the files
+    that call them are recorded, nor answered as a radius overlap."""
+    world.radius = Radius(
+        touched=[("api_pb2.Msg", "gen/api_pb2.py"), ("pkg.f", "src/a.py")],
+        callers=[(REPO, "src/use.py", "api_pb2.Msg"), (REPO, "src/b.py", "pkg.f")],
+        capped=False,
+    )
+    world.other("r2", _hit("r2", "src/use.py"))
+    out = await _call(
+        paths=["gen/api_pb2.py", "src/a.py"],
+        diff="--- a/gen/api_pb2.py\n+++ b/gen/api_pb2.py\n",
+    )
+    assert world.keys() == [
+        (REPO, "src/a.py", "", "path"),
+        (REPO, "src/a.py", "pkg.f", "symbol"),
+        (REPO, "src/b.py", "pkg.f", "radius"),
+    ]
+    assert (out.recorded, out.overlaps) == (3, [])
+
+
+@pytest.mark.asyncio
+async def test_a_caller_of_a_symbol_past_the_cap_is_not_recorded(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_intent, "SYMBOL_ROWS", 1)
+    world.radius = Radius(
+        touched=[("pkg.f", "src/a.py"), ("pkg.g", "src/a.py")],
+        callers=[(REPO, "src/b.py", "pkg.f"), (REPO, "src/c.py", "pkg.g")],
+        capped=False,
+    )
+    await _call(paths=["src/a.py"], diff="--- a/src/a.py\n+++ b/src/a.py\n")
+    assert world.keys() == [
+        (REPO, "src/a.py", "", "path"),
+        (REPO, "src/a.py", "pkg.f", "symbol"),
+        (REPO, "src/b.py", "pkg.f", "radius"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_path_or_symbol_with_a_control_character_is_not_recorded(world: _World) -> None:
     world.code_ns = ""
     out = await _call(
@@ -644,7 +686,7 @@ async def test_the_overlap_read_binds_each_rows_file_and_the_runs_unresolved_nam
     takes no part of the read's limit."""
     world.radius = Radius(
         touched=[("pkg.f", "src/a.py")],
-        callers=[(MEMBER, "svc/use.py", "pkg.f"), (REPO, "src/c.py", "pkg.render")],
+        callers=[(MEMBER, "svc/use.py", "pkg.f"), (REPO, "src/c.py", "pkg.f")],
         capped=False,
     )
     world.other("r2", _hit("r2", "", "pkg.f", "symbol", repo_id=MEMBER))

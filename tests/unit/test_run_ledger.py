@@ -45,6 +45,8 @@ class _FakeCH:
 
     async def query_all(self, sql, params=None):
         self.calls.append(("all", sql, params or {}))
+        if "FROM loom.run_intents" in sql:
+            return []  # nor intents
         return self.all.pop(0) if self.all else []
 
     async def insert(self, table, rows, settings=None):
@@ -1026,19 +1028,25 @@ def test_get_lists_the_runs_intents_in_its_repository(env, monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("days", "repo_id", "expired"),
-    [(40, "aaaaaaaaaa", True), (1, "aaaaaaaaaa", False), (40, "", False)],
-    ids=["older", "younger", "no-repository"],
+    ("days", "stored", "expired"),
+    [
+        (40, {"repo_id": "aaaaaaaaaa", "actor": ""}, True),
+        (1, {"repo_id": "aaaaaaaaaa", "actor": ""}, False),
+        (31, {"repo_id": "", "actor": ""}, True),
+        (31, None, True),
+        (29, None, False),
+    ],
+    ids=["older", "younger", "no-repository", "no-state", "no-state-younger"],
 )
 def test_a_run_older_than_its_intents_says_they_expired(
-    env, monkeypatch, days: int, repo_id: str, expired: bool
+    env, monkeypatch, days: int, stored: dict[str, Any] | None, expired: bool
 ) -> None:
-    """run.get lists no intents of a run whose state names no repository, so none of
-    them reads as expired."""
+    """Read from the run's row: a state row expires with the intents, so a run whose
+    state is gone, or names no repository, is judged by when it began too."""
     from server.tasks.app import run_progress
 
-    async def state(ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any]:
-        return {"repo_id": repo_id, "actor": ""}
+    async def state(ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any] | None:
+        return stored
 
     async def for_run(*_: Any, **__: Any) -> list[dict[str, Any]]:
         return []
@@ -1048,6 +1056,43 @@ def test_a_run_older_than_its_intents_says_they_expired(
     started = naive_utc_now_ms() - timedelta(days=days)
     out = _get_with(env, _run_row(started_at=started), cost=0.0)
     assert out.intents == [] and out.intents_expired is expired
+
+
+def test_a_run_with_no_live_state_lists_its_intents_in_any_repository(env, monkeypatch) -> None:
+    """A run an older build began records under the repository its call names: with no
+    state to name one, its intents are read in every repository."""
+    from server.tasks.app import run_progress
+
+    asked: list[str] = []
+
+    async def for_run(ch: Any, org: str, repo_id: str, ns: str, run_id: str) -> Any:
+        asked.append(repo_id)
+        seen = {"seen_first": T0, "seen_last": T0}
+        return [{"path": "src/a.py", "symbol": "", "source": "edited", "kind": "path", **seen}]
+
+    monkeypatch.setattr(run_progress.intent_store, "for_run", for_run)
+    started = naive_utc_now_ms() - timedelta(days=31)
+    out = _get_with(env, _run_row(started_at=started), cost=0.0)
+    assert [(i.path, i.kind) for i in out.intents] == [("src/a.py", "path")]
+    assert not out.intents_expired
+    assert asked == [""]
+
+
+def test_an_mcp_session_run_reads_no_intents(env, monkeypatch) -> None:
+    """A run that records no intents never reads as one whose intents expired."""
+    from server.tasks.app import run_progress
+
+    asked: list[str] = []
+
+    async def for_run(ch: Any, org: str, repo_id: str, ns: str, run_id: str) -> Any:
+        asked.append(run_id)
+        return []
+
+    monkeypatch.setattr(run_progress.intent_store, "for_run", for_run)
+    started = naive_utc_now_ms() - timedelta(days=40)
+    out = _get_with(env, _run_row(run_id="mcp-" + "a" * 40, started_at=started), cost=0.0)
+    assert out.intents == [] and out.intents_expired is False
+    assert asked == []
 
 
 @pytest.mark.parametrize("unread", ["state", "intents"])
