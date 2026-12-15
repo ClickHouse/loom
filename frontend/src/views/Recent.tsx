@@ -12,6 +12,7 @@ import {
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
+import { TextField } from "@clickhouse/click-ui/TextField";
 import { Select } from "@clickhouse/click-ui/Select";
 import {
   getMemory,
@@ -20,6 +21,7 @@ import {
   conflictKeys as fetchConflictKeys,
   isAuthDisabled,
   storedToken,
+  type Identity,
   type MemoryListEntry,
 } from "../api";
 import { useStore, useIdentity } from "../lib/state";
@@ -54,7 +56,14 @@ import { Unavailable } from "../components/ui";
 import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { type GatedNamespaceOp, callReason, codeMember, needsLine } from "../lib/callReason";
 import { canCall } from "../lib/canCall";
-import { parseSearchQuery, type SearchQuery, namesWriter, rowIdOf, toggleQueryToken } from "../lib/memoriesSearch";
+import {
+  memoryListScope,
+  parseSearchQuery,
+  type SearchQuery,
+  namesWriter,
+  rowIdOf,
+  toggleQueryToken,
+} from "../lib/memoriesSearch";
 import { inFile } from "../lib/instructionRefs";
 import { factScopeOf } from "../lib/factScope";
 import { narrowedToken } from "./assistant/tokenScope";
@@ -159,9 +168,76 @@ export function Recent() {
   const [time, setTime] = usePastTime();
   // `?changed_since=` shows what changed after that record time in place of a list.
   const changedSince = useUrlParam(CHANGED_SINCE);
+  const identity = useIdentity();
+  const token = storedToken();
+  const scope = useMemo(() => ({ ...identity, ...memoryListScope(token, identity) }), [identity, token]);
   if (changedSince) return <MemoriesChanged since={changedSince} />;
-  if (timeChosen(time)) return <MemoriesAtTime time={time} onTime={setTime} />;
-  return <MemoryList onTime={setTime} />;
+  const list = (listIdentity: Identity, fields?: ReactNode) => {
+    const key = JSON.stringify([listIdentity.user_id, listIdentity.session_id]);
+    return timeChosen(time) ? (
+      <MemoriesAtTime key={key} identity={listIdentity} time={time} onTime={setTime}>
+        {fields}
+      </MemoriesAtTime>
+    ) : (
+      <MemoryList key={key} listIdentity={listIdentity} onTime={setTime}>
+        {fields}
+      </MemoryList>
+    );
+  };
+  if (scope.user_id === "" || scope.session_id === "") {
+    return (
+      <MemoryReadFields key={JSON.stringify(scope)} scope={scope}>
+        {list}
+      </MemoryReadFields>
+    );
+  }
+  return list(scope);
+}
+
+// An unpinned token names no user, and the login session is unrelated to a memory's
+// session. Wait for the ids this token requires before mounting either list.
+function MemoryReadFields({
+  scope,
+  children,
+}: {
+  scope: Identity;
+  children: (id: Identity, fields: ReactNode) => ReactNode;
+}) {
+  const [user, setUser] = useState("");
+  const [session, setSession] = useState("");
+  const [selected, setSelected] = useState<Identity>();
+  const valid = (id: string) => !!id.trim() && !["*", "-"].includes(id.trim());
+  const ready = (scope.user_id !== "" || valid(user)) && (scope.session_id !== "" || valid(session));
+  const fields = (
+    <form
+      className="mb-3 flex flex-wrap items-end gap-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ready)
+          setSelected({
+            ...scope,
+            user_id: scope.user_id === "" ? user.trim() : scope.user_id,
+            session_id: scope.session_id || session.trim(),
+          });
+      }}
+    >
+      {scope.user_id === "" && <TextField id="memories-user" label="User id" value={user} onChange={setUser} />}
+      {scope.session_id === "" && (
+        <TextField id="memories-session" label="Session id" value={session} onChange={setSession} />
+      )}
+      <Button type="secondary" htmlType="submit" disabled={!ready}>
+        Show memories
+      </Button>
+    </form>
+  );
+  if (selected) return children(selected, fields);
+  return (
+    <PageContainer>
+      <PageHeader title="Memories" description="Your token requires these details to list memories." />
+      <MemoryTabs active="memories" />
+      {fields}
+    </PageContainer>
+  );
 }
 
 /** Opens the assistant on its starters, nothing asked; while an answer streams the panel
@@ -188,7 +264,15 @@ function InsightsButton() {
   );
 }
 
-function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
+function MemoryList({
+  listIdentity,
+  onTime,
+  children,
+}: {
+  listIdentity: Identity;
+  onTime: (next: PastTime) => void;
+  children?: ReactNode;
+}) {
   const identity = useIdentity();
   // The two time fields wait behind the toolbar's button, so the first memory keeps its place.
   const [timeOpen, setTimeOpen] = useState(false);
@@ -393,7 +477,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     truncated,
     serverMatches,
     statusServed,
-    newKeys,
+    newRows,
     bulkValues,
     refreshing,
     entriesAt,
@@ -402,7 +486,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     listedIn,
     retry,
   } = useMemoryListRead({
-    identity,
+    identity: listIdentity,
     filter: listFilter,
     filtered: listFiltered,
     page,
@@ -473,7 +557,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     reviewFilter,
     markerMissing,
     retry: retrySearch,
-  } = useMemorySearch(identity, rawQuery, searchFilter, entries, memoriesVersion, reviewedOnly);
+  } = useMemorySearch(listIdentity, rawQuery, searchFilter, entries, memoriesVersion, reviewedOnly);
   // The filter runs on a search: with none typed the choice shows no row.
   const reviewedUnsearched = reviewedOnly && rawQuery.trim().length < 2;
   // Fetch conflicts once per identity change; cards consult this set to
@@ -974,6 +1058,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
         </span>
       </PageHeader>
       <MemoryTabs active="memories" />
+      {children}
 
       <AddMemoryDialog
         open={addOpen}
@@ -1364,8 +1449,8 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
                 {day && <SectionHeading level={2} label={day} count={items.length} />}
                 <div className={`space-y-2 ${day ? "mt-2" : ""}`}>
                   {items.map((e) => {
-                    const isNew = newKeys.has(e.memory_key);
                     const rowId = rowIdOf(identity.namespace, e);
+                    const isNew = newRows.has(rowId);
                     const isSelected = selected.has(rowId);
                     const isTombstoned = !!e.tombstoned_at;
                     // The open row is the one opened, not another row of its key.

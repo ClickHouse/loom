@@ -133,6 +133,35 @@ describe("Recent change-driven refresh", () => {
     expect(screen.getByLabelText("Search and filters")).toHaveTextContent("1–50 of 1,235");
   });
 
+  it("adds a second session's memory with the same key on refresh", async () => {
+    const entry = (session_id: string) =>
+      ({
+        memory_key: "note",
+        value: session_id,
+        tags: [],
+        agent: "a",
+        user_id: "u1",
+        session_id,
+        memory_type: "fact",
+      }) as never;
+    vi.mocked(listMemories)
+      .mockResolvedValueOnce({ entries: [entry("s1")], truncated: false, total: 1, today: 0, namespace_version: "1" })
+      .mockResolvedValue({
+        entries: [entry("s2"), entry("s1")],
+        truncated: false,
+        total: 2,
+        today: 0,
+        namespace_version: "2",
+      });
+    seed(viewer, []);
+    render(<Recent />);
+    await screen.findByText("s1");
+    await vi.advanceTimersByTimeAsync(8000);
+    await screen.findByText("s2");
+    expect(screen.getByText("s1")).toBeInTheDocument();
+    expect(screen.getByLabelText("Search and filters")).toHaveTextContent("1–2 of 2");
+  });
+
   it("drops a new row's 4 s highlight timer when the list unmounts", async () => {
     const entry = (k: string) => ({ memory_key: k, value: k, tags: [], agent: "a", memory_type: "fact" }) as never;
     vi.mocked(listMemories)

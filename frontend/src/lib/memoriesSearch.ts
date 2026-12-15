@@ -60,6 +60,17 @@ export async function* listPages(
   }
 }
 
+/** memory.list treats a missing id as "-" unless the server fills in an end user's pin.
+ *  A wildcard spans one axis. An empty string means the caller must name that id first. */
+export function memoryListScope(token: string | null, known: Pick<Identity, "user_id" | "session_id">) {
+  const scope = tokenReadScope(token);
+  const named = (id?: string) => (id && id !== "*" && id !== "-" ? id : "");
+  const user_id =
+    scope?.readUserId || (endUserToken(token) ? undefined : scope?.readScope ? named(known.user_id) : "*");
+  const session_id = scope?.readScope === "own_session" ? named(known.session_id) : "*";
+  return { user_id, session_id };
+}
+
 export type SearchWriter = Pick<SearchHit, "namespace" | "agent" | "user_id" | "session_id">;
 
 /** Older search responses name the agent but may omit its user or session. */
@@ -75,13 +86,9 @@ export async function resolveSearchWriter(
   // against a row at another revision, it stays a preview.
   if (!hit.version_text) return;
 
-  // A token that narrows reads is refused the `*` wildcard (`resolve_read_filters`): send the
-  // pinned user, and give up when no user (or, for an own-session token, no session) is known.
-  const scope = tokenReadScope(storedToken());
-  // An end-user token is pinned by its issuer, which its claims do not name: leave the user
-  // out and the server fills in the pinned one (it refuses `*`).
-  const uid = user_id || scope?.readUserId || (endUserToken(storedToken()) ? undefined : scope?.readScope ? "" : "*");
-  const sid = session_id || (scope?.readScope === "own_session" ? "" : "*");
+  const scope = memoryListScope(storedToken(), identity);
+  const uid = user_id || scope.user_id;
+  const sid = session_id || scope.session_id;
   if (uid === "" || !sid) return;
 
   const namespace = hit.namespace || identity.namespace;

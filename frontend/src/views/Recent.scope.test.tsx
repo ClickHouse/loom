@@ -35,6 +35,7 @@ const branch = entry("c/branch", {
   fact_branch: "feat/x",
 });
 const person = entry("d/person", {
+  user_id: "u1",
   tags: ["scope:person"],
   fact_scope: "person",
   fact_scope_label: "(applies to you)",
@@ -50,6 +51,7 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     listMemories: vi.fn(),
+    searchMemory: vi.fn(async () => ({ results: [], embedding_model: "fake" })),
     getMemory: vi.fn(),
     storedToken: vi.fn(() => null),
     bulkGetMemories: vi.fn(async () => ({ results: {}, missing: [] })),
@@ -58,7 +60,9 @@ vi.mock("../api", async (importOriginal) => {
     isAuthDisabled: () => false,
   };
 });
-import { ApiError, listMemories } from "../api";
+import { ApiError, listMemories, searchMemory, storedToken } from "../api";
+
+const jwt = (claims: Record<string, unknown>) => `h.${btoa(JSON.stringify(claims))}.s`;
 
 const owner: WhoAmI = {
   authenticated: true,
@@ -90,6 +94,7 @@ async function pick(select: string, value: string) {
 describe("Memories Applies-to statuses", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(storedToken).mockReturnValue(null);
     localStorage.clear();
     resetNamespaceRoleCache();
     vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts): Promise<MemoryListResponse> => {
@@ -111,6 +116,62 @@ describe("Memories Applies-to statuses", () => {
     useStore.setState({ whoami: null, myNamespaces: null, identity: null });
   });
 
+  it("lists and counts memories across users and sessions", async () => {
+    render(<Recent />);
+    await screen.findByText("d/person");
+    expect(listed()).toEqual(MIXED.map((r) => r.memory_key));
+    expect(toolbar()).toHaveTextContent("1–4 of 4");
+    expect(vi.mocked(listMemories).mock.calls[0]?.[0]).toMatchObject({
+      org: "dev",
+      namespace: "team",
+      user_id: "*",
+      session_id: "*",
+    });
+  });
+
+  it.each([
+    [{ read_user_id: "u1" }, "u1"],
+    [{ read_scope: "own_user", read_user_id: "u1" }, "u1"],
+    [{ sub: "user:u1", iss: "idp" }, undefined],
+  ])("lists every session of the pinned user under %j", async (claims, user) => {
+    vi.mocked(storedToken).mockReturnValue(jwt(claims));
+    render(<Recent />);
+    await screen.findByText("d/person");
+    const id = vi.mocked(listMemories).mock.calls[0]?.[0];
+    expect(id?.user_id).toBe(user);
+    expect(id?.session_id).toBe("*");
+  });
+
+  it("waits for the session a token requires before reading the pinned user's memories", async () => {
+    vi.mocked(storedToken).mockReturnValue(jwt({ read_scope: "own_session", read_user_id: "u1" }));
+    render(<Recent />);
+    const input = screen.getByLabelText("Session id");
+    await userEvent.type(input, "*");
+    expect(screen.getByRole("button", { name: "Show memories" })).toBeDisabled();
+    await userEvent.clear(input);
+    await userEvent.type(input, "s1");
+    expect(listMemories).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Show memories" }));
+    await screen.findByText("d/person");
+    const scope = { user_id: "u1", session_id: "s1" };
+    expect(vi.mocked(listMemories).mock.calls[0]?.[0]).toMatchObject(scope);
+    await userEvent.type(screen.getByLabelText("Search memories"), "note");
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled());
+    expect(vi.mocked(searchMemory).mock.calls[0]?.[2]).toMatchObject(scope);
+    const keyword = vi.mocked(listMemories).mock.calls.find(([, , opts]) => opts?.contains === "note");
+    expect(keyword?.[0]).toMatchObject(scope);
+  });
+
+  it("asks for a user under an unpinned own_user token", async () => {
+    vi.mocked(storedToken).mockReturnValue(jwt({ read_scope: "own_user" }));
+    render(<Recent />);
+    await userEvent.type(screen.getByLabelText("User id"), "u1");
+    expect(listMemories).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Show memories" }));
+    await screen.findByText("d/person");
+    expect(vi.mocked(listMemories).mock.calls[0]?.[0]).toMatchObject({ user_id: "u1", session_id: "*" });
+  });
+
   it.each([
     ["session_only", "session", "Applies to: session-only", "b/session", "session only"],
     ["branch_only", "branch", "Applies to: branch-only", "c/branch", "branch feat/x only"],
@@ -121,7 +182,9 @@ describe("Memories Applies-to statuses", () => {
     await screen.findByText("a/everywhere");
     await pick("Status", status);
     await waitFor(() => expect(listed()).toEqual([key]));
-    const opts = vi.mocked(listMemories).mock.calls.at(-1)?.[2];
+    const [id, , opts] = vi.mocked(listMemories).mock.calls.at(-1) ?? [];
+    expect(id).toMatchObject({ user_id: "*", session_id: "*" });
+    expect(toolbar()).toHaveTextContent("1 match");
     expect(opts).toMatchObject({ applies });
     // Named, the scope fields would 422 on a replica a release behind: they come with every entry.
     expect(opts?.fields).not.toContain("fact_scope");

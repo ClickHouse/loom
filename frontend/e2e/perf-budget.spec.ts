@@ -264,6 +264,7 @@ test("the Memories list asks for the fourteen fields the page reads and a 320-ch
   await expect(page.locator("[data-memory-key]").first()).toBeVisible();
   await expect.poll(() => calls.list.length).toBeGreaterThanOrEqual(1);
   const body = calls.list[0];
+  expect(body).toMatchObject({ agent: "*", user_id: "*", session_id: "*" });
   expect(body.preview_chars, "preview_chars rides on the list request").toBe(320);
   const fields = stringArray(body.fields) ?? [];
   expect(fields.length > 0, "fields rides on the list request").toBe(true);

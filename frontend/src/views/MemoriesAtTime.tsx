@@ -1,9 +1,9 @@
-import { useId, useRef } from "react";
+import { useId, useRef, type ReactNode } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { Select } from "@clickhouse/click-ui/Select";
-import type { MemoryListEntry } from "../api";
+import type { Identity, MemoryListEntry } from "../api";
 import { showChangedSince } from "../components/ChangeList";
 import { MemoryTabs } from "../components/MemoryTabs";
 import { PastTimeControl, type PastTime } from "../components/PastTimeControl";
@@ -16,7 +16,7 @@ import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { PageContainer } from "../layout/PageContainer";
 import { displayAgent, formatValue } from "../lib/format";
 import { namesWriter, rowIdOf } from "../lib/memoriesSearch";
-import { useIdentity, useStore } from "../lib/state";
+import { useStore } from "../lib/state";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { usePastMemoryList } from "./memoryListReads";
 
@@ -46,8 +46,17 @@ function noText(entry: MemoryListEntry): string | null {
  * a page at a time and never polled. Each row says when its version was recorded and what
  * happened to the key since; a redacted or withheld row shows no text and says which.
  */
-export function MemoriesAtTime({ time, onTime }: { time: PastTime; onTime: (next: PastTime) => void }) {
-  const identity = useIdentity();
+export function MemoriesAtTime({
+  identity,
+  time,
+  onTime,
+  children,
+}: {
+  identity: Identity;
+  time: PastTime;
+  onTime: (next: PastTime) => void;
+  children?: ReactNode;
+}) {
   const inspect = useStore((s) => s.inspect);
   const { list, loadMore, retry } = usePastMemoryList(identity, time);
   const reason = useId();
@@ -81,6 +90,7 @@ export function MemoriesAtTime({ time, onTime }: { time: PastTime; onTime: (next
         </span>
       </PageHeader>
       <MemoryTabs active="memories" />
+      {children}
       <div className="mb-3" ref={timeBox}>
         <PastTimeControl
           time={time}

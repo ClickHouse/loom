@@ -345,6 +345,9 @@ export function useMemorySearch(
           const rac = new AbortController();
           const promise = searchMemory(identity, rawQuery, {
             agent: filter.agent || undefined,
+            // Ranked search already spans unnamed users and sessions.
+            user_id: identity.user_id === "*" ? undefined : identity.user_id,
+            session_id: identity.session_id === "*" ? undefined : identity.session_id,
             top_k: 50,
             explain: true,
             legs: ["memory"],
@@ -583,8 +586,8 @@ export function useMemoryListRead({
   // The status filter was answered by the server over the whole namespace (Pinned,
   // Conflicted or Undecided), not kept among the newest rows read.
   const [statusServed, setStatusServed] = useState(false);
-  const [newKeys, setNewKeys] = useState<Set<string>>(new Set());
-  const knownKeysRef = useRef<Set<string>>(new Set());
+  const [newRows, setNewRows] = useState<Set<string>>(new Set());
+  const knownRows = useRef<Set<string>>(new Set());
   // Values the list response did not carry (a server predating the preview
   // field), read back in ONE memory.bulk_get for the page instead of one
   // memory.get per card.
@@ -624,8 +627,8 @@ export function useMemoryListRead({
         setRefreshing(true);
       }
       setBulkValues(new Map());
-      knownKeysRef.current = new Set();
-      setNewKeys(new Set());
+      knownRows.current = new Set();
+      setNewRows(new Set());
 
       const fillMissingValues = async (rows: MemoryListEntry[]) => {
         const missing = rows.filter((e) => e.value === undefined).map((e) => e.memory_key);
@@ -697,7 +700,7 @@ export function useMemoryListRead({
           await fillMissingValues(r.entries);
           if (!live()) return;
           if (isFirst) {
-            knownKeysRef.current = new Set(r.entries.map((e) => e.memory_key));
+            knownRows.current = new Set(r.entries.map((e) => rowIdOf(identity.namespace, e)));
             setEntries(r.entries);
             setListedIn(`${identity.org}/${identity.namespace}`);
             setEntriesAt({ page: off / lim, size: lim });
@@ -706,23 +709,24 @@ export function useMemoryListRead({
             // Next comes back with the rows it read, not before them.
             setRefreshing(false);
           } else {
-            // Any key we haven't seen before is "new".
+            // Another session can write a new row under a key already on screen.
             const fresh = new Set<string>();
             for (const e of r.entries) {
-              if (!knownKeysRef.current.has(e.memory_key)) {
-                fresh.add(e.memory_key);
-                knownKeysRef.current.add(e.memory_key);
+              const id = rowIdOf(identity.namespace, e);
+              if (!knownRows.current.has(id)) {
+                fresh.add(id);
+                knownRows.current.add(id);
               }
             }
             if (fresh.size > 0) {
               setEntries(r.entries);
-              setNewKeys((prev) => new Set([...prev, ...fresh]));
+              setNewRows((prev) => new Set([...prev, ...fresh]));
               // Clear the "new" highlight after 4s, unless the effect is left first. A timer
               // that fires drops its abort listener, so a long-lived poll does not pile them up.
               const cancel = () => clearTimeout(timer);
               const timer = setTimeout(() => {
                 signal.removeEventListener("abort", cancel);
-                setNewKeys((prev) => {
+                setNewRows((prev) => {
                   const next = new Set(prev);
                   fresh.forEach((k) => next.delete(k));
                   return next;
@@ -777,7 +781,7 @@ export function useMemoryListRead({
     truncated,
     serverMatches,
     statusServed,
-    newKeys,
+    newRows,
     bulkValues,
     refreshing,
     entriesAt,
@@ -832,13 +836,11 @@ export function usePastMemoryList(
 ): { list: PastList; loadMore: () => void; retry: () => void } {
   const [list, setList] = useState<PastList>({ state: "loading" });
   const [attempt, setAttempt] = useState(0);
-  // The parts, not the object: a parent rebuilds the identity on each render.
-  const { org, namespace } = identity;
   const { knownAsOf, asOf } = time;
   // The read the rows on screen belong to: a page that lands for an earlier one is dropped.
   const readRef = useRef<{ signal: AbortSignal; live: () => boolean } | null>(null);
   const page = (signal: AbortSignal, cursor?: string) =>
-    listMemories({ org, namespace, agent: "*", user_id: "*", session_id: "*" }, PAST_PAGE, {
+    listMemories(identity, PAST_PAGE, {
       knownAsOf: knownAsOf ?? undefined,
       asOf: asOf ?? undefined,
       cursor,
@@ -871,7 +873,7 @@ export function usePastMemoryList(
         if (live()) setList({ state: "failed", message: humanizeError(e, { read: true }) });
       }
     },
-    [org, namespace, knownAsOf, asOf, attempt],
+    [identity, knownAsOf, asOf, attempt],
   );
 
   const loadMore = () => {

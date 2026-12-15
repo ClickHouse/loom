@@ -2,7 +2,7 @@ import { memo, useId, useMemo, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import type { Identity, InstructionRef, MemoryListEntry } from "../api";
-import { getMemory } from "../api";
+import { getMemory, rowIdentity } from "../api";
 import { AgentBadge } from "./AgentBadge";
 import { ListRow, TagList } from "./ui";
 import { ListTime } from "./ui/ListTime";
@@ -159,15 +159,8 @@ export const MemoryCard = memo(function MemoryCard({
   useAbortableEffect(
     (signal, live) => {
       if (sensitive || preloaded !== undefined) return;
-      // memory.get requires the strict identity tuple that wrote the row. The
-      // list view queries cross-agent (agent="*"), so we use each entry's own
-      // agent from the list response, falling back to the current
-      // identity.agent only when the server didn't populate it.
-      const writerIdentity: Identity = {
-        ...identity,
-        agent: entry.agent || identity.agent,
-      };
-      getMemory(writerIdentity, entry.memory_key, { signal })
+      const writer = rowIdentity({ ...identity, namespace: entry.namespace || identity.namespace }, entry);
+      getMemory(writer, entry.memory_key, { signal })
         .then((res) => {
           if (!live()) return;
           if (res && res.found) setFetched(describe(res.value));
@@ -176,7 +169,18 @@ export const MemoryCard = memo(function MemoryCard({
           /* fail-quiet — card just shows no value */
         });
     },
-    [identity.org, identity.namespace, identity.agent, entry.memory_key, entry.agent, preloaded, sensitive],
+    [
+      identity.org,
+      identity.namespace,
+      identity.agent,
+      entry.namespace,
+      entry.memory_key,
+      entry.agent,
+      entry.user_id,
+      entry.session_id,
+      preloaded,
+      sensitive,
+    ],
   );
 
   const shown = preview ?? fetched;
