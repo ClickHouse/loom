@@ -455,8 +455,8 @@ def test_a_hold_a_repair_and_a_twin_publish_at_the_unchanged_watermark(
     assert _index(monkeypatch, repo, held=held, paths_file=paths_file, suffix=suffix) == rc
     state = _read_back(repo)
     assert state["git_head"]["value"] == "old"
-    assert state["table_counts"]["detail"] == counts_fingerprint(state) == "old|||||"
-    assert parse_shared_coverage(state.get("coverage"), "old|||||") is not None
+    assert state["table_counts"]["detail"] == counts_fingerprint(state) == "old||||"
+    assert parse_shared_coverage(state.get("coverage"), "old||||") is not None
     # the next embed phase finds the published figures current: nothing to declare
     repo.replica.inserted.clear()
     assert _embed(repo) == 0

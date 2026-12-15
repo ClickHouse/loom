@@ -6100,6 +6100,15 @@ full stop covers it.
      the window is uploaded again by its next run; `loom code scip-retry <batch_id>`
      applies the failed batch once N runs the workers, as long as no later JVM batch has
      applied. N-1 neither reads nor writes `scip_commit_jvm` or `scip_stale:jvm:` marks.
+     Its `scip_stale_paths` reads the JVM tier's `.java` and `.scala` compiler rows
+     against `scip_commit`: in a namespace with both a C++ tier and a JVM tier, a Java or
+     Scala file the fast tier rewrote reads as current once the C++ watermark passes
+     its file row, so N-1 serves that file's older JVM edges as current; in a
+     JVM-only namespace `scip_commit` is unset and those rows read as stale. N appends
+     `scip_commit_jvm` to the counts fingerprint only once it is set, so the builds agree
+     on the shared `coverage` row of every namespace without a JVM tier; in one with a
+     JVM tier each build computes and publishes that row again after the other
+     publishes it, once per counts fingerprint while both serve the namespace.
      It still reports a failing `tier_health:jvm` record, which
      `loom code entry-lock --tier jvm` on N writes, in `code_tier_failing` with a lag
      of -1, but its status and gauges list no JVM tier, and it neither writes nor

@@ -50,15 +50,9 @@ _FINGERPRINT_KEYS = (
 # The counts row's own fingerprint leaves pr_cursor out — the
 # PR-history cursor moves every few minutes and only code_pr_history's count
 # follows it, which the max-age ceiling covers; busting seven scans on it
-# would make every code.repos poll rescan the tables.
-_COUNTS_KEYS = (
-    "git_head",
-    "scip_commit",
-    "scip_commit_py",
-    "scip_commit_ts",
-    "scip_commit_go",
-    "scip_commit_jvm",
-)
+# would make every code.repos poll rescan the tables. The JVM watermark joins
+# only once set (`counts_fingerprint`).
+_COUNTS_KEYS = ("git_head", "scip_commit", "scip_commit_py", "scip_commit_ts", "scip_commit_go")
 
 # The extensions whose text rows `coverage` counts: the source languages read as text, and
 # the lanes' own, whose rows from before their lane stay text until re-read.
@@ -105,8 +99,13 @@ def _json_time(o: Any) -> str:
 
 def counts_fingerprint(state: IndexState) -> str:
     """The watermarks whose move changes the code_* row counts (not the PR
-    cursor — see _COUNTS_KEYS)."""
-    return "|".join(str((state.get(k) or {}).get("value") or "") for k in _COUNTS_KEYS)
+    cursor — see _COUNTS_KEYS). `scip_commit_jvm` is appended only when set, so a
+    namespace without a JVM tier keeps the fingerprint of a build that has none,
+    and the builds of a rolling upgrade read each other's shared rows (rule 308)."""
+    parts = [str((state.get(k) or {}).get("value") or "") for k in _COUNTS_KEYS]
+    if jvm := (state.get("scip_commit_jvm") or {}).get("value"):
+        parts.append(str(jvm))
+    return "|".join(parts)
 
 
 def state_fingerprint(state: IndexState) -> str:

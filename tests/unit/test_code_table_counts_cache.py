@@ -155,11 +155,13 @@ def test_counts_fingerprint_leaves_the_pr_cursor_out():
         "scip_commit": {"value": "def"},
         "pr_cursor": {"value": "2026-09-11"},
     }
-    assert cr.counts_fingerprint(st) == "abc|def||||"
+    assert cr.counts_fingerprint(st) == "abc|def|||"
     st["pr_cursor"] = {"value": "2026-09-16"}
-    assert cr.counts_fingerprint(st) == "abc|def||||", (
-        "the PR cursor moving never busts seven scans"
-    )
-    # a JVM upload moves the symbol and edge counts like any other compiler tier's
+    assert cr.counts_fingerprint(st) == "abc|def|||", "the PR cursor moving never busts seven scans"
+    # A JVM upload moves the symbol and edge counts like any other compiler tier's.
+    # Without one the fingerprint is a build's that has no JVM tier, so a rolling
+    # upgrade's two builds read each other's shared coverage and counts rows.
+    st["scip_commit_jvm"] = {"value": ""}
+    assert cr.counts_fingerprint(st) == "abc|def|||"
     st["scip_commit_jvm"] = {"value": "f" * 40}
-    assert cr.counts_fingerprint(st) == "abc|def||||" + "f" * 40
+    assert cr.counts_fingerprint(st) == "abc|def|||" + "|" + "f" * 40
