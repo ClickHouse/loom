@@ -366,6 +366,12 @@ async def test_impact_dispatch_missing_without_override_edges(intel, monkeypatch
         # a method of a script class may override a base the tier cannot show
         ("source.core.Ky::Ky::request", True),
         ("pkg.mod::Widget::draw", True),
+        # a Java or Ruby method is `<module>::<Class>.<method>` or `<Class>#<method>`:
+        # the member part names its class, whatever kind the row carries
+        ("src.main.Widget::Widget.run", True),
+        ("src.main.Widget::Outer.Inner.run", True),
+        ("lib.widget::Widget#run", True),
+        ("lib.widget::Widget.build", True),
         # native scopes are classes or namespaces and stay capped
         ("DB::A::insert", True),
         ("Foo::bar", True),

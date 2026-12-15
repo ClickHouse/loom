@@ -61,10 +61,15 @@ def _class_scoped(seeds: list[dict[str, Any]]) -> bool:
 def _in_class_scope(qualified_name: str) -> bool:
     """A name scoped by something that can hold an override. A function of a script
     module (`pkg.mod::helper`, `source.core.ky::ky`) is scoped by the module alone, a
-    dotted scope no class carries, so it has no base to override."""
-    if "::" not in qualified_name:
+    dotted scope no class carries, so it has no base to override. A member that names
+    its class (Java `src.main.Widget::Widget.run`, Ruby `lib.widget::Widget#run`) is
+    class-scoped whatever the row's kind, and so is a name with a second `::`."""
+    scope, sep, member = qualified_name.rpartition("::")
+    if not sep:
         return False
-    return not (qualified_name.count("::") == 1 and qualified_name_class(qualified_name) == SCRIPT)
+    if "." in member or "#" in member or "::" in scope:
+        return True
+    return qualified_name_class(qualified_name) != SCRIPT
 
 
 async def _dispatch_missing(
