@@ -8,6 +8,7 @@ drop its attestation, a default `invalid_at` would un-retire it."""
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -351,3 +352,42 @@ def test_reindex_repairs_an_unhashed_canonical_source_without_attesting_it(monke
     row = ch.inserted[0][1][0]
     assert row["content_sha256"] == sha256_value(source["content_excerpt"])
     assert row["verified"] == 0
+
+
+def test_a_reindex_copies_a_new_rows_canonical_token_and_keeps_its_attestation(
+    monkeypatch: Any,
+) -> None:
+    """A row written after the projection switch stores the canonical token of its
+    served value; its reindexed mirror copies that stored token, as memory.set's mirror
+    does, and keeps the attestation, instead of recomputing the full token."""
+    from server.memory.domain.trust import canonical_content_sha256
+
+    value = {"a": 1, "b": None}
+    src = _memory_mirror_row() | {
+        "content_excerpt": json.dumps(value),
+        "content_sha256": canonical_content_sha256(value),
+    }
+    assert canonical_content_sha256(value) != sha256_value(value)  # shape-divergent
+    ch = _CH([src])
+    assert _run(monkeypatch, ch).processed == 1
+    row = ch.inserted[0][1][0]
+    assert row["content_sha256"] == src["content_sha256"]
+    assert row["verified"] == 1
+
+
+def test_a_reindex_keeps_an_old_rows_full_token_and_its_attestation(
+    monkeypatch: Any,
+) -> None:
+    """A row written before the projection switch stores the full token of its served
+    value; the reindexed mirror keeps it and the attestation, as the previous build
+    recorded."""
+    value = {"a": 1, "b": None}
+    src = _memory_mirror_row() | {
+        "content_excerpt": json.dumps(value),
+        "content_sha256": sha256_value(value),
+    }
+    ch = _CH([src])
+    assert _run(monkeypatch, ch).processed == 1
+    row = ch.inserted[0][1][0]
+    assert row["content_sha256"] == src["content_sha256"]
+    assert row["verified"] == 1
