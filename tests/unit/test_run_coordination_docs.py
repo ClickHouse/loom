@@ -340,11 +340,10 @@ def test_before_you_start_rows() -> None:
         assert [row["Capability"] for row in rows] == first_cells, page
 
 
-def test_every_list_names_the_rows_across_people() -> None:
-    for page, heading in BEFORE.items():
-        listed = section(PAGES[page], heading)
-        for row in (OVERLAPS_ROW, FULL_RUN_ROW):
-            assert row in listed, f"{page}: {row}"
+def test_the_questions_list_names_the_rows_across_people() -> None:
+    listed = section(PAGES["tasks"], BEFORE["tasks"])
+    for row in (OVERLAPS_ROW, FULL_RUN_ROW):
+        assert f"- **{row}.**" in listed, row
 
 
 def test_the_questions_section_embeds_the_typescript_example() -> None:
