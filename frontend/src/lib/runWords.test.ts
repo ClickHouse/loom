@@ -9,10 +9,17 @@ import {
   detailsHidden,
   failingCheck,
   goalText,
+  INTENTS_EXPIRED,
   isMyActor,
   LINK_SOURCE_WORDS,
   linkedTo,
   linkSourceWords,
+  NO_CHECKS,
+  NO_CODE,
+  NO_DECISIONS,
+  NO_INTENTS,
+  NO_QUESTIONS,
+  NO_REQUIREMENTS,
   overlapSentence,
   PENDING_CAUSE_WORDS,
   PLUGIN_CLIENTS,
@@ -38,6 +45,7 @@ type Fixture = {
   unread_question: string;
   plugin_clients: string[];
   summary_empty: { plugin_active: string; plugin_closed: string; other: string };
+  section_empty: Record<string, string>;
   now: string;
   states: {
     name: string;
@@ -298,6 +306,21 @@ describe("the fixture's sentences", () => {
       expect(summaryEmpty("completed", client)).toBe(words.plugin_closed);
     }
     expect(summaryEmpty("active", "my-agent")).toBe(words.other);
+  });
+
+  // Fails when a section of a run that holds nothing reads otherwise here than in
+  // `loom runs show`.
+  it("empty-section words equal the fixture", () => {
+    if (fixture === null) return;
+    expect({
+      checks: NO_CHECKS,
+      requirements: NO_REQUIREMENTS,
+      code: NO_CODE,
+      intents: NO_INTENTS,
+      intents_expired: INTENTS_EXPIRED,
+      decisions: NO_DECISIONS,
+      questions: NO_QUESTIONS,
+    }).toEqual(fixture.section_empty);
   });
 
   // Fails when the maker's actor prefix (`human:`, `process:`) is printed: an answer records

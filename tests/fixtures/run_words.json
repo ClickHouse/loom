@@ -32,6 +32,15 @@
     "plugin_closed": "Not recorded: conversation recording is off for this session.",
     "other": "No summary recorded."
   },
+  "section_empty": {
+    "checks": "No checks reported",
+    "requirements": "No requirements declared for this run.",
+    "code": "No commits linked yet",
+    "intents": "No edited or declared paths",
+    "intents_expired": "Edited paths are kept for 30 days.",
+    "decisions": "No decisions recorded under this run",
+    "questions": "No questions asked"
+  },
   "now": "2026-01-10T12:00:00Z",
   "states": [
     {

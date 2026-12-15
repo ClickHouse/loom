@@ -1153,7 +1153,9 @@ numbers may name other lines: it says so on standard error, and `--json` adds
 `at_commit_refused` (the commit and the refusal) to the answer. Any other refusal exits 2.
 Outside a checkout, with `--namespace` and no `--repo`, or with a `--repo` that names
 another repository than the checkout's origin, `--repo` or `--namespace` names the
-repository and the path is sent as given.
+repository and the path is sent as given. A remote URL in `--repo` is sent as its
+host/owner/name, and one that names no repository exits 2 unsent: its user info can be a
+credential. `loom catch-up` and `loom runs --repo` read `--repo` the same way.
 When the runs could not be read (`links_unread`), the command still prints the pull
 requests and names the missing part on standard error. In Python,
 `await agent.code.why("src/billing/rounding.py", 40, 60)`.

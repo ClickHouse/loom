@@ -106,7 +106,8 @@ def test_a_persons_waiting_run_is_listed_and_opened_from_its_worktree(
     assert lines[1].split()[:3] == ["RUN", "WORKTREE", "STATE"], out
     short = lines[2].split()[0]
     assert run_id.startswith(short) and len(short) >= 4, out
-    assert "Waiting on you: permission prompt shown just now" in lines[2], out
+    # The time is left out: a slow runner can pass a minute between the report and here.
+    assert "Waiting on you: permission prompt shown" in lines[2], out
     assert "fix/runner" in lines[2], out
 
     for where in (worktree, worktree / "server"):
@@ -114,12 +115,12 @@ def test_a_persons_waiting_run_is_listed_and_opened_from_its_worktree(
         code, out, err = _loom(capsys, "show", ".")
         assert (code, err) == (0, ""), err
         shown = out.split("\n")
-        assert shown[:3] == [
-            run_id,
-            "  goal            Pin the CI runner image",
-            "  state           Waiting on you: permission prompt shown just now",
-        ], out
+        assert shown[:2] == [run_id, "  goal            Pin the CI runner image"], out
+        assert shown[2].startswith("  state           Waiting on you: permission prompt shown")
         assert "  branch          fix/runner" in shown, out
 
     code, out, err = _loom(capsys, "show", short)
-    assert (code, err) == (0, "") and out.startswith(f"{run_id}\n"), err
+    assert code == 0 and out.startswith(f"{run_id}\n"), err
+    # The start of a longer id names the run it opened.
+    opened = f"Opened {run_id}, the one run active or closed in the last day whose id starts"
+    assert err == ("" if short == run_id else f"{opened} with {short}.\n")

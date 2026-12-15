@@ -5,8 +5,8 @@ These tests fail when the CLI words a state or a check otherwise than the cases 
 tests/fixtures/run_words.json, which the dashboard answers too, when two listed runs
 print the same short id, when a home directory is not written `~` or another directory
 is, when `loom runs show .` opens a run whose worktree only shares the start of the
-directory's name, and when a run with no summary says another thing than the
-dashboard."""
+directory's name, and when a run with no summary or a section of a run that holds
+nothing says another thing than the dashboard."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 from loom import cli_person
+from loom.cli_run_ref import run_at
 from loom.cli_run_words import (
     checks_text,
     failing_check,
@@ -29,7 +30,6 @@ from loom.cli_run_words import (
     visible_to_line,
     who,
 )
-from loom.cli_runs_active import run_at
 
 from tests.unit.test_cli_person import RUN_WORDS
 
@@ -177,3 +177,4 @@ def test_the_run_words_are_the_fixtures() -> None:
     assert cli_person.UNREAD_QUESTION == RUN_WORDS["unread_question"]
     assert list(cli_person.PLUGIN_CLIENTS) == RUN_WORDS["plugin_clients"]
     assert cli_person.SUMMARY_EMPTY == RUN_WORDS["summary_empty"]
+    assert cli_person.SECTION_EMPTY == RUN_WORDS["section_empty"]

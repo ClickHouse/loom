@@ -555,10 +555,13 @@ cx-99887766  ~/wt/api-2  Working: last activity just now                    code
   you cannot read is left out and named on standard error.
 - **Watch.** `--watch` lists again every 10 seconds, or every `--interval` seconds (5 to
   3,600), until Ctrl-C. A poll that fails, its read of your namespaces included, keeps
-  the last list under a "Could not reach Loom" line and retries, waiting twice as long
-  after each failure in a row, up to a minute or `--interval` when it is longer. A
-  refusal a retry cannot fix, such as a refused token or an operation the server does
-  not serve, ends it with exit 2.
+  the last list under a "Could not reach Loom" line, prints the error on standard error,
+  and retries, waiting twice as long after each failure in a row, up to a minute or
+  `--interval` when it is longer. After the first list, a poll answered by a server that
+  does not serve `run.active` or a field the list sends, as an older server can during a
+  [rolling upgrade](../architecture/rolling-upgrades.md), fails the same way. A refusal a
+  retry cannot fix, such as a refused token, or an operation not served at the first
+  poll, ends it with exit 2.
 - **JSON.** `--json` prints `run.active`'s answer; with `--watch`, one line a poll, and
   `{"error", "at", "retry_in_s"}` for a poll that failed.
 
@@ -567,9 +570,10 @@ client, branch and worktree and, on your own run, who sees it; then its summary,
 requirements, commits and pull requests, intents, decisions and questions, its grade and
 its figures. `<run>` is a run id; the start of one, four characters or more, matched
 against the runs active or closed in the last day, which exits 2 listing the runs when
-it matches several; or `.` or a directory, for your active run whose worktree holds it,
-the deepest of several. An id no run of the fleet starts with is read in `--namespace`,
-else in your token's namespace first, then in the rest of the fleet.
+it matches several and names the run it opened on standard error when its id is longer;
+or `.` or a directory, for your active run whose worktree holds it, the deepest of
+several. An id no run of the fleet starts with is read in `--namespace`, else in your
+token's namespace first, then in the rest of the fleet.
 
 ### Runs of a pull request
 
@@ -640,7 +644,8 @@ from the person's memberships (`namespace.list_mine`):
 
 Until the membership list is known, and when the rule keeps no namespace, the view reads
 nothing. When the membership read fails, it reads the selected namespace alone, when that
-is a memory namespace. A namespace the person no longer reads does not break the view:
+is a memory namespace; a view that polls, such as `loom runs --watch`, fails that poll
+instead when the failure can pass, and reads the list again at the next. A namespace the person no longer reads does not break the view:
 `run.active` (`namespaces`) and `task.counts` (`question_namespaces`) leave one the
 caller cannot read out of `namespaces_read` and `question_namespaces_read` instead of
 refusing the call. The cases every implementation of the rule is tested against are in

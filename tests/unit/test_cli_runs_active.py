@@ -8,12 +8,15 @@ code namespace, which holds no runs.
 
 These tests fail when the listing reads another namespace than the fleet's or sends a
 filter nobody gave, when it prints another person's run without `--all` or loses the
-count of them, when a run's short id does not tell it apart from another listed or
-`show` does not take it back, when a row passes the terminal's width or a piped row is
-cut, when `--pr` sends a URL's credential or lists runs a server did not filter by the
-pull request, when one failed poll ends `--watch` or a refused token does not, when
-`show .` opens a run of another worktree, when `show` misses a run of a namespace past
-the first, and when `show` prints its sections in another order or other words than the
+count of them, when a filter that leaves none of your runs says you have none, when a
+run's short id does not tell it apart from another of the answer or `show` does not take
+it back, when a row passes the terminal's width or a piped row is cut, when `--pr` sends
+a URL's credential or lists runs a server did not filter by the pull request, when an
+action takes an option of the listing, when one failed poll ends `--watch`, an older
+server's answer after the first list included, or a refused token does not, when a
+failed poll does not say why, when `show .` opens a run of another worktree, when `show`
+misses a run of a namespace past the first or reads a refusal that can pass as no run,
+and when `show` prints its sections in another order or other words than the
 dashboard's."""
 
 from __future__ import annotations
@@ -111,7 +114,8 @@ class _Server:
     namespace the caller does not read, as the transport answers, else the readable
     namespaces of the body, the filters it names, closed runs only inside a window,
     presence rows only with `my_repos` or `repos` and never for a pull request. `got`
-    holds the `run.get` answer of each `(namespace, run_id)`. `replies` answers the next
+    holds the `run.get` answer of each `(namespace, run_id)`, and `get_replies` what
+    `run.get` answers in a namespace in its place. `replies` answers the next
     `run.active` requests before the runs (None: the runs), `lacks` names fields served
     as ignored, `extra` lays keys over each listing, `down` how many requests of an
     operation answer 503 before it is served, and `ops` the operations
@@ -129,6 +133,7 @@ class _Server:
         self.memberships = MEMBERSHIPS if memberships is None else memberships
         self.readable = {"team", *(row["namespace"] for row in self.memberships)}
         self.got: dict[tuple[str, str], dict[str, Any]] = {}
+        self.get_replies: dict[str, httpx.Response] = {}
         self.replies: list[httpx.Response | None] = []
         self.lacks: set[str] = set()
         self.truncated = False
@@ -196,16 +201,33 @@ class _Server:
 
     def _get(self, body: dict[str, Any]) -> httpx.Response:
         asked = RunGetInput.model_validate(body)
+        if asked.namespace in self.get_replies:
+            return self.get_replies[asked.namespace]
         if asked.namespace not in self.readable:
             return REFUSED
         answer = self.got.get((asked.namespace, asked.run_id), {"found": False})
         return httpx.Response(200, json=answer)
 
 
-# What the transport answers a call whose namespace the caller does not read.
+# What the transport answers a call whose namespace the caller does not read; a refusal
+# the server calls retryable, a role check that could not run, for which the caller may be
+# allowed; and what a server that does not serve an op answers.
 REFUSED = httpx.Response(
     403, json={"detail": {"code": "AUTH_INSUFFICIENT", "message": "role viewer required"}}
 )
+UNCHECKED = httpx.Response(
+    403,
+    json={
+        "detail": {
+            "code": "AUTH_INSUFFICIENT",
+            "message": "the role check could not run",
+            "category": "dependency",
+            "retryable": True,
+        }
+    },
+)
+UNCHECKED_SAID = "loom runs: the role check could not run (AUTH_INSUFFICIENT)\n"
+NOT_SERVED = httpx.Response(404, json={"detail": "Not Found"})
 
 
 @pytest.fixture(autouse=True)
@@ -213,7 +235,7 @@ def _at_noon(monkeypatch: pytest.MonkeyPatch) -> None:
     """No agent's shell around the command, and the clock at the fixture's noon."""
     for name in (*AGENT_MARKERS, "LOOM_CLIENT_ID", "LOOM_WORKLOAD_TOKEN"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(cli_runs_active, "_clock", lambda: NOW)
+    monkeypatch.setattr(cli_runs_active, "clock", lambda: NOW)
 
 
 def _token(claims: dict[str, Any]) -> str:
@@ -381,6 +403,16 @@ def test_each_empty_listing_says_why_in_one_line(
     )
     for given in (("--state", "stuck"), ("--repo", "acme/web")):
         assert _loom(capsys, *given) == (0, "No active runs match these filters.\n", "")
+    # Your run works in acme/web and maya's waits in acme/api: the filter left none of
+    # yours, not you.
+    waiting = others(state="waiting_on_person", reason="permission", state_since=_ago(5))
+    server.runs = [active(PLUGIN_RUN, repo="acme/web"), waiting]
+    for given in (("--state", "waiting"), ("--repo", "acme/api")):
+        assert _loom(capsys, *given) == (
+            0,
+            "None of your runs match these filters.\n1 run by others on acme/api: --all shows them\n",
+            "",
+        )
 
 
 def test_state_takes_the_words_a_person_types_and_sends_the_servers(
@@ -453,10 +485,18 @@ def test_two_ids_that_share_their_short_form_are_lengthened(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     runs = [active("cc-1a2b3c4d5e"), active("cc-1a2b3c4d6f", cwd=f"{HOME}/wt/web")]
-    _serve(monkeypatch, tmp_path, _Server(runs))
+    server = _serve(monkeypatch, tmp_path, _Server(runs))
     code, out, _ = _loom(capsys)
     assert code == 0
     assert [line.split()[0] for line in out.split("\n")[2:4]] == ["cc-1a2b3c4d5", "cc-1a2b3c4d6"]
+    # A run of another, which the list leaves out, is told apart too: `show` matches the
+    # short id against it, and opens yours by the id printed.
+    server.runs = [active("deploy-job-001"), others("deploy-job-002")]
+    server.got[("team", "deploy-job-001")] = held("deploy-job-001")
+    code, out, _ = _loom(capsys)
+    assert code == 0 and out.split("\n")[2].split()[0] == "deploy-job-001"
+    code, out, err = _loom(capsys, "show", "deploy-job-001")
+    assert (code, err) == (0, "") and out.startswith("deploy-job-001\n")
 
 
 def test_the_fleet_names_what_it_did_not_read(
@@ -643,6 +683,25 @@ def test_pr_refuses_a_server_that_does_not_filter_by_it(
     assert err == "this server does not support pr_number; nothing was listed\n"
 
 
+def test_an_action_refuses_the_options_of_the_listing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _serve(monkeypatch, tmp_path, _Server([active(PLUGIN_RUN)]))
+    for given, action in (
+        (("--watch",), ("show", PLUGIN_RUN)),
+        (("--watch", "--interval", "30"), ("show", PLUGIN_RUN)),
+        (("--pr", "5"), ("show", PLUGIN_RUN)),
+        (("--state", "stuck"), ("list", "--namespace", "team")),
+        (("--all",), ("list", "--namespace", "team")),
+        (("--repo", "acme/api"), ("grade", PLUGIN_RUN, "pass", "--namespace", "team")),
+    ):
+        said = (
+            f"loom runs {action[0]}: {given[0]} goes with the listing alone, not with an action\n"
+        )
+        assert _loom(capsys, *given, *action) == (2, "", said)
+    assert server.calls == []
+
+
 # ---------------------------------------------------------------- --watch
 
 
@@ -661,7 +720,7 @@ class _Sleeps:
 def _clock(monkeypatch: pytest.MonkeyPatch, *seconds: int) -> None:
     """The clock at noon plus each of `seconds`, one a poll."""
     times: Iterator[datetime] = iter(NOW + timedelta(seconds=s) for s in seconds)
-    monkeypatch.setattr(cli_runs_active, "_clock", lambda: next(times))
+    monkeypatch.setattr(cli_runs_active, "clock", lambda: next(times))
 
 
 def _watching(
@@ -674,8 +733,10 @@ def _watching(
     return server, sleeps
 
 
-# A poll no attempt of which the server answered: three attempts of 503.
+# A poll no attempt of which the server answered: three attempts of 503, and what the
+# watch says of it on standard error.
 DOWN = [httpx.Response(503, json={"detail": "upstream down"})] * 3
+UPSTREAM_DOWN = "loom runs: upstream down (BACKEND_UNAVAILABLE)\n"
 LISTED = [
     "acme/api",
     "RUN          WORKTREE  STATE                            CLIENT       BRANCH  CHECKS",
@@ -691,8 +752,10 @@ def test_watch_keeps_the_last_list_through_a_failed_poll(
     server.extra = {"degraded": ["run_active: checks_failed"]}
     _clock(monkeypatch, 0, 10, 30)
     code, out, err = _loom(capsys, "--watch")
-    # Ctrl-C ends it with 0; the failed poll did not. Each listing's notes go beside it.
-    assert (code, err) == (0, "degraded: run_active: checks_failed\n" * 2)
+    # Ctrl-C ends it with 0; the failed poll did not. Each listing's notes go beside it,
+    # and the failed poll's error beside its line.
+    degraded = "degraded: run_active: checks_failed\n"
+    assert (code, err) == (0, f"{degraded}{UPSTREAM_DOWN}{degraded}")
     assert sleeps.waits == [10, 20, 10]
     assert out.split("\n") == [
         "--- 12:00:00",
@@ -712,9 +775,11 @@ def test_watch_on_a_terminal_redraws_each_frame(
     _clock(monkeypatch, 0, 20, 30)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     _width(monkeypatch, 120)
-    code, out, _ = _loom(capsys, "--watch", "--interval", "15")
-    # The wait doubles from `--interval`, and is `--interval` after a listing.
+    code, out, err = _loom(capsys, "--watch", "--interval", "15")
+    # The wait doubles from `--interval`, and is `--interval` after a listing. Each failed
+    # frame says why under it: the next frame clears the screen.
     assert code == 0 and sleeps.waits == [30, 15, 30]
+    assert err == UPSTREAM_DOWN * 2
     redraw = cli_runs_active.REDRAW
     assert out.split("\n") == [
         f"{redraw}Could not reach Loom at 12:00:00; retrying in 30 s",
@@ -735,7 +800,7 @@ def test_watch_started_while_loom_is_out_of_reach_waits_for_it(
     server.down["ops.capabilities"] = 3
     _clock(monkeypatch, 0, 20)
     code, out, err = _loom(capsys, "--watch")
-    assert (code, err) == (0, "") and sleeps.waits == [20, 10]
+    assert (code, err) == (0, UPSTREAM_DOWN) and sleeps.waits == [20, 10]
     assert out.split("\n") == [
         "--- Could not reach Loom at 12:00:00; retrying in 20 s",
         "--- 12:00:20",
@@ -756,7 +821,7 @@ def test_watch_reads_your_namespaces_again_after_that_read_failed(
     server.down["namespace.list_mine"] = 3
     _clock(monkeypatch, 0, 20)
     code, out, err = _loom(capsys, "--watch")
-    assert (code, err) == (0, "") and sleeps.waits == [20, 10]
+    assert (code, err) == (0, UPSTREAM_DOWN) and sleeps.waits == [20, 10]
     assert out.split("\n")[0] == "--- Could not reach Loom at 12:00:00; retrying in 20 s"
     # The next poll reads every namespace of the fleet, never the token's alone for good.
     (body,) = server.sent("run.active")
@@ -785,20 +850,56 @@ def test_watch_passes_a_refusal_the_server_calls_retryable(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     server, sleeps = _watching(monkeypatch, tmp_path, polls=3)
-    # A role check that could not run: the caller may be allowed.
-    unchecked = {
-        "code": "AUTH_INSUFFICIENT",
-        "message": "the role check could not run",
-        "category": "dependency",
-        "retryable": True,
-    }
-    server.replies = [None, *[httpx.Response(403, json={"detail": unchecked})] * 2, None]
+    server.replies = [None, UNCHECKED, None]
     _clock(monkeypatch, 0, 10, 30)
     code, out, err = _loom(capsys, "--watch")
-    assert (code, err) == (0, "") and sleeps.waits == [10, 20, 10]
+    assert (code, err) == (0, UNCHECKED_SAID) and sleeps.waits == [10, 20, 10]
     assert out.split("\n")[4] == (
         "--- Could not reach Loom at 12:00:10; showing the list from 12:00:00; retrying in 20 s"
     )
+    # The other namespaces of the fleet are not asked in its place: the refusal says
+    # nothing of what the caller reads.
+    assert [body["namespace"] for body in server.sent("run.active")] == ["team"] * 3
+
+
+def test_watch_passes_an_older_server_after_its_first_list(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """During a rolling upgrade a poll may reach an older replica, one without the op or a
+    field the list sends; the next poll may reach a newer one."""
+    server, sleeps = _watching(monkeypatch, tmp_path, polls=3)
+    server.replies = [None, NOT_SERVED, None]
+    _clock(monkeypatch, 0, 10, 30)
+    code, out, err = _loom(capsys, "--watch")
+    assert (code, err) == (0, "loom runs: Not Found (RESOURCE_NOT_FOUND)\n")
+    assert sleeps.waits == [10, 20, 10]
+    assert out.split("\n")[4] == (
+        "--- Could not reach Loom at 12:00:10; showing the list from 12:00:00; retrying in 20 s"
+    )
+    # A server that ignores the pull request lists every run as though it were its own:
+    # that poll fails too.
+    server.runs = [active(PLUGIN_RUN, pr_numbers=[812], last_activity_at=_ago(0))]
+    unfiltered = server._active(RunActiveInput(org="acme", namespace="team").model_dump())
+    ignored = {**json.loads(unfiltered.content), "ignored_args": ["pr_number"]}
+    server.replies = [None, httpx.Response(200, json=ignored), None]
+    _clock(monkeypatch, 0, 10, 30)
+    sleeps.waits.clear()
+    pr = ("--pr", "812", "--repo", "github.com/acme/api")
+    code, out, err = _loom(capsys, "--watch", *pr)
+    assert code == 0 and sleeps.waits == [10, 20, 10] and "(NOT_APPLIED)" in err
+    assert out.split("\n")[4].startswith("--- Could not reach Loom at 12:00:10; showing")
+    # Before the first list, which follows the check that the server serves the op,
+    # either ends the watch.
+    for first, said in (
+        (NOT_SERVED, "loom runs: Not Found (RESOURCE_NOT_FOUND)\n"),
+        (
+            httpx.Response(200, json=ignored),
+            "this server does not support pr_number; nothing was listed\n",
+        ),
+    ):
+        server.replies = [first]
+        _clock(monkeypatch, 0)
+        assert _loom(capsys, "--watch", *pr) == (2, "", said)
 
 
 def test_watch_waits_longer_after_each_failure_in_a_row(
@@ -807,8 +908,10 @@ def test_watch_waits_longer_after_each_failure_in_a_row(
     server, sleeps = _watching(monkeypatch, tmp_path, polls=5)
     server.replies = [*DOWN, *DOWN, *DOWN, *DOWN, None]
     _clock(monkeypatch, 0, 20, 60, 120, 180)
-    code, _, _ = _loom(capsys, "--watch")
+    code, _, err = _loom(capsys, "--watch")
     assert code == 0 and sleeps.waits == [20, 40, 60, 60, 10]
+    # Piped, the error is said once for the failures in a row.
+    assert err == UPSTREAM_DOWN
 
 
 def test_watch_json_prints_one_line_a_poll(
@@ -864,6 +967,14 @@ def test_watch_ends_with_2_on_a_refusal_and_a_misused_interval(
 # ---------------------------------------------------------------- show
 
 
+def _opened(run_id: str, ref: str) -> str:
+    """What `show` says on standard error of the run the start of its id opened."""
+    return (
+        f"Opened {run_id}, the one run active or closed in the last day whose id starts "
+        f"with {ref}.\n"
+    )
+
+
 def test_show_opens_a_run_by_the_start_of_its_id(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -874,7 +985,9 @@ def test_show_opens_a_run_by_the_start_of_its_id(
     server.got[("team", PLUGIN_RUN)] = held(PLUGIN_RUN)
     server.got[("billing", SDK_RUN)] = held(SDK_RUN, status="failed")
     code, out, err = _loom(capsys, "show", "cc-1a2b3c4d")
-    assert (code, err) == (0, "") and out.startswith(f"{PLUGIN_RUN}\n")
+    # The run's whole id is named: a whole id of an older run could start this one's.
+    assert (code, err) == (0, _opened(PLUGIN_RUN, "cc-1a2b3c4d"))
+    assert out.startswith(f"{PLUGIN_RUN}\n")
     lookup = server.sent("run.active")[-1]
     assert (lookup["closed_within_seconds"], "mine" in lookup, "states" in lookup) == (
         86_400,
@@ -884,8 +997,11 @@ def test_show_opens_a_run_by_the_start_of_its_id(
     assert server.sent("run.get")[-1]["run_id"] == PLUGIN_RUN
     # A run closed in the last day, in another namespace, opens where it is held.
     code, out, err = _loom(capsys, "show", "0123")
-    assert (code, err) == (0, "") and out.startswith(f"{SDK_RUN}\n")
+    assert (code, err) == (0, _opened(SDK_RUN, "0123")) and out.startswith(f"{SDK_RUN}\n")
     assert server.sent("run.get")[-1]["namespace"] == "billing"
+    # A whole id says nothing of it.
+    code, out, err = _loom(capsys, "show", PLUGIN_RUN)
+    assert (code, err) == (0, "") and out.startswith(f"{PLUGIN_RUN}\n")
 
 
 def test_an_ambiguous_start_lists_the_runs_and_exits_2(
@@ -942,7 +1058,8 @@ def test_a_start_matched_against_a_cut_read_says_so(
     )
     # A run past the 200 may start with it too.
     code, out, err = _loom(capsys, "show", "cc-1a2b")
-    assert (code, err) == (0, first_only) and out.startswith(f"{PLUGIN_RUN}\n")
+    assert (code, err) == (0, _opened(PLUGIN_RUN, "cc-1a2b") + first_only)
+    assert out.startswith(f"{PLUGIN_RUN}\n")
     code, out, err = _loom(capsys, "show", PLUGIN_RUN)
     assert (code, err) == (0, "") and out.startswith(f"{PLUGIN_RUN}\n")
     code, out, err = _loom(capsys, "show", "cc-ffff")
@@ -1014,6 +1131,33 @@ def test_show_reads_a_whole_id_namespace_by_namespace(
     assert sorted(body["namespace"] for body in server.sent("run.get")) == ["ns-7", "secret"]
     code, out, err = _loom(capsys, "show", "never-was")
     assert (code, out, err) == (1, "", "No run you can read has this id\n")
+
+
+def test_show_says_why_a_namespace_could_not_be_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A refusal the server calls retryable or a 5xx is no "no run": `show` exits 1 with
+    the error, not that no run you can read has the id."""
+    rows = [{"namespace": f"ns-{n}", "role": "viewer"} for n in range(1, 4)]
+    fleet = [*MEMBERSHIPS, *rows]
+    server = _serve(monkeypatch, tmp_path, _Server([active(PLUGIN_RUN)], memberships=fleet))
+    server.got[("team", PLUGIN_RUN)] = held(PLUGIN_RUN)
+    server.replies = [UNCHECKED]
+    code, out, err = _loom(capsys, "show", "cc-1a2b")
+    assert (code, out) == (1, "") and "the role check could not run" in err
+    assert "No run you can read" not in err
+    # Nor is the next namespace asked in its place.
+    assert [body["namespace"] for body in server.sent("run.active")] == ["team"]
+    # A whole id: a namespace read before the one that holds the run fails, so the run
+    # may be there; one read after it does not matter.
+    server.got[("ns-2", "old-run-1")] = held("old-run-1", status="completed")
+    for failing in (UNCHECKED, DOWN[0]):
+        server.get_replies = {"ns-1": failing}
+        code, out, err = _loom(capsys, "show", "old-run-1")
+        assert (code, out) == (1, "") and "No run you can read" not in err
+    server.get_replies = {"ns-3": DOWN[0]}
+    code, out, err = _loom(capsys, "show", "old-run-1")
+    assert (code, err) == (0, "") and out.startswith("old-run-1\n")
 
 
 SECTIONS = held(
@@ -1101,7 +1245,7 @@ def test_show_prints_the_sections_of_a_run_in_order(
 ) -> None:
     server = _serve(monkeypatch, tmp_path, _Server([active(PLUGIN_RUN)]))
     server.got[("team", PLUGIN_RUN)] = SECTIONS
-    code, out, err = _loom(capsys, "show", "cc-1a2b3c4d")
+    code, out, err = _loom(capsys, "show", PLUGIN_RUN)
     assert (code, err) == (0, "")
     lines = out.split("\n")
     assert lines[: lines.index("  grade           not graded")] == [

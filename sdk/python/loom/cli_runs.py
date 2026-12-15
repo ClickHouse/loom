@@ -42,16 +42,20 @@ closed in the last hour. `--repo` keeps the runs in one repository.
 `--watch` lists again every `--interval` seconds (default 10, at least 5) until Ctrl-C:
 on a terminal drawn in place under the time of the poll; piped, each list after a `---`
 line with its time; with `--json`, one answer a line. A poll that cannot reach Loom, times
-out or is answered 429 or 5xx keeps the last list, says so and tries again, waiting twice
-as long after each failure in a row, up to a minute or `--interval`.
+out or is answered 429 or 5xx keeps the last list, says so with the error on standard
+error and tries again, waiting twice as long after each failure in a row, up to a minute
+or `--interval`. After the first list, a poll answered by a server that does not serve
+`run.active` or a field the list sends, as an older one can during an upgrade, is such a
+failure too.
 
 `show` prints one run as `run.get` reads it. RUN is its id; the start of its id, 4
-characters or more, as `loom runs` prints it, matched against the runs the namespaces read
-hold, active or closed in the last day; or `.` or a directory, for your active run whose
-worktree holds it. An id no run there starts with is read in `--namespace`, else in your
-token's first namespace, then in the other namespaces read. It prints the run's goal, its
-state, whose run it is, its client, branch and worktree, and on your own run who sees it;
-its status, agent, session, user, start and close, environment, model and consumer; its
+characters or more, as `loom runs` prints it, matched against the runs the namespaces
+read hold, active or closed in the last day; or `.` or a directory, for your active run
+whose worktree holds it. A start of a longer id names the run it opened on standard
+error. An id no run there starts with is read in `--namespace`, else in your token's
+first namespace, then in the other namespaces read. It prints the run's goal, its state,
+whose run it is, its client, branch and worktree, and on your own run who sees it; its
+status, agent, session, user, start and close, environment, model and consumer; its
 summary, checks, requirements, commits and pull requests, the files and symbols it
 changed, the decisions recorded under it and the questions it asked; then its grade, the
 memories it relied on and wrote, its turns, cost and budget, its metadata, and its
@@ -61,8 +65,10 @@ it: each item's key and state. `loom history run` prints the revisions and the t
 run was served and what one request served, and with `--fail-incomplete` exits 3 on an
 incomplete answer.
 
-`list`, `grade` and `retract-credit` act in the `--namespace` they name. `list` and `show`
-need the viewer role. `grade` and `retract-credit` need the writer role and are audited.
+The options of the listing (`--repo`, `--state`, `--all`, `--pr`, `--watch` and
+`--interval`) go with `loom runs` alone. `list`, `grade` and `retract-credit` act in the
+`--namespace` they name. `list` and `show` need the viewer role. `grade` and
+`retract-credit` need the writer role and are audited.
 
 `list` prints one line a run, as `run.list` lists them: its id, its status, its agent,
 when it started, its grade (`-` for none) and its goal. It reads every agent's runs
@@ -115,13 +121,14 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from loom import cli_fields, cli_output, cli_runs_active
+from loom import cli_fields, cli_output, cli_run_ref, cli_runs_active
 from loom.cli_apply import add_apply_flags
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs import Stop
 from loom.cli_person import (
     LINK_SOURCE_WORDS,
     PENDING_CAUSE_WORDS,
+    SECTION_EMPTY,
     UNREAD_QUESTION,
     ago,
     answered_via_words,
@@ -138,6 +145,7 @@ from loom.cli_run_words import (
     summary_empty,
     visible_to_line,
 )
+from loom.questions import OPEN_STATUSES
 from loom.run import _require_coverage
 
 LIST_OP = "run.list"
@@ -161,8 +169,6 @@ VALUE_CHARS = 120
 # The longest source `run.grade` takes.
 SOURCE_CHARS = 64
 DRY_RUN_HINT = "dry run: nothing was retracted; re-run with --apply to retract it"
-# The question statuses that still wait on an answer.
-_OPEN = ("open", "expired")
 # Where `show` keeps its `--namespace`s: argparse sets an action's values over the
 # command's, so the two lists are kept apart and joined in `run`.
 _NAMESPACES_AFTER = "namespace_after_action"
@@ -462,7 +468,7 @@ def _check_lines(answer: Mapping[str, Any], now: float) -> list[str]:
         f"    {_line(check_phrase(c))}, last ran {ago(c.get('last_ran_at'), now=now)}"
         for c in _rows(answer, "checks")
     ]
-    return _section("checks", lines, "No checks reported")
+    return _section("checks", lines, SECTION_EMPTY["checks"])
 
 
 def _requirement_lines(answer: Mapping[str, Any]) -> list[str]:
@@ -474,7 +480,7 @@ def _requirement_lines(answer: Mapping[str, Any]) -> list[str]:
         covered = "covered" if req.get("covered") else "no passing check"
         text = f": {req['text']}" if req.get("text") else ""
         lines.append(f"    {_line(req.get('id'))} {covered}{_line(text)}")
-    return _section("requirements", lines, "No requirements declared for this run.")
+    return _section("requirements", lines, SECTION_EMPTY["requirements"])
 
 
 def _code_lines(answer: Mapping[str, Any]) -> list[str]:
@@ -498,7 +504,7 @@ def _code_lines(answer: Mapping[str, Any]) -> list[str]:
             _line(c.get("branch") or ""),
         ]
         lines.append("    " + "  ".join(w for w in [*said, _linked(c, cause)] if w))
-    return _section("commits and PRs", lines, "No commits linked yet")
+    return _section("commits and PRs", lines, SECTION_EMPTY["code"])
 
 
 def _linked(commit: Mapping[str, Any], cause: object) -> str:
@@ -524,8 +530,7 @@ def _intent_lines(answer: Mapping[str, Any], now: float) -> list[str]:
         if i.get("kind") != "radius"
     ]
     expired = answer.get("intents_expired") is True
-    empty = "Edited paths are kept for 30 days." if expired else "No edited or declared paths"
-    return _section("intents", lines, empty)
+    return _section("intents", lines, SECTION_EMPTY["intents_expired" if expired else "intents"])
 
 
 def _decision_lines(answer: Mapping[str, Any]) -> list[str]:
@@ -542,7 +547,7 @@ def _decision_lines(answer: Mapping[str, Any]) -> list[str]:
             maker = f"{maker}, run {d['run_id']}"
         if via := answered_via_words(str(d.get("answered_via") or ""), maker):
             lines.append(f"      {_line(via)}")
-    return _section("decisions", lines, "No decisions recorded under this run")
+    return _section("decisions", lines, SECTION_EMPTY["decisions"])
 
 
 def _question_lines(answer: Mapping[str, Any], now: float) -> list[str]:
@@ -552,7 +557,7 @@ def _question_lines(answer: Mapping[str, Any], now: float) -> list[str]:
         return []
     asked = _rows(answer, "questions")
     lines = []
-    waiting = any(q.get("status") in _OPEN for q in asked)
+    waiting = any(q.get("status") in OPEN_STATUSES for q in asked)
     if _state(answer).get("reason") == "question" and not waiting:
         lines.append(f"    {UNREAD_QUESTION}")
     for q in asked:
@@ -571,7 +576,7 @@ def _question_lines(answer: Mapping[str, Any], now: float) -> list[str]:
             )
             if said:
                 lines.append(f"      answer: {said}")
-    return _section("questions", lines, "No questions asked")
+    return _section("questions", lines, SECTION_EMPTY["questions"])
 
 
 def _grade_lines(run: Mapping[str, Any]) -> list[str]:
@@ -627,7 +632,7 @@ def render_run(answer: Mapping[str, Any], *, now: float | None = None) -> list[s
     far as the answer carries it; its grade, its figures, its metadata, and its request,
     expected outcome and response. Times are told against `now` (the clock for None)."""
     run: Mapping[str, Any] = answer["run"]
-    at = cli_runs_active._clock().timestamp() if now is None else now
+    at = cli_runs_active.clock().timestamp() if now is None else now
     return [
         _line(run.get("run_id") or "-"),
         *_head_lines(answer, run, at),
@@ -745,7 +750,7 @@ async def _read(
         fleet = await cli_runs_active.runs_fleet(agent, args.namespace)
         # An id is read where `--namespace` says, else in the token's namespace first.
         order = args.namespace or list(dict.fromkeys([configured, *fleet.namespaces]))
-        namespace, answer = await cli_runs_active.resolve_run(agent, fleet, args.run_id, order)
+        namespace, answer = await cli_run_ref.resolve_run(agent, fleet, args.run_id, order)
         if not args.served:
             return namespace, answer, None
         body = {"namespace": namespace, "run_id": answer["run"]["run_id"]}
@@ -870,9 +875,14 @@ _RUNNERS: Mapping[str, Callable[[argparse.Namespace, str | None], int]] = {
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
-    """Run `loom runs`: alone, the active runs; else `<action>`. A field of `list` named
-    by a flag and by a token is exit 2 before any request; a request of an action that
-    fails raises, as every command's does."""
+    """Run `loom runs`: alone, the active runs; else `<action>`. An option of the listing
+    given with an action, and a field of `list` named by a flag and by a token, are exit 2
+    before any request; a request of an action that fails raises, as every command's
+    does."""
+    if args.action is not None and (given := cli_runs_active.listing_options(args)):
+        said = cli_runs_active.TEXT["listing_only"].format(option=given[0])
+        print(f"loom runs {args.action}: {said}", file=sys.stderr)
+        return 2
     if args.action in (None, "show"):
         # `loom runs --namespace a show RUN --namespace b` reads both.
         args.namespace = [*(args.namespace or ()), *getattr(args, _NAMESPACES_AFTER, ())]

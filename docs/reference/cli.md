@@ -2,9 +2,11 @@
 
 `loom` is the one command-line entry point for running, maintaining and
 connecting to a Loom deployment. It is the `loom` console script of the server
-package (`pyproject.toml`, `[project.scripts]` → `server.cli:main`); the parser
-tree lives in `server/cli/app.py` and one module per command family under
-`server/cli/`. The table at the end of this page is generated from that tree.
+package (`pyproject.toml`, `[project.scripts]` → `server.cli:main`). The server
+package's parser tree lives in `server/cli/app.py`, with one module per command
+family under `server/cli/`; the tree of the Python SDK's commands is
+`loom.cli.build_parser` in `sdk/python/loom/cli.py`, with one module per family
+beside it. The table at the end of this page is generated from both.
 
 ## Where it runs
 
@@ -21,7 +23,7 @@ checkout, `loom` first loads the `.env` in the working directory (or the file
 matters for provider keys: an embedding command run from a checkout without
 them would fall back to the fake embedder and write unusable vectors.
 
-Commands fall into two kinds:
+Commands fall into three kinds:
 
 - **Operator commands** read `server/settings/` and talk to ClickHouse directly
   (`migrate`, `reembed`, `code backfill`, `revoke-token`, the backfills and
@@ -88,37 +90,45 @@ Commands fall into two kinds:
   one; `loom install` refuses whatever `--token` says, `loom init` refuses before it signs
   anything up, and `loom call` exchanges the workload token itself.
 
+- **SDK commands** are the Python SDK's own (`loom.cli`; `python -m loom …` runs them
+  with only the SDK installed), so the server package's `loom` needs
+  `pip install clickhouse-loom` for them. `loom` hands their arguments to the SDK before
+  it loads a checkout's `.env`, so the checkout's `LOOM_BASE_URL` and `LOOM_API_KEY` do
+  not replace your own session. They are the rows of the [table](#commands) from
+  `loom login` to its end.
+  - `loom login [--server URL] [--profile NAME] [--no-browser] [--org ORG [--wait S]]`
+    signs in with a one-time code, with `--org` at that org's
+    [cell](../architecture/cells.md), as the router's lookup names it. `--server` takes
+    the server's address alone, and `loom login` refuses one that holds a
+    `user:password@`, a query or a fragment before it sends anything.
+  - A command takes `--profile`, and one that calls a server also takes `--server`, whose
+    default is `LOOM_BASE_URL`, then the server `loom login` signed in to, then
+    `http://localhost:7777`; with `--profile` it is the server that profile signed in to.
+    `loom login` reads no stored session, so its `--server` defaults to `LOOM_BASE_URL`,
+    then `http://localhost:7777`. `loom logout` and `loom whoami` act on the stored
+    session and take `--profile` alone; `loom instructions sync` and `loom git-hook` work
+    on local files and take neither.
+  - `loom token create|list|revoke` makes, lists and revokes your own tokens for CI and
+    agents, and `loom call` reaches any operation or route with the session
+    ([Calling an operation](#calling-an-operation)).
+  - A command prints text. `--json`, on the commands whose row lists it, prints JSON in
+    place of the text: the operation's answer, or what that command's `--help` says it
+    prints instead. `loom call`, `loom whoami` and `loom token` print JSON without the
+    flag.
+  - A command that words an operation's answer prints after its text, on standard error,
+    `not applied by the server: <field>, ...` for a field the server served the call
+    without and one `degraded: <entry>` line for each part the answer is missing; where
+    `--json` prints the operation's answer, that answer holds both. `loom call` prints
+    the first line after its JSON.
+  - Where a command's row ends with the fields of an operation, the command takes that
+    operation's other fields as tokens ([Operation fields](#operation-fields)).
+
+  See [use Loom without the dashboard](../guides/without-the-dashboard.md).
+
 `loom mint-token` signs locally with `LOOM_JWT_SECRET` after verifying its paired
 stores and enrolling as a participant. It refuses when those stores cannot be verified
 or enrollment fails, including offline and before the deployment is migrated. Run it
 against the deployment's migrated stores.
-
-**Session commands** (`login`, `logout`, `whoami`, `call`, `token`) are the Python SDK's
-own (`loom.cli`; `python -m loom …` with only the SDK installed), so `loom`
-needs `pip install clickhouse-loom` for them. `loom login [--server URL]
-[--profile NAME] [--no-browser] [--org ORG [--wait S]]` signs in with a one-time code,
-with `--org` at that org's [cell](../architecture/cells.md), as the router's lookup names it;
-`loom call <op|/path> [key=text|key:=json …] [--data JSON] [--org] [--namespace] [--run-id ID] [--show-request-id]` reaches
-any operation or route with that session (`--run-id` labels an op call with a
-[run](../features/runs.md#what-is-listed); `--show-request-id` prints the call's request
-id on stderr as `request-id: <id>` and leaves stdout as it is), and `loom token create|list|revoke`
-makes, lists and revokes your own tokens for CI and agents. See
-[use Loom without the dashboard](../guides/without-the-dashboard.md).
-
-Identity decisions have no verb of their own: `loom call` reaches
-[`entity.decide`](operations/entity.md#entitydecide) and
-[`entity.history`](operations/entity.md#entityhistory). A decision is previewed first: the
-dry run, the default, takes no reason and writes nothing; the commit sends the reason and
-`dry_run:=false`. Every example names `--namespace`, since without it `loom call` uses the
-token's first namespace, and sends a value that is not text as JSON with `:=`.
-
-```bash
-loom call entity.decide --namespace NS decision=same entity=billing-svc other=payments-ledger keep=other
-loom call entity.decide --namespace NS decision=same entity=billing-svc other=payments-ledger \
-  keep=other reason="the service was renamed" dry_run:=false
-loom call entity.decide --namespace NS decision=revoke decision_id=ID reason="joined by mistake" dry_run:=false
-loom call entity.history --namespace NS entity=billing-svc decided_by=person
-```
 
 ## Conventions
 
@@ -128,9 +138,8 @@ accepted and names the default. The two flags are mutually exclusive
 (`server/cli/_apply.py`, `add_apply_flags`). A successful dry run ends with
 `dry run: nothing was written; re-run with --apply to write` on stderr, so a
 command's `--json` output stays alone on stdout. Some commands spell the
-same idea with their own flags (`loom entity-edges-invalidate-junk` takes
-`--dry-run` (the default) or `--apply`; `loom reembed --dry-run` counts rows
-without writing); the table below lists each command's flags.
+same idea with their own flags (`loom reembed --dry-run` counts rows without
+writing); the table below lists each command's flags.
 
 **Every write names its principal.** A command's writes are stamped with the
 actor `process:cli:<command>` (`server/memory/domain/provenance.py`, `cli_actor`), so
@@ -142,8 +151,28 @@ provenance and the audit log say which command wrote a row.
 own. `loom serve` is the exception: it is the server, and its requests and
 worker passes tag themselves.
 
-**`--json`** on the commands that offer it prints one machine-readable result
-on stdout and keeps the human report on stderr.
+**`--json`** on the server package's commands that offer it prints one machine-readable
+result on stdout and keeps the human report on stderr. An SDK command's `--json` prints
+JSON in place of its text, as the [SDK commands](#where-it-runs) item says.
+
+**A printed command names its run's session.** A command line `loom` prints for you to
+run next (the apply after a dry run, the command that reads a row, a sign-in hint) is one
+line a shell splits into that command's words, and it carries the `--org`, `--server` and
+`--profile` the printing run was given, so it acts on the server and org that run acted
+on. What the run read from the environment or from the stored session is not printed: the
+next command in the same shell reads the same. The address is printed without any
+`user:password@`, query or fragment, and as `<server-url>` where it cannot be shown
+without one: write the server's address in its place before you run the command. Three
+kinds of line carry less. A `loom login` line carries `--server` and `--profile` only,
+since `--org` there picks a cell, and for a run given no `--server` it names the server of
+the stored session that run used
+([the cases](../guides/tokens-and-grants.md#sign-in-from-a-terminal-or-a-notebook)). A
+`loom call --list`, `loom call <op> --help` or `loom call /path` line carries no `--org`,
+since it sends none. `loom git-hook` and `loom instructions sync` take no session option.
+A command named in a sentence, or as the subject of an error line
+(`loom skill delete: ...`), is not a line to copy and carries no option. The server
+package's client commands follow the same rule with their own spellings, as the
+[client commands](#where-it-runs) item says.
 
 ## Common commands
 
@@ -278,26 +307,111 @@ See [OKF](../features/integrations/okf.md) and
 ### Diagnose and repair
 
 `loom report` prints the bug form's Environment field with the `loom doctor`
-output; `--open` opens the form with the versions filled in. `loom drops`
+output; `--open` opens the form with the versions filled in. `loom reports` is
+another command: the queue of reports on memories and documents. `loom drops`
 prints the memory ingest drop ledger for a namespace. `loom erasure-re-verify`
 re-checks failed erasure sagas and, with `--completed-since`, completed ones.
 The backfill and repair commands
-(`integrity-repair`, `reconcile-status`, `repair-value-bytes`,
-`entity-edges-invalidate-junk`, `rechunk`, `lexical-stats-rebuild`, …) and
+(`integrity-repair`, `reconcile-status`, `rechunk`, `lexical-stats-rebuild`, …) and
 when to run each are in [Maintenance](../operations/maintenance.md) and
 [Troubleshooting](../operations/troubleshooting.md).
+
+## Calling an operation
+
+```text
+loom call <op | /path> [name=text ...] [name:=json ...] [--data JSON|@file|-]
+          [--org ORG] [--namespace NS] [--method GET|POST] [--run-id ID]
+          [--show-request-id] [--server URL] [--profile NAME]
+loom call <op> --help
+loom call --list [PREFIX]
+```
+
+An op name is sent as `POST /v1/<op>` with the org and the namespace of the token (its
+first namespace) unless `--org` and `--namespace` give them. A name the installed SDK's
+op table lacks is refused (exit 2) with a line that names `loom call --list` and
+`loom call /v1/<name>`. A target that starts with `/` is sent as given, as a GET without a
+body and a POST with one: its `name=text` is sent as text and its `name:=json` as a JSON
+value, and nothing is typed, read from a file or checked.
+
+`--run-id ID` labels an op call with a [run](../features/runs.md#what-is-listed) through
+the `X-Loom-Run-Id` header and is refused with a `/path`. `--show-request-id` prints
+`request-id: <id>` on standard error after the answer.
+
+The answer is printed as JSON on standard output. After it, on standard error, comes
+`not applied by the server: <field>, ...` for a field the server served the call without.
+The exit code is 0 when the server answered, 1 when it refused the call or the call
+failed (one line `loom call: <message>` and the refusal's detail lines on standard
+error), and 2 for a usage error, which is refused before any request.
+
+### Operation fields
+
+A field's value is typed from the op table of the installed SDK.
+
+| Token                   | Sends                                                                                                                                                                                             |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name=text`             | A number or a boolean where the field takes only that (`top_k=5`, `explain=true`; the booleans are `true` and `false`), and the text as typed where it takes text (`memory_key=2024` stays text). |
+| `name=a name=b`         | One element of a list field for each token (`tags=a tags=b`).                                                                                                                                     |
+| `a.b=text`              | A key inside an object (`lines.start=10`).                                                                                                                                                        |
+| `name:=json`            | A JSON value, which replaces what the body holds there.                                                                                                                                           |
+| `name=@file`, `name=@-` | The text of a file, less one trailing newline, or of standard input, which one field or `--data -` may read.                                                                                      |
+| `name:=@file`           | The JSON a file holds.                                                                                                                                                                            |
+
+A text that starts with `@` is written as JSON, `name:='"@x"'`. A text another program
+supplies goes in as `name:=` JSON or in `--data`, never as `name=$TEXT`. `--data` is the
+body the fields are applied to: a field wins over it and a list field appends to its list.
+
+Refused before any request (exit 2): a name the op lacks, a field that is not a list
+given twice, and text where the field takes a number, a boolean or JSON. The message for
+an unknown name names the nearest field; a field the installed SDK does not know goes in
+`--data`, or the call goes through `loom call /v1/<op>`. The values a field allows are
+printed by the op's help and checked by the server, not by the command.
+
+A named command whose row in the [table](#commands) ends with the fields of an operation
+takes these tokens for that operation, after its own arguments, and refuses a field that
+one of its own arguments or flags already sets.
+
+`loom call <op> --help` prints the op's section of the
+[operations reference](./operations.md) as the server serves it. When the server does not
+serve that section, the command prints the fields the installed SDK knows (how each is
+written, its type, `required`, its values) with the role the op needs, and the reason on
+standard error. `loom call --list [PREFIX]` prints the server's operations with the role
+each needs and marks one the installed SDK lacks with the route to call it by; when the
+server's list cannot be read it prints the installed table, with one line on standard
+error. Neither exits 1: a server that cannot be asked gives the installed table, exit 0.
+`loom call <name> --help` for a name the installed SDK lacks, where the server serves no
+reference for it, is exit 2.
+
+Identity decisions have no verb of their own: `loom call` reaches
+[`entity.decide`](operations/entity.md#entitydecide) and
+[`entity.history`](operations/entity.md#entityhistory). A decision is previewed first: the
+dry run, the default, takes no reason and writes nothing; the commit sends the reason and
+`dry_run:=false`. Every example names `--namespace`, since without it `loom call` uses the
+token's first namespace, and sends a value that is not text as JSON with `:=`.
+
+```bash
+loom call entity.decide --namespace NS decision=same entity=billing-svc other=payments-ledger keep=other
+loom call entity.decide --namespace NS decision=same entity=billing-svc other=payments-ledger \
+  keep=other reason="the service was renamed" dry_run:=false
+loom call entity.decide --namespace NS decision=revoke decision_id=ID reason="joined by mistake" dry_run:=false
+loom call entity.history --namespace NS entity=billing-svc decided_by=person
+```
 
 ## Reading the table
 
 Each row is one command or subcommand: its full invocation, the first sentence
 of its help text, and its arguments. Positional arguments are shown as
-`<name>`; options by their long form. `loom <command> --help` prints the full
-text, defaults and choices. The generator
+`<name>`; options by their long form, or the short one where an option has no
+other. A cell that ends with `name=value` fields of an operation means the
+command also takes that operation's fields, as
+[Operation fields](#operation-fields) describes. `loom <command> --help` prints
+the full text, defaults and choices. The generator
 (`scripts/codegen/docs_reference.py`, `render_cli`) reads the committed parser
-snapshot `tests/unit/snapshots/cli_tree.json`.
+snapshot `tests/unit/snapshots/cli_tree.json`: the server package's tree with
+the SDK's commands in place of their one-line entries.
 `tests/unit/test_cli_surface_snapshot.py` keeps that snapshot and
-`tests/unit/snapshots/cli_help.json` equal to the live parser, so a new flag
-fails CI until both snapshots and this page are regenerated:
+`tests/unit/snapshots/cli_help.json` equal to the live parsers, so a change to
+a parser or a help text of either package fails CI until both snapshots and
+this page are regenerated:
 
 ```bash
 LOOM_UPDATE_CLI_SNAPSHOT=1 python -m pytest tests/unit/test_cli_surface_snapshot.py
