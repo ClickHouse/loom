@@ -8476,10 +8476,12 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # for its attendee emails alone). Against a local server, timed over HTTP after 20
     # warm-up calls, 200 reads by a meeting's attendee with read access, each of another
     # decision mined from a meeting in a namespace of 1,000 decisions (500 mined from 50
-    # transcripts, each with an edge holding a located quote), measured p50 39 ms and
-    # p99 52 ms for memory.get, p50 58 ms and p99 82 ms for memory.get_by_id. Without
-    # the review fields the same reads measured p50 39 ms and 56 ms: after a person's
-    # first read their spellings and grant come from the caches.
+    # transcripts, each with an edge holding a located quote), measured p50 38 ms and
+    # p99 44 ms for memory.get, p50 54 ms and p99 79 ms for memory.get_by_id. The same
+    # reads against a build without the review fields, alternated with these, measured
+    # p50 37 ms and p99 46 ms for memory.get, p50 53 ms and p99 73 ms for
+    # memory.get_by_id: after a person's first read their spellings and grant come from
+    # the caches. A second run moved each p99 by up to 12 ms, under both budgets.
     # "audited_decision": both, the audit-row wait and the trust read: the "audited"
     # figure plus what "decision" adds to the base budget. Not measured.
     # "decision_reviews": `include_reviews` on a decision: the trust read, the caller's

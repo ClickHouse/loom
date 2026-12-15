@@ -83,10 +83,12 @@ export function DecisionReviewActions({
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2">
       {shown.map((action) => (
+        // A refused action's tooltip is the served sentence alone: what a confirm means is
+        // for someone who can make one.
         <Unavailable
           key={action}
           reason={offered.has(action) ? null : fields.review_refusal_text?.[action]}
-          tip={action === "confirm" ? ORIGIN_WORDS[origin].confirmTip : undefined}
+          tip={action === "confirm" && offered.has(action) ? ORIGIN_WORDS[origin].confirmTip : undefined}
         >
           <Button
             type={action === "confirm" ? "primary" : "secondary"}

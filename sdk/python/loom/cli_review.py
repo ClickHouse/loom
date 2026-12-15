@@ -103,7 +103,8 @@ _UNREAD_NOTES = ("decision_trust: review_records_unread", "decision_trust: revie
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "review",
-        help="read a meeting or chat decision with its quote, confirmation and review history",
+        help="read a meeting or chat decision with its quote, and confirm it or withdraw"
+        " your confirmation",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

@@ -34,7 +34,7 @@ DECISION = {
     "reasoning": "The runner image drifted twice this month.",
     "alternatives": ["float on the latest tag"],
 }
-ANA, BO, WRITER = "ana@loom.test", "bo@loom.test", "wren@loom.test"
+ANA, BO, WRITER, VIC = "ana@loom.test", "bo@loom.test", "wren@loom.test", "vic@loom.test"
 
 
 def _person(org: str, ns: str, subject: str, role: str = "writer") -> str:
@@ -232,8 +232,8 @@ def test_people_confirm_and_withdraw_and_each_read_says_what_they_may_do(
     control_plane_url: str,
 ) -> None:
     """Fails when a withdraw does not hand `verified_by` to the next person who stands, when
-    a read serves another set of review actions than the caller's, or when a repeat writes a
-    record."""
+    a read serves another set of review actions than the caller's, when a repeat writes a
+    record, or when a viewer's `include_reviews` read serves a confirmer's note."""
     team = _Team(control_plane_url, "decision-review-op")
     row = team.record("pin the runner image by digest")
     offered = team.call("memory.get_by_id", ANA, memory_id=row["memory_id"])
@@ -262,13 +262,20 @@ def test_people_confirm_and_withdraw_and_each_read_says_what_they_may_do(
     ]
     assert got["reviews"][2]["withdraws"] == a["review_id"]
     assert got["reviews"][0]["note"] == "matches the runbook"  # Ana writes the namespace
+    # A viewer reads the records without the note, and the note nowhere in the answer.
+    team.tokens[VIC] = _person(team.org, team.ns, VIC, "viewer")
+    seen = team.post("memory.get_by_id", VIC, memory_id=row["memory_id"], include_reviews=True)
+    assert seen.status_code == 200, seen.text
+    first = seen.json()["reviews"][0]
+    assert (first["actor"], first["note"]) == (f"human:{ANA}", ""), first
+    assert "matches the runbook" not in seen.text
     assert team.review(ANA, row, "withdraw")["changed"] is False
 
     withdrawn = team.review(BO, row, "withdraw")
     assert withdrawn["confirmation"]["state"] == "unconfirmed"
     assert team.by_id(row["memory_id"])["verified_by"] == ""
-    refused = team.post("decision.review", BO, memory_id=row["memory_id"], action="withdraw")
-    assert refused.status_code == 200 and refused.json()["changed"] is False
+    repeat = team.post("decision.review", BO, memory_id=row["memory_id"], action="withdraw")
+    assert repeat.status_code == 200 and repeat.json()["changed"] is False
 
 
 def test_a_service_accounts_confirm_is_a_process_check_it_cannot_withdraw(

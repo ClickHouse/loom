@@ -81,12 +81,14 @@ describe("DecisionReviewActions", () => {
   it.each([
     ["a reader who took no part", "meeting", NOT_ON_LIST],
     ["a reader of a recorded decision", "recorded", WRITER],
-  ] as const)("shows %s Confirm closed, with exactly the server's sentence", (_who, origin, text) => {
+  ] as const)("shows %s Confirm closed, with exactly the server's sentence", async (_who, origin, text) => {
     show({ review_actions: [], review_refusals: { confirm: "x" }, review_refusal_text: { confirm: text } }, origin);
     const confirm = screen.getByRole("button", { name: "Confirm" });
     expect(confirm).toHaveAttribute("aria-disabled", "true");
     expect(confirm).toHaveAccessibleDescription(text);
     expect(text.includes("service account")).toBe(false);
+    await userEvent.hover(confirm);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(text);
   });
 
   it("shows no action whose refusal has no sentence, and nothing for a server a release behind", () => {

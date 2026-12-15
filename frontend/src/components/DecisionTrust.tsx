@@ -145,9 +145,13 @@ export function confirmationText(origin: DecisionOrigin, c: DecisionConfirmation
 // reads unconfirmed whatever the records say.
 const REVIEWS_UNREAD = ["decision_trust: review_records_unread", "decision_trust: review_records_over_cap"];
 
+function noted(degraded: readonly string[] | undefined, notes: readonly string[]): boolean {
+  return (degraded ?? []).some((n) => notes.some((note) => n.startsWith(note)));
+}
+
 /** Whether the read's `degraded` notes say the decision's review records went unread. */
 export function reviewsUnread(degraded: readonly string[] | undefined): boolean {
-  return (degraded ?? []).some((n) => REVIEWS_UNREAD.some((note) => n.startsWith(note)));
+  return noted(degraded, REVIEWS_UNREAD);
 }
 
 // What a read whose reviews, or whose caller's review rights, went unread says in place of
@@ -157,10 +161,6 @@ export const REVIEWS_OVER_CAP_LINE =
   "This decision has more review records than Loom reads for one decision, so its confirmation can't be shown and it takes no review. Record it again with decision.record.";
 export const ACTIONS_UNREAD_LINE = "Couldn't check which reviews you may make. Reload to try again.";
 const ACTIONS_UNREAD = ["decision_trust: item_facts_unread", "decision_trust: roles_unread"];
-
-function noted(degraded: readonly string[] | undefined, notes: readonly string[]): boolean {
-  return (degraded ?? []).some((n) => notes.some((note) => n.startsWith(note)));
-}
 
 /** The line a decision's review area shows for a read that could not decide it: its
  *  review records unread or past the cap (in place of the label and the actions), or the
