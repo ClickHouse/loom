@@ -25,6 +25,7 @@ import pytest
 import server.transport.mcp as mcp
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
+from server.auth.jwt import AuthInfo
 from server.operations import toolsets
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import mcp_config, mcp_primer, mcp_tools
@@ -152,7 +153,7 @@ def test_initialize_instructions_gate_profile_on_auth(monkeypatch: pytest.Monkey
     def _rules(toolset: Any, defaults: Any) -> str:
         return "PRIMER"
 
-    async def _profile(auth: Any, defaults: Any, **_k: Any) -> str:
+    async def _profile(auth: Any, defaults: Any) -> str:
         seen.append(auth)
         return "\n\nPROFILE"
 
@@ -602,3 +603,114 @@ def test_coding_toolset_initialize_instructions_are_the_compact_form() -> None:
     assert "loom_code_symbol" in coding and "loom_search" in coding
     assert "Loom-first mode" not in coding and "Loom-first mode" in full
     assert len(coding) < len(full)
+
+
+# ---- the startup recall ----
+
+RECALLED = "<memories>\n- [memory:ns/db/units] amounts are in cents\n</memories>"
+CALLER = AuthInfo(
+    subject="sa:bot", org="acme", namespaces=("n",), roles=(), is_service_account=True
+)
+
+
+def _recall(
+    toolset: str | None,
+    *,
+    method: str = "initialize",
+    auth: Any = CALLER,
+    reply: dict[str, Any] | None = None,
+    instructions: str = "RULES",
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """`_with_startup_recall` over an `initialize` answer whose recall call answers
+    ``reply`` (a pack that rendered RECALLED by default); the answer and the calls made."""
+    calls: list[dict[str, Any]] = []
+    if reply is None:
+        reply = {"result": {"isError": False, "structuredContent": {"rendered": RECALLED}}}
+
+    async def call(req: dict[str, Any]) -> dict[str, Any] | None:
+        from server.auth.context import set_current_auth
+
+        calls.append(req)
+        set_current_auth(None)  # what the call binds stays inside it
+        return reply
+
+    answer = {"jsonrpc": "2.0", "id": 1, "result": {"instructions": instructions}}
+
+    async def run() -> dict[str, Any] | None:
+        from server.auth.context import current_auth, set_current_auth
+
+        set_current_auth(auth)
+        out = await mcp._with_startup_recall(method, answer, auth, toolset, call)
+        assert current_auth() is auth
+        return out
+
+    return asyncio.run(run()), calls
+
+
+def test_initialize_on_a_memory_toolset_ends_with_the_startup_recall() -> None:
+    """The memories come from the caller's own `loom_context_pack` call: a query-free
+    startup pack of the memories section, bounded and tagged as the recall's."""
+    for toolset in ("core", "atomic", "readonly", "all", None):
+        answer, (call,) = _recall(toolset)
+        text = answer["result"]["instructions"]
+        assert text.startswith("RULES\n\n**Recalled at session start**")
+        assert text.endswith(f"```\n{RECALLED}\n```")
+    assert call["method"] == "tools/call" and call["params"]["name"] == "loom_context_pack"
+    args = call["params"]["arguments"]
+    assert "query" not in args and "namespace" not in args
+    assert (args["mode"], args["only_sections"], args["consumer"]) == (
+        "startup",
+        ["memories"],
+        "loom-startup-recall",
+    )
+    assert 0 < args["deadline_ms"] <= 1000
+
+
+@pytest.mark.parametrize(
+    ("toolset", "case"),
+    [
+        ("coding", {}),
+        ("tracker", {}),
+        ("tasks", {}),
+        ("core", {"auth": None}),
+        ("core", {"instructions": ""}),
+        ("core", {"method": "server/discover"}),
+    ],
+)
+def test_no_recall_runs_where_it_does_not_belong(toolset: str, case: dict[str, Any]) -> None:
+    """A coding, tracker or task-inbox connection, an anonymous caller, an answer with
+    no instructions and a method other than `initialize` run no recall call."""
+    answer, calls = _recall(toolset, **case)
+    assert calls == [] and "Recalled" not in str(answer)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"result": {"isError": True, "structuredContent": {"rendered": RECALLED}}},
+        {"result": {"isError": False, "structuredContent": {"rendered": ""}}},
+        {"error": {"code": -32603, "message": "boom"}},
+        {},
+    ],
+)
+def test_a_refused_or_empty_recall_leaves_the_instructions_as_they_were(reply: Any) -> None:
+    answer, calls = _recall("core", reply=reply)
+    assert len(calls) == 1 and answer["result"]["instructions"] == "RULES"
+
+
+def test_the_endpoint_hands_initialize_and_discover_to_the_recall(
+    _mcp_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str] = []
+
+    async def recall(method: str, answer: Any, auth: Any, toolset: Any, call: Any) -> Any:
+        seen.append(method)
+        return answer
+
+    monkeypatch.setattr(mcp, "_with_startup_recall", recall)
+    for method in ("initialize", "server/discover"):
+        resp = _mcp_client.post(
+            "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": method, "params": {}}
+        )
+        assert resp.status_code == 200, resp.text
+    assert seen == ["initialize", "server/discover"]

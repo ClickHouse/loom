@@ -33,8 +33,10 @@ one-directional modules (none import back into this one):
 
 from __future__ import annotations
 
+import asyncio
+import copy
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from contextlib import ExitStack
 from functools import partial
 from typing import Any
@@ -46,9 +48,10 @@ from server.core import admission, ratelimit, request_tail, request_work
 from server.core.admission import ServerBusyError
 from server.core.errors import LoomServerError, RateLimitedError, classified
 from server.observability import invocation, otel
-from server.observability.consumer import ASSISTANT_CONSUMER
+from server.observability.consumer import ASSISTANT_CONSUMER, STARTUP_RECALL_CONSUMER
 from server.observability.run_context import clean_run_id, set_claimed_run
 from server.operations.base import Operation
+from server.operations.toolsets import resolve_toolset, toolset_parts
 from server.transport import gates, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
 from server.transport.arg_check import unencodable_identity
@@ -105,6 +108,7 @@ from server.transport.mcp_op import (
 from server.transport.mcp_op import route as route_loom_op
 from server.transport.mcp_primer import (
     _emit_initialize_event,
+    _fenced,
     _get_prompt,
     _initialize_instructions,
     _prompts_descriptor,
@@ -603,6 +607,68 @@ async def _charged_call(
         return await routed()
 
 
+# The `tools/call` an `initialize` runs for its startup recall: the default workspace's
+# pinned and newest memories, as a pack the caller could have asked for itself.
+_STARTUP_RECALL_CALL: dict[str, Any] = {
+    "jsonrpc": "2.0",
+    "id": STARTUP_RECALL_CONSUMER,
+    "method": "tools/call",
+    "params": {
+        "name": "loom_context_pack",
+        "arguments": {
+            "mode": "startup",
+            "top_k": 5,
+            "token_budget": 800,
+            "only_sections": ["memories"],
+            # From the call's start: a pack still listing at three quarters of a second
+            # leaves the section out rather than hold the handshake.
+            "deadline_ms": 1000,
+            "consumer": STARTUP_RECALL_CONSUMER,
+        },
+    },
+}
+# The toolsets that list the memory loop. A coding connection keeps its fixed-wording
+# instructions and a plugin's hook prints its own recall; a tracker or task inbox entry,
+# often registered beside a coding one, reads no memory.
+_RECALL_TOOLSETS = frozenset({"core", "atomic", "readonly", "all"})
+
+
+async def _with_startup_recall(
+    method: str,
+    answer: dict[str, Any] | None,
+    auth: Any,
+    toolset: str | None,
+    call: Callable[[dict[str, Any]], Coroutine[Any, Any, dict[str, Any] | None]],
+) -> dict[str, Any] | None:
+    """Every answer but a `tools/call`'s passes here. `initialize`'s ``answer`` gains the
+    default workspace's pinned and newest memories after its instructions, so a connection
+    with no session-start hook starts its first turn from what earlier sessions saved.
+    ``call`` runs `_STARTUP_RECALL_CALL` through the charge, gates and ledger of the
+    client's own `tools/call`, in a copy of this context so nothing it binds outlives it:
+    the token reads only what it may, and a refusal or a failure leaves the instructions
+    as they were."""
+    from server.settings import settings
+
+    result = (answer or {}).get("result")
+    if method != "initialize" or auth is None or not isinstance(result, dict):
+        return answer
+    if not result.get("instructions"):
+        return answer
+    parts = set(toolset_parts(resolve_toolset(toolset, settings.mcp_toolset)))
+    if "coding" in parts or not parts & _RECALL_TOOLSETS:
+        return answer
+    reply = await asyncio.create_task(call(copy.deepcopy(_STARTUP_RECALL_CALL)))
+    recalled = (reply or {}).get("result") or {}
+    content = {} if recalled.get("isError") else recalled.get("structuredContent") or {}
+    rendered = content.get("rendered") if isinstance(content, dict) else None
+    if rendered:
+        result["instructions"] += (
+            "\n\n**Recalled at session start** (this workspace's pinned and newest memories, "
+            "not a search for the task):\n\n" + _fenced(rendered)
+        )
+    return answer
+
+
 def attach(app: FastAPI) -> None:
     router = APIRouter()
 
@@ -697,7 +763,15 @@ def attach(app: FastAPI) -> None:
             set_answer_run(answer_run_of(request, listing["toolset"], auth))
             set_claimed_run(claimed_run_of(request, listing["toolset"]))
             if method != "tools/call":
-                return await _routed(req, client_name, listing)
+                return await _with_startup_recall(
+                    method,
+                    await _routed(req, client_name, listing),
+                    auth,
+                    listing["toolset"],
+                    lambda call: _charged_call(
+                        call, auth, partial(_routed, call, client_name, listing)
+                    ),
+                )
             return await _charged_call(req, auth, partial(_routed, req, client_name, listing))
 
         async def _routed(

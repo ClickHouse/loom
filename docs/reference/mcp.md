@@ -146,10 +146,11 @@ argument, the instructions name the available namespaces. Authored profiles
 remain in the instructions, except on a plugin connection in code mode. Usage
 hints are available in tool results and through `mentor.brief`. On the `core`,
 `atomic`, `readonly` and `all` toolsets, the instructions of a verified caller end
-with up to five of the default namespace's pinned and newest memories: a startup
-`context.pack` run as the caller's own call, under its read scope and the history
-policy. The section is left out when the pack has not finished about a second
-after the handshake arrived.
+with up to five of the default namespace's pinned and newest memories: a
+`loom_context_pack` call made as the caller's own, with its rate charge, tenant slot,
+read scope and history policy, and recorded with the consumer `loom-startup-recall`.
+The section is left out when that call is refused or has not finished within about a
+second. `server/discover` does not run it.
 
 Methods served: `initialize`, `notifications/initialized`,
 `notifications/cancelled`, `ping`, `tools/list`, `tools/call`, `prompts/list`,

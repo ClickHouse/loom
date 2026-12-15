@@ -52,6 +52,9 @@ INSPECTOR_CONSUMERS: tuple[str, ...] = (UI_CONSUMER, ASSISTANT_CONSUMER, CLI_INS
 # speaks for the agent (a decision it records is not a person's answer).
 CLI_CONSUMER = "loom-cli"
 CLI_AGENT_CONSUMER = "loom-cli-agent"
+# The context pack an MCP `initialize` runs for the caller to list its workspace's pinned
+# and newest memories in the instructions (`server.transport.mcp._with_startup_recall`).
+STARTUP_RECALL_CONSUMER = "loom-startup-recall"
 
 # Where the consumer value came from.
 SOURCE_CLAIMED = "claimed"
