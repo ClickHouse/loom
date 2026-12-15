@@ -704,8 +704,9 @@ async def get_reads(
     as its writes stamp the drafts it authors (`document_rules.review_actor`). A copy of
     an assigned source nobody verified within the bound has none of its drafts read: its
     address answers as one that holds none. A writer check that could not be read leaves
-    the document's other drafts unlisted, and marks the request the server's where it
-    alone withholds the draft `draft_id` names."""
+    out what a writer alone reads of the drafts: the other authors' drafts, the marks an
+    open draft clears and what publishing the named draft does. It marks the request the
+    server's where it alone withholds the draft `draft_id` names."""
     now = naive_utc_now_ms()
     actor = document_rules.review_actor()
     if await copy_freshness.hidden(org, namespace, source_uri):
