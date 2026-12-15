@@ -310,6 +310,7 @@ mod routes;
 mod run;
 mod session_protection;
 mod token;
+mod tools;
 mod wire_models;
 
 #[cfg(feature = "blocking")]
@@ -340,4 +341,5 @@ pub use run::{
 };
 pub use session_protection::{SessionProtectionState, SessionProtectionStore};
 pub use token::TokenClaims;
+pub use tools::{tool_definitions, AgentTools, ToolFormat, TOOL_NAMES};
 pub use wire_models::*;
