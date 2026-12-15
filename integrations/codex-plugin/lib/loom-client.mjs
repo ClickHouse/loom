@@ -751,12 +751,13 @@ export function pathUnder(root, p) {
 const gitSpelling = new Map();
 
 /** The checkout root for `cwd`, as realPath names it; "" outside a
- *  repository. */
-export function gitToplevel(cwd) {
+ *  repository. `timeoutMs` bounds the git read (`git`'s default when
+ *  unset). */
+export function gitToplevel(cwd, { timeoutMs } = {}) {
   // Scripts sharing a process ask about one directory: one git call for all.
   const key = String(cwd ?? "");
   if (shared && shared.tops.has(key)) return shared.tops.get(key);
-  const top = git(["rev-parse", "--show-toplevel"], cwd);
+  const top = git(["rev-parse", "--show-toplevel"], cwd, { timeoutMs });
   const real = top ? realPath(top) : "";
   if (real) gitSpelling.set(real, top);
   if (shared) shared.tops.set(key, real);
@@ -821,19 +822,23 @@ function firstRemoteUrl(dir, timeoutMs) {
 }
 
 /** The URL the checkout's repository identity comes from ("" when not a repo
- *  / no remote); bounded. `LOOM_REPO_REMOTE` wins; then the remote the
- *  shared index resolution matched (a fork's upstream); else
- *  the `upstream` remote over `origin`, so a fork and an upstream checkout
- *  tag their memories with one `repo:<id>`; else the first remote, so a
- *  checkout that names its remotes otherwise has an identity whether or not
- *  an index match is cached. `timeoutMs` bounds each git read (`git`'s
- *  1500 ms when unset). */
-export function resolveRemote(cwd, { tmp = tmpdir(), top, timeoutMs } = {}) {
-  const override = (process.env.LOOM_REPO_REMOTE || "").trim();
-  if (override) return override;
+ *  / no remote); bounded. `LOOM_REPO_REMOTE` wins; else checkoutRemote. */
+export function resolveRemote(cwd, opts = {}) {
+  return (process.env.LOOM_REPO_REMOTE || "").trim() || checkoutRemote(cwd, opts);
+}
+
+/** The URL of the checkout's own remote that resolveRemote takes when no
+ *  `LOOM_REPO_REMOTE` is set ("" when not a repo / no remote): the remote the
+ *  shared index resolution matched (a fork's upstream); else the `upstream`
+ *  remote over `origin`, so a fork and an upstream checkout tag their
+ *  memories with one `repo:<id>`; else the first remote, so a checkout that
+ *  names its remotes otherwise has an identity whether or not an index match
+ *  is cached. `timeoutMs` bounds each git read (`git`'s default when
+ *  unset). */
+export function checkoutRemote(cwd, { tmp = tmpdir(), top, timeoutMs } = {}) {
   const dir = dirOf(cwd);
   return (
-    indexedRemoteUrl(dir, tmp, top === undefined ? gitToplevel(dir) : top, timeoutMs) ||
+    indexedRemoteUrl(dir, tmp, top === undefined ? gitToplevel(dir, { timeoutMs }) : top, timeoutMs) ||
     git(["config", "--get", "remote.upstream.url"], dir, { timeoutMs }) ||
     git(["config", "--get", "remote.origin.url"], dir, { timeoutMs }) ||
     firstRemoteUrl(dir, timeoutMs)

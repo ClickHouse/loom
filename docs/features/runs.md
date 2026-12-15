@@ -696,27 +696,32 @@ row a commit under the run's identity, and `run.get` answers them under `code`:
 
 The Claude Code and Codex plugins report the commits and the pull request a session's
 shell calls made. A commit is the run's when the checkout's committer (the identity a
-`git commit` there takes from git's config and the environment) made it since the run
-began. After a `git commit` that did not fail, they read HEAD back from the checkout it
-ran in and send it, with its branch, subject and committer time, when it is the run's.
-After a `git push`, and again with `run.complete` at the session's end, they send the
-run's commits HEAD holds that the run's start (the HEAD its `run.begin` reported) did
-not, at most 50, which also catches what a rebase or a script committed. Another
-person's commit, one made before the run began and one on the remote's default branch
-(`origin/HEAD`) are left out, so others' work that a rebase, a merge, a pull or a
-checkout brought in is not reported as the run's. After a `gh pr create` they send the
-number of the pull request it printed, with the branch, when that pull request is in the
-run's repository; the plugins read no pull request's body. The run's repository prefers
-an `upstream` remote, so on a fork checkout a pull request opened on the fork is not
-sent. Codex tells its hooks no exit status, so a Codex session reads HEAD back after
-every `git commit`, and a commit that made nothing leaves a HEAD older than the run,
-which is not sent. A commit or push in a checkout of another repository is not reported,
-nor is a git call that names its repository with `--git-dir` or `--work-tree` or runs
-after a `cd` the shell expands (`cd ~/app`, `cd "$DIR"`). A session off the record sends
-none of them, and a session that went off the record once sends no range of commits for
-the rest of its life: only a commit read back after a `git commit` and made after the
-session was last back on the record, in a later second than its return. What the
-plugins send is listed in [data handling](integrations/claude-code.md#data-handling).
+`git commit` there takes from git's config and the hook's environment), or an address
+the command's git calls name (`git -c user.email=…`,
+`GIT_COMMITTER_EMAIL=… git commit`), made it since the run began; an identity set only
+in the agent's shell, such as an `export` in an earlier call, is not seen. After a
+`git commit` that did not fail, they read HEAD back from the checkout it ran in and send
+it, with its branch, subject and committer time, when it is the run's. After a
+`git push`, and again with `run.complete` at the session's end (by the checkout's
+committer alone), they send the run's commits HEAD holds that the run's start (the HEAD
+its `run.begin` reported) did not, at most 50, which also catches what a rebase or a
+script committed. Another person's commit, one made before the run began and one on the
+remote's default branch (`origin/HEAD`) are left out, so others' work that a rebase, a
+merge, a pull or a checkout brought in is not reported as the run's. After a
+`gh pr create` they send the number of the pull request it printed, with the branch,
+when that pull request is in the run's repository; the plugins read no pull request's
+body. The run's repository prefers an `upstream` remote, so on a fork checkout a pull
+request opened on the fork is not sent. Codex tells its hooks no exit status, so a Codex
+session reads HEAD back after every `git commit`, and a commit that made nothing leaves
+a HEAD older than the run, which is not sent. A commit or push in a checkout of another
+repository is not reported (a checkout other than the session's is the run's repository
+only by its own remotes, whatever `LOOM_REPO_REMOTE` names), nor is a git call that
+names its repository with `--git-dir` or `--work-tree` or runs after a `cd` the shell
+expands (`cd ~/app`, `cd "$DIR"`). A session off the record sends none of them, and a
+session that went off the record once sends no range of commits for the rest of its
+life: only a commit read back after a `git commit` and made after the session was last
+back on the record, in a later second than its return. What the plugins send is listed
+in [data handling](integrations/claude-code.md#data-handling).
 
 A commit with no named pull request stays `pending` until the `code_pr_history` worker
 resolves it. Each pass reads, once a repository, up to 500 pending commits recorded in

@@ -46,7 +46,7 @@ import {
 } from "../lib/loom-client.mjs";
 import { readRecording } from "../lib/recording.mjs";
 import { endChecks, fitChecks, sessionChecks, withoutRefusedChecks } from "../lib/run-checks.mjs";
-import { GIT_MS, commitsSince } from "../lib/run-code.mjs";
+import { GIT_MS, ownCommitsSince } from "../lib/run-code.mjs";
 import {
   SIGNAL_EVENTS,
   checkoutFacts,
@@ -222,7 +222,7 @@ async function main() {
     const commits =
       view.everOff || gitMs < 100
         ? []
-        : commitsSince(payload.cwd, state.start_head, { since: state.at, timeoutMs: gitMs });
+        : ownCommitsSince(payload.cwd, state.start_head, { since: state.at, timeoutMs: gitMs });
     // Awaited, then an exit at once: a host gives its SessionEnd hooks a
     // short shared budget (Codex one second), and a process that lingers
     // past its own request is reported as cancelled even after the row

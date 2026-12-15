@@ -138,7 +138,8 @@ end of this section are the exceptions. The plugin sends:
   ends and the commits again to `run.complete` at the session's end: after a `git commit`,
   the `HEAD` commit read back from git, never git's output, with its full sha, branch,
   subject, redacted and cut to 200 characters, and committer time; after a `git push`
-  and at the session's end, the commits the checkout's committer made since the run began
+  and at the session's end, the commits the checkout's committer (or, at a push, an
+  address the command names, such as `git -c user.email=…`) made since the run began
   that the trunk (`origin/HEAD`) does not hold, at most 50; and after a `gh pr create`,
   the number of the pull request it printed, when that pull request is in the run's
   repository, with the branch. The plugin reads no pull request's body. Readers of the

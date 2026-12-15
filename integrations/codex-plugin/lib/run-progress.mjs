@@ -377,8 +377,8 @@ export async function afterToolProgress(
       appendChecks(sid, checks);
       fields.checks = checks;
     }
-    const began = onRecordSince(view, run.at);
-    const code = { root, scope, startHead: run.start_head, began, ranges: !view.everOff };
+    const since = onRecordSince(view, run.at);
+    const code = { root, scope, startHead: run.start_head, since, ranges: !view.everOff };
     Object.assign(fields, codeFields(event, payload, code));
   }
   // Claude Code's copy, which nothing waits on, holds for the answer: its

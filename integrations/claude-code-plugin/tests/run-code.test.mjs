@@ -11,11 +11,19 @@ import path from "node:path";
 
 import { repoIdentity } from "../lib/loom-client.mjs";
 import { OFF_PROGRESS_KEYS, offAllows } from "../lib/off-record-gate.mjs";
-import { codeFields, codeSignalOf, commitOf, commitsSince, onRecordSince, prNumberOf } from "../lib/run-code.mjs";
+import {
+  codeFields,
+  codeSignalOf,
+  commitOf,
+  commitsSince,
+  onRecordSince,
+  ownCommitsSince,
+  prNumberOf,
+} from "../lib/run-code.mjs";
 import { completeBody } from "../lib/run-hook.mjs";
 import { lastActionOf, progressBody, progressDue, signalOf } from "../lib/run-progress.mjs";
 import { briefBody, journalEvents } from "../lib/session-brief.mjs";
-import { gitCall } from "../lib/shell-command.mjs";
+import { cdTarget, gitCall } from "../lib/shell-command.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
 const WIRE = JSON.parse(fs.readFileSync(new URL("./fixtures/run-ledger-wire.json", import.meta.url), "utf8"));
@@ -38,10 +46,10 @@ function tmpDir(t, prefix = "loom-run-code-") {
   return dir;
 }
 
-/** A checkout on `branch` whose origin is `origin` and whose committer is
- *  t@example.com, with `commit(msg, at, who)` making an empty commit at `at`
- *  (ISO, else now), by `who` (environment, else the checkout's committer),
- *  and answering its sha. */
+/** A checkout on `branch` whose origin is `origin` (none for "") and whose
+ *  committer is t@example.com, with `commit(msg, at, who)` making an empty
+ *  commit at `at` (ISO, else now), by `who` (environment, else the
+ *  checkout's committer), and answering its sha. */
 function checkout(t, { branch = "fix/parser", origin = ORIGIN } = {}) {
   const dir = tmpDir(t);
   const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1" };
@@ -50,7 +58,7 @@ function checkout(t, { branch = "fix/parser", origin = ORIGIN } = {}) {
   g(["init", "-q", "-b", branch]);
   g(["config", "user.name", "t"]);
   g(["config", "user.email", "t@example.com"]);
-  g(["remote", "add", "origin", origin]);
+  if (origin) g(["remote", "add", "origin", origin]);
   const commit = (msg, at, who = {}) => {
     const when = at ? { GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at } : {};
     g(["commit", "-q", "--allow-empty", "-m", msg], { ...who, ...when });
@@ -61,13 +69,14 @@ function checkout(t, { branch = "fix/parser", origin = ORIGIN } = {}) {
 
 const bash = (command, extra = {}) => ({ tool_name: "Bash", tool_input: { command }, ...extra });
 
-test("a git call's subcommand is read past git's own options, and its directory from -C", () => {
-  assert.deepEqual(gitCall("git commit -m 'x'"), { sub: "commit", dir: "" });
-  assert.deepEqual(gitCall("git -C ../api -c user.name=t --no-pager commit --amend"), { sub: "commit", dir: "../api" });
+test("a git call's subcommand is read past git's own options, its directory from -C, its settings from -c", () => {
+  assert.deepEqual(gitCall("git commit -m 'x'"), { sub: "commit", dir: "", config: [] });
+  const call = gitCall("git -C ../api -c user.name=t -c 'user.email=t@x' --no-pager commit --amend");
+  assert.deepEqual(call, { sub: "commit", dir: "../api", config: ["user.name=t", "user.email=t@x"] });
   // A later relative -C is under the one before; an absolute one starts again.
-  assert.deepEqual(gitCall("git -C /work -C api push"), { sub: "push", dir: path.join("/work", "api") });
-  assert.deepEqual(gitCall("git -C /work -C /other push"), { sub: "push", dir: "/other" });
-  assert.deepEqual(gitCall("GIT_TRACE=1 /usr/bin/git -p log"), { sub: "log", dir: "" });
+  assert.equal(gitCall("git -C /work -C api push").dir, path.join("/work", "api"));
+  assert.equal(gitCall("git -C /work -C /other push").dir, "/other");
+  assert.deepEqual(gitCall("GIT_TRACE=1 /usr/bin/git -p log"), { sub: "log", dir: "", config: [] });
   // The repository named apart from a directory, or no subcommand: not read.
   assert.equal(gitCall("git --git-dir=/x/.git commit -m y"), null);
   assert.equal(gitCall("git --work-tree /x commit"), null);
@@ -77,17 +86,27 @@ test("a git call's subcommand is read past git's own options, and its directory 
   assert.equal(gitCall("legit commit"), null);
 });
 
+test("a cd is followed to the one directory it names, a Git Bash drive path as Windows names it", () => {
+  assert.equal(cdTarget(["cd", "../web"]), "../web");
+  assert.equal(cdTarget(["cd", "/c/work/api"], "win32"), "C:/work/api");
+  assert.equal(cdTarget(["cd", "/c/work/api"], "linux"), "/c/work/api");
+  assert.equal(cdTarget(["cd", "C:/Users/RUNNER~1/app"], "win32"), "C:/Users/RUNNER~1/app");
+  // A directory the shell works out, an option and no directory: not followed.
+  for (const dir of ["~/api", "a/$X", "`pwd`/x", "-", "-P"]) assert.equal(cdTarget(["cd", dir]), null, dir);
+  assert.equal(cdTarget(["cd"]), null);
+  assert.equal(cdTarget(["cd", "-P", "pkg"]), null);
+});
+
 test("a commit, a push and a pull request are read from the command, and only from a call that passed", () => {
   const cwd = path.resolve("/work/api");
   const sig = (command, extra) => codeSignalOf(extra?.event ?? "PostToolUse", bash(command, { cwd, ...extra }));
-  assert.deepEqual(sig('git commit -m "fix && test"'), { commit: true, push: false, pr: false, dir: cwd });
-  assert.deepEqual(sig("git add -A && git commit -m x && git push -u origin HEAD && gh pr create --fill"), {
-    commit: true,
-    push: true,
-    pr: true,
-    dir: cwd,
-  });
-  assert.deepEqual(sig("gh pr new --fill"), { commit: false, push: false, pr: true, dir: cwd });
+  const only = (kinds) => ({ commit: false, push: false, pr: false, ...kinds, dir: cwd, committers: [] });
+  assert.deepEqual(sig('git commit -m "fix && test"'), only({ commit: true }));
+  assert.deepEqual(
+    sig("git add -A && git commit -m x && git push -u origin HEAD && gh pr create --fill"),
+    only({ commit: true, push: true, pr: true }),
+  );
+  assert.deepEqual(sig("gh pr new --fill"), only({ pr: true }));
   // The directory the call ran in: a `cd` before it, git's -C, Codex's workdir.
   assert.equal(sig("cd ../web && git commit -m x").dir, path.resolve(cwd, "../web"));
   assert.equal(sig("git -C sub commit -m x").dir, path.join(cwd, "sub"));
@@ -102,6 +121,12 @@ test("a commit, a push and a pull request are read from the command, and only fr
   // A directory the shell would expand is not followed.
   assert.equal(sig('cd "$REPO" && git commit -m x'), null);
   assert.equal(sig("cd ~/api && git push"), null);
+  assert.equal(sig("cd a/$SUB && git push"), null);
+  // The committer addresses the command's git calls name, by -c and before the program.
+  const rebased = "git -c User.Email=Agent@X.dev -c user.name=a rebase main";
+  const committed = "GIT_COMMITTER_EMAIL=b@x git commit -m 'GIT_COMMITTER_EMAIL=c@x'";
+  assert.deepEqual(sig(`${rebased} && ${committed}`).committers, ["agent@x.dev", "b@x"]);
+  assert.deepEqual(sig("git -c committer.email=d@x push").committers, ["d@x"]);
   // A call that failed, by its event or its exit status, made nothing.
   assert.equal(sig("git commit -m x", { event: "PostToolUseFailure" }), null);
   assert.equal(sig("git commit -m x", { tool_response: { exit_code: 1 } }), null);
@@ -176,10 +201,10 @@ test("a commit made before the run began is not the run's, which a failed Codex 
     tool_response: "nothing",
     cwd: repo.dir,
   };
-  assert.deepEqual(codeFields("PostToolUse", payload, { root: repo.dir, scope: SCOPE, began }), {});
+  assert.deepEqual(codeFields("PostToolUse", payload, { root: repo.dir, scope: SCOPE, since: began }), {});
   // Made in the begin's second: the committer time counts whole seconds.
   repo.commit("in the session", "2025-12-14T09:00:00Z");
-  const fields = codeFields("PostToolUse", payload, { root: repo.dir, scope: SCOPE, began: began + 700 });
+  const fields = codeFields("PostToolUse", payload, { root: repo.dir, scope: SCOPE, since: began + 700 });
   assert.equal(fields.commits[0].subject, "in the session");
 });
 
@@ -196,7 +221,7 @@ test("a commit read back after the session was off the record is one made after 
   repo.commit("made while off", "2025-12-14T09:15:00Z");
   // Back on, a `git commit` that made nothing: under Codex, or `git commit -m x || true`.
   const payload = bash("git commit -m x || true", { cwd: repo.dir });
-  const read = (since) => codeFields("PostToolUse", payload, { root: repo.dir, scope: SCOPE, began: since });
+  const read = (since) => codeFields("PostToolUse", payload, { root: repo.dir, scope: SCOPE, since });
   assert.equal(read(began).commits[0].subject, "made while off", "the run's begin alone lets it through");
   assert.deepEqual(read(onRecordSince(view, began)), {});
   // In the second the span closed: committer time counts whole seconds, so it is left out too.
@@ -232,7 +257,7 @@ test("a commit another person committed is not the run's, whatever a pull or a m
     root: repo.dir,
     scope: SCOPE,
     startHead: start,
-    began,
+    since: began,
   });
   assert.deepEqual(
     pushed.commits.map((c) => c.sha),
@@ -242,19 +267,54 @@ test("a commit another person committed is not the run's, whatever a pull or a m
   const commit = codeFields("PostToolUse", bash("git commit -m x || true", { cwd: repo.dir }), {
     root: repo.dir,
     scope: SCOPE,
-    began,
+    since: began,
   });
   assert.deepEqual(commit, {});
   // The committer, not the author: a commit the session cherry-picked is its own.
   repo.g(["commit", "-q", "--allow-empty", "-m", "picked", "--author", "u <u@example.com>"]);
   assert.deepEqual(
-    commitsSince(repo.dir, start, { since: began }).map((c) => c.subject),
+    ownCommitsSince(repo.dir, start, { since: began }).map((c) => c.subject),
     ["picked", "ours"],
   );
+  // Asked for anyone's, the range holds theirs too.
+  assert.equal(commitsSince(repo.dir, start, { since: began }).length, 3);
   // A checkout git names no committer for reads no commit as the session's.
   repo.g(["config", "user.useConfigOnly", "true"]);
   repo.g(["config", "--unset", "user.email"]);
-  assert.deepEqual(commitsSince(repo.dir, start, { since: began }), []);
+  assert.deepEqual(ownCommitsSince(repo.dir, start, { since: began }), []);
+});
+
+test("a commit made under an identity the command names is the run's, where the checkout names none", (t) => {
+  const repo = checkout(t);
+  const start = repo.commit("base");
+  repo.g(["config", "user.useConfigOnly", "true"]);
+  repo.g(["config", "--unset", "user.email"]);
+  const opts = { root: repo.dir, scope: SCOPE, startHead: start };
+  const fields = (command) => codeFields("PostToolUse", bash(command, { cwd: repo.dir }), opts);
+  const as = (email) => ({ GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_EMAIL: email });
+  // The session's commit and push name the identity, as one in a sandbox with none configured does.
+  const agent = repo.commit("by -c", undefined, as("Agent@Example.com"));
+  const named = fields("git -c user.email=agent@example.com commit -m x && git push");
+  assert.equal(named.head_sha, agent);
+  assert.deepEqual(
+    named.commits.map((c) => c.sha),
+    [agent],
+  );
+  const env = repo.commit("by the environment", undefined, as("bot@example.com"));
+  assert.equal(fields("GIT_COMMITTER_EMAIL=bot@example.com git commit -m y").head_sha, env);
+  // Named by neither, or by another address: not the run's.
+  assert.deepEqual(fields("git commit -m z"), {});
+  assert.deepEqual(fields("git -c user.email=other@example.com commit -m z"), {});
+});
+
+test("the range reads nothing once its time is spent", (t) => {
+  const repo = checkout(t);
+  const start = repo.commit("base");
+  repo.commit("one");
+  assert.equal(commitsSince(repo.dir, start).length, 1);
+  // A timeout of 0 would let git run unbounded: no read starts.
+  assert.deepEqual(commitsSince(repo.dir, start, { timeoutMs: 0 }), []);
+  assert.deepEqual(ownCommitsSince(repo.dir, start, { timeoutMs: -1 }), []);
 });
 
 test("a push sends the commits since the run's start, and none without a start", (t) => {
@@ -326,6 +386,16 @@ test("a commit in a checkout of another repository adds nothing, one in a second
   const clone = checkout(t, { origin: "git@github.com:Acme/API.git" });
   clone.commit("ours elsewhere");
   assert.equal(fields(clone.dir).commits[0].subject, "ours elsewhere");
+  // LOOM_REPO_REMOTE names the session's repository, not every checkout's: another one is
+  // the run's by its own remotes, and one with none is not.
+  const scratch = checkout(t, { origin: "" });
+  scratch.commit("scratch");
+  const saved = process.env.LOOM_REPO_REMOTE;
+  process.env.LOOM_REPO_REMOTE = ORIGIN;
+  t.after(() => (saved === undefined ? delete process.env.LOOM_REPO_REMOTE : (process.env.LOOM_REPO_REMOTE = saved)));
+  assert.deepEqual(fields(scratch.dir), {});
+  assert.deepEqual(fields(other.dir), {});
+  assert.equal(fields(clone.dir).commits[0].subject, "ours elsewhere");
 });
 
 test("the pull request is the last one gh printed, and only in the run's repository", () => {
@@ -377,7 +447,7 @@ test("the bodies the wire fixture records for commits, a pull request, the close
   assert.equal(offAllows("run.progress", r["run.progress.commit"]), false);
   // The close sends the commit again, from the range since the run's start.
   const complete = r["run.complete"];
-  const commits = commitsSince(repo.dir, start);
+  const commits = ownCommitsSince(repo.dir, start);
   assert.deepEqual(commits, r["run.progress.commit"].commits);
   const payload = { session_id: sid, reason: "exit" };
   assert.deepEqual(

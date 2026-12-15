@@ -7,10 +7,10 @@
 // began (`start_head`, the HEAD its begin reported), which also catches what a
 // rebase or a script committed out of the hooks' sight; SessionEnd sends the
 // same range with the close. A commit is the run's only when the checkout's
-// own committer made it after the run began, and after the session last came
-// back on the record. A `gh pr create` sends the number of the pull request it
-// printed, when that pull request is in the run's repository: the plugin
-// reads no pull request's body.
+// own committer, or one the call names, made it after the run began, and
+// after the session last came back on the record. A `gh pr create` sends the
+// number of the pull request it printed, when that pull request is in the
+// run's repository: the plugin reads no pull request's body.
 //
 // Whether a call made any of them is read from its command alone
 // (`codeSignalOf`), on every tool call's host path; git runs only in the step
@@ -19,10 +19,18 @@
 import path from "node:path";
 
 import { isErrorEvent } from "./after-tool.mjs";
-import { checkoutDir, git, realPath, redactHead, repoIdentity, resolveRemote } from "./loom-client.mjs";
+import { checkoutDir, checkoutRemote, git, gitToplevel, redactHead, repoIdentity } from "./loom-client.mjs";
 import { exitCode } from "./run-checks.mjs";
 import { COMMIT_ID } from "./run-hook.mjs";
-import { commandText, gitCall, listParts, normalizeToolName, programWords } from "./shell-command.mjs";
+import {
+  cdTarget,
+  commandText,
+  gitCall,
+  listParts,
+  normalizeToolName,
+  programWords,
+  shellWords,
+} from "./shell-command.mjs";
 import { visibleOutput } from "./test-report.mjs";
 
 export const COMMITS_MAX = 50;
@@ -40,6 +48,10 @@ const PR_NUMBER_MAX = 2_147_483_647;
 const LOG = ["log", "--decorate=short", "--no-show-signature", "--format=%H%x1f%cI%x1f%ce%x1f%D%x1f%s"];
 // A pull request's web address: host, owner, name and number.
 const PR_URL = /https?:\/\/([^\s/"'<>]+)\/([^\s/"'<>]+)\/([^\s/"'<>]+)\/pull\/(\d+)/g;
+// What names the committer address of a git call's commits: a `-c` setting
+// (its keys are case-insensitive), and an assignment before the program.
+const COMMITTER_CONFIG = /^(?:user|committer)\.email=(.+)$/i;
+const COMMITTER_ENV = /^GIT_COMMITTER_EMAIL=(.+)$/;
 
 /** Whether the words of a command part open a pull request (`gh pr create`,
  *  or its alias `gh pr new`). */
@@ -55,29 +67,46 @@ const failed = (event, payload) => {
   return isErrorEvent(event, payload) || (status !== null && Number(status) !== 0);
 };
 
+/** The committer addresses the git call `call` of the command part `part`
+ *  names for its commits, lower-cased: a `-c user.email=…` or `-c
+ *  committer.email=…`, and a `GIT_COMMITTER_EMAIL=…` before the program. */
+function namedCommitters(part, call) {
+  const assigned = [];
+  for (const word of shellWords(part)) {
+    if (!/^[A-Za-z_]\w*=/.test(word)) break;
+    assigned.push(word);
+  }
+  return [...call.config.map((c) => COMMITTER_CONFIG.exec(c)), ...assigned.map((w) => COMMITTER_ENV.exec(w))]
+    .filter(Boolean)
+    .map((m) => m[1].toLowerCase());
+}
+
 /**
  * What the shell call of `payload` did that its run's report carries at once:
- * a `git commit`, a `git push`, a `gh pr create`, and the directory the last
+ * a `git commit`, a `git push`, a `gh pr create`, the directory the last
  * commit or push ran in (else the pull request's), as the command's `cd`
- * parts, git's `-C` and Codex's `workdir` place it. Null for a failed call,
- * another tool, or a command that did none of them. A git call after a `cd`
- * whose directory the shell would expand (`cd ~/x`, `cd "$DIR"`, `cd -`) is
- * not read. Read from the payload alone: it runs on every tool call's host
- * path.
+ * parts, git's `-C` and Codex's `workdir` place it, and the committer
+ * addresses its git calls name (`committers`, namedCommitters). Null for a
+ * failed call, another tool, or a command that did none of them. A git call
+ * after a `cd` whose directory the shell would work out (cdTarget: `cd ~/x`,
+ * `cd "$DIR"`, `cd -`) is not read. Read from the payload alone: it runs on
+ * every tool call's host path.
  */
 export function codeSignalOf(event, payload) {
   if (normalizeToolName(payload.tool_name || "") !== "Bash" || failed(event, payload)) return null;
   const input = payload.tool_input && typeof payload.tool_input === "object" ? payload.tool_input : {};
   let dir = path.resolve(checkoutDir(payload), typeof input.workdir === "string" ? input.workdir : "");
-  const signal = { commit: false, push: false, pr: false, dir: "" };
+  const signal = { commit: false, push: false, pr: false, dir: "", committers: [] };
   for (const { part } of listParts(commandText(input))) {
     const words = programWords(part);
     if (words[0] === "cd") {
-      dir = dir !== null && words.length === 2 && !/^[~$`-]/.test(words[1]) ? path.resolve(dir, words[1]) : null;
+      const to = dir === null ? null : cdTarget(words);
+      dir = to === null ? null : path.resolve(dir, to);
       continue;
     }
     if (dir === null) continue;
     const call = gitCall(part);
+    if (call) signal.committers.push(...namedCommitters(part, call));
     if (call?.sub === "commit" || call?.sub === "push") {
       signal[call.sub] = true;
       signal.dir = path.resolve(dir, call.dir);
@@ -93,15 +122,18 @@ export function codeSignalOf(event, payload) {
  *  for a detached HEAD. */
 const branchOf = (refs) => (/(?:^|, )HEAD -> ([^,]+)/.exec(refs)?.[1] ?? "").slice(0, BRANCH_MAX);
 
+/** Whether `s` is a full commit id. */
+const isCommitId = (s) => typeof s === "string" && COMMIT_ID.test(s);
+
 /** Whether the commit `c` was made at or after `since` (ms since the epoch, 0
  *  for any time), by its committer time, which counts whole seconds: a rebase
  *  or an amend makes a commit anew. */
 const madeSince = (c, since) => !since || Date.parse(c.committed_at) >= Math.floor(since / 1000) * 1000;
 
 /** The commits of a `git log` printed with LOG, each on the branch HEAD's ref
- *  names give, of those `by` committed (a lower-cased address; null for
- *  anyone) at or after `since` (madeSince): a line whose sha is not a full
- *  commit id is left out. */
+ *  names give, of those committed by an address in `by` (lower-cased; null
+ *  for anyone) at or after `since` (madeSince): a line whose sha is not a
+ *  full commit id is left out. */
 function loggedCommits(out, { by = null, since = 0 } = {}) {
   const rows = String(out || "")
     .split("\n")
@@ -109,7 +141,7 @@ function loggedCommits(out, { by = null, since = 0 } = {}) {
     .filter(([sha, , , , subject]) => COMMIT_ID.test(sha) && subject !== undefined);
   const branch = branchOf(rows.map(([, , , refs]) => refs).join(", "));
   return rows
-    .filter(([, , email]) => by === null || email.toLowerCase() === by)
+    .filter(([, , email]) => by === null || by.includes(email.toLowerCase()))
     .map(([sha, at, , , subject]) => {
       const ms = Date.parse(at);
       return {
@@ -122,17 +154,21 @@ function loggedCommits(out, { by = null, since = 0 } = {}) {
     .filter((c) => madeSince(c, since));
 }
 
-/** The address the checkout at `dir` commits under, as a `git commit` there
- *  takes it from git's config and the environment, lower-cased; "" when git
- *  cannot tell, which leaves every commit out. */
-function committerOf(dir, timeoutMs) {
+/** The addresses the checkout at `dir` commits under, as a `git commit`
+ *  there takes its committer from git's config and the hook's environment,
+ *  lower-cased, with the ones a call names (`named`); [] when there are none,
+ *  which leaves every commit out. An identity set only in the agent's own
+ *  shell (an `export`, or an environment its host gives the shell alone) is
+ *  not seen. */
+function committersOf(dir, { named = [], timeoutMs = GIT_MS } = {}) {
   const ident = git(["var", "GIT_COMMITTER_IDENT"], dir, { timeoutMs });
-  return (/<([^<>]*)>/.exec(ident)?.[1] ?? "").toLowerCase();
+  const own = (/<([^<>]*)>/.exec(ident)?.[1] ?? "").toLowerCase();
+  return [...new Set([own, ...named])].filter(Boolean);
 }
 
 /** HEAD of the checkout at `dir` as a commit run.progress takes, with the
- *  branch it is on; null when git cannot read it, or when it is not one `by`
- *  committed (null: anyone) at or after `since`. */
+ *  branch it is on; null when git cannot read it, or when it is not one an
+ *  address in `by` committed (null: anyone) at or after `since`. */
 export function commitOf(dir, { by = null, since = 0, timeoutMs = GIT_MS } = {}) {
   const out = git([...LOG, "-1", "HEAD"], dir, { timeoutMs });
   return loggedCommits(out, { by, since })[0] ?? null;
@@ -140,24 +176,36 @@ export function commitOf(dir, { by = null, since = 0, timeoutMs = GIT_MS } = {})
 
 /** The newest `max` commits HEAD of the checkout at `dir` holds that
  *  `startHead` does not, newest first, each on the branch HEAD is on, of those
- *  the checkout's committer (`by`, else committerOf) made at or after
- *  `since`; [] when `startHead` is no full commit id or git cannot read the
- *  range or the committer. A rebase that left `startHead` behind still lists
- *  HEAD's commits. Others' work that a rebase, a merge, a pull or a checkout
- *  brought in is left out: another person's commit, a commit made before
- *  `since`, and the trunk's commits (`origin/HEAD`) where the remote names its
- *  default branch. The reads share `timeoutMs`. */
-export function commitsSince(dir, startHead, { since = 0, by, max = COMMITS_MAX, timeoutMs = GIT_MS } = {}) {
-  if (typeof startHead !== "string" || !COMMIT_ID.test(startHead)) return [];
+ *  an address in `by` (null: anyone) committed at or after `since`; [] when
+ *  `startHead` is no full commit id or git cannot read the range. A rebase
+ *  that left `startHead` behind still lists HEAD's commits. Others' work that
+ *  a rebase, a merge, a pull or a checkout brought in is left out: another
+ *  person's commit, a commit made before `since`, and the trunk's commits
+ *  (`origin/HEAD`) where the remote names its default branch. The reads share
+ *  `timeoutMs`. */
+export function commitsSince(dir, startHead, { by = null, since = 0, max = COMMITS_MAX, timeoutMs = GIT_MS } = {}) {
+  if (!isCommitId(startHead)) return [];
   const until = Date.now() + timeoutMs;
-  const left = () => until - Date.now();
-  const committer = by ?? committerOf(dir, timeoutMs);
-  if (!committer || left() <= 0) return [];
+  // Each read gets what is left, and none starts once nothing is: git given
+  // a timeout of 0 runs unbounded.
+  const read = (args, fallback) => {
+    const ms = until - Date.now();
+    return ms > 0 ? git(args, dir, { timeoutMs: ms, fallback }) : fallback;
+  };
   const range = [...LOG, `--max-count=${max}`, "HEAD", `^${startHead}`];
-  let out = git([...range, "^refs/remotes/origin/HEAD"], dir, { timeoutMs: left(), fallback: null });
   // A checkout whose remote names no default branch: the range alone.
-  if (out === null && left() > 0) out = git(range, dir, { timeoutMs: left() });
-  return loggedCommits(out, { by: committer, since });
+  const out = read([...range, "^refs/remotes/origin/HEAD"], null) ?? read(range, "");
+  return loggedCommits(out, { by, since });
+}
+
+/** commitsSince of the commits the checkout's own committer made
+ *  (committersOf), as run.complete sends them, its reads sharing
+ *  `timeoutMs`. */
+export function ownCommitsSince(dir, startHead, { since = 0, timeoutMs = GIT_MS } = {}) {
+  if (!isCommitId(startHead)) return [];
+  const until = Date.now() + timeoutMs;
+  const by = committersOf(dir, { timeoutMs });
+  return by.length ? commitsSince(dir, startHead, { by, since, timeoutMs: until - Date.now() }) : [];
 }
 
 /** When a commit read back starts to be the run's (madeSince's `since`): the
@@ -188,44 +236,44 @@ export function prNumberOf(output, canonical) {
 }
 
 /** Whether `dir` is in a checkout of the run's repository: the session's own
- *  checkout (`root`), or another whose remote is the scope's repository (a
- *  linked worktree, a second clone). Each git read takes at most
- *  `timeoutMs`. */
+ *  checkout (`root`), or another whose own remote (checkoutRemote, whatever
+ *  `LOOM_REPO_REMOTE` names) is the scope's repository: a linked worktree, a
+ *  second clone. Each git read takes at most `timeoutMs`. */
 function inRunRepository(dir, payload, { root, scope, timeoutMs }) {
   if (dir === path.resolve(checkoutDir(payload))) return true;
-  const top = git(["rev-parse", "--show-toplevel"], dir, { timeoutMs });
+  const top = gitToplevel(dir, { timeoutMs });
   if (!top) return false;
-  const real = realPath(top);
-  if (real === root) return true;
-  const repo = repoIdentity(resolveRemote(dir, { top: real, timeoutMs }));
+  if (top === root) return true;
+  const repo = repoIdentity(checkoutRemote(dir, { top, timeoutMs }));
   return Boolean(repo && repo.id === scope.repo?.id);
 }
 
 /**
  * What the shell call of `payload` adds to its run's report (`codeSignalOf`):
- * after a commit, HEAD as the commit with its branch and sha, unless the
- * checkout's committer did not make it, or made it before `began` (ms since
- * the epoch, onRecordSince): a commit that made nothing, which Codex does not
- * tell apart, leaves an older HEAD; after a push, the commits since the run's
- * start (`startHead`, commitsSince) too, where `ranges` allows a range (a
- * session that never went off the record); after a pull request opened in
- * the run's repository, its number with the branch. A commit or push in a
- * checkout of another repository adds nothing. `root`, `scope`: the
- * session's checkout (lookupCheckout).
+ * after a commit, HEAD as the commit with its branch and sha, unless neither
+ * the checkout's committer nor one the call names made it (committersOf), or
+ * it was made before `since` (ms since the epoch, onRecordSince): a commit
+ * that made nothing, which Codex does not tell apart, leaves an older HEAD;
+ * after a push, the commits since the run's start (`startHead`,
+ * commitsSince) too, where `ranges` allows a range (a session that never went
+ * off the record); after a pull request opened in the run's repository, its
+ * number with the branch. A commit or push in a checkout of another
+ * repository adds nothing. `root`, `scope`: the session's checkout
+ * (lookupCheckout).
  */
 export function codeFields(
   event,
   payload,
-  { root, scope, startHead = "", began = 0, ranges = true, timeoutMs = GIT_MS } = {},
+  { root, scope, startHead = "", since = 0, ranges = true, timeoutMs = GIT_MS } = {},
 ) {
   const signal = codeSignalOf(event, payload);
   if (!signal) return {};
   const fields = {};
   const range = signal.push && ranges;
   if ((signal.commit || range) && inRunRepository(signal.dir, payload, { root, scope, timeoutMs })) {
-    const by = committerOf(signal.dir, timeoutMs);
-    const head = signal.commit && by ? commitOf(signal.dir, { by, since: began, timeoutMs }) : null;
-    const pushed = range ? commitsSince(signal.dir, startHead, { since: began, by, timeoutMs }) : [];
+    const by = committersOf(signal.dir, { named: signal.committers, timeoutMs });
+    const head = signal.commit && by.length ? commitOf(signal.dir, { by, since, timeoutMs }) : null;
+    const pushed = range && by.length ? commitsSince(signal.dir, startHead, { by, since, timeoutMs }) : [];
     const commits = [...new Map([head, ...pushed].filter(Boolean).map((c) => [c.sha, c])).values()];
     if (commits.length) fields.commits = commits.slice(0, COMMITS_MAX);
     if (head) Object.assign(fields, { branch: head.branch, head_sha: head.sha });

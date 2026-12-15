@@ -1936,33 +1936,40 @@ they had already run; none had the flag on its first <program> run.` The
   `--no-pager`), a `git push` and a `gh pr create` or `gh pr new`, each in
   the directory a `cd` before it, git's `-C` or Codex's `workdir` puts it
   (a `cd` the shell would expand, such as `cd ~/x` or `cd "$DIR"`, and a
-  `--git-dir` or `--work-tree` call are not read). After a commit the hook
-  reads HEAD back, never git's output: its full sha, the branch HEAD is on,
-  its subject, redacted and then cut to 200 characters, and its committer
-  time, with the branch and HEAD as the run's. A commit is sent only when
-  the checkout's committer (`git var GIT_COMMITTER_IDENT`, the identity a
-  `git commit` there takes) made it since the run began: Codex tells no exit
-  status, so after a `git commit` that made nothing HEAD is an older commit,
-  or another person's a pull brought in. After a push the report carries
-  the commits HEAD holds that the run's start does not (the HEAD the begin
-  reported), at most 50, the checkout's committer made since the run began
-  and not on `origin/HEAD`, which leaves out others' work a rebase, merge
-  or pull brought in. After a pull request is opened, the number of the
-  last pull request address the call printed, when its repository is the
-  run's, with the branch: the run's repository prefers an `upstream`
-  remote, so on a fork checkout one opened on the fork is not sent. The
-  plugin reads no pull request's body. A commit or push in a checkout of
-  another repository is not sent. Each git read takes at most 200 ms, and
-  `git log` runs with `--decorate=short --no-show-signature`, whatever the
-  user's config sets. SessionEnd sends the same range again with
-  run.complete; a close that first asks its begin again reads it inside
-  that begin's deadline, keeping 300 ms for the close, and with less than
-  100 ms to read sends no range. A run begun by an older plugin kept no
-  start and gets no range; a session that went off the record gets none
-  either, since the range could hold a commit made while it was off, and
-  sends after a commit only one made after it was last back on the record,
-  in a later second than its return (none while the session record cannot
-  be read). While it is off no commit or pull request is sent.
+  `--git-dir` or `--work-tree` call are not read; a Git Bash `/c/work`
+  is `C:/work` on Windows). After a commit the hook reads HEAD back, never
+  git's output: its full sha, the branch HEAD is on, its subject, redacted
+  and then cut to 200 characters, and its committer time, with the branch
+  and HEAD as the run's. A commit is sent only when the checkout's
+  committer (`git var GIT_COMMITTER_IDENT`, the identity a `git commit`
+  there takes from git's config and the hook's environment) or an address
+  the command's git calls name (`-c user.email=…`, `-c committer.email=…`
+  or a `GIT_COMMITTER_EMAIL=…` before `git`) made it since the run began:
+  Codex tells no exit status, so after a `git commit` that made nothing HEAD
+  is an older commit, or another person's a pull brought in. An identity
+  set only in the agent's shell, such as an `export` in an earlier call, is
+  not seen. After a push the report carries the commits HEAD holds that
+  the run's start does not (the HEAD the begin reported), at most 50, made
+  by those committers since the run began and not on `origin/HEAD`, which
+  leaves out others' work a rebase, merge or pull brought in. After a pull
+  request is opened, the number of the last pull request address the call
+  printed, when its repository is the run's, with the branch: the run's
+  repository prefers an `upstream` remote, so on a fork checkout one opened
+  on the fork is not sent. The plugin reads no pull request's body. A
+  commit or push in a checkout of another repository is not sent: a
+  checkout other than the session's is the run's repository only by its
+  own remotes, whatever `LOOM_REPO_REMOTE` names. Each git read takes at
+  most 200 ms, and `git log` runs with
+  `--decorate=short --no-show-signature`, whatever the user's config sets.
+  SessionEnd sends the same range again with run.complete, of the
+  checkout's committer alone; a close that first asks its begin again reads
+  it inside that begin's deadline, keeping 300 ms for the close, and with
+  less than 100 ms to read sends no range. A run begun by an older plugin
+  kept no start and gets no range; a session that went off the record gets
+  none either, since the range could hold a commit made while it was off,
+  and sends after a commit only one made after it was last back on the
+  record, in a later second than its return (none while the session record
+  cannot be read). While it is off no commit or pull request is sent.
 - **loom-run, store writes.** run.complete's metadata carries `store_writes`:
   `{client, loom, native, harness}`, how many times the agent saved to Loom
   (a Loom memory write tool, or `loom_op` naming one), how many native memory
