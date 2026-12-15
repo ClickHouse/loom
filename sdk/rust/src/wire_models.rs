@@ -4733,7 +4733,17 @@ pub struct DraftReviewOut {
     #[serde(default)]
     pub after_draft_marks: Option<Vec<KnowledgeGetOutputMarkRef>>,
     #[serde(default)]
+    pub replaces: Option<Vec<ReplacedByOut>>,
+    #[serde(default)]
+    pub derived_from: Option<Vec<DerivedFromOut>>,
+    #[serde(default)]
+    pub ends_replaces: Option<Vec<ReplacesOut>>,
+    #[serde(default)]
+    pub ends_derived_from: Option<Vec<DerivedFromOut>>,
+    #[serde(default)]
     pub outdates: Option<Vec<OpenDraftOut>>,
+    #[serde(default = "default_draft_review_out_writes_revision")]
+    pub writes_revision: bool,
     #[serde(default = "default_draft_review_out_synced_from")]
     pub synced_from: String,
     #[serde(default = "default_draft_review_out_live_revision")]
@@ -4771,6 +4781,8 @@ pub struct DraftOut {
     pub decided_at: Option<String>,
     #[serde(default = "default_draft_out_published_revision")]
     pub published_revision: Integer,
+    #[serde(default = "default_draft_out_replaces")]
+    pub replaces: Vec<String>,
     #[serde(default = "default_draft_out_bytes")]
     pub bytes: Integer,
     pub created_at: String,
@@ -94023,6 +94035,9 @@ fn default_draft_out_decided_at() -> Option<String> {
 fn default_draft_out_published_revision() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_draft_out_replaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_draft_out_bytes() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -94037,6 +94052,9 @@ fn default_open_draft_out_base_revision() -> Integer {
 }
 fn default_open_draft_out_bytes_delta() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_draft_review_out_writes_revision() -> bool {
+    serde_json::from_str("true").expect("schema default")
 }
 fn default_draft_review_out_synced_from() -> String {
     serde_json::from_str("\"\"").expect("schema default")

@@ -6267,6 +6267,7 @@ type DraftOut struct {
 	DecidedChannel    *string                  `json:"decided_channel,omitempty"`
 	DecidedAt         Optional[string]         `json:"decided_at,omitempty"`
 	PublishedRevision *int64                   `json:"published_revision,omitempty"`
+	Replaces          *[]string                `json:"replaces,omitempty"`
 	Bytes             *int64                   `json:"bytes,omitempty"`
 	CreatedAt         string                   `json:"created_at"`
 	UpdatedAt         string                   `json:"updated_at"`
@@ -6276,14 +6277,19 @@ type DraftOut struct {
 
 // DraftReviewOut is a model used by Loom operations.
 type DraftReviewOut struct {
-	ClearsMarks         *[]MarkRef       `json:"clears_marks,omitempty"`
-	AfterDraftMarks     *[]MarkRef       `json:"after_draft_marks,omitempty"`
-	Outdates            *[]OpenDraftOut  `json:"outdates,omitempty"`
-	SyncedFrom          *string          `json:"synced_from,omitempty"`
-	LiveRevision        *int64           `json:"live_revision,omitempty"`
-	PublishedAuthor     *string          `json:"published_author,omitempty"`
-	PublishedAuthorKind *string          `json:"published_author_kind,omitempty"`
-	PublishedAt         Optional[string] `json:"published_at,omitempty"`
+	ClearsMarks         *[]MarkRef        `json:"clears_marks,omitempty"`
+	AfterDraftMarks     *[]MarkRef        `json:"after_draft_marks,omitempty"`
+	Replaces            *[]ReplacedByOut  `json:"replaces,omitempty"`
+	DerivedFrom         *[]DerivedFromOut `json:"derived_from,omitempty"`
+	EndsReplaces        *[]ReplacesOut    `json:"ends_replaces,omitempty"`
+	EndsDerivedFrom     *[]DerivedFromOut `json:"ends_derived_from,omitempty"`
+	Outdates            *[]OpenDraftOut   `json:"outdates,omitempty"`
+	WritesRevision      *bool             `json:"writes_revision,omitempty"`
+	SyncedFrom          *string           `json:"synced_from,omitempty"`
+	LiveRevision        *int64            `json:"live_revision,omitempty"`
+	PublishedAuthor     *string           `json:"published_author,omitempty"`
+	PublishedAuthorKind *string           `json:"published_author_kind,omitempty"`
+	PublishedAt         Optional[string]  `json:"published_at,omitempty"`
 }
 
 // EntityDecideInput is the request to entity.decide.

@@ -3,6 +3,7 @@ from typing import Any
 import pytest
 
 from server.knowledge.api.models_knowledge import _SearchHit
+from server.memory.api.models_search import MemorySearchOutput
 from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain.context_layout import _ordered_section_names
 from tests.unit.checked_pack_fakes import (
@@ -143,7 +144,7 @@ def test_context_pack_section_order_is_independent_of_completion_order(
         "server.memory.app.search.handle_memory_search",
         _stub(
             "memories",
-            NS(
+            MemorySearchOutput.model_construct(
                 results=[
                     NS(
                         namespace="ns",
@@ -385,7 +386,7 @@ def _stub_all_sections(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "server.memory.app.search.handle_memory_search",
         _stub(
-            lambda inp: NS(
+            lambda inp: MemorySearchOutput.model_construct(
                 results=[
                     NS(
                         namespace="ns",
@@ -531,7 +532,7 @@ def test_context_pack_marks_a_conflicted_memory_on_the_query_path(
     ):
         install_pack_target(monkeypatch, target, _dead)
 
-    from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
+    from server.memory.api.models_search import _MemorySearchHit
 
     def _hit(key: str, status: str) -> Any:
         return stamp_row_tags(
@@ -571,7 +572,7 @@ def test_a_recalled_fact_carries_only_what_its_reader_acts_on(
     import json
 
     from server.memory.api.models_context import ContextPackInput
-    from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
+    from server.memory.api.models_search import _MemorySearchHit
     from server.memory.app.context_pack import handle_context_pack
     from server.memory.app.provenance import writer_actor
     from server.memory.domain.excerpt import build_excerpt

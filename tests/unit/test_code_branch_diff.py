@@ -23,6 +23,7 @@ from server.code.domain.index.branch_diff import (
 )
 from server.code.domain.index.repos import RepoConfig
 from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
+from server.observability import degradations
 from server.settings import settings
 
 ORG = "acme"
@@ -900,9 +901,12 @@ async def test_slow_provenance_reads_leave_the_diff_available(world, monkeypatch
 
     monkeypatch.setattr(settings, "code_branch_diff_divergence_timeout_s", 0.01)
     monkeypatch.setattr(branch_diff, "index_as_of", slow)
+    degradations.begin()
     out = await branch_diff.handle_code_branch_diff(call())
     assert out.heads_stable
     assert out.as_of == out.against_as_of == {}
+    # as a failed provenance read is
+    assert [n for n in degradations.current() if n.startswith("code_index: as_of_unread")]
 
 
 @pytest.mark.asyncio

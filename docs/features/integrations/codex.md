@@ -21,7 +21,7 @@ runs the `node` on `PATH` and falls back to the launcher. On Windows both run th
 `cmd.exe` and use the `node` on the `PATH` Codex starts with.
 
 The plugin brings its own MCP entry (`.mcp.json`): the server URL with
-`?toolset=core,coding,tracker,tasks`, authenticated by the plugin's header helper,
+`?toolset=coding`, authenticated by the plugin's header helper,
 `bin/loom-mcp-headers.mjs`. Do not add `codex mcp add loom` on top: an entry with the
 same name replaces the plugin's, and one under another name lists every tool twice.
 
@@ -86,7 +86,7 @@ override replaces the plugin's entry whole, helper included), and put the same U
 
 ```toml
 [mcp_servers.loom]
-url = "https://loom.example.com/mcp?toolset=core,coding,tracker,tasks"
+url = "https://loom.example.com/mcp?toolset=coding"
 http_headers_helper = '''node -e "const f=require('fs'),p=require('path');if(process.versions.node.split('.')[0]<18)process.exit(1);const d=p.join(require('os').homedir(),'.codex','plugins','cache','loom','loom');const k=v=>v.split(/[.-]/).map(x=>x.padStart(9,'0')).join('.');const v=f.readdirSync(d).filter(x=>f.existsSync(p.join(d,x,'bin','loom-node'))).sort((a,b)=>k(a)<k(b)?-1:1).pop();import(require('url').pathToFileURL(p.join(d,v,'bin','loom-mcp-headers.mjs')).href)" || { l="$(ls -d "$HOME"/.codex/plugins/cache/loom/loom/*/bin/loom-node 2>/dev/null | sort -V | tail -1)"; sh "$l" "${l%/*}/loom-mcp-headers.mjs"; }'''
 
 [mcp_servers.loom.tools.loom_code_read]

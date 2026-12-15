@@ -85,7 +85,7 @@ codex plugin add loom@loom
 ```
 
 The plugin brings its own MCP entry (`.mcp.json`): the server URL with
-`?toolset=core,coding,tracker,tasks`, authenticated by the header helper
+`?toolset=coding`, authenticated by the header helper
 `bin/loom-mcp-headers.mjs`. Do not run `codex mcp add loom` on top: an entry
 with the same name replaces the plugin's, and one under another name lists
 every tool twice. The helper also names the repository of Codex's working
