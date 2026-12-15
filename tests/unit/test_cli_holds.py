@@ -205,7 +205,7 @@ def test_at_a_terminal_the_previews_notes_come_before_the_prompt(
         "released": False,
         "would_run": WAITING,
         "hold": HOLD,
-        "degraded": ["knowledge: deferred_deletions_unread"],
+        "degraded": ["example: preview_part_unread"],
     }
     wired(
         (422, refusal),
@@ -215,7 +215,7 @@ def test_at_a_terminal_the_previews_notes_come_before_the_prompt(
     code, out, err = _run(capsys, "release", "H-7", "--namespace", "legal", "--json")
     assert code == 0 and json.loads(out)["released"] is True
     # Under --json every line for a person is on stderr, in the order it was printed.
-    assert err.index("degraded: knowledge: deferred_deletions_unread") < err.index("Type H-7")
+    assert err.index("degraded: example: preview_part_unread") < err.index("Type H-7")
 
 
 STALE = {

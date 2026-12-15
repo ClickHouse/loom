@@ -53,7 +53,9 @@ _PER_ORG = "per-org: one entry per org this process served"
 _PER_MIRROR = "per-mirror: keyed by a mirror directory on this host"
 _OWED = "owed: an entry is work still to do, and leaves when its flush does it"
 _PRUNED = "in-flight: a wait, refusal or scan of the leader's pass, pruned at each pass once over"
-_REPLACED = "replaced: a worker's last good read, replaced whole by its next and no larger"
+_REPLACED = (
+    "replaced: a worker's last good read, replaced whole by the next, never larger than one read"
+)
 TAGS = ("in-flight:", "owed:", "code-keyed:", "per-org:", "per-mirror:", "replaced:")
 
 # Census 2. A map keyed by a namespace, subject, consumer, session, agent, query or
