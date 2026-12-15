@@ -8,7 +8,7 @@ fall back to an explicit `subject` in the input body.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -17,7 +17,7 @@ from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
 from server.core.ch import set_quota_key
 from server.core.ch_params import chunks, none_of
-from server.core.naming import is_reserved_name, not_reserved_sql, present
+from server.core.naming import NOT_RESERVED_PG, is_reserved_name, not_reserved_sql, present
 from server.core.principals import COLLECTION_PREFIX
 
 if TYPE_CHECKING:
@@ -335,6 +335,23 @@ class OrgScopeFilter:
     where: str
     params: dict[str, list[str]]
     names: tuple[str, ...] | None = None
+
+    def pg_terms(self, bind: Callable[[Any], str]) -> list[str]:
+        """The same scope as Postgres terms over `namespace`, for a read of rows Postgres
+        holds: `bind` binds a value and returns its placeholder. Only for a scope over
+        `namespace`, `resolve_org_scope`'s default column."""
+        if "ns_list" in self.params:
+            return [f"namespace = ANY({bind(self.params['ns_list'])}::text[])"]
+        terms = [NOT_RESERVED_PG]
+        if "col_prefix" in self.params:
+            prefix, readable = bind(self.params["col_prefix"]), bind(self.params["col_readable"])
+            terms.append(
+                f"(NOT starts_with(namespace, {prefix}::text) "
+                f"OR namespace = ANY({readable}::text[]))"
+            )
+        if "ns_hidden" in self.params:
+            terms.append(f"NOT (namespace = ANY({bind(self.params['ns_hidden'])}::text[]))")
+        return terms
 
 
 async def rollup_member_namespaces(org: str) -> list[str]:
