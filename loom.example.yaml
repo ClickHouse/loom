@@ -3291,6 +3291,11 @@ settings:
   # stopped at its 16 lists of versions or at its time budget (1 to 3600). [restart]
   # knowledge_retired_purge_behind_interval_seconds: 300
 
+  # Seconds knowledge_document_purge waits, instead of its 600, after a pass that left
+  # due records: 16 batches done, the page cut, or the deadline share reached (1 to
+  # 600). [restart]
+  # knowledge_document_purge_behind_interval_seconds: 30
+
   # Seconds knowledge_chunk_terms waits, instead of its 60, after a pass that stopped at
   # its budget with postings left to write (1 to 60). [restart]
   # knowledge_chunk_terms_behind_interval_seconds: 10
@@ -4396,9 +4401,10 @@ settings:
 
   # --- namespace health, knowledge graph, communities ---
 
-  # Seconds a namespace's health summary is cached per process (a failed lookup at most
-  # `memory_namespace_health_failure_ttl_s`). 0 disables the summary and its pack
-  # section. [restart]
+  # Seconds after which a namespace's health summary is re-audited in the background
+  # (after a failed lookup, at most `memory_namespace_health_failure_ttl_s`); the cached
+  # summary serves the pack meanwhile, up to twice that age. 0 disables the summary and
+  # its pack section. [restart]
   # namespace_health_ttl_seconds: 3600
 
   # Vector rows past which a namespace's writes note `namespace_over_scan_ceiling` on
@@ -4749,9 +4755,10 @@ settings:
   # namespace still in flight in this process and the others. [live]
   # memory_facts_projection_wait_s: 3.0
 
-  # Seconds a failed namespace-health lookup is remembered (never longer than
+  # Seconds after which a failed namespace-health lookup is retried (never later than
   # namespace_health_ttl_seconds), so the context pack does not re-run failing reads on
-  # every call. [live]
+  # every call. Meanwhile the pack serves the health it was to replace, if there was
+  # one. [live]
   # memory_namespace_health_failure_ttl_s: 300
 
   # The most sections one search embeds on the fly. [live]
@@ -5165,17 +5172,17 @@ settings:
   # Key-embedding axis on the fact leg: "on" scores least(value_dist, key_dist) and
   # reads both vector columns (measured 399 vs 203 MB/query on a 30k-row namespace);
   # "off" reads the value vector only; "auto" turns it on per namespace when its
-  # key-reuse share is at or above memory_search_key_axis_auto_reuse_share (cached for
-  # memory_search_key_axis_auto_ttl_seconds; a failed probe reads as off). A per-request
-  # `key_axis` wins. [live]
+  # key-reuse share is at or above memory_search_key_axis_auto_reuse_share (re-read in
+  # the background once memory_search_key_axis_auto_ttl_seconds old; a failed first
+  # probe reads as off). A per-request `key_axis` wins. [live]
   # memory_search_key_axis: "auto"
 
   # "auto" key-axis threshold: share of a namespace's keys written more than once. 0.05
   # sits between product namespaces and chat namespaces. [live]
   # memory_search_key_axis_auto_reuse_share: 0.05
 
-  # Seconds a namespace's "auto" key-axis probe result is cached before it is re-read.
-  # [live]
+  # Seconds after which a namespace's "auto" key-axis probe is re-read in the
+  # background; the cached result decides searches until the new one lands. [live]
   # memory_search_key_axis_auto_ttl_seconds: 600
 
   # No-probe fallback for the query-rewrite gate the calibration reports

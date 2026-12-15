@@ -272,18 +272,33 @@ SELECT (SELECT count(*) FROM users_gone) + (SELECT count(*) FROM memories_gone)
 """
 # The index row stays: a retry of the redaction after a crash before its ClickHouse scrub
 # finds the job again and waits out the same run, as its deliveries keep `fenced_until`.
-_SCRUB_MEMORY = f"""
+# Every job naming one of the (namespace $2, memory id $3) pairs is locked in id order and
+# its `memories` map rebuilt without them, each user's ids taken out in one `-`.
+_SCRUB_MEMORIES = f"""
 WITH named AS (
-    SELECT j.org, j.id, m.user_id, {_LEFT_S} AS left_s
-    FROM loom.job_memories m JOIN loom.jobs j ON j.org = m.org AND j.id = m.job_id
-    WHERE m.org = $1 AND m.namespace = $2 AND m.memory_id = $3
+    SELECT m.job_id, m.namespace, m.user_id, m.memory_id::text AS mid
+    FROM loom.job_memories m
+    JOIN unnest($2::text[], $3::uuid[]) AS g(namespace, memory_id) USING (namespace, memory_id)
+    WHERE m.org = $1
+), locked AS (
+    SELECT j.org, j.id, {_LEFT_S} AS left_s FROM loom.jobs j
+    WHERE j.org = $1 AND j.id IN (SELECT job_id FROM named)
     ORDER BY j.id FOR UPDATE OF j
 ), scrubbed AS (
     UPDATE loom.jobs j SET token = j.token + 1, updated_at = clock_timestamp(),
-        payload = j.payload #- ARRAY['memories', $2, named.user_id, $4::text]
-    FROM named WHERE j.org = named.org AND j.id = named.id
+        payload = jsonb_set(j.payload, '{{memories}}', (
+            SELECT coalesce(jsonb_object_agg(ns.key, (
+                SELECT coalesce(jsonb_object_agg(u.key, u.value - ARRAY(
+                    SELECT n.mid FROM named n
+                    WHERE n.job_id = j.id AND n.namespace = ns.key AND n.user_id = u.key
+                )), '{{}}'::jsonb)
+                FROM jsonb_each(ns.value) u
+            )), '{{}}'::jsonb)
+            FROM jsonb_each(j.payload->'memories') ns
+        ))
+    FROM locked WHERE j.org = locked.org AND j.id = locked.id
 )
-SELECT left_s FROM named
+SELECT left_s FROM locked
 """
 # The jobs of kind $2 an erasure found by id through what they name elsewhere (an instance
 # transfer, through ClickHouse's org index), locked in id order and cancelled, with the
@@ -311,6 +326,17 @@ NAMESPACE_RESIDUE = (
 USER_RESIDUE = (
     "SELECT (SELECT count(*) FROM loom.job_users WHERE org = $1 AND user_id = $2) "
     "+ (SELECT count(*) FROM loom.job_memories WHERE org = $1 AND user_id = $2)"
+)
+# The jobs such an erasure reaches that were enqueued after $3.
+NAMESPACE_ENQUEUED_AFTER = (
+    "SELECT count(*) FROM loom.jobs j WHERE j.org = $1 AND j.created_at > $3 "
+    "AND (j.namespace = ANY($2::text[]) OR j.id IN (SELECT m.job_id FROM loom.job_memories m "
+    "WHERE m.org = $1 AND m.namespace = ANY($2::text[])))"
+)
+USER_ENQUEUED_AFTER = (
+    "SELECT count(*) FROM loom.jobs j WHERE j.org = $1 AND j.created_at > $3 AND j.id IN ("
+    "SELECT u.job_id FROM loom.job_users u WHERE u.org = $1 AND u.user_id = $2 "
+    "UNION SELECT m.job_id FROM loom.job_memories m WHERE m.org = $1 AND m.user_id = $2)"
 )
 
 
@@ -684,7 +710,17 @@ async def scrub_memory(conn: Any, org: str, namespace: str, memory_id: UUID) -> 
     """Redaction: the memory's content scrubbed from every job naming it, in `conn`'s
     transaction, each token raised. Returns the leases their runs may still send the old
     text under."""
-    rows = await conn.fetch(_SCRUB_MEMORY, org, namespace, memory_id, str(memory_id))
+    return await scrub_memories(conn, org, [(namespace, memory_id)])
+
+
+async def scrub_memories(conn: Any, org: str, pairs: Sequence[tuple[str, UUID]]) -> list[float]:
+    """`scrub_memory` for many (namespace, memory id) pairs in one statement: each job
+    naming any of them locked once and scrubbed of all of them. Returns the leases."""
+    if not pairs:
+        return []
+    rows = await conn.fetch(
+        _SCRUB_MEMORIES, org, [ns for ns, _ in pairs], [mid for _, mid in pairs]
+    )
     return [float(r["left_s"]) for r in rows if r["left_s"] is not None]
 
 

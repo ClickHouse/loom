@@ -352,6 +352,10 @@
               "body",
               "options"
             ],
+            "catch_up": [
+              "body",
+              "options"
+            ],
             "changed_paths": [
               "body",
               "options"
@@ -2637,6 +2641,17 @@
           "pr_number",
           "repo_group",
           "include_lessons"
+        ],
+        "catch_up": [
+          "path",
+          "prefix",
+          "symbol",
+          "repo",
+          "since",
+          "until",
+          "remember",
+          "limit",
+          "namespace"
         ],
         "context_pack": [
           "pr_number",

@@ -46,7 +46,7 @@ from server.memory.api.models_context import (
 from server.memory.api.models_lifecycle import MemoryStackInput
 from server.memory.api.models_procedure import ProcedureMatchInput
 from server.memory.api.models_profile import ProfileRenderInput
-from server.memory.api.models_search import MemorySearchInput
+from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.api.models_working_memory import WorkingMemoryRenderInput
 from server.memory.app.instruction_hide import drop_stated
@@ -91,6 +91,7 @@ from server.memory.domain.context_layout import (
 )
 from server.memory.domain.cut_mark import rest_call
 from server.memory.domain.decision_statement import memory_value, states_reason
+from server.memory.domain.entity_identity import hidden_name_line
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.evidence_pack import (
     EvidenceItem,
@@ -1510,7 +1511,7 @@ async def _pack_memories(st: _PackState) -> None:
     with scope:
         out = await handle_memory_search(search_input)
     found = list(out.results or [])
-    taken_up_found = list(getattr(out, "taken_up_results", None) or [])
+    taken_up_found = list(out.taken_up_results)
     if input.mode == "startup":
         # An undecided memory answers queries, never the primer.
         found = _decided_only(found)
@@ -1538,64 +1539,85 @@ async def _pack_memories(st: _PackState) -> None:
     # a deadline that stops this section leaves the taken-up one out with it.
     if taken := _without_transcript_rows(taken_up_found):
         _put_taken_up(st, taken, out)
-    if hits:
-        section = _MemoryLines(input.namespace)
-        for h in hits:
-            ns = h.namespace or input.namespace
-            source = getattr(h, "source", "fact") or "fact"
-            resource = getattr(h, "source_resource_id", "") or ""
-            # A governed definition is its own group, so the per-group cap never moves one
-            # below another row.
-            group = (
-                f"governed:{h.memory_key}"
-                if getattr(h, "governed", None)
-                else resource or f"{source}:{ns}"
-            )
-            item = _hit_evidence(
-                h,
-                input.namespace,
-                group=group,
-                score=float(getattr(h, "rank_score", 0.0) or 0.0),
-                author=_hit_author(actors, input, h, label=_writer_label),
-                changed_in=session_change.changed_in(tags_of[id(h)]),
-            )
-            section.add(item, h)
-        packed = pack_evidence(
-            section.with_other_claims(),
-            char_budget=_section_budget(
-                input,
-                "memories",
-                default_section_tokens.get("memories", 300),
-            ),
-            # Keep relevance (rank) order in the packed block; the event
-            # date rides each line as a label, not as a sort key.
+    _put_memories(st, out, hits, actors, tags_of)
+
+
+def _put_memories(
+    st: _PackState,
+    out: MemorySearchOutput,
+    hits: list[Any],
+    actors: _KeyWriters,
+    tags_of: dict[int, tuple[str, ...]],
+) -> None:
+    """The `memories` section: the search's hits as evidence lines within the section's
+    budget. The search's `identity` block prints nothing but one line for each name a
+    person marked not an entity: first in the section, inside its budget, or alone when
+    no hit is printed."""
+    input = st.input
+    hidden = "\n".join(
+        hidden_name_line(entry.asked, entry.namespace, input.namespace)
+        for entry in out.identity or ()
+        if entry.hidden
+    )
+    if not hits:
+        st.put("memories", hidden)  # the lines alone: an empty body puts no section
+        return
+    section = _MemoryLines(input.namespace)
+    for h in hits:
+        ns = h.namespace or input.namespace
+        source = getattr(h, "source", "fact") or "fact"
+        resource = getattr(h, "source_resource_id", "") or ""
+        # A governed definition is its own group, so the per-group cap never moves one
+        # below another row.
+        group = (
+            f"governed:{h.memory_key}"
+            if getattr(h, "governed", None)
+            else resource or f"{source}:{ns}"
         )
-        # The citations of the hits printed: another definition's line is no hit.
-        hit_of = section.hit_of
-        cited = [c for c in packed.citations if c in hit_of]
-        st.put(
-            "memories",
-            packed.rendered,
-            citations=packed.citations,
-            # see _pack_decisions_from_hits: an abstaining search shows no answer
-            rows=None if out.abstain else [section.row_of[c] for c in packed.citations],
-            # Two rows of one key share a citation and one is printed: the receipt names
-            # that one, at its own version.
-            receipts=[section.receipt_of[id(item)] for item in packed.kept],
-            guidance=[item.use_guidance for item in packed.kept],
-            source_count=packed.source_count,
-            extra_meta={
-                "evidence_groups": packed.groups,
-                "evidence_truncated": packed.truncated,
-                "abstain": out.abstain,
-                "abstain_reason": out.abstain_reason,
-                "retrieval_confidence": out.retrieval_confidence,
-                "retrieval_risk": out.retrieval_risk,
-                "route_agreement": out.route_agreement,
-                **_session_changes([(c, hit_of[c], tags_of[id(hit_of[c])]) for c in cited]),
-                **_code_places([(c, hit_of[c]) for c in cited], input.namespace),
-            },
+        item = _hit_evidence(
+            h,
+            input.namespace,
+            group=group,
+            score=float(getattr(h, "rank_score", 0.0) or 0.0),
+            author=_hit_author(actors, input, h, label=_writer_label),
+            changed_in=session_change.changed_in(tags_of[id(h)]),
         )
+        section.add(item, h)
+    room = _section_budget(input, "memories", st.default_section_tokens.get("memories", 300))
+    if hidden:
+        room -= len(hidden) + 1  # the lines and their newline lead the section
+    packed = pack_evidence(
+        section.with_other_claims(),
+        char_budget=room,
+        # Keep relevance (rank) order in the packed block; the event
+        # date rides each line as a label, not as a sort key.
+    )
+    # The citations of the hits printed: another definition's line is no hit.
+    hit_of = section.hit_of
+    cited = [c for c in packed.citations if c in hit_of]
+    st.put(
+        "memories",
+        "\n".join(part for part in (hidden, packed.rendered) if part),
+        citations=packed.citations,
+        # see _pack_decisions_from_hits: an abstaining search shows no answer
+        rows=None if out.abstain else [section.row_of[c] for c in packed.citations],
+        # Two rows of one key share a citation and one is printed: the receipt names
+        # that one, at its own version.
+        receipts=[section.receipt_of[id(item)] for item in packed.kept],
+        guidance=[item.use_guidance for item in packed.kept],
+        source_count=packed.source_count,
+        extra_meta={
+            "evidence_groups": packed.groups,
+            "evidence_truncated": packed.truncated,
+            "abstain": out.abstain,
+            "abstain_reason": out.abstain_reason,
+            "retrieval_confidence": out.retrieval_confidence,
+            "retrieval_risk": out.retrieval_risk,
+            "route_agreement": out.route_agreement,
+            **_session_changes([(c, hit_of[c], tags_of[id(hit_of[c])]) for c in cited]),
+            **_code_places([(c, hit_of[c]) for c in cited], input.namespace),
+        },
+    )
 
 
 @dataclass

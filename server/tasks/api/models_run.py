@@ -984,9 +984,11 @@ class RunStateView(BaseModel):
     # `working`, `waiting_on_person`, `stuck`, `unknown` (no live signal yet), or the
     # closed status.
     state: StateLabel
-    # Why: `permission`, `asked_in_session`, `no_live_signal`, `repeated_failure` (a check
-    # failed or errored `LOOM_RUN_STUCK_FAIL_STREAK` times in a row), `turn_ended`, `idle`,
-    # the closed status, or "" while working.
+    # Why: `question` (the run has an open question), `task_blocked` (the Loom task its
+    # `task_id` names is blocked on a person), `permission`, `asked_in_session`,
+    # `no_live_signal`, `repeated_failure` (a check failed or errored
+    # `LOOM_RUN_STUCK_FAIL_STREAK` times in a row), `turn_ended`, `idle`, the closed
+    # status, or "" while working.
     reason: str = ""
     # Since when the state holds, ISO UTC.
     state_since: str = ""
@@ -1067,7 +1069,8 @@ class RunGetOutput(BaseModel):
     decisions: list[DecisionRow] = Field(default_factory=list)
     # The run's live state and the state computed from it; null for an MCP session's run
     # and a curator's, which report none, and when the read fails (`run_get: state_failed`
-    # in `degraded`).
+    # in `degraded`). When what the run waits on cannot be read, the state is computed
+    # without it (`run_get: waits_failed`).
     state: RunStateView | None = None
     # True when the run is the caller's own: its principal is one of the caller's spellings.
     own: bool = False
@@ -1152,6 +1155,17 @@ class RunActiveInput(BaseModel):
     limit: int = Field(default=100, ge=1, le=500)
 
 
+class QuestionRef(BaseModel):
+    """An open question, by what `question.answer` needs to answer it."""
+
+    # The question's id.
+    question_id: str
+    # The question inbox it waits in.
+    inbox: str
+    # The namespace that owns the inbox, whose writers answer it.
+    namespace: str
+
+
 class ActiveRun(BaseModel):
     """One run `run.active` lists. Keys that are null are left off the wire."""
 
@@ -1195,6 +1209,9 @@ class ActiveRun(BaseModel):
     presence_only: bool = False
     # What the run reports changing; only with `with_intents`.
     intents: IntentSummary | None = None
+    # How many open questions the active run asked, wherever they wait: one routed with
+    # `to` into a namespace you do not read counts too; 0 for a closed run.
+    open_questions: int = 0
     # The run's user, as run.begin took it.
     user_id: str | None = None
     # The run's conversation, as run.begin took it.
@@ -1222,6 +1239,9 @@ class ActiveRun(BaseModel):
     pr_numbers: list[int] | None = None
     # Who sees the run; only on the caller's own runs.
     visible_to: list[VisibleTo] | None = None
+    # The run's oldest open question that waits in a namespace you read, to open and
+    # answer; absent when it has none there, and on a presence row.
+    oldest_question: QuestionRef | None = None
 
 
 # Why a repository's presence was not read for the caller (`RepoRead.cause`).
@@ -1390,10 +1410,11 @@ class RunRelianceItem(BaseModel):
     # The namespace that holds the item: the run's, or one the call named. Empty only
     # in an answer of a build that does not send it: the item is then the run's.
     namespace: str = ""
-    # `memory`, `document` or `skill`. A plain string: a reader of a stored value takes
-    # one it does not know.
+    # `memory`, `document`, `skill`, or `code_catch_up` (a catch-up position the request
+    # kept). A plain string: a reader of a stored value takes one it does not know.
     kind: str
-    # The memory key, the document's source URI, or the skill's name.
+    # The memory key, the document's source URI, the skill's name, or the catch-up scope
+    # (`prefix:src/`).
     key: str
     # One of the four states; `items` says what each means.
     state: RelianceState

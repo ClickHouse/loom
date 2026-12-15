@@ -19,8 +19,8 @@ import type { IdentityEntry } from "../api/facts";
 import { parseChTime } from "./chTime";
 import { ApiError } from "./errors";
 import { andList, shortDay } from "./format";
+import { actorName } from "./grantSubject";
 import { stewardName } from "./stewardship";
-import { actorName } from "./tasks";
 
 // ===== Limits =====
 

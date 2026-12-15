@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -27,12 +27,11 @@ from server.code.app.blame import handle_code_blame_range
 from server.code.app.common import (
     new_trace_run_id,
     require_code_intel,
-    resolve_code_identity,
     schedule_code_trace,
 )
 from server.code.app.index import gitrepo, mirrors
 from server.code.app.index.review_brief import row_kind
-from server.code.app.repo_scope import ReadableRepository, readable_repository
+from server.code.app.repo_scope import ReadableRepository, requested_repository
 from server.code.app.spans import code_span, set_code_span_attributes
 from server.code.app.symbol.lines_at import names_at_head
 from server.code.domain.index import blame_range as br
@@ -74,30 +73,38 @@ _BLAME_CAUSES = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class Horizon:
-    """Where the PR history begins: the blame window's start (the oldest merge's first
-    parent, or the merge itself when the mirror cannot name its parent) and when that
-    merge landed."""
+    """Where the PR history begins: its oldest merge, when that merge landed, and the
+    merge's first parent once the mirror has named it."""
 
-    from_sha: str
+    merge_sha: str
     merged_at: datetime
+    parent: str = ""
+
+    @property
+    def from_sha(self) -> str:
+        """The blame window's start: the oldest merge's first parent, or the merge itself
+        while the mirror cannot name its parent."""
+        return self.parent or self.merge_sha
 
 
+_HorizonKey = tuple[str, tuple[tuple[str, str], ...]]
 # Keyed by the org and the ledgers read, each (namespace, branch): a release-branch
 # namespace's horizon with the trunk's ledger is kept apart from the one without it, so a
 # caller who cannot read the trunk never gets the trunk's oldest merge. The oldest merge
 # moves only when a backfill reaches further back, so ten minutes is fresh enough; a
 # namespace with no ledger row is not kept, since the PR history ingest fills it later.
-_HORIZON: TtlCache[tuple[str, tuple[tuple[str, str], ...]], Horizon] = TtlCache(
-    600.0, name="code.why_horizon", maxsize=256
-)
+# The parent is added to the kept horizon once a mirror names it.
+_HORIZON: TtlCache[_HorizonKey, Horizon] = TtlCache(600.0, name="code.why_horizon", maxsize=256)
 
 
-async def ledger_horizon(repo: CodeRepo, org: str, target: ReadableRepository) -> Horizon | None:
-    """The PR history's horizon for `target`'s namespace, None when its ledger holds no
-    merge. A release-branch namespace's ledger holds its backports only, and its history
-    holds the trunk's from before the cut: the oldest merge of the two ledgers counts, the
-    trunk's when the caller may read it; an unread trunk grant is named in `degraded`. A
-    store failure raises."""
+async def _oldest_merge(
+    repo: CodeRepo, org: str, target: ReadableRepository
+) -> tuple[_HorizonKey, Horizon | None]:
+    """(the cache key, the kept or read horizon) of `target`'s namespace; None when its
+    ledger holds no merge. A release-branch namespace's ledger holds its backports only,
+    and its history holds the trunk's from before the cut: the oldest merge of the two
+    ledgers counts, the trunk's when the caller may read it; an unread trunk grant is
+    named in `degraded`. A store failure raises."""
     ns, trunk = target.namespace, target.repository.code_namespace
     reads = [(ns, str(target.cfg.git_branch or ""))]
     reach = await authz.row_reach(org, trunk, Role.VIEWER) if trunk != ns else False
@@ -108,25 +115,43 @@ async def ledger_horizon(repo: CodeRepo, org: str, target: ReadableRepository) -
         reads.append((trunk, str(trunk_cfg.git_branch or "") if trunk_cfg else ""))
     key = (org, tuple(reads))
     if (cached := _HORIZON.get(key)) is not None:
-        return cached
+        return key, cached
     with code_span("why.horizon"):
         rows = await asyncio.gather(*(repo.ledger_horizon_row(org, n, branch=b) for n, b in reads))
     found = [r for r in rows if r]
     if not found:
-        return None
+        return key, None
     oldest = min(found, key=lambda r: r["merged_at"])
-    merge = oldest["merge_sha"]
+    horizon = Horizon(oldest["merge_sha"], oldest["merged_at"])
+    _HORIZON.put(key, horizon)
+    return key, horizon
+
+
+async def ledger_start(repo: CodeRepo, org: str, target: ReadableRepository) -> datetime | None:
+    """When the PR history's oldest merge for `target`'s namespace landed, None when its
+    ledger holds no merge; the mirror is not read. A store failure raises."""
+    _, horizon = await _oldest_merge(repo, org, target)
+    return horizon.merged_at if horizon else None
+
+
+async def ledger_horizon(repo: CodeRepo, org: str, target: ReadableRepository) -> Horizon | None:
+    """The PR history's horizon for `target`'s namespace (`_oldest_merge`), with the
+    oldest merge's first parent when the mirror names it; None when the ledger holds no
+    merge. A store failure raises."""
+    key, horizon = await _oldest_merge(repo, org, target)
+    if horizon is None or horizon.parent:
+        return horizon
     git_dir, gap = await mirrors.history_dir(target.cfg, op=_OP)
-    parent = ""
-    if git_dir and not gap:
-        try:
-            parent = await gitrepo.resolve_commit(git_dir, f"{merge}^1")
-        except ValueError as e:
-            # a root commit, or a merge the mirror does not hold
-            logger.info("code.why: the horizon's parent did not resolve: %s", e)
-    horizon = Horizon(parent or merge, oldest["merged_at"])
-    if parent:
-        _HORIZON.put(key, horizon)
+    if not git_dir or gap:
+        return horizon
+    try:
+        parent = await gitrepo.resolve_commit(git_dir, f"{horizon.merge_sha}^1")
+    except ValueError as e:
+        # a root commit, or a merge the mirror does not hold
+        logger.info("code.why: the horizon's parent did not resolve: %s", e)
+        return horizon
+    horizon = replace(horizon, parent=parent)
+    _HORIZON.put(key, horizon)
     return horizon
 
 
@@ -135,12 +160,8 @@ async def handle_code_why(input: Any) -> CodeWhyOutput:
     started = time.monotonic()
     if input.end_line < input.start_line:
         raise ValidationError("end_line must not be below start_line")
-    org = input.org or settings.code_org
-    named = input.named_namespace
-    if not input.repo and not named:
-        org, named = resolve_code_identity(input.org, input.namespace)
     path = input.path.strip().lstrip("/")
-    target = await readable_repository(org, repo=input.repo, namespace=named)
+    org, target = await requested_repository(input)
     if target is None:
         # Nothing about the repository: an unknown one and one the caller cannot read
         # answer alike.

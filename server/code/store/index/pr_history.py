@@ -166,6 +166,70 @@ class PrHistoryMixin(CodeRepoBase):
             return None
         return {"merge_sha": _hex(row.get("merge_sha")), "merged_at": row["merged_at"]}
 
+    async def prs_merged_after(
+        self,
+        org: str,
+        ns: str,
+        *,
+        paths: Sequence[str],
+        dirs: Sequence[str],
+        since_at: datetime,
+        since_pr: int,
+        until_at: datetime | None,
+        branch: str,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """The merged PRs after the position `(since_at, since_pr)` that touched one of
+        `paths` or a file under one of `dirs` (each ending in `/`, or '' for every file),
+        merged up to `until_at` (None: the indexed head) into `branch` ('' for any),
+        oldest first by `(merged_at, pr_number)`, at most `limit`: `pr_number`, `title`,
+        `author`, `merged_at` and `scope_files`, the PR's files inside the scope. The pair
+        decides the order and the start, so two PRs merged in one second are never split
+        by a page that ends between them. Only the files inside the scope are read back,
+        never the whole list, and only the arms the scope names are rendered: a read of
+        `paths` alone is one the `files` bloom index prunes."""
+        keep: list[str] = []  # of one file `f`
+        touched: list[str] = []  # of the row's `files`
+        if paths:
+            keep.append("has({paths:Array(String)}, f)")
+            touched.append("hasAny(files, {paths:Array(String)})")
+        if dirs:
+            under = "arrayExists(d -> startsWith(f, d), {dirs:Array(String)})"
+            keep.append(under)
+            touched.append(f"arrayExists(f -> {under}, files)")
+        if not touched:
+            return []
+        params: dict[str, Any] = {
+            "org": org,
+            "ns": ns,
+            "paths": list(paths),
+            "dirs": list(dirs),
+            "since_at": since_at,
+            "since_pr": int(since_pr),
+            "branch": branch,
+            "lim": max(1, int(limit)),
+        }
+        until = ""
+        if until_at is not None:
+            until, params["until_at"] = "AND merged_at <= {until_at:DateTime}", until_at
+        return await self._ch.query_all(
+            f"""
+            SELECT pr_number, title, author, merged_at,
+                   arrayFilter(f -> {" OR ".join(keep)}, files) AS scope_files
+            FROM loom.code_pr_history FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
+              AND merged_at >= {{since_at:DateTime}}
+              AND (merged_at, pr_number) > ({{since_at:DateTime}}, {{since_pr:UInt32}})
+              {until}
+              AND ({" OR ".join(touched)})
+              {_head_bound()}
+              {_branch_predicate(branch)}
+            ORDER BY merged_at ASC, pr_number ASC
+            LIMIT {{lim:UInt32}}
+            """,
+            params,
+        )
+
     async def newest_merge_among(self, org: str, ns: str, shas: list[str]) -> int:
         """The merge time (unix seconds) of the newest live ledger row whose merge commit
         is one of `shas`, 0 when the ledger names none of them: where a head whose

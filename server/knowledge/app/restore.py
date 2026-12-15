@@ -43,11 +43,13 @@ from server.knowledge.app import (
     chunk_writes,
     document_effects,
     document_gate,
+    document_removals,
     document_rules,
     source_claims,
 )
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
+from server.knowledge.domain.removals import privacy_removal, record_doc_id
 from server.knowledge.store import blobs
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
@@ -134,6 +136,9 @@ async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestor
     # Under the Postgres authority the document's head answers for the delete instead.
     with own_write_reads():
         doc = await documents_repo.get_one(org, ns, uri, include_superseded=True, own_write=True)
+        # Before `not_found`: a purged document has no row left.
+        if (purged := await _purged_answer(org, ns, uri, doc)) is not None:
+            return purged
         if doc is None:
             return KnowledgeRestoreOutput(restored=False, reason="not_found")
         if doc.superseded_at is None:
@@ -160,6 +165,33 @@ async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestor
             raise
 
 
+async def _purged_answer(
+    org: str, namespace: str, source_uri: str, doc: DocumentRow | None
+) -> KnowledgeRestoreOutput | None:
+    """`purged` when the address's document was removed for privacy, else None. A live
+    head never answers it. The removal must name the deleted row's doc_id; with no row
+    left, any privacy removal of the address answers. A removal a legal hold deferred
+    answers nothing: its document restores as any deleted one."""
+    if doc is not None and doc.superseded_at is None:
+        return None
+    records = (await document_removals.removed_records_of(org, namespace, [source_uri])).get(
+        source_uri, []
+    )
+    removal = privacy_removal(records, None if doc is None else record_doc_id(doc.doc_id))
+    if removal is None:
+        return None
+    # Validated: a privacy record's cause is one of the causes the answer names.
+    return KnowledgeRestoreOutput.model_validate(
+        {
+            "restored": False,
+            "reason": "purged",
+            "purge_cause": removal.cause,
+            "purged_at": removal.changed_at,
+            "doc_id": removal.doc_id,
+        }
+    )
+
+
 async def _claimed(doc: DocumentRow, at: datetime, call: _Call) -> KnowledgeRestoreOutput:
     """The restore under the source's claim, from the re-read to the write back; `at` is
     the delete's time on the retired row."""
@@ -181,6 +213,9 @@ async def _claimed(doc: DocumentRow, at: datetime, call: _Call) -> KnowledgeRest
         current = await documents_repo.get_one(
             org, ns, uri, include_superseded=True, own_write=True
         )
+        # A privacy removal recorded since the first check: nothing is written.
+        if (purged := await _purged_answer(org, ns, uri, current)) is not None:
+            return purged
         if current is None or current.version != doc.version:
             raise PreconditionFailedError(
                 "the document changed while it was restored; call knowledge.restore again"

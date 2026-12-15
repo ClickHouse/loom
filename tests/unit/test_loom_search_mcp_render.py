@@ -1249,3 +1249,82 @@ def test_a_meeting_hit_names_its_turns_under_one_legend() -> None:
         f"  - [zoom://abc date=2026-11-04 speaker=Ben,Ana at=00:20Z offset=12:34] Weekly sync "
         f"({link}, 2026-11-03) Ben: drop the cache"
     ) in text.splitlines()
+
+
+def _identity_text(block: list[Any], hits: list[Any] | None = None) -> str:
+    """The loom_search text of a memory section with the identity block `block`."""
+    from server.memory.api.models_search import MemorySearchOutput
+    from server.transport.mcp_tools import search_answer
+
+    memory = MemorySearchOutput(
+        results=hits or [], embedding_model="test", identity=block or None
+    ).model_dump()
+    payload = {"memory": memory, "knowledge": {}, "profile": {}, "conversations": {}}
+    return search_answer(payload, {"query": "todo"}, "team", "")["content"][0]["text"]
+
+
+def _entry(asked: str, *, namespace: str | None = None, hidden: bool = False) -> Any:
+    from server.memory.api.models_identity import IdentityDecisionRef, IdentityEntry
+
+    if hidden:
+        ref = IdentityDecisionRef(
+            decision_id="d1",
+            decision="not_entity",
+            actor="human:ana",
+            decided_at=datetime(2026, 12, 1, tzinfo=UTC),
+        )
+        return IdentityEntry(
+            asked=asked,
+            namespace=namespace,
+            display_name=asked,
+            members_used=[asked],
+            members_total=1,
+            hidden=True,
+            decision=ref,
+        )
+    return IdentityEntry(
+        asked=asked,
+        namespace=namespace,
+        display_name="thomas",
+        members_used=[asked, "thomas"],
+        members_total=2,
+    )
+
+
+def test_a_hidden_name_prints_one_line_and_a_widened_name_none() -> None:
+    """The `identity` block prints nothing but one line for each name a person marked not
+    an entity, after the counts, whether or not a memory hit is printed."""
+    from server.memory.api.models_search import _MemorySearchHit
+
+    count = "loom_search 'todo': 0 memory, 0 profile, 0 knowledge, 0 conversation hits."
+    hidden = "('todo' is marked not an entity in this namespace)"
+    text = _identity_text([_entry("todo", hidden=True), _entry("tom")])
+    assert text.splitlines() == [count, hidden]
+    hit = _MemorySearchHit(
+        memory_key="list",
+        memory_type="semantic",
+        content_excerpt="Ship the list.",
+        distance=0.2,
+        similarity=0.8,
+    )
+    lines = _identity_text([_entry("tom"), _entry("todo", hidden=True)], [hit]).splitlines()
+    assert lines[1] == hidden and lines.count(hidden) == 1
+    assert "  - [list] (ns=-) Ship the list." in lines
+    # a widened name alone prints nothing: the text is the one of no block
+    assert _identity_text([_entry("tom")], [hit]) == _identity_text([], [hit])
+
+
+def test_a_hidden_name_of_another_namespace_names_it() -> None:
+    """Over several namespaces each entry names its own: the addressed one is "this
+    namespace", another is named."""
+    lines = _identity_text(
+        [
+            _entry("todo", namespace="team", hidden=True),
+            _entry("tom", namespace="team"),
+            _entry("todo", namespace="alice", hidden=True),
+        ]
+    ).splitlines()
+    assert lines[1:] == [
+        "('todo' is marked not an entity in this namespace)",
+        "('todo' is marked not an entity in namespace alice)",
+    ]
