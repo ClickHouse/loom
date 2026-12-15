@@ -375,10 +375,11 @@ def test_a_run_that_resolves_no_server_is_not_refused(
 ) -> None:
     """Fails when the placeholder check runs outside `connect`: a dry run of a file
     resolves no server and sends nothing, whatever its `--server-url` holds."""
-    (home / "session.jsonl").write_text("")
-    argv = ["ingest-transcript", "--file", "session.jsonl", "--dry-run", "--namespace", "docs"]
-    assert _exit_code([*argv, *_PLACEHOLDER]) != 2
-    assert "placeholder" not in capsys.readouterr().err
+    (home / "chat.md").write_text("# user\nhello\n")
+    argv = ["ingest-transcript", "--file", "chat.md", "--dry-run", "--namespace", "docs"]
+    assert _exit_code([*argv, *_PLACEHOLDER]) == 0
+    out = capsys.readouterr()
+    assert "would ingest 1 turns" in out.out and "placeholder" not in out.err
 
 
 # ---- the server a printed command of the SDK reaches --------------------------------
@@ -387,12 +388,18 @@ _FLAG, _ENV = "https://flag.example", "https://env.example"
 _SESSION, _CONFIG = "https://session.example", "https://config.example"
 _AGENT = {"LOOM_CLIENT_ID": "ci", "LOOM_WORKLOAD_TOKEN": "proof"}
 _PERSON = {"default": (_SESSION, "T1")}
-# Where a run finds its server: the options it is given, the environment, the config
-# file's `url`, whether `~/.loom/token` holds a token, the stored sessions, and the
-# server `connect` resolves.
+# Where a run finds its server: the options it is given, the environment, the `.env`
+# file of the working directory, the config file's `url`, whether `~/.loom/token` holds
+# a token, the stored sessions, and the server `connect` resolves.
 _STATES: dict[str, dict[str, Any]] = {
     "flag": {"argv": ["--server-url", f"{_FLAG}/"], "reached": _FLAG},
     "LOOM_BASE_URL": {"env": {"LOOM_BASE_URL": _ENV}, "sessions": _PERSON, "reached": _ENV},
+    "LOOM_BASE_URL in .env": {"dotenv": {"LOOM_BASE_URL": _ENV}, "reached": _ENV},
+    "LOOM_PROFILE in .env": {
+        "dotenv": {"LOOM_PROFILE": "work"},
+        "sessions": {"work": (_SESSION, "W1")},
+        "reached": _SESSION,
+    },
     "session": {"sessions": _PERSON, "config": _CONFIG, "reached": _SESSION},
     "LOOM_PROFILE": {
         "env": {"LOOM_PROFILE": "work"},
@@ -426,9 +433,34 @@ _STATES: dict[str, dict[str, Any]] = {
 }
 
 
+def _from_main(
+    argv: list[str], dotenv: dict[str, str], home: Path, monkeypatch: pytest.MonkeyPatch
+) -> argparse.Namespace:
+    """The arguments `app.main` hands the command of `loom <argv>`, run in a working
+    directory whose `.env` file holds `dotenv`: the file's keys are in the environment
+    by then."""
+    (home / ".env").write_text("".join(f"{name}={value}\n" for name, value in dotenv.items()))
+    # The loader writes os.environ itself. setenv first, so monkeypatch restores each
+    # name's state after the test, whatever the loader added.
+    for name in ("LOOM_ENV_FILE", *dotenv):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    handed: list[argparse.Namespace] = []
+
+    def run_parsed(args: argparse.Namespace) -> int:
+        handed.append(args)
+        return 0
+
+    monkeypatch.setattr(app, "run_parsed", run_parsed)
+    assert app.main(argv) == 0
+    assert {name: os.environ.get(name) for name in dotenv} == dotenv
+    return handed[0]
+
+
 def _run(state: dict[str, Any], home: Path, monkeypatch: pytest.MonkeyPatch) -> argparse.Namespace:
     """The arguments of a `loom knowledge source list` run in `state`, once `connect`
-    resolved its server."""
+    resolved its server. A state with a `.env` file enters through `app.main`, which
+    loads it."""
     for name, value in state.get("env", {}).items():
         monkeypatch.setenv(name, value)
     if state.get("config"):
@@ -437,10 +469,21 @@ def _run(state: dict[str, Any], home: Path, monkeypatch: pytest.MonkeyPatch) -> 
         (home / ".loom" / "token").write_text("file.tok\n")
     if state.get("sessions"):
         sign_in(home, **state["sessions"])
-    args = server_parser().parse_args([*_LIST, *state.get("argv", [])])
+    argv = [*_LIST, *state.get("argv", [])]
+    if "dotenv" in state:
+        args = _from_main(argv, state["dotenv"], home, monkeypatch)
+    else:
+        args = server_parser().parse_args(argv)
     _client.connect(args)
     assert args.server_url == state["reached"]
     return args
+
+
+def _back_in_the_shell(state: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """The environment a printed command is run in: the shell's, which holds none of
+    the keys the run read from the `.env` file."""
+    for name in state.get("dotenv", {}):
+        monkeypatch.delenv(name)
 
 
 def _sdk_lines(args: argparse.Namespace, capsys: pytest.CaptureFixture[str]) -> list[str]:
@@ -471,10 +514,11 @@ def test_a_printed_sdk_command_reaches_the_server_its_run_reached(
 ) -> None:
     """Fails when a `loom call` or `loom proposals` line, run as printed in the shell
     of its run, calls another server than that run did: one the run read from the
-    config file, which a command of the SDK does not read, or for an agent the server
-    of a person's stored session."""
+    config file or from the `.env` file, neither of which a command of the SDK reads,
+    or for an agent the server of a person's stored session."""
     args = _run(_STATES[state], home, monkeypatch)
     lines = _sdk_lines(args, capsys)
+    _back_in_the_shell(_STATES[state], monkeypatch)
     assert len(lines) == 3
     for line in lines:
         assert _sdk_reaches(line) == args.server_url, line
@@ -487,10 +531,12 @@ def test_a_printed_loom_login_signs_in_at_the_server_its_run_reached(
 ) -> None:
     """Fails when the `loom login` of a sign-in hint, run as printed, signs in at
     another server than the run reached: `loom login` given no `--server` reads
-    `LOOM_BASE_URL` and the default, never a stored session or the config file. Fails
-    too when the hint carries `--org`, or drops the `--profile` the run was given."""
+    `LOOM_BASE_URL` and the default, never a stored session, the config file or the
+    `.env` file. Fails too when the hint carries `--org`, or drops the `--profile` the
+    run was given."""
     args = _run(_STATES[state], home, monkeypatch)
     hint = _client.not_signed_in(args)
+    _back_in_the_shell(_STATES[state], monkeypatch)
     org, server, profile = session_of(hint.split("`")[1])
     at = server or os.environ.get("LOOM_BASE_URL") or credentials.DEFAULT_SERVER
     assert at.rstrip("/") == args.server_url, hint

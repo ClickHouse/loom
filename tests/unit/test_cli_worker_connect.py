@@ -101,6 +101,31 @@ def test_the_command_prints_each_connect_address_and_starts_nothing(
     assert out.err.splitlines() == [f"more: --after-json {shlex.quote(json.dumps(cursor))}"]
 
 
+@pytest.mark.parametrize(
+    ("server", "address"),
+    [
+        ("https://robot:s3cret@loom.example/", "https://loom.example/library"),
+        ("https://robot:s3cret@loom.example/base?key=word", "https://loom.example/library"),
+        # An address that cannot be shown: the answer's relative address alone.
+        ("https://loom.example/@team", "/library"),
+    ],
+)
+def test_a_connect_address_holds_no_credential_of_the_server_address(
+    posted: Any, capsys: pytest.CaptureFixture[str], server: str, address: str
+) -> None:
+    """Fails when the address a person opens is joined to the server address as given:
+    its `user:password@` or query reaches the terminal and whatever reads the output.
+    The request still goes to the address as given."""
+    posted.answer = {"status": "ok", "profiles": [_profile("a1")]}
+    assert _run(["--server-url", server]) == 0
+    assert posted[0]["base"] == server
+    out = capsys.readouterr()
+    assert out.out.splitlines() == [
+        f"{WORKER}\t{_digest('a1')}\tnot connected\t{address}?namespace=docs&sources=open"
+    ]
+    assert not any(mark in out.out + out.err for mark in ("robot", "s3cret", "key=word", "@team"))
+
+
 def test_a_page_with_no_such_profile_says_so(
     posted: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:

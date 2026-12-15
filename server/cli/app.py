@@ -10,6 +10,7 @@ import sys
 from typing import Any
 
 from server.cli._apply import add_apply_flags
+from server.cli._client import shell_env
 from server.cli.access import _add_mint_token_parser, _add_revoke_token_parser, _cmd_claim_release
 from server.cli.authority_migrate import add_parser as _add_authority_parser
 from server.cli.cell import _add_cell_parser
@@ -373,6 +374,9 @@ def main(argv: list[str] | None = None) -> int:
         # Before the checkout's .env, which describes the server and would
         # otherwise override the user's own session (LOOM_API_KEY, LOOM_BASE_URL).
         return run_sdk_command(raw)
+    # Taken before the .env: a command this run prints is run in the shell, and one of
+    # the SDK reads none of the file's keys (`_client.sdk_words`).
+    shell = shell_env()
     if raw[:1] != ["lite"]:
         # Loom Lite's server reads its data directory's settings file (`server.cli.lite`),
         # never the start directory's.
@@ -385,4 +389,6 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     for _add_parsers in _SUBCOMMAND_BUILDERS:
         _add_parsers(sub)
-    return run_parsed(parser.parse_args(argv))
+    args = parser.parse_args(argv)
+    args.shell_env = shell
+    return run_parsed(args)

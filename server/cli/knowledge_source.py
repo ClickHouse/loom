@@ -58,6 +58,7 @@ from server.cli._client import (
     printed_command,
     refused_for_agent,
     sdk_words,
+    server_shown,
     session_words,
     typed_command,
 )
@@ -1366,8 +1367,9 @@ def _cmd_worker_disconnect(args: argparse.Namespace) -> int:
 def _show_connect(args: argparse.Namespace, out: dict[str, Any]) -> None:
     """One line on standard output for each profile of the page a person authorizes: the
     worker id, the profile digest, `connected` or `not connected`, and where to connect,
-    a relative address joined to the server URL, each kept on its line (`_one_line`);
-    then, on standard error, how to read on."""
+    a relative address joined to the server URL as a line shows it (`server_shown`), each
+    kept on its line (`_one_line`); then, on standard error, how to read on. A server URL
+    that cannot be shown leaves the relative address as answered."""
     if out.get("status") != "ok":
         return
     profiles = [
@@ -1380,7 +1382,10 @@ def _show_connect(args: argparse.Namespace, out: dict[str, Any]) -> None:
             profile.get("worker_id"),
             profile.get("profile_digest"),
             "connected" if profile.get("account_linked") is True else "not connected",
-            urljoin(args.server_url.rstrip("/") + "/", str(profile.get("connect_url") or "")),
+            urljoin(
+                server_shown(args.server_url).rstrip("/") + "/",
+                str(profile.get("connect_url") or ""),
+            ),
         )
         print("\t".join(_one_line(str(field)) for field in fields))
     if not profiles:

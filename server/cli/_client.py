@@ -532,14 +532,15 @@ def print_notes(*answers: object) -> None:
 # config file is not printed where the printed command reads it again: run next in the
 # same shell, a command of this package that calls `connect` reads all three, and
 # `loom install`, `loom init` and `loom doctor` read the environment and the config
-# file. A command of the SDK (`loom call`, `loom proposals`) reads the environment and
-# the stored session and no config file, and `loom login` reads the environment alone,
-# so a printed one names the server its run reached when it would resolve another
-# (`sdk_words`, `login_words`). A token is never printed, and a printed command resolves
-# its token as any run does: none carries `--token` but a `loom install` line, which
-# holds `TOKEN_PLACEHOLDER` for it. The rules are `loom.cli_output`'s, and the address
-# rule `loom._address`'s, written here because this package installs without the SDK; a
-# test holds the two equal.
+# file. A command of the SDK (`loom call`, `loom proposals`) reads the shell's
+# environment and the stored session, and `loom login` the shell's environment alone:
+# neither reads the config file, or the `.env` file `loom` loads into the environment
+# of a command of this package. So a printed one names the server its run reached when
+# it would resolve another (`sdk_words`, `login_words`). A token is never printed, and a
+# printed command resolves its token as any run does: none carries `--token` but a
+# `loom install` line, which holds `TOKEN_PLACEHOLDER` for it. The rules are
+# `loom.cli_output`'s, and the address rule `loom._address`'s, written here because
+# this package installs without the SDK; a test holds the two equal.
 
 # The options a printed command of this package repeats, with the name each has on the
 # parsed arguments.
@@ -554,6 +555,8 @@ SDK_SERVER_OPTIONS: Final = SDK_OPTIONS[1:]
 # spellings, and the names a command's parsed arguments hold a server under.
 _SERVER_FLAGS = ("--server-url", "--server", "--base-url")
 _SERVER_NAMES = ("server_url", "base_url")
+# The variables a command of the SDK given no server option resolves its server from.
+_SDK_ENV = ("LOOM_BASE_URL", "LOOM_PROFILE")
 
 # What a printed command holds in place of a server address that cannot be shown. No
 # client takes it as an address, so the command sends no request until the reader
@@ -641,14 +644,27 @@ def session_words(args: object, options: Sequence[tuple[str, str]] = OWN_OPTIONS
     return _words(args, options, None)
 
 
-def _sdk_server(*, session: bool) -> str:
-    """The server a command of the SDK given no server option resolves in this shell:
-    `LOOM_BASE_URL` when it holds any value, then with `session` the server the profile
-    `LOOM_PROFILE` (else `default`) signed in to, for an agent too, then the default.
-    `loom login` reads no stored session."""
-    from_env = os.environ.get("LOOM_BASE_URL")
+def shell_env() -> dict[str, str]:
+    """The variables a command of the SDK resolves its server from, as the environment
+    holds them now. `loom` takes them before it loads the `.env` file and keeps them on
+    the parsed arguments as `shell_env`: a printed command is run in the shell, which
+    holds none of that file's keys."""
+    return {name: os.environ[name] for name in _SDK_ENV if name in os.environ}
+
+
+def _sdk_server(args: object, *, session: bool) -> str:
+    """The server a command of the SDK given no server option resolves in the shell of
+    this run: `LOOM_BASE_URL` when it holds any value, then with `session` the server
+    the profile `LOOM_PROFILE` (else `default`) signed in to, for an agent too, then the
+    default. `loom login` reads no stored session. The two variables are read as the
+    shell holds them (`args.shell_env`); arguments that hold none read the environment."""
+    held = getattr(args, "shell_env", None)
+    env: Mapping[str, str] = os.environ if held is None else held
+    from_env = env.get("LOOM_BASE_URL")
     sessions = None if from_env or not session else _sessions()
-    signed_in = sessions.signed_in_server() if sessions is not None else None
+    # The profile the SDK reads a session of, by the shell's value.
+    profile = env.get("LOOM_PROFILE", "").strip() or "default"
+    signed_in = sessions.signed_in_server(profile) if sessions is not None else None
     return str(from_env or signed_in or DEFAULT_BASE_URL).rstrip("/")
 
 
@@ -659,15 +675,15 @@ def _reached(args: object, *, session: bool) -> str | None:
     if not hasattr(args, "server_url_given") or getattr(args, "server_url_given", None):
         return None
     reached = str(getattr(args, "server_url", None) or "").rstrip("/")
-    return reached if reached and reached != _sdk_server(session=session) else None
+    return reached if reached and reached != _sdk_server(args, session=session) else None
 
 
 def sdk_words(args: object, options: Sequence[tuple[str, str]] = SDK_OPTIONS) -> list[str]:
     """`session_words` for a printed `loom call` or `loom proposals`. A run given neither
     `--server-url` nor `--profile` also names the server `connect` resolved when that
-    command, given no `--server`, resolves another: it reads `LOOM_BASE_URL`, the stored
-    session and the default, and no config file. A run given `--profile` names the
-    profile, whose session names its server."""
+    command, given no `--server`, resolves another: it reads the shell's `LOOM_BASE_URL`,
+    the stored session and the default, and neither the config file nor the `.env` file.
+    A run given `--profile` names the profile, whose session names its server."""
     if getattr(args, "profile", None):
         return session_words(args, options)
     return _words(args, options, _reached(args, session=True))
@@ -676,8 +692,8 @@ def sdk_words(args: object, options: Sequence[tuple[str, str]] = SDK_OPTIONS) ->
 def login_words(args: object) -> list[str]:
     """`session_words` for a printed `loom login`: `--server` and `--profile`, never
     `--org`. A run given no `--server-url` also names the server `connect` resolved when
-    a `loom login` given no `--server` signs in elsewhere: it reads `LOOM_BASE_URL` and
-    the default, and neither a stored session nor the config file."""
+    a `loom login` given no `--server` signs in elsewhere: it reads the shell's
+    `LOOM_BASE_URL` and the default, and no stored session, config file or `.env` file."""
     return _words(args, SDK_SERVER_OPTIONS, _reached(args, session=False))
 
 
