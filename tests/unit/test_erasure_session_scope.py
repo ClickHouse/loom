@@ -265,6 +265,40 @@ async def test_a_finished_session_saga_stops_fencing(tmp_path: Path) -> None:
     await refusals.check_clickhouse(ch, [_policy_row("s1")])
 
 
+@needs_clickhouse
+async def test_a_delete_of_the_session_reuses_no_checkpoint_the_apply_wrote(
+    tmp_path: Path,
+) -> None:
+    """The checkpoint of every step `loom restore-carry apply` writes before its receipt
+    stands for a run that deletes nothing, so a delete of the session does not take it as
+    its saga; an apply's checkpoint naming fewer steps, and a checkpoint of every step by
+    another actor, are sagas that still delete."""
+    ch = KeptCH(tmp_path, ddl("erasure_requests"))
+    applier = "process:cli:restore-carry/2026-01-09T12:00:00+00:00"
+
+    async def saga_row(erasure_id: str, actor: str, steps: list[str]) -> None:
+        await ch.execute(
+            "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, requester,"
+            " actor, status, steps_completed, requested_at) VALUES (toUUID({id:String}),"
+            " {org:String}, 'session', {v:String}, 'r', {actor:String}, 'in_progress',"
+            " {steps:Array(String)}, now())",
+            {"id": erasure_id, "org": ORG, "v": _scope(), "actor": actor, "steps": steps},
+        )
+
+    async def open_ids() -> set[str]:
+        rows = await erasure_ledger.open_session_sagas(ORG, NS, "s1", requester="r", ch=ch)
+        return {str(r["erasure_id"]) for r in rows}
+
+    carried = "00000000-0000-0000-0000-00000000000a"
+    await saga_row(carried, applier, STEP_NAMES)
+    assert await open_ids() == set()
+    fewer = "00000000-0000-0000-0000-00000000000b"
+    every = "00000000-0000-0000-0000-00000000000c"
+    await saga_row(fewer, applier, STEP_NAMES[:1])
+    await saga_row(every, "human:admin", STEP_NAMES)
+    assert await open_ids() == {fewer, every}
+
+
 class _PgLedger:
     """A Postgres connection whose ledger read lists the given unfinished erasures, as its
     statement would, and whose refusal table matches nothing."""

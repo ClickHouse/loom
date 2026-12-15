@@ -801,8 +801,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   before starting the deployment. The apply writes a checkpoint of every step before the
   receipt, and marks the receipt `carried`, so a run of the saga from that checkpoint, with
   no run begun since, as the recovery worker's once the deployment starts, writes the
-  completed row and runs no step. A restore of another backup replaces the checkpoint, and
-  the saga's runs there run every step. A checkpoint after the backup's end says the store is not
+  completed row and runs no step. A restore of a backup taken before the apply replaces the
+  checkpoint: the saga's runs there count the session again and run the steps its census
+  reopens. A delete of the session while the checkpoint is open opens a saga of its own. A checkpoint after the backup's end says the store is not
   that backup's copy, and a Lite copy of a stopped directory shows none. One an apply of
   the file completed is not counted. The dry run does not run the erasures, so it lists
   an entry a carried erasure removes as it would issue it; the apply runs the erasures

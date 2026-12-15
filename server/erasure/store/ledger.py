@@ -404,7 +404,13 @@ async def open_session_sagas(
     session and 3 of the requester's. Each row has `erasure_id`, `requester`, `state`,
     `namespace` and `session_id`. A session row older than 6 days is a straggler the TTL
     left (`LIVE_LEDGER`). Read with sequential consistency: the dedup must see a saga
-    another replica just registered."""
+    another replica just registered. Left out: the checkpoint of every step `loom
+    restore-carry apply` writes for a saga it completes with no step, whose run after its
+    receipt deletes nothing (`saga.complete_session_carried`): a delete of the session then
+    opens a saga of its own."""
+    from server.erasure.store.census import step_owners
+    from server.memory.domain.provenance import cli_actor
+
     ch = ch or _default_client()
     with sequential_reads():
         return await ch.query_all(
@@ -415,6 +421,8 @@ async def open_session_sagas(
             "WHERE org = {org:String} AND scope_type = 'session' AND " + LIVE_LEDGER + " "
             "AND status IN ('queued', 'in_progress', 'failed') "
             "AND NOT startsWith(failure_reason, {abandoned:String}) "
+            "AND NOT (status = 'in_progress' AND startsWith(actor, {applier:String}) "
+            "AND hasAll(steps_completed, {steps:Array(String)})) "
             "AND (requester = {req:String} "
             "OR (JSONExtractString(scope_value, 'namespace') = {ns:String} "
             "AND JSONExtractString(scope_value, 'session_id') = {sid:String})) "
@@ -425,6 +433,8 @@ async def open_session_sagas(
                 "sid": session_id,
                 "req": requester,
                 "abandoned": ABANDONED_REASON_PREFIX,
+                "applier": cli_actor("restore-carry") + "/",
+                "steps": sorted(step_owners("session")),
             },
         )
 

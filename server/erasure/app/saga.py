@@ -188,6 +188,9 @@ def input_from_ledger_row(row: Mapping[str, Any]) -> ErasureRequestInput:
 # The actor the recovery worker writes as: a process, no principal.
 RECOVERY_WORKER_ACTOR = "erasure-recovery-worker"
 
+# The steps that delete a session's rows, which a run after the apply's receipt runs none of.
+_SESSION_STEP_NAMES = frozenset(name for name, _ in SESSION_STEPS)
+
 # The first schema whose builds write a session saga's audit rows before its ledger rows,
 # failing the request, or the saga, when one is not written (`begin_erasure`,
 # `audit.receipt`).
@@ -581,7 +584,7 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
     # What the census tail counts if a step fails before `verify.residue`.
     census_scope = census_scope_type(input.scope_type)
     held = run.completed - erasure_census.steps_to_reopen(residue, census_scope)
-    if input.scope_type == "session" and not run.started and _every_step(held):
+    if input.scope_type == "session" and not run.started and _SESSION_STEP_NAMES <= held:
         # `complete_session_carried` checkpointed this saga as every step done, under the
         # apply's actor, then wrote the receipt it marks, and its completed row did not
         # land: the copy holds the saga's deletes and the turns written to the session
@@ -846,7 +849,7 @@ async def complete_session_carried(
     It is marked `carried`, and follows a checkpoint of every step under `row`'s actor,
     the apply's: when the completed row is not written, a run of the saga from that
     checkpoint writes it and runs no step (`run_saga`)."""
-    steps = sorted(name for name, _ in SESSION_STEPS)
+    steps = sorted(_SESSION_STEP_NAMES)
     await checkpoint(row=row, status="in_progress", steps_completed=steps, current_step=len(steps))
     requested = row["requested_at"]
     await _audit_completed(
@@ -890,11 +893,7 @@ async def _checkpoint_carried(row: RequestRow, verified_at: datetime) -> datetim
 
 
 def _carried_steps() -> list[str]:
-    return sorted([name for name, _ in SESSION_STEPS] + ["verify.residue"])
-
-
-def _every_step(completed: set[str]) -> bool:
-    return {name for name, _ in SESSION_STEPS} <= completed
+    return sorted([*_SESSION_STEP_NAMES, "verify.residue"])
 
 
 async def _forget_ledger_row(org: str, erasure_id: str) -> None:

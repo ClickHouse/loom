@@ -733,10 +733,10 @@ async def test_a_backup_between_a_session_census_and_its_receipt_keeps_the_turn_
         monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", insert)
         await asyncio.sleep(1.1)  # the apply's checkpoint, a whole second old
         left = await erasure_ledger.list_stuck_in_progress(**stuck, ch=store)
-        (backed_up,) = [r for r in left if str(r["id"]) == erasure_id]
+        (applied,) = [r for r in left if str(r["id"]) == erasure_id]
         result = recovery.RecoveryResult()
         async with saga.saga_session():
-            await recovery._resume_one(row=backed_up, cfg=recovery.RecoveryConfig(), result=result)
+            await recovery._resume_one(row=applied, cfg=recovery.RecoveryConfig(), result=result)
         # With no step: a run of them would fail on the kept turn its census counts, and the
         # next would delete it.
         assert result.completed == 1 and not result.errors, result
