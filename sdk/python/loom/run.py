@@ -125,6 +125,8 @@ def _version(value: Any) -> int:
 # deliberately absent — `run_id` on a read is a filter to the run's own rows.
 # Every call is labelled with the `X-Loom-Run-Id` header the server's ledger
 # reads, which is the only place an op whose input has no `run_id` takes a run from.
+# An `AmbientRun` stamps only the paths on its planes (`AMBIENT_PLANE_PREFIXES`), so
+# a brief save names the run of a `run_scope` alone.
 AMBIENT_WRITE_PATHS: frozenset[str] = frozenset(
     {
         "/v1/memory.set",
@@ -137,6 +139,7 @@ AMBIENT_WRITE_PATHS: frozenset[str] = frozenset(
         "/v1/observe.record",
         "/v1/working_memory.set",
         "/v1/working_memory.append",
+        "/v1/session.brief_save",
     }
 )
 # Only calls on these planes open the ambient run; a grants or namespace

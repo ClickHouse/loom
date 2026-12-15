@@ -102,6 +102,7 @@ PY_CLASSES = {
     "RunScope": "loom.run",
     "DeploymentClient": "loom.deployment",
     "CodeClient": "loom.code",
+    "BriefsClient": "loom.briefs",
 }
 # The sentences the pages quote, each printed by a surface as one literal.
 SURFACE_SENTENCES = (
