@@ -73,6 +73,9 @@ _CONFIG_BESIDE = (".d.ts", ".ts", ".js")
 # The endings a `typesVersions` target names a file by, which TypeScript tries as it is.
 # It tests the target as written, so one ending in `/` names none.
 _EXTENSIONS = (".json", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+# The path segments TypeScript rejects in an `exports` target after its leading `./`, and
+# in the part of the subpath a star or a folder key fills in.
+_UNEXPORTABLE = frozenset({".", "..", "node_modules"})
 
 
 def strip_jsonc(text: str) -> str:
@@ -285,7 +288,7 @@ def _extends_candidates(config: Path, spec: str, *, ranged: bool = True) -> list
     (`_unexported`). TypeScript reads the first that exists."""
     if spec.startswith(".") or os.path.isabs(spec):
         path = Path(os.path.normpath(os.path.join(config.parent, spec)))
-        return [path] if spec.endswith(".json") else [path, path.with_name(path.name + ".json")]
+        return [path] if spec.endswith(".json") else [path, Path(f"{path}.json")]
     name, subpath = _package_name(spec)
     candidates = []
     for parent in (config.parent, *config.parent.parents):
@@ -374,12 +377,12 @@ def _versioned(
 def _as_file(path: Path) -> list[Path]:
     """The files TypeScript's config lookup tries for `path` as a file (`loadModuleFromFile`):
     the path itself when it ends in `.json`, the `.json` file beside one ending in `.js`,
-    `.ts` or `.d.ts` (`_CONFIG_BESIDE`), and the path with `.json` added; never a path with
-    no such ending as it is."""
+    `.ts` or `.d.ts` (`_CONFIG_BESIDE`), and the path with `.json` added, `/.json` for the
+    root; never a path with no such ending as it is."""
     files = [path] if path.name.endswith(".json") else []
     if ending := next((e for e in _CONFIG_BESIDE if path.name.endswith(e)), ""):
         files.append(path.with_name(path.name.removesuffix(ending) + ".json"))
-    return [*files, path.with_name(path.name + ".json")]
+    return [*files, Path(f"{path}.json")]
 
 
 def _in_js_order(keys: Iterable[str]) -> list[str]:
@@ -465,18 +468,21 @@ def _exported(package: Path, subpath: str, exports: object, ranged: bool) -> lis
     order TypeScript tries them (`_targets`): a JSON target itself, and the `.json` file
     beside a `.js`, `.ts` or `.d.ts` one (`_CONFIG_BESIDE`), once the star of a pattern,
     or the end of a folder key's target (one ending in `/`), stands for the rest of the
-    subpath; a target of another kind names none. A key that names the subpath wins,
-    then the pattern or folder key with the longest part before the star, or the longest
-    folder key, a pattern before a folder key of that length (`_key_order`)."""
+    subpath; a target of another kind names none, nor does one TypeScript rejects, with a
+    segment of `_UNEXPORTABLE` after its `./` or in the part of the subpath it is filled
+    with. A key that names the subpath wins, even one that maps it to null, which names
+    none; then the pattern or folder key with the longest part before the star, or the
+    longest folder key, a pattern before a folder key of that length (`_key_order`)."""
     key = f"./{subpath}" if subpath else "."
     if not isinstance(exports, dict) or not any(str(k).startswith(".") for k in exports):
         exports = {".": exports}  # a target, or the conditions of the package's root
-    entry, star, rest = exports.get(key), None, ""
+    exact = key in exports and "*" not in key and not key.endswith("/")
+    entry, star, rest = exports.get(key) if exact else None, None, ""
     expanding = sorted(
         (str(k) for k in exports if str(k).count("*") == 1 or str(k).endswith("/")),
         key=_key_order,
     )
-    for pattern in expanding if entry is None else []:
+    for pattern in [] if exact else expanding:
         head, asterisk, tail = pattern.partition("*")
         if not asterisk and key.startswith(head):  # a folder key: its target, then the rest
             entry, rest = exports[pattern], key[len(head) :]
@@ -485,8 +491,13 @@ def _exported(package: Path, subpath: str, exports: object, ranged: bool) -> lis
         if asterisk and fits:
             entry, star = exports[pattern], key[len(head) : len(key) - len(tail)]
             break
+    if _UNEXPORTABLE.intersection((rest if star is None else star).split("/")):
+        return []
     configs = []
     for target in _targets(entry, ranged):
+        takes_rest = not rest or target.endswith("/")
+        if not takes_rest or _UNEXPORTABLE.intersection(target.split("/")[1:]):
+            continue
         target = target + rest if star is None else target.replace("*", star)
         if target.endswith(".json"):
             configs.append(target)
