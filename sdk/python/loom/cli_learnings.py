@@ -80,7 +80,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import shlex
 import sys
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from typing import Any, NamedTuple
@@ -373,11 +372,14 @@ async def _lookup(agent: Any, args: argparse.Namespace, statuses: Sequence[str])
     return _Found(None, full, answer)
 
 
-def _addressed(args: argparse.Namespace, action: str, candidate_id: object) -> list[str]:
-    """The words of `loom learnings <action>` on one candidate, with the session and the
-    producer this run named."""
+def _addressed(
+    args: argparse.Namespace, action: str, candidate_id: object, after: Sequence[str] = ()
+) -> str:
+    """`loom learnings <action>` on one candidate as one shell line, with the session
+    options and the producer this run named, then the words in `after`."""
     words = [*args.command.split(), action, str(candidate_id), "--namespace", args.namespace]
-    return [*words, *_session_flags(args), *_flags(args, {"--source-kind": "source_kind"})]
+    after = [*_flags(args, {"--source-kind": "source_kind"}), *after]
+    return cli_output.printed_command(words, cli_output.session_words(args), after)
 
 
 def _flags(args: argparse.Namespace, names: Mapping[str, str]) -> list[str]:
@@ -386,34 +388,29 @@ def _flags(args: argparse.Namespace, names: Mapping[str, str]) -> list[str]:
     return [word for flag, value in given if value for word in (flag, str(value))]
 
 
-def _session_flags(args: argparse.Namespace) -> list[str]:
-    return _flags(args, {"--org": "org", "--server": "server", "--profile": "profile"})
-
-
 def _show_command(args: argparse.Namespace, candidate_id: object) -> str:
-    return _line(shlex.join(_addressed(args, "show", candidate_id)))
+    return _addressed(args, "show", candidate_id)
 
 
 def _write_command(args: argparse.Namespace, action: str, row: Mapping[str, Any]) -> str:
     """The command that sends `action` on the candidate read: what this run gave, the
     hash of the text read when the server serves one, and `--apply`."""
-    words = _addressed(args, action, row.get("candidate_id"))
     given = {"--destination": "destination", "--reason": "reason", "--from": "text_file"}
-    words += _flags(args, given)
+    after = _flags(args, given)
     if row.get("content_sha256"):
-        words += ["--sha256", str(row["content_sha256"])]
-    return _line(shlex.join([*words, "--apply"]))
+        after += ["--sha256", str(row["content_sha256"])]
+    return _addressed(args, action, row.get("candidate_id"), [*after, "--apply"])
 
 
 def _resolve_command(args: argparse.Namespace, row: Mapping[str, Any], report_id: object) -> str:
     """The `loom reports resolve` that settles the report a draft answered with the fact
     the decision stored."""
     words = [*args.command.split()[:-1], "reports", "resolve", str(report_id)]
-    words += ["--namespace", args.namespace, *_session_flags(args)]
-    words += ["--resolution-kind", "memory", "--resolution-key", str(row.get("memory_key") or "")]
+    words += ["--namespace", args.namespace]
+    after = ["--resolution-kind", "memory", "--resolution-key", str(row.get("memory_key") or "")]
     if row.get("agent"):
-        words += ["--resolution-agent", str(row["agent"])]
-    return _line(shlex.join(words))
+        after += ["--resolution-agent", str(row["agent"])]
+    return cli_output.printed_command(words, cli_output.session_words(args), after)
 
 
 def _print(

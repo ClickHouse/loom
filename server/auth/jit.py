@@ -10,9 +10,10 @@ Under `oidc_jit_org_mode=personal` the deployment's IdP provisions only in the o
 names (`platform_org`), never in oidc_jit_org, and only on an admission: the email owns the
 org (the router's email-to-org index answers `check`), a personal org in which no account
 was ever made, so its loom.namespaces holds no row, active or not; the owner's new account
-also gets the org's admin row. An invitation admits too: a live grant of the org stored
-under the email. A refused email's row of the index is removed: it only sent the sign-in to
-the wrong org."""
+also gets the org's admin row. The org verified the email's domain, and the IdP is trusted
+for that domain (`identity_index.joins_by_domain`, on the ID token's `hd`). An invitation
+admits too: a live grant of the org stored under the email. A refused email's row of the
+index is removed: it only sent the sign-in to the wrong org."""
 
 from __future__ import annotations
 
@@ -131,7 +132,7 @@ def account_name(ident: str) -> str:
 
 
 async def jit_provision_for_email(
-    email: str, *, connection: Connection | None = None, platform_org: str = ""
+    email: str, *, connection: Connection | None = None, platform_org: str = "", hd: str = ""
 ) -> login.Identity | None:
     """Just-in-time provisioning for OIDC: when enabled, a verified email with
     no loom account gets a personal namespace auto-created (in oidc_jit_org, or in the
@@ -143,8 +144,8 @@ async def jit_provision_for_email(
     active account there does not resolve (the cross-org guard), or when no
     free name is found, or when an org host's sign-in names an org (`platform_org`) other
     than oidc_jit_org. Under `oidc_jit_org_mode=personal`: in `platform_org` alone, and
-    only on an admission (the module docstring), except an org's own connection, which
-    provisions in its org for anyone it admits.
+    only on an admission (the module docstring; `hd` is the verified ID token's claim),
+    except an org's own connection, which provisions in its org for anyone it admits.
     """
     from server.auth import identity_index, org_connections
     from server.auth.self_signup import CLAIM_TTL_S, email_claim
@@ -194,6 +195,7 @@ async def jit_provision_for_email(
                 tags=tags,
                 connection_org=connection_org,
                 platform_org=platform_org,
+                hd=hd,
             )
     except login.SignInUnavailable:
         raise
@@ -231,7 +233,14 @@ async def finish_unfinished_account(email: str, *, org: str = "", platform_org: 
 
 
 async def _provision_jit(
-    org: str, ident: str, base: str, *, tags: list[str], connection_org: str, platform_org: str
+    org: str,
+    ident: str,
+    base: str,
+    *,
+    tags: list[str],
+    connection_org: str,
+    platform_org: str,
+    hd: str,
 ) -> login.Identity | None:
     """`jit_provision_for_email` past its gates, under the email's claim. `connection_org`
     is the org of the connection signing in; '' for the deployment's IdP. `platform_org`:
@@ -251,7 +260,7 @@ async def _provision_jit(
     # An org's own connection already admitted the email. Personal-mode admission is for
     # the deployment IdP, whose index only routes: it must not refuse that connection.
     if identity_index.personal() and not connection_org:
-        admission = await _admission(org, ident)
+        admission = await _admission(org, ident, hd)
     else:
         admission = "member"
     if not admission:
@@ -300,21 +309,28 @@ async def _provision_jit(
     return await _resolve_as_written(ident, connection_org, platform_org)
 
 
-async def _admission(org: str, ident: str) -> str:
+async def _admission(org: str, ident: str, hd: str) -> str:
     """What lets `ident` have a new account in `org` under `personal`: `owner` (it owns the
     org, a personal org whose loom.namespaces holds no row, so a released or deleted account
-    leaves no owner admission), `grant` (a live grant of the org is stored under it, in any
-    case, as aliases match) or '' (nothing). A member or an invited row of the router's
-    index alone never admits: the cell's own rows decide."""
+    leaves no owner admission), `domain` (the org verified its domain, and the IdP is
+    trusted for it on `hd`, the ID token's claim), `grant` (a live grant of the org is
+    stored under it, in any case, as aliases match) or '' (nothing). A member or an invited
+    row of the router's index alone never admits: the cell's own rows decide."""
     from server.auth import identity_index
     from server.core.ch import own_write_reads
     from server.core.grant_sql import LIVE_GRANT
 
     with own_write_reads():
-        # The local read first: an org past its first account needs no router round trip.
+        # The local read first: an org past its first account, for an email no domain
+        # admits, needs no router round trip.
         first = not await identity_index.holds_registry_rows(org)
-        if first and await identity_index.owner_admitted(ident, org):
-            return "owner"
+        by_domain = identity_index.joins_by_domain(ident, hd)
+        if first or by_domain:
+            known = await identity_index.admissions(ident, org)
+            if first and "owner" in known:
+                return "owner"
+            if by_domain and "domain" in known:
+                return "domain"
         granted = await get_client().query_one(
             "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
             f"AND lower(subject) = {{ident:String}} AND {LIVE_GRANT} LIMIT 1",

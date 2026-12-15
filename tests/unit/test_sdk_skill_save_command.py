@@ -31,6 +31,7 @@ from server.identity.app.skill_save import handle_skill_save
 from server.identity.app.skills import handle_skill_check, handle_skill_get
 from server.identity.domain import skill_drafts
 from server.memory.domain.provenance import CALLER_DECLARABLE
+from tests.unit.cli_commands import parsed, session_of
 from tests.unit.cli_notes import NOTED, NOTES, noted
 from tests.unit.skill_cli_server import HANDLERS, wired
 from tests.unit.skill_cli_server import Server as _Server
@@ -416,6 +417,28 @@ def test_delete_without_apply_only_reads_and_names_what_would_go(
     assert server.ops() == ["skill.get", "skill.get"]
     assert all(sent["history"] is True for _, sent in server.calls)
     assert server.store.rows == before
+    assert server.store.audit == [] and server.store.removals == []
+
+
+def test_the_delete_plan_command_carries_the_session_options(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command a delete plan prints leaves out the `--org` and `--server`
+    the plan was read with: copied, it deletes the skill in the org and on the server of
+    the default session. Fails too when `--revision` is lost from it."""
+    _two_revisions(server, folder)
+    capsys.readouterr()
+    session = ["--org", "dev", "--server", "https://loom.example"]
+    assert _delete(*session) == 0
+    whole = capsys.readouterr().out.splitlines()[-1].strip()
+    assert whole == (
+        "loom skill delete team/deploy-notes --apply --org dev --server https://loom.example"
+    )
+    assert session_of(whole) == ("dev", "https://loom.example", None)
+    assert _delete("--revision", "2", *session) == 0
+    one = parsed(capsys.readouterr().out.splitlines()[-1].strip())
+    assert (one.skill, one.revision, one.apply) == ("team/deploy-notes", 2, True)
+    assert (one.org, one.server, one.profile) == ("dev", "https://loom.example", None)
     assert server.store.audit == [] and server.store.removals == []
 
 

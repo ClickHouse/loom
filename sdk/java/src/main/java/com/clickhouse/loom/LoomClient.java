@@ -14,8 +14,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
+import java.net.ProtocolException;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
@@ -27,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * A minimal Loom client for the memory ops ({@code memory.set}, {@code get}, {@code search} and
@@ -86,8 +89,14 @@ public final class LoomClient {
   private final HttpClient http;
   /** Sent as {@code X-Loom-Run-Id} on every call; null sends no header. */
   private final String runLabel;
+  /** The latch over the application's store; null without one. */
+  private final SessionProtection protection;
+  /** Sends {@code X-Loom-Session-Protection: v1} on every call; true only with a store. */
+  private final boolean declareProtection;
+  /** Marks every call as one the application sends on its own. */
+  private final boolean automatic;
 
-  private LoomClient(LoomClient parent, String runLabel) {
+  private LoomClient(LoomClient parent, String runLabel, boolean automatic) {
     this.baseUrl = parent.baseUrl;
     this.token = parent.token;
     this.org = parent.org;
@@ -96,6 +105,9 @@ public final class LoomClient {
     this.timeout = parent.timeout;
     this.http = parent.http;
     this.runLabel = runLabel;
+    this.protection = parent.protection;
+    this.declareProtection = parent.declareProtection;
+    this.automatic = automatic;
   }
 
   private LoomClient(Builder b) {
@@ -115,6 +127,9 @@ public final class LoomClient {
         b.httpClient != null
             ? b.httpClient
             : HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+    this.protection = b.protectionStore != null ? new SessionProtection(b.protectionStore) : null;
+    this.declareProtection = b.declareProtection && this.protection != null;
+    this.automatic = false;
   }
 
   public static Builder builder() {
@@ -130,14 +145,48 @@ public final class LoomClient {
    * A client that labels every call it makes with a run: each request carries {@code
    * X-Loom-Run-Id}, and the server lists the call under that run. The label adds nothing to a
    * call's body, so a read is not filtered by it. The returned client shares this client's
-   * {@link HttpClient} and settings; this client stays unlabelled.
+   * {@link HttpClient} and settings, its session protection included; this client stays
+   * unlabelled.
    *
    * <p>{@code runId} is trimmed with {@link String#strip()}. An id that is then empty, or that
    * holds a character outside printable ASCII, cannot be a header value: the returned client
    * sends no header and its calls are made unlabelled.
    */
   public LoomClient withRun(String runId) {
-    return new LoomClient(this, runLabel(runId));
+    return new LoomClient(this, runLabel(runId), automatic);
+  }
+
+  /**
+   * A client for what the application sends on its own (a framework callback, a scheduled job, a
+   * retriever that sends the user's message), not what an agent chose. The returned client
+   * shares this client's session protection, run label and settings.
+   *
+   * <p>Every call of the returned client, a read included, throws {@link
+   * AutomaticCaptureSuppressedException} once the store reads anything but {@link
+   * SessionProtectionStore.State#CLEAN}, and {@link SessionProtectionUnavailableException} when
+   * this client was built without a store; nothing is sent. A read the application sends on its
+   * own that carries nothing of the session goes through this client, not the returned one.
+   */
+  public LoomClient withAutomaticCapture() {
+    return new LoomClient(this, runLabel, true);
+  }
+
+  /** Whether this client was built with a session protection store. */
+  boolean holdsSessionProtection() {
+    return protection != null;
+  }
+
+  /** Refuses a call of an automatic client that has no store or whose store is not clean. */
+  private void requireAutomaticAllowed() {
+    if (!automatic) {
+      return;
+    }
+    if (protection == null) {
+      throw new SessionProtectionUnavailableException();
+    }
+    if (protection.isProtected()) {
+      throw new AutomaticCaptureSuppressedException();
+    }
   }
 
   /** {@code runId} as an {@code X-Loom-Run-Id} value, or null when it cannot be one. */
@@ -339,6 +388,7 @@ public final class LoomClient {
   }
 
   private JsonNode call(String op, ObjectNode body) {
+    requireAutomaticAllowed();
     String requestId = UUID.randomUUID().toString();
     HttpRequest.Builder req =
         HttpRequest.newBuilder(URI.create(baseUrl + "/v1/" + op))
@@ -356,36 +406,125 @@ public final class LoomClient {
     if (runLabel != null) {
       req.header("X-Loom-Run-Id", runLabel);
     }
-    HttpResponse<String> res;
-    try {
-      req.POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)));
-      res = http.send(req.build(), HttpResponse.BodyHandlers.ofString());
-    } catch (HttpTimeoutException e) {
-      throw noAnswer(op, "TIMEOUT", "timed out after " + timeout, requestId, e);
-    } catch (IOException e) {
-      throw noAnswer(op, "UNREACHABLE", "no answer: " + e.getMessage(), requestId, e);
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw noAnswer(op, "INTERRUPTED", "interrupted", requestId, e);
+    if (declareProtection) {
+      req.header("X-Loom-Session-Protection", "v1");
     }
-    String echoed = res.headers().firstValue("X-Request-Id").orElse(requestId);
-    JsonNode parsed = parse(res.body());
-    if (res.statusCode() / 100 != 2) {
-      Double retryAfter =
-          res.headers().firstValue("Retry-After").map(LoomClient::seconds).orElse(null);
-      if (parsed == null && res.body() != null && !res.body().isEmpty()) {
-        String text = res.body().length() > 200 ? res.body().substring(0, 200) : res.body();
-        parsed = JSON.createObjectNode().put("detail", text);
+    int status;
+    HttpHeaders headers;
+    String text;
+    JsonNode parsed;
+    if (protection == null) {
+      HttpResponse<String> res =
+          send(op, requestId, req, body, HttpResponse.BodyHandlers.ofString(), null);
+      status = res.statusCode();
+      headers = res.headers();
+      text = res.body();
+      parsed = parse(text);
+    } else {
+      // The handler runs once the status line and headers are read and before the body. The
+      // body is read as bytes: a text decoded by the HTTP client no longer shows what arrived.
+      AtomicBoolean answered = new AtomicBoolean();
+      HttpResponse<byte[]> res =
+          send(
+              op,
+              requestId,
+              req,
+              body,
+              info -> {
+                answered.set(true);
+                return HttpResponse.BodySubscribers.ofByteArray();
+              },
+              answered);
+      status = res.statusCode();
+      headers = res.headers();
+      text = null;
+      parsed = protection.observe(res.body(), status);
+    }
+    String echoed = headers.firstValue("X-Request-Id").orElse(requestId);
+    if (status / 100 != 2) {
+      Double retryAfter = headers.firstValue("Retry-After").map(LoomClient::seconds).orElse(null);
+      if (parsed == null && text != null && !text.isEmpty()) {
+        String excerpt = text.length() > 200 ? text.substring(0, 200) : text;
+        parsed = JSON.createObjectNode().put("detail", excerpt);
       }
-      throw LoomException.fromResponse(op, res.statusCode(), parsed, echoed, retryAfter);
+      throw LoomException.fromResponse(op, status, parsed, echoed, retryAfter);
     }
     if (parsed == null || !parsed.isObject()) {
       throw new LoomException(
-          op, res.statusCode(), "BAD_RESPONSE", op + ": the answer is not a JSON object",
+          op, status, "BAD_RESPONSE", op + ": the answer is not a JSON object",
           "internal", false, null, echoed, null, null);
     }
     requireCoverage(op, body, parsed, echoed);
     return parsed;
+  }
+
+  /**
+   * Sends the request and reads the answer with {@code handler}. {@code answered} is set by the
+   * handler of a client with a store once an answer began, and is null without a store. With a
+   * store, an answer that began and did not arrive whole, and an answer that is not HTTP, mark
+   * the store and are withheld. Every other failure marks nothing. With a store, an I/O failure
+   * other than a timeout, or an unchecked exception, before the answer began is a
+   * {@link LoomException} that names the failure's class and holds neither its message nor a
+   * cause, since the runtime's message can quote what the peer sent; without a store it keeps
+   * both.
+   */
+  private <T> HttpResponse<T> send(
+      String op,
+      String requestId,
+      HttpRequest.Builder req,
+      ObjectNode body,
+      HttpResponse.BodyHandler<T> handler,
+      AtomicBoolean answered) {
+    try {
+      req.POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)));
+      return http.send(req.build(), handler);
+    } catch (HttpTimeoutException e) {
+      if (began(answered)) {
+        throw protection.refused();
+      }
+      throw noAnswer(op, "TIMEOUT", "timed out after " + timeout, requestId, e);
+    } catch (IOException e) {
+      // The message of a ProtocolException quotes the peer's first line.
+      if (began(answered) || (protection != null && notHttp(e))) {
+        throw protection.refused();
+      }
+      if (protection != null) {
+        throw noAnswerByClass(op, requestId, e);
+      }
+      throw noAnswer(op, "UNREACHABLE", "no answer: " + e.getMessage(), requestId, e);
+    } catch (InterruptedException e) {
+      if (began(answered)) {
+        // The store is called before the interrupt is set again, so a store that does
+        // interruptible I/O is not failed by it. The interrupt is set again whatever the store
+        // throws.
+        SessionProtectionUnavailableException refused;
+        try {
+          refused = protection.refused();
+        } finally {
+          Thread.currentThread().interrupt();
+        }
+        throw refused;
+      }
+      Thread.currentThread().interrupt();
+      throw noAnswer(op, "INTERRUPTED", "interrupted", requestId, e);
+    } catch (RuntimeException e) {
+      if (began(answered)) {
+        throw protection.refused();
+      }
+      if (protection != null) {
+        throw noAnswerByClass(op, requestId, e);
+      }
+      throw e;
+    }
+  }
+
+  private static boolean began(AtomicBoolean answered) {
+    return answered != null && answered.get();
+  }
+
+  /** An answer whose first line is not HTTP: the exception or its cause, by JDK update. */
+  private static boolean notHttp(IOException e) {
+    return e instanceof ProtocolException || e.getCause() instanceof ProtocolException;
   }
 
   /**
@@ -418,6 +557,12 @@ public final class LoomClient {
       String op, String code, String message, String requestId, Throwable cause) {
     return new LoomException(
         op, 0, code, op + ": " + message, "dependency", true, null, requestId, null, cause);
+  }
+
+  /** The no-answer error of a client with a store: the failure's class, not its text or itself. */
+  private static LoomException noAnswerByClass(String op, String requestId, Exception failure) {
+    String message = "no answer: " + failure.getClass().getSimpleName();
+    return noAnswer(op, "UNREACHABLE", message, requestId, null);
   }
 
   private static JsonNode parse(String text) {
@@ -459,6 +604,8 @@ public final class LoomClient {
     private String agent;
     private Duration timeout = Duration.ofSeconds(30);
     private HttpClient httpClient;
+    private SessionProtectionStore protectionStore;
+    private boolean declareProtection;
 
     private Builder() {}
 
@@ -501,7 +648,36 @@ public final class LoomClient {
       return this;
     }
 
+    /**
+     * The application's store for the conversation this client serves. With a store the client
+     * checks every answer for the mirrored mark before it returns it, marks the store for a
+     * flagged answer and for one it cannot check, and refuses the calls of {@link
+     * LoomClient#withAutomaticCapture()} once the store reads anything but clean. A store alone
+     * sends no declaration.
+     */
+    public Builder sessionProtection(SessionProtectionStore store) {
+      this.protectionStore = store;
+      return this;
+    }
+
+    /**
+     * Whether every request carries {@code X-Loom-Session-Protection: v1}. The header promises
+     * that text of a mirrored source reaches nothing the client sends later on its own, which a
+     * store keeps: {@code true} without {@link #sessionProtection} makes {@link #build()} throw.
+     */
+    public Builder declareSessionProtection(boolean declare) {
+      this.declareProtection = declare;
+      return this;
+    }
+
+    /**
+     * @throws IllegalStateException when the declaration is set and no store was given, or when
+     *     a store was given and the Jackson on the class path is older than 2.16
+     */
     public LoomClient build() {
+      if (declareProtection && protectionStore == null) {
+        throw new IllegalStateException("declareSessionProtection needs a sessionProtection store");
+      }
       return new LoomClient(this);
     }
   }

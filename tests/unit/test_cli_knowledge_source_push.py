@@ -18,6 +18,7 @@ from server.cli import knowledge_source as cli
 from server.cli.knowledge_source_push import SWITCH_OFF
 from server.knowledge.api.models_source_push import PushStatusOutput
 from server.settings import Settings
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.test_cli_knowledge_source import _answers, _run
 
 SCOPE = ["--namespace", "docs", "--org", "acme", "--name", "decks"]
@@ -538,3 +539,24 @@ def test_every_command_needs_a_name_and_a_namespace(
         _parser().parse_args(["source", "push"])
     err = capsys.readouterr().err
     assert refused.value.code == 2 and "invalid choice" not in err and "push_command" in err
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_the_text_ends_with_the_notes_and_the_json_form_prints_none(
+    command: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a push command's text drops the field the server did not apply or the
+    part the answer is missing, prints either ahead of its next-step line, or when
+    `--json`, whose standard output is the answer with both keys, prints them as lines."""
+    _answers(monkeypatch, 200, PENDING_LINEAR)
+    assert _run(_argv(command)) == 0
+    plain = capsys.readouterr()
+    assert plain.err.startswith("Next: ") and plain.err.count("\n") == 1
+    _answers(monkeypatch, 200, PENDING_LINEAR | NOTED)
+    assert _run(_argv(command)) == 0
+    noted = capsys.readouterr()
+    assert (noted.out, noted.err) == (plain.out, plain.err + NOTES)
+    assert _run([*_argv(command), "--json"]) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == PENDING_LINEAR | NOTED
+    assert printed.err == plain.err

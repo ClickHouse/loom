@@ -355,8 +355,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`source_uri` and the `revision` knowledge.synthesize's `cited_chunks` gave, "
         "and Loom marks the page when one changes. To clear the mark, rebuild naming each "
         "source's new revision. Omitted keeps the stored list; `[]` clears it. "
+        "Send `change_note`: what your write changes and why, for the people who review it. "
         "A document a person protected answers 423 `document_protected`: leave it and tell "
-        "the user what you would change."
+        "the user what you would change. Under Agent drafts the answer is `outcome: draft`: "
+        "your edit waits for a person, and a next edit sends `expected_draft_sha256`."
     ),
     "knowledge.restore": (
         "WHAT: Undo a knowledge.delete or knowledge.bulk_delete: the deleted revision "
@@ -2242,6 +2244,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "a window).\n"
         "WHEN NOT: Waiting on a person or an external event with no date — "
         "task.block."
+    ),
+    "run.active": (
+        "WHAT: The active runs (coding sessions and SDK runs) of `namespace` and the "
+        "`namespaces` you name, each with its state (working, waiting_on_person, stuck "
+        "or unknown), the reason and since when, repository, branch, last activity and "
+        "checks; your own runs first. Filter by states, mine, actors, clients, repos or "
+        "task_id; closed_within_seconds adds runs closed since.\n"
+        "WHEN: You orchestrate runs and poll which wait on a person or are stuck.\n"
+        "WHEN NOT: A coding session does not need it. One run in full — run.get."
     ),
     "inbox.list": (
         "WHAT: The inboxes in an org you can see: owner agent and namespace, "

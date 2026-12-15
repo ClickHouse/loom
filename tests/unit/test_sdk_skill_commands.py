@@ -333,7 +333,7 @@ def test_list_hints_carry_the_session_options(
     for parsed in (listed, taken):
         assert (parsed.org, parsed.server, parsed.profile) == ("acme", "https://loom.example", None)
     args = parser.parse_args(["skill", "list", "--profile", "my work"])
-    assert cli_skill._repeated_session(args) == " --profile 'my work'"
+    assert cli_output.session_tail(cli_output.session_words(args)) == " --profile 'my work'"
 
 
 def test_list_follows_the_cursor_to_the_end(

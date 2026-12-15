@@ -265,6 +265,26 @@ async def test_stale_since_keeps_the_replaced_filter(world: World) -> None:
     assert (params["replaced_org"], params["replaced_ns"]) == ("acme", [NS])
 
 
+async def test_stale_lists_keep_the_protected_filter(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a stale list, by time or by stale_since, reads past `protected` and so
+    lists every stale document, protected or not."""
+    prefix = ReviewRules((ProtectedPrefix("doc://rfc/", "human:ada", AT),))
+    monkeypatch.setattr(document_rules, "rules_for_many", AsyncMock(return_value={NS: prefix}))
+    world.keys = [_key("doc://a.md", 1)]
+    world.rows = [_row("doc://a.md")]
+    await document_reads.handle_knowledge_list(_input(stale=True, protected=True))
+    ((_kw, term, params),) = world.asked["list"]
+    assert "protected_by != ''" in term and params["protected_prefixes"] == [(NS, "doc://rfc/")]
+    await document_reads.handle_knowledge_list(
+        _input(stale=True, order="stale_since", protected=True)
+    )
+    params = {}
+    sql = world.asked["stale_page"][0]["documents_term"](params)
+    assert "protected_by != ''" in sql and params["protected_prefixes"] == [(NS, "doc://rfc/")]
+
+
 async def test_rows_that_sort_last_come_after(world: World) -> None:
     """Fails when a document whose marks all sort last is not listed after the others, or
     a marked document with no live row ends the list early."""

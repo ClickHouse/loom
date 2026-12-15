@@ -211,7 +211,8 @@ println!("found={} attempts={}", result.data.found, result.metadata.attempts);
 ```
 
 `CallMetadata` carries request IDs, HTTP status, schema version, server timing,
-rate-limit hints and total attempts. `CallFailure` preserves the error and
+rate-limit hints, total attempts and the answer's `degraded` and `ignored_args`
+notes. `CallFailure` preserves the error and
 available metadata. `Error::Api` retains status, code, category, retry hints and
 raw detail. `Error::Transport` reports transport failures; `Error::Protocol`
 reports an invalid successful response.

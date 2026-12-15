@@ -200,6 +200,18 @@ RUN_HEAD_COLUMNS: tuple[str, ...] = (
     "summary",
     "version",
 )
+# What `run.active` reads of each run: its head, the goal cut to 200 characters and the
+# working directory, without the summary and requirements a listed run never shows.
+ACTIVE_HEAD_COLUMNS: tuple[str, ...] = (
+    "namespace",
+    "run_id",
+    "toString(status) AS status",
+    "substringUTF8(goal, 1, 200) AS goal_head",
+    "started_at",
+    "completed_at",
+    "environment",
+    "JSONExtractString(metadata, 'cwd') AS cwd",
+)
 
 
 async def run_heads(
@@ -1058,6 +1070,7 @@ async def live_memories_by_key(
 
 
 __all__ = [
+    "ACTIVE_HEAD_COLUMNS",
     "DERIVED_LIMIT",
     "HOLLOW",
     "LIST_ORDERS",

@@ -32,6 +32,8 @@ from server.erasure.store.predicates import (
     CODE_CALLER_UP_TO,
     CORRECTION_PERSON,
     DECISION_PERSON,
+    DOCUMENT_PERSON,
+    DRAFT_PERSON,
     HOOK_CALLER_UP_TO,
     LABEL_ACTOR,
     MISS_ASKER,
@@ -620,9 +622,11 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate("loom.code_chunks", None, "code_index.purge", None),
     Substrate("loom.code_summaries", None, "code_index.purge", None),
     # The knowledge plane: chunk text, and the whole documents with their uploaded
-    # originals, every version. A user's are the ones they wrote (`user_id`); an original
-    # shared with another writer's document stays, so originals are counted by namespace
-    # only.
+    # originals, every version. A user's are the ones they wrote (`user_id`), and the
+    # documents that name them as the person who published a revision from a draft,
+    # protected it or showed its hidden passages (`PERSON_COLUMNS`), whose names the step
+    # blanks; an original shared with another writer's document stays, so originals are
+    # counted by namespace only.
     Substrate("loom.chunks", UID, "chunks.supersede", "chunks.supersede"),
     # The postings of loom.chunks: the words of each chunk's text and, on its chunk row,
     # its address and writer. A namespace counts every row; a user the chunk rows that
@@ -631,7 +635,7 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate("loom.chunk_terms", UID, "chunk_terms.erase", "chunk_terms.erase"),
     Substrate(
         "loom.documents",
-        UID,
+        f"({UID} OR {DOCUMENT_PERSON})",
         "documents.tombstone",
         "documents.tombstone",
     ),
@@ -664,6 +668,16 @@ _CENSUS: tuple[Substrate, ...] = (
             ns_pred="(namespace = {ns:String} OR target_namespace = {ns:String})",
         )
         for table in ("loom.document_links", "loom.document_link_targets")
+    ),
+    # Agents' held edits of documents: the text, the change note and the author, decider
+    # and token creator. A user's drafts go whole, every version at once. Counted with
+    # sequential consistency.
+    Substrate(
+        "loom.document_drafts",
+        DRAFT_PERSON,
+        "document_drafts.delete",
+        "document_drafts.delete",
+        sequential=True,
     ),
     # Who uploaded each original: a user's rows go with their originals.
     Substrate("loom.blob_uploads", UID, "documents.tombstone", "documents.tombstone"),
@@ -1348,7 +1362,7 @@ async def residue_census(
     verify and `evidence_census` add. A session's raw turns are only in ClickHouse."""
     out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
     if scope_type != "session":
-        out.update(await pg_residue(org, scope_type, scope_value))
+        out.update(await pg_residue(org, scope_type, scope_value, spellings=spellings or ()))
         out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
     return out
 
@@ -1434,7 +1448,7 @@ async def evidence_census(
     if scope_type == "session":  # a session's raw turns are only in ClickHouse
         return out, errors
     try:
-        out.update(await pg_residue(org, scope_type, scope_value))
+        out.update(await pg_residue(org, scope_type, scope_value, spellings=spellings or ()))
         out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
     except pg.AuthorityMismatch:
         raise  # another deployment's database: a refusal, not a store that failed

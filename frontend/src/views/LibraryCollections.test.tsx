@@ -249,6 +249,22 @@ describe("LibraryCollections", () => {
     expect(screen.queryByRole("navigation", { name: "Collection path" })).toBeNull();
   });
 
+  // A protected prefix covers its own collection only. Fails when the confirmation names
+  // the collections directly inside and leaves out those deeper down.
+  it("names every collection below in Protect every document's confirmation", async () => {
+    const rows = [
+      ROWS[1],
+      entry("col-q3-k", { parent: "col-q3", title: "Kid" }),
+      entry("col-q3-k-1", { parent: "col-q3-k" }),
+    ];
+    render(<Picker org="acme" namespace="team" collections={read(rows)} current={rows[0]} onPick={() => undefined} />);
+    await userEvent.click(screen.getByRole("button", { name: "Actions for col-q3" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Protect every document…" }));
+    expect(await screen.findByRole("dialog")).toHaveTextContent(
+      "Not covered: the collections inside it (Kid, col-q3-k-1).",
+    );
+  });
+
   it("gives the user's own collection no menu", () => {
     render(<Picker org="acme" namespace="team" collections={read(ROWS)} current={ROWS[2]} onPick={() => undefined} />);
     expect(screen.getByRole("button", { name: "Show the documents of" })).toHaveTextContent("My files");

@@ -60,6 +60,7 @@ from loom.cli_docs import (
     warn,
 )
 from loom.cli_docs_marks import COMMIT_CHARS
+from loom.cli_output import print_notes
 from loom.errors import NotAppliedError
 
 if TYPE_CHECKING:
@@ -217,6 +218,7 @@ async def _check_stored(args: argparse.Namespace, agent: Agent, codes: Sequence[
     else:
         _print_anchor_totals(report.first)
     _print_summary(counted)
+    print_notes(*report.answers)
     return code
 
 
@@ -482,6 +484,7 @@ async def _check_checkout(args: argparse.Namespace, agent: Agent, codes: Sequenc
     for note_code, note in dict.fromkeys(n for a in answers for n in _skipped(a)):
         say("cli.check.text_note", code=note_code, note=note)
     _print_summary(counted)
+    print_notes(*answers)
     return code
 
 

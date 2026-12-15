@@ -641,14 +641,16 @@ def _support_sql(test: str = "WHERE held") -> str:
 
 
 async def _rows_read(ch: Any, tag: str) -> int:
-    """`read_rows` of the statement sent under `tag`, from `system.query_log`."""
+    """`read_rows` of the statement sent under `tag`, from `system.query_log`. Fails
+    when no statement ran under it: a missing read is not a read of no rows."""
     await ch.execute("SYSTEM FLUSH LOGS query_log")
     (row,) = await ch.query_all(
-        "SELECT max(read_rows) AS read_rows FROM system.query_log"
+        "SELECT count() AS statements, max(read_rows) AS read_rows FROM system.query_log"
         " WHERE position(log_comment, {tag:String}) > 0 AND type = 'QueryFinish'"
         " AND event_time > now() - INTERVAL 10 MINUTE",
         params={"tag": tag},
     )
+    assert int(row["statements"]) > 0, f"no statement finished under {tag!r}"
     return int(row["read_rows"])
 
 

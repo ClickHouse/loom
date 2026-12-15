@@ -810,6 +810,16 @@ settings:
   # [restart]
   # oidc_jit_org_mode: "fixed"
 
+  # Under `personal`, when the deployment's IdP is trusted for an email's domain, so a
+  # first sign-in joins the org that verified that domain (org.domain.verify): `hd` when
+  # the ID token's `hd` claim is the email's domain; `issuer` always (the IdP signs only
+  # addresses of domains it administers); `off` never. [restart]
+  # oidc_domain_authority: "hd"
+
+  # Comma-separated mail domains that no org may verify, beside the built-in public ones
+  # (gmail.com and the like): domains whose addresses unrelated people hold. [live]
+  # platform_public_email_domains: ""
+
   # Seconds the identity_index_reconcile worker waits, instead of its day, after a pass
   # that stopped at its budget with orgs of the round left (1 to 3600). [restart]
   # identity_index_reconcile_behind_interval_seconds: 60
@@ -5279,8 +5289,9 @@ settings:
   # [live]
   # memory_search_floor_mode: "readmit"
 
-  # Per-attempt bound (seconds) on every embed a search makes. After the retries the
-  # query embed answers 503 EMBED_TIMEOUT, a side leg's embed (sub-query, set-expansion
+  # Per-attempt bound (seconds) on every embed a memory search makes and on a knowledge
+  # search's query embed. After the retries a query embed answers 503 EMBED_TIMEOUT
+  # (memory.ask drops its knowledge read), a side leg's embed (sub-query, set-expansion
   # phrase, date-difference operand) drops its leg, and an entity's embed drops that
   # entity's boost. 0 = unbounded. [live]
   # memory_search_embed_bound_s: 2.5
@@ -6480,7 +6491,7 @@ settings:
   # pg_lease_margin_seconds: 1.0
 
   # Revisions a waiting admission publishes itself for a writer that stopped before
-  # publishing them; the delivery worker publishes the rest. [restart]
+  # publishing them; the publication lanes publish the rest. [restart]
   # pg_admission_help_rows: 20
 
   # Milliseconds a read or a check waits for earlier commits in its scope to reach
@@ -6498,14 +6509,18 @@ settings:
   # /v1/health?include=postgres`. [restart]
   # pg_backlog_health_cache_seconds: 10.0
 
-  # Seconds the writing request holds its revisions' delivery; past it, the delivery
-  # worker or a waiting admission in the namespace publishes them instead. [restart]
+  # Seconds the writing request holds its revisions' delivery; past it, a publication
+  # lane or a waiting admission in the namespace publishes them instead. [restart]
   # pg_request_lease_seconds: 5
 
   # Average ms between a process's publication flushes (one insert per table each),
   # capped at half `LOOM_PG_PROJECTION_WAIT_MS`; bursts up to a second's worth; 0: none.
-  # [live]
+  # Also the ms between the starts of a publication lane's passes, at least 50. [live]
   # pg_publish_interval_ms: 250
+
+  # Publication lanes a cell runs, which publish the revisions a request did not; a
+  # process holds at most this many divided by the live processes, rounded up. [restart]
+  # pg_publish_lanes: 2
 
   # Seconds the delivery workers hold a memory revision's or a knowledge document's
   # delivery before another may take it; also how long the conflict resolver sets aside
@@ -6513,8 +6528,8 @@ settings:
   # pg_delivery_lease_seconds: 30
 
   # Background delivery of committed memory revisions and knowledge documents a request
-  # did not publish (the pg_delivery and knowledge_pg_delivery workers). The retention
-  # sweep workers run whatever it says. [restart]
+  # did not publish (the publication lanes, the pg_delivery and knowledge_pg_delivery
+  # workers). The retention sweep workers run whatever it says. [restart]
   # pg_delivery_enabled: true
 
   # Seconds between delivery and retention sweep passes while there is work. [restart]
@@ -6523,8 +6538,9 @@ settings:
   # Seconds between delivery and retention sweep passes that found nothing. [restart]
   # pg_delivery_idle_interval_seconds: 10
 
-  # Deliveries one delivery pass publishes, the rows one retention sweep batch deletes,
-  # and the revisions one payload clearing batch checks. [restart]
+  # Deliveries one publication lane pass claims (a tenth in outage mode), the audit rows
+  # one delivery pass publishes, the rows one retention sweep batch deletes, and the
+  # revisions one payload clearing batch checks. [restart]
   # pg_delivery_batch_rows: 500
 
   # Seconds between a retention sweep's walks from the head of its index, which find the

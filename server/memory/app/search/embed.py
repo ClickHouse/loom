@@ -1,4 +1,4 @@
-"""The query embedding: what text is embedded, optional HyDE, and the bounded embed."""
+"""The query embedding: what text is embedded and optional HyDE."""
 
 from __future__ import annotations
 
@@ -6,8 +6,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
-from server.core.ch import QueryVector
-from server.core.errors import EmbedTimeoutError
+from server.embedding.bound import bounded_embed
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.query_spelling import embed_query
@@ -21,37 +20,6 @@ if TYPE_CHECKING:
     from server.memory.app.search.clock import StageClock
 
 log = logging.getLogger(__package__)
-
-
-async def _bounded_embed(
-    embedder: Any, text: str, actual_work: dict[str, Any] | None = None
-) -> QueryVector:
-    """The vector of `text` within `memory_search_embed_bound_s` per attempt, for every
-    embed a search makes: the query, a sub-query, a set-expansion phrase, an entity, a date
-    operand. A `QueryVector`, so the statements that bind it share one parameter text.
-
-    The provider client allows 20 s per request and three retries, which is right for a write
-    and wrong for a read the agent is waiting on (a single slow embed can take nearly the whole
-    search's wall time). A timed-out attempt is cancelled (the request with it) and retried up
-    to `memory_search_embed_bound_retries` times; then it raises `EmbedTimeoutError`: the
-    query embed answers it as a 503 so the caller retries instead of waiting, and a side leg
-    drops. A bound of 0 keeps the unbounded call."""
-    from server.settings import settings as _s
-
-    bound = float(_s.memory_search_embed_bound_s)
-    if bound <= 0:
-        return QueryVector(await embedder.embed(text))
-    attempts = 1 + max(0, int(_s.memory_search_embed_bound_retries))
-    for attempt in range(1, attempts + 1):
-        try:
-            return QueryVector(await asyncio.wait_for(embedder.embed(text), timeout=bound))
-        except TimeoutError:
-            if actual_work is not None:
-                actual_work["embed_timeouts"] = int(actual_work.get("embed_timeouts", 0) or 0) + 1
-            log.warning("search embed exceeded %.1fs (attempt %d/%d)", bound, attempt, attempts)
-    raise EmbedTimeoutError(
-        f"the embedding provider did not answer within {bound:.1f}s on {attempts} attempt(s)"
-    )
 
 
 def _embed_text_and_window(
@@ -138,7 +106,7 @@ async def _embed_search_query(
 
     async def embed(text: str) -> list[float]:
         actual_work["embedding_calls"] = int(actual_work["embedding_calls"]) + 1
-        return await _bounded_embed(embedder, text, actual_work)
+        return await bounded_embed(embedder, text, actual_work)
 
     with traced("embed.compute.query", model=embedder.model_name):
         _clock.mark("plan")

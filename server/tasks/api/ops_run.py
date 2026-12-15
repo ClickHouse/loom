@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from server.operations.base import Operation, Role
 from server.tasks.api.models_run import (
+    RunActiveInput,
+    RunActiveOutput,
     RunBeginInput,
     RunBeginOutput,
     RunCompleteInput,
@@ -30,6 +32,7 @@ from server.tasks.app.run import (
     handle_run_reliance,
     handle_run_retract_credit,
 )
+from server.tasks.app.run_active import handle_run_active
 from server.tasks.app.run_progress import handle_run_progress
 
 run_begin = Operation(
@@ -75,6 +78,17 @@ run_get = Operation(
     input_model=RunGetInput,
     output_model=RunGetOutput,
     handler=handle_run_get,
+    idempotent=True,
+    required_role=Role.VIEWER,
+    audit=False,
+)
+
+run_active = Operation(
+    name="run.active",
+    maturity="experimental",
+    input_model=RunActiveInput,
+    output_model=RunActiveOutput,
+    handler=handle_run_active,
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
@@ -130,6 +144,7 @@ OPERATIONS: list[Operation] = [
     run_complete,
     run_progress,
     run_get,
+    run_active,
     run_reliance,
     run_list,
     run_grade,

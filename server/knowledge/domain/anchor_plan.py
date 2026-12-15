@@ -6,17 +6,18 @@ not change keeps its row untouched, whoever writes: its follow state and its mar
 as does a row resolved in a scope repository the writer cannot read. A changed section
 re-anchors its rows at the head and finds its automatic anchors again, a removed
 declaration or section tombstones them, and each decision carries its cause for the
-marks that follow. A section whose explicit declarations or auto-anchors-off marker
-changed is found again too: neither is part of its text hash. Where a found-again
-section's text and the scope stand, its followed rows keep their place, follow state and
-marks (the follow leg's): a file anchor takes only the names it tracks now, and an
-automatic anchor stays while the section names it. Automatic anchors turned off
-tombstone their rows and stop their section's file anchors tracking, with the cause
-`auto_off`. After a record that found no automatic anchors (parsed before them, with
-them off, or by a writer who read no index) every section is found again, and what that
-changes in the derived rows and the file anchors' tracking where the text and the scope
-stand is `reparsed`, which closes nothing (D-07); a declaration removed or resolved
-again keeps its cause.
+marks that follow. A draft's publish keeps the rows of the open parts its draft did not
+address as they are (`PlanInput.held`). A section whose explicit declarations or
+auto-anchors-off marker changed is found again too: neither is part of its text hash.
+Where a found-again section's text and the scope stand, its followed rows keep their
+place, follow state and marks (the follow leg's): a file anchor takes only the names it
+tracks now, and an automatic anchor stays while the section names it. Automatic anchors
+turned off tombstone their rows and stop their section's file anchors tracking, with the
+cause `auto_off`. After a record that found no automatic anchors (parsed before them,
+with them off, or by a writer who read no index) every section is found again, and what
+that changes in the derived rows and the file anchors' tracking where the text and the
+scope stand is `reparsed`, which closes nothing (D-07); a declaration removed or
+resolved again keeps its cause.
 
 Pure: no I/O.
 """
@@ -160,6 +161,11 @@ class PlanInput:
     # when its text is not at hand
     previous_off: frozenset[str] | None = frozenset()
     predates_auto: bool = False  # the previous record was parsed before automatic anchors
+    # the anchor keys of open parts this write must leave open: a draft's publish closes
+    # only the parts its dry run closed; the others keep their rows and follow state
+    # unless their declaration or section goes, the scope changes or automatic anchors
+    # go off
+    held: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -379,6 +385,9 @@ class _Merge:
 
     def merge(self, r: AnchorRowIn) -> None:
         p = self.live.get(r["anchor_key"])
+        if p is not None and self.held(r, p):
+            self.keep(p, r["section_path"], r["section_sha256"])
+            return
         if p is None and (old := self.moved_from(r)) is not None:
             self.relocate(r, old)
             return
@@ -475,6 +484,13 @@ class _Merge:
         self.final.append(row)
         if self.tracking_lost(r, p):
             self.reanchored.append((p, row, "auto_off"))
+
+    def held(self, r: AnchorRowIn, p: AnchorRow) -> bool:
+        """Whether `p` holds an open part the write leaves open, which no resolution
+        re-anchors: the text that changed was written before the change it marks."""
+        return (
+            r["anchor_key"] in self.inp.held and not self.context and not self.tracking_lost(r, p)
+        )
 
     def same_place(self, r: AnchorRowIn, p: AnchorRow) -> None:
         equal = all(p[k] == r[k] for k in _RESOLUTION)  # type: ignore[literal-required]
@@ -652,6 +668,9 @@ class MarkPlanInput:
     # how a close by automatic anchors turned off is attributed: the switch's setter
     auto_close: Close | None = None
     replaced: bool = False  # a live document replaces this one: no part opens
+    # the part keys a changed text does not close (`PlanInput.held`): a removed
+    # declaration of one closes `anchor_changed`
+    held: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -715,8 +734,14 @@ class _MarkPlanner:
 
     def close_changed(self, row: AnchorRow, otherwise: CloseHow) -> None:
         """`text_changed` when the row's section text changed (format only when its
-        visible words did not), else `otherwise`."""
+        visible words did not), else `otherwise`; a held part never closes
+        `text_changed`: the text that changed did not address it."""
         sec = self.after.get(row["section_key"])
+        if row["anchor_key"] in self.inp.held:
+            self.closes.add(
+                row["anchor_key"], "anchor_changed" if otherwise == "text_changed" else otherwise
+            )
+            return
         if sec is None or sec.text_hash == row["section_sha256"]:
             self.closes.add(row["anchor_key"], otherwise)
             return

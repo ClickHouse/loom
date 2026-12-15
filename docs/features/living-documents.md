@@ -932,9 +932,9 @@ With the documents off, it shows what turning them on does, the repository's
 `enable_effects` as served. A maintainer turns them on with **Turn on repository
 documents**, which asks with that sentence and keeps the stored paths and link template,
 and anyone else is told to ask an admin. A repository whose remote names no host, owner
-and name cannot have them on and shows neither. A namespace's settings hold **Automatic
-anchors** and **Documents here describe repository** for its own documents, with the
-chosen repository's exclusions shown read-only.
+and name cannot have them on and shows neither. A namespace's settings, and a collection's
+**Document rules…**, hold **Automatic anchors** and **Documents here describe repository**
+for its own documents, with the chosen repository's exclusions shown read-only.
 
 ## The document check
 
@@ -1213,24 +1213,199 @@ protected document, and an `update_metadata` answer carries the first three. On 
 document written in Loom or uploaded, an agent's `write_note`, the notes of its marked
 sections, wherever they are served, and the file hook's edit lines say the document is
 protected and to tell the user. On a synced document they send the agent to fix it in its
-source, and the `write_note` adds that Loom's copy is protected. On a single-user server,
-`loom call` and the dashboard act as the user; any call over MCP acts as the user's agent.
+source, and the `write_note` adds that Loom's copy is protected. When a user erasure
+removed the protector, `protected_by` reads `<erased>`: the document stays protected, a
+refusal names no one, and only an admin of the namespace removes the protection. On a
+single-user server, `loom call` and the dashboard act as the user; any call over MCP
+acts as the user's agent.
+
+`knowledge.list` with `protected: true` keeps the documents protected one by one or
+under a protected prefix of their namespace, a mirrored source's copies under a prefix
+included: an agent lists what it must not write and tells the user what should change.
+It reads the namespaces' prefixes first, and answers 503 `rules_unread` when it cannot;
+it does not combine with `delimiter`. The dashboard's Library shows a lock on each
+protected document, and its **Protected only** filter sends this
+([dashboard](./dashboard.md#document-rules-and-protection)).
 
 ### What protection does not stop
 
 Loom tells a person from an agent by the token alone: signing in, `loom login` and
 `--user-token` tokens are people; Standard and My coding agent tokens are agents. An
 agent that can run commands as you, in a shell holding your `loom login` session, acts
-as you, and protection does not stop it. Give agents their own tokens. `namespace.get`
-says so in `document_rules_note` when the caller's token writes as a person in a
-namespace with a protected prefix or document. `loom call` sends a protection change,
-a choice of the hidden passages agents read (`hidden_visible`), or a confirm of a
-protected document, and `loom namespace set` a prefix change, only after asking at a
-terminal: from a shell with no terminal they send nothing and exit 2.
+as you, and neither protection nor Agent drafts stops it. Give agents their own tokens.
+`namespace.get` says so in `document_rules_note` when the caller's token writes as a
+person in a namespace with a protected prefix or document, or with Agent drafts on.
+`loom call` sends a protection change, a change of Agent drafts, a draft decision, a
+choice of the hidden passages agents read (`hidden_visible`), or a confirm of a protected
+document or one under Agent drafts, and `loom namespace set` a prefix change, only after
+asking at a terminal: from a shell with no terminal they send nothing and exit 2.
 
 A document's frontmatter `replaces` and `supersedes` are resolved when the document is
 parsed, after its write, and are not judged: an agent's document can name a protected
-one there.
+one there, or a live one under Agent drafts.
+
+## Agent drafts
+
+A person turns on Agent drafts for a namespace so that agents' edits of its published
+documents wait for a person: `namespace.register` with `document_review: "agent_drafts"`
+(`"off"` turns it off). Only a person sets it, as protection ([who sets
+protection](#who-sets-and-removes-protection)): an agent's token or a call over MCP
+answers 403 `person_only` (`Only a person can change document review. Tell the user.`).
+Turning it on answers 503 `rollout_incomplete` until every replica runs a build that
+holds drafts. `namespace.get` serves it in `document_rules.document_review`, with
+`review_set_by` and `review_set_at`.
+
+### What an agent's write does
+
+An agent's new text for a live document (`knowledge.upsert`, `add`, or a `bulk_add`
+entry) is stored as a draft and nothing is published: readers, search and the hook keep
+serving the live revision, and no draft reaches them. The answer is `outcome: "draft"`,
+`written: false`, the live `revision`, the draft's `draft_id` and `content_sha256`, and
+a note for the user:
+
+```text
+Held as a draft for review; readers still get revision 4. Your next write to this document must build on this draft (expected_draft_sha256: 9f2c…). A person with writer role on docs publishes it in the Library: tell the user a draft waits: https://loom.example.com/library?namespace=docs&doc=doc%3A%2F%2Fbilling.md&draft=…
+```
+
+An agent's new document publishes as before, unless its `replaces` names a live
+document: replacing a document hides it from readers as surely as editing it, and a
+draft does not carry links, so that write answers 403 `review_required` (see below). A
+write the live revision already holds answers `outcome: "unchanged"` with no draft. A
+write without `expected_draft_sha256` opens one draft of a document per author and
+session. The author's next write of the document sends `expected_draft_sha256`, the
+`content_sha256` of one of its open drafts, and replaces that draft, from any session:
+`your_draft` serves the author's newest open draft whatever session wrote it. A write
+without the field while its session holds an open draft, or with a hash none of the
+author's open drafts has while it holds one, answers `outcome: "conflict"`, `conflict:
+true`, with the `draft_id` and `content_sha256` of the draft `draft: "mine"` serves and
+a `note` that says to redo the edit on it (`Not written: your draft of doc://billing.md
+waits for review. …`). A write naming a draft a person has since decided, or that a
+newer revision outdated, while the author holds no open draft, answers `outcome:
+"conflict"` with a `note` that says what became of it (`Not written: the draft you built
+on was rejected: …`), and one naming a hash none of the author's drafts has says so;
+both notes say to redo the edit on the live revision and send it without
+`expected_draft_sha256`. None of these stores anything. A resend of the same draft
+answers it again. A write answer also carries `last_decision`: what became of the
+author's last draft of the document in the last 30 days.
+
+An author holds at most 20 open drafts in a namespace, and a namespace at most 100: a
+new draft past either answers 409 `DRAFT_LIMIT` (`reason` `author_drafts_max` or
+`namespace_drafts_max`). An agent's other changes of a published document
+(`update_metadata`, a confirm included, `delete`, `restore`, `move`, `dedup_resolve`,
+`dataset_approve`, an `ingest` job over a live document, and a `learnings.review`
+promotion onto a live `learning://` document) cannot be held as drafts and answer 403
+`AUTH_INSUFFICIENT`, `reason: "review_required"`:
+
+```text
+knowledge.delete refused: agent changes to published documents in docs need a person's review; only text edits can be held as drafts. Leave it and tell the user; a person can do it in the Library. Don't do it yourself another way.
+```
+
+An agent's `ingest` over a live document fails with that refusal rather than storing a
+draft, though the product requirements list an ingest's publish among the writes held as
+drafts: a draft holds text, not the original file, its extraction artifact and its
+datasets. An upsert that sends an original file (`original_bytes_b64`) is refused the
+same way, and so is a write held for review that sends `derived_from` or `replaces` (a
+new document replacing a live one included), or that sends the same text with them: a
+draft holds the text and its title, description, tags, metadata and change note, not the
+document's links. A setting that would close the marks of such documents (as for
+[protected documents](#settings-that-would-close-marks-on-protected-documents)) answers
+403 `review_required` with no document named.
+
+### Publishing or rejecting a draft
+
+A person with writer role on the namespace decides a draft with
+`knowledge.draft_decide`, over HTTP only: an agent's token and any call over MCP answer
+403 `person_only`. A publish sends `approved_sha256`, the `content_sha256` of the draft
+text the person read (`knowledge.get` with `draft_id`); a reject sends a `note`, which
+is required. The hash covers the draft's title and text only: its change note,
+description, tags and metadata publish as the draft's newest version holds them.
+
+```json
+{
+  "source_uri": "doc://billing.md",
+  "draft_id": "…",
+  "decision": "publish",
+  "approved_sha256": "9f2c…"
+}
+```
+
+A publish writes the draft text as a revision of its author, with `published_by` the
+person and the author's `change_note`. It clears the stale marks the draft's text
+settled when the draft was made; a section the draft left as it was keeps its mark. The
+document's other open drafts become `outdated`. A draft decided again answers its
+decision again.
+
+| Case                                                        | Answer                                                 |
+| ----------------------------------------------------------- | ------------------------------------------------------ |
+| A revision was published after the draft was made           | 409 `DRAFT_OUTDATED`: reject it or ask for a new draft |
+| The live revision already holds what the draft proposes     | 409 `PRECONDITION_FAILED`, `reason: "draft_live"`      |
+| The draft's title or text changed since the person read it  | 409 `PRECONDITION_FAILED`, `reason: "approved_sha256"` |
+| Publishing a rejected draft, or rejecting a published one   | 409 `PRECONDITION_FAILED`, `reason: "draft_decided"`   |
+| A reject without a note                                     | 422, `reason: "note_required"`                         |
+| A draft id not of this document (of another namespace, too) | 404                                                    |
+| A namespace you cannot write                                | 403 `AUTH_INSUFFICIENT`, as for any write              |
+
+A draft is kept 30 days after its decision, or after a newer revision outdated it, and
+then deleted with every version.
+
+### Reading drafts
+
+`knowledge.get` serves `your_draft` (your newest open draft of the document from any
+session, else your last decided one), `draft` with its text (`draft_id` names one, which
+a writer of the namespace or its author reads; `draft: "mine"` reads that open one) and,
+to a writer of the namespace, `drafts`: every draft of the document from the last 30
+days, open first. A viewer gets `draft: null` and `drafts: null`, as for an unknown id.
+When the drafts cannot be read, the document is still served, the three fields are null
+and the answer's `degraded` names `drafts_unread`. A copy of an assigned source that
+`knowledge.get` answers as missing, because nobody verified its connection in time, serves
+no drafts either, and `knowledge.list` lists none of its drafts. `knowledge.list`
+`has_open_draft: true` keeps the documents with an open draft in the namespaces you
+write, and `my_drafts: true` those you hold a draft of; either answers the drafts in
+`drafts`, and neither combines with `delimiter`.
+
+### The change note
+
+Every text write takes `change_note`: what it changes and why, up to 500 characters. It
+is kept on the revision, or on the draft, and shown to reviewers. `knowledge.get` serves
+the live revision's `change_note` and `published_by` (the person who published it from
+a draft, `""` for a direct write); a later revision starts with neither.
+
+## Rules of a collection
+
+A collection takes the same rules as a namespace: protected prefixes, Agent drafts,
+automatic anchors and a default repository. A person who administers it sets them with
+`collection.document_rules_set`, over HTTP only, as protection: an agent's token and any
+call over MCP answer 403 `person_only`
+(`Only a person can change a collection's document rules. Tell the user.`).
+
+```json
+{
+  "namespace": "col-architecture-1a2b",
+  "document_review": "agent_drafts",
+  "protected_prefixes": ["rfc/"]
+}
+```
+
+A field left out or null keeps its stored value, and a call that sets none answers 422.
+The answer carries the stored `rules` and `children_without`.
+
+- **One collection.** The rules cover the collection alone, not the collections inside
+  it. `children_without` names those, at any depth, that the caller reaches and that
+  lack a rule the call set (at most 100): a prefix or Agent drafts they do not hold,
+  or another automatic-anchors switch or repository. A collection that holds more than
+  the call set is not named. The dashboard's **Apply to child collections** adds the
+  collection's prefixes and Agent drafts to each one the person administers, and
+  removes nothing they hold.
+- **Copied on create.** A collection created inside one that has rules starts with a
+  copy of them.
+- **No weekly reminder.** The weekly reminder covers namespaces, not collections. A
+  collection's open drafts and open marks are counted for the people who can publish in
+  it: `namespace.list_mine` with `include_review_counts: true` answers
+  `open_document_drafts` and `open_marks` on those rows, and null on the others.
+
+`collection.list` serves each collection's `document_rules`: null for one that holds
+none, and on every row when the rules could not be read, which `degraded` then names
+`document_rules_unread`.
 
 ## Related
 

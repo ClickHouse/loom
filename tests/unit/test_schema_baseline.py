@@ -291,6 +291,8 @@ def test_the_journal_files() -> None:
         "238_document_protection.sql",
         "239_run_checks.sql",
         "240_entity_name_keys.sql",
+        "241_document_review_policy.sql",
+        "242_document_drafts.sql",
     ]
 
 

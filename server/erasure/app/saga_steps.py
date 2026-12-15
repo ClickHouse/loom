@@ -227,6 +227,17 @@ async def _step_delete_living_documents_by_ns(org: str, namespace: _NS) -> int:
     return deleted
 
 
+async def _step_delete_document_drafts_by_user(org: str, user_id: str) -> int:
+    """Every version of each document draft the user wrote, decided or authorized, under
+    any spelling the directory ties to the user."""
+    return await living_steps.delete_drafts_by_user(org, await folded_spellings(org, user_id))
+
+
+async def _step_delete_document_drafts_by_ns(org: str, namespace: _NS) -> int:
+    """The namespace's document drafts."""
+    return await living_steps.delete_drafts_by_namespace(org, namespace)
+
+
 async def _step_delete_documents_by_ns(org: str, namespace: _NS) -> int:
     """Erase the namespace's uploaded originals, then delete its
     whole-document rows. The originals go first, while
@@ -403,11 +414,16 @@ async def _step_forget_collection_owner_by_user(org: str, user_id: str) -> int:
 
 
 async def _step_delete_documents_by_user(org: str, user_id: str) -> int:
-    """The user's originals first, as `_step_delete_documents_by_ns`, then
-    the documents they wrote."""
+    """The user's originals first, as `_step_delete_documents_by_ns`, then the documents
+    they wrote, then their name where another writer's document names them as its
+    publisher from a draft, its protector or the reviewer of its hidden passages: in the
+    Postgres authority's heads and owed rows first, then on ClickHouse's versions."""
     await memory_steps.erase_blobs_by_user(org, user_id)
     await memory_steps.delete_ingestions_by_user(org, user_id)
-    return await memory_steps.delete_documents_by_user(org, user_id)
+    n = await memory_steps.delete_documents_by_user(org, user_id)
+    spellings = await folded_spellings(org, user_id)
+    await pg_steps.scrub_pg_document_people(org, spellings)
+    return n + await living_steps.scrub_document_people(org, spellings)
 
 
 async def _step_erase_blobs_by_ns(org: str, namespace: _NS) -> int:
@@ -781,6 +797,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # after the chunks they are copies of.
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_user),
     ("documents.tombstone", _step_delete_documents_by_user),
+    # After the documents, as the parse records: a draft held after this step is residue
+    # the census finds, and a resumed saga runs it again.
+    ("document_drafts.delete", _step_delete_document_drafts_by_user),
     # After the documents: a parse that read a document before its delete and wrote
     # after this step is residue the census finds, and a resumed saga runs it again.
     ("living_documents.delete", _step_delete_living_documents_by_user),
@@ -866,6 +885,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
     ("documents.tombstone", _step_delete_documents_by_ns),
+    ("document_drafts.delete", _step_delete_document_drafts_by_ns),
     ("living_documents.delete", _step_delete_living_documents_by_ns),
     *_LATE_STEPS_NS,
     # After every step that removes memory content: the pre-copy's next pass copies the
