@@ -7,8 +7,8 @@ without the agent hearing of it. This module is the store telling it: the four
 audit checks that are cheap and decisive — `exact_key_store`,
 `double_encoded_values`, `unembedded_rows`, `coordination_as_memory` — run over
 the two summary reads they need, reduced to counts, shares and remedies (no samples), cached per
-(org, namespace) for `settings.namespace_health_ttl_seconds` (past it the old answer serves
-while one background audit replaces it), and rendered
+(org, namespace) for `settings.namespace_health_ttl_seconds` (past it the old answer serves,
+up to twice that age, while one background audit replaces it), and rendered
 as one compact block that `context.pack` places after the profile section
 when the namespace is unhealthy. A healthy namespace renders nothing.
 
@@ -145,7 +145,7 @@ async def namespace_health(
     key = (str(org), str(namespace))
     hit = _cache.get(key)
     if hit is None or time.monotonic() >= hit[2]:
-        audit = functools.partial(_audit, key, window_seconds, ttl)
+        audit = functools.partial(_audit, key, hit, window_seconds, ttl)
         # Every pack of the namespace reads its answer: no caller's context.
         if hit is None:
             hit = await _computing.run(key, audit, context=contextvars.Context())
@@ -157,9 +157,12 @@ async def namespace_health(
     return hit[0]
 
 
-async def _audit(key: tuple[str, str], window_seconds: int, ttl: int) -> _Entry:
-    """Compute and cache one namespace's health; a failure is cached, for at most
-    `memory_namespace_health_failure_ttl_s`, as None with its reason."""
+async def _audit(
+    key: tuple[str, str], stale: _Entry | None, window_seconds: int, ttl: int
+) -> _Entry:
+    """Compute and cache one namespace's health. A failure is due again after at most
+    `memory_namespace_health_failure_ttl_s`: it keeps the `stale` health it was to replace,
+    or with none is cached as None with its reason."""
     from server.auth.context import org_quota_key
     from server.core.ch import set_query_tag, set_quota_key
 
@@ -175,6 +178,8 @@ async def _audit(key: tuple[str, str], window_seconds: int, ttl: int) -> _Entry:
         log.warning("namespace_health %s/%s failed: %s", org, namespace, exc)
         health, failure = None, caller_text(exc)
     life = ttl if health is not None else min(ttl, settings.memory_namespace_health_failure_ttl_s)
+    if health is None and stale is not None and stale[0] is not None:
+        health, failure = stale[0], ""
     entry = (health, failure, started + life)
     _cache.put(key, entry, ttl_s=2 * life, fresh_s=life, started=started)
     return entry

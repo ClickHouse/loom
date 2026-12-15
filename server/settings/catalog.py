@@ -4025,9 +4025,9 @@ class MemorySettings(BaseModel):
     # Seconds facts.traverse waits, when it starts, for the graph projections of its
     # namespace still in flight in this process and the others.
     memory_facts_projection_wait_s: Annotated[float, LIVE] = Field(default=3.0, gt=0)
-    # Seconds a failed namespace-health lookup is remembered (never longer than
-    # namespace_health_ttl_seconds), so the context pack does not re-run failing reads
-    # on every call.
+    # Seconds after which a failed namespace-health lookup is retried (never later than
+    # namespace_health_ttl_seconds), so the context pack does not re-run failing reads on
+    # every call. Meanwhile the health it was to replace still serves, or none.
     memory_namespace_health_failure_ttl_s: Annotated[int, LIVE] = Field(default=300, gt=0)
     # The most sections one search embeds on the fly.
     memory_profile_search_embed_cap: Annotated[int, LIVE] = Field(default=8, ge=1)

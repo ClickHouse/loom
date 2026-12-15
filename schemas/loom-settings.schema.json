@@ -5539,7 +5539,7 @@
           "default": 300,
           "exclusiveMinimum": 0,
           "type": "integer",
-          "description": "Seconds a failed namespace-health lookup is remembered (never longer than namespace_health_ttl_seconds), so the context pack does not re-run failing reads on every call."
+          "description": "Seconds after which a failed namespace-health lookup is retried (never later than namespace_health_ttl_seconds), so the context pack does not re-run failing reads on every call. Meanwhile the health it was to replace still serves, or none."
         },
         "memory_namespace_retrieval_defaults_ttl_s": {
           "default": 60.0,

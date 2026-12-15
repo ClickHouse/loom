@@ -199,6 +199,26 @@ def test_an_answer_two_ttls_old_is_not_served(
     asyncio.run(packs())
 
 
+def test_a_failed_refresh_keeps_the_health_it_was_to_replace(
+    monkeypatch: pytest.MonkeyPatch, clock: ManualClock
+) -> None:
+    """The past-due answer was good enough to serve while the audit ran, so a refused audit
+    keeps it, without a note, until the failure's TTL tries again."""
+    ch = _wire(monkeypatch, _SICK)
+
+    async def packs() -> None:
+        first = await nh.namespace_health("o", "ns")
+        ch.by_marker = {**ch.by_marker, M_LIVE: RuntimeError("ch down")}
+        clock.advance(3601)
+        assert await nh.namespace_health("o", "ns") is first
+        await asyncio.gather(*nh._computing._running.values())
+        degradations.begin()
+        assert await nh.namespace_health("o", "ns") is first
+        assert degradations.current() == []
+
+    asyncio.run(packs())
+
+
 def test_a_cut_pack_leaves_the_shared_audit_to_the_others(monkeypatch: pytest.MonkeyPatch) -> None:
     gate: dict[str, asyncio.Event] = {}
 
