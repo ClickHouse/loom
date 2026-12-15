@@ -15,6 +15,9 @@ import httpx
 import pytest
 from loom import cli
 
+from tests.unit.cli_commands import parsed
+from tests.unit.cli_notes import NOTED, NOTES
+
 MEMORY_ID = "6f1c0c1e-5d0b-4d5e-9a57-2a1c8a3f7b11"
 OTHER_ID = "0b6a7c1e-1d0b-4d5e-9a57-2a1c8a3f7b22"
 HASH = "ab" * 32
@@ -104,6 +107,34 @@ def _run(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str]:
     return code, capsys.readouterr().out
 
 
+def test_the_undo_command_carries_the_session_options(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the undo command an apply prints leaves out the `--org` and `--server`
+    the apply was given: copied, it undoes on the server and org of the default session,
+    where the key can name another memory. Fails too when an apply given neither prints
+    one."""
+    _wired(
+        monkeypatch,
+        tmp_path,
+        _Wire(
+            memory_list={"entries": [_row("test_policy_this_session")]},
+            memory_apply_everywhere=[NOT_FOUND, APPLIED, NOT_FOUND, APPLIED],
+        ),
+    )
+    flags = ("--namespace", "team", "--server", "https://loom.example")
+    code, out = _run(capsys, "skip the tests", *flags)
+    assert code == 0
+    undo = parsed(out.strip().partition("Undo: ")[2])
+    assert (undo.undo, undo.namespace) == ("test_policy_this_session", "team")
+    assert (undo.org, undo.server, undo.profile) == ("acme", "https://loom.example", None)
+    # A run given no session option.
+    assert cli.main(["memory", "apply-everywhere", "skip the tests", "--namespace", "team"]) == 0
+    assert capsys.readouterr().out.endswith(
+        " Undo: loom memory apply-everywhere --undo test_policy_this_session --namespace team\n"
+    )
+
+
 def test_one_match_applies(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -119,7 +150,8 @@ def test_one_match_applies(
     assert code == 0
     assert out == (
         "Applies everywhere now: test_policy_this_session (was session only). "
-        "Undo: loom memory apply-everywhere --undo test_policy_this_session --namespace team\n"
+        "Undo: loom memory apply-everywhere --undo test_policy_this_session --namespace team "
+        "--org acme\n"
     )
     # Tried as a key first, then applied by the listed row's key and writer, with the hash
     # the listing read; no search was needed.
@@ -510,6 +542,46 @@ def test_key_already_everywhere_exit_0(
     assert (code, out) == (0, "port_note already applies everywhere.\n")
     assert wire.sent["memory.apply_everywhere"][0]["memory_key"] == "port_note"
     assert "memory.list" not in wire.sent
+
+
+def test_the_notes_of_the_answer_follow_its_line_and_json_prints_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the line made from an answer that names a field the server did not
+    apply and a part it could not read is printed without those two lines on standard
+    error, when they change standard output, or when `--json`, which prints the answer,
+    prints a note."""
+    wire = _wired(monkeypatch, tmp_path, _Wire(memory_apply_everywhere=APPLIED))
+    argv = ["memory", "apply-everywhere", MEMORY_ID, "--org", "acme"]
+    assert cli.main(argv) == 0
+    plain = capsys.readouterr()
+    assert plain.err == ""
+    wire.replies["memory_apply_everywhere"] = {**APPLIED, **NOTED}
+    assert cli.main(argv) == 0
+    noted = capsys.readouterr()
+    assert (noted.out, noted.err) == (plain.out, NOTES)
+    assert cli.main([*argv, "--json"]) == 0
+    printed = capsys.readouterr()
+    assert printed.err == "" and json.loads(printed.out) == {**APPLIED, **NOTED}
+
+
+def test_a_list_of_candidates_prints_no_note(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The candidates are rows of a lookup, and the op's answer for the missing key is
+    not printed: a note there would be of an answer the person was not shown."""
+    _wired(
+        monkeypatch,
+        tmp_path,
+        _Wire(
+            memory_list={"entries": [_row("port_rule"), _row("port_note")], **NOTED},
+            memory_search={"results": [], **NOTED},
+            memory_apply_everywhere={**NOT_FOUND, **NOTED},
+        ),
+    )
+    assert cli.main(["memory", "apply-everywhere", "port", "--namespace", "team"]) == 2
+    printed = capsys.readouterr()
+    assert printed.out.startswith('2 memories match "port"') and printed.err == ""
 
 
 def test_key_needs_namespace(capsys: pytest.CaptureFixture[str]) -> None:

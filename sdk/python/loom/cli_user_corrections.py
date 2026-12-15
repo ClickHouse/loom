@@ -31,6 +31,7 @@ import re
 from typing import Any
 
 from loom.cli_curator import _line, _session, _session_options
+from loom.cli_output import print_notes
 
 OP_PREFIX = "memory.user_corrections"
 EVENT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -125,6 +126,7 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
     if command == "list":
         if not args.json:
             print("\n".join(_listed(answer, args)))
+            print_notes(answer)
         return 0
     if command == "dismiss":
         done = int(answer.get("dismissed") or 0)
@@ -136,6 +138,7 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
         message = f"undeclined {done}" if done else f"no declined offer for {target} in {where}"
     if not args.json:
         print(message)
+        print_notes(answer)
     return 0 if done else 1
 
 

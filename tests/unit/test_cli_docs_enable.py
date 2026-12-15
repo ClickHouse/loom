@@ -12,8 +12,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from loom import cli
 
-from tests.unit.docs_cli import ScriptedServer, Wire, docs, terminal, wiring
+from tests.unit.cli_commands import session_of
+from tests.unit.cli_notes import NOTED, NOTES
+from tests.unit.docs_cli import BASE_URL, ScriptedServer, Wire, docs, terminal, wiring
 
 EFFECTS = (
     "Turning it on puts widgets' Markdown in loom_search and the file hook for everyone who "
@@ -112,9 +115,27 @@ def test_only_a_caller_the_server_admits_turns_them_on(
         2,
         "",
         "loom docs enable: only an admin of widgets can turn on repository documents; ask one "
-        "to run loom docs enable --repo widgets\n",
+        "to run loom docs enable --repo widgets --org acme\n",
     )
     assert server.sent("code.repo.set_documents") == []
+
+
+def test_the_command_named_for_an_administrator_carries_the_session_options(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command a writer is told to hand an administrator leaves out the
+    `--org` and `--server` the run was given: run as written, it turns the documents on
+    for a repository of the default session's server and org. Fails too when a run given
+    neither names one."""
+    wired(ScriptedServer(code_repos=[_repos(_repo(role="writer"))]))
+    err = _enable(capsys, "--repo", "widgets", "--server", BASE_URL)[2]
+    command = err.strip().partition("ask one to run ")[2]
+    assert command == f"loom docs enable --repo widgets --org acme --server {BASE_URL}"
+    assert session_of(command) == ("acme", BASE_URL, None)
+    # A run given no session option.
+    wired(ScriptedServer(code_repos=[_repos(_repo(role="writer"))]))
+    assert cli.main(["docs", "enable", "--repo", "widgets"]) == 2
+    assert capsys.readouterr().err.endswith(" ask one to run loom docs enable --repo widgets\n")
 
 
 @pytest.mark.parametrize(
@@ -189,6 +210,31 @@ def test_yes_turns_them_on_with_the_stored_paths_and_link(
         "paths": ["docs/**/*.md"],
         "link_template": LINK,
     }
+
+
+def test_the_notes_of_the_write_follow_the_confirmation_and_json_prints_none(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the confirmation of a write whose answer names a field the server did
+    not apply and a part it could not read is printed without those two lines on
+    standard error, when they change standard output, or when `--json`, which prints the
+    answer, prints a note."""
+    terminal(monkeypatch, "yes", "yes", "yes")
+    written = {"namespace": "widgets", "enabled": True}
+
+    def server(**noted: Any) -> ScriptedServer:
+        return ScriptedServer(
+            code_repos=[_repos(_repo())], code_repo_set_documents=[{**written, **noted}]
+        )
+
+    wired(server())
+    code, plain, err = _enable(capsys, "--repo", "widgets")
+    assert (code, err) == (0, "") and plain.splitlines()[-1].startswith("repository documents")
+    wired(server(**NOTED))
+    assert _enable(capsys, "--repo", "widgets") == (0, plain, NOTES)
+    wired(server(**NOTED))
+    code, out, err = _enable(capsys, "--repo", "widgets", "--json")
+    assert code == 0 and json.loads(out) == {**written, **NOTED} and "zz_" not in err
 
 
 def test_paths_replace_the_stored_ones(

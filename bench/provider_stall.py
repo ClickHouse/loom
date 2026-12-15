@@ -34,10 +34,9 @@ holds when each of its requests:
 while each of its problems is the one the gap leaves; any other problem fails the run, and
 so does the row once it holds, so the change that closes the gap drops the mark.
 
-The bounds are the catalog defaults; the knowledge read's query embed has none, so its row
-holds it to the search's. The server runs the scalar similarity gates and no ask recency
-rerank (docs/benchmarks/running.md says why). `compare` exits 1 when two runs of one
-build, one per storage authority, served a different list for any request.
+The bounds are the catalog defaults. The server runs the scalar similarity gates and no ask
+recency rerank (docs/benchmarks/running.md says why). `compare` exits 1 when two runs of
+one build, one per storage authority, served a different list for any request.
 
     PYTHONPATH=$PWD .venv/bin/python bench/provider_stall.py run \
         --base-url http://127.0.0.1:7790 --port 17998 --out /tmp/stall-ch.json
@@ -319,10 +318,9 @@ class Row:
 
 
 def contract() -> list[Row]:
-    """Every row of the degraded-answer contract, with the catalog defaults as bounds (the
-    knowledge read's query embed has none, so its row takes the search's). Each row keeps
-    its own query texts and side texts: the server caches per org and text, and a row must
-    not meet an answer another row left."""
+    """Every row of the degraded-answer contract, with the catalog defaults as bounds. Each
+    row keeps its own query texts and side texts: the server caches per org and text, and a
+    row must not meet an answer another row left."""
     llm = [kind for kind, _ in LLM_KINDS] + ["other"]
     graph = {"search_mode": "graph"}
     return [
@@ -480,21 +478,20 @@ def contract() -> list[Row]:
             bound_s=2.5,
             degraded="embedder: sub_query_dropped",
         ),
-        # The knowledge read starts first and embeds the same question with no bound of its
-        # own; the memory search's two 2.5 s tries both wait on that one call.
+        # The knowledge read and the memory search embed the same question, each try held to
+        # the search's bound.
         Row(
             "ask_query_embed",
             ASK,
             stalled="query",
             queries=["Which day does Old Quarry hold its night market?"],
             stall={"query": "stall"},
-            bound_s=5.0,
+            bound_s=2.5,
             error_code="EMBED_TIMEOUT",
         ),
         # Given the question's date, the memory search embeds the question with "yesterday"
         # resolved, so only the knowledge read's embed of the question stalls, and the ask
-        # answers without the knowledge read. Each try is a call of its own, held to the
-        # search's bound.
+        # answers without the knowledge read.
         Row(
             "ask_knowledge_embed",
             ASK,
@@ -505,10 +502,6 @@ def contract() -> list[Row]:
             params={"observation_date": "2026-05-02"},
             bound_s=2.5,
             degraded="memory.ask: knowledge_dropped",
-            gap=Gap(
-                "the knowledge read's query embed has no bound of its own",
-                "on a call, bound 2.5s",
-            ),
         ),
         # The synthesis call has no bound below the LLM client's request timeout: it
         # fails at once, four tries.

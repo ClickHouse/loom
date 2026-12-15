@@ -142,7 +142,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-          sparse-checkout: sdk/java
+          sparse-checkout: |
+            sdk/java
+            sdk/testdata
       - name: Install the declared Java target
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -214,7 +216,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-          sparse-checkout: sdk/dotnet
+          sparse-checkout: |
+            sdk/dotnet
+            sdk/testdata
       - name: Select a private SDK installation
         run: |
           printf 'DOTNET_INSTALL_DIR=%s/loom-dotnet-sdk\nDOTNET_ROOT=%s/loom-dotnet-sdk\nDOTNET_ROOT_X64=%s/loom-dotnet-sdk\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"

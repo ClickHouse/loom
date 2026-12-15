@@ -157,6 +157,14 @@ def _links(derived_from: list[dict[str, Any]] | None, replaces: list[str] | None
     return {name: list(value) for name, value in given.items() if value is not None}
 
 
+def _draft_fields(change_note: str | None, expected_draft_sha256: str | None) -> dict[str, str]:
+    """The `change_note` and `expected_draft_sha256` of a text write, each sent only when
+    given, so a write without them carries no field a server a release behind would name
+    in `ignored_args`."""
+    given = {"change_note": change_note, "expected_draft_sha256": expected_draft_sha256}
+    return {name: value for name, value in given.items() if value is not None}
+
+
 def _date_range(since: datetime | str | None, until: datetime | str | None) -> dict[str, str]:
     """The `since` and `until` of a search or a list, each sent only when given: a
     datetime as its ISO 8601 text, a text as it is."""
@@ -199,6 +207,8 @@ class KnowledgeClient:
         expected_revision: int | None = None,
         derived_from: list[dict[str, Any]] | None = None,
         replaces: list[str] | None = None,
+        change_note: str | None = None,
+        expected_draft_sha256: str | None = None,
     ) -> dict[str, Any]:
         """Add a document. `description` is stored with the title in each chunk's
         context; `source_link` is an https link to where it came from;
@@ -207,11 +217,16 @@ class KnowledgeClient:
         `derived_from` names the documents it was built from, each
         `{"source_uri", "revision"}` (and `"namespace"` for another namespace's), and
         `replaces` the documents it replaces, as `upsert` takes them.
+        `change_note` says what the write changes and why (up to 500 characters), kept
+        on the revision or the draft.
 
         The answer's `outcome` says what the call did: `published`, or with
         `expected_revision`, `unchanged` (the live document already holds this write)
         or `conflict` (another revision is live; nothing was stored, `current` names
-        it). Raises `OlderReplicaError` when the server that answered did not check
+        it). Under Agent drafts an agent's write over a live document answers `draft`:
+        held for a person, with its `draft_id` and `content_sha256`, which the
+        author's next write sends as `expected_draft_sha256`. Raises
+        `OlderReplicaError` when the server that answered did not check
         `expected_revision`, and stored the write anyway."""
         payload: dict[str, Any] = self._scope()
         payload.update(
@@ -227,6 +242,7 @@ class KnowledgeClient:
         payload.update(_source_fields(source_link, source_modified_at))
         payload.update(_guard(expected_revision))
         payload.update(_links(derived_from, replaces))
+        payload.update(_draft_fields(change_note, expected_draft_sha256))
         return await self._agent.transport.post("/v1/knowledge.add", payload)
 
     async def dedup_list(
@@ -281,6 +297,8 @@ class KnowledgeClient:
         expected_revision: int | None = None,
         derived_from: list[dict[str, Any]] | None = None,
         replaces: list[str] | None = None,
+        change_note: str | None = None,
+        expected_draft_sha256: str | None = None,
     ) -> dict[str, Any]:
         """Insert (or replace) content for a source_uri. Prior chunks are
         soft-superseded; search returns the latest content by default. The title,
@@ -306,8 +324,10 @@ class KnowledgeClient:
         `get` returned (0 creates only), sent with the `title`, `description`, `tags`
         and `metadata` it answered to keep them. `outcome` is as `add` answers it: on
         `conflict` nothing was stored, so read the document again and redo the edit
-        on it. Raises `OlderReplicaError` when the server that answered did not check
-        `expected_revision`."""
+        on it; on `draft` the edit waits for a person, and the next one sends the
+        answer's `content_sha256` as `expected_draft_sha256`. `change_note` is as `add`
+        takes it. Raises `OlderReplicaError` when the server that answered did not
+        check `expected_revision`."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -322,6 +342,7 @@ class KnowledgeClient:
         payload.update(_source_fields(source_link, source_modified_at))
         payload.update(_guard(expected_revision))
         payload.update(_links(derived_from, replaces))
+        payload.update(_draft_fields(change_note, expected_draft_sha256))
         return await self._agent.transport.post("/v1/knowledge.upsert", payload)
 
     async def bulk_delete(
@@ -614,6 +635,9 @@ class KnowledgeClient:
         holds_hidden_text: bool = False,
         hidden_not_checked: bool = False,
         exclude_replaced: bool = False,
+        has_open_draft: bool = False,
+        my_drafts: bool = False,
+        protected: bool = False,
     ) -> dict[str, Any]:
         """Paginated listing of this namespace's documents, or several namespaces' as one.
 
@@ -656,9 +680,15 @@ class KnowledgeClient:
         (white text, hidden runs, invisible PDF text); `hidden_not_checked=True` the DOCX,
         HTML and PDF documents whose latest extraction did not check for it.
         `exclude_replaced=True` leaves out the documents a live document replaces (a
-        row of one carries `replaced_by` otherwise). Raises `NotAppliedError` when the
-        server that answered does not know `delimiter`, `stale`, `repo`, `mine`,
-        `holds_hidden_text`, `hidden_not_checked` or `exclude_replaced`."""
+        row of one carries `replaced_by` otherwise). `has_open_draft=True` keeps the
+        documents with an open draft (in the namespaces you write) and `my_drafts=True`
+        those you hold a draft of from the last 30 days; either answers the drafts in
+        `drafts`, and neither combines with `delimiter`. `protected=True` keeps the
+        protected documents: those a person protected one by one and those under a
+        protected prefix; it does not combine with `delimiter`. Raises `NotAppliedError`
+        when the server that answered does not know `delimiter`, `stale`, `repo`, `mine`,
+        `holds_hidden_text`, `hidden_not_checked`, `exclude_replaced`, `has_open_draft`,
+        `my_drafts` or `protected`."""
         payload = self._scope()
         payload.update(
             {
@@ -695,6 +725,12 @@ class KnowledgeClient:
             payload["hidden_not_checked"] = True
         if exclude_replaced:
             payload["exclude_replaced"] = True
+        if has_open_draft:
+            payload["has_open_draft"] = True
+        if my_drafts:
+            payload["my_drafts"] = True
+        if protected:
+            payload["protected"] = True
         payload.update(_date_range(since, until))
         return await self._agent.transport.post("/v1/knowledge.list", payload)
 

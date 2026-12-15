@@ -1931,8 +1931,14 @@ the public fallback. No reranking provider receives the provisional pools.
     without a store raises `ArgumentError` when the client is built. The Rust client
     declares when the application calls `declare_session_protection(true)` on the
     builder with a `session_protection` store; a store alone sends no declaration, and
-    the declaration without a store fails `build`. The Java and .NET clients send no
-    declaration.
+    the declaration without a store fails `build`. The Java client declares when the
+    application calls `declareSessionProtection(true)` on the builder with a
+    `sessionProtection` store; a store alone sends no declaration, the declaration
+    without a store throws when the client is built, and its chat memory's writes stop
+    once the store reads protected. The .NET client declares when the application sets
+    `DeclareSessionProtection` with a `SessionProtection` store in `LoomClientOptions`;
+    a store alone sends no declaration, and the declaration without a store throws when
+    the client is built.
   - The plugins' hooks send no declaration.
   - The assistant's answer token declares the flag only when its caller's request did: a
     caller that does not declare gets no mirrored text through the assistant, and the

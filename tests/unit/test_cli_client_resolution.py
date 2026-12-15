@@ -12,15 +12,21 @@ from __future__ import annotations
 import argparse
 import ast
 import asyncio
+import contextlib
+import io
 import json
+import re
 import sys
 import threading
+from collections.abc import Iterator
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.cli import _client
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.login_session import bearer_server, empty_home, refreshes, sign_in
 
 
@@ -705,6 +711,208 @@ def test_no_client_command_module_resolves_on_its_own(module: str) -> None:
         elif isinstance(node, ast.alias):
             names.add(node.name)
     assert not names & {"resolve_token", "resolve_server_url", "default_base_url"}
+
+
+# A module of `server/cli` that sends an op and prints no note of its answers, with why.
+_NO_NOTES = {
+    "_ingest_http.py": "a transfer that prints counts and stops on the two fields it cannot lose",
+    "_ingest_sessions.py": "a transfer that prints counts and stops on the two fields it "
+    "cannot lose",
+    "import_native_memory.py": "a transfer: one line a row or a count, not an answer",
+    "okf.py": "a transfer: one line a row or a count, not an answer",
+    "import_recall.py": "a transfer: one line a row or a count, not an answer",
+    "demo.py": "a walkthrough that prints its own steps",
+    "doctor.py": "hands the call to the client checks, which grade each probe",
+    "up.py": "prints an example and sends nothing",
+}
+# In a module that prints the notes, the one function that puts an op on the wire.
+_SENDERS = {
+    "_client.py": {"post_op"},
+    "knowledge_source.py": {"_call"},
+    "knowledge_schema_checks.py": {"_Calls._post"},
+    "shell.py": {"_search_post"},
+}
+# `/v1/<group>.<op>` with nothing of a path after it: `/v1/health`, `/v1/admin/...`,
+# `/v1/auth/...` and `/cells/v1/...` are routes, not ops.
+_OP_PATH = re.compile(r"(?<!/cells)/v1/\w+(?:\.\w+)+(?!\w|\.\w|/)")
+_Scope = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+
+
+def _docstrings(tree: ast.Module) -> set[int]:
+    """The ids of the string nodes that are a module's, a class's or a function's docstring."""
+    found = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Module | _Scope) or not node.body:
+            continue
+        first = node.body[0]
+        if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+            found.add(id(first.value))
+    return found
+
+
+def _names_an_op(node: ast.AST, docstrings: set[int]) -> bool:
+    """Whether a string node puts an op on the wire: `/v1/<group>.<op>`, or `/v1/` at the
+    end of an f-string part with a formatted value after it."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return id(node) not in docstrings and bool(_OP_PATH.search(node.value))
+    if not isinstance(node, ast.JoinedStr):
+        return False
+    return any(
+        isinstance(part, ast.Constant)
+        and str(part.value).endswith("/v1/")
+        and isinstance(after, ast.FormattedValue)
+        for part, after in pairwise(node.values)
+    )
+
+
+def _own(scope: ast.AST) -> Iterator[ast.AST]:
+    """The nodes of a scope's own body, down to each function or class nested in it,
+    whose body is its own."""
+    for child in ast.iter_child_nodes(scope):
+        yield child
+        if not isinstance(child, _Scope):
+            yield from _own(child)
+
+
+def _scopes(scope: ast.AST, prefix: str = "") -> Iterator[tuple[str, ast.AST]]:
+    """A module as "", and each function and class of it under its qualified name."""
+    yield prefix.removesuffix("."), scope
+    for node in _own(scope):
+        if isinstance(node, _Scope):
+            yield from _scopes(node, f"{prefix}{node.name}.")
+
+
+def _sends(tree: ast.Module) -> tuple[bool, bool, set[str]]:
+    """Whether a module sends an op (it names or defines `post_op`, or holds a string
+    that names an op), whether it names or defines `print_notes`, and the functions whose
+    own body calls `post_op` or holds such a string."""
+    docstrings = _docstrings(tree)
+    names: set[str] = set()
+    sends = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            names.add(node.attr)
+        elif isinstance(node, ast.alias):
+            names.add(node.name)
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            names.add(node.name)
+        sends = sends or _names_an_op(node, docstrings)
+    senders = set()
+    for name, scope in _scopes(tree):
+        for node in _own(scope):
+            called = node.func if isinstance(node, ast.Call) else None
+            calls = (isinstance(called, ast.Name) and called.id == "post_op") or (
+                isinstance(called, ast.Attribute) and called.attr == "post_op"
+            )
+            if calls or _names_an_op(node, docstrings):
+                senders.add(name)
+    return sends or "post_op" in names, "print_notes" in names, senders
+
+
+def test_a_module_that_sends_an_op_prints_the_notes_or_says_why() -> None:
+    """Fails when a module of `server/cli` sends an op and neither prints the notes of
+    its answers (`print_notes`) nor is named in `_NO_NOTES` with its reason, when a module
+    named there no longer sends or now prints them, and when a module that prints them
+    sends from a second function, whose answers then reach no printer."""
+    scanned = {
+        path.name: _sends(ast.parse(path.read_text(encoding="utf-8")))
+        for path in Path(_client.__file__).parent.glob("*.py")
+    }
+    silent = {name for name, (sends, prints, _) in scanned.items() if sends and not prints}
+    unexplained, stale = sorted(silent - set(_NO_NOTES)), sorted(set(_NO_NOTES) - silent)
+    assert not unexplained, f"send an op and print no note of its answers: {unexplained}"
+    assert not stale, f"named in _NO_NOTES, and send no op or print the notes: {stale}"
+    senders = {name: sent for name, (sends, prints, sent) in scanned.items() if sends and prints}
+    assert senders == _SENDERS
+
+
+# Answers whose notes the two packages must word alike.
+_NOTED_ANSWERS: list[object] = [
+    {
+        "ignored_args": ["nam", "zz_field"],
+        "did_you_mean": {"nam": "name"},
+        "degraded": ["zz_part", "knowledge: live_results_dropped"],
+    },
+    {"ignored_args": ["a\x1bb", "c\nd"], "did_you_mean": {"c\nd": "e\u2028f"}},
+    {"degraded": ["rerank:\x1b[2J kept", "titles:\ncut", "line\u2028break", 7, None, {"a": 1}]},
+    {"ignored_args": [7, "seven"], "did_you_mean": {"seven": 7}},
+    {"results": []},
+    {"ignored_args": [], "degraded": []},
+    {"ignored_args": "zz_field", "degraded": "zz_part"},
+    {"ignored_args": ["zz_field"], "did_you_mean": ["zz_field"], "degraded": {"zz_part": 1}},
+    None,
+    ["ignored_args"],
+    "degraded",
+]
+
+
+def test_notes_are_the_sdk_packages_lines() -> None:
+    """Fails when the server package words a note otherwise than the SDK's commands do:
+    another sentence, a guess left out, an entry that is not text skipped, or a character
+    that is not printable shown as it is or as a space."""
+    from loom import cli_output
+
+    for answer in _NOTED_ANSWERS:
+        assert _client.notes(answer) == cli_output.notes(answer), answer
+    assert _client.notes(_NOTED_ANSWERS[0]) == [
+        "not applied by the server: nam (did you mean name?), zz_field",
+        "degraded: zz_part",
+        "degraded: knowledge: live_results_dropped",
+    ]
+    assert _client.notes(_NOTED_ANSWERS[2])[:3] == [
+        "degraded: rerank:\\x1b[2J kept",
+        "degraded: titles:\\ncut",
+        "degraded: line\\u2028break",
+    ]
+    assert _client.notes(NOTED) == NOTES.splitlines()
+
+
+def test_print_notes_prints_each_line_once_after_the_output(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a line two answers share is printed twice, when an answer that is not an
+    object prints a line, when a note goes to standard output or ahead of what standard
+    output holds, or when the lines differ from the SDK package's for the same answers."""
+    from loom import cli_output
+
+    shared = {"degraded": ["zz_part"]}
+    answers = (NOTED, None, shared, {"ignored_args": ["zz_field", "other"], **shared})
+    print("the command's output")
+    _client.print_notes(*answers)
+    printed = capsys.readouterr()
+    assert printed.out == "the command's output\n"
+    assert printed.err == NOTES + "not applied by the server: zz_field, other\n"
+    cli_output.print_notes(*answers)
+    assert capsys.readouterr().err == printed.err
+    _client.print_notes()
+    _client.print_notes(None, {}, {"results": []})
+    assert capsys.readouterr() == ("", "")
+
+    # Standard output is flushed first, so a pipe that holds both streams reads the
+    # command's output ahead of its notes.
+    events: list[str] = []
+    out, err = _Recording(events, "out"), _Recording(events, "err")
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        _client.print_notes(NOTED)
+    assert events[0] == "out flushed" and "out written" not in events
+    assert err.getvalue() == NOTES
+
+
+class _Recording(io.StringIO):
+    """A stream that records each write and each flush under its name."""
+
+    def __init__(self, events: list[str], name: str) -> None:
+        super().__init__()
+        self.events, self.name = events, name
+
+    def flush(self) -> None:
+        self.events.append(f"{self.name} flushed")
+
+    def write(self, text: str) -> int:
+        self.events.append(f"{self.name} written")
+        return super().write(text)
 
 
 def test_no_refusal_prints_a_token(

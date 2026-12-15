@@ -95,10 +95,14 @@ async def _require_remover(doc: DocumentRow, actor: str) -> None:
     if admin is None or setter_unread:  # unread: the outage's answer, not the person's
         what = f"administer {doc.namespace}" if admin is None else "set this protection"
         raise BackendUnavailableError(f"whether you {what} could not be verified; retry shortly")
+    person = mark_notes.actor_label(doc.protected_by)  # '' for a protector erased since
+    admins = f"admins of {doc.namespace}"
     raise AuthInsufficientError(
         mark_notes.refusal_text(
-            "protection_owner", person=mark_notes.actor_label(doc.protected_by), ns=doc.namespace
+            "protection_owner" if person else "protection_owner_no_actor",
+            person=person,
+            ns=doc.namespace,
         ),
         reason="protection_owner",
-        can_remove=[doc.protected_by, f"admins of {doc.namespace}"],
+        can_remove=[doc.protected_by, admins] if person else [admins],
     )

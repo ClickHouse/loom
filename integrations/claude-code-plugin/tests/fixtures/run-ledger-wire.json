@@ -11,9 +11,15 @@
   },
   "tool_call": {
     "tool_name": "Bash",
+    "tool_use_id": "toolu_01wire",
     "tool_input": {
-      "command": "cd /work/api && uv run pytest -k parser"
-    }
+      "command": "cd /work/api && ruff check . && uv run pytest -k parser"
+    },
+    "tool_response": {
+      "stdout": "All checks passed!\n....F........\n=========================== 1 failed, 12 passed in 0.52s ===========================\n",
+      "stderr": ""
+    },
+    "duration_ms": 5210
   },
   "requests": {
     "run.begin": {
@@ -111,6 +117,72 @@
       "waiting": "",
       "signal_seq": 1765700120000,
       "turn_open": false
+    },
+    "run.progress.checks": {
+      "org": "acme",
+      "namespace": "dev",
+      "session_id": "0b9d3c1e-wire",
+      "run_id": "cc-0b9d3c1e-wire",
+      "waiting": "",
+      "signal_seq": 1765700070000,
+      "turn_open": true,
+      "last_action": "ran pytest",
+      "checks": [
+        {
+          "check_id": "toolu_01wire:0",
+          "name": "ruff",
+          "command": "cd /work/api && ruff check . && uv run pytest -k parser",
+          "result": "pass",
+          "summary": "All checks passed!",
+          "source": "hook",
+          "ran_at": "2025-12-14T08:14:29.500Z",
+          "duration_ms": 5210
+        },
+        {
+          "check_id": "toolu_01wire:1",
+          "name": "pytest",
+          "command": "cd /work/api && ruff check . && uv run pytest -k parser",
+          "result": "fail",
+          "summary": "1 failed, 12 passed in 0.52s",
+          "source": "hook",
+          "ran_at": "2025-12-14T08:14:29.500Z",
+          "duration_ms": 5210
+        }
+      ]
+    },
+    "run.complete": {
+      "org": "acme",
+      "namespace": "dev",
+      "session_id": "0b9d3c1e-wire",
+      "run_id": "cc-0b9d3c1e-wire",
+      "status": "completed",
+      "final_response": "Fixed the parser test.",
+      "outcome": "none",
+      "metadata": {
+        "session_end_reason": "exit"
+      },
+      "checks": [
+        {
+          "check_id": "toolu_01wire:0",
+          "name": "ruff",
+          "command": "cd /work/api && ruff check . && uv run pytest -k parser",
+          "result": "pass",
+          "summary": "All checks passed!",
+          "source": "hook",
+          "ran_at": "2025-12-14T08:14:29.500Z",
+          "duration_ms": 5210
+        },
+        {
+          "check_id": "toolu_01wire:1",
+          "name": "pytest",
+          "command": "cd /work/api && ruff check . && uv run pytest -k parser",
+          "result": "fail",
+          "summary": "1 failed, 12 passed in 0.52s",
+          "source": "hook",
+          "ran_at": "2025-12-14T08:14:29.500Z",
+          "duration_ms": 5210
+        }
+      ]
     }
   }
 }

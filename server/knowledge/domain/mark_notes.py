@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.core.invisible_chars import json_literal
+from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain import marks as marks_domain
 from server.knowledge.domain.document_links import REPLACES_MAX, UNVERIFIED
 from server.knowledge.domain.sections import ALT_SEPARATOR
@@ -522,8 +523,8 @@ REFUSALS: dict[str, str] = {
         "as it is and tell the user what you would change. Don't look for another way to "
         "write it."
     ),
-    # As `document_protected`, under a prefix whose setter a user erasure blanked: the
-    # prefix stays protected and the refusal names no one.
+    # As `document_protected`, for a protector a user erasure removed or a prefix whose
+    # setter it blanked: the document stays protected and the refusal names no one.
     "document_protected_no_actor": (
         "{op} refused: {uri} is protected; only a person can change it. Leave it as it is and "
         "tell the user what you would change. Don't look for another way to write it."
@@ -576,11 +577,94 @@ REFUSALS: dict[str, str] = {
         "or holds for review; only a person can make it. Tell the user. Don't do it yourself "
         "another way."
     ),
+    # As `scope_protected`, for a namespace under Agent drafts (403 review_required).
+    "scope_review_required": (
+        "{op} refused: agent changes to the documents of {ns} need a person's review, and "
+        "this setting would close their marks. Tell the user; a person can change it. Don't "
+        "do it yourself another way."
+    ),
+    # An agent's change to a published document under Agent drafts that cannot be held as
+    # a draft (403): a delete, a move, a metadata edit, a confirm, an ingest.
+    "review_required": (
+        "{op} refused: agent changes to published documents in {ns} need a person's review; "
+        "only text edits can be held as drafts. Leave it and tell the user; a person can do "
+        "it in the Library. Don't do it yourself another way."
+    ),
     # An agent token, or any call not over HTTP, setting protection or protected prefixes
     # (403).
     "protection_person_only": "Only a person can change protection. Tell the user.",
+    # The same, turning Agent drafts on or off.
+    "policy_person_only": "Only a person can change document review. Tell the user.",
+    # The same, changing a collection's document rules.
+    "rules_person_only": "Only a person can change a collection's document rules. Tell the user.",
+    # The same, publishing or rejecting a document draft.
+    "draft_person_only": (
+        "Document drafts are published or rejected by a person. Tell the user; a person can "
+        "do it in the Library. Don't do it yourself another way."
+    ),
+    # A publish whose approved_sha256 is not the hash of the draft's title and text (409).
+    "approved_sha256": (
+        "This draft's title or text changed since you read it; read it again and approve "
+        "what it holds."
+    ),
+    # A decision on a draft already decided the other way (409).
+    "draft_decided": "This draft was already {state}; nothing changed.",
+    # A decision on a draft a newer revision overtook (409).
+    "draft_outdated": (
+        "Revision {revision} was published after this draft was made; reject it or ask for a "
+        "new draft."
+    ),
+    # A publish of a draft whose text the live revision already holds (409).
+    "draft_live": (
+        "Revision {revision} already holds what this draft proposes; there is nothing to "
+        "publish. Reject it with a note."
+    ),
+    # An agent's new draft past the limits (409).
+    "author_drafts_max": (
+        "You hold {n} drafts waiting for review in {ns}; ask the user to review them before "
+        "writing more."
+    ),
+    "namespace_drafts_max": (
+        "{ns} holds {n} drafts waiting for review; ask the user to review them before writing more."
+    ),
+    # A write judged a draft before it embedded and publish under the claim (503).
+    "rules_changed": (
+        "{ns}'s review settings changed while this write was prepared; nothing was written. "
+        "Send it again."
+    ),
+    # An agent's text write held as a draft (200 outcome draft); `{link}` opens it in the
+    # Library.
+    "draft_stored": (
+        "Held as a draft for review; readers still get revision {revision}. Your next write "
+        "to this document must build on this draft (expected_draft_sha256: {hash}). A person "
+        "with writer role on {ns} publishes it in the Library: tell the user a draft waits: "
+        "{link}."
+    ),
+    "draft_stored_source": " The next sync overwrites a published edit; fix it in {source_name}.",
+    # An agent's write to a document it holds an open draft of, without naming the draft
+    # (200 conflict own_draft).
+    "conflict_own_draft": (
+        "Not written: your draft of {uri} waits for review. Read it (knowledge.get, draft: "
+        '"mine"), redo your edit on it and send expected_draft_sha256.'
+    ),
+    # A write naming a draft that was decided or outdated (200 conflict draft_decided);
+    # `{note}` is ": <the decision note>" or ''.
+    "conflict_draft_decided": (
+        "Not written: the draft you built on was {state}{note}. Read {uri} again "
+        "(knowledge.get), redo your edit on revision {revision} and send it without "
+        "expected_draft_sha256."
+    ),
+    # A write naming a hash no draft of its author has, while it holds no open draft (200
+    # conflict draft_unknown).
+    "conflict_draft_unknown": (
+        "Not written: you hold no draft of {uri} with that expected_draft_sha256. Read {uri} "
+        "(knowledge.get), redo your edit on revision {revision} and send it without "
+        "expected_draft_sha256."
+    ),
     # A person who neither set the protection nor administers the namespace removing it.
     "protection_owner": ("Only {person} or an admin of {ns} can remove this protection; ask them."),
+    # As `protection_owner`, for a protector a user erasure removed.
+    "protection_owner_no_actor": "Only an admin of {ns} can remove this protection; ask them.",
     # Protecting a repository's document (409): it is read-only in Loom already.
     "protect_repository_document": (
         "{uri} is already read-only in Loom except to the repository mirror; protect "
@@ -595,11 +679,11 @@ REFUSALS: dict[str, str] = {
         "was changed. Retry in {n} s."
     ),
     # namespace.get's note to a person whose session token writes as a person in a
-    # namespace holding protection.
+    # namespace holding protection or Agent drafts.
     "person_token_rules": (
-        "This session's Loom token writes as a person ({subject}): document protection in "
-        "{ns} does not hold its writes. Use a coding-agent token (Settings › Tokens) so it "
-        "applies."
+        "This session's Loom token writes as a person ({subject}): document protection and "
+        "Agent drafts in {ns} do not hold its writes. Use a coding-agent token (Settings › "
+        "Tokens) so they apply."
     ),
 }
 
@@ -610,8 +694,9 @@ def actor_label(actor: str) -> str:
     """How a note names a writer (`server.memory.app.provenance.writer_actor`): `dana
     (person)` for `human:dana`, `ci-bot (agent)` for `process:ci-bot` and any other
     token's actor, what a source's refusal calls a Loom worker that owns its documents'
-    source fields, `Loom (<name>)` for another worker; '' for none."""
-    if not actor:
+    source fields, `Loom (<name>)` for another worker; '' for none, and for the
+    `<erased>` a user erasure writes in place of the user."""
+    if not actor or actor == ERASED:
         return ""
     if actor in SOURCE_METADATA_OWNERS:
         return SOURCE_METADATA_OWNERS[actor]

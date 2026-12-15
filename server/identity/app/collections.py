@@ -40,8 +40,11 @@ from server.identity.domain import collection_names
 from server.identity.store import collections as collections_repo
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
+from server.knowledge.api.models_anchors import DocumentRulesOut
+from server.knowledge.app import client_channel, document_rules
 from server.knowledge.app.document_reads import document_counts
 from server.observability import degradations
+from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
 
 
@@ -113,14 +116,15 @@ async def _name_state(org: str, namespace: str, parent: str, caller: str) -> str
 
 
 async def _write_new(input: CollectionCreateInput, namespace: str, caller: str) -> None:
-    """The tree row and the creator's grant first, the directory row last: a
-    create cut short is finished by its creator's retry, and the name is never
-    left with no admin."""
+    """The parent's document rules first, then the tree row and the creator's grant, the
+    directory row last: a create cut short is finished by its creator's retry, and the
+    name is never left with no admin."""
     from server.auth.authz import identity_write
 
     org, parent = input.org, input.parent
     if parent:
         check_placement(await sharing.load_tree(org), namespace, parent)
+    await _copy_parent_rules(org, parent, namespace)
     ch = get_client()
     await collections_repo.write(
         collections_repo.collection_row(
@@ -145,6 +149,17 @@ async def _write_new(input: CollectionCreateInput, namespace: str, caller: str) 
     row["title"] = input.title
     with identity_write(org):
         await ch.insert("loom.namespaces", [row])
+
+
+async def _copy_parent_rules(org: str, parent: str, namespace: str) -> None:
+    """The new collection takes its parent's document rules ('' at the top level: none)
+    before its tree row, which lists it and lets the parent's grants reach it: nothing
+    admits a write to it before it holds them. A rules row for a name in no tree admits
+    nothing, and the name's next create, a retry or another, writes over it."""
+    actor = document_rules.review_setter()
+    channel = client_channel.resolve(None, actor=actor)
+    if await document_rules.copy_rules(org, parent, namespace, actor=actor, channel=channel):
+        note_budget_shape("document_rules")
 
 
 async def _give_title(org: str, namespace: str, title: str) -> str:
@@ -376,10 +391,11 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
     else:
         roles = await sharing.roles(auth, input.org, page)
     authorized = [ns for ns in page if roles.get(ns) is not None]
-    labels, counts, in_sessions = await asyncio.gather(
+    labels, counts, in_sessions, rules = await asyncio.gather(
         _labels(input.org, authorized),
         document_counts(input.org, authorized) if input.include_document_counts else _none(),
         _in_sessions(input.org, authorized),
+        _page_rules(input.org, authorized),
     )
     entries = [
         _CollectionEntry(
@@ -391,6 +407,7 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
             title=labels.get(ns, {}).get("title", ""),
             document_count=counts.get(ns),
             in_sessions=in_sessions.get(ns),
+            document_rules=rules.get(ns),
         )
         for ns in page
         if (role := roles.get(ns)) is not None
@@ -428,6 +445,17 @@ async def _in_sessions(org: str, names: list[str]) -> dict[str, bool]:
         degradations.partial("collection.list", "in_sessions_unread", e)
         return {}
     return {ns: ns in taken for ns in judged}
+
+
+async def _page_rules(org: str, namespaces: list[str]) -> dict[str, DocumentRulesOut]:
+    """The document rules of the page's collections that hold them, in one read; none
+    when the read fails, noted: a list answers without them."""
+    try:
+        with own_write_reads():  # rules set on another replica a moment ago
+            return await document_rules.served_rows(org, namespaces)
+    except Exception as e:  # noqa: BLE001 — the list answers without the rules
+        degradations.partial("collection.list", "document_rules_unread", e)
+        return {}
 
 
 async def handle_collection_delete(input: CollectionDeleteInput) -> CollectionDeleteOutput:

@@ -30,6 +30,7 @@ from server.core.errors import (
 from server.knowledge.api.models_query_history import QueryHistoryAddInput, QueryHistoryListInput
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from tests.unit.cli_notes import NOTED, NOTES
 
 ADD = "knowledge.query_history.add"
 LIST = "knowledge.query_history.list"
@@ -463,13 +464,20 @@ def test_no_query_log_registers_for_schema_checks_only(
 
 
 @pytest.mark.parametrize(
-    "answer", [_stored_behind, _stored_as_drafting], ids=["ignored", "stored-as-drafting"]
+    ("answer", "named"),
+    [
+        # The answer names the field, so its note comes first, after the command's line.
+        (_stored_behind, ["not applied by the server: query_log"]),
+        (_stored_as_drafting, []),
+    ],
+    ids=["ignored", "stored-as-drafting"],
 )
 def test_a_no_query_log_the_server_did_not_apply_exits_1(
     server: Server,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     answer: Callable[[dict[str, Any]], Answer],
+    named: list[str],
 ) -> None:
     _piped(monkeypatch)
     server.answers(ADD, answer)
@@ -478,9 +486,10 @@ def test_a_no_query_log_the_server_did_not_apply_exits_1(
     streams = capsys.readouterr()
     assert streams.out.splitlines() == ["registered\tmy source\th:8443\td\tquery log read"]
     assert streams.err.splitlines() == [
+        *named,
         "The server stored 'my source' as a drafting source: it does not know sources for "
         "schema checks only yet, so its query log is read to draft definitions. Remove it "
-        "with: loom knowledge query-history remove 'my source' --namespace 'team docs' --apply"
+        "with: loom knowledge query-history remove 'my source' --namespace 'team docs' --apply",
     ]
     # The person decides: no remove is sent.
     assert [call["op"] for call in server.calls] == [ADD]
@@ -598,6 +607,72 @@ def test_remove_apply_sends_the_name_and_reads_nothing(
     streams = capsys.readouterr()
     assert streams.out.splitlines() == [line]
     assert streams.err == ""
+
+
+# ---- what the server did not apply or could not read ------------------------------------
+
+
+def _noted(answer: Answer) -> Answer:
+    """`answer` with the two keys of a note beside its fields."""
+    status, out = answer
+    return status, out | NOTED
+
+
+@pytest.mark.parametrize(
+    ("argv", "op", "answer", "said"),
+    [
+        (["list"], LIST, _listed(SALES, enabled=False), [DRAFTING_OFF]),
+        (["remove", "sales"], LIST, _listed(SALES), []),
+        (["remove", "sales", "--apply"], REMOVE, _removed(True), []),
+    ],
+    ids=["list", "remove-dry-run", "remove-apply"],
+)
+def test_a_text_form_ends_with_the_answers_notes(
+    server: Server,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    op: str,
+    answer: Answer,
+    said: list[str],
+) -> None:
+    """Fails when a command that words its answer drops the field the server did not
+    apply or the part the answer is missing, prints either ahead of its own lines, or
+    prints another standard output for an answer that carries them."""
+    server.answers(op, answer)
+    assert _go([*argv, *COMMON]) == 0
+    plain = capsys.readouterr()
+    assert plain.err.splitlines() == said
+    server.answers(op, _noted(answer))
+    assert _go([*argv, *COMMON]) == 0
+    noted = capsys.readouterr()
+    assert (noted.out, noted.err) == (plain.out, plain.err + NOTES)
+
+
+def test_add_ends_with_the_answers_notes(
+    server: Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an add that stored the source says nothing of a field the server did
+    not apply or of a part its answer is missing."""
+    _piped(monkeypatch)
+    server.answers(ADD, lambda body: _noted(_stored(body)))
+    assert _add() == 0
+    streams = capsys.readouterr()
+    assert streams.out.splitlines() == [
+        "registered\tsales\tch.example.test:8443\tsales\tquery log read"
+    ]
+    assert streams.err == NOTES
+
+
+def test_list_json_prints_the_answer_and_no_note(
+    server: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--json`, whose standard output is the answer with both keys, prints
+    them as lines too."""
+    answer = _noted(_listed(SALES, WAREHOUSE))
+    server.answers(LIST, answer)
+    assert _go(["list", "--json", *COMMON]) == 0
+    streams = capsys.readouterr()
+    assert json.loads(streams.out) == answer[1] and streams.err == ""
 
 
 # ---- refusals ----------------------------------------------------------------------------

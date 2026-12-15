@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli
+from loom import cli, cli_skill_fork
 
 from server.core.errors import LoomServerError
 from server.identity.api.models_skills import (
@@ -29,6 +29,7 @@ from server.identity.app.skill_fork import handle_skill_fork
 from server.identity.app.skill_save import handle_skill_save
 from server.identity.app.skills import handle_skill_check, handle_skill_get, handle_skill_list
 from tests.unit import skill_store
+from tests.unit.cli_commands import parsed, session_of
 from tests.unit.cli_notes import NOTED, NOTES, noted
 from tests.unit.principals import NAMESPACE, ORG, acting_as, principal
 from tests.unit.skill_store import ORIGINAL, Skills, folder, save_input
@@ -142,7 +143,7 @@ def test_fork_without_apply_writes_nothing(
         "next revision: 1 (a new skill)\n"
         "replaces: nothing\n"
         "nothing was saved. To fork:\n"
-        f"  loom skill fork {SKILL} --namespace {NAMESPACE} --apply\n"
+        f"  loom skill fork {SKILL} --namespace {NAMESPACE} --apply --org {ORG}\n"
     )
     assert server.ops() == ["skill.get", "skill.list", "skill.check"]
     assert server.store.rows == before
@@ -190,7 +191,8 @@ def test_fork_plan_says_equal_text_records_the_original(
     assert "next revision: 2\n" in out
     assert "---" not in out and "are removed" not in out
     assert out.endswith(
-        f"  loom skill fork {SKILL} --namespace {NAMESPACE} --apply --expected-revision 1\n"
+        f"  loom skill fork {SKILL} --namespace {NAMESPACE} --apply --expected-revision 1 "
+        f"--org {ORG}\n"
     )
 
 
@@ -228,7 +230,7 @@ def test_fork_plan_prints_the_command_with_the_revision_it_read(
     new = capsys.readouterr().out.splitlines()[-1]
     assert new == (
         f"  loom skill fork {SKILL} --namespace {NAMESPACE} --apply "
-        "--note 'for the shop'\"'\"'s team'"
+        f"--note 'for the shop'\"'\"'s team' --org {ORG}"
     )
     _save_by_hand(folder(body="First."))
     _save_by_hand(folder(body="Second."), 1)
@@ -239,8 +241,35 @@ def test_fork_plan_prints_the_command_with_the_revision_it_read(
     assert f"replaces: revision 2 (draft), saved by human:alice@example.com at {saved_at}\n" in out
     assert out.endswith(
         "nothing was saved. To fork:\n"
-        f"  loom skill fork {SKILL} --namespace {NAMESPACE} --apply --expected-revision 2\n"
+        f"  loom skill fork {SKILL} --namespace {NAMESPACE} --apply --expected-revision 2 "
+        f"--org {ORG}\n"
     )
+
+
+def test_the_fork_command_carries_the_session_options(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command of a fork plan, in the text or in `command` of the `--json`
+    plan, leaves out the `--org` and `--server` the plan was read with: copied, it forks
+    into the org and on the server of the default session. Fails too when a plan given no
+    session option prints one."""
+    server.store.original(folder())
+    flags = ["--note", "for the shop's team", "--server", "https://loom.example"]
+    assert _fork(*flags) == 0
+    line = capsys.readouterr().out.splitlines()[-1].strip()
+    assert line == (
+        f"loom skill fork {SKILL} --namespace {NAMESPACE} --apply "
+        f"--note 'for the shop'\"'\"'s team' --org {ORG} --server https://loom.example"
+    )
+    again = parsed(line)
+    assert (again.skill, again.namespace, again.apply) == (SKILL, NAMESPACE, True)
+    assert again.note == "for the shop's team"
+    assert session_of(line) == (ORG, "https://loom.example", None)
+    assert _fork(*flags, "--json") == 0
+    assert json.loads(capsys.readouterr().out)["command"] == line
+    original = {"namespace": ORIGINAL, "name": NAME, "revision": 1, "content_sha256": "a" * 64}
+    bare = cli_skill_fork.fork_plan(NAMESPACE, None, original, {}, {}, {})
+    assert bare["command"] == f"loom skill fork {SKILL} --namespace {NAMESPACE} --apply"
 
 
 def test_fork_plan_lists_the_originals_namespace_named_in_the_text(
@@ -300,7 +329,8 @@ def test_fork_plan_json_is_one_object(server: _Server, capsys: pytest.CaptureFix
         "records_original": False,
         "diff": plan["diff"],
         "names_original_namespace": [],
-        "command": f"loom skill fork {SKILL} --namespace {NAMESPACE} --apply --expected-revision 1",
+        "command": f"loom skill fork {SKILL} --namespace {NAMESPACE} --apply "
+        f"--expected-revision 1 --org {ORG}",
     }
     assert "-Our own line." in plan["diff"] and "+Roll back with the last tag." in plan["diff"]
 
@@ -401,7 +431,7 @@ def test_a_draft_saved_after_the_plan_gives_a_conflict(
     server.store.original(folder())
     _save_by_hand(folder(body="First."))
     assert _fork() == 0
-    assert capsys.readouterr().out.endswith("--apply --expected-revision 1\n")
+    assert capsys.readouterr().out.endswith(f"--apply --expected-revision 1 --org {ORG}\n")
     _save_by_hand(folder(body="Second."), 1)
     assert _fork("--apply", "--expected-revision", "1") == 1
     out = capsys.readouterr().out

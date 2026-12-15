@@ -56,6 +56,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from loom import cli_output
 from loom._person_only import person_only_reason, require_terminal
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _plural, _session, _session_options
@@ -64,7 +65,6 @@ from loom.cli_fields import forms
 from loom.cli_memory import _write_owner_only
 from loom.cli_output import notes
 from loom.cli_skill import _shown
-from loom.cli_stewardship import _session_flags
 from loom.cli_suites import _ask
 
 OP = "namespace.list_mine"
@@ -446,13 +446,6 @@ def _role(row: Mapping[str, Any]) -> str:
     return role
 
 
-def _repeated(session: Sequence[str]) -> str:
-    """The session options this command was run with, as a command the output prints
-    repeats them, each word quoted for a shell: without them the printed command runs
-    on the default profile's server and reads the org from its token."""
-    return "".join(f" {_line(shlex.quote(word))}" for word in session)
-
-
 def render(org: str, rows: list[Any], session: Sequence[str]) -> str:
     """The table, then who can approve each waiting request, then the command that takes
     up the first namespace that reads `no` and whose taking up is the caller's own act,
@@ -482,7 +475,8 @@ def render(org: str, rows: list[Any], session: Sequence[str]) -> str:
     own = next((r for r in missing if not r.get("inherited")), None)
     if own is not None:
         lines.append(
-            f"Take one up: loom namespace take-up {_line(own.get('namespace'))}{_repeated(session)}"
+            f"Take one up: loom namespace take-up {_line(own.get('namespace'))}"
+            + cli_output.session_tail(session)
         )
     if any(r.get("inherited") for r in missing):
         lines.append(
@@ -496,7 +490,8 @@ def _list(args: argparse.Namespace, base_url: str | None) -> int:
     served = answer.get("rows")
     rows = served if isinstance(served, list) else []
     # `--json` prints the rows alone, so the answer's notes are printed with it too.
-    _say(_json(rows) if args.json else render(org, rows, _session_flags(args)), answer)
+    session = cli_output.session_words(args)
+    _say(_json(rows) if args.json else render(org, rows, session), answer)
     return 0
 
 
@@ -724,7 +719,8 @@ def render_drafts(
         file = _line(shlex.quote(out))
         lines.append(
             f"written to {file}; read the chosen drafts with "
-            f"`loom namespace tune {name}{_repeated(session)} --from {file} --only INDEX`, "
+            f"`loom namespace tune {name}{cli_output.session_tail(session)} "
+            f"--from {file} --only INDEX`, "
             "then add --apply"
         )
     elif any(_applies(d) for d in drafts):
@@ -753,7 +749,8 @@ def _tune_read(args: argparse.Namespace, base_url: str | None) -> int:
     if args.json:
         print(_json(answer))
     else:
-        _say(render_drafts(answer, args.namespace, args.out, _session_flags(args)), answer)
+        session = cli_output.session_words(args)
+        _say(render_drafts(answer, args.namespace, args.out, session), answer)
     return 0
 
 

@@ -19,7 +19,8 @@ Without `--patch` it prints one page of the plan as the server's JSON; the page'
 lists their sites, and prints every page's diff on standard output byte for byte. On
 standard error it prints the verdict and the counts, then each cause of the sites the
 plan could not bind with its next step once and those sites below it, then the
-`local_check` line to run after applying.
+`local_check` line to run after applying, then what the server did not apply or could
+not read.
 
 `--include-mentions` also lists the comments, strings and docs that still name it.
 
@@ -169,6 +170,7 @@ async def _patch(agent: Any, body: dict[str, Any], top: str, args: argparse.Name
         verdict = str(reply.get("verdict"))
         if verdict not in _EXIT:
             print(_summary(reply, args), file=sys.stderr)
+            cli_output.print_notes(reply)
             return 3
         as_of = str(reply.get("as_of") or "")
         if not _in_clone(top, as_of):
@@ -192,6 +194,7 @@ async def _patch(agent: Any, body: dict[str, Any], top: str, args: argparse.Name
             sys.stdout.buffer.write(str(reply.get("diff") or "").encode("utf-8"))
             sys.stdout.flush()
             print(_summary(reply, args), file=sys.stderr)
+            cli_output.print_notes(reply)
             return _EXIT[verdict]
         changed = now
         edited |= touched

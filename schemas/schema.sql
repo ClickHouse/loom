@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 248 tables + 6 views + 26 materialized views.
+-- Counts: 249 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (248)
+-- Tables (249)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2020,6 +2020,51 @@ ENGINE = ReplacingMergeTree(created_at)
 ORDER BY (org, namespace, sha256)
 SETTINGS index_granularity = 128, non_replicated_deduplication_window = 1000;
 
+-- loom.document_drafts
+CREATE TABLE IF NOT EXISTS loom.document_drafts
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_uri` String,
+    `draft_id` UUID,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String,
+    `token_creator` String DEFAULT '',
+    `title` String DEFAULT '',
+    `description` String DEFAULT '',
+    `content` String,
+    `tags` Array(LowCardinality(String)) DEFAULT [],
+    `metadata` String DEFAULT '{}',
+    `source_class` LowCardinality(String) DEFAULT '',
+    `content_sha256` String,
+    `change_note` String DEFAULT '',
+    `base_revision` UInt64,
+    `replaces` Array(String) DEFAULT [],
+    `derived_from` String DEFAULT '',
+    `state` Enum8('open' = 1, 'outdated' = 2, 'published' = 3, 'rejected' = 4),
+    `state_note` String DEFAULT '',
+    `decided_by` String DEFAULT '',
+    `decided_channel` LowCardinality(String) DEFAULT '',
+    `decided_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `published_revision` UInt64 DEFAULT 0,
+    `clears` Array(Tuple(
+        mark_id String,
+        part_key String)) DEFAULT [],
+    `keeps_open` Array(String) DEFAULT [],
+    `anchor_commits` Array(Tuple(
+        code_namespace String,
+        commit String)) DEFAULT [],
+    `created_at` DateTime64(3),
+    `updated_at` DateTime64(3),
+    `version` UInt64,
+    INDEX idx_doc_drafts_actor actor TYPE bloom_filter GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_uri, draft_id)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
 -- loom.document_link_targets
 CREATE TABLE IF NOT EXISTS loom.document_link_targets
 (
@@ -2256,7 +2301,11 @@ CREATE TABLE IF NOT EXISTS loom.document_rules
     `protected_prefixes` Array(Tuple(
         prefix String,
         set_by String,
-        set_at DateTime64(3))) DEFAULT []
+        set_at DateTime64(3))) DEFAULT [],
+    `document_review` Enum8('off' = 0, 'agent_drafts' = 1) DEFAULT 'off',
+    `review_set_by` String DEFAULT '',
+    `review_set_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `review_channel` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace)
@@ -2313,6 +2362,8 @@ CREATE TABLE IF NOT EXISTS loom.documents
     `protected_by` String DEFAULT '',
     `protected_at` Nullable(DateTime64(3)) DEFAULT NULL,
     `protected_channel` LowCardinality(String) DEFAULT '',
+    `change_note` String DEFAULT '',
+    `published_by` String DEFAULT '',
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX access_keys_bloom access_keys TYPE bloom_filter(0.01) GRANULARITY 4
 )

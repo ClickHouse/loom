@@ -57,6 +57,7 @@ from server.core.ch import sequential_reads
 from server.core.error_summary import error_summary
 from server.core.errors import (
     BACKEND_NOT_NOW,
+    AuthInsufficientError,
     BackendUnavailableError,
     ChecksRequiredError,
     DocumentLockedError,
@@ -451,8 +452,9 @@ async def _still_to_publish(
 async def _judge(job: dict[str, Any], prior: DocumentRow | None) -> None:
     """JobFailed with the refusal's reason and sentence when the review refuses this
     publish over the source's newest row `prior` (`document_rules.judge`: the source is a
-    repository's document, whose text is edited in its file, or the job's agent publishes
-    over a protected document or under a protected prefix)."""
+    repository's document, whose text is edited in its file, the job's agent publishes
+    over a protected document or under a protected prefix, or over a published document
+    under Agent drafts, which holds text edits only)."""
     try:
         await document_rules.judge(
             "knowledge.ingest",
@@ -463,7 +465,7 @@ async def _judge(job: dict[str, Any], prior: DocumentRow | None) -> None:
             prior=prior,
             write_tags=list(job["tags"]),
         )
-    except DocumentLockedError as refused:
+    except (DocumentLockedError, AuthInsufficientError) as refused:
         # Loom's own refusal: its reason code and sentence, never an outside error's text
         raise JobFailed(refused.extra["reason"], refused.message) from refused
 

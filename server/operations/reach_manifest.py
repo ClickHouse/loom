@@ -250,6 +250,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "collection.document_rules_set": (
+        "sdk_method",
+        "dashboard",
+    ),
     "collection.list": (
         "sdk_method",
         "plugin_hook",
@@ -392,6 +396,8 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "plugin_hook",
     ),
+    "entity.decide": ("sdk_method",),
+    "entity.history": ("sdk_method",),
     "erasure.export": (
         "sdk_method",
         "dashboard",
@@ -599,6 +605,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "dashboard",
     ),
+    "knowledge.draft_decide": ("sdk_method",),
     "knowledge.formats": (
         "sdk_method",
         "dashboard",
@@ -1373,6 +1380,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.domain.add": ("sdk_method",),
+    "org.domain.list": ("sdk_method",),
+    "org.domain.remove": ("sdk_method",),
+    "org.domain.verify": ("sdk_method",),
     "org.get": (
         "sdk_method",
         "dashboard",
@@ -1453,6 +1464,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "run.active": ("sdk_method",),
     "run.begin": (
         "sdk_method",
         "sdk_example",
