@@ -610,16 +610,16 @@ read-your-writes alike.
 ### Leases
 
 `leases (name)` takes the lease and claim keys of `loom._migration_lock`: in Postgres mode
-every caller of `server/core/leases.py` holds a row, the provider configuration lock
-(`server/insights/store/provider_lock.py`) among them. The other keys stay in the KeeperMap
-in both modes: the boot migrator's and the workers supervisor's
+every lease and claim `server/core/leases.py` takes but `keeper_holding`'s is a row, the
+provider configuration lock (`server/insights/store/provider_lock.py`) among them. These
+keys stay in the KeeperMap in both modes: the boot migrator's and the workers supervisor's
 (`server/core/schema/migrate_lease.py`), the storage authority's first-boot claim, which a
 replica configured for either authority contends for (`leases.keeper_holding`), the key a
 request writes to prove `knowledge_mirror_latch` absent
-(`server/knowledge/store/mirror_latch.py`), and the probe and nonce keys ([how a table
-moves](#how-a-table-moves)). The KeeperMap `task_leases` and `agent_run_claims` become
-columns and keys of the rows they guard ([merges and deletions](#merges-and-deletions)).
-Requirements:
+(`server/knowledge/store/mirror_latch.py`), and the cell probe's nonce key `cell-probe`
+([how a table moves](#how-a-table-moves)). The KeeperMap `task_leases` and
+`agent_run_claims` become columns and keys of the rows they guard ([merges and
+deletions](#merges-and-deletions)). Requirements:
 
 - a take is one upsert on the database clock that writes nothing while the row is live;
   otherwise it draws its token from a sequence (so no holder reuses one and a later holder's
@@ -1617,8 +1617,8 @@ requirement below; the first wave's pull request is reviewed on them all:
    the ClickHouse-only path stays. A fresh Postgres-mode install records every move as
    flipped and has the refusing views, the shape of an upgraded deployment.
 
-The probe and nonce keys the `loom cell` commands write ([cells](cells.md)) prove the
-ClickHouse service is the cell's own and live, so they stay in KeeperMap in both modes with
+The nonce key `cell-probe` the `loom cell` commands write ([cells](cells.md)) proves the
+ClickHouse service is the cell's own and live, so it stays in KeeperMap in both modes with
 the other keys [leases](#leases) names, and a ClickHouse-only deployment keeps every key
 there. `_migration_lock` stays a KeeperMap table, checked at boot (`require_keeper` in
 `server/boot.py`) and by `loom doctor`, and `run_pass` in `server/workers/keeper_sweep.py`
@@ -1627,15 +1627,15 @@ sweeps its dead keys in both modes and, in Postgres mode, the dead `loom.leases`
 in Postgres already (`server/transport/gates.py`), identity and admin ops included. A table
 that a Postgres-mode deployment deletes rather than moves while a build still reads or feeds
 it retires there by rolling-upgrades rule 8: N stops using it, keeping what feeds it while
-N-1 may read it, and a later release drops it in that mode alone.
-`memory_code_link_queue` is not deleted: in Postgres mode N stops reading it, and N+1
-drops the view that fills it there, after which no request reads or writes the queue,
-its rows leave by its TTL, and an erasure deletes from it; ClickHouse-only keeps both. A
-deployment already past such a release when it moves to Postgres has the mover make its
-drops after the authority migration's switch, from the record, and re-apply any it did
-not finish before a process boots, as requirement 8 does a flip's ClickHouse steps. A
-wave-4 merge inside ClickHouse is a backfill of the merged table, then the same
-retirement of the old ones; ClickHouse-only keeps the unmerged tables.
+N-1 may read it, and a later release drops it in that mode alone. `memory_code_link_queue`
+is not deleted: in Postgres mode N stops reading it, and N+1 drops the view that fills it
+there, after which no request reads or writes the queue, its rows leave by its TTL, and an
+erasure deletes from it; ClickHouse-only keeps both. A deployment already past such a
+release when it moves to Postgres has the mover make its drops after the authority
+migration's switch, from the record, and re-apply any it did not finish before a process
+boots, as requirement 8 does a flip's ClickHouse steps. A wave-4 merge inside ClickHouse is
+a backfill of the merged table, then the same retirement of the old ones; ClickHouse-only
+keeps the unmerged tables.
 
 ### Restores
 
