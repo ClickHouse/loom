@@ -19750,6 +19750,122 @@ pub enum CodeReviewBriefOutputOrder {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct RunSummary {
+    #[serde(default = "default_run_summary_done")]
+    pub done: String,
+    #[serde(default = "default_run_summary_dropped")]
+    pub dropped: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LinkedRequirement {
+    pub id: String,
+    pub covered: bool,
+    #[serde(default = "default_linked_requirement_text")]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CheckSummaryView {
+    pub name: String,
+    pub latest: String,
+    pub streak: Integer,
+    #[serde(default = "default_check_summary_view_failures")]
+    pub failures: Option<Integer>,
+    #[serde(default = "default_check_summary_view_last_ran_at")]
+    pub last_ran_at: Option<String>,
+    #[serde(default = "default_check_summary_view_requirements")]
+    pub requirements: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DecisionRowStage {
+    #[serde(rename = "decided")]
+    Decided,
+    #[serde(rename = "proposed")]
+    Proposed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DecisionRow {
+    pub memory_key: String,
+    #[serde(default = "default_decision_row_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_decision_row_category")]
+    pub category: String,
+    #[serde(default = "default_decision_row_scenario")]
+    pub scenario: String,
+    #[serde(default = "default_decision_row_reasoning")]
+    pub reasoning: String,
+    #[serde(default = "default_decision_row_outcome")]
+    pub outcome: String,
+    #[serde(default = "default_decision_row_alternatives")]
+    pub alternatives: Vec<String>,
+    #[serde(default = "default_decision_row_confidence")]
+    pub confidence: Option<f64>,
+    #[serde(default = "default_decision_row_decision_maker")]
+    pub decision_maker: String,
+    #[serde(default = "default_decision_row_run_id")]
+    pub run_id: String,
+    #[serde(default = "default_decision_row_realized_outcome")]
+    pub realized_outcome: String,
+    #[serde(default = "default_decision_row_success")]
+    pub success: Option<bool>,
+    #[serde(default = "default_decision_row_made_at")]
+    pub made_at: String,
+    #[serde(default = "default_decision_row_stage")]
+    pub stage: DecisionRowStage,
+    #[serde(default = "default_decision_row_similarity")]
+    pub similarity: f64,
+    #[serde(default = "default_decision_row_answered_via")]
+    pub answered_via: String,
+    #[serde(default = "default_decision_row_addressed_to")]
+    pub addressed_to: String,
+    #[serde(default = "default_decision_row_question_id")]
+    pub question_id: String,
+    #[serde(default = "default_decision_row_record_id")]
+    pub record_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LinkedRun {
+    pub run_id: String,
+    pub namespace: String,
+    #[serde(default = "default_linked_run_pr_number")]
+    pub pr_number: Integer,
+    #[serde(default = "default_linked_run_agent")]
+    pub agent: String,
+    #[serde(default = "default_linked_run_client")]
+    pub client: String,
+    #[serde(default = "default_linked_run_started_by")]
+    pub started_by: String,
+    #[serde(default = "default_linked_run_started_at")]
+    pub started_at: String,
+    #[serde(default = "default_linked_run_outcome")]
+    pub outcome: String,
+    #[serde(default = "default_linked_run_presence_only")]
+    pub presence_only: bool,
+    #[serde(default = "default_linked_run_link_source")]
+    pub link_source: String,
+    #[serde(default = "default_linked_run_goal")]
+    pub goal: Option<String>,
+    #[serde(default = "default_linked_run_summary")]
+    pub summary: Option<RunSummary>,
+    #[serde(default = "default_linked_run_requirements")]
+    pub requirements: Option<Vec<LinkedRequirement>>,
+    #[serde(default = "default_linked_run_checks")]
+    pub checks: Option<Vec<CheckSummaryView>>,
+    #[serde(default = "default_linked_run_decisions")]
+    pub decisions: Option<Vec<DecisionRow>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CodeReviewBriefOutput {
     #[serde(default = "default_code_review_brief_output_verdict")]
     pub verdict: CodeReviewBriefOutputVerdict,
@@ -19797,6 +19913,8 @@ pub struct CodeReviewBriefOutput {
     pub trace_run_id: String,
     #[serde(default = "default_code_review_brief_output_order")]
     pub order: CodeReviewBriefOutputOrder,
+    #[serde(default = "default_code_review_brief_output_runs")]
+    pub runs: Vec<LinkedRun>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28177,57 +28295,6 @@ impl CuratorStatusInput {
     ) -> Result<crate::CallResult<CuratorStatusOutput>, crate::CallFailure> {
         client.call("curator.status", &self, options).await
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum DecisionRowStage {
-    #[serde(rename = "decided")]
-    Decided,
-    #[serde(rename = "proposed")]
-    Proposed,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct DecisionRow {
-    pub memory_key: String,
-    #[serde(default = "default_decision_row_namespace")]
-    pub namespace: String,
-    #[serde(default = "default_decision_row_category")]
-    pub category: String,
-    #[serde(default = "default_decision_row_scenario")]
-    pub scenario: String,
-    #[serde(default = "default_decision_row_reasoning")]
-    pub reasoning: String,
-    #[serde(default = "default_decision_row_outcome")]
-    pub outcome: String,
-    #[serde(default = "default_decision_row_alternatives")]
-    pub alternatives: Vec<String>,
-    #[serde(default = "default_decision_row_confidence")]
-    pub confidence: Option<f64>,
-    #[serde(default = "default_decision_row_decision_maker")]
-    pub decision_maker: String,
-    #[serde(default = "default_decision_row_run_id")]
-    pub run_id: String,
-    #[serde(default = "default_decision_row_realized_outcome")]
-    pub realized_outcome: String,
-    #[serde(default = "default_decision_row_success")]
-    pub success: Option<bool>,
-    #[serde(default = "default_decision_row_made_at")]
-    pub made_at: String,
-    #[serde(default = "default_decision_row_stage")]
-    pub stage: DecisionRowStage,
-    #[serde(default = "default_decision_row_similarity")]
-    pub similarity: f64,
-    #[serde(default = "default_decision_row_answered_via")]
-    pub answered_via: String,
-    #[serde(default = "default_decision_row_addressed_to")]
-    pub addressed_to: String,
-    #[serde(default = "default_decision_row_question_id")]
-    pub question_id: String,
-    #[serde(default = "default_decision_row_record_id")]
-    pub record_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79730,20 +79797,6 @@ pub enum ActiveRunState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct CheckSummaryView {
-    pub name: String,
-    pub latest: String,
-    pub streak: Integer,
-    #[serde(default = "default_check_summary_view_failures")]
-    pub failures: Option<Integer>,
-    #[serde(default = "default_check_summary_view_last_ran_at")]
-    pub last_ran_at: Option<String>,
-    #[serde(default = "default_check_summary_view_requirements")]
-    pub requirements: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct ActiveRun {
     pub run_id: String,
     pub namespace: String,
@@ -80846,7 +80899,7 @@ pub enum RunCompleteInputRetain {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct RunSummary {
+pub struct RunCompleteInputRunSummary {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -80860,12 +80913,12 @@ pub struct RunSummary {
     )]
     pub dropped: Option<Vec<String>>,
 }
-impl Default for RunSummary {
+impl Default for RunCompleteInputRunSummary {
     fn default() -> Self {
         Self::new()
     }
 }
-impl RunSummary {
+impl RunCompleteInputRunSummary {
     pub fn new() -> Self {
         Self {
             done: None,
@@ -81169,7 +81222,7 @@ pub struct RunCompleteInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
-    pub summary: Option<Option<RunSummary>>,
+    pub summary: Option<Option<RunCompleteInputRunSummary>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -81299,7 +81352,7 @@ impl RunCompleteInput {
         self.retain = Some(retain);
         self
     }
-    pub fn summary(mut self, summary: RunSummary) -> Self {
+    pub fn summary(mut self, summary: RunCompleteInputRunSummary) -> Self {
         self.summary = Some(Some(summary));
         self
     }
@@ -81523,15 +81576,6 @@ pub enum RunGetOutputOverBudgetItem {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct RunGetOutputRunSummary {
-    #[serde(default = "default_run_get_output_run_summary_done")]
-    pub done: String,
-    #[serde(default = "default_run_get_output_run_summary_dropped")]
-    pub dropped: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct RequirementView {
     pub id: String,
     #[serde(default = "default_requirement_view_text")]
@@ -81750,7 +81794,7 @@ pub struct RunGetOutput {
     #[serde(default = "default_run_get_output_over_budget")]
     pub over_budget: Vec<RunGetOutputOverBudgetItem>,
     #[serde(default = "default_run_get_output_summary")]
-    pub summary: Option<RunGetOutputRunSummary>,
+    pub summary: Option<RunSummary>,
     #[serde(default = "default_run_get_output_requirements")]
     pub requirements: Vec<RequirementView>,
     #[serde(default = "default_run_get_output_decisions")]
@@ -95811,6 +95855,120 @@ fn default_code_review_brief_output_trace_run_id() -> String {
 fn default_code_review_brief_output_order() -> CodeReviewBriefOutputOrder {
     serde_json::from_str("\"stored\"").expect("schema default")
 }
+fn default_linked_run_pr_number() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_linked_run_agent() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_linked_run_client() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_linked_run_started_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_linked_run_started_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_linked_run_outcome() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_linked_run_presence_only() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_linked_run_link_source() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_linked_run_goal() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_summary_done() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_summary_dropped() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_linked_run_summary() -> Option<RunSummary> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_linked_requirement_text() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_linked_run_requirements() -> Option<Vec<LinkedRequirement>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_check_summary_view_failures() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_check_summary_view_last_ran_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_check_summary_view_requirements() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_linked_run_checks() -> Option<Vec<CheckSummaryView>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_decision_row_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_category() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_scenario() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_reasoning() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_outcome() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_alternatives() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_decision_row_confidence() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_decision_row_decision_maker() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_run_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_realized_outcome() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_success() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_decision_row_made_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_stage() -> DecisionRowStage {
+    serde_json::from_str("\"decided\"").expect("schema default")
+}
+fn default_decision_row_similarity() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_decision_row_answered_via() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_addressed_to() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_question_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_record_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_linked_run_decisions() -> Option<Vec<DecisionRow>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_code_review_brief_output_runs() -> Vec<LinkedRun> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_code_scip_status_output_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -96979,60 +97137,6 @@ fn default_curator_drafts_rewritten_30d() -> Integer {
 }
 fn default_curator_status_output_drafts() -> Option<CuratorDrafts> {
     serde_json::from_str("null").expect("schema default")
-}
-fn default_decision_row_namespace() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_decision_row_category() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_decision_row_scenario() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_decision_row_reasoning() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_decision_row_outcome() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_decision_row_alternatives() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_decision_row_confidence() -> Option<f64> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_decision_row_decision_maker() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_decision_row_run_id() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_decision_row_realized_outcome() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_decision_row_success() -> Option<bool> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_decision_row_made_at() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_decision_row_stage() -> DecisionRowStage {
-    serde_json::from_str("\"decided\"").expect("schema default")
-}
-fn default_decision_row_similarity() -> f64 {
-    serde_json::from_str("0.0").expect("schema default")
-}
-fn default_decision_row_answered_via() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_decision_row_addressed_to() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_decision_row_question_id() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_decision_row_record_id() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_decision_chain_output_seed_decision() -> Option<DecisionRow> {
     serde_json::from_str("null").expect("schema default")
@@ -104580,15 +104684,6 @@ fn default_profile_schema_output_updated_by() -> String {
 fn default_profile_schema_output_updated_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_check_summary_view_failures() -> Option<Integer> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_check_summary_view_last_ran_at() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_check_summary_view_requirements() -> Option<Vec<String>> {
-    serde_json::from_str("null").expect("schema default")
-}
 fn default_active_run_user_id() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -104805,13 +104900,7 @@ fn default_run_get_output_elapsed_seconds() -> Integer {
 fn default_run_get_output_over_budget() -> Vec<RunGetOutputOverBudgetItem> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_run_get_output_run_summary_done() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_run_get_output_run_summary_dropped() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_run_get_output_summary() -> Option<RunGetOutputRunSummary> {
+fn default_run_get_output_summary() -> Option<RunSummary> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_requirement_view_text() -> String {

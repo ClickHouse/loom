@@ -284,9 +284,9 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "INSERT INTO", "{_MAP}"): 1,
         ("_scrub_link_cursors", "DELETE FROM", "{_CURSORS}"): 1,
     },
-    # A user erasure's document scrub: an UPDATE of loom.documents' person columns.
     "server/erasure/store/steps_living_documents.py": {
         ("scrub_anchor_cursors", "DELETE FROM", "{_INDEX_STATE}"): 1,
+        # A user erasure's document scrub: an UPDATE of loom.documents' person columns.
         ("scrub_document_people", "UPDATE", "{erased}"): 1,
     },
     "server/erasure/store/steps_principals.py": {

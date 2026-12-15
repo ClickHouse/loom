@@ -565,6 +565,19 @@ def test_the_dashboard_referer_fallback_follows_the_org_host() -> None:
     assert _from_own_origin(page(f"{OWN}/memories"))
 
 
+def test_a_drafts_review_link_opens_on_the_host_the_write_came_in_on() -> None:
+    """Fails when the link an agent's write answers points a person on an org host at
+    the deployment's own host, where their dashboard session is not."""
+    from server.knowledge.app.drafts import review_link
+
+    assert review_link("ns", "a.md", "d1").startswith(f"{OWN}/")
+    bound = org_host.bind("acme")
+    try:
+        assert review_link("ns", "a.md", "d1").startswith(f"{ACME}/")
+    finally:
+        org_host.unbind(bound)
+
+
 # ── the org host as an OAuth issuer ───────────────────────────────────────
 def test_with_password_sign_in_the_org_host_is_its_issuer() -> None:
     c = _client()
@@ -839,19 +852,6 @@ def test_no_cookie_names_a_domain() -> None:
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "set_cookie":
                 assert "domain" not in {k.arg for k in node.keywords}, path
-
-
-def test_a_drafts_review_link_opens_on_the_host_the_write_came_in_on() -> None:
-    """Fails when the link an agent's write answers points a person on an org host at
-    the deployment's own host, where their dashboard session is not."""
-    from server.knowledge.app.drafts import review_link
-
-    assert review_link("ns", "a.md", "d1").startswith(f"{OWN}/")
-    token = org_host.bind("acme")
-    try:
-        assert review_link("ns", "a.md", "d1").startswith(f"{ACME}/")
-    finally:
-        org_host.unbind(token)
 
 
 # ── the census of own-host URLs ───────────────────────────────────────────

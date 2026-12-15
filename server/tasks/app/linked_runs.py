@@ -32,7 +32,7 @@ from server.tasks.store import run_checks as checks_store
 from server.tasks.store import runs as runs_store
 
 # Slices of a pair list read at once by the run and check reads.
-_CONCURRENCY = 4
+_CONCURRENCY = 4  # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _LINKED = TypeAdapter(list[LinkedRun])
 _SUMMARY = TypeAdapter(RunSummary)
 

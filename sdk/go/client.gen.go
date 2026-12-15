@@ -2666,6 +2666,12 @@ type LineageSupporter = wire.LineageSupporter
 // LinkWarningOut is a model used by Loom operations.
 type LinkWarningOut = wire.LinkWarningOut
 
+// LinkedRequirement is a model used by Loom operations.
+type LinkedRequirement = wire.LinkedRequirement
+
+// LinkedRun is a model used by Loom operations.
+type LinkedRun = wire.LinkedRun
+
 // LiveSearchHit is a model used by Loom operations.
 type LiveSearchHit = wire.LiveSearchHit
 
