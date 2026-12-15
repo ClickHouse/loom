@@ -117,7 +117,10 @@ the sync worker's actor, `loom decisions extract`'s and '' (a row written before
 were recorded): a new extractor caller under another actor must be added, or its rows read
 as edited. An author that could not be read is never guessed: the extractor keeps the row
 as it is, and the lineage worker writes no edge for it that pass. An earlier edge never
-freezes a row: a person restored that incarnation, not this one.
+freezes a row: a person restored that incarnation, not this one. A restore freezes the
+row only while one of its own documents is gone: once every one is live again the row
+answers to them, so the cascade releases its edges, or purges it when the privacy mark
+reaches it (R9).
 
 The extractor reports a frozen row the document contradicts: it tags it
 `source-changed`, counts it `flagged_pinned` and prints the body a maintainer may record,
@@ -257,8 +260,9 @@ deleted list reads (`knowledge.list` `deleted_only`).
   cause; under a privacy cause their quotes and check flags are emptied (section and
   address stay). An own edge whose document is live follows the document: a `kept` or
   `retired` one goes `live`, and a `live` one stays as it is. So a row kept only because
-  an earlier edge's document was removed for privacy keeps its own edges' quotes, and
-  no arm selects the key again until the row moves.
+  an earlier edge's document was removed for privacy keeps the quotes of its own edges
+  at live documents, and no arm selects the key again until the row moves; an own edge
+  at a gone document takes that privacy cause and loses its quotes.
 - **Revive** restores the row through `memory.restore` and turns its retired edges
   `live`. **Release** turns kept and retired own edges `live`. **Judge** records the
   head version on own edges. **Drop** deletes own `live` edges, each up to the version
@@ -281,8 +285,8 @@ A worker pass writes it under the actor `worker:decision-cascade`; a restore mad
 request (`knowledge.restore`) writes it under the caller.
 
 A revive goes through `memory.restore`, so a row whose text a person refused since (a
-deletion's content refusal or a blacklist pattern) stays tombstoned with its edges
-`retired`, and is tried again only while the restore window lasts.
+deletion's content refusal or a blacklist pattern) or redacted since stays tombstoned
+with its edges `retired`, and is tried again only while the restore window lasts.
 
 ### Sweeping
 
@@ -304,8 +308,10 @@ goes on.
 cascade retired from it alone within 14 days (`decision_lineage.restore_for_document`),
 counted in namespaces the caller may read: `decisions_restored` counts them, and
 `decisions_not_restored` says why the others stay (`expired`: retired more than 14 days
-ago; `replaced`: a newer row or another writer's holds the key, or a person deleted it
-since). An earlier incarnation's edge restores nothing, and a privacy-marked edge is
+ago; `replaced`: a newer row or another writer's holds the key, or a person deleted,
+blacklisted or redacted its text since). A restore that fails counts in neither, notes
+the degradation `decisions_deferred`, and the worker revives the row within the window
+(R3). An earlier incarnation's edge restores nothing, and a privacy-marked edge is
 never restored. A decision restored on its own (`memory.restore`) while its document is
 gone is kept with `kept_by = restored`.
 

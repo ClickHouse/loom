@@ -254,13 +254,14 @@ async def backfill(org: str, namespace: str) -> int:
 
 
 async def rows(org: str, namespace: str) -> dict[str, dict[str, Any]]:
-    """key -> the extractor's head row of each decision key in the namespace."""
+    """key -> the extractor's head row of each decision key in the namespace, a
+    tombstone included."""
     from server.core.ch import get_client
 
     await projected(org, namespace)
     got = await get_client().query_all(
         """SELECT memory_key, toString(memory_id) AS memory_id, version, pinned, tombstoned_at,
-            source_resource_id
+            status, source_resource_id
         FROM loom.memory FINAL
         WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String}
           AND user_id = '-' AND session_id = '-' AND memory_type = 'decision'""",
@@ -307,3 +308,50 @@ async def pin(org: str, namespace: str, key: str) -> None:
                 source_resource_id=row.source_resource_id,
             )
         )
+
+
+async def older_build_write(org: str, namespace: str, uri: str, *, deleted: bool) -> None:
+    """The document's tombstone, or its row live again, as a build without the cascade
+    writes it: one version over the head it read, with no audit row."""
+    from server.knowledge.store import documents
+    from tests.unit.document_admission import admitting
+
+    doc = await documents.get_one(org, namespace, uri, include_superseded=True)
+    assert doc is not None
+    gone_at = datetime.now(UTC).replace(tzinfo=None, microsecond=0) if deleted else None
+    row = documents.build_document_row(
+        doc, version=documents.version_past(doc.version), superseded_at=gone_at
+    )
+    await documents.insert_one(row, admission=admitting(row), over=doc.version)
+
+
+async def privacy_remove(org: str, namespace: str, uri: str, *, held: bool = False) -> None:
+    """A retention pass removes the document for privacy; `held`: a legal hold covers it,
+    so its record is `deferred` and the document stays."""
+    from server.knowledge.app import document_removals
+    from server.knowledge.domain.removals import NoHolds
+
+    class _Held:
+        def covers(self, source_names: Any, source_uri: str) -> tuple[int, ...]:
+            return (1,)
+
+    await document_removals.privacy_remove(
+        org,
+        namespace,
+        [uri],
+        cause="retention",
+        source=None,
+        pass_id=f"p_{uuid.uuid4().hex[:8]}",
+        actor="worker:knowledge-retention",
+        held=_Held() if held else NoHolds(),
+    )
+
+
+async def release_privacy(org: str, namespace: str, uri: str) -> None:
+    """The legal hold over the document's deferred privacy record is released: the record
+    is `removed`, so the deletion it deferred is a privacy removal."""
+    from server.knowledge.app import document_removals
+
+    record = await document_removals.removal_of(org, namespace, uri)
+    assert record is not None and record.state == "deferred", record
+    assert await document_removals.set_state(org, namespace, [record], "removed")

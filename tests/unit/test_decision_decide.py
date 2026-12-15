@@ -187,6 +187,37 @@ def test_decidable_statuses_are_the_served_ones() -> None:
         ("R10", head(), [edge(**GONE)], "", Verdict("retire", "deleted")),
         ("R10 one of two live", head(), [edge(**GONE), edge(doc_live=True)], "", Verdict("none")),
         ("R11", head(), [edge(state="kept", kept_by="pinned")], "", Verdict("release")),
+        # A person's restore freezes the row only while an own document is gone.
+        (
+            "R11 ends a restore's freeze",
+            head(),
+            [edge(state="kept", cause="deleted", kept_by="restored")],
+            "restored",
+            Verdict("release"),
+        ),
+        (
+            "R9 once a restore's documents are back under the mark",
+            head(),
+            [
+                edge(state="kept", cause="retention", kept_by="restored"),
+                edge(
+                    state="kept", cause="retention", kept_by="restored", memory_id=EARLIER, **GONE
+                ),
+            ],
+            "restored",
+            Verdict("delete", "retention"),
+        ),
+        (
+            "R8 while one of a restore's documents is gone",
+            head(),
+            [
+                edge(state="kept", cause="retention", kept_by="restored"),
+                edge(state="kept", cause="retention", kept_by="restored", **GONE),
+                edge(state="kept", cause="retention", kept_by="pinned", memory_id=EARLIER, **GONE),
+            ],
+            "restored",
+            Verdict("keep", "retention", "restored"),
+        ),
         ("R13", head(), [edge()], "", Verdict("none")),
         ("R13 unjudged", head(), [edge(judged_version=0)], "", Verdict("none")),
         # A proposed head is served: R7-R10 decide it.

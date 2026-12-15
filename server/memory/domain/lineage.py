@@ -564,9 +564,13 @@ def _served(
     m: bool,
     cause: str,
 ) -> Verdict:
-    """R7-R13: a served head."""
+    """R7-R13: a served head. A person's restore freezes the row only while an own
+    document is gone: once every one is live the row answers to them again, so R11
+    releases its edges, or under the mark R9 purges it."""
     if gone and any(e.state == "retired" for e in own):
         return Verdict("keep", cause, "restored")  # R7: a person restored the row
+    if frozen == "restored" and live:
+        frozen = ""
     if frozen and (gone or m):
         return Verdict("keep", cause, frozen)  # R8
     if not frozen and ((gone and p) or m):

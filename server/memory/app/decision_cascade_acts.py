@@ -214,7 +214,8 @@ async def _keep(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
     earlier edge the mark names with its own cause; under a privacy cause their quotes
     and check flags are emptied. An own edge whose document is live follows it: `kept`
     or `retired` goes `live` (R11), any other stays. So a mark that reaches the row only
-    through an earlier edge writes no own edge, and the key settles."""
+    through an earlier edge writes no own edge at a live document, and the key settles;
+    an own edge at a gone document takes the mark's privacy cause and loses its quotes."""
     version = int(batch.heads[memory_key].version)
     kept: dict[str, list[LineageEdge]] = defaultdict(list)
     back: list[LineageEdge] = []
@@ -290,10 +291,10 @@ async def _judge(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
 
 async def _revive(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
     """R3: the documents are back within the window, so the row is restored. A row whose
-    text was refused since, or past the window, stays tombstoned with its edges `retired`,
-    as for another writer's record (R3r)."""
+    text was refused or redacted since, or past the window, stays tombstoned with its
+    edges `retired`, as for another writer's record (R3r)."""
     out = await decision_lineage.restore_row(batch.org, batch.namespace, memory_key)
-    if out is None or out.expired:
+    if out is None or out.expired or out.redacted:
         return True
     if not out.restored:
         return False

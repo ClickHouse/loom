@@ -393,3 +393,19 @@ async def test_a_keep_under_an_earlier_mark_settles_the_key() -> None:
         doc("b.md", gone=True),
     ]
     assert await _selected(*unstamped) == ["k"]
+
+
+async def test_a_restored_row_whose_document_is_back_under_an_earlier_mark_stays_selected() -> None:
+    """A person restored m2 while its document was gone, and a keep wrote both edges
+    `kept` (`restored`) under the earlier document's privacy cause. Its document is back:
+    the kept arm selects the key, which the cascade then purges (R9); once phase 1 has
+    tombstoned the row, the privacy arm selects it until the purge deletes its edges."""
+    earlier = [
+        doc("a.md", gone=True),
+        removal("a.md"),
+        edge("k", "a.md", "kept", memory_id=M1, cause="retention", kept_by="restored"),
+        edge("k", "b.md", "kept", cause="retention", kept_by="restored"),
+        doc("b.md"),
+    ]
+    assert await _selected(*earlier, head("k")) == ["k"]
+    assert await _selected(*earlier, head("k", tombstoned=True)) == ["k"]

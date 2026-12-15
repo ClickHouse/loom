@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from server.core.vectors.index.domain import PURGE_DUE_BY
+from server.memory.api.models_crud import MemoryRestoreOutput
 from server.memory.app import decision_cascade as dc
 from server.memory.app import decision_cascade_acts as acts
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Verdict
@@ -459,19 +460,55 @@ async def test_a_keep_by_a_restore_stamps_an_earlier_edge_removed_for_privacy(
 
 
 @pytest.mark.asyncio
-async def test_a_revive_whose_text_was_refused_since_leaves_the_row(
+async def test_a_restored_row_whose_document_is_back_under_an_earlier_mark_is_purged(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A person blacklisted or deleted the decision's text after the cascade retired it:
-    memory.restore refuses it. Fails when the refusal is noted as a failure every pass
-    (the key is left behind for 14 days) or the edges go `live` over a tombstone."""
+    """The keep above, once the own document is restored: a person's restore froze the
+    row only while that document was gone, so the earlier document's privacy removal
+    purges it now (R9). Fails when the keep turns the own edge `live` and leaves the row
+    served with the mark and no freeze, which no arm selects again until the row moves."""
+
+    async def mutations_behind() -> bool:
+        return False
+
+    monkeypatch.setattr(dc.decision_purge, "mutations_behind", mutations_behind)
+    edges = [
+        _edge("b.md", state="kept", cause="retention", kept_by="restored", judged_version=9),
+        _edge("a.md", M1, state="kept", cause="retention", kept_by="restored", judged_version=9),
+    ]
+    causes = {"a.md": ("retention", T0)}
+    batch = _batch(_frozen_head(pinned=False), edges, gone={"a.md"}, causes=causes)
+    row = dc.Candidate(memory_key=KEY, memory_id=M2, edges=(), fresh=False)
+    res = dc.SweepResult()
+    await dc._decide_batch(batch, [row], {KEY: "worker:knowledge-source-sync"}, set(), res)
+    assert fake.named("tombstone")[0]["trace"] == "decision_cascade:privacy:retention"
+    assert fake.named("set_edge_state") == []  # both edges carry the cause already
+    ((keys, kw),) = fake.named("purge_decisions")
+    assert keys == [(NS, EXTRACTOR_AGENT, "-", "-", KEY)] and kw["due_by"] == T0 + PURGE_DUE_BY
+    assert [s["action"] for s in batch.subjects] == ["deleted"]
+    assert res.left == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer",
+    [None, MemoryRestoreOutput(restored=False, memory_id=M2, version=9, redacted=True)],
+    ids=["refused", "redacted"],
+)
+async def test_a_revive_whose_text_was_refused_since_leaves_the_row(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, answer: MemoryRestoreOutput | None
+) -> None:
+    """A person blacklisted, deleted or redacted the decision's text after the cascade
+    retired it: memory.restore refuses it, or answers that there is nothing to bring
+    back. Fails when the answer leaves the key (behind every pass for 14 days), is noted
+    as a failure, or the edges go `live` over a tombstone."""
     failures: list[str] = []
     monkeypatch.setattr(acts.pass_context, "note_failure", lambda e, what: failures.append(what))
 
-    async def refused(org: str, ns: str, key: str) -> None:
-        return None
+    async def restore_row(org: str, ns: str, key: str) -> MemoryRestoreOutput | None:
+        return answer
 
-    monkeypatch.setattr(acts.decision_lineage, "restore_row", refused)
+    monkeypatch.setattr(acts.decision_lineage, "restore_row", restore_row)
     head = _head(tombstoned_at=T0, source_trace="decision_cascade:deleted")
     batch = _batch(head, [_edge("a.md", state="retired", cause="deleted")], gone=set())
     assert await acts.act(batch, KEY, Verdict("revive", "deleted"))

@@ -3808,6 +3808,7 @@ async def test_decisions_mined_into_a_namespace_the_caller_cannot_read_stay_out_
         assert await preview(both) == (2, 0)
         await call(both, "knowledge.delete", {"source_uri": uri})
         for where in (ns, trunk):
+            await lineage.projected(org, where)
             await decision_cascade.cascade_namespace(org, where, [ns], Counter())
 
         async def listed(token: str) -> dict[str, Any]:

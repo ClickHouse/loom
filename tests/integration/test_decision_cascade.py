@@ -9,19 +9,24 @@ revives them; a move retires them as `moved`; a decision a person restores while
 document is gone is kept; a restore past the window answers `expired`, and one whose key
 another writer took answers `replaced`. A key mined again from a second document follows
 that document, and a privacy removal of the first keeps a pinned row with the second's
-edge untouched.
+edge untouched. A privacy purge deferred behind running mutations takes the decision out
+of every read at once and purges it once they drain; a document whose TTL dropped its
+rows retires its decisions as `ttl` (ClickHouse authority); a delete whose delivery is
+parked retires them only once the delivery lands (Postgres authority).
 
 A defect these fail on: a statement the schema refuses (the candidate read, the cause
 reads, the deleted list's reads), a retire that records a refusal or names another
 trace, a frozen decision retired, a restore that leaves a decision tombstoned or gives
 it a new id, a privacy removal that leaves a row or a quote, a preview that counts what
-a removal would not touch, a keep that empties the quotes of a live document, and a key
-selected again once settled.
+a removal would not touch, a keep that empties the quotes of a live document, a key
+selected again once settled, a deferred purge that leaves the row served, and a cascade
+that acts on a document ClickHouse still serves.
 
 Documents, decisions and the cascade run in-process on this process's stores. The
 cascade reads ClickHouse's copy of the rows and documents, so under the Postgres
-authority each pass first waits until the copy holds every committed revision. Skips
-without LOOM_BASE_URL and LOOM_CH_HOST.
+authority each pass first waits until the copy holds every memory revision the namespace
+committed; a document write publishes its own row before it answers. Skips without
+LOOM_BASE_URL and LOOM_CH_HOST.
 """
 
 from __future__ import annotations
@@ -40,11 +45,10 @@ from server.core import pg
 from server.core.ch import get_client
 from server.knowledge.api.models_inspect import KnowledgeInspectInput
 from server.knowledge.api.models_knowledge import KnowledgeListInput, KnowledgeRestoreInput
-from server.knowledge.app import document_removals, document_state
+from server.knowledge.app import document_state
 from server.knowledge.app.document_reads import handle_knowledge_list
 from server.knowledge.app.inspect import handle_knowledge_inspect
 from server.knowledge.app.restore import handle_knowledge_restore
-from server.knowledge.domain.removals import NoHolds
 from server.memory.app import decision_cascade
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import memory_rows_by_identity_keys
@@ -224,16 +228,7 @@ async def test_a_privacy_removal_purges_the_unpinned_decision_and_keeps_no_quote
 ) -> None:
     gone, pinned = await _mined(org)
     await lineage.pin(org, NS, pinned)
-    await document_removals.privacy_remove(
-        org,
-        NS,
-        [URI],
-        cause="retention",
-        source=None,
-        pass_id="p_cascade",
-        actor="worker:knowledge-retention",
-        held=NoHolds(),
-    )
+    await lineage.privacy_remove(org, NS, URI)
     for _ in range(30):
         await _pass(org)
         states = {e["memory_key"]: e for e in await lineage.edges(org, namespace=NS)}
@@ -257,21 +252,6 @@ async def test_a_privacy_removal_purges_the_unpinned_decision_and_keeps_no_quote
     assert (out.restored, out.reason) == (False, "purged")
 
 
-async def _older_build_writes(org: str, *, deleted: bool) -> None:
-    """The document's tombstone, or its row live again, as a build without the cascade
-    writes it: one version over the head it read, with no audit row."""
-    from server.knowledge.store import documents
-    from tests.unit.document_admission import admitting
-
-    doc = await documents.get_one(org, NS, URI, include_superseded=True)
-    assert doc is not None
-    gone_at = datetime.now(UTC).replace(tzinfo=None, microsecond=0) if deleted else None
-    row = documents.build_document_row(
-        doc, version=documents.version_past(doc.version), superseded_at=gone_at
-    )
-    await documents.insert_one(row, admission=admitting(row), over=doc.version)
-
-
 async def test_a_document_an_older_build_deletes_and_restores_retires_and_revives(
     org: str,
 ) -> None:
@@ -280,13 +260,13 @@ async def test_a_document_an_older_build_deletes_and_restores_retires_and_revive
     writes, which brings no decision back itself, revives them at the next pass."""
     first, second = await _mined(org)
     ids = {k: r["memory_id"] for k, r in (await lineage.rows(org, NS)).items()}
-    await _older_build_writes(org, deleted=True)
+    await lineage.older_build_write(org, NS, URI, deleted=True)
     assert (await _pass(org))["retired"] == 2
     edges = _by_key(await lineage.edges(org, namespace=NS))
     assert {(e["state"], e["cause"]) for k in (first, second) for e in edges[k]} == {
         ("retired", "deleted")
     }
-    await _older_build_writes(org, deleted=False)
+    await lineage.older_build_write(org, NS, URI, deleted=False)
     assert (await _pass(org))["restored"] == 2
     heads = await _heads(org, [first, second])
     assert {k: (h["tombstoned_at"], h["memory_id"]) for k, h in heads.items()} == {
@@ -448,16 +428,7 @@ async def test_a_key_mined_again_from_another_document_follows_it_and_a_privacy_
     for _ in range(2):
         assert +await _pass(org) == Counter()
     await lineage.pin(org, NS, pinned)
-    await document_removals.privacy_remove(
-        org,
-        NS,
-        [URI],
-        cause="retention",
-        source=None,
-        pass_id="p_remined",
-        actor="worker:knowledge-retention",
-        held=NoHolds(),
-    )
+    await lineage.privacy_remove(org, NS, URI)
     for _ in range(30):
         await _pass(org)
         edges = _by_key(await lineage.edges(org, namespace=NS))
@@ -476,3 +447,126 @@ async def test_a_key_mined_again_from_another_document_follows_it_and_a_privacy_
     )
     assert (await _heads(org, [pinned]))[pinned]["tombstoned_at"] is None
     assert +await _pass(org) == Counter()
+
+
+async def test_a_privacy_purge_deferred_behind_running_mutations_tombstones_at_once(
+    org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While the mutation tables are behind, phase 1 alone runs: the decision leaves every
+    read at once (a tombstone with the privacy trace), its edges carry the cause and stay
+    selected, and the purge runs once the mutations drain. Fails when a deferred purge
+    leaves the row served, or the next pass does not purge it."""
+    gone, _other = await _mined(org)
+    behind = [True]
+
+    async def mutations_behind() -> bool:
+        return behind[0]
+
+    monkeypatch.setattr(decision_cascade.decision_purge, "mutations_behind", mutations_behind)
+    await lineage.privacy_remove(org, NS, URI)
+    counts = await _pass(org)
+    assert (counts["privacy_retired"], counts["purge_deferred"]) == (2, 2)
+    head = (await _heads(org, [gone]))[gone]
+    assert head["tombstoned_at"] is not None
+    assert head["source_trace"] == "decision_cascade:privacy:retention"
+    (edge,) = _by_key(await lineage.edges(org, namespace=NS))[gone]
+    assert (edge["state"], edge["cause"]) == ("live", "retention")
+    # Still behind: the key stays selected and nothing more is written.
+    assert (await _pass(org))["purge_deferred"] == 2
+    behind[0] = False
+    for _ in range(30):
+        await _pass(org)
+        (edge,) = _by_key(await lineage.edges(org, namespace=NS))[gone]
+        if edge["state"] == "deleted":
+            break
+    assert (edge["state"], edge["quotes"]) == ("deleted", "[]")
+    assert gone not in await lineage.rows(org, NS)
+
+
+async def test_a_document_its_ttl_dropped_retires_its_decisions_as_ttl(
+    org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC-G8's TTL: the document's rows are gone with no tombstone, in a deployment
+    whose documents expire. Fails when the cascade misses a document with no row, or
+    names another cause."""
+    if pg.enabled():
+        pytest.skip("the Postgres authority refuses a document TTL")
+    from server.settings import settings
+
+    first, second = await _mined(org)
+    monkeypatch.setattr(settings, "retention_documents_days", 30)
+    await get_client().execute(
+        "DELETE FROM loom.documents WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND source_uri = {uri:String} SETTINGS lightweight_deletes_sync = 2",
+        {"org": org, "ns": NS, "uri": URI},
+    )
+    assert (await _pass(org))["retired"] == 2
+    edges = _by_key(await lineage.edges(org, namespace=NS))
+    assert {(e["state"], e["cause"]) for k in (first, second) for e in edges[k]} == {
+        ("retired", "ttl")
+    }
+    heads = await _heads(org, [first, second])
+    assert {h["source_trace"] for h in heads.values()} == {"decision_cascade:ttl"}
+
+
+async def test_a_delete_whose_delivery_is_parked_retires_once_it_lands(
+    org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AC-G8 under the Postgres authority: an older build's delete is committed, but its
+    loom.documents row is parked, so the candidate read still finds the document live and
+    nothing is retired; once the delivery lands, the next pass retires both decisions as
+    `deleted`. Fails when the cascade acts on a document ClickHouse still serves, or
+    misses the delete once it is published."""
+    if not pg.enabled():
+        pytest.skip("deliveries exist under the Postgres authority only")
+    from server.core.pg_lease import PublicationPending
+    from server.knowledge.app import pg_delivery
+    from server.knowledge.store import documents
+
+    first, second = await _mined(org)
+
+    async def refused(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("ClickHouse refused the publication")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(documents, "publish", refused)
+        with pytest.raises(PublicationPending):
+            await lineage.older_build_write(org, NS, URI, deleted=True)
+    # Parked as a delivery past its attempts is: an endless lease, fenced from now.
+    where = "org = $1 AND namespace = $2 AND source_uri = $3 AND NOT settled"
+    await pg.execute(
+        "UPDATE loom.knowledge_deliveries SET lease_until = 'infinity', fenced_until = now()"
+        f" WHERE {where}",
+        org,
+        NS,
+        URI,
+    )
+    assert await _live_in_clickhouse(org)
+    assert +await _pass(org) == Counter()
+    edges = _by_key(await lineage.edges(org, namespace=NS))
+    assert {e["state"] for k in (first, second) for e in edges[k]} == {"live"}
+
+    await pg.execute(
+        f"UPDATE loom.knowledge_deliveries SET lease_until = now() WHERE {where}", org, NS, URI
+    )
+    for _ in range(30):
+        await pg_delivery.publish_due(100)
+        if not await _live_in_clickhouse(org):
+            break
+        await asyncio.sleep(0.5)
+    assert (await _pass(org))["retired"] == 2
+    edges = _by_key(await lineage.edges(org, namespace=NS))
+    assert {(e["state"], e["cause"]) for k in (first, second) for e in edges[k]} == {
+        ("retired", "deleted")
+    }
+
+
+async def _live_in_clickhouse(org: str) -> bool:
+    """Whether ClickHouse's copy of the document, which the candidate read joins, is
+    live."""
+    row = await get_client().query_one(
+        "SELECT superseded_at IS NULL AS live FROM loom.documents FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}",
+        {"org": org, "ns": NS, "uri": URI},
+    )
+    return bool(row and row["live"])
