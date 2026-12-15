@@ -208,8 +208,6 @@ async def advance(
         elif have_phase not in expect:
             return cs.keep(False)
         kept = {k: have[k] for k in _STABLE if k in have}
-        if cur is None and "epoch" not in detail:
-            kept["epoch"] = _new_epoch()
         return cs.write({**kept, "phase": phase, **merged, "at": int(time.time())}, True)
 
     with _fenced_writes():

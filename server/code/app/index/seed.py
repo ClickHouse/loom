@@ -245,7 +245,7 @@ async def _build_step(
         await seed_state.advance(org, ns, HEAL, expect=(phase,), head=head, base=base_ns)
         phase, detail = HEAL, {"base": base_ns, "head": head}
     if phase == COPY:
-        copied = await _copy_phase(repo, cfg, base_ns)
+        copied = await _copy_phase(repo, cfg, base_ns, epoch=observed_epoch)
         if copied is not None:
             return None if copied is _GAVE_UP else copied
         phase, detail = HEAL, {"base": base_ns}
@@ -296,13 +296,14 @@ async def _give_up(
     expect: tuple[str, ...] | None = None,
     epoch: str = "",
 ) -> None:
-    """The branch takes the full build: its seed goes back to its own name. A build past
-    `choose`, or a choice that found live rows under the branch (`leftover`), first reserves
-    the phase `giving_up` with one compare-and-set from the phase (and incarnation) it
-    observed; when the document has moved past it (`SeedMoved`: another seeder published, or
-    was cleared or given up meanwhile) the call stops with nothing discarded. Only the
-    reservation that landed writes the cursor back and discards the copy, and ends the
-    document (`done`, with why) as the last write: a call that dies in between leaves
+    """The branch takes the full build: its seed goes back to its own name. The give-up
+    first reserves the phase `giving_up` with one compare-and-set from the phase (and
+    incarnation) it observed whenever that phase is reservable; when the document has moved
+    past it (`SeedMoved`: another seeder advanced or published, or was cleared or given up
+    meanwhile) the call stops with nothing discarded. A build past `choose`, or a choice that
+    found live rows under the branch (`leftover`), also writes the cursor back and discards
+    the copy; a plain `choose` give-up has nothing to discard. The document ends (`done`,
+    with why) only after the reservation landed: a call that dies in between leaves
     `giving_up`, and the next call runs the give-up again. Every caller returns None to the
     ingest pass in the same call, so the full build starts at once."""
     from server.code.app.index.bootstrap import CURSOR_KEY as SLICE_KEY
@@ -314,8 +315,10 @@ async def _give_up(
     observed_epoch = epoch or str(have.get("epoch") or "")
     reservable = tuple(p for p in (expect if expect is not None else (phase,)) if p in _RESERVABLE)
     # Rows a choice found stay readable past the give-up, and the paths the new tree does not
-    # cover with them until a later reconcile: they go behind the phase like a copy's.
-    if leftover or any(p != CHOOSE for p in reservable):
+    # cover with them until a later reconcile: they go behind the phase like a copy's. A
+    # plain `choose` give-up reserves `giving_up` too, so a stale call whose document another
+    # pass advanced or published stops on `SeedMoved` instead of settling it.
+    if leftover or reservable:
         if not reservable:
             logger.info("seed: %s: give-up stopped: the document is not a build to end", cfg.label)
             return
@@ -338,8 +341,9 @@ async def _give_up(
         # copy's. The full build resumes from the file cursor, so that goes back before
         # the rows do: a discard that leaves it at its mark tombstones files the build
         # would not index again.
-        await repo.set_state(cfg.org, cfg.namespace, SLICE_KEY, "")
-        await repo.seed_discard(cfg.org, cfg.namespace)
+        if leftover or any(p != CHOOSE for p in reservable):
+            await repo.set_state(cfg.org, cfg.namespace, SLICE_KEY, "")
+            await repo.seed_discard(cfg.org, cfg.namespace)
     await _drop_carried(repo, cfg)
     # The document ends with the seed, the copy's mark and the carried marker gone: the
     # rows they named are, and the next copy writes its own mark before the edge pass reads
@@ -447,7 +451,9 @@ async def _nearest(
 _GAVE_UP: dict[str, Any] = {}
 
 
-async def _copy_phase(repo: Any, cfg: Any, base_ns: str) -> dict[str, Any] | None:
+async def _copy_phase(
+    repo: Any, cfg: Any, base_ns: str, *, epoch: str = ""
+) -> dict[str, Any] | None:
     """The copy; None once it holds, else the progress to return (waiting on a lock or
     on a base that kept moving), or `_GAVE_UP` when the base no longer qualifies."""
     from server.code.domain.index.repos import repo_for_namespace
@@ -457,7 +463,7 @@ async def _copy_phase(repo: Any, cfg: Any, base_ns: str) -> dict[str, Any] | Non
     if outcome in ("busy", "moved"):
         return await _progress(repo, cfg, COPY, base_ns, partial=False, waiting=outcome)
     if outcome:
-        await _give_up(repo, cfg, outcome, expect=(COPY,))
+        await _give_up(repo, cfg, outcome, expect=(COPY,), epoch=epoch)
         return _GAVE_UP
     from server.code.store.index.rows import version_now
 
@@ -984,8 +990,9 @@ async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any
     from server.code.app.index.bootstrap import finish_first_index
 
     files = len(await repo.file_identities(cfg.org, cfg.namespace))
-    # The head is written next, with the seed's own detail: a `finish` phase over a head
-    # that carries it is this build publishing, not another build's finish (`publishing`).
+    # The head is written next by `finish_first_index(..., seeded=True)`, which records
+    # `git_head` with detail `seeded`; `id_seed.refresh` completes the `finish` document
+    # when that head matches the one it recorded.
     await seed_state.advance(cfg.org, cfg.namespace, FINISH, expect=(DEPENDENTS, FINISH), head=head)
     stage = await finish_first_index(repo, cfg.org, cfg.namespace, head, files, seeded=True)
     await seed_state.complete(cfg.org, cfg.namespace, built_from=base_ns)

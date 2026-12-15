@@ -2041,6 +2041,54 @@ async def test_a_give_up_refuses_when_another_pass_published_under_it(
     assert body["phase"] == seed_state.DONE and body["chunk_id_seed"] == "code-main"
 
 
+@pytest.mark.parametrize("phase", [seed.HEAL, seed.FINISH, seed_state.DONE])
+async def test_a_stale_choose_give_up_does_not_settle_a_document_another_pass_moved(
+    seed_control: Any, phase: str
+) -> None:
+    """A pass that observed `choose` (epoch E) and lost its base after another pass
+    advanced or published the same-epoch document must stop on the refused `giving_up`
+    reservation: the document is left as the other pass wrote it, not settled (which
+    would drop its seed or end a mid-build pass)."""
+    _hold(seed.CHOOSE, candidates=["code-main"], epoch="e")
+    _hold(
+        phase,
+        base="code-main",
+        chunk_id_seed="code-main",
+        epoch="e",
+        **({"head": "c" * 40} if phase == seed.FINISH else {}),
+    )
+    before = _doc()
+    repo = _Repo({"code-feat": {"backfill_cursor:index": {"value": "12"}}})
+    await seed._give_up(repo, _cfg(), "no base qualifies", expect=(seed.CHOOSE,), epoch="e")
+    assert repo.discarded == [] and repo.written == []
+    assert _doc() == before
+    assert seed_control.rev(_ORG, "code-feat") == 2
+
+
+@pytest.mark.seeding_read
+async def test_a_copy_give_up_stops_on_another_incarnation_after_erase_and_re_add(
+    monkeypatch: pytest.MonkeyPatch, seed_control: Any
+) -> None:
+    """The copy observed incarnation `old`; the namespace was erased and re-added (new
+    document, incarnation `new`) and a fresh pass reached `copy` before the give-up. The
+    incarnation check stops the stale give-up so the new pass's copy is left alone."""
+    repos = importlib.import_module("server.code.domain.index.repos")
+    _hold(seed.COPY, base="code-main", epoch="old")
+
+    async def refused(repo: Any, cfg: Any, base: Any) -> str:
+        seed_control.seed(_ORG, cfg.namespace, phase=seed.COPY, base="code-main", epoch="new")
+        return "the base is being erased"
+
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
+    monkeypatch.setattr(seed, "copy", refused)
+    repo = _Watched({}, monkeypatch)
+    await seed.build_step(_cfg(), repo, "b" * 40, result=None)
+    assert repo.discarded == [] and repo.gated == []
+    assert not [w for w in repo.written if w[1] == "backfill_cursor:index"]
+    body = _doc()
+    assert body["phase"] == seed.COPY and body["epoch"] == "new"
+
+
 async def test_a_give_up_stops_on_another_incarnation(seed_control: Any) -> None:
     """The reservation is checked on the incarnation and phase observed: a document of
     another incarnation is not turned into a give-up."""
