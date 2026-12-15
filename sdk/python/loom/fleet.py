@@ -9,7 +9,7 @@ against, this one included.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -64,16 +64,25 @@ def fleet_namespaces(
     return Fleet(tuple(ordered[:limit]), len(names))
 
 
-async def read_fleet(agent: Agent, configured: str, *, only: Sequence[str] = ()) -> Fleet:
+async def read_fleet(
+    agent: Agent,
+    configured: str,
+    *,
+    only: Sequence[str] = (),
+    transient: Callable[[LoomError], bool] | None = None,
+) -> Fleet:
     """The fleet of the caller's memberships, or the namespaces of `only` (`--namespace`)
     as given. When the membership read fails, `configured` alone when the rule keeps its
-    name, as a row of no kind (never `*` or a collection); else none."""
+    name, as a row of no kind (never `*` or a collection); else none. A failure
+    `transient` names is raised instead, for a caller that reads again."""
     if only:
         names = tuple(dict.fromkeys(only))
         return Fleet(names, len(names))
     try:
         answer = await agent.call("namespace.list_mine", {})
-    except LoomError:
+    except LoomError as e:
+        if transient is not None and transient(e):
+            raise
         return Fleet((configured,), 1) if _kept({"namespace": configured}) else Fleet((), 0)
     rows = [row for row in answer.get("rows") or [] if isinstance(row, Mapping)]
     return fleet_namespaces(rows, configured)

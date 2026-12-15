@@ -63,6 +63,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+import asyncpg
 import httpx
 import pytest
 
@@ -123,12 +124,12 @@ _SETTLE_S = 30.0
 # are taken: a statement the request sends in the background (the served-reads insert
 # of a search) starts after its answer, up to most of a second later on a busy host.
 _QUIET_S = 2.0
-# Under the Postgres authority a search right after a write runs again under sequential
-# reads, while the write's publisher holds a mark for the namespace (flushed every
-# `namespace_write_marks_flush_interval_s`, 5 s). The search waits for the flush, so each
-# of its requests reads under the barrier instead.
-_MARKED_READS = {"memory.search"}
-_MARKS_FLUSHED_S = 8.0
+# Under the Postgres authority a write reaches ClickHouse after its answer, and a search
+# whose barrier finds one of the namespace's writes still owed waits for it and reads
+# sequentially. The search case waits until Postgres owes nothing of its setup's writes, so
+# each of its requests reads as a search with nothing owed does.
+_SETTLED_READS = {"memory.search"}
+_OWED = "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND NOT settled"
 # Under the Postgres authority a write reaches ClickHouse after its answer, and an
 # erasure's statements hold the keys of the user it finds there, so the erasure case
 # waits until ClickHouse holds every row its setup wrote.
@@ -290,6 +291,18 @@ async def _erased_rows_published(ch_client: Any, org: str) -> None:
     while ch_client.query(_UNPUBLISHED, parameters=params).first_row[0]:
         assert time.monotonic() < deadline, f"{org}: the setup's rows are not in ClickHouse"
         await asyncio.sleep(0.5)
+
+
+async def _deliveries_settled(org: str) -> None:
+    """Wait until Postgres owes ClickHouse no delivery of `org`."""
+    conn = await asyncpg.connect(os.environ["LOOM_PG_DSN"], timeout=5, command_timeout=5)
+    try:
+        deadline = time.monotonic() + _SETTLE_S
+        while await conn.fetchval(_OWED, org):
+            assert time.monotonic() < deadline, f"{org}: the setup's writes are still owed"
+            await asyncio.sleep(0.1)
+    finally:
+        await conn.close()
 
 
 def _bulk_entries(c: int) -> list[dict[str, str]]:
@@ -608,8 +621,8 @@ async def _sent_once(
         return dict((await post(name, body, request_id)).json())
 
     fills_caches, read = await _BODIES[op](call, ident)
-    if authority == "postgres" and op in _MARKED_READS:
-        await asyncio.sleep(_MARKS_FLUSHED_S)
+    if authority == "postgres" and op in _SETTLED_READS:
+        await _deliveries_settled(ident["org"])
     if authority == "postgres" and op == "erasure.request.user_id":
         await _erased_rows_published(ch_client, ident["org"])
     wire_op = _WIRE_OP.get(op, op)

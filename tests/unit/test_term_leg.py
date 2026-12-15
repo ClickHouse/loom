@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import pytest
@@ -210,6 +210,9 @@ def _input(**over: Any) -> MemorySearchInput:
         {"legs": ["sessions"]},
         {"page": "p1"},
         {"query": "what is \ud800"},
+        # A governed hit is a shared copy, which no date check can date.
+        {"since": datetime(2026, 11, 2, tzinfo=UTC)},
+        {"until": datetime(2026, 11, 9, tzinfo=UTC)},
     ],
 )
 def test_a_field_asking_for_other_rows_turns_the_leg_off(over: dict[str, Any]) -> None:

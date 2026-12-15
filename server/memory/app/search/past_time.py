@@ -114,6 +114,9 @@ def asked(op: str, input: Any) -> Instants | None:
             "min_similarity": getattr(input, "min_similarity", None) is not None,
             "min_body_chars": getattr(input, "min_body_chars", 0),
             "source_span_chars": input.source_span_chars,
+            # A window dates today's rows; a search at another time reads versions.
+            "since": getattr(input, "since", None) is not None,
+            "until": getattr(input, "until", None) is not None,
         },
     )
 
@@ -716,9 +719,7 @@ async def search_at(
     note_budget_shape("past_time")
     started_s = int(time.time())
     input, ceiling = _settled(input)
-    await pg_validation.admit(
-        input.org, [input.namespace], owed=MEMORY_ROW, stamps=False, parked="history"
-    )
+    await pg_validation.admit(input.org, [input.namespace], owed=MEMORY_ROW, parked="history")
     if input.search_mode != "lexical":  # a words-only search scans no vector
         # The org's scan share is checked before the query is embedded.
         tenant_slots.check_vector_scan(input.org)

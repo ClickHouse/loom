@@ -120,6 +120,10 @@ def _search_body(args: argparse.Namespace, org: str) -> dict[str, Any]:
         # A namespace's default body tier may be one the filter refuses; the command
         # prints memory rows.
         body |= {"reviewed_only": True, "bodies": "full"}
+    if args.since:
+        body["since"] = args.since
+    if args.until:
+        body["until"] = args.until
     if args.tags:
         body["tags"] = list(args.tags)
     if args.memory_type:
@@ -234,15 +238,22 @@ async def _search_post(
     return r
 
 
+# The filter flags whose field a server that does not know it answers without.
+_FILTER_FLAGS = (("reviewed_only", "--reviewed-only"), ("since", "--since"), ("until", "--until"))
+
+
 def _filter_not_applied(args: argparse.Namespace, data: dict[str, Any]) -> bool:
-    """Whether the server ignored `--reviewed-only`, and so answered unfiltered hits:
-    says so on stderr, and in the `--json-agent` envelope, so that none is printed."""
+    """Whether the server ignored `--reviewed-only`, `--since` or `--until`, and so
+    answered unfiltered hits: says which on stderr, and in the `--json-agent` envelope,
+    so that none is printed."""
     import json
     import sys
 
-    if not args.reviewed_only or "reviewed_only" not in (data.get("ignored_args") or []):
+    ignored = data.get("ignored_args") or []
+    flags = [flag for field, flag in _FILTER_FLAGS if getattr(args, field) and field in ignored]
+    if not flags:
         return False
-    error = "this server did not apply --reviewed-only"
+    error = f"this server did not apply {' and '.join(flags)}"
     if args.json_agent:
         envelope = {
             "command": "search",
@@ -845,6 +856,19 @@ def _add_memory_search_parser(sub: Any) -> None:
         "--reviewed-only",
         action="store_true",
         help="only rows a person other than the writer verified at their current text",
+    )
+    p_msearch.add_argument(
+        "--since",
+        default=None,
+        metavar="TIME",
+        help="Only rows dated at or after this ISO 8601 time with an offset "
+        "(2026-11-02T00:00:00Z): when what a row states happened, else when it was written.",
+    )
+    p_msearch.add_argument(
+        "--until",
+        default=None,
+        metavar="TIME",
+        help="Only rows dated at or before this ISO 8601 time with an offset, by the same date.",
     )
     p_msearch.add_argument(
         "--tag",

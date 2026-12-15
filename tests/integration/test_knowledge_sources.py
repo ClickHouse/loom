@@ -258,7 +258,12 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
     body = {"org": org, "namespace": ns, "name": name, "confirm": name, "delete_documents": True}
     removed = _post(control_plane_url, "knowledge.source.remove", body)
     assert removed.status_code == 200, removed.text
-    assert removed.json() == {"name": name, "documents_pending": 0, "copies": ""}
+    assert removed.json() == {
+        "name": name,
+        "documents_pending": 0,
+        "documents_on_hold": 0,
+        "copies": "",
+    }
     rows = _query(
         ch_client,
         "SELECT kind, config_json, credential_enc, created_by, active FROM loom.knowledge_sources FINAL "

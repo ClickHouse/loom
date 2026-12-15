@@ -14,6 +14,7 @@ import hashlib
 import json
 import logging
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -60,6 +61,7 @@ from server.knowledge.api.models_legal_holds import (
     WouldRun,
 )
 from server.knowledge.api.models_legal_holds import Hold as HoldOut
+from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.legal_holds import (
     LEASE_TTL_S,
     LEGAL_HOLDS_MIGRATION,
@@ -85,6 +87,7 @@ from server.knowledge.domain.sources import served, shown, source_tag, source_ta
 from server.knowledge.store import legal_holds as store
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
+from server.memory.app import decision_lineage
 from server.memory.app.provenance import writer_actor
 from server.observability import degradations
 from server.operations.base import Role
@@ -106,6 +109,9 @@ PLACE_NOT_READY = (
 # The loom.documents rows one list page's coverage reads: twice the largest namespace the
 # design budgets for.
 LIST_COVERAGE_ROWS = 500_000  # not a setting: bounds one list page's coverage read
+# Not a setting: the addresses a release preview's decision and still_held counts read;
+# its deletion counts are exact.
+MAX_PREVIEW_ADDRESSES = decision_lineage.REMOVAL_EFFECTS_MAX
 _TITLE_CUT = 120  # not a setting: a refusal's title length
 _TARGET_LIMIT = (
     "A legal hold takes up to 500 targets. Add a source instead of its documents, or "
@@ -546,7 +552,9 @@ async def page_coverage(org: str, holds: Sequence[Hold]) -> dict[tuple[str, int]
     return out
 
 
-def _hold_out(hold: Hold, cov: Coverage) -> HoldOut:
+def _hold_out(
+    hold: Hold, cov: Coverage, deferred: Mapping[tuple[str, int], dict[str, int]] | None = None
+) -> HoldOut:
     return HoldOut(
         hold_id=hold.label if hold.hold_no else "",
         namespace=hold.namespace,
@@ -573,7 +581,50 @@ def _hold_out(hold: Hold, cov: Coverage) -> HoldOut:
         released_at=hold.released_at,
         coverage=[TargetCoverage(target=k, documents=v) for k, v in cov.per_target.items()],
         documents=cov.documents,
+        deferred_deletions=None
+        if deferred is None
+        else deferred.get((hold.namespace, hold.hold_no)),
     )
+
+
+async def deferred_by_hold(
+    org: str, holds: Sequence[Hold]
+) -> dict[tuple[str, int], dict[str, int]] | None:
+    """Per (namespace, hold number), the documents whose deletion waits on each hold, by
+    cause: the records of its source targets, and those of its document targets that
+    none of its source targets names. Two statements for a page of holds. A record held
+    only through another source tag of its document is enforced but counted on no hold.
+    A released hold answers {}; None, noted in `degraded`, when the count is unread."""
+    active = [h for h in holds if h.state == "active" and h.hold_no]
+    out: dict[tuple[str, int], dict[str, int]] = {
+        (h.namespace, h.hold_no): {} for h in holds if h.hold_no
+    }
+    if not active:
+        return out
+    namespaces = sorted({h.namespace for h in active})
+    try:
+        counts = await store.deferred_counts(org, namespaces)
+        on_docs = (
+            await store.deferred_on_document_targets(org, namespaces)
+            if any(t.kind == "document" for h in active for t in h.targets)
+            else []
+        )
+    except Exception as e:  # noqa: BLE001 — a read never fails on holds
+        log.warning("deferred deletions unread: %s", type(e).__name__)
+        degradations.partial("knowledge", "hold_counts_unread", e)
+        return None
+    for h in active:
+        names = {t.value for t in h.targets if t.kind == "source"}
+        docs = {t.value for t in h.targets if t.kind == "document"}
+        by_cause: Counter[str] = Counter()
+        for (ns, name, cause), n in counts.items():
+            if ns == h.namespace and name in names:
+                by_cause[cause] += n
+        for ns, uri, name, cause in on_docs:
+            if ns == h.namespace and uri in docs and name not in names:
+                by_cause[cause] += 1
+        out[(h.namespace, h.hold_no)] = dict(sorted(by_cause.items()))
+    return out
 
 
 # ============================================================
@@ -782,14 +833,14 @@ async def _answered(hold: Hold) -> HoldOut:
     with what it covers: its targets are passed to the reads, since a replica may not
     have the version yet."""
     cov = (await coverage(hold.org, hold.namespace, [hold]))[hold.hold_no]
-    return _hold_out(hold, cov)
+    return _hold_out(hold, cov, await deferred_by_hold(hold.org, [hold]))
 
 
 async def _answered_stored(hold: Hold) -> HoldOut:
     """`hold` as read from the table on the wire with what it covers, read as a list
     page reads it: its targets read inside the statements."""
     cov = (await page_coverage(hold.org, [hold]))[(hold.namespace, hold.hold_no)]
-    return _hold_out(hold, cov)
+    return _hold_out(hold, cov, await deferred_by_hold(hold.org, [hold]))
 
 
 @dataclass(frozen=True, slots=True)
@@ -835,10 +886,50 @@ async def would_run(
 ) -> tuple[WouldRun, str]:
     """What removing `removed` from `hold` lets run, and the hash a confirm sends ('' when
     nothing runs). The documents it stops preserving, and per other active hold how many
-    of those it still preserves, are answered whether or not anything waits."""
+    of those it still preserves, are answered whether or not anything waits.
+
+    What runs is the deferred records the removed targets cover and nothing left covers,
+    in the (source, cause) groups the release leg has an evaluator for: counted exactly,
+    with each group's XOR of record hashes, whatever their number. The decision counts
+    and `still_held` read the first MAX_PREVIEW_ADDRESSES addresses (`truncated` past
+    them). About ten statements however many records wait."""
     keys = [target_key(t) for t in removed]
-    let, kept = await store.let_go(org, namespace, hold.hold_no, keys) if keys else (0, {})
+    if not keys:
+        return WouldRun(), ""
+    let, kept = await store.let_go(org, namespace, hold.hold_no, keys)
+    groups = await _runnable(
+        org, namespace, await store.would_run_counts(org, namespace, hold.hold_no, keys)
+    )
+    counts: Counter[str] = Counter()
+    for _, cause, _, n, _ in groups:
+        counts[cause] += n
+    addresses = await store.would_run_addresses(
+        org,
+        namespace,
+        hold.hold_no,
+        keys,
+        sorted({(name, cause) for name, cause, _, _, _ in groups}),
+        limit=MAX_PREVIEW_ADDRESSES + 1,
+    )
+    truncated = len(addresses) > MAX_PREVIEW_ADDRESSES
+    addresses = addresses[:MAX_PREVIEW_ADDRESSES]
+    effects = (
+        await decision_lineage.removal_effects(org, namespace, [u for u, _ in addresses])
+        if addresses
+        else {}
+    )
+    still = await store.still_held_addresses(
+        org, namespace, hold.hold_no, keys, limit=MAX_PREVIEW_ADDRESSES + 1
+    )
+    truncated = truncated or len(still) > MAX_PREVIEW_ADDRESSES
+    still_held = await _still_held(org, namespace, hold, set(keys), still[:MAX_PREVIEW_ADDRESSES])
     wr = WouldRun(
+        deferred_deletions=dict(sorted(counts.items())),
+        decisions_deleted=sum(effects[u][0] for u, privacy in addresses if privacy),
+        decisions_retired=sum(effects[u][0] for u, privacy in addresses if not privacy),
+        decisions_kept=sum(effects[u][1] for u, _ in addresses),
+        still_held=still_held,
+        truncated=truncated,
         documents_let_go=let,
         let_go_kept=[
             StillHeld(hold_id=hold_label(n), documents=c) for n, c in sorted(kept.items())
@@ -849,12 +940,54 @@ async def would_run(
     return wr, would_run_sha256(
         hold.label,
         keys,
-        groups=(),
+        groups=groups,
         counts=wr.deferred_deletions,
         erasures=[(e.erasure_id, e.documents, 0) for e in wr.erasures],
         still_held=[(s.hold_id, s.documents) for s in wr.still_held],
         truncated=wr.truncated,
     )
+
+
+async def _runnable(
+    org: str, namespace: str, groups: Sequence[tuple[str, str, str, int, int]]
+) -> list[tuple[str, str, str, int, int]]:
+    """The groups whose cause the release leg can judge for their source: one with no
+    evaluator on this build stays deferred, so the change does not let it run. One
+    source read per name."""
+    # Imported here: the leg deletes through the write path, which imports the document
+    # reads, which import this module.
+    from server.knowledge.app import hold_release
+
+    sources: dict[str, Any] = {}
+    out = []
+    for g in groups:
+        name, cause = g[0], g[1]
+        if name not in sources:
+            sources[name] = (
+                await sources_store.latest_source(org, namespace, name) if name else None
+            )
+        if hold_release.evaluator_for(sources[name], cause) is not None:
+            out.append(g)
+    return out
+
+
+async def _still_held(
+    org: str, namespace: str, hold: Hold, gone: set[str], uris: Sequence[str]
+) -> list[StillHeld]:
+    """Per hold, the documents of `uris` it keeps once the targets `gone` leave `hold`:
+    another active hold, or a target left on this one."""
+    if not uris:
+        return []
+    holds = [h for h in await _active_or_503(org, namespace) if h.hold_no != hold.hold_no]
+    left = tuple(t for t in hold.targets if target_key(t) not in gone)
+    if left:
+        holds.append(replace(hold, targets=left))
+    try:
+        covering = await held_documents(org, namespace, uris, held=held_set_of(holds))
+    except HoldsUnreadable as e:
+        raise _unreadable(e) from e
+    per_hold = Counter(n for nos in covering.values() for n in nos)
+    return [StillHeld(hold_id=hold_label(n), documents=c) for n, c in sorted(per_hold.items())]
 
 
 def _stale(wr: WouldRun) -> PreconditionFailedError:
@@ -1120,9 +1253,10 @@ async def handle_knowledge_legal_hold_list(
     kept = _page_kept(holds, sizes)
     more = len(rows) > input.limit or len(kept) < len(holds)
     covered = await page_coverage(org, kept)
+    deferred = await deferred_by_hold(org, kept)
     last = kept[-1] if kept else None
     return KnowledgeLegalHoldListOutput(
-        holds=[_hold_out(h, covered[(h.namespace, h.hold_no)]) for h in kept],
+        holds=[_hold_out(h, covered[(h.namespace, h.hold_no)], deferred) for h in kept],
         next_cursor=(
             encode_bound_key(cursor_scope, f"{last.namespace}\x00{last.hold_no}")
             if more and last is not None
@@ -1143,30 +1277,78 @@ def _target_of(hold: Hold, tags: Sequence[str], uri: str) -> str:
     return f"document:{uri}"
 
 
+def _if_removed(hold: Hold, raw: Sequence[HoldTargetInput]) -> list[str] | None:
+    """The `target_key`s of get's `if_removed`, validated as update's `remove_targets`;
+    None when none is sent."""
+    if not raw:
+        return None
+    if hold.state != "active":
+        raise BadConfigError(f"{hold.label} was released; place a new hold", reason="hold_released")
+    keys = {t.key() for t in hold.targets}
+    asked = _targets(raw)
+    if unknown := [t for t in asked if t.key() not in keys]:
+        raise BadConfigError(
+            f"{unknown[0].key()} is not a target of {hold.label}", reason="unknown_target"
+        )
+    return sorted({target_key(t) for t in asked})
+
+
+def _get_scope(
+    org: str, namespace: str, hold_no: int, waiting: bool, gone: list[str] | None
+) -> tuple[str, ...]:
+    """What a get cursor is bound to: the hold and the filters, so a cursor never
+    continues under others (422)."""
+    scope: tuple[str, ...] = ("knowledge.legal_hold.get", org, namespace, str(hold_no))
+    if waiting:
+        scope += ("w",)
+    if gone is not None:
+        scope += (hashlib.blake2b("\x1f".join(gone).encode(), digest_size=16).hexdigest(),)
+    return scope
+
+
 async def handle_knowledge_legal_hold_get(
     input: KnowledgeLegalHoldGetInput,
 ) -> KnowledgeLegalHoldGetOutput:
-    """One hold, any state, with what it covers; with `documents`, a page of them."""
+    """One hold, any state, with what it covers; with `documents`, a page of them, each
+    with the other active holds that keep it."""
     org, ns, no = input.org, input.namespace, parse_hold_label(input.hold_id)
     hold = await _stored_hold(org, ns, no)
+    gone = _if_removed(hold, input.if_removed)
     out = KnowledgeLegalHoldGetOutput(hold=await _answered_stored(hold))
-    if not input.documents:
+    if not (input.documents or input.waiting_only or gone is not None):
         return out
-    scope = ("knowledge.legal_hold.get", org, ns, str(no))
+    scope = _get_scope(org, ns, no, input.waiting_only, gone)
     after = decode_bound_key(input.cursor, scope) if input.cursor else ""
-    rows = await store.documents_page(org, ns, no, after=after, limit=input.limit + 1)
+    rows = await store.documents_page(
+        org,
+        ns,
+        no,
+        after=after,
+        limit=input.limit + 1,
+        waiting_only=input.waiting_only,
+        gone=gone,
+    )
     page = rows[: input.limit]
+    uris = [str(r["source_uri"]) for r in page]
+    causes = await store.deferred_causes(org, ns, [address_sha256(u) for u in uris])
+    others = [h for h in await _active_or_503(org, ns) if h.hold_no != no]
+    try:
+        also = await held_documents(org, ns, uris, held=held_set_of(others))
+    except HoldsUnreadable as e:
+        raise _unreadable(e) from e
     out.documents = [
         HeldDocument(
-            source_uri=str(r["source_uri"]),
+            source_uri=uri,
             title=str(r["title"] or ""),
             item_time=r["item_time"],
-            target=_target_of(hold, r["tags"], str(r["source_uri"])),
+            target=_target_of(hold, r["tags"], uri),
+            deferred_cause=causes.get(uri),
+            also_held_by=[hold_label(n) for n in also.get(uri, ())],
         )
-        for r in page
+        for r, uri in zip(page, uris, strict=True)
     ]
     if len(rows) > input.limit and page:
-        out.next_cursor = encode_bound_key(scope, str(page[-1]["source_uri"]))
+        out.next_cursor = encode_bound_key(scope, uris[-1])
     return out
 
 
@@ -1298,17 +1480,45 @@ async def documents_on_hold(
 
 
 async def fill_sources(org: str, namespace: str, entries: Sequence[Any]) -> HeldSet | None:
-    """Set `on_hold`, `hold_ids` and `documents_on_hold` on each source entry (its
-    `name`) of `namespace` for an admin of it, and answer its held set; None, with the
-    fields left None, for anyone else or when the holds cannot be read."""
+    """Set `on_hold`, `hold_ids`, `documents_on_hold` and `deferred_deletions` on each
+    source entry (its `name`) of `namespace` for an admin of it, and answer its held set;
+    None, with the fields left None, for anyone else or when the holds cannot be read."""
     held = (await admin_held_sets(org, [namespace])).get(namespace)
     if held is None:
         return None
     counts = await documents_on_hold(org, {namespace: held})
+    waiting = await deferred_by_source(org, namespace)
     for e in entries:
         for name, value in source_hold_fields(held, namespace, e.name, counts).items():
             setattr(e, name, value)
+        e.deferred_deletions = None if waiting is None else waiting.get(e.name, {})
     return held
+
+
+async def held_count_of_source(org: str, namespace: str, name: str) -> int:
+    """The source's live documents an active hold preserves, which a removal that
+    retires its documents leaves in place: one statement. HoldsUnreadableError when it
+    cannot be read, before anything is written."""
+    try:
+        return await store.held_count_of_source(org, namespace, name)
+    except Exception as e:  # an unread hold state refuses the removal
+        log.warning("legal holds unread: %s", type(e).__name__)
+        raise HoldsUnreadableError(unreadable_message("remove")) from e
+
+
+async def deferred_by_source(org: str, namespace: str) -> dict[str, dict[str, int]] | None:
+    """Per source name, the namespace's documents whose deletion waits on a legal hold,
+    by cause; None, noted in `degraded`, on a failed read. For an admin of it only."""
+    try:
+        counts = await store.deferred_counts(org, [namespace])
+    except Exception as e:  # noqa: BLE001 — a read never fails on holds
+        log.warning("deferred deletions unread: %s", type(e).__name__)
+        degradations.partial("knowledge", "hold_counts_unread", e)
+        return None
+    out: dict[str, dict[str, int]] = {}
+    for (_, name, cause), n in sorted(counts.items()):
+        out.setdefault(name, {})[cause] = n
+    return out
 
 
 def source_hold_fields(

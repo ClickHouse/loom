@@ -73,8 +73,8 @@ async def _records(org: str, ns: str, state: str) -> list[Removal]:
     return await document_removals.removals_where(org, ns, state=state, limit=100)
 
 
-async def _purge(org: str, ns: str) -> tuple[int, int]:
-    """The worker's batch over the namespace's removed records."""
+async def _purge(org: str, ns: str) -> tuple[int, int, int]:
+    """The worker's batch over the namespace's removed records: (purged, left, deferred)."""
     return await worker._purge_batch(org, ns, await _records(org, ns, "removed"), "p_t2")
 
 
@@ -168,7 +168,7 @@ def test_a_removed_document_leaves_every_table(ch_client: Any) -> None:
     sha = hashlib.sha256(original).hexdigest()
     assert run(lambda: blobs.locate(org, ns, sha)) is not None
 
-    assert run(lambda: _purge(org, ns)) == (1, 0)
+    assert run(lambda: _purge(org, ns)) == (1, 0, 0)
     _gone(ch_client, org, ns, uri)
     assert run(lambda: blobs.locate(org, ns, sha)) is None
     (record,) = run(lambda: _records(org, ns, "purged"))
@@ -195,7 +195,7 @@ def test_a_document_written_again_keeps_its_new_version(ch_client: Any) -> None:
         return int((await _add(org, ns, uri, "The new plan names nobody.")).revision)
 
     revision = run(write_remove_write)
-    assert run(lambda: _purge(org, ns)) == (1, 0)
+    assert run(lambda: _purge(org, ns)) == (1, 0, 0)
     doc = run(lambda: documents.get_one(org, ns, uri))
     assert doc is not None and doc.content == "The new plan names nobody."
     assert doc.revision == revision
@@ -228,7 +228,7 @@ def test_a_live_head_with_the_removed_id_is_tombstoned_again(ch_client: Any) -> 
         assert await documents.get_one(org, ns, uri) is not None
 
     run(write_and_record)
-    assert run(lambda: _purge(org, ns)) == (1, 0)
+    assert run(lambda: _purge(org, ns)) == (1, 0, 0)
     assert run(lambda: documents.get_one(org, ns, uri)) is None
     _gone(ch_client, org, ns, uri)
     events = wait_until(
@@ -260,7 +260,7 @@ def test_a_transcripts_turn_map_is_purged(ch_client: Any) -> None:
         )
 
     assert turns() == 1
-    assert run(lambda: _purge(org, ns)) == (1, 0)
+    assert run(lambda: _purge(org, ns)) == (1, 0, 0)
     assert turns() == 0
     _gone(ch_client, org, ns, f["uri"])
 
@@ -445,7 +445,7 @@ def test_a_job_queued_since_the_removal_stays(monkeypatch: pytest.MonkeyPatch) -
     and keeps its job. The record reads `purged`."""
     org, ns, uri = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}", "notes/requeued.md"
     batch, queued = _queue_around_the_removal(monkeypatch, org, ns, uri)
-    assert batch == (1, 0)
+    assert batch == (1, 0, 0)
     _only_the_removed_job_went(org, ns, uri, queued)
 
 
@@ -457,10 +457,10 @@ def test_an_open_job_holds_the_record_until_it_ends(monkeypatch: pytest.MonkeyPa
     org, ns, uri = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}", "notes/requeued.md"
     batch, queued = _queue_around_the_removal(monkeypatch, org, ns, uri)
     before = queued[0]
-    assert batch == (0, 1)
+    assert batch == (0, 1, 0)
     assert run(lambda: ingest_jobs.get(org, ns, before)) is not None
     run(lambda: _fail(org, ns, before))
-    assert run(lambda: _purge(org, ns)) == (1, 0)
+    assert run(lambda: _purge(org, ns)) == (1, 0, 0)
     _only_the_removed_job_went(org, ns, uri, queued)
 
 
@@ -501,7 +501,7 @@ def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(ch_clie
 
     model = run(index_and_remove)
     assert copies(uri) > 0 and copies(kept) > 0
-    assert run(lambda: _purge(org, ns)) == (1, 0)
+    assert run(lambda: _purge(org, ns)) == (1, 0, 0)
     (due,) = ch_client.query(
         "SELECT JSONExtractString(detail, 'due_at') FROM loom.chunk_vector_state FINAL"
         " WHERE org = {o:String} AND namespace = {n:String} AND slot = 'purge_due'",

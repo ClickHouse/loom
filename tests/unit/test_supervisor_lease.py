@@ -358,7 +358,7 @@ async def test_old_wait_timeout_rechecks_confirmed_renewal(
     now = [0.0]
     lock = _Lock([True], cfg=leader.lease_config(30))
     lock.clock = lambda: now[0]
-    monkeypatch.setattr(leader, "_stand_aside_reason", lambda: "")
+    monkeypatch.setattr(leader, "stand_aside_reason", lambda: "")
     monkeypatch.setattr(leader, "newer_build", lambda _name: 0)
     lease = _auto(lock)
     lease.step()
@@ -944,7 +944,7 @@ async def test_a_draining_process_starts_no_workers(monkeypatch: pytest.MonkeyPa
     lease = _auto(_Lock([True]))
     events: list[str] = []
     readiness.begin_drain()
-    monkeypatch.setattr(leader, "_stand_aside_reason", lambda: "")
+    monkeypatch.setattr(leader, "stand_aside_reason", lambda: "")
 
     async def lost() -> None:
         events.append("stop")

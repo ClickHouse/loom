@@ -2083,10 +2083,10 @@ class CHClient:
                         await self._insert_batch(table, batch, settings, required)
         finally:
             retention_stamps.reset_send_by(token)
-        # Once per call, after the last batch; a stamp that fails fails the write.
+        # Once per call, after the last batch; a marker that fails fails the write.
         from server.core import write_stamps
 
-        await write_stamps.stamp_direct(table, rows)
+        await write_stamps.mark_direct(table, rows)
 
     async def _insert_batch(
         self,

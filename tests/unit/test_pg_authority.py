@@ -1642,11 +1642,8 @@ async def test_a_wait_for_one_key_reads_and_helps_only_that_keys_owed_revisions(
     helped: list[object] = []
     backlog = iter([True, False])
 
-    async def _through(
-        org: str, namespaces: list[str], owed: int, window_s: float
-    ) -> pg_memory.Barrier:
-        assert window_s == 0.0  # a key's wait reads no write stamps
-        return pg_memory.Barrier({"n": 9}, False)
+    async def _through(org: str, namespaces: list[str], owed: int) -> pg_memory.Barrier:
+        return pg_memory.Barrier({"n": 9})
 
     async def _owed_seqs(*args: object, except_version: int | None) -> list[int]:
         looked_up.append((*args, except_version))
@@ -1674,11 +1671,8 @@ async def test_a_wait_for_one_key_reads_and_helps_only_that_keys_owed_revisions(
 async def test_a_wait_for_a_key_that_owes_nothing_checks_no_backlog(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _through(
-        org: str, namespaces: list[str], owed: int, window_s: float
-    ) -> pg_memory.Barrier:
-        assert window_s == 0.0  # a key's wait reads no write stamps
-        return pg_memory.Barrier({"n": 9}, False)
+    async def _through(org: str, namespaces: list[str], owed: int) -> pg_memory.Barrier:
+        return pg_memory.Barrier({"n": 9})
 
     async def _owed_seqs(*_: object, **__: object) -> list[int]:
         return []
@@ -4075,7 +4069,7 @@ def _one_holder_pool(
 async def _read(block: str) -> Any:
     """One statement through `block`, a pooled read path."""
     if block == "barrier":
-        return await pg_memory.barrier("acme", ["team"], 1, 0.0)
+        return await pg_memory.barrier("acme", ["team"], 1)
     if block == "fetchval":
         return await pg.fetchval("SELECT 1")
     async with getattr(pg, block)() as conn:
@@ -4358,8 +4352,8 @@ async def test_only_a_reentrant_pass_waits_at_the_barrier_less_than_its_bound(
 
     waits: list[float] = []
 
-    async def _behind(org: str, namespaces: Any, owed: int, window_s: float, **_: Any) -> Any:
-        return pg_memory.Barrier({"n": 3}, False)
+    async def _behind(org: str, namespaces: Any, owed: int, **_: Any) -> Any:
+        return pg_memory.Barrier({"n": 3})
 
     async def _wait(org: str, namespace: str, through: int, *, deadline: float, owed: int) -> None:
         waits.append(deadline - time.monotonic())
@@ -7505,8 +7499,8 @@ async def test_a_sweep_waits_for_the_memory_rows_of_its_scope(
     admitted: list[Any] = []
     parked: list[Any] = []
 
-    async def _admit(org: str, namespaces: list[str] | None, *, owed: int, stamps: bool) -> bool:
-        admitted.append((namespaces, owed, stamps))
+    async def _admit(org: str, namespaces: list[str] | None, *, owed: int) -> bool:
+        admitted.append((namespaces, owed))
         return False
 
     async def _parked(org: str, ns: str | None, *, after: Any, limit: int) -> list[Any]:
@@ -7529,7 +7523,7 @@ async def test_a_sweep_waits_for_the_memory_rows_of_its_scope(
         scope=scope,
         ch=_CH(),
     )
-    assert admitted == [(waited, pg_memory.MEMORY_ROW, False)]
+    assert admitted == [(waited, pg_memory.MEMORY_ROW)]
     assert parked == [None if waited is None else "n"]
 
 

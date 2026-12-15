@@ -65,6 +65,7 @@ ACTIONS: dict[str, list[str]] = {
         "Close a run with a summary, checks and commits",
         "Fill a run's summary from a saved brief",
         "Choose who sees a run's presence",
+        "Compare runs",
     ],
     "history": [
         "Read a review brief in call order",

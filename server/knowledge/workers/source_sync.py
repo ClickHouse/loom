@@ -32,6 +32,7 @@ def outcome(result: PassResult) -> dict[str, int | bool | str]:
         "rows_written": result.changed + result.removed + result.retired,
         "changed": result.changed,
         "removed": result.removed + result.retired,
+        "deferred": result.deferred,
         "unconverted": result.unconverted,
         "skipped": result.skipped,
         "failed": result.failed,
