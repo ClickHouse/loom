@@ -593,6 +593,7 @@ export interface CodeBlameRangeOutput {
   symbol?: Record<string, unknown>;
   latest_pr?: number;
   lines?: Record<string, unknown>;
+  unmapped_commits?: string[];
   legs?: Record<string, unknown>;
   first_release_basis?: string;
   tracker_namespace?: string;
@@ -2918,6 +2919,57 @@ export interface CodeVerifyCitationsOutput {
   took_ms?: number;
   as_of?: Record<string, unknown>;
   note?: string;
+  trace_run_id?: string;
+}
+
+export interface CodeWhyInput {
+  org?: string;
+  namespace?: string;
+  agent?: string;
+  user_id?: string;
+  consumer?: string;
+  /** owner/name, host/owner/name, a remote URL or a code namespace; '' reads `namespace` */
+  repo?: string;
+  path: string;
+  start_line: number;
+  /** inclusive; a range over 400 lines is cut to 400 */
+  end_line: number;
+  /** the commit the line numbers were read at; '' = the indexed head */
+  at_commit?: string;
+  limit_prs?: number;
+}
+
+export interface WhyPr {
+  pr_number: number;
+  title?: string;
+  author?: string;
+  merged_at?: string;
+  url?: string;
+  lines_blamed?: number;
+  merge_sha?: string;
+}
+
+export interface CodeDecisionRef {
+  memory_key: string;
+  namespace: string;
+  kind?: "decision" | "constraint";
+  line?: string;
+  via?: "path" | "run";
+  run_id?: string;
+}
+
+export interface CodeWhyOutput {
+  verdict?: "found" | "no_readable_run" | "unknown";
+  causes?: string[];
+  repo?: string;
+  namespace?: string;
+  path?: string;
+  range?: Record<string, unknown>;
+  mapped?: Record<string, unknown>;
+  prs?: WhyPr[];
+  runs?: LinkedRun[];
+  related_decisions?: CodeDecisionRef[];
+  pr_history_from?: string;
   trace_run_id?: string;
 }
 
@@ -18550,6 +18602,7 @@ export type OpName =
   | "code.trace"
   | "code.verify"
   | "code.verify_citations"
+  | "code.why"
   | "collection.budget_set"
   | "collection.create"
   | "collection.delete"
@@ -19074,6 +19127,7 @@ export interface OpMap {
   "code.trace": { input: CodeTraceInput; output: CodeTraceOutput };
   "code.verify": { input: CodeVerifyInput; output: CodeVerifyOutput };
   "code.verify_citations": { input: CodeVerifyCitationsInput; output: CodeVerifyCitationsOutput };
+  "code.why": { input: CodeWhyInput; output: CodeWhyOutput };
   "collection.budget_set": { input: CollectionBudgetSetInput; output: CollectionBudgetSetOutput };
   "collection.create": { input: CollectionCreateInput; output: CollectionCreateOutput };
   "collection.delete": { input: CollectionDeleteInput; output: CollectionDeleteOutput };
@@ -19598,6 +19652,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.trace", group: "code", method: "trace", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "code.verify", group: "code", method: "verify", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "code.verify_citations", group: "code", method: "verifyCitations", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
+  { name: "code.why", group: "code", method: "why", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 7000, audit: false, readOnly: true },
   { name: "collection.budget_set", group: "collection", method: "budgetSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "collection.create", group: "collection", method: "create", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "collection.delete", group: "collection", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },

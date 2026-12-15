@@ -15,9 +15,10 @@ history worker resolves; `run.active` lists the runs of one pull request from th
 page describes the tables, the version rule every live-state write follows, how a call
 names its run, how the state is computed, how checks are summed up and cover
 requirements, how one read lists the runs of several namespaces, how commits are linked
-to pull requests and a pull request's runs are found, how a decision records the way its
-answer came and whom it was for, how intents meet, the erasure of the rows and how two
-builds serve the tables side by side. What a caller sends and reads is in
+to pull requests and a pull request's runs are found, how `code.why` reads a line back
+to the runs behind it, how a decision records the way its answer came and whom it was
+for, how intents meet, the erasure of the rows and how two builds serve the tables side
+by side. What a caller sends and reads is in
 [live state](../features/runs.md#live-state), [checks](../features/runs.md#checks),
 [active runs](../features/runs.md#active-runs),
 [intents and overlaps](../features/runs.md#intents-and-overlaps) and
@@ -595,6 +596,41 @@ From there the run rows, the check summaries, the state, the `states` filter, th
 window and the sort are the fleet read's. A closed window above a day needs `task_id` or
 `pr_number`. Each run carries `pr_numbers: [pr_number]`.
 
+## Why a line exists
+
+`code.why` (`handle_code_why` in `server/code/app/why.py`) reads a line range back to the
+runs that made it. It is gated in the handler (`skip_namespace_authz`, `row_scoped`):
+`readable_repository` in `server/code/app/repo_scope.py` resolves the repository and
+answers None for an unknown one, an unread registry and a code namespace the caller
+cannot read, verified or not, so each answers `repo_not_indexed` and the answer names no
+repository. A token narrowed below the namespace is refused at admission
+(`NARROW_REFUSED_OPS` in `server/identity/domain/read_scope.py`).
+
+1. `_place` maps an `at_commit` range to the indexed head with `names_at_head`
+   (`server/code/app/symbol/lines_at.py`), the placing `code.edit_context` uses.
+2. `ledger_horizon` reads the PR ledger's oldest live merge
+   (`PrHistoryMixin.ledger_horizon_row`), of the namespace and, for a release-branch
+   namespace, of the trunk the caller reads, and takes the merge's first parent from the
+   mirror as the blame window's start. It runs beside step 1. The answer is kept ten
+   minutes per org and set of ledgers read, each a `(namespace, branch)` (`TtlCache`
+   `code.why_horizon`), so a caller who cannot read the trunk never gets a horizon a
+   trunk reader left; a ledger with no merge and a parent the mirror cannot name are not
+   kept.
+3. `handle_code_blame_range` runs in process with `stage: "last_touched"`, no reviews and
+   `lines_only`, which reads no tracker facts and no release points and writes no trace
+   row of its own. A blame that failed or answered `unknown` ends the answer: no pull
+   request is named without its lines. Its `unmapped_commits` are the in-window commits
+   no pull request claims.
+4. `run_links.linked_runs` reads the runs linked to the pull requests and to those
+   commits (`direct_for_shas`) through `views_for_links`, and `decisions_for_paths`
+   (`server/memory/app/code_plane_reads.py`) reads the file's decisions from the trunk
+   code namespace; the two reads run at once and each may fail alone.
+
+A linked run in a namespace the caller cannot read is left out before it is counted, so
+the answer equals the answer for a pull request with no link; `hidden` reaches only the
+metric `loom.code_why.verdict` (`record_code_why_verdict`, label `hidden_linked`). The
+call's one trace row names the pull requests, never a run.
+
 ## Answer provenance
 
 A decision's record says how its answer reached Loom and whom it was for, in three
@@ -851,6 +887,7 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
   the previous build records rewrites the record without the provenance fields.
 - [Intents are recorded by N only, and the plugins call `run.intent` only when health advertises it](rolling-upgrades.md#the-rules)
 - [Runs by PR are served by N only; clients check `ignored_args`](rolling-upgrades.md#the-rules)
+- [`code.why` is served by N only](rolling-upgrades.md#the-rules)
 
 ## Invariants
 
@@ -925,6 +962,9 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 - `server/tasks/app/linked_runs.py` — `views_for_links`, the one builder of a
   `LinkedRun`.
 - `server/code/app/review_brief.py` — `_run_rows`, the rationale's `run_rows`.
+- `server/code/app/why.py` — `handle_code_why`, `ledger_horizon`, `_place`;
+  `server/code/app/repo_scope.py` — `readable_repository`;
+  `server/code/store/index/pr_history.py` — `ledger_horizon_row`.
 - `server/tasks/app/run_progress.py` — `record_links`, `record_close_links`.
 - `server/memory/domain/decision_provenance.py` — `ANSWERED_VIA`, `PERSON_ANSWERED`,
   `DecisionProvenance`.
