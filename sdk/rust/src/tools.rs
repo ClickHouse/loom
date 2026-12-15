@@ -62,8 +62,9 @@ fn definitions(format: ToolFormat, names: &[&str]) -> Vec<Value> {
 /// Results that cannot fit report insufficiency; recall drops whole hits first.
 /// Receiving an answer does not declare that its citations were used or delivered.
 /// Recall and ask use the configured agent, user and session as reader filters.
-/// Run-bound reads can recall facts from earlier runs. Recall also reads the
-/// current run's working notes, separately from session notes.
+/// An explicit run ID filters reads and lets ask load that run's notes.
+/// A RunHandle supplies ambient context without filtering reads to its run.
+/// Recall also reads the current run's notes, separately from session notes.
 ///
 /// ```no_run
 /// use clickhouse_loom::{Client, Error, ToolFormat};
@@ -151,6 +152,15 @@ impl AgentTools {
             for key in ["agent", "user_id", "session_id"] {
                 if let Some(value) = self.client.effective_identity().get(key) {
                     body.insert(key.into(), value.clone());
+                }
+            }
+            // An ambient run is telemetry context, not a reader filter.
+            if self.client.run_context.is_none() {
+                if let Some(id) = self.client.effective_identity()["run_id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty() && *id != "-")
+                {
+                    body.insert("run_id".into(), json!(id));
                 }
             }
         }

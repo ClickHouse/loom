@@ -1,7 +1,7 @@
 use super::*;
 
 // Store notes by the request's body scope, as working_memory does. Search
-// deliberately returns session notes and a memory from an earlier run.
+// returns session notes and filters memories only for an explicit run id.
 fn note_server() -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -49,8 +49,16 @@ fn note_server() -> Server {
                     .push_str(request.body["addition"].as_str().unwrap());
                 note_receipt()
             } else if request.line.contains("/memory.search ") {
-                json!({"results":[{"memory_key":"earlier","memory_type":"semantic","distance":0.0,"content_excerpt":"prior-run fact","similarity":1.0}],
+                let content = if request.body["run_id"] == "current" {
+                    "current-run fact"
+                } else {
+                    "prior-run fact"
+                };
+                json!({"results":[{"memory_key":"fact","memory_type":"semantic","distance":0.0,"content_excerpt":content,"similarity":1.0}],
                     "embedding_model":"test","scratchpad":"session note","scratchpad_blocks":1})
+            } else if request.line.contains("/memory.ask ") {
+                let content = notes.get(&scope).cloned().unwrap_or_default();
+                json!({"answer":content,"abstain":content.is_empty(),"memory_keys":[]})
             } else {
                 assert!(request.line.contains("/working_memory.render "));
                 let content = notes.get(&scope).cloned().unwrap_or_default();
@@ -75,12 +83,17 @@ pub(super) fn render_receipt(content: &str) -> Value {
         "total_chars":content.chars().count()})
 }
 
-async fn assert_requests(server: &Server) {
+async fn assert_requests(server: &Server, explicit_run: bool) {
     let note = server.request().await;
     let search = server.request().await;
     let render = server.request().await;
     assert!(search.line.contains("/memory.search "));
-    assert!(search.body.get("run_id").is_none());
+    if explicit_run {
+        assert_eq!(search.body["run_id"], "current");
+    } else {
+        assert!(search.body.get("run_id").is_none());
+        assert_eq!(search.headers["x-loom-run-id"], "current");
+    }
     assert!(render.line.contains("/working_memory.render "));
     assert_eq!(render.body["format"], "markdown");
     for key in [
@@ -96,16 +109,16 @@ async fn assert_requests(server: &Server) {
     assert_eq!(render.body["run_id"], "current");
 }
 
-fn assert_recall(text: &str) {
+fn assert_recall(text: &str, content: &str) {
     let out: Value = serde_json::from_str(text).unwrap();
     assert_eq!(out["run_scratchpad"], "本轮计划");
     assert_eq!(out["run_scratchpad_blocks"], 1);
     assert_eq!(out["scratchpad"], "session note");
-    assert_eq!(out["memories"][0]["content"], "prior-run fact");
+    assert_eq!(out["memories"][0]["content"], content);
 }
 
 #[tokio::test]
-async fn recall_reads_written_run_notes_without_losing_prior_memories() {
+async fn explicit_run_recall_filters_memories_and_reads_written_notes() {
     let server = note_server();
     let tools = Client::builder("org", "ns", "bot")
         .base_url(&server.url)
@@ -125,8 +138,9 @@ async fn recall_reads_written_run_notes_without_losing_prior_memories() {
             .execute("loom_recall", &json!({"query":"q"}))
             .await
             .unwrap(),
+        "current-run fact",
     );
-    assert_requests(&server).await;
+    assert_requests(&server, true).await;
 }
 
 #[tokio::test]
@@ -144,8 +158,9 @@ async fn run_handle_recall_reads_written_notes() {
             .execute("loom_recall", &json!({"query":"q"}))
             .await
             .unwrap(),
+        "prior-run fact",
     );
-    assert_requests(&server).await;
+    assert_requests(&server, false).await;
     run.complete("done").await.unwrap();
     server.request().await;
     assert!(tools
@@ -209,12 +224,120 @@ fn blocking_recall_reads_written_run_notes() {
     tools
         .execute("loom_note", &json!({"addition":"本轮计划"}))
         .unwrap();
-    assert_recall(&tools.execute("loom_recall", &json!({"query":"q"})).unwrap());
+    assert_recall(
+        &tools.execute("loom_recall", &json!({"query":"q"})).unwrap(),
+        "current-run fact",
+    );
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
-        .block_on(assert_requests(&server));
+        .block_on(assert_requests(&server, true));
+}
+
+#[tokio::test]
+async fn explicit_run_ask_reads_written_notes() {
+    let server = note_server();
+    let tools = Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .api_key("")
+        .run_id("current")
+        .build()
+        .unwrap()
+        .tools();
+    tools
+        .execute("loom_note", &json!({"addition":"本轮计划"}))
+        .await
+        .unwrap();
+    let out: Value = serde_json::from_str(
+        &tools
+            .execute("loom_ask", &json!({"query":"plan?"}))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(out["answer"], "本轮计划");
+    let note = server.request().await;
+    let ask = server.request().await;
+    assert!(ask.line.contains("/memory.ask "));
+    assert_eq!(ask.body["run_id"], note.body["run_id"]);
+    assert_eq!(ask.body["run_id"], "current");
+}
+
+#[cfg(feature = "blocking")]
+#[test]
+fn blocking_explicit_run_ask_reads_written_notes() {
+    let server = note_server();
+    let tools = clickhouse_loom::blocking::Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .api_key("")
+        .run_id("current")
+        .build()
+        .unwrap()
+        .tools();
+    tools
+        .execute("loom_note", &json!({"addition":"本轮计划"}))
+        .unwrap();
+    let out: Value = serde_json::from_str(
+        &tools
+            .execute("loom_ask", &json!({"query":"plan?"}))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(out["answer"], "本轮计划");
+}
+
+#[tokio::test]
+async fn ambient_run_ask_keeps_notes_out_of_the_reader_scope() {
+    let server = note_server();
+    let mut run = server.client().start_run("task").await.unwrap();
+    server.request().await;
+    let tools = run.client().tools();
+    tools
+        .execute("loom_note", &json!({"addition":"本轮计划"}))
+        .await
+        .unwrap();
+    let out: Value = serde_json::from_str(
+        &tools
+            .execute("loom_ask", &json!({"query":"plan?"}))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(out["answer"], "");
+    assert_eq!(out["abstain"], true);
+    server.request().await;
+    let ask = server.request().await;
+    assert!(ask.body.get("run_id").is_none());
+    assert_eq!(ask.headers["x-loom-run-id"], "current");
+    run.complete("done").await.unwrap();
+    server.request().await;
+}
+
+#[tokio::test]
+async fn unnamed_runs_do_not_filter_readers() {
+    for run_id in ["", "-"] {
+        let server = Server::new(vec![
+            response(200, json!({"results":[],"embedding_model":"test"}), ""),
+            response(
+                200,
+                json!({"answer":"","abstain":true,"memory_keys":[]}),
+                "",
+            ),
+        ]);
+        let tools = Client::builder("org", "ns", "bot")
+            .base_url(&server.url)
+            .api_key("")
+            .run_id(run_id)
+            .build()
+            .unwrap()
+            .tools();
+        for name in ["loom_recall", "loom_ask"] {
+            tools.execute(name, &json!({"query":"q"})).await.unwrap();
+            assert!(server.request().await.body.get("run_id").is_none());
+        }
+        assert!(server.requests.lock().await.try_recv().is_err());
+    }
 }
 
 #[tokio::test]

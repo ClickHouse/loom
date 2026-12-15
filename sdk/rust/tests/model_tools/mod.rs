@@ -361,6 +361,9 @@ async fn six_verbs_execute_with_application_identity() {
         assert_eq!(sent.body["namespace"], "ns");
         assert_eq!(sent.body["user_id"], "user");
         assert_eq!(sent.body["session_id"], "session");
+        if matches!(name, "loom_recall" | "loom_ask") {
+            assert_eq!(sent.body["run_id"], "run");
+        }
         if name == "loom_recall" {
             assert_eq!(sent.body["agent"], "bot");
             assert_eq!(sent.body["bodies"], "full");

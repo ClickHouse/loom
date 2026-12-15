@@ -1,7 +1,7 @@
 [
   {
     "name": "loom_remember",
-    "description": "Store one fact about the user or the task under a stable key so it can be recalled in later sessions. Use a stable scoped key; the same key updates the fact. Read the receipt: noop or merged_into_key means no new row; conflicts need resolution.",
+    "description": "Store one fact about the user or the task under a stable key for later recall within the client's configured reader scope. Use a stable scoped key; the same key updates the fact. Read the receipt: noop or merged_into_key means no new row; conflicts need resolution.",
     "parameters": {
       "type": "object",
       "properties": {
