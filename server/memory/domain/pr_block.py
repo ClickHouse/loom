@@ -14,6 +14,7 @@ here.
 from __future__ import annotations
 
 import hashlib
+import html
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -61,7 +62,7 @@ class SentEntry:
     """One fold found in a sent block."""
 
     key: str
-    line: str  # its summary text, entities undone
+    line: str  # its summary text as written: dollar spans, entities and ZWSP undone
     stage: Stage
     raw: str  # the fold's exact text, "<details>" to "</details>", LF
 
@@ -93,7 +94,7 @@ class Broken:
 class Rendered:
     text: str  # "" when nothing is rendered
     hash: str  # block_hash of what follows the start line; "" for ""
-    redacted: int  # [redacted] spans in the block
+    redacted: int  # credential spans masked in the rendered fields, counted before each cut
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,18 +127,25 @@ _FOLD = re.compile(
 _WHY = re.compile(r"^\*\*Why:\*\* ([^\n]*)$", re.M)
 
 # GitHub links a mention, a reference (`#12`, `GH-12`, `owner/repo#12`, and
-# `owner/repo/issues/12` with or without a scheme) or a URL in rendered text. A zero-width
-# space inside the token breaks it, where an entity would decode back to a live one. It
-# goes before `://`: after it, GitHub still links the URL to a host that does not exist.
+# `owner/repo/issues/12` with or without a scheme) or a URL in rendered text, and draws an
+# emoji for a `:name:` shortcode. A zero-width space inside the token breaks it, where an
+# entity would decode back to a live one. It goes before `://`: after it, GitHub still
+# links the URL to a host that does not exist.
 _INERT = (
     (re.compile(r"@(?=[A-Za-z0-9_-])"), "@" + ZWSP),
     (re.compile(r"([#/])(?=[0-9])"), r"\1" + ZWSP),
     (re.compile(r"(?i)\b(gh)(?=-[0-9])"), r"\1" + ZWSP),
     (re.compile(r"(?=://)"), ZWSP),
     (re.compile(r"(?i)\b(www)(?=\.)"), r"\1" + ZWSP),
+    (re.compile(r":(?=[a-z0-9_+-]+:)"), ":" + ZWSP),
 )
+# GitHub renders the text between two dollars as math, in a summary too, and a dollar
+# written `\$` or `&#36;`, or next to a zero-width space, still counts. A dollar in its own
+# span does not: the escape GitHub's docs give.
+_DOLLAR: Final = "<span>$</span>"
 # Markdown in a folded line: the characters that emphasise, quote code, link, strike or
-# split a table, and a backslash itself. A field never starts a line, but the footer does.
+# split a table, and a backslash itself. The line-start escapes keep a line from opening a
+# heading or a list; every current caller's text follows a label or a fixed word.
 _FOLDED_CHARS = re.compile(r"([\\*_`\[\]|~])")
 _LEADING_LIST = re.compile(r"[0-9]+(?=[.)])")
 _BACKSLASHED = re.compile(r"\\([!-/:-@\[-`{-~])")
@@ -186,8 +194,10 @@ def _markers(lf: str) -> tuple[list[re.Match[str]], list[re.Match[str]]]:
 
 
 def _plain(text: str) -> str:
-    """`text` with the entities undone, `&amp;` last, and the zero-width spaces dropped."""
-    return text.replace("&gt;", ">").replace("&lt;", "<").replace("&amp;", "&").replace(ZWSP, "")
+    """`text` with the dollar spans undone, then the entities, `&amp;` last, and the
+    zero-width spaces dropped."""
+    text = text.replace(_DOLLAR, "$").replace("&gt;", ">").replace("&lt;", "<")
+    return text.replace("&amp;", "&").replace(ZWSP, "")
 
 
 def _entries(text: str) -> tuple[SentEntry, ...]:
@@ -249,14 +259,15 @@ def clean_field(text: str, cap: int) -> tuple[str, int]:
 
 
 def inert(text: str) -> str:
-    """`text` with no mention, issue reference, closing reference or URL GitHub links."""
+    """`text` with no mention, issue reference, closing reference or URL GitHub links, and
+    no emoji shortcode it draws."""
     for pattern, repl in _INERT:
         text = pattern.sub(repl, text)
     return text
 
 
 def entities(text: str) -> str:
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return html.escape(text, quote=False)
 
 
 def escape_folded(text: str) -> str:
@@ -269,9 +280,9 @@ def escape_folded(text: str) -> str:
 
 
 def summary_text(field: str, cap: int) -> tuple[str, int]:
-    """A field as a fold's summary shows it, where GitHub renders no Markdown."""
+    """A field as a fold's summary shows it, where GitHub renders no Markdown but math."""
     text, redacted = clean_field(field, cap)
-    return entities(inert(text)), redacted
+    return entities(inert(text)).replace("$", _DOLLAR), redacted
 
 
 def folded_text(field: str, cap: int) -> tuple[str, int]:
@@ -281,8 +292,8 @@ def folded_text(field: str, cap: int) -> tuple[str, int]:
 
 
 def unescape(text: str) -> str:
-    """A folded line's text as written: `escape_folded`, the entities and the zero-width
-    spaces undone."""
+    """A folded line's text as written: `escape_folded`, the dollar spans, the entities and
+    the zero-width spaces undone."""
     return _plain(_BACKSLASHED.sub(r"\1", text))
 
 

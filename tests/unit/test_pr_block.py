@@ -85,9 +85,9 @@ def test_collapsed_view_is_at_most_twelve_lines() -> None:
 
 def test_escapes_render_word_for_word() -> None:
     """AC 24: code-like text reads back word for word, and the block holds one fold for
-    the decision and no tag, comment or fold of its own."""
-    outcome = "Return Result<T, E>; never emit <!-- comments -->"
-    reasoning = "The loader's __init__.py closes </details> early, and *every* `caller` | breaks."
+    the decision and no tag, comment, fold, math span or emoji shortcode of its own."""
+    outcome = "Return Result<T, E>; never emit <!-- comments --> or :warning: for $(CC) $(LD)"
+    reasoning = "The loader's __init__.py closes </details> early, and *every* `caller` | $$x$$."
     entry = _entry(1, outcome=outcome, reasoning=reasoning, alternatives=("[x] -- then -->",))
     rendered = pb.render([entry], (), more=0, private=0, run_ids=["cc-1"])
     block, body = rendered.text, f"Body\n\n{rendered.text}\n"
@@ -99,6 +99,9 @@ def test_escapes_render_word_for_word() -> None:
     assert pb.unescape(rejected) == "[x] -- then -->"
     assert block.count("<details>") == block.count("</details>") == 1
     assert block.count("<!--") == 2 and block.count("-->") == 2
+    assert "$" not in block.replace("<span>$</span>", "") and not re.search(
+        r":[a-z0-9_+-]+:", block
+    )
     assert pb.splice(body, rendered, found) == pb.Spliced(body, False)  # already current
 
 
@@ -274,6 +277,9 @@ def test_footer_texts() -> None:
         == r"Recorded with ClickHouse Loom: runs cc-1, mcp\_2."
     )
     assert pb.footer_line(0, 0, []) == "Recorded with ClickHouse Loom."
+    assert (
+        pb.footer_line(0, 0, ["x:id:y"]) == f"Recorded with ClickHouse Loom: run x:{pb.ZWSP}id:y."
+    )
 
 
 def test_trailer_lines_read_back() -> None:

@@ -72,8 +72,10 @@ excerpt, and so its changelog category, from the description without that block,
 decision's text never reads as the PR's own words. It still reads the `Loom-Run:` lines
 inside the block's end comment, which link the runs they name to the PR. A block quoted
 inside a closed code fence is an example and stays part of the description. The block's
-references, mentions and URLs are written with a zero-width space inside them, and the
-anchor parser reads its markers as Loom's, with no `unknown_marker` warning.
+references, mentions, URLs and emoji shortcodes are written with a zero-width space inside
+them, and each dollar sign inside a `<span>`, which keeps GitHub from rendering math. The
+anchor parser reads the block's markers as Loom's, with no `unknown_marker` warning
+([code anchors](../knowledge.md#code-anchors)).
 
 ### History stays inside the indexed head
 

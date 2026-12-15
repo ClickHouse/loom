@@ -184,12 +184,14 @@ async def _row(body: str) -> dict[str, Any]:
 
 
 async def test_category_ignores_the_block() -> None:
-    """AC 9: the stored excerpt, which the changelog category reads, holds no block."""
+    """AC 9: the stored excerpt, which the changelog category reads, holds no block, not
+    even a category bullet typed into it."""
     block = _decisions_block("Improvement of nothing")
-    row = await _row(f"- Improvement\n\n{block}\n")
+    typed = block.replace("**Loom key:**", "- New Feature\n**Loom key:**")
+    row = await _row(f"- Improvement\n\n{typed}\n")
     assert "loom:decisions" not in row["body_excerpt"] and "Context" not in row["body_excerpt"]
     assert category_of([], row["body_excerpt"]) == ("improvement", "changelog_bullet")
-    bare = await _row(f"Keeps the cache warm.\r\n\r\n{block}\r\n")
+    bare = await _row(f"Keeps the cache warm.\r\n\r\n{typed}\r\n")
     assert bare["body_excerpt"] == "Keeps the cache warm.\r\n\r\n\r\n"
     assert category_of([], bare["body_excerpt"]) == ("", "")
 
