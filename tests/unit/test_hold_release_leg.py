@@ -90,7 +90,7 @@ class Leg:
     deletes: list[list[str]] = field(default_factory=list)
     refuse: bool = False
     busy: set[str] = field(default_factory=set)  # namespaces whose bulk delete is busy
-    broken: set[str] = field(default_factory=set)  # namespaces whose head read fails
+    broken: dict[str, Exception] = field(default_factory=dict)  # namespace: its head read's error
     audits: list[dict[str, Any]] = field(default_factory=list)
     privacy: list[dict[str, Any]] = field(default_factory=list)
     reads: list[tuple[tuple[str, str], str, int]] = field(default_factory=list)
@@ -162,7 +162,7 @@ class Leg:
         self, org: str, ns: str, uris: list[str], *, include_superseded: bool = False
     ) -> list[Head]:
         if ns in self.broken:
-            raise ConnectionError("down")
+            raise self.broken[ns]
         return [self.heads[u] for u in uris if u in self.heads]
 
     async def bulk_delete(self, input: Any, *, review_route: str = "") -> None:
@@ -632,23 +632,7 @@ def _noting(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return noted
 
 
-def test_a_busy_namespace_waits_and_the_others_are_released(leg: Leg) -> None:
-    a, b = sorted(["ns-a", "ns-b"], key=lambda ns: hold_release.digest((ORG, ns)))
-    for ns in (a, b):
-        leg.add(record(f"{ns}-u"), ns=ns)
-        leg.head(f"{ns}-u")
-    leg.busy = {a}  # walked first: a sync turn holds one of its documents
-    r = _run_pass(leg)
-    assert leg.state(f"{a}-u", ns=a) == "deferred" and leg.state(f"{b}-u", ns=b) == "removed"
-    assert r.released == 1 and r.namespaces == 2
-    c = hold_release.parse_cursor(r.cursor)
-    assert c.since == 0 and not c.dirty  # the round closed dirty: `since` stays
-    # Next pass the busy namespace is changed still, and runs once its document is free.
-    leg.busy = set()
-    assert _run_pass(leg, r.cursor).released == 1 and leg.state(f"{a}-u", ns=a) == "removed"
-
-
-def test_a_failing_namespace_is_noted_and_the_others_are_released(
+def test_a_busy_namespace_waits_and_the_others_are_released(
     leg: Leg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     noted = _noting(monkeypatch)
@@ -656,7 +640,31 @@ def test_a_failing_namespace_is_noted_and_the_others_are_released(
     for ns in (a, b):
         leg.add(record(f"{ns}-u"), ns=ns)
         leg.head(f"{ns}-u")
-    leg.broken = {a}
+    leg.busy = {a}  # walked first: a sync turn holds one of its documents
+    r = _run_pass(leg)
+    assert leg.state(f"{a}-u", ns=a) == "deferred" and leg.state(f"{b}-u", ns=b) == "removed"
+    assert r.released == 1 and r.namespaces == 2 and noted == []  # a refusal, not a failure
+    c = hold_release.parse_cursor(r.cursor)
+    assert c.since == 0 and not c.dirty  # the round closed dirty: `since` stays
+    # Next pass the busy namespace is changed still, and runs once its document is free.
+    leg.busy = set()
+    assert _run_pass(leg, r.cursor).released == 1 and leg.state(f"{a}-u", ns=a) == "removed"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ConnectionError("down"), OverloadedError("pool busy", retry_after_s=1)],
+    ids=["down", "overloaded"],  # an overload other than `source_busy` is a failure
+)
+def test_a_failing_namespace_is_noted_and_the_others_are_released(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    noted = _noting(monkeypatch)
+    a, b = sorted(["ns-a", "ns-b"], key=lambda ns: hold_release.digest((ORG, ns)))
+    for ns in (a, b):
+        leg.add(record(f"{ns}-u"), ns=ns)
+        leg.head(f"{ns}-u")
+    leg.broken = {a: error}
     r = _run_pass(leg)
     assert leg.state(f"{a}-u", ns=a) == "deferred" and leg.state(f"{b}-u", ns=b) == "removed"
     assert noted == ["release leg namespace"] and r.held_unreadable == 0

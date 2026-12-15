@@ -311,14 +311,20 @@ async def _walk_key(key: Key, *, pass_id: str, result: LegResult) -> bool | None
     except HoldsUnreadable as e:
         result.held_unreadable += 1
         log.warning("%s: legal holds of %s unread, nothing released there: %s", WORKER, where, e)
-    except OverloadedError as e:
-        # A refusal, not a failure: a sync turn or an upload held a document past the
-        # delete's wait. The records stay deferred.
-        log.info("%s: %s busy, its records wait: %s", WORKER, where, e.extra.get("reason", ""))
     except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others' release
-        pass_context.note_failure(e, "release leg namespace")
-        log.warning("%s: release in %s failed: %s", WORKER, where, type(e).__name__)
+        if _source_busy(e):
+            log.info("%s: %s busy, its records wait", WORKER, where)
+        else:
+            pass_context.note_failure(e, "release leg namespace")
+            log.warning("%s: release in %s failed: %s", WORKER, where, type(e).__name__)
     return None
+
+
+def _source_busy(e: Exception) -> bool:
+    """A refusal, not a failure: a sync turn or an upload held a document past the delete's
+    wait, and the records stay deferred. Any other overload, a busy pool or ClickHouse
+    short of memory, is a failed statement."""
+    return isinstance(e, OverloadedError) and e.extra.get("reason") == "source_busy"
 
 
 async def _finish_scrubs(result: LegResult) -> None:

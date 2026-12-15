@@ -161,7 +161,8 @@ A namespace's 1,000 records take two bulk deletes of 500, about two seconds on a
 250,000-document namespace, so a release that lets 200,000 documents go runs in about 200
 passes, under two hours. A namespace whose holds can't be read, whose delete a sync turn
 or an upload keeps busy, or whose statement fails is walked again next round, and the
-others go on; only the failed statement is noted on the pass as a failure.
+others go on. Only a failed statement is noted on the pass as a failure, including one
+refused because a pool is busy or ClickHouse is short of memory.
 
 A pass reads up to 50 namespaces: those whose records or holds changed since the last
 round first, in digest order and resumed where the last pass stopped, with at least 10
