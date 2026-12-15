@@ -6138,15 +6138,17 @@ full stop covers it.
      the first release after 1.4, whose upgrade is a full stop, so no N-1 process serves
      beside it, and a saga a 1.4 process started and N resumes runs the capture after
      `pg_memory.delete`, whichever build ran that step. Every other sender keeps its fence
-     and the drain before the first capture. Under the ClickHouse authority every sender
-     keeps its fence and the first capture reads both tables, since that saga runs no second
-     capture. A rollback is the full stop's restore: N stores nothing for this rule, and
-     N-1's sends take the fence again. `tests/unit/test_delivery_sends_unfenced.py` checks
-     the four sends, that one outside a delivery lease raises and the senders that keep
-     their fence, `tests/unit/test_memory_refusals.py` that under Postgres the two captures
-     read each source table once and that under the ClickHouse authority the first reads
-     every table, and `tests/integration/test_pg_authority.py` a send held inside its insert
-     while the refusal step drains; the mixed-version gate does not check this rule.
+     and the drain before the first capture. The decision purge (rule 311) waits out the
+     leases of the deliveries it removes in Postgres before its ClickHouse deletes, so their
+     sends have ended by then. Under the ClickHouse authority every sender keeps its fence
+     and the first capture reads both tables, since that saga runs no second capture. A
+     rollback is the full stop's restore: N stores nothing for this rule, and N-1's sends
+     take the fence again. `tests/unit/test_delivery_sends_unfenced.py` checks the four
+     sends, that one outside a delivery lease raises and the senders that keep their fence,
+     `tests/unit/test_memory_refusals.py` that under Postgres the two captures read each
+     source table once and that under the ClickHouse authority the first reads every table,
+     and `tests/integration/test_pg_authority.py` a send held inside its insert while the
+     refusal step drains; the mixed-version gate does not check this rule.
 
 ## What checks them
 

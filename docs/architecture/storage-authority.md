@@ -847,11 +847,12 @@ delivery's sends (`refusals.publication(delivered=True)`), and so are the public
 lanes': each takes the refusal locks, rechecks the heads for a search document and checks
 the refusals in its Postgres transaction, and sends its insert inside it. Its delivery lease
 bounds the send (`pg_lease.leased`), and an erasure waits that lease out before
-`memory.refusals.delivered` captures what it landed ([erasure](#erasure)); a delivery's send
-outside a lease raises before any refusal lock or insert. A flush sends its search documents
-alongside its memory rows, and after them only when one of its commits has a stub document,
-which the embedding worker fills by the head ClickHouse holds. Each commit a flush leaves to
-the publication lanes is logged with the stage and the cause that left it. The runs are in
+`memory.refusals.delivered` captures what it landed ([erasure](#erasure)), as the decision
+purge does before its ClickHouse deletes; a delivery's send outside a lease raises before
+any refusal lock or insert. A flush sends its search documents alongside its memory rows,
+and after them only when one of its commits has a stub document, which the embedding worker
+fills by the head ClickHouse holds. Each commit a flush leaves to the publication lanes is
+logged with the stage and the cause that left it. The runs are in
 [results](../benchmarks/results.md#memory-at-scale).
 
 The server logs one warning for each memory write or deletion that these fences refused,

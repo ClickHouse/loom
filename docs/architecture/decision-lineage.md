@@ -330,7 +330,8 @@ namespace, in groups of at most 500 keys:
 2. Inside the rule-256 fence a forget takes (the namespace's gate and every stripe), the
    Postgres authority's heads, revisions, deliveries, unconfirmed markers, followers,
    usage counters and content keys of every id, in one transaction with the commit's lock order (heads,
-   generations, deliveries), each id kept as evidence; then the embeddings and the
+   generations, deliveries), each id kept as evidence, and the wait for the removed
+   deliveries' leases (a delivery's send holds no stripe); then the embeddings and the
    memory index's purge request, records, conflicts, chunks, statistics, the entity rows,
    the graph rows no other key links, the key links, entity vectors, by-id references,
    cached answers and precedents, the history and the heads last.
