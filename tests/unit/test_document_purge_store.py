@@ -4,7 +4,10 @@ addresses is bound in, and what a purge leaves an address written again."""
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -12,9 +15,17 @@ import pytest
 from server.core import ch_params
 from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import FULL
+from tests.unit import clickhouse_local
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 ORG, NS = "acme", "team"
+REMOVED = datetime(2026, 12, 1, 12, 0)  # naive UTC, as a removal's `changed_at` reads
+
+
+def _removed(doc_ids: Mapping[str, set[str]]) -> dict[str, Any]:
+    """A whole purge's arguments: the doc_ids each address's removal recorded and when."""
+    return {"removed_doc_ids": doc_ids, "removed_at": dict.fromkeys(doc_ids, REMOVED)}
 
 
 class _World:
@@ -127,7 +138,7 @@ async def test_the_statements_run_in_their_order(world: _World) -> None:
         ORG,
         NS,
         ["a.md", "b.md"],
-        removed_doc_ids={"a.md": {"A"}, "b.md": {"B"}},
+        **_removed({"a.md": {"A"}, "b.md": {"B"}}),
         vectors="window",
         ch=ch,
     )
@@ -160,12 +171,10 @@ async def test_vectors_has_no_default_and_now_asks_for_the_rebuild(world: _World
     world.heads = {"a.md": _head(3, "A", live=False)}
     ch = _client(world)
     with pytest.raises(TypeError):
-        await document_purge.purge_documents(
-            ORG, NS, ["a.md"], removed_doc_ids={"a.md": {"A"}}, ch=ch
-        )  # type: ignore[call-arg]
+        await document_purge.purge_documents(ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), ch=ch)  # type: ignore[call-arg]
     assert ch.calls == []
     await document_purge.purge_documents(
-        ORG, NS, ["a.md"], removed_doc_ids={"a.md": {"A"}}, vectors="now", ch=ch
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="now", ch=ch
     )
     assert "request_purge" in world.log and "request_purge_within" not in world.log
 
@@ -217,7 +226,7 @@ async def test_a_live_head_written_again_keeps_its_revision(world: _World) -> No
     world.heads = {"a.md": _head(3, "B", live=True)}
     ch = _client(world)
     result = await document_purge.purge_documents(
-        ORG, NS, ["a.md"], removed_doc_ids={"a.md": {"A"}}, vectors="window", ch=ch
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
     )
     assert result.done == ["a.md"]
     for s in _deletes(ch):
@@ -230,14 +239,14 @@ async def test_a_live_head_with_the_removed_doc_id_is_never_named(world: _World)
     world.heads = {"a.md": _head(3, "A", live=True)}
     ch = _client(world)
     result = await document_purge.purge_documents(
-        ORG, NS, ["a.md"], removed_doc_ids={"a.md": {"A"}}, vectors="window", ch=ch
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
     )
     assert result.unremoved == ["a.md"] and result.left == ["a.md"] and result.done == []
     assert ch.calls == [] and world.log == []
     # tombstoned, then purged whole
     world.heads = {"a.md": _head(4, "A", live=False)}
     result = await document_purge.purge_documents(
-        ORG, NS, ["a.md"], removed_doc_ids={"a.md": {"A"}}, vectors="window", ch=ch
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
     )
     assert result.done == ["a.md"]
     assert ch.statements("DELETE FROM loom.documents")[0].params["revs"] == [5]
@@ -247,7 +256,7 @@ async def test_written_and_deleted_again_keeps_its_own_restore(world: _World) ->
     world.heads = {"a.md": _head(5, "B", live=False)}
     ch = _client(world)
     await document_purge.purge_documents(
-        ORG, NS, ["a.md"], removed_doc_ids={"a.md": {"A"}}, vectors="window", ch=ch
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
     )
     assert ch.statements("DELETE FROM loom.documents")[0].params["revs"] == [5]
 
@@ -262,7 +271,7 @@ async def test_a_version_written_after_step_zero_stays(world: _World) -> None:
         ORG,
         NS,
         ["a.md", "b.md"],
-        removed_doc_ids={"a.md": {"A"}, "b.md": {"B"}},
+        **_removed({"a.md": {"A"}, "b.md": {"B"}}),
         vectors="window",
         ch=ch,
     )
@@ -275,13 +284,155 @@ async def test_a_version_written_after_step_zero_stays(world: _World) -> None:
     assert ch.statements("DELETE FROM loom.documents")[0].params["revs"] == [4, 3]
 
 
+async def test_a_job_or_draft_written_since_the_removal_stays(world: _World) -> None:
+    """A re-upload queued after the removal, or a draft of a new document at the address,
+    has no `loom.documents` row yet: the tables a new write reaches first lose only what
+    was written before each address's removal; the others every row of the address."""
+    world.heads = {"a.md": _head(3, "A", live=False), "b.md": _head(2, "B", live=False)}
+    later = datetime(2026, 12, 2, 8, 30)
+    ch = _client(world)
+    await document_purge.purge_documents(
+        ORG,
+        NS,
+        ["a.md", "b.md"],
+        removed_doc_ids={"a.md": {"A"}, "b.md": {"B"}},
+        removed_at={"a.md": REMOVED, "b.md": later},
+        vectors="window",
+        ch=ch,
+    )
+    assert set(document_purge.WRITTEN_FIRST) < set(document_purge.WHOLE_ONLY)
+    for table in document_purge.WHOLE_ONLY:
+        (delete,) = ch.statements(f"DELETE FROM {table}")
+        if table in document_purge.WRITTEN_FIRST:
+            assert " AND created_at < transform(source_uri, {full:Array(String)}," in delete.sql
+            assert delete.params["removed_at"] == [REMOVED, later]
+        else:
+            assert "created_at" not in delete.sql and "removed_at" not in delete.params
+    counting = _residue_client({})
+    left = await document_purge.residue_by_uri(
+        ORG,
+        NS,
+        ["a.md", "b.md"],
+        removed_doc_ids={"a.md": {"A"}, "b.md": {"B"}},
+        removed_at={"a.md": REMOVED, "b.md": later},
+        ch=counting,
+    )
+    assert left == {}
+    (counted,) = counting.statements("count() AS n FROM loom.knowledge_ingestions")
+    assert "created_at < transform" in counted.sql
+    assert counted.params["removed_at"] == [REMOVED, later]
+
+
+def _job(name: str, uri: str, created_at: datetime) -> dict[str, Any]:
+    """A pending ingestion job of the address, queued at `created_at`."""
+    return {
+        "org": ORG,
+        "namespace": NS,
+        "ingestion_id": str(uuid.uuid5(uuid.NAMESPACE_URL, name)),
+        "source_uri": uri,
+        "upload_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"upload-{name}")),
+        "sha256": "f" * 64,
+        "state": "pending",
+        "created_at": created_at,
+        "version": 1,
+    }
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_job_queued_since_the_removal_survives_the_purge_on_clickhouse(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The ingestion statements run on clickhouse-local over the production table: the
+    job queued before the removal goes, and a re-upload queued after it, before the pass
+    or between step 0 and the deletes, stays; the residue then reads clean."""
+    jobs = KeptCH(tmp_path, ddl("knowledge_ingestions"))
+    table = "loom.knowledge_ingestions"
+    await jobs.insert(
+        table,
+        [
+            _job("of-the-removed", "a.md", REMOVED - timedelta(hours=1)),
+            _job("after-the-removal", "a.md", REMOVED + timedelta(hours=1)),
+        ],
+    )
+    world.heads = {"a.md": _head(3, "A", live=False)}
+    ch = _client(world)
+    recorded = ch.execute
+
+    async def execute(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
+        if table in sql:
+            await jobs.execute(sql, params)
+        await recorded(sql, params, **kw)
+
+    ch.execute = execute  # type: ignore[method-assign]
+    purge_slice = document_purge._purge_slice
+
+    async def queue_then_purge(*args: Any, **kw: Any) -> int:
+        now = datetime.now(UTC).replace(tzinfo=None)
+        await jobs.insert(table, [_job("while-the-purge-runs", "a.md", now)])
+        return await purge_slice(*args, **kw)
+
+    monkeypatch.setattr(document_purge, "_purge_slice", queue_then_purge)
+    await document_purge.purge_documents(
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+    )
+    left = await jobs.query_all(f"SELECT ingestion_id FROM {table} FINAL")
+    assert {str(r["ingestion_id"]) for r in left} == {
+        _job("after-the-removal", "a.md", REMOVED)["ingestion_id"],
+        _job("while-the-purge-runs", "a.md", REMOVED)["ingestion_id"],
+    }
+
+    counting = RecordingCH().on("AS vfloor", []).on("AS pfloor", [])
+    counting.on(
+        f"count() AS n FROM {table} ",
+        lambda sql, params: clickhouse_local.run([], sql, params, path=tmp_path),
+    )
+    counting.on("count() AS n FROM", [])
+    assert (
+        await document_purge.residue(ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), ch=counting)
+        == {}
+    )
+    assert counting.statements(f"count() AS n FROM {table} ")
+
+
+async def test_an_address_the_postgres_lock_finds_written_keeps_its_rows(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write committed to Postgres since step 0 and not yet in ClickHouse: the head lock
+    answers it, so the tables with no revision column leave the address and an address
+    step 0 found nothing of keeps its `loom.documents` rows."""
+    world.heads = {"a.md": _head(3, "A", live=False)}
+    sent: list[dict[str, Any]] = []
+
+    async def delete_pg(org: str, ns: str, uris: list[str], **kw: Any) -> set[str]:
+        sent.append({"uris": list(uris), **kw})
+        return {"gone.md"}
+
+    monkeypatch.setattr(document_purge.pg, "enabled", lambda: True)
+    monkeypatch.setattr(document_purge.pg_documents, "delete_pg_knowledge_by_uris", delete_pg)
+    ch = _client(world)
+    await document_purge.purge_documents(
+        ORG,
+        NS,
+        ["a.md", "gone.md"],
+        **_removed({"a.md": {"A"}, "gone.md": {"G"}}),
+        vectors="window",
+        ch=ch,
+    )
+    (call,) = sent
+    assert call["uris"] == ["a.md", "gone.md"] and call["whole"] == [True, True]
+    assert call["removed_at"] == [REMOVED, REMOVED]
+    for table in document_purge.WHOLE_ONLY:
+        assert ch.statements(f"DELETE FROM {table}")[0].params["full"] == ["a.md"]
+    assert ch.statements("DELETE FROM loom.documents")[0].params["revs"] == [4, 0]
+
+
 async def test_an_address_found_empty_and_written_since_keeps_its_rows(world: _World) -> None:
     """Step 0 found no head and no row (an earlier pass deleted them): its floor is every
     version, so a row written since keeps its address out of the documents delete."""
     world.written_since = {"gone.md"}
     ch = _client(world)
     await document_purge.purge_documents(
-        ORG, NS, ["gone.md"], removed_doc_ids={"gone.md": {"A"}}, vectors="window", ch=ch
+        ORG, NS, ["gone.md"], **_removed({"gone.md": {"A"}}), vectors="window", ch=ch
     )
     assert ch.statements("SELECT DISTINCT source_uri FROM loom.documents")[0].params["seen"] == [0]
     assert not ch.statements("DELETE FROM loom.knowledge_ingestions")
@@ -289,10 +440,16 @@ async def test_an_address_found_empty_and_written_since_keeps_its_rows(world: _W
     assert ch.statements("DELETE FROM loom.document_parses")[0].params["revs"] == [FULL]
 
 
-async def test_a_whole_purge_names_the_removed_doc_ids(world: _World) -> None:
+async def test_a_whole_purge_names_the_removed_doc_ids_and_when(world: _World) -> None:
     ch = _client(world)
     with pytest.raises(ValueError):
         await document_purge.purge_documents(ORG, NS, ["a.md"], vectors="window", ch=ch)
+    with pytest.raises(ValueError):
+        await document_purge.purge_documents(
+            ORG, NS, ["a.md"], removed_doc_ids={"a.md": {"A"}}, vectors="window", ch=ch
+        )
+    with pytest.raises(ValueError):
+        await document_purge.residue(ORG, NS, ["a.md"], removed_doc_ids={"a.md": {"A"}}, ch=ch)
     assert ch.calls == []
 
 
@@ -303,7 +460,7 @@ async def test_a_mixed_batch_purges_ingestions_of_the_whole_address_only(world: 
         ORG,
         NS,
         ["x.md", "y.md"],
-        removed_doc_ids={"x.md": {"X"}, "y.md": {"A"}},
+        **_removed({"x.md": {"X"}, "y.md": {"A"}}),
         vectors="window",
         ch=ch,
     )
@@ -317,7 +474,7 @@ async def test_a_shared_original_stays(world: _World) -> None:
     world.needed = {"blob-a.md"}
     ch = _client(world)
     await document_purge.purge_documents(
-        ORG, NS, ["a.md"], removed_doc_ids={"a.md": {"A"}}, vectors="window", ch=ch
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
     )
     assert world.deleted_shas == []
 
@@ -327,7 +484,7 @@ async def test_a_repeat_sends_the_same_statements(world: _World) -> None:
     ch = _client(world)
     for _ in range(2):
         await document_purge.purge_documents(
-            ORG, NS, ["a.md"], removed_doc_ids={"a.md": {"A"}}, vectors="window", ch=ch
+            ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
         )
     sent = [(s.sql, sorted(map(str, s.params.items()))) for s in ch.calls]
     half = len(sent) // 2
@@ -339,7 +496,7 @@ async def test_long_addresses_go_in_slices_that_fit_one_field(world: _World) -> 
     world.heads = {u: _head(1, "A", live=False) for u in uris}
     ch = _client(world, versions=3)
     result = await document_purge.purge_documents(
-        ORG, NS, uris, removed_doc_ids={u: {"A"} for u in uris}, vectors="window", ch=ch
+        ORG, NS, uris, **_removed({u: {"A"} for u in uris}), vectors="window", ch=ch
     )
     assert sorted(result.done) == sorted(uris)
     for s in ch.calls:
@@ -377,7 +534,7 @@ async def test_a_failing_slice_reaches_the_caller(
     ch.execute = failing  # type: ignore[method-assign]
     with pytest.raises(RuntimeError):
         await document_purge.purge_documents(
-            ORG, NS, uris, removed_doc_ids={u: {"A"} for u in uris}, vectors="window", ch=ch
+            ORG, NS, uris, **_removed({u: {"A"} for u in uris}), vectors="window", ch=ch
         )
     assert len(ch.statements("DELETE FROM loom.documents")) == 1
 
@@ -405,7 +562,7 @@ async def test_residue_counts_a_leftover_mark_of_a_whole_purge(world: _World) ->
     world.heads = {"a.md": _head(1, "A", live=False), "b.md": _head(4, "B", live=True)}
     ch = _residue_client({"loom.document_marks": [{"source_uri": "a.md", "n": 1}]})
     left = await document_purge.residue_by_uri(
-        ORG, NS, ["a.md", "b.md"], removed_doc_ids={"a.md": {"A"}, "b.md": {"A"}}, ch=ch
+        ORG, NS, ["a.md", "b.md"], **_removed({"a.md": {"A"}, "b.md": {"A"}}), ch=ch
     )
     assert left == {"a.md": {"loom.document_marks": 1}}
     assert ch.statements("FROM loom.document_marks")[0].params["full"] == ["a.md"]
@@ -414,16 +571,13 @@ async def test_residue_counts_a_leftover_mark_of_a_whole_purge(world: _World) ->
 async def test_residue_of_an_address_written_again_is_clean(world: _World) -> None:
     world.heads = {"a.md": _head(3, "B", live=True)}
     ch = _residue_client({})
-    assert (
-        await document_purge.residue(ORG, NS, ["a.md"], removed_doc_ids={"a.md": {"A"}}, ch=ch)
-        == {}
-    )
+    assert await document_purge.residue(ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), ch=ch) == {}
 
 
 async def test_an_unremoved_address_never_reads_clean(world: _World) -> None:
     world.heads = {"a.md": _head(3, "A", live=True)}
     ch = _residue_client({"loom.documents": [{"source_uri": "a.md", "n": 3}]})
-    left = await document_purge.residue(ORG, NS, ["a.md"], removed_doc_ids={"a.md": {"A"}}, ch=ch)
+    left = await document_purge.residue(ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), ch=ch)
     assert left == {"loom.documents": 3}
     # purged whole, so its live head's own revision counts
     assert ch.statements("count() AS n FROM loom.documents")[0].params["revs"] == [4]

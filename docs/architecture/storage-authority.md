@@ -2324,13 +2324,15 @@ evidence.
 
 A privacy removal's purge (`knowledge_document_purge`,
 [decision lineage](decision-lineage.md#purge)) runs the same statements for its
-addresses before any ClickHouse delete (`pg_documents.delete_pg_knowledge_by_uris`): in one
-transaction under the namespace's document lock, below each address's floor, it deletes
-the deleted heads (never a live one), their deliveries, the finished ingestion jobs (a
-whole purge only) and the dataset catalog rows, keeps every removed `doc_id` in
-`loom.erased_documents`, so no write built from a purged revision commits, then waits out
-the removed deliveries' leases. A deadlock with a concurrent erasure runs the transaction
-again, three times in all.
+addresses before any ClickHouse delete (`pg_documents.delete_pg_knowledge_by_uris`): in
+one transaction under the namespace's document lock, below each address's floor, it
+deletes the deleted heads (never a live one), their deliveries, the finished ingestion
+jobs created before the removal (a whole purge only) and the dataset catalog rows, keeps
+every removed `doc_id` in `loom.erased_documents`, so no write built from a purged
+revision commits, then waits out the removed deliveries' leases. It answers the
+addresses whose locked head was written since the purge read them, maybe not yet in
+ClickHouse, and the ClickHouse deletes leave those addresses' rows without a revision. A
+deadlock with a concurrent erasure runs the transaction again, three times in all.
 
 ### Knowledge search
 

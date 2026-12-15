@@ -6,6 +6,7 @@ must close it sooner, and a pending `purge` request answers them all."""
 from __future__ import annotations
 
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -16,6 +17,7 @@ from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 ORG, NS = "acme", "team"
 HOUR_MS = 3_600_000
@@ -124,12 +126,64 @@ async def test_a_naive_due_by_as_clickhouse_reads_one_is_compared(
     assert len(_writes(ch)) == 1
 
 
-def test_the_write_keeps_a_pending_window_that_closes_sooner() -> None:
-    """A writer that could not read the state still never pushes a window later: the
-    statement reads the held row's `due_at` and keeps it while it is still to come."""
-    write = index_state.sql(DOCUMENT_INDEX).write_purge_due
-    assert "argMax(detail, written_at), 'due_at')" in write
-    assert "if(held_due > now64(3, 'UTC'), assumeNotNull(held_due)" in write
+# A `purge_due` row whose window closes `ahead` seconds from now, written a second ago.
+_HELD = (
+    "INSERT INTO loom.chunk_vector_state (org, namespace, slot, detail, written_at) "
+    "SELECT 'o', 'a', 'purge_due', toJSONString(map('due_at', "
+    "toString(now64(3, 'UTC') + toIntervalSecond({ahead:Int32})))), "
+    "now64(3) - toIntervalSecond(1)"
+)
+# Seconds from now to the close the slot's newest row holds.
+_CLOSES_IN = (
+    "SELECT dateDiff('millisecond', now64(3, 'UTC'), parseDateTime64BestEffort("
+    "JSONExtractString(argMax(detail, written_at), 'due_at'), 3, 'UTC')) / 1000 AS s "
+    "FROM loom.chunk_vector_state FINAL WHERE org = 'o' AND namespace = 'a' "
+    "AND slot = 'purge_due'"
+)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize(
+    ("held_s", "due_by_s", "closes_s"),
+    [
+        (3600, None, 3600),
+        (None, None, vi.PURGE_WINDOW_SECONDS),
+        (-3600, None, vi.PURGE_WINDOW_SECONDS),
+        (7200, 1800, 1800),
+        (3600, 7200, 3600),
+    ],
+    ids=[
+        "a pending close stays",
+        "an empty slot opens the window",
+        "a close already past opens the window",
+        "a sooner due_by pulls it in",
+        "a later due_by keeps the pending close",
+    ],
+)
+def test_the_write_keeps_a_pending_window_that_closes_sooner(
+    tmp_path: Path, held_s: int | None, due_by_s: int | None, closes_s: int
+) -> None:
+    """Run on clickhouse-local: a writer that could not read the state never pushes a
+    window later. The write keeps a held close still to come, and opens the window from
+    now for an empty slot or a close already past; `due_by` only ever pulls it in."""
+    run([ddl("chunk_vector_state")], "SELECT 1", path=tmp_path)
+    if held_s is not None:
+        run([], _HELD, {"ahead": held_s}, path=tmp_path)
+    due_by = None if due_by_s is None else utc_now() + timedelta(seconds=due_by_s)
+    run(
+        [],
+        index_state.sql(DOCUMENT_INDEX).write_purge_due,
+        {
+            "org": "o",
+            "ns": "a",
+            "window": vi.PURGE_WINDOW_SECONDS,
+            "due_by": due_by,
+            "actor": "w",
+        },
+        path=tmp_path,
+    )
+    (row,) = run([], _CLOSES_IN, path=tmp_path)
+    assert float(row["s"]) == pytest.approx(closes_s, abs=60)
 
 
 async def test_an_unreadable_state_writes_the_request(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -4446,10 +4446,10 @@ async def delete_pg_memory_keys(
     Answers the rows removed."""
     from server.memory.store import refusals
 
-    wanted = sorted({(str(ns), str(i)) for ns, i in pairs})
+    wanted = [(ns, UUID(i)) for ns, i in sorted({(str(ns), str(i)) for ns, i in pairs})]
     if not wanted:
         return 0
-    args: list[Any] = [org, [ns for ns, _ in wanted], [UUID(i) for _, i in wanted]]
+    args: list[Any] = [org, [ns for ns, _ in wanted], [i for _, i in wanted]]
     where_c, where_r = _pairs_where(""), _pairs_where("r.")
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
         await refusals.lock_postgres(conn, rows)
@@ -4510,7 +4510,7 @@ async def delete_pg_memory_keys(
         )
         await conn.execute(DELETE_CONTENT_KEYS_SQL, *args)
         # A transfer job's payload carrying a memory's content loses it, as at a redaction.
-        job_leases = await jobs.scrub_memories(conn, org, list(zip(args[1], args[2], strict=True)))
+        job_leases = await jobs.scrub_memories(conn, org, wanted)
         await usage_counts.apply(conn, org, org_quota.MEMORIES, -int(heads["live"]), key=org)
     await pg.wait_out([*(float(x) for x in removed["left_s"]), *job_leases])
     return int(removed["n"] or 0) + int(heads["n"]) + int(follow or 0)

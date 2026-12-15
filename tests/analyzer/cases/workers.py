@@ -488,7 +488,8 @@ async def _document_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     uri = "doc://a"
     if c["whole"]:
         floors: dict[str, Any] = {
-            "removed_doc_ids": {uri: {"00000000-0000-0000-0000-00000000000a"}}
+            "removed_doc_ids": {uri: {"00000000-0000-0000-0000-00000000000a"}},
+            "removed_at": {uri: datetime(2031, 1, 1)},
         }
     else:
         floors = {"below_revision": {uri: 3}}

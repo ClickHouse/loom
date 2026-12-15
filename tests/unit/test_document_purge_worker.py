@@ -84,7 +84,7 @@ async def test_a_full_page_marks_the_pass_behind(
         removals.add_removed("acme", f"ns{n:02d}", _uris(f"n{n}", 1000), clock.now())
     run = install(monkeypatch, removals=removals, purge=purge, clock=clock, deadline_s=10**6)
     ran = await run()
-    assert len(purge.calls) == 16 and ran.behind
+    assert len(purge.calls) == 16 and ran.behind and ran.wait == 30
     assert ran.after[1] == "ns15"
     clock.advance(30)
     second = await run(ran.cursor)
@@ -143,6 +143,8 @@ async def test_a_mutation_mid_pass_keeps_the_cursor(
 async def test_a_failing_batch_is_left_and_the_walk_goes_on(
     monkeypatch: pytest.MonkeyPatch, clock: FakeClock, removals: FakeRemovals, purge: FakePurge
 ) -> None:
+    """The walk ends with the failed batch's records still `removed`: the next pass reads
+    them again after the interval, not the behind interval."""
     for org in ("acme", "beta", "corp"):
         removals.add_removed(org, "team", _uris(org, 2), clock.now())
     purge.failing = {"acme"}
@@ -150,10 +152,40 @@ async def test_a_failing_batch_is_left_and_the_walk_goes_on(
     ran = await run()
     assert [c["org"] for c in purge.calls] == ["acme", "beta", "corp"]
     assert ran.outcome["purged"] == 4 and ran.outcome["left"] == 2
-    assert ran.failures == ["document purge batch"] and ran.behind
+    assert ran.failures == ["document purge batch"]
     assert ran.after == ["", "", "", ""]
+    assert ran.wait == worker_spec(worker.WORKER).interval_seconds == 600
     assert [uris for _, uris in removals.states] == [_uris("beta", 2), _uris("corp", 2)]
     assert {r.state for o, _, r in removals.records if o == "acme"} == {"removed"}
+
+
+async def test_a_pass_cut_past_a_failing_batch_runs_again_soon(
+    monkeypatch: pytest.MonkeyPatch, clock: FakeClock, removals: FakeRemovals, purge: FakePurge
+) -> None:
+    """Fails when a pass cut by its batch bound waits the 600 s interval because one of
+    its batches failed: its cursor moved past that batch, so the walk goes on 30 s later."""
+    for n in range(20):
+        removals.add_removed(f"o{n:02d}", "team", _uris(f"n{n}", 2), clock.now())
+    purge.failing = {"o03"}
+    run = install(monkeypatch, removals=removals, purge=purge, clock=clock)
+    ran = await run()
+    assert len(purge.calls) == 16 and ran.failures == ["document purge batch"]
+    assert ran.after[0] == "o15" and ran.wait == 30
+
+
+async def test_a_failed_selection_keeps_the_interval_of_a_cut_pass(
+    monkeypatch: pytest.MonkeyPatch, clock: FakeClock, removals: FakeRemovals, purge: FakePurge
+) -> None:
+    """The finished-records selection reads every org's records and runs again at the
+    next pass after a failure: that pass comes after the interval, not 30 s later."""
+    for n in range(20):
+        removals.add_removed("acme", f"ns{n:02d}", _uris(f"n{n}", 2), clock.now())
+    removals.add_finished("acme", "team", 1000, age_days=121)
+    removals.fail_delete = True
+    run = install(monkeypatch, removals=removals, purge=purge, clock=clock)
+    ran = await run()
+    assert ran.behind and ran.failures == ["finished removal records"]
+    assert ran.wait == 600
 
 
 async def test_an_address_still_live_is_tombstoned_and_purged_again(
@@ -192,6 +224,21 @@ async def test_the_vector_window_closes_by_the_oldest_removal(
     run = install(monkeypatch, removals=removals, purge=purge, clock=clock)
     await run()
     assert purge.calls[0]["due_by"] == oldest + PURGE_DUE_BY
+
+
+async def test_each_address_is_purged_with_its_newest_removal_time(
+    monkeypatch: pytest.MonkeyPatch, clock: FakeClock, removals: FakeRemovals, purge: FakePurge
+) -> None:
+    """An ingestion or a draft written after an address's last removal is a new write
+    the purge leaves; the vector window still closes by the oldest record."""
+    older, newer = clock.now() - timedelta(hours=5), clock.now() - timedelta(hours=1)
+    removals.add_removed("acme", "team", ["a.md"], older)
+    removals.add_removed("acme", "team", ["a.md", "b.md"], newer)
+    run = install(monkeypatch, removals=removals, purge=purge, clock=clock)
+    await run()
+    (call,) = purge.calls
+    assert call["removed_at"] == {"a.md": newer, "b.md": newer}
+    assert call["due_by"] == older + PURGE_DUE_BY
 
 
 async def test_a_small_young_page_of_finished_records_waits(

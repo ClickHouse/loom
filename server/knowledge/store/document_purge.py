@@ -16,10 +16,12 @@ revision, in every table of `PURGED_TABLES`, the Postgres authority first and
 (docs/architecture/decision-lineage.md, "Purge"). Each delete names literal keys or a
 floor read before the first delete, so a repeat is a no-op. A floor never passes what
 step 0 read: a whole purge goes up to one past the highest revision it saw, so a version
-written while the purge runs numbers above it and stays. A live head is never purged,
-and a live head still carrying a removed `doc_id` is never treated as written again: it is
-answered in `PurgeResult.unremoved` for its caller to tombstone. `residue` counts what a
-purge leaves, by the same floors.
+written while the purge runs numbers above it and stays. Of the ingestion jobs and
+drafts, which a new write at the address reaches first, it takes only those written
+before the address's removal. A live head is never purged, and a live head still
+carrying a removed `doc_id` is never treated as written again: it is answered in
+`PurgeResult.unremoved` for its caller to tombstone. `residue` counts what a purge
+leaves, by the same floors.
 """
 
 from __future__ import annotations
@@ -148,8 +150,10 @@ NOT_DOCUMENT_CONTENT: Final = {
 # The floor of a whole purge: every version. Fits UInt64 and a Postgres bigint.
 FULL: Final = pg_documents.WHOLE
 MAX_ADDRESSES: Final = 1000  # not a setting: the addresses one call purges
-# The widest value a floor array holds, for the slices' field rule.
+# The widest value a floor array and a removal time array hold, for the slices' field
+# rule: a DateTime64 parameter renders its microseconds ('2026-12-01 12:00:00.123456').
 _NUM_W: Final = ch_params.rendered_width(FULL)
+_TIME_W: Final = len("'2026-12-01 12:00:00.123456', ")
 _NS: Final = "org = {org:String} AND namespace = {ns:String}"
 _SCOPE: Final = _NS + " AND source_uri IN {uris:Array(String)}"
 _WHOLE_SCOPE: Final = _NS + " AND source_uri IN {full:Array(String)}"
@@ -172,6 +176,15 @@ WHOLE_ONLY: Final = (
     "loom.document_links",
     "loom.document_link_targets",
     "loom.document_drafts",
+)
+# The tables of WHOLE_ONLY a new write at an address reaches before any `loom.documents`
+# row (a queued ingestion, a draft of a document not yet published): a whole purge takes
+# only their rows written before the address's removal, so a job or a draft written
+# since stays.
+WRITTEN_FIRST: Final = ("loom.knowledge_ingestions", "loom.document_drafts")
+_BEFORE_REMOVAL: Final = (
+    " AND created_at < transform(source_uri, {full:Array(String)},"
+    " {removed_at:Array(DateTime64(3))}, toDateTime64(0, 3))"
 )
 # Each table `residue_by_uri` counts below a floor, the floor array it binds, and its
 # predicate. `loom.chunk_terms` has no source column: its rows go with their chunks'.
@@ -253,6 +266,7 @@ def _checked(
     uris: Sequence[str],
     below_revision: Mapping[str, int] | None,
     removed_doc_ids: Mapping[str, Collection[str]] | None,
+    removed_at: Mapping[str, datetime] | None,
 ) -> list[str]:
     """The call's addresses, deduplicated in order; ValueError before any statement."""
     wanted = list(dict.fromkeys(uris))
@@ -262,17 +276,32 @@ def _checked(
         missing = next((u for u in wanted if u not in below_revision), None)
         if missing is not None:
             raise ValueError(f"below_revision names no floor for {missing!r}")
-    elif removed_doc_ids is None or any(u not in removed_doc_ids for u in wanted):
-        raise ValueError("a whole purge names the removed doc_ids of every address")
+    elif not ((removed_doc_ids or {}).keys() & (removed_at or {}).keys()).issuperset(wanted):
+        raise ValueError("a whole purge names the removed doc_ids and the removal of each address")
     return wanted
 
 
 def _slices(uris: Sequence[str]) -> Iterator[list[str]]:
-    """The addresses in slices whose `uris` and floor arrays each render within one form
-    field, whatever floors step 0 finds."""
+    """The addresses in slices whose `uris`, floor and removal time arrays each render
+    within one form field, whatever floors step 0 finds."""
     return ch_params.chunks_multi(
-        list(uris), widths=lambda u: (ch_params.rendered_width(u), _NUM_W, _NUM_W, _NUM_W)
+        list(uris),
+        widths=lambda u: (ch_params.rendered_width(u), _NUM_W, _NUM_W, _NUM_W, _TIME_W),
     )
+
+
+def _whole_only(
+    org: str, namespace: str, full: list[str], removed_at: Mapping[str, datetime]
+) -> Iterator[tuple[str, str, dict[str, Any]]]:
+    """Each table of `WHOLE_ONLY` with its predicate over the whole addresses `full` and
+    its parameters: a table of `WRITTEN_FIRST` only below each address's removal time."""
+    scope = {"org": org, "ns": namespace, "full": full}
+    before = {**scope, "removed_at": [removed_at[u] for u in full]}
+    for table in WHOLE_ONLY:
+        if table in WRITTEN_FIRST:
+            yield table, _WHOLE_SCOPE + _BEFORE_REMOVAL, before
+        else:
+            yield table, _WHOLE_SCOPE, scope
 
 
 def floor_of(
@@ -382,21 +411,23 @@ async def purge_documents(
     *,
     below_revision: Mapping[str, int] | None = None,
     removed_doc_ids: Mapping[str, Collection[str]] | None = None,
+    removed_at: Mapping[str, datetime] | None = None,
     vectors: Literal["now", "window"],
     due_by: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> PurgeResult:
     """Purge these addresses of one namespace, at most `MAX_ADDRESSES`. With
     `below_revision`, every version below each address's floor (lowered to a live head's
-    revision); without, every version and copy of each address, which needs
-    `removed_doc_ids`, the doc_ids the removal recorded, for every address. `vectors`:
-    `window` joins the namespace's purge window, closed no later than `due_by`; `now`
-    asks for the rebuild at the next audit. Each delete names literal keys or a floor
-    read before the first, so a repeat is a no-op. An exception propagates; the deletes
-    sent before it stand."""
+    revision); without, every version and copy of each address, which needs, for every
+    address, `removed_doc_ids`, the doc_ids the removal recorded, and `removed_at`, when
+    it removed them (naive UTC, as a ClickHouse time reads): an ingestion or a draft
+    written since stays. `vectors`: `window` joins the namespace's purge window, closed
+    no later than `due_by`; `now` asks for the rebuild at the next audit. Each delete
+    names literal keys or a floor read before the first, so a repeat is a no-op. An
+    exception propagates; the deletes sent before it stand."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
-    wanted = _checked(uris, below_revision, removed_doc_ids)
+    wanted = _checked(uris, below_revision, removed_doc_ids, removed_at)
     client = ch or _default_client()
     result = PurgeResult(done=[], left=[], statements=0)
     for part in _slices(wanted):
@@ -406,7 +437,9 @@ async def purge_documents(
         result.unremoved += plan.unremoved
         result.left += plan.unremoved
         if plan.uris:
-            result.statements += await _purge_slice(org, namespace, plan, vectors, due_by, client)
+            result.statements += await _purge_slice(
+                org, namespace, plan, removed_at or {}, client, vectors=vectors, due_by=due_by
+            )
             result.done += plan.uris
     return result
 
@@ -415,9 +448,11 @@ async def _purge_slice(
     org: str,
     namespace: str,
     plan: _Plan,
+    removed_at: Mapping[str, datetime],
+    ch: _CHClient,
+    *,
     vectors: Literal["now", "window"],
     due_by: datetime | None,
-    ch: _CHClient,
 ) -> int:
     """Steps 1-10 for one slice, in order: the authority first, `loom.documents` last.
     Answers the statements sent."""
@@ -441,8 +476,11 @@ async def _purge_slice(
             )
         )
     sent = 2
+    # the whole purge's addresses written since step 0: by the Postgres head lock, then
+    # by a read of `loom.documents` before step 8
+    since: set[str] = set()
     if pg.enabled():  # 1: the authority first, so nothing republishes what follows
-        await pg_documents.delete_pg_knowledge_by_uris(
+        since = await pg_documents.delete_pg_knowledge_by_uris(
             org,
             namespace,
             plan.uris,
@@ -450,6 +488,7 @@ async def _purge_slice(
             floors=plan.revs,
             floor_versions=plan.vers,
             whole=plan.whole_flags(),
+            removed_at=[removed_at.get(u) for u in plan.uris],
         )
         sent += 1
     scope = {"org": org, "ns": namespace}
@@ -495,16 +534,14 @@ async def _purge_slice(
         plan.bind(org, namespace, "revs"),
     )
     sent += 1
-    # 8, 8b: no revision column, so whole purges only, and none of an address written
-    # since step 0; a mark written after this step is counted by `residue` and goes at
-    # the next pass
-    since = await _written_since(org, namespace, plan, ch)
+    # 8, 8b: no revision column, so whole purges only, none of an address written since
+    # step 0, and no ingestion or draft written since the removal; a mark written after
+    # this step is counted by `residue` and goes at the next pass
+    since |= await _written_since(org, namespace, plan, ch)
     sent += 1 if plan.whole else 0
     if full := [u for u in plan.whole if u not in since]:
-        for table in WHOLE_ONLY:
-            await ch.execute(
-                f"DELETE FROM {table} WHERE {_WHOLE_SCOPE}{_SYNC}", {**scope, "full": full}
-            )
+        for table, where, params in _whole_only(org, namespace, full, removed_at):
+            await ch.execute(f"DELETE FROM {table} WHERE {where}{_SYNC}", params)
             sent += 1
     sent += await _delete_originals(org, namespace, plan.shas, ch)  # 9: documents name them
     # 10: last, so a retry before it still finds every key; an address step 0 found
@@ -556,17 +593,19 @@ async def residue_by_uri(
     *,
     below_revision: Mapping[str, int] | None = None,
     removed_doc_ids: Mapping[str, Collection[str]] | None = None,
+    removed_at: Mapping[str, datetime] | None = None,
     ch: _CHClient | None = None,
 ) -> dict[str, dict[str, int]]:
     """Per address, the rows still below its floor, the floors resolved as
     `purge_documents` resolves them: every row of a whole purge, what is older than a head
     written again, every row of an unremoved address (it never reads clean). The tables
-    with no revision column count for whole purges only. Read with sequential
-    consistency; under the Postgres authority its heads, deliveries and jobs count too.
-    The vector copies leave at a rebuild and are not counted. An address with nothing
-    left is absent."""
-    wanted = _checked(uris, below_revision, removed_doc_ids)
+    with no revision column count for whole purges only, an ingestion or a draft only
+    when written before the removal. Read with sequential consistency; under the Postgres
+    authority its heads, deliveries and jobs count too. The vector copies leave at a
+    rebuild and are not counted. An address with nothing left is absent."""
+    wanted = _checked(uris, below_revision, removed_doc_ids, removed_at)
     client = ch or _default_client()
+    times = removed_at or {}
     out: dict[str, dict[str, int]] = defaultdict(dict)
     for part in _slices(wanted):
         with sequential_reads():
@@ -579,9 +618,8 @@ async def residue_by_uri(
                 (table, f"{_SCOPE} AND {below}", plan.bind(org, namespace, floor))
                 for table, floor, below in _FLOORED
             ]
-            if full := plan.whole:
-                bound = {"org": org, "ns": namespace, "full": full}
-                counted += [(table, _WHOLE_SCOPE, bound) for table in WHOLE_ONLY]
+            if plan.whole:
+                counted += _whole_only(org, namespace, plan.whole, times)
             for table, where, params in counted:
                 for r in await client.query_all(
                     f"SELECT source_uri, count() AS n FROM {table} WHERE {where}"
@@ -591,7 +629,12 @@ async def residue_by_uri(
                     out[str(r["source_uri"])][table] = int(r["n"])
         if pg.enabled():
             for uri, table, n in await pg_documents.purge_residue(
-                org, namespace, plan.uris, plan.revs, plan.whole_flags()
+                org,
+                namespace,
+                plan.uris,
+                plan.revs,
+                plan.whole_flags(),
+                [times.get(u) for u in plan.uris],
             ):
                 out[uri][table] = n
     return {uri: tables for uri, tables in out.items() if any(tables.values())}
@@ -604,12 +647,19 @@ async def residue(
     *,
     below_revision: Mapping[str, int] | None = None,
     removed_doc_ids: Mapping[str, Collection[str]] | None = None,
+    removed_at: Mapping[str, datetime] | None = None,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """The rows `residue_by_uri` counts, per table over every address."""
     totals: dict[str, int] = defaultdict(int)
     by_uri = await residue_by_uri(
-        org, namespace, uris, below_revision=below_revision, removed_doc_ids=removed_doc_ids, ch=ch
+        org,
+        namespace,
+        uris,
+        below_revision=below_revision,
+        removed_doc_ids=removed_doc_ids,
+        removed_at=removed_at,
+        ch=ch,
     )
     for tables in by_uri.values():
         for table, n in tables.items():

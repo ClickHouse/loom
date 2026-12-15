@@ -7,7 +7,8 @@ address hash alone.
 A defect these fail on: a table of `PURGED_TABLES` a statement does not reach or refuses,
 a read that still serves a removed document, an original or a vector copy left, a
 document written again at the address losing its live version (before the purge or while
-it runs), a live head still carrying the removed `doc_id` read as written again, a record
+it runs), a re-upload queued since the removal losing its job, a live head still carrying
+the removed `doc_id` read as written again, a record
 marked `purged` while a row is left, and an audit row that carries the title or the
 address.
 
@@ -31,11 +32,11 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
     KnowledgeUpsertInput,
 )
-from server.knowledge.app import document_removals, writes
+from server.knowledge.app import document_removals, ingest_jobs, writes
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.restore import handle_knowledge_restore
 from server.knowledge.domain.removals import NoHolds, Removal
-from server.knowledge.store import blobs, document_purge, documents
+from server.knowledge.store import blobs, document_purge, documents, ingestions
 from server.knowledge.store import document_removals as removals_store
 from server.knowledge.workers import document_purge as worker
 from tests.integration._eventually import wait_until
@@ -369,6 +370,51 @@ def test_a_write_while_the_purge_runs_keeps_its_version(
     assert doc is not None and doc.content == "Written while the purge ran."
     assert doc.revision == written[0]
     assert _left(ch_client, org, ns, uri)["document_marks"] == 1
+
+
+async def _queue(org: str, ns: str, uri: str) -> str:
+    """A pending ingestion job of the address, as `knowledge.ingest` queues one before
+    any `loom.documents` row exists."""
+    row = ingestions.ingestion_row(
+        org=org,
+        namespace=ns,
+        ingestion_id=str(uuid.uuid4()),
+        source_uri=uri,
+        upload_id=str(uuid.uuid4()),
+        sha256="0" * 64,
+        state="pending",
+    )
+    await ingest_jobs.submit(row)
+    return str(row["ingestion_id"])
+
+
+def test_a_job_queued_since_the_removal_stays(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The job queued before the removal goes with the document; a re-upload queued after
+    the removal, before the pass or while the purge runs, has no `loom.documents` row yet
+    and keeps its job. The record still reads `purged`."""
+    org, ns, uri = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}", "notes/requeued.md"
+    purge_slice = document_purge._purge_slice
+    queued: list[str] = []
+
+    async def queue_then_purge(*args: Any, **kw: Any) -> int:
+        queued.append(await _queue(org, ns, uri))
+        return await purge_slice(*args, **kw)
+
+    async def write_queue_remove_queue() -> None:
+        await _add(org, ns, uri, "The removed text names a customer.")
+        queued.append(await _queue(org, ns, uri))
+        await _remove(org, ns, uri)
+        queued.append(await _queue(org, ns, uri))
+
+    run(write_queue_remove_queue)
+    monkeypatch.setattr(document_purge, "_purge_slice", queue_then_purge)
+    assert run(lambda: _purge(org, ns)) == (1, 0)
+    before, after, during = queued
+    jobs = {i: run(lambda i=i: ingest_jobs.get(org, ns, i)) for i in queued}
+    assert jobs[before] is None
+    assert jobs[after] is not None and jobs[during] is not None
+    (record,) = run(lambda: _records(org, ns, "purged"))
+    assert record.source_uri == uri
 
 
 def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(ch_client: Any) -> None:

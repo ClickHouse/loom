@@ -251,8 +251,10 @@ table it purges is unfinished; a pass cut by the batch bound, a full page or the
 deadline runs again after `knowledge_document_purge_behind_interval_seconds`. A batch
 that raises (a bucket that refuses a delete, a store error) is noted on the pass and
 counted `left`: its records stay `removed`, and the walk moves past it to the batches of
-the orgs after it. After its batches it deletes the finished records, selecting them at
-most every 6 hours.
+the orgs after it, so a cut pass still runs again after the behind interval, while a walk
+that ends with a failed batch waits the 600-second interval before it reads those records
+again. After its batches it deletes the finished records, selecting them at most every 6
+hours; a failed selection runs again at the next pass, after the interval.
 
 `document_purge.purge_documents` reads, before any delete, every version of each
 address: the revision of the live head when one is left, every `doc_id` the address
@@ -271,23 +273,28 @@ per slice of addresses that fits one form field:
    commit from a removed document answers `DocumentErased` and nothing republishes what
    follows. A head that transaction locks and the floors did not account for (live, or
    written since the read) keeps its revision and what is newer
-   (`pg_documents.locked_floors`).
+   (`pg_documents.locked_floors`), and the transaction answers its address as written
+   since. A finished job goes only if it was created before the removal.
 2. The chunks, then their postings.
 3. The chunk supersessions: removed before the chunks, they would make those chunks live.
 4. A request that the document index drop its copies at its next rebuild (below).
 5. Parses (section paths hold transcript words), discussion turns, anchors, dataset rows
    and datasets.
 6. On a whole purge only, the tables without a revision column: ingestions, marks, links
-   and drafts, and none of an address with a `loom.documents` row written since the read
-   (checked just before, with sequential consistency).
+   and drafts. None of an address written since the read: one the Postgres transaction
+   answered, or one with a `loom.documents` row step 0 did not see (checked just before,
+   with sequential consistency). Of the ingestion jobs and drafts, which a new write at
+   the address reaches before any `loom.documents` row (a re-upload, a draft of a new
+   document), only those created before the address's removal: the worker passes each
+   address's newest removal time.
 7. The originals in the document bucket that no remaining version names.
 8. `loom.documents` last, so a retry before it still finds every key.
 
 An address the read found no head and no row of (an earlier pass deleted them and left a
 mark or an open job) keeps the whole floor for its derived rows: a write over no head
 numbers revision 1, like the rows a purge may have left, so no revision tells them
-apart. Its `loom.documents` delete is skipped when the check before step 6 finds a row
-written since.
+apart. Its `loom.documents` delete is skipped when the Postgres transaction or the check
+before step 6 finds it written since.
 
 Each delete names literal keys or a floor read before the first delete, so a repeat is a
 no-op. `document_purge.residue_by_uri` counts what is left by the same floors in
@@ -302,11 +309,12 @@ joins the namespace's purge window (`index_state.request_purge_within`): the fir
 request writes a `purge_due` row whose window closes 12 hours later, or at the caller's
 `due_by` when that is sooner, and later requests write nothing while that window closes
 in time. The write itself keeps a pending window's close while it is still to come, so a
-writer that could not read the state never pushes the rebuild later. The first audit after the window closes rebuilds the index once for every purge
-of the window, and the rebuild drops the partition holding the copies. The worker passes
-`due_by` as its batch's oldest removal plus 22 hours, the 24 hours less an audit period
-and a rebuild. A caller that asks for its copies to go now writes a `purge` row, which the
-next audit answers.
+writer that could not read the state never pushes the rebuild later. The first audit
+after the window closes rebuilds the index once for every purge of the window, and the
+rebuild drops the partition holding the copies. The worker passes `due_by` as its
+batch's oldest removal plus 22 hours, the 24 hours less an audit period and a rebuild. A
+caller that asks for its copies to go now writes a `purge` row, which the next audit
+answers.
 
 ### The decision purge
 

@@ -3,7 +3,8 @@ LOOM_STORAGE_AUTHORITY=postgres: a purged document has no head or delivery left 
 Postgres, the removed `doc_id` and every older one ClickHouse still holds are kept as
 evidence, and a write built from a version read before the purge is refused
 (`DocumentErased`), so nothing republishes it. On a database of the test's own, a head
-the purge's floors did not account for keeps its rows (`pg_documents.locked_floors`).
+the purge's floors did not account for keeps its rows (`pg_documents.locked_floors`), and
+an ingestion job created since the removal stays.
 
 The first case is skipped against a server of the ClickHouse authority; the second
 needs LOOM_PG_DSN only.
@@ -16,6 +17,7 @@ import os
 import time
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -170,17 +172,36 @@ async def _seed(conn: Any, uri: str, revision: int, *, deleted: bool, owed: list
         )
 
 
+async def _job(conn: Any, uri: str, name: str, state: str, created_at: datetime) -> None:
+    await conn.execute(
+        "INSERT INTO loom.knowledge_jobs (org, namespace, ingestion_id, source_uri, state,"
+        " next_attempt_at, created_at, updated_at, user_id, version, row) VALUES ('o', 'ns',"
+        " $1, $2, $3, now(), $4, now(), '-', 1, '{}')",
+        name,
+        uri,
+        state,
+        created_at,
+    )
+
+
 async def test_a_head_written_since_step_zero_keeps_its_rows(own_pg: Any) -> None:
     """Step 0 read `gone.md` deleted at revision 3, `back.md` deleted at revision 4 and
     found nothing of `new.md`. By the purge's lock `back.md` was written again at 5 and
-    `new.md` written at 1: their heads and deliveries stay, `gone.md`'s go."""
+    `new.md` written at 1: their heads and deliveries stay, `gone.md`'s go, and the purge
+    answers the two written since. Of `gone.md`'s jobs, the finished one created before
+    the removal goes; an open one stays until a later pass, and a re-upload created
+    since the removal is a new write's."""
     from server.knowledge.store import pg_documents
 
     await _seed(own_pg, "gone.md", 3, deleted=True, owed=[2, 3])
     await _seed(own_pg, "back.md", 5, deleted=False, owed=[4, 5])
     await _seed(own_pg, "new.md", 1, deleted=False, owed=[1])
+    removed = datetime.now(UTC) - timedelta(hours=1)
+    await _job(own_pg, "gone.md", "of-the-removed", "failed", removed - timedelta(hours=1))
+    await _job(own_pg, "gone.md", "still-open", "pending", removed - timedelta(minutes=5))
+    await _job(own_pg, "gone.md", "re-upload", "failed", removed + timedelta(minutes=5))
     whole = pg_documents.WHOLE
-    await pg_documents.delete_pg_knowledge_by_uris(
+    since = await pg_documents.delete_pg_knowledge_by_uris(
         "o",
         "ns",
         ["gone.md", "back.md", "new.md"],
@@ -188,7 +209,14 @@ async def test_a_head_written_since_step_zero_keeps_its_rows(own_pg: Any) -> Non
         floors=[4, 5, whole],
         floor_versions=[104, 105, whole],
         whole=[True, True, True],
+        removed_at=[removed.replace(tzinfo=None)] * 3,
     )
+    assert since == {"back.md", "new.md"}
+    jobs = {
+        r["ingestion_id"]
+        for r in await own_pg.fetch("SELECT ingestion_id FROM loom.knowledge_jobs")
+    }
+    assert jobs == {"still-open", "re-upload"}
     heads = {
         r["source_uri"] for r in await own_pg.fetch("SELECT source_uri FROM loom.knowledge_heads")
     }
@@ -199,6 +227,6 @@ async def test_a_head_written_since_step_zero_keeps_its_rows(own_pg: Any) -> Non
     assert heads == {"back.md", "new.md"}
     assert owed == {("back.md", 105), ("new.md", 101)}
     left = await pg_documents.purge_residue(
-        "o", "ns", ["gone.md", "back.md"], [4, 5], [True, False]
+        "o", "ns", ["gone.md", "back.md"], [4, 5], [True, False], [removed, removed]
     )
-    assert left == []
+    assert left == [("gone.md", "pg:loom.knowledge_jobs", 1)]

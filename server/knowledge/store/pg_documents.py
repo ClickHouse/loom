@@ -18,7 +18,7 @@ from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
 from server.core import org_quota, org_registry, pg, pg_lease, usage_counts
-from server.core.datetimes import to_naive_utc_second
+from server.core.datetimes import as_aware_utc, to_naive_utc_second
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
 from server.knowledge.domain.serving import Serving
@@ -957,10 +957,10 @@ async def release_held() -> int:
 
 # A purge's addresses with their floors: every revision below `floor` goes, every
 # dataset catalog row below `vfloor` (`loom.documents` versions), and with `whole` the
-# finished jobs.
+# finished jobs created before `removed_at`.
 _FLOORS = (
-    "unnest($3::text[], $4::bigint[], $5::bigint[], $6::bool[]) AS f(source_uri, floor, vfloor,"
-    " whole)"
+    "unnest($3::text[], $4::bigint[], $5::bigint[], $6::bool[], $7::timestamptz[])"
+    " AS f(source_uri, floor, vfloor, whole, removed_at)"
 )
 # The floor of a whole purge of an address step 0 found nothing of (`document_purge.FULL`).
 WHOLE = 2**63 - 1
@@ -976,11 +976,12 @@ _PURGE_STEPS = (
     + _FLOORS
     + " WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = f.source_uri AND h.deleted"
     " AND h.revision < f.floor RETURNING h.row->>'doc_id' AS doc_id, NULL::float8 AS left_s",
-    # finished ingestion jobs of whole purges; an open one stays until a later pass
+    # finished ingestion jobs of whole purges, created before the removal; an open one
+    # stays until a later pass, and one created since is a new write's
     "DELETE FROM loom.knowledge_jobs j USING "
     + _FLOORS
     + " WHERE j.org = $1 AND j.namespace = $2 AND j.source_uri = f.source_uri"
-    " AND f.whole AND j.state NOT IN ('pending', 'processing')"
+    " AND f.whole AND j.created_at < f.removed_at AND j.state NOT IN ('pending', 'processing')"
     " RETURNING NULL AS doc_id, NULL::float8 AS left_s",
     "DELETE FROM loom.knowledge_datasets k USING "
     + _FLOORS
@@ -998,34 +999,39 @@ async def delete_pg_knowledge_by_uris(
     floors: Sequence[int],
     floor_versions: Sequence[int],
     whole: Sequence[bool],
-) -> int:
-    """Below each address's floor (`floors`, `floor_versions`, `whole` aligned with
-    `uris`), in one transaction under the namespace's document lock: deleted heads (never
-    a live one), deliveries, finished jobs (whole purges only) and dataset catalog rows;
-    every removed `doc_id` and each of `doc_ids` kept as deletion evidence, a live head's
-    aside, so no write built from a purged revision commits. A head the lock finds that the
-    floors did not account for (`locked_floors`) keeps its revision and what is newer.
-    Then the wait for the removed deliveries' publishers. Answers the rows removed. A
-    deadlock with a concurrent erasure runs the transaction again, three times in all."""
+    removed_at: Sequence[datetime | None],
+) -> set[str]:
+    """Below each address's floor (`floors`, `floor_versions`, `whole` and `removed_at`
+    aligned with `uris`), in one transaction under the namespace's document lock: deleted
+    heads (never a live one), deliveries, finished jobs created before the removal (whole
+    purges only) and dataset catalog rows; every removed `doc_id` and each of `doc_ids`
+    kept as deletion evidence, a live head's aside, so no write built from a purged
+    revision commits. A head the lock finds that the floors did not account for
+    (`locked_floors`) keeps its revision and what is newer. Then the wait for the removed
+    deliveries' publishers. Answers the addresses of a whole purge such a head ended: a
+    write since step 0, maybe not yet in ClickHouse. A deadlock with a concurrent erasure
+    runs the transaction again, three times in all."""
     import asyncpg
 
     if not uris:
-        return 0
+        return set()
+    flags = list(whole)
     for attempt in range(3):
         try:
-            removed, leases = await _purge_by_uris(
+            leases, kept = await _purge_by_uris(
                 org,
                 namespace,
                 list(uris),
                 list(doc_ids),
-                (list(floors), list(floor_versions), list(whole)),
+                (list(floors), list(floor_versions), flags),
+                [as_aware_utc(t) for t in removed_at],
             )
             break
         except asyncpg.exceptions.DeadlockDetectedError:
             if attempt == 2:
                 raise
     await pg.wait_out(leases)
-    return removed
+    return {u for u, was, now in zip(uris, flags, kept, strict=True) if was and not now}
 
 
 def locked_floors(
@@ -1057,7 +1063,10 @@ async def _purge_by_uris(
     uris: list[str],
     doc_ids: list[str],
     floors: tuple[list[int], list[int], list[bool]],
-) -> tuple[int, list[float]]:
+    removed_at: list[datetime | None],
+) -> tuple[list[float], list[bool]]:
+    """The purge's transaction: the leases of the deliveries it removed, and each
+    address's `whole` as the locked heads left it."""
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
         await conn.execute(
             f"SET LOCAL idle_in_transaction_session_timeout = {pg.idle_across_ch_read_ms()}"
@@ -1072,7 +1081,8 @@ async def _purge_by_uris(
             namespace,
             uris,
         )
-        args = (org, namespace, uris, *locked_floors(uris, floors, heads))
+        revs, vers, whole = locked_floors(uris, floors, heads)
+        args = (org, namespace, uris, revs, vers, whole, removed_at)
         removed = [r for sql in _PURGE_STEPS for r in await conn.fetch(sql, *args)]
         left = [float(r["left_s"]) for r in removed if r["left_s"] is not None]
         live = {r["doc_id"] for r in heads if not r["deleted"]}
@@ -1089,10 +1099,13 @@ async def _purge_by_uris(
                 max(left) + pg.insert_bound_s() if left else 0.0,
                 fenced,
             )
-    return len(removed), left
+    return left, whole
 
 
-_RESIDUE_FLOORS = "unnest($3::text[], $4::bigint[], $5::bool[]) AS f(source_uri, floor, whole)"
+_RESIDUE_FLOORS = (
+    "unnest($3::text[], $4::bigint[], $5::bool[], $6::timestamptz[])"
+    " AS f(source_uri, floor, whole, removed_at)"
+)
 _RESIDUE = (
     "SELECT h.source_uri, 'pg:loom.knowledge_heads' AS tbl, count(*) AS n"
     f" FROM loom.knowledge_heads h JOIN {_RESIDUE_FLOORS} ON h.source_uri = f.source_uri"
@@ -1104,19 +1117,32 @@ _RESIDUE = (
     " AND COALESCE((d.row->>'revision')::bigint, 0) < f.floor GROUP BY d.source_uri"
     " UNION ALL SELECT j.source_uri, 'pg:loom.knowledge_jobs', count(*)"
     f" FROM loom.knowledge_jobs j JOIN {_RESIDUE_FLOORS} ON j.source_uri = f.source_uri"
-    " WHERE j.org = $1 AND j.namespace = $2 AND f.whole GROUP BY j.source_uri"
+    " WHERE j.org = $1 AND j.namespace = $2 AND f.whole AND j.created_at < f.removed_at"
+    " GROUP BY j.source_uri"
 )
 
 
 async def purge_residue(
-    org: str, namespace: str, uris: Sequence[str], floors: Sequence[int], whole: Sequence[bool]
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    floors: Sequence[int],
+    whole: Sequence[bool],
+    removed_at: Sequence[datetime | None],
 ) -> list[tuple[str, str, int]]:
     """What a purge by `delete_pg_knowledge_by_uris` leaves of these addresses: deleted
-    heads and deliveries below each floor, and every job of a whole purge, open ones
-    included. (source_uri, table, rows) for each table with a row left."""
+    heads and deliveries below each floor, and every job of a whole purge created before
+    the removal, open ones included. (source_uri, table, rows) for each table with a row
+    left."""
     if not uris:
         return []
     rows = await pg.fetch(
-        _RESIDUE, org, namespace, list(uris), [int(f) for f in floors], list(whole)
+        _RESIDUE,
+        org,
+        namespace,
+        list(uris),
+        [int(f) for f in floors],
+        list(whole),
+        [as_aware_utc(t) for t in removed_at],
     )
     return [(str(r["source_uri"]), str(r["tbl"]), int(r["n"])) for r in rows]

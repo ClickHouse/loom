@@ -1,6 +1,7 @@
 """Fakes for the `knowledge_document_purge` worker's pass: a clock, the removal records
-in walk order, the purge's answers, and a driver that runs one pass and answers what the
-supervisor would record (outcome, cursor, behind or idle)."""
+in walk order, the purge's answers, and a driver that runs one pass in a pass context of
+its own and answers what the supervisor reads of it (outcome, cursor, the wait before the
+next pass)."""
 
 from __future__ import annotations
 
@@ -18,6 +19,8 @@ from server.knowledge.domain.removals import Removal
 from server.knowledge.store import document_removals as removals_store
 from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.workers import document_purge as worker
+from server.workers import pass_context, supervisor
+from server.workers.registry import worker_spec
 
 EPOCH = datetime(2026, 12, 1, tzinfo=UTC)
 
@@ -180,16 +183,39 @@ class FakePurge:
 @dataclass
 class Ran:
     outcome: dict[str, Any]
-    cursor: str
-    behind: bool
-    idle: bool
-    public: dict[str, int]
-    failures: list[str]
+    ctx: pass_context.PassContext
     lag: list[float]
+
+    @property
+    def cursor(self) -> str:
+        return self.ctx.cursor
 
     @property
     def after(self) -> list[str]:
         return list(json.loads(self.cursor)["after"])
+
+    @property
+    def behind(self) -> bool:
+        return self.ctx.behind
+
+    @property
+    def idle(self) -> bool:
+        return self.ctx.idle
+
+    @property
+    def public(self) -> dict[str, int]:
+        return self.ctx.public_counts
+
+    @property
+    def failures(self) -> list[str]:
+        return [what for what, _, _ in self.ctx.failures]
+
+    @property
+    def wait(self) -> float:
+        """The seconds the supervisor holds the loop after this pass."""
+        return supervisor.next_interval_seconds(
+            worker_spec(worker.WORKER), self.ctx, partial=bool(self.ctx.count)
+        )
 
 
 def install(
@@ -224,42 +250,20 @@ def install(
     monkeypatch.setattr(worker.removal_audit, "audit_removed", audit_removed)
 
     async def run_pass(cursor: str = "") -> Ran:
-        seen: dict[str, Any] = {
-            "cursor": cursor,
-            "behind": False,
-            "idle": False,
-            "public": {},
-            "failures": [],
-            "lag": [],
-        }
-        monkeypatch.setattr(worker.pass_context, "resume_cursor", lambda: cursor)
-        monkeypatch.setattr(worker.pass_context, "set_cursor", lambda v: seen.update(cursor=v))
-        monkeypatch.setattr(
-            worker.pass_context, "mark_behind", lambda **_: seen.update(behind=True)
-        )
-        monkeypatch.setattr(worker.pass_context, "mark_idle", lambda: seen.update(idle=True))
-        monkeypatch.setattr(worker.pass_context, "public_counts", lambda **c: seen.update(public=c))
-        monkeypatch.setattr(worker.pass_context, "check_stop", lambda: None)
-        monkeypatch.setattr(
-            worker.pass_context, "note_failure", lambda e, what="": seen["failures"].append(what)
-        )
-        monkeypatch.setattr(worker.metrics_gauges, "set_purge_lag", seen["lag"].append)
+        lag: list[float] = []
+        monkeypatch.setattr(worker.metrics_gauges, "set_purge_lag", lag.append)
 
         @contextlib.contextmanager
         def record_pass(_worker: str) -> Iterator[SimpleNamespace]:
             yield SimpleNamespace(outcome={})
 
         monkeypatch.setattr(worker, "record_pass", record_pass)
-        outcome = await worker.run_pass()
-        return Ran(
-            outcome=outcome,
-            cursor=seen["cursor"],
-            behind=seen["behind"],
-            idle=seen["idle"],
-            public=seen["public"],
-            failures=seen["failures"],
-            lag=seen["lag"],
-        )
+        ctx = pass_context.begin(worker.WORKER, resume_cursor=cursor)
+        try:
+            outcome = await worker.run_pass()
+        finally:
+            pass_context.clear()
+        return Ran(outcome=outcome, ctx=ctx, lag=lag)
 
     run_pass.audits = audits  # type: ignore[attr-defined]
     return run_pass

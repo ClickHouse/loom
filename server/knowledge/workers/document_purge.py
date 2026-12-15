@@ -5,30 +5,33 @@ hours of its removal.
 A pass walks the records in state `removed` org-wide, in key order from the pass cursor,
 one page of `PAGE` records, and purges them in batches of at most `BATCH_DOCUMENTS`
 addresses of one namespace (`document_purge.purge_documents`, a whole purge naming the
-`doc_id` each record removed). A batch's vector copies join the namespace's purge window,
-closed no later than its oldest removal plus `PURGE_DUE_BY`. A live head still carrying a
-removed `doc_id` (a removal that stopped before its tombstone, a restore that raced it) is
-tombstoned again and purged in the same batch. Only the addresses whose residue reads
-clean are written `purged`, with their `knowledge.document.purged` audit rows; the rest
-stay `removed` for the next walk.
+`doc_id` each record removed and when). A batch's vector copies join the namespace's
+purge window, closed no later than its oldest removal plus `PURGE_DUE_BY`. A live head
+still carrying a removed `doc_id` (a removal that stopped before its tombstone, a restore
+that raced it) is tombstoned again and purged in the same batch. Only the addresses whose
+residue reads clean are written `purged`, with their `knowledge.document.purged` audit
+rows; the rest stay `removed` for the next walk.
 
 A batch that raises (a bucket that refuses a delete, a legal hold that refuses the
 tombstone, a store error) is noted on the pass and counted `left`: its records stay
 `removed`, the cursor moves past it and the batches after it run, so one namespace never
-holds back every org after it in the walk.
+holds back every org after it in the walk. A walk that ends with a failed batch waits
+the interval before it reads that batch's records again.
 
 **Bounds.** At most `MAX_BATCHES` batches a pass, and none started past `BUDGET_SHARE`
 of the pass deadline. Before each batch the pass reads `system.mutations` and ends while a
 purged table's mutation is unfinished, as `knowledge_retired_purge` does: from the first
 batch on, its own unwaited postings delete is left out. A pass cut by its batch bound,
 its page or its deadline leaves its cursor at the last batch handled and marks itself
-behind, so the next pass runs `knowledge_document_purge_behind_interval_seconds` later;
-one stopped by another writer's mutation keeps its cursor and waits its interval.
+behind, a failed batch or not, so the next pass runs
+`knowledge_document_purge_behind_interval_seconds` later; one stopped by another
+writer's mutation keeps its cursor and waits its interval.
 
 **Finished records.** After its batches, a pass deletes the finished records (purged,
 cancelled, a released restorable deferral) 120 days after they changed, every version by
 literal key (`_clear_finished`); the selection reads every org's records, so it runs at
-most every `SWEEP_EVERY_S`, and its deletes about daily.
+most every `SWEEP_EVERY_S`, and its deletes about daily. A failed selection runs again at
+the next pass, which waits the interval even when behind.
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ import uuid
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from itertools import groupby
 from typing import Any, Final
 
@@ -130,6 +134,17 @@ def _doc_ids_by_uri(group: Sequence[Removal]) -> dict[str, set[str]]:
     return out
 
 
+def _removed_at(group: Sequence[Removal]) -> dict[str, datetime]:
+    """Each address's newest removal time: an ingestion or a draft written since is a new
+    write, which the purge leaves."""
+    out: dict[str, datetime] = {}
+    for r in group:
+        at = r.changed_at
+        if at is not None and (r.source_uri not in out or at > out[r.source_uri]):
+            out[r.source_uri] = at
+    return out
+
+
 def _merged(first: PurgeResult, second: PurgeResult) -> PurgeResult:
     """A batch's purge with its second call for the addresses tombstoned again."""
     return PurgeResult(
@@ -166,11 +181,17 @@ async def _purge_batch(
     """One batch: purge, repair what is still live, check the residue, record. Answers
     (purged, left)."""
     uris = sorted({r.source_uri for r in group})
-    removed_ids = _doc_ids_by_uri(group)
+    removed_ids, removed_at = _doc_ids_by_uri(group), _removed_at(group)
     stamps = [r.changed_at for r in group if r.changed_at is not None]
     due_by = min(stamps) + PURGE_DUE_BY if stamps else None
     result = await document_purge.purge_documents(
-        org, namespace, uris, removed_doc_ids=removed_ids, vectors="window", due_by=due_by
+        org,
+        namespace,
+        uris,
+        removed_doc_ids=removed_ids,
+        removed_at=removed_at,
+        vectors="window",
+        due_by=due_by,
     )
     if result.unremoved:
         unremoved = set(result.unremoved)
@@ -183,12 +204,13 @@ async def _purge_batch(
                 namespace,
                 result.unremoved,
                 removed_doc_ids=removed_ids,
+                removed_at=removed_at,
                 vectors="window",
                 due_by=due_by,
             )
             result = _merged(result, second)
     left = await document_purge.residue_by_uri(
-        org, namespace, result.done, removed_doc_ids=removed_ids
+        org, namespace, result.done, removed_doc_ids=removed_ids, removed_at=removed_at
     )
     clean = {u for u in result.done if not any(left.get(u, {}).values())}
     # a record another writer moved since the walk read it (a hold's deferral) is left
@@ -208,11 +230,11 @@ async def _purge_batch(
 
 async def _batch_or_left(
     org: str, namespace: str, group: list[Removal], pass_id: str
-) -> tuple[int, int, bool]:
-    """`_purge_batch` and True; for a batch that raised, none purged, its addresses left
-    and False: noted on the pass, its records still `removed` for the next walk."""
+) -> tuple[int, int]:
+    """`_purge_batch`; for a batch that raised, none purged and its addresses left: noted
+    on the pass, its records still `removed` for the next walk."""
     try:
-        return (*await _purge_batch(org, namespace, group, pass_id), True)
+        return await _purge_batch(org, namespace, group, pass_id)
     # PassStopped is a BaseException and passes through.
     except Exception as e:  # noqa: BLE001 — one batch must not hold back every later org's purge
         pass_context.note_failure(e, "document purge batch")
@@ -224,7 +246,7 @@ async def _batch_or_left(
         )
         left = len({r.source_uri for r in group})
         metrics.record_document_purge(purged=0, left=left)
-        return 0, left, False
+        return 0, left
 
 
 def _by_namespace(
@@ -236,32 +258,33 @@ def _by_namespace(
         yield scope, list(keys)
 
 
-async def _clear_finished(swept: Swept) -> tuple[int, Swept]:
+async def _clear_finished(swept: Swept) -> tuple[int, Swept, bool]:
     """Finished removal records leave 120 days after `changed_at`, every version by
     literal key (no TTL). One selection at most every `SWEEP_EVERY_S`, or at the next
     pass when the last one filled its page; its page is deleted only when it holds
     `FINISHED_MIN_KEYS` keys or a key `FINISHED_OVERDUE` past the cutoff, so the deletes
-    run about daily, not every pass."""
+    run about daily, not every pass. Answers the records cleared, the sweep, and False
+    when the selection or a delete failed, noted on the pass."""
     now = int(time.time())
     if not swept.full and now - swept.at < SWEEP_EVERY_S:
-        return 0, swept
+        return 0, swept, True
     try:
         pass_context.check_stop()
         cut, page = await removals_store.expired_finished_keys()
         done = Swept(at=now, full=len(page) >= removals_store.FINISHED_PAGE)
         overdue = bool(page) and page[0].changed_at < cut - removals_store.FINISHED_OVERDUE
         if len(page) < removals_store.FINISHED_MIN_KEYS and not overdue:
-            return 0, done
+            return 0, done, True
         cleared = 0
         for (org, namespace), keys in _by_namespace(page):
             cleared += await removals_store.delete_finished(
                 org, namespace, [(k.address_sha256, k.removal_id) for k in keys], cut=cut
             )
-        return cleared, done
+        return cleared, done, True
     # PassStopped is a BaseException and passes through.
     except Exception as e:  # noqa: BLE001 — the pass's purge counts and cursor must still be recorded
         pass_context.note_failure(e, "finished removal records")
-        return 0, swept
+        return 0, swept, False
 
 
 async def run_pass() -> dict[str, Any]:
@@ -277,7 +300,7 @@ async def run_pass() -> dict[str, Any]:
         batches = _batches(due[: PAGE - 1])
         counts: Counter[str] = Counter()
         stopped, handled = "", 0
-        postings_sent = failed = False
+        postings_sent = False
         pass_id = "p_" + uuid.uuid4().hex[:12]
         for (org, namespace), group in batches[:MAX_BATCHES]:
             pass_context.check_stop()
@@ -288,15 +311,14 @@ async def run_pass() -> dict[str, Any]:
                 stopped = "mutations"
                 break
             postings_sent = True
-            purged, left, ok = await _batch_or_left(org, namespace, group, pass_id)
-            failed = failed or not ok
+            purged, left = await _batch_or_left(org, namespace, group, pass_id)
             counts["purged"] += purged
             counts["left"] += left
             handled += 1
             last = group[-1]
             after = (org, namespace, last.address_sha256, last.removal_id)
             pass_context.set_cursor(_encode(after, swept))
-        cleared, swept = await _clear_finished(swept)
+        cleared, swept, swept_ok = await _clear_finished(swept)
         counts["records_cleared"] += cleared
         pass_context.set_cursor(_encode(after, swept))
         if stopped == "mutations" and not handled:
@@ -307,10 +329,11 @@ async def run_pass() -> dict[str, Any]:
         if handled == len(batches) and len(due) < PAGE:
             # The start is a key too, never an empty cursor (`knowledge_retired_purge`).
             pass_context.set_cursor(_encode(START, swept))
-            if failed:  # its records stay `removed` for the next walk
-                pass_context.mark_behind()
         elif stopped != "mutations":
-            pass_context.mark_behind()
+            # The cursor moved past every batch handled, a failed one included. A failed
+            # selection of finished records, read again at the next pass, keeps the
+            # partial wait: it reads every org's records.
+            pass_context.mark_behind(despite_failures=swept_ok)
         if not batches and not cleared:
             pass_context.mark_idle()
         public = {k: counts[k] for k in ("purged", "deferred", "left", "records_cleared")}
