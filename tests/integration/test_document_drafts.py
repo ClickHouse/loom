@@ -162,9 +162,11 @@ async def _decide(ns: str, draft_id: str, decision: str, uri: str = URI, **field
     )
 
 
-async def _agent_draft(ns: str, text: str, agent: str = AGENT, **fields: Any) -> Any:
+async def _agent_draft(
+    ns: str, text: str, agent: str = AGENT, revision: int = 1, **fields: Any
+) -> Any:
     with acting(agent, ns, http=False):
-        out = await _write(ns, URI, text, revision=1, **fields)
+        out = await _write(ns, URI, text, revision=revision, **fields)
     assert out.outcome == "draft", out.note
     return out
 
@@ -446,10 +448,42 @@ async def test_a_next_write_of_a_new_documents_draft_stays_a_draft(ns: str) -> N
     assert old.replaced_by is not None and old.replaced_by.source_uri == NEW
 
 
+async def test_an_agent_drops_what_its_draft_replaces_with_an_empty_list(ns: str) -> None:
+    """`replaces: []` on a write that builds on a draft drops the draft's while the
+    document's field links nothing, so the agent can take back what it proposed to
+    replace; over a document whose field links another, it would end that link, which a
+    draft cannot hold, and is refused."""
+    from server.core.errors import AuthInsufficientError
+    from server.knowledge.store import document_drafts
+
+    with acting(PERSON, ns):
+        await _write(ns, "old.md", "# Old\n")
+        await _write(ns, "older.md", "# Older\n")
+    held = await _agent_draft(ns, TEXT + "\nWait.\n", replaces=["old.md"])
+    with acting(AGENT, ns, http=False):
+        dropped = await _write(
+            ns, URI, TEXT + "\nWait.\n", revision=1, draft=held.content_sha256, replaces=[]
+        )
+    assert (dropped.outcome, dropped.draft_id) == ("draft", held.draft_id), dropped.note
+    row = await document_drafts.get(ORG, ns, URI, dropped.draft_id)
+    assert row is not None and row.replaces == ()
+    checked = TEXT + "\nChecked.\n"
+    with acting(PERSON, ns):
+        await _decide(ns, held.draft_id, "reject", note="not this way")
+        await _write(ns, URI, checked, revision=1, replaces=["older.md"])
+    linked = await _agent_draft(ns, checked + "Wait.\n", revision=2, replaces=["old.md"])
+    with acting(AGENT, ns, http=False), pytest.raises(AuthInsufficientError) as refused:
+        await _write(
+            ns, URI, checked + "Wait.\n", revision=2, draft=linked.content_sha256, replaces=[]
+        )
+    assert refused.value.extra["reason"] == "review_required"
+
+
 async def test_an_unchanged_write_that_would_rebuild_its_links_is_held(ns: str) -> None:
     """An agent's write of the text the document holds that names other sources would only
-    rebuild its links: it is held as a draft of the live text with them, and its publish
-    applies them with no new revision."""
+    rebuild its links: it is held as a draft of the live text with them, whose review names
+    those sources and outdates no other draft, and its publish applies them with no new
+    revision."""
     with acting(PERSON, ns):
         for uri in ("sources/a.md", "sources/b.md"):
             await _write(ns, uri, f"# {uri}\n")
@@ -459,6 +493,16 @@ async def test_an_unchanged_write_that_would_rebuild_its_links_is_held(ns: str) 
     with acting(AGENT, ns, http=False):
         held = await _write(ns, URI, TEXT, revision=2, derived_from=both)
     assert held.outcome == "draft", held.note
+    other = await _agent_draft(ns, TEXT + "\nWait.\n", agent=OTHER, revision=2)
+    with acting(PERSON, ns):
+        review = (await _get(ns, draft_id=held.draft_id)).draft.review
+        text_review = (await _get(ns, draft_id=other.draft_id)).draft.review
+    assert [(d.readable, d.state, d.source_uri, d.revision) for d in review.derived_from] == [
+        (True, "live", "sources/a.md", 1),
+        (True, "live", "sources/b.md", 1),
+    ]
+    assert review.outdates == []
+    assert [d.draft_id for d in text_review.outdates] == [held.draft_id]
     with acting(PERSON, ns):
         out = await _decide(ns, held.draft_id, "publish", approved_sha256=held.content_sha256)
         live = await _get(ns)
@@ -509,6 +553,8 @@ async def test_a_draft_whose_replaced_document_was_deleted_stays_open(ns: str) -
     with acting(AGENT, ns, http=False, also=(other,)):
         held = await _write(ns, NEW, "# Deploy v2\n", replaces=[f"knowledge:{other}/old.md"])
     assert held.outcome == "draft", held.note
+    with acting(PERSON, ns):
+        unreachable = await _get(ns, NEW, draft_id=held.draft_id)
     with acting(PERSON, ns, also=(other,)):
         await handle_knowledge_delete(
             KnowledgeDeleteInput(org=ORG, namespace=other, source_uri="old.md")
@@ -521,6 +567,13 @@ async def test_a_draft_whose_replaced_document_was_deleted_stays_open(ns: str) -
     assert unknown.value.extra["reason"] == "replaces_unknown"
     assert waiting.found is False and waiting.draft is not None
     assert waiting.draft.state == "open"
+    # The review says publishing names a document the person cannot replace, unnamed:
+    # one in a namespace they cannot write, and one deleted since.
+    for read in (unreachable, waiting):
+        assert read.draft is not None and read.draft.review is not None
+        assert [r.model_dump() for r in read.draft.review.replaces] == [
+            {"readable": False, "namespace": "", "source_uri": "", "title": ""}
+        ]
 
 
 async def test_a_draft_whose_replaced_document_a_rename_deleted_still_links_it(

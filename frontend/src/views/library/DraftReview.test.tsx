@@ -117,7 +117,8 @@ describe("DraftReview", () => {
   });
 
   // Fails if a draft of a new document does not say so, or what publishing it creates and
-  // marks replaced is not listed, a document the reader cannot read by its name.
+  // marks replaced is not listed, with a document the reader cannot replace, which refuses
+  // the publish, named by no name.
   it("says what a new document's draft creates and replaces", async () => {
     vi.mocked(draftsApi.getDraft).mockResolvedValue({
       ...read(
@@ -130,7 +131,10 @@ describe("DraftReview", () => {
             published_author: "",
             published_author_kind: "",
             published_at: null,
-            replaces: [{ readable: true, namespace: "team", source_uri: URI, title: "Runbook" }, { readable: false }],
+            replaces: [
+              { readable: true, namespace: "team", source_uri: URI, title: "Old runbook" },
+              { readable: false },
+            ],
           }),
         }),
         "",
@@ -143,8 +147,48 @@ describe("DraftReview", () => {
     expect(screen.getByRole("heading", { name: "Not published" })).toBeInTheDocument();
     expect(screen.getByText("Publishing creates docs/runbook-v2.md")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Publishing marks replaced" })).toBeInTheDocument();
-    expect(screen.getByText("Runbook")).toBeInTheDocument();
-    expect(screen.getByText("A document you can't read")).toBeInTheDocument();
+    expect(screen.getByText("Old runbook")).toBeInTheDocument();
+    expect(screen.getByText("A document you can't replace: publishing is refused")).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails if a draft of the live text held for its sources shows nothing it publishes: each
+  // source at the revision it names with what changed since, and one the reader cannot
+  // read, which refuses the publish.
+  it("names the sources publishing records", async () => {
+    vi.mocked(draftsApi.getDraft).mockResolvedValue(
+      read(
+        draft({
+          content: "# Runbook\nRun old.sh",
+          review: review({
+            derived_from: [
+              {
+                readable: true,
+                state: "live",
+                namespace: "team",
+                source_uri: "docs/spec.md",
+                title: "Spec",
+                revision: 2,
+              },
+              {
+                readable: true,
+                state: "revised",
+                namespace: "ops",
+                source_uri: "plan.md",
+                revision: 1,
+                revision_now: 3,
+              },
+              { readable: false, state: "live" },
+            ],
+          }),
+        }),
+      ),
+    );
+    const { container } = view();
+    expect(await screen.findByRole("heading", { name: "Publishing records it built from" })).toBeInTheDocument();
+    expect(screen.getByText("Spec · revision 2 · Current")).toBeInTheDocument();
+    expect(screen.getByText("ops/plan.md · revision 1 · Revised to 3")).toBeInTheDocument();
+    expect(screen.getByText("A source you can't read: publishing is refused")).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
   });
 

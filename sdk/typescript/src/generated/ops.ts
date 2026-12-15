@@ -6630,6 +6630,7 @@ export interface DraftReviewOut {
   clears_marks?: MarkRef[];
   after_draft_marks?: MarkRef[];
   replaces?: ReplacedByOut[];
+  derived_from?: DerivedFromOut[];
   outdates?: OpenDraftOut[];
   synced_from?: string;
   live_revision?: number;

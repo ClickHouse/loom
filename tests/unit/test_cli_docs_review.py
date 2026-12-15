@@ -254,7 +254,8 @@ def test_a_new_documents_draft_says_what_it_creates_and_replaces(
 ) -> None:
     """Fails when a draft at an address no document holds reads as an edit of revision 0:
     its listing line, the diff's header and the review lines must say it creates the
-    document and name what publishing marks replaced, one the reader cannot read too."""
+    document and name what publishing marks replaced, and one the reader cannot replace,
+    which refuses the publish."""
     new = "runbooks/deploy-v2.md"
     held = _draft(source_uri=new, base_revision=0, replaces=[URI, "knowledge:ops/old.md"])
     review = _review() | {
@@ -283,9 +284,57 @@ def test_a_new_documents_draft_says_what_it_creates_and_replaces(
     assert f"Publishing creates {new}\n" in out
     assert (
         f"Publishing marks replaced:\n  {URI}\n  knowledge:ops/old.md\n"
-        "  a document you cannot read\n"
+        "  a document you cannot replace: publishing is refused\n"
     ) in out
     assert "--- no published document\n+++ draft 3f2a9c1e (ci-bot (agent))\n" in out
+
+
+def test_the_diff_names_the_sources_publishing_records(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A draft that names sources, its text the live one: the review lines name each
+    source at the revision it names and what changed since, and one the reader cannot
+    read, which refuses the publish. Fails when a draft held for its links alone reads as
+    publishing nothing."""
+    sources = [
+        {
+            "readable": True,
+            "state": "live",
+            "namespace": "team",
+            "source_uri": "a.md",
+            "revision": 2,
+        },
+        {
+            "readable": True,
+            "state": "revised",
+            "namespace": "ops",
+            "source_uri": "b.md",
+            "revision": 1,
+            "revision_now": 3,
+        },
+        {
+            "readable": True,
+            "state": "deleted",
+            "namespace": "team",
+            "source_uri": "c.md",
+            "revision": 4,
+            "revision_now": 4,
+        },
+        {"readable": False, "state": "live"},
+    ]
+    review = _review() | {"outdates": [], "derived_from": sources}
+    read = {"found": True, "revision": 6, "content": "# Deploy\n"}
+    read |= {"draft": _draft(content="# Deploy\n", review=review)}
+    wired(ScriptedServer(knowledge_get=[read]))
+    code, out, _ = docs(capsys, "diff", DRAFT, "--uri", ADDRESS)
+    assert code == 0
+    assert (
+        "Publishing records it built from:\n"
+        "  a.md at revision 2\n"
+        "  knowledge:ops/b.md at revision 1, since revised to 3\n"
+        "  c.md at revision 4, since deleted\n"
+        "  a source you cannot read: publishing is refused\n"
+    ) in out
 
 
 def test_older_server_exits_2(

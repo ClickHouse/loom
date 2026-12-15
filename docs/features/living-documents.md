@@ -1281,7 +1281,8 @@ document at <uri> yet.` and ends `Publishing creates <uri> and marks <old> repla
 Readers find no document at the address until a person publishes the draft.
 
 A draft keeps the `derived_from` and `replaces` its write sent, and a write that builds
-on it and leaves either field out keeps the draft's. A write the live
+on it and leaves either field out keeps the draft's; `replaces: []` drops the draft's
+while the document's own `replaces` field links nothing. A write the live
 revision already holds answers `outcome: "unchanged"` with no draft, unless it sends
 `derived_from` or `replaces`: then it is held as a draft of the live text that carries
 them. A write without `expected_draft_sha256` opens one draft of a document per author
@@ -1317,10 +1318,11 @@ An agent's `ingest` over a live document fails with that refusal rather than sto
 draft, though the product requirements list an ingest's publish among the writes held as
 drafts: a draft holds text, not the original file, its extraction artifact and its
 datasets. An upsert that sends an original file (`original_bytes_b64`) is refused the
-same way, and so is a write held for review that sends `replaces: []`, which a stored
-draft cannot tell from a write that leaves the field out, or that sends `replaces` for a
-live document no write numbered (revision 0), whose draft would read as a new
-document's. A setting that would close the marks of such documents (as for
+same way, and so is a write held for review that sends `replaces: []` while it builds
+on no draft or the document's `replaces` field links others, which a stored draft cannot
+tell from a write that leaves the field out, or that sends `replaces` for a live
+document no write numbered (revision 0), whose draft would read as a new document's. A
+setting that would close the marks of such documents (as for
 [protected documents](#settings-that-would-close-marks-on-protected-documents)) answers
 403 `review_required` with no document named.
 
@@ -1424,14 +1426,15 @@ their diff; each side's author with its kind, the revision the draft builds on a
 age; and what publishing does, from `knowledge.get` with `draft_id`, whose `draft.review`
 a writer of the namespace reads:
 
-| `draft.review` field                                                         | Shown as                                                                                  |
-| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `replaces`                                                                   | **Publishing marks replaced**: each document by its title, or `A document you can't read` |
-| `clears_marks`                                                               | **Publishing clears**: the open marks the draft settled when it was made                  |
-| `after_draft_marks`                                                          | **Opened after this draft; publishing does not address it**: they stay open after publish |
-| `outdates`                                                                   | `Publishing outdates N other open drafts (<authors>)`                                     |
-| `synced_from`                                                                | the source whose next sync overwrites a published edit: fix it upstream                   |
-| `live_revision`, `published_author`, `published_author_kind`, `published_at` | the published side's revision and who published it                                        |
+| `draft.review` field                                                         | Shown as                                                                                                                                            |
+| ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `replaces`                                                                   | **Publishing marks replaced**: each document by its title, or `A document you can't replace: publishing is refused`                                 |
+| `derived_from`                                                               | **Publishing records it built from**: each source at the revision named and what changed since, or `A source you can't read: publishing is refused` |
+| `clears_marks`                                                               | **Publishing clears**: the open marks the draft settled when it was made                                                                            |
+| `after_draft_marks`                                                          | **Opened after this draft; publishing does not address it**: they stay open after publish                                                           |
+| `outdates`                                                                   | `Publishing outdates N other open drafts (<authors>)`; none when publishing writes no revision                                                      |
+| `synced_from`                                                                | the source whose next sync overwrites a published edit: fix it upstream                                                                             |
+| `live_revision`, `published_author`, `published_author_kind`, `published_at` | the published side's revision and who published it                                                                                                  |
 
 Every character that displays as nothing (zero-width, bidirectional and tag characters,
 variation selectors and fillers) in the draft, its diff and its change note is shown as

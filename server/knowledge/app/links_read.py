@@ -22,6 +22,7 @@ from typing import Literal, cast
 from server.core import ch_params
 from server.core.error_summary import error_summary
 from server.knowledge.api.models_anchors import (
+    DerivedFromIn,
     DerivedFromOut,
     DerivedIntoOut,
     ReplacedByOut,
@@ -304,6 +305,35 @@ def derived_from_out(sources: Sequence[ServedSource]) -> list[DerivedFromOut]:
     """A page's sources on the wire: the readable ones by address, then the others."""
     ordered = sorted(sources, key=lambda s: (not s.readable, s.namespace, s.source_uri))
     return [source_out(s) for s in ordered]
+
+
+async def named_sources(
+    org: str, namespace: str, sent: Sequence[DerivedFromIn]
+) -> list[DerivedFromOut]:
+    """The sources an agent's write of a page in `namespace` names (`derived_from`, which
+    an agent never names by `@me`) on the wire, as the reader may know of them: each at
+    the revision named and in the state its new link would take now (`rules.new_state`;
+    gone when nothing is at its address). One read of their heads, then the readable
+    ones' titles."""
+    if not sent:
+        return []
+    named = [(link_targets.address(org, namespace, s.namespace, s.source_uri), s) for s in sent]
+    targets = sorted({at for at, _ in named})
+    readable, held = await asyncio.gather(
+        link_targets.readable(org, targets), link_targets.heads(org, targets)
+    )
+    shown = await titles(org, sorted(readable)) if readable else {}
+    out: list[ServedSource] = []
+    for at, s in named:
+        head = held.get(at)
+        state = rules.new_state(head, s.revision) if head is not None else "gone"
+        if head is None or at not in readable:
+            out.append(ServedSource(False, state, *_UNSHOWN))
+            continue
+        now = head.revision if state != "live" else 0
+        display = rules.display(*at, namespace)
+        out.append(ServedSource(True, state, *at, display, shown.get(at, ""), s.revision, now))
+    return derived_from_out(out)
 
 
 async def derived_from(org: str, docs: Sequence[Key]) -> dict[Key, list[DerivedFromOut]]:

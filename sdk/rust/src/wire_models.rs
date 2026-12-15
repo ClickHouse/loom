@@ -4735,6 +4735,8 @@ pub struct DraftReviewOut {
     #[serde(default)]
     pub replaces: Option<Vec<ReplacedByOut>>,
     #[serde(default)]
+    pub derived_from: Option<Vec<DerivedFromOut>>,
+    #[serde(default)]
     pub outdates: Option<Vec<OpenDraftOut>>,
     #[serde(default = "default_draft_review_out_synced_from")]
     pub synced_from: String,

@@ -250,9 +250,17 @@ def _target_fields(s: SentSource, *, sha: str, state: EdgeState) -> dict[str, ob
     }
 
 
+def new_state(head: TargetHead, revision: int) -> EdgeState:
+    """The state a new link to `revision` of the document `head` heads takes: live when
+    that revision holds the live text, else deleted or revised."""
+    if head.holds_live_text(revision):
+        return "live"
+    return "deleted" if head.deleted else "revised"
+
+
 def _new_edge(s: SentSource, edge_id: str) -> LinkDiff:
     """A link the stored edges do not hold: live when the named revision holds the live
-    text, else revised (or deleted) with its part opened at once."""
+    text, else revised (or deleted) with its part opened at once (`new_state`)."""
     address = {
         "edge_id": edge_id,
         "kind": "derived_from",
@@ -261,11 +269,11 @@ def _new_edge(s: SentSource, edge_id: str) -> LinkDiff:
         "target_uri": s.target_uri,
         "target_key": s.target_key,
     }
-    if s.head.holds_live_text(s.revision):
+    state = new_state(s.head, s.revision)
+    if state == "live":
         return LinkDiff(
             (EdgeWrite(None, address | _target_fields(s, sha=s.head.content_sha256, state="live")),)
         )
-    state: Literal["deleted", "revised"] = "deleted" if s.head.deleted else "revised"
     part = _part(edge_id, state, s.revision, s.head.revision, 0)
     return LinkDiff((EdgeWrite(None, address | _target_fields(s, sha="", state=state)),), (part,))
 

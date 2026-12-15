@@ -16784,6 +16784,7 @@ class DraftReviewOut(TypedDict, total=False):
     clears_marks: NotRequired[list["MarkRef"]]
     after_draft_marks: NotRequired[list["MarkRef"]]
     replaces: NotRequired[list["ReplacedByOut"]]
+    derived_from: NotRequired[list["DerivedFromOut"]]
     outdates: NotRequired[list["OpenDraftOut"]]
     synced_from: NotRequired[str]
     live_revision: NotRequired[int]

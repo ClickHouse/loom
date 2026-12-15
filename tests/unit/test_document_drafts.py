@@ -160,21 +160,47 @@ def test_a_retry_of_the_same_proposal_is_recognised() -> None:
 
 
 @pytest.mark.parametrize(
-    ("sent", "live", "holds"),
+    ("sent", "live", "drops", "holds"),
     [
-        (None, Live(True, 3), True),
-        (["old.md"], Live(True, 3), True),
-        (["old.md"], Live(False, 0), True),
-        ([], Live(True, 3), False),
-        (["old.md"], Live(True, 0), False),
+        (None, Live(True, 3), False, True),
+        (["old.md"], Live(True, 3), False, True),
+        (["old.md"], Live(False, 0), False, True),
+        ([], Live(True, 3), False, False),
+        ([], Live(True, 3), True, True),
+        (["old.md"], Live(True, 0), True, False),
     ],
 )
 def test_a_draft_holds_the_replaces_its_row_can_tell_apart(
-    sent: list[str] | None, live: Live, holds: bool
+    sent: list[str] | None, live: Live, drops: bool, holds: bool
 ) -> None:
-    """A stored list cannot tell `[]` (end the field's links) from none sent, and an entry
-    on a draft of a document no write numbered would read as a new address's."""
-    assert drafts.holds_replaces(sent, live) is holds
+    """A stored list cannot tell `[]` (end the field's links) from none sent: it is held
+    only where it drops the draft's and ends none. An entry on a draft of a document no
+    write numbered would read as a new address's."""
+    assert drafts.holds_replaces(sent, live, drops=drops) is holds
+
+
+async def test_an_empty_replaces_drops_a_drafts_only_where_the_field_declares_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`[]` from a write that builds on a draft is held when the document's `replaces`
+    field declares no live link, which only then is read; a write that builds on no draft,
+    or a document whose field links others, refuses it. Fails when an agent cannot drop
+    what its draft replaces, or when `[]` would silently keep the field's links."""
+    from unittest.mock import AsyncMock
+
+    from server.knowledge.app import drafts as app
+    from server.knowledge.app import link_targets
+
+    declares = AsyncMock(return_value=False)
+    monkeypatch.setattr(link_targets, "declares_replaces", declares)
+    head = _head("a.md")
+    assert await app.holds_replaces("o", [], head, builds_on_draft=True)
+    declares.assert_awaited_once_with("o", ("ns", "a.md"))
+    assert not await app.holds_replaces("o", [], head, builds_on_draft=False)
+    assert await app.holds_replaces("o", ["x.md"], head, builds_on_draft=True)
+    assert declares.await_count == 1
+    declares.return_value = True
+    assert not await app.holds_replaces("o", [], head, builds_on_draft=True)
 
 
 def test_a_draft_stores_what_it_replaces_and_its_publish_sends_it_again() -> None:
@@ -772,3 +798,39 @@ def test_a_new_documents_draft_note_says_nothing_is_live_there() -> None:
     live = Head(True, 3, "f" * 64, AGENT, None, "d")
     edited = app.stored_note("a.md", app.DraftStored("draft", _row(), live, None))
     assert edited.startswith("Held as a draft for review; readers still get revision 3.")
+
+
+@pytest.mark.parametrize(
+    ("over", "head_class", "writes"),
+    [
+        # links on the live text: its publish applies them alone
+        ({"derived_from": '[{"namespace": null, "revision": 1, "source_uri": "s.md"}]'}, "", False),
+        ({"replaces": ("old.md",)}, "", False),
+        # other text, no links, or sources that make the text `derived`: a revision
+        ({"content": "# B\n", "replaces": ("old.md",)}, "", True),
+        ({}, "", True),
+        (
+            {
+                "derived_from": '[{"namespace": null, "revision": 1, "source_uri": "s.md"}]',
+                "source_class": "asserted",
+            },
+            "asserted",
+            True,
+        ),
+        # a new document's draft creates it
+        ({"base_revision": 0, "replaces": ("old.md",)}, "", True),
+    ],
+)
+async def test_only_a_draft_that_changes_the_text_or_its_class_writes_a_revision(
+    over: dict[str, Any], head_class: str, writes: bool
+) -> None:
+    """The review lists the open drafts a publish outdates only when it writes a revision:
+    a draft of the live text that carries links publishes them alone, as the write path
+    settles it. Fails when a links-only draft's review says it outdates the others."""
+    from server.knowledge.app import drafts as app
+
+    row = _row(**over)
+    head = _head("a.md").model_copy(
+        update={"revision": 3, "source_class": head_class or row.source_class}
+    )
+    assert await app._writes_revision(row, head) is writes

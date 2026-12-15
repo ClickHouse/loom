@@ -382,9 +382,9 @@ class _DraftRead:
             print_text(args, warning)
 
     def _publishing(self, args: argparse.Namespace) -> None:
-        """The document publishing creates and those it marks replaced, the marks it
-        clears and those it leaves, the drafts it outdates and the source whose next sync
-        replaces it."""
+        """The document publishing creates, those it marks replaced and the sources it
+        records, the marks it clears and those it leaves, the drafts it outdates and the
+        source whose next sync replaces it."""
         review = self.review or {}
         if creates(self.draft):
             say_text(args, "cli.review.creates", uri=self.source_uri)
@@ -392,11 +392,22 @@ class _DraftRead:
             say_text(args, "cli.review.replaces")
             for r in replaced:
                 if not r.get("readable"):
-                    say_text(args, "cli.review.replaced_unreadable")
+                    say_text(args, "cli.review.replaced_refused")
                     continue
-                ns, uri = r.get("namespace") or self.namespace, r.get("source_uri") or ""
-                name = uri if ns == self.namespace else f"{KNOWLEDGE_ADDRESS}{ns}/{uri}"
-                say_text(args, "cli.review.replaced", name=name)
+                say_text(args, "cli.review.replaced", name=self._name(r))
+        if sources := review.get("derived_from") or []:
+            say_text(args, "cli.review.sources")
+            for s in sources:
+                if not s.get("readable"):
+                    say_text(args, "cli.review.source_refused")
+                    continue
+                say_text(
+                    args,
+                    f"cli.review.source.{s['state']}",
+                    name=self._name(s),
+                    revision=s.get("revision", 0),
+                    now=s.get("revision_now", 0),
+                )
         for key, marks in (
             ("cli.review.clears", review.get("clears_marks") or []),
             ("cli.review.after_draft", review.get("after_draft_marks") or []),
@@ -415,6 +426,11 @@ class _DraftRead:
             say_text(args, "cli.review.outdates", drafts=names)
         if source := review.get("synced_from"):
             say_text(args, "cli.review.synced", source=source)
+
+    def _name(self, doc: Mapping[str, Any]) -> str:
+        """A linked document's address, with its namespace when not the draft's."""
+        ns, uri = doc.get("namespace") or self.namespace, doc.get("source_uri") or ""
+        return uri if ns == self.namespace else f"{KNOWLEDGE_ADDRESS}{ns}/{uri}"
 
 
 async def _read_draft(args: argparse.Namespace, agent: Agent, cmd: str) -> _DraftRead:

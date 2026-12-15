@@ -569,7 +569,7 @@ def _proposed(
     )
 
 
-def _settle_text(
+def settle_text(
     body: KnowledgeAddInput | _KnowledgeBulkEntry,
     head: DocumentRow | None,
     stamp: dict[str, str],
@@ -707,7 +707,8 @@ class DraftPublish:
 class PreparedText:
     """A text write as `prepare_text` leaves it for `commit_text`: everything it computes
     before its source's claim. A write judged a draft there is neither admitted nor
-    embedded (`admission` and `text` None): a draft stores text only."""
+    embedded (`admission` and `text` None): a draft stores the text and the links the
+    write sent, nothing embedded."""
 
     route: TextRoute
     # The route the review judges the write as (`document_rules.judge`): `route`, or the
@@ -791,7 +792,7 @@ async def prepare_text(
     await legal_holds.assert_tags_kept(
         body.org, body.namespace, {body.source_uri: (prior, body.tags)}
     )
-    if settled := _settle_text(body, prior, stamp, fresh_sha):
+    if settled := settle_text(body, prior, stamp, fresh_sha):
         return settled
     if verdict == "draft":
         return _prepared_draft(body, route, review_route, stamp, prior, plan, embedder, links)
@@ -857,10 +858,19 @@ async def _verdict(
         text=body.content,
     )
     if verdict.decision == "draft" and (
-        body.original_bytes_b64 or not drafts.holds_replaces(body.replaces, head)
+        body.original_bytes_b64 or not await _holds_replaces(body.org, body, head)
     ):
         raise document_rules.review_required(review_route, body.namespace)
     return verdict.decision
+
+
+async def _holds_replaces(
+    org: str, body: KnowledgeAddInput | _KnowledgeBulkEntry, head: DocumentRow | None
+) -> bool:
+    """Whether a draft over `head` can hold the `replaces` `body` sends
+    (`drafts.holds_replaces`)."""
+    on_draft = body.expected_draft_sha256 is not None
+    return await drafts.holds_replaces(org, body.replaces, head, builds_on_draft=on_draft)
 
 
 def _prepared_draft(
@@ -1006,7 +1016,7 @@ async def commit_text(
     plan, original = p.plan, p.original
     if uri in heads.moved:
         plan = _plan(head, body, p.stamp, p.fresh_sha)
-        if settled := _settle_text(body, head, p.stamp, p.fresh_sha):  # its embedding goes unused
+        if settled := settle_text(body, head, p.stamp, p.fresh_sha):  # its embedding goes unused
             return settled
         if not body.original_bytes_b64:  # the columns carried from the head, no I/O
             original = await _resolve_blob(
@@ -1190,7 +1200,7 @@ async def _rebuild(
     with own_write_reads():
         head = await documents_repo.get_one(org, ns, uri, include_superseded=True)
     verdict = await _verdict(review_route, body, stamp, head, None, links)
-    settled = _settle_text(body, head, stamp, _fresh_sha(body))
+    settled = settle_text(body, head, stamp, _fresh_sha(body))
     if settled is None or head is None:
         raise HeadMoved(uri)
     if settled.outcome != "unchanged":
@@ -2389,10 +2399,10 @@ def _settle_entry(
     same: Collection[str],
     stamp: dict[str, str],
 ) -> write_outcome.Settled | None:
-    """`_settle_text` for a bulk entry over `head`, written as `stamp`; with `replace`,
+    """`settle_text` for a bulk entry over `head`, written as `stamp`; with `replace`,
     `unchanged` is a source of `same` (`_unchanged`), guarded or not."""
     if not replace:
-        return _settle_text(entry, head, stamp)
+        return settle_text(entry, head, stamp)
     return write_outcome.settle(
         entry.expected_revision,
         write_outcome.live_of(head),
@@ -2514,7 +2524,7 @@ async def _judged(
             no = own  # the entry's own document answers first, as for a single write
         else:
             drafted = verdict.decision == "draft" and no is None
-            if drafted and not drafts.holds_replaces(e.replaces, head):
+            if drafted and not await _holds_replaces(org, e, head):
                 no = document_rules.review_required(route, ns)
             elif drafted:
                 held.add(uri)

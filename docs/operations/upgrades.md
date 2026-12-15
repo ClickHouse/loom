@@ -1519,6 +1519,16 @@ SELECT namespace, source_uri, draft_id, replaces, derived_from FROM loom.documen
 WHERE org = {org:String} AND state = 'open' AND (notEmpty(replaces) OR derived_from != '')
 ```
 
+Such a build's revision history also gives the change note and publisher of each
+published draft that applied links alone to the revision it linked, which an earlier
+write made, until the draft is deleted 30 days after its decision. These are the rows it
+misattributes:
+
+```sql
+SELECT namespace, source_uri, draft_id, published_revision FROM loom.document_drafts FINAL
+WHERE org = {org:String} AND state = 'published' AND published_revision = base_revision
+```
+
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).
 

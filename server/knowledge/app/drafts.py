@@ -153,10 +153,17 @@ def _proposed(p: Proposal | DraftRow) -> write_outcome.Proposed:
     )
 
 
-def holds_replaces(sent: Sequence[str] | None, prior: DocumentRow | None) -> bool:
+async def holds_replaces(
+    org: str, sent: Sequence[str] | None, prior: DocumentRow | None, *, builds_on_draft: bool
+) -> bool:
     """Whether a draft over `prior` can hold the `replaces` a write sent
-    (`drafts.holds_replaces`)."""
-    return drafts.holds_replaces(sent, live_of(prior))
+    (`drafts.holds_replaces`): `[]` from a write that builds on a draft drops the draft's
+    when the document's field declares no link, read only then."""
+    live = live_of(prior)
+    drops = builds_on_draft and sent is not None and not sent
+    if drops and live.exists and prior is not None:
+        drops = not await link_targets.declares_replaces(org, (prior.namespace, prior.source_uri))
+    return drafts.holds_replaces(sent, live, drops=drops)
 
 
 def holds(prior: DocumentRow | None, p: Proposal | DraftRow) -> bool:
@@ -1044,16 +1051,26 @@ async def reviewed(
 ) -> DraftReviewOut:
     """What publishing `row` does against the document's head `prior`: the live revision
     it replaces and who published that and, for an effective-open draft, what
-    `_publishing` reads and the documents it newly marks replaced (`_replaced`; nothing
-    for a draft that can no longer be published)."""
+    `_publishing` reads, the documents it newly marks replaced (`_replaced`) and the
+    sources it records the text as built from (`links_read.named_sources`); nothing for a
+    draft that can no longer be published."""
     live = live_of(prior)
     head = prior if live.exists and prior is not None else None
     is_open = drafts.effective_state(row, live) == "open"
-    clears, after, outdates = await _publishing(org, row) if is_open else ([], [], [])
+    clears, after, outdates = (
+        await _publishing(org, row, outdating=await _writes_revision(row, prior))
+        if is_open
+        else ([], [], [])
+    )
     return DraftReviewOut(
         clears_marks=clears,
         after_draft_marks=after,
         replaces=await _replaced(org, row) if is_open else [],
+        derived_from=(
+            await links_read.named_sources(org, row.namespace, _sent_sources(row) or [])
+            if is_open
+            else []
+        ),
         outdates=outdates,
         synced_from=synced_from,
         live_revision=live.revision,
@@ -1063,14 +1080,26 @@ async def reviewed(
     )
 
 
+async def _writes_revision(row: DraftRow, prior: DocumentRow | None) -> bool:
+    """Whether publishing `row` over `prior` writes a revision: any draft but one of the
+    live text, whose links alone its publish applies (`_relinks`, as the write path
+    settles it)."""
+    from server.knowledge.app import writes
+
+    if drafts.creates(row) or not drafts.carries_links(row):
+        return True
+    settled = writes.settle_text(await _body(row), prior, _author_stamp(row))
+    return settled is None or not _relinks(row, settled)
+
+
 async def _publishing(
-    org: str, row: DraftRow
+    org: str, row: DraftRow, *, outdating: bool
 ) -> tuple[list[MarkRef], list[MarkRef], list[OpenDraftOut]]:
-    """The open marks publishing `row` clears, apart from those it does not address, and
-    the document's other open drafts it outdates, each mark named by its section's address
-    in the document's sections. Read here, not taken from knowledge.get's own reads: its
-    drafts carry no size of the live text (`OpenRow.live_bytes`), and its marks are
-    missing when their read failed."""
+    """The open marks publishing `row` clears, apart from those it does not address, and,
+    when it writes a revision (`outdating`), the document's other open drafts it outdates,
+    each mark named by its section's address in the document's sections. Read here, not
+    taken from knowledge.get's own reads: its drafts carry no size of the live text
+    (`OpenRow.live_bytes`), and its marks are missing when their read failed."""
     key = (row.namespace, row.source_uri)
     marks_by, others, lookups = await asyncio.gather(
         document_marks.open_of_documents(org, [key]),
@@ -1078,7 +1107,7 @@ async def _publishing(
         section_lookups(org, [key]),
     )
     marks, lookup = marks_by.get(key, []), lookups.get(key)
-    rest = [o for o in others if o.draft_id != row.draft_id]
+    rest = [o for o in others if o.draft_id != row.draft_id] if outdating else []
     outdated = open_drafts_of(rest, marks_by, lookups, now=naive_utc_now_ms()).get(key, [])
     return (
         [ref(m, open_parts(m), lookup) for m in drafts.clears(row, marks)],
@@ -1090,17 +1119,19 @@ async def _publishing(
 async def _replaced(org: str, row: DraftRow) -> list[ReplacedByOut]:
     """The documents publishing `row` newly marks replaced (`link_targets.newly_replaced`):
     those named by the `replaces` its publish sends and by its text's frontmatter, each
-    with its title while live."""
+    with its title while live; then an unreadable one for each entry of its `replaces`
+    the reviewer cannot replace, which refuses their publish, never saying why."""
     page = (row.namespace, row.source_uri)
     declared = await link_targets.declared_of(page, row.tags, row.content)
     field = drafts.publish_replaces(row, {raw for _, raw in declared.links}) or ()
-    newly = await link_targets.newly_replaced(org, declared, field)
+    newly, refused = await link_targets.newly_replaced(org, declared, field)
     targets = [(t.namespace, t.source_uri) for t in newly]
     titles = await links_read.titles(org, targets) if targets else {}
-    return [
+    named = [
         ReplacedByOut(readable=True, namespace=ns, source_uri=uri, title=titles.get((ns, uri), ""))
         for ns, uri in targets
     ]
+    return named + [ReplacedByOut(readable=False) for _ in range(refused)]
 
 
 # ---- Expiry ----

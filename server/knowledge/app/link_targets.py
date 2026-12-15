@@ -517,17 +517,29 @@ async def _usable_targets(
     return out
 
 
-async def newly_replaced(org: str, doc: Declared, field: Sequence[str]) -> list[ResolvedTarget]:
+async def declares_replaces(org: str, doc: Address) -> bool:
+    """Whether the document `doc` holds a live replaces link its `replaces` field
+    declared."""
+    edges = await document_links.of_documents(org, [doc], kinds=_REPLACES)
+    return any(e["declared_by"] == "field" for e in edges)
+
+
+async def newly_replaced(
+    org: str, doc: Declared, field: Sequence[str]
+) -> tuple[list[ResolvedTarget], int]:
     """The documents a write of `doc` that sends `replaces` `field` would newly mark
     replaced: each one the field or the frontmatter names that its links would hold
     (`_usable_targets`), once, unless a live replaces edge of the document names it
-    already."""
+    already; and how many entries of the field they would not hold, each of which
+    refuses the write (`resolve`)."""
     sent = _bounded(Declared(doc.key, doc.tags, [("replaces", raw) for raw in field]), [])
     entries: dict[Address, _Entry] = {}
     for entry in (*sent, *_bounded(doc, [])):
         entries.setdefault(entry[2], entry)
     found = await _usable_targets(org, {doc.key: list(entries.values())})
-    return [t for t in found.get(doc.key, ()) if not t.linked]
+    usable = found.get(doc.key, [])
+    held = {(t.namespace, t.source_uri) for t in usable}
+    return [t for t in usable if not t.linked], sum(at not in held for _, _, at in sent)
 
 
 async def judged(

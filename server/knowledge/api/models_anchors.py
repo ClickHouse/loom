@@ -502,8 +502,13 @@ class DraftReviewOut(BaseModel):
     # written: publishing leaves them open.
     after_draft_marks: list[MarkRef] = Field(default_factory=list)
     # The documents publishing newly marks replaced: those the draft's `replaces` and its
-    # text's frontmatter name that the document does not replace already.
+    # text's frontmatter name that the document does not replace already. An unreadable
+    # one is an entry of `replaces` you cannot replace, which refuses your publish (422
+    # `replaces_unknown`).
     replaces: list[ReplacedByOut] = Field(default_factory=list)
+    # The sources publishing records the text as built from (the draft's `derived_from`),
+    # each at the revision it names, in the state its link would take now.
+    derived_from: list[DerivedFromOut] = Field(default_factory=list)
     # The other open drafts of the document publishing this one outdates.
     outdates: list[OpenDraftOut] = Field(default_factory=list)
     # The source the document syncs from, whose next sync replaces a published edit; ""
