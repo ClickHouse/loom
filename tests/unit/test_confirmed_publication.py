@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from server.core import pg, unconfirmed
+from server.core import pg, single_flight, unconfirmed
 from server.memory.app import pg_admission, pg_delivery
 from server.memory.app.search import pg_validation
 from server.memory.store import pg_memory, pg_publish, visibility
@@ -49,6 +49,7 @@ class _Replicas:
         self.listed = count
         self.statements = 0
         self.fails: Exception | None = None
+        self.delay = 0.0
 
     def land(self, replica: int, table: str, row: dict[str, Any], version: int = -1) -> None:
         m = unconfirmed.marker(table, row)
@@ -58,7 +59,7 @@ class _Replicas:
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         self.statements += 1
-        await asyncio.sleep(0)  # the round trip, in which other searches run
+        await asyncio.sleep(self.delay)  # the round trip, in which other searches run
         assert "clusterAllReplicas({cluster:String}" in sql and "skip_unavailable_shards" in sql
         assert "select_sequential_consistency = 0" in sql and "FINAL" not in sql
         assert "empty_result_for_aggregation_by_empty_set = 0" in sql
@@ -493,18 +494,67 @@ async def test_a_search_confirms_the_markers_its_own_wait_for_what_is_owed_left(
     assert barrier["markers"] == [] and barrier["captured"][-1] == (0, {"n": 9})
 
 
+async def _confirm_ended() -> None:
+    """Wait for the confirm of scope ("o", ["n"]) a search left running, if one is."""
+    running = single_flight._running.get(("confirm", "o", ("n",)))
+    if running is not None:
+        await asyncio.wait([running])
+
+
 async def test_an_unanswered_confirm_waits_to_the_deadline_then_answers_behind(
     replicas: _Replicas, barrier: dict[str, Any], caplog: pytest.LogCaptureFixture
 ) -> None:
     """A listed replica that does not answer keeps the markers: the 503 names the confirm
-    that got no answer rather than lag, and the wait warns once however often it asks."""
+    that got no answer rather than lag, and each failed confirm warns with its error."""
     barrier["barrier"] = pg_memory.Barrier({}, False, marked=5)
     barrier["markers"] = [_stored(5, "memory", "k", 3, 1.0)]
     replicas.fails = ConnectionError("a replica did not answer")
     with pytest.raises(pg_admission.ProjectionBehindError, match="did not answer in time"):
         await pg_validation.admit("o", ["n"], stamps=False)
+    await _confirm_ended()
     assert replicas.statements > 1 and len(barrier["markers"]) == 1
-    assert caplog.text.count("no answer to the confirm") == 1
+    assert caplog.text.count("LOOM_CH_CLUSTER lists failed") == replicas.statements
+    assert "ConnectionError" in caplog.text
+
+
+@pytest.mark.parametrize(("budget", "delay"), [(0.0, 0.0), (0.02, 0.05)], ids=["spent", "slow"])
+async def test_a_confirm_the_deadline_cuts_is_lag_and_runs_on(
+    replicas: _Replicas,
+    barrier: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
+    budget: float,
+    delay: float,
+) -> None:
+    """A search whose wait for what is owed spent its budget, or whose confirm is slower
+    than what is left, answers lag with every replica up, and warns of none; the confirm
+    runs on and deletes what every replica shows."""
+    barrier["markers"] = [_stored(5, "memory", "k", 3, 1.0)]
+    for r in (0, 1):
+        replicas.land(r, "memory", _row("k", 3))
+    replicas.delay = delay
+    deadline = time.monotonic() + budget
+    with pytest.raises(pg_admission.ProjectionBehindError, match="not on every replica yet"):
+        await pg_admission.wait_confirmed("o", ["n"], 5, {}, LISTING, deadline=deadline)
+    await _confirm_ended()
+    assert barrier["markers"] == [] and replicas.statements == 1
+    assert not [r for r in caplog.records if r.name == pg_admission.log.name]
+
+
+async def test_a_confirm_that_fails_past_the_deadline_warns_with_its_error(
+    replicas: _Replicas, barrier: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    """A replica that hangs rather than refuses: the search answers lag at its deadline,
+    and the confirm it left warns with its error once it fails."""
+    barrier["markers"] = [_stored(5, "memory", "k", 3, 1.0)]
+    replicas.delay, replicas.fails = 0.05, ConnectionError("a replica did not answer")
+    deadline = time.monotonic() + 0.02
+    with pytest.raises(pg_admission.ProjectionBehindError, match="not on every replica yet"):
+        await pg_admission.wait_confirmed("o", ["n"], 5, {}, LISTING, deadline=deadline)
+    assert "LOOM_CH_CLUSTER lists failed" not in caplog.text
+    await _confirm_ended()
+    assert len(barrier["markers"]) == 1
+    assert caplog.text.count("LOOM_CH_CLUSTER lists failed") == 1
+    assert "ConnectionError" in caplog.text
 
 
 async def test_searches_of_one_scope_share_one_confirm(
