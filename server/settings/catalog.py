@@ -7804,6 +7804,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.source.inspect": 400,
     "knowledge.source.list": 300,
     "knowledge.source.live": 8000,
+    # Two reads of the state, the plan of the items past the new cut-off (at most 200,000
+    # addresses), the decision counts of at most 5,000 of them and the preview hash in a
+    # thread; a confirm adds up to 10 keyed statements under the sources lease, the
+    # candidate records and the counts. Not measured.
+    "knowledge.source.set_retention": 5000,
     # The caller's rows and states in two reads; then, for each due source until one
     # starts a turn, the retirement read, a lease attempt, the state read under the
     # lease, and a count of the source's copies when that read shows the source is due

@@ -894,8 +894,15 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "personal.retire": ("loom.namespaces",),
     # Deactivates the namespace's sources and clears their credentials, and a crawl's
     # selected addresses, approval and registrant: configuration an admin wrote (ids,
-    # names, a filter's name fragment), no memory or document content.
-    "knowledge_sources.retire": ("loom.knowledge_sources",),
+    # names, a filter's name fragment), and each source's retention controls, pending
+    # changes (values, change ids, counts and admin subjects) and kept items (item ids,
+    # item times, reasons), deleted by the step; no memory or document content.
+    "knowledge_sources.retire": (
+        "loom.knowledge_sources",
+        "loom.knowledge_source_controls",
+        "loom.knowledge_source_changes",
+        "loom.knowledge_source_kept_items",
+    ),
     # Connection metadata and sealed credentials, no query text; removed so the source
     # cannot draft again into the erased namespace.
     "query_history_sources.delete": ("loom.query_history_sources",),

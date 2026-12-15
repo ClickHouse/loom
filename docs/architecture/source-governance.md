@@ -1,0 +1,210 @@
+# Source governance
+
+A namespace admin sets how long a source's documents live: its retention, in days after
+each item's own time (a meeting's start, a document's last change). A change that deletes
+stored documents is previewed, confirmed with the source's name, and waits one hour as a
+pending change anyone with the admin role can cancel. Once it applies, the documents past
+retention are deleted for good with the decisions mined only from them, and the source
+never fetches them again.
+
+This page covers the controls and change tables, the preview and its hash, the pending
+change, the sync gate that keeps items out before a fetch, the governance pass, the
+blocked sync state, the rolling-upgrade gate, both memory authorities and what removing a
+source does. The documents a removal leaves and how they are purged is
+[decision lineage](decision-lineage.md#purge); legal holds are
+[legal holds](legal-holds.md).
+
+## Tables
+
+| Table                         | Key                                                                 | Holds                                                                                                                                                                 |
+| ----------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `knowledge_source_controls`   | `(org, namespace, source_name)`, RMT(version)                       | a served source's retention, its scope, the explicit scope the person sent, and the source id it was written for                                                      |
+| `knowledge_source_changes`    | `(org, namespace, source_name, change_id)`, RMT(version)            | each confirmed change: its cause, state (`pending`, `cancelled`, `applied`), when it applies, the values it sets and keeps, its counts by item type, who confirmed it |
+| `knowledge_source_kept_items` | `(org, namespace, source_name, item_id)`, RMT(version), TTL 90 days | items a gdrive source fetched once, recognized as past retention and kept out, with their item time, so the next full listing does not fetch them again               |
+
+The controls are their own tables and not fields of the source's `options_json`. Every
+writer of a source row rewrites `options_json` whole, and a build a release behind would
+write back a row without fields it does not know, dropping a retention the newer build
+set. A table no older build reads cannot lose a value that way. All three tables are
+retired with the source's other rows by the erasure step `knowledge_sources.retire`.
+
+The governance pass keeps one row per governed source in `loom.code_index_state` under
+the key `knowledge_source_governance:<source name>`: when the source was last governed,
+its counts (`retention_pending`, `retention_unknown_time`), and the ids of changes whose
+candidate records are not settled yet. The prefix is not `knowledge_source:`, so no sync
+state read finds it.
+
+## Retention and its scope
+
+A source's retention reaches its items by scope. On `recording` every item is a meeting
+transcript; on `gdrive` the default scope is `discussions` (Meet transcripts) and `all`
+reaches every document; `notion` and `linear` hold no transcripts and take `all`, sent
+explicitly. Slack sources take no retention in this build. Each item's time is its own:
+a meeting's start, a page's or file's last change. A document with no item time is
+never deleted by retention and is counted as `retention_unknown_time`.
+
+The retention that deletes a source's documents first is answered as
+`effective_retention`: the source's own (counted from item time), or its namespace's or
+org's (counted from when Loom stored the copy).
+
+Only a source whose copies live in the namespace takes retention (a shared-credential
+source). A connected, crawl or worker source keeps its copies elsewhere: `set_retention`
+and an add with `retention` refuse it with `BAD_CONFIG` (`not_governable`).
+
+## Preview, confirm and the pending hour
+
+`knowledge.source.set_retention` is a partial update. A change that deletes nothing (a
+longer retention, turning it off) is in force at once and answers `previous`. A change
+that deletes stored documents takes three calls:
+
+1. A dry run answers `would_delete`: documents by item type, the mined decisions deleted
+   with them and those a person kept, the documents in scope with no item time, the held
+   documents (admins), and a `preview_sha256`.
+2. The confirm sends the source's name in `confirm` and the hash. Without the name it
+   answers `CONFIRM_REQUIRED` with the counts in `detail.would_delete`. A hash that no
+   longer matches answers `PRECONDITION_FAILED` (`preview_stale`) with fresh counts.
+3. The change waits one hour as a pending change. `cancel_pending` with its id, sent
+   alone, cancels it and answers `restored`, a sentence of what stays.
+
+The hash covers the change's values and the addresses it deletes, as of a 5-minute
+bucket. The confirm recomputes the plan for each bucket of the last hour and accepts the
+one that matches, so a confirm a few minutes after the preview is answered as the person
+saw it; one an hour later, or after documents changed, is refused with the new counts.
+The hash is never stored.
+
+While a retention change is pending, another change of that source answers
+`PRECONDITION_FAILED` (`change_pending`, with the change). A cancel of a change that
+already applied answers `change_applied`; an id the source does not hold answers
+`RESOURCE_NOT_FOUND` with `detail.reason` `change_not_found`. A change row this build
+cannot decode answers `change_unreadable` with `change_ids`; cancelling each id clears
+it.
+
+### Lease discipline
+
+Every write of controls, changes and governance rows, and of the sync state's `blocked`
+key, is made under the namespace's sources lease after a re-read, so a confirm and a
+pass never write over each other. Plans and counts are read outside the lease. Inside
+it, the confirm compares the state it planned against with a fresh read (controls,
+changes, source id) and refuses with the current counts when it moved. Statements under
+the lease are bounded: a confirm that deletes nothing takes 7, one that opens a change
+10, a cancel 7. Governance takes the source's turn lease first, then the sources lease,
+the same order a sync turn takes them.
+
+The change's candidate records (`document_removals`, one per document it deletes) are
+written after the lease. The pass applies a change only once its hour has passed, and
+deletes only documents still due on their head, so a candidate record the cancel left is
+cancelled by the next pass's settle step.
+
+## The sync gate
+
+A sync turn of a served source opens a gate before it lists: it reads the controls and
+the acting change rows, and the namespace's held set. When either cannot be read the turn
+lists nothing and the source shows `blocked` (below). With the gate open, each listed item
+is checked right after its address and before any fetch:
+
+- An item past the source's retention is kept out: never fetched, never written, none of
+  the pass bound. The turn records its id in the sync state's `kept_out` by reason, at
+  most 500 per reason and 2,000 in all; a full complete turn drops ids no longer listed.
+- `recording` and `gdrive` describe an item's type only after the fetch (a Drive export
+  may be a Meet transcript). A gdrive item under `discussions` is fetched once, recognized
+  and not written, and recorded in `knowledge_source_kept_items` with its modified time.
+  The next full listing reads those rows and skips an item whose time is unchanged; a
+  changed time fetches it again.
+
+A held document is never kept out by the gate's retention check on its own: holds defer
+deletion in the pass, which runs every removal through the document funnel.
+
+## The governance pass
+
+The `knowledge_source_governance` worker (every 15 minutes, a pass of at most 10 minutes)
+runs the sources leg first, then the release leg (what released legal holds let go).
+Sources are taken least recently governed first, and only those a deployment-wide read
+gives work: a due pending change, a source with retention whose counts are older than
+6 hours, a blocked source to check again after 14 minutes. An idle namespace costs no
+statement.
+
+For each source, under its turn lease:
+
+1. Apply the due pending changes: the controls take the change's `next` values and the
+   change becomes `applied`.
+2. Remove the documents past retention, in pages of 500, at most 1,000 per source per
+   pass, each decided on the document's head (`_still_due`) and removed through
+   `document_removals.privacy_remove`. A held document is deferred, not removed. Every
+   removal of one call shares one pass id.
+3. Settle: a change applied more than 8 days ago, or cancelled, has its candidate records
+   cancelled once and is dropped from the row's `unsettled` ids.
+4. Write the counts, and clear or set `blocked`.
+
+A source the pass cannot finish (its budget ran out) is first in the next pass. The
+pass's public counts are `removed`, `deferred`, `candidates_cancelled`, `sources` and
+`blocked`; the counters `loom.knowledge.governance.removed` and `.deferred` carry the
+source kind and the cause ([telemetry](../features/observability/telemetry.md)).
+
+### Released holds
+
+A legal hold defers a removal; when the hold is released, the worker's release leg asks
+the evaluator registered for the deferral's cause. The `("*", "retention")` evaluator
+answers `remove` for a document still past its source's retention, `cancel` for one that
+is not (retention shortened away, the source gone, the head changed), and `keep` when
+the controls or the head cannot be read.
+
+A hold's answers carry `conflicts.past_retention`: how many documents the hold keeps
+that their source's retention would delete. The dashboard and the CLI warn with it
+before a hold is placed.
+
+## Blocked sources
+
+A served source whose governed state cannot be read is `blocked`: its sync state's
+`blocked` key lists the reasons, and `sync.status` reads `blocked` with the first reason
+as `sync.reason`. Nothing is listed, fetched, written or deleted for it until the state
+reads again.
+
+| Reason                       | Cause                                                      | Remedy                                                                                                        |
+| ---------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `retention_unreadable`       | the controls row, or an acting change row, does not decode | save the retention again (an unreadable row is rewritten as "no retention"), or cancel each unreadable change |
+| `holds_unreadable`           | the namespace's legal holds could not be read              | check again (a sync request)                                                                                  |
+| `exclusion_rules_unreadable` | reserved for exclusion rules                               | —                                                                                                             |
+| `suppression_unreadable`     | reserved for the words kept out after erasures             | —                                                                                                             |
+
+A sync turn and a pass both write the reasons they checked and found, so a reason clears
+at the first turn or pass that reads the state.
+
+## Rolling upgrades and the fleet gate
+
+Migration 254 adds the three tables. A build a release behind reads neither and never
+rewrites them, so it cannot drop a retention set here, and it never fetches by them. So
+that no such build syncs an item past a retention it does not read, every write of
+source controls (`set_retention` that writes, an add with `retention`) answers
+`OVERLOADED` (`retry_after_s` 30) until every live replica runs migration 254; a dry run
+is answered. The governance worker runs on the leader only. The rule is
+[rolling upgrades](rolling-upgrades.md) rule 334.
+
+## Memory authorities
+
+Under the Postgres memory authority document lifetimes are bounded by source retention
+and namespace retention, never by table TTLs: governance removes through the document
+funnel (`knowledge_heads` first), and the purge worker finishes. The three tables and the
+governance rows stay in ClickHouse in both modes, placed with `knowledge_sources` for the
+move to Postgres ([storage authority](storage-authority.md)).
+
+## Removing a source
+
+Retiring or deactivating a source cancels its pending changes under the sources lease,
+records their ids as unsettled, and deletes the source's governance row; the candidate
+records are cancelled after the lease. A source added again under the name reads none of
+it: every row names the source id it was written for. Erasing the namespace deletes the
+three tables' rows with the source's other rows.
+
+## Every action on every surface
+
+| Action                                        | Op                                                        | MCP | Python SDK                                    | TypeScript SDK                                   | CLI                                                          | Dashboard                                                                    |
+| --------------------------------------------- | --------------------------------------------------------- | --- | --------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------ | ---------------------------------------------------------------------------- |
+| Read retention, pending changes, counts       | `knowledge.source.list`, `knowledge.source.inspect`       | yes | `agent.client.knowledge.source_inspect`       | `loom.call("knowledge.source.inspect", …)`       | `loom sources show`; `loom knowledge source list`, `inspect` | the source's row                                                             |
+| Preview, confirm, cancel                      | `knowledge.source.set_retention`                          | no  | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention`                                     | the row's **Cancel**; **Save the retention settings again** on a blocked row |
+| Set retention when adding                     | `knowledge.source.add` `retention`                        | yes | `agent.client.knowledge.source_add`           | `loom.call("knowledge.source.add", …)`           | —                                                            | —                                                                            |
+| Warn of documents a hold keeps past retention | `knowledge.legal_hold.place`, `get`, `list` (`conflicts`) | yes | `agent.client.knowledge.legal_hold_place`     | `loom.call("knowledge.legal_hold.place", …)`     | `loom holds`                                                 | the hold dialog and the hold page                                            |
+| Recently deleted past retention               | `knowledge.list` `deleted_only` (`past_retention`)        | yes | `agent.client.knowledge.list`                 | `loom.call("knowledge.list", …)`                 | `loom docs deleted`                                          | Recently deleted (Restore unavailable)                                       |
+
+`set_retention` is not served on MCP: it deletes documents for good, and only a person
+decides that, at a surface that shows the counts and asks for the source's name. An agent
+reads the retention through `knowledge.source.inspect`.

@@ -813,9 +813,11 @@ _WORKERS: tuple[_Worker, ...] = (
         600,
         behind_interval="knowledge_document_purge_behind_interval_seconds",
     ),
-    # Runs what a released legal hold let go: per namespace a page of the deferred
-    # deletions no hold covers any more. A pass that left work it could do at once is
-    # followed by the next one after the behind interval.
+    # Applies due source changes and removes documents past their source's retention,
+    # taking only the sources the deployment-wide reads give work, then runs what a
+    # released legal hold let go: per namespace a page of the deferred deletions no hold
+    # covers any more. A pass that left work it could do at once is followed by the next
+    # one after the behind interval.
     _Worker(
         "knowledge_source_governance",
         "server.knowledge.workers.source_governance",
@@ -1198,7 +1200,8 @@ ORG_FREE_WORKERS: dict[str, str] = {
         "purges documents removed for privacy, at their owner's instruction"
     ),
     "knowledge_source_governance": (
-        "runs what a released legal hold let go: deletions their writers asked for"
+        "removes documents by age at the source owner's instruction, and runs what a"
+        " released legal hold let go: deletions their writers asked for"
     ),
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",

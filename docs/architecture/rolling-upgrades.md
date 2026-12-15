@@ -6461,6 +6461,23 @@ full stop covers it.
      which folds each onto `refutes` or `tests`. A rollback leaves the `refutes` and
      `tests` edges. The mixed-version gate does not check this rule.
 
+334. **Source controls wait for the whole fleet** (migration 254,
+     `knowledge_source_controls`, `knowledge_source_changes`,
+     `knowledge_source_kept_items`): N-1 reads none of the three tables and never rewrites
+     them, so it cannot drop a retention N set: the values are not fields of the source
+     row's `options_json`, which every writer rewrites whole. Every write of source
+     controls (`knowledge.source.set_retention` that writes, and `knowledge.source.add`
+     with `retention`) answers 503 `OVERLOADED` with `retry_after_s` 30 until every live
+     replica runs migration 254 (`machines.fleet_at`), so no N-1 sync turn fetches an item
+     past a retention it does not read; a dry run is answered. N-1 names `retention` of an
+     add in `ignored_args` and has no `set_retention` route, which the SDKs and the CLI
+     report as not supported. The governance worker's sources leg runs on an N leader only;
+     the release leg's `("*", "retention")` evaluator is N's, and an N-1 leader leaves a
+     deferral of that cause waiting. A rollback leaves the tables, which N-1 never reads:
+     documents past a retention set by N stay until N runs again
+     ([source governance](source-governance.md)). The mixed-version gate does not check this
+     rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

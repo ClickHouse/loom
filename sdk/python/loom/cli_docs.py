@@ -445,6 +445,10 @@ CLI_TEXT: Mapping[str, str] = {
         "may delete this one"
     ),
     "cli.deleted.restore": "  restore: {command}",
+    "cli.deleted.past_retention": "  past {source}'s {days}-day retention",
+    "cli.deleted.not_restorable": (
+        "  not restorable: a restore would be deleted for good at {source}'s next retention pass"
+    ),
     "cli.deleted.let_in": "  let back in: {command}",
     "cli.deleted.more": "more: {command}",
 }

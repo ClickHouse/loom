@@ -375,6 +375,8 @@ def render_hold(hold: Mapping[str, Any], namespace: str) -> list[str]:
     lines.append(covers)
     if erasures := [e for e in hold.get("waiting_erasures") or [] if isinstance(e, Mapping)]:
         lines.append("Waiting erasures: " + "; ".join(_erasure_text(e) for e in erasures))
+    if hold.get("state") == "active":
+        lines += conflicts_lines(hold)
     return lines
 
 
@@ -385,6 +387,29 @@ def _erasure_text(erasure: Mapping[str, Any]) -> str:
     if turns := int(erasure.get("turns") or 0):
         text += f", {_plural(turns, 'turn')}"
     return text + ")"
+
+
+def conflicts_lines(hold: Mapping[str, Any]) -> list[str]:
+    """What the hold keeps that its source's retention would delete, as a warning; none
+    at 0, unread, or from a server that does not count it."""
+    conflicts = hold.get("conflicts")
+    past = conflicts.get("past_retention") if isinstance(conflicts, Mapping) else None
+    if not isinstance(past, int) or isinstance(past, bool) or past <= 0:
+        return []
+    if past == 1 and hold.get("documents") == 1:
+        return [
+            "This document is past its source's retention. The hold keeps it until it is "
+            "released; then it is deleted."
+        ]
+    if past == 1:
+        return [
+            "1 of these documents is past its source's retention. The hold keeps it until it "
+            "is released; then it is deleted."
+        ]
+    return [
+        f"{past} of these documents are past their source's retention. The hold keeps them "
+        "until it is released; then they are deleted."
+    ]
 
 
 def _waiting(counts: object) -> dict[str, int]:
@@ -649,7 +674,8 @@ def _render(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
         return lines
     if cmd == "place":
         if args.dry_run:
-            return [f"Would cover {_cover_line(hold)}", *_dry_run_tail(args, None)]
+            cover = [f"Would cover {_cover_line(hold)}", *conflicts_lines(hold)]
+            return [*cover, *_dry_run_tail(args, None)]
         return [
             f"Placed legal hold {_line(hold.get('hold_id'))} in {namespace}. Covers "
             f"{_plural(hold.get('documents', 0), 'document')}."
@@ -659,7 +685,7 @@ def _render(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
         return [f"{hold_label(args)} in {namespace} was released already; nothing was changed."]
     if args.dry_run:
         if cmd == "update" and not (args.remove_source or args.remove_document):
-            lines = [f"Would cover {_cover_line(hold)}"]
+            lines = [f"Would cover {_cover_line(hold)}", *conflicts_lines(hold)]
         else:
             lines = [*preview_lines(args, hold, would_run), *_list_them(args, would_run)]
         return [*lines, *_dry_run_tail(args, would_run)]

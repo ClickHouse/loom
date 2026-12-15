@@ -136,6 +136,53 @@ export interface KnowledgeSourceChannel {
   read_from: string;
 }
 
+/** Documents by item type, as a retention preview and a pending change count them. */
+export interface RetentionByType {
+  meeting_transcript?: number;
+  slack_thread?: number;
+  slack_channel_day?: number;
+  other_document?: number;
+}
+
+/** What a retention change deletes for good when it applies, counted as of `as_of`. */
+export interface WouldDelete {
+  documents: number;
+  by_type: RetentionByType;
+  decisions_deleted: number;
+  restorable: false;
+  decisions_kept: number;
+  /** False past 5,000 documents: the decision counts are then lower bounds. */
+  decisions_exact: boolean;
+  /** Counted documents under a legal hold: namespace admins only. */
+  documents_on_hold?: number | null;
+  unknown_time: number;
+  as_of: string;
+  expires_at: string;
+  preview_sha256: string;
+}
+
+/** A confirmed change that deletes a source's documents when its hour has passed.
+ *  `previous`, `next` and `confirmed_by` are answered to a namespace admin alone. */
+export interface PendingChange {
+  id: string;
+  /** retention, store_check, or rule:<rule id> (rule alone for a non-admin); a later
+   *  server may send another. */
+  cause: string;
+  deletes_at: string;
+  documents: number;
+  by_type: RetentionByType;
+  previous?: Record<string, unknown> | null;
+  next?: Record<string, unknown> | null;
+  confirmed_by?: string | null;
+}
+
+/** The retention that deletes a source's documents first. */
+export interface EffectiveRetention {
+  days: number;
+  owner: "source" | "namespace" | "org";
+  clock: "item_time" | "ingest_time";
+}
+
 export interface KnowledgeSource {
   /** Whether an active legal hold names the source, the holds that do, the source's
    *  documents any hold preserves, and per cause the deletions of its documents that wait
@@ -144,6 +191,22 @@ export interface KnowledgeSource {
   hold_ids?: string[];
   documents_on_hold?: number;
   deferred_deletions?: Record<string, number> | null;
+  /** Days after an item's own time its copy is deleted for good (0: none), and what that
+   *  reaches: "discussions" or "all", "" for a source whose copies live elsewhere. Absent
+   *  from an older server. */
+  retention_days?: number;
+  retention_scope?: string;
+  /** The retention that deletes its documents first; null for none. */
+  effective_retention?: EffectiveRetention | null;
+  /** Documents past retention not deleted yet, and documents in scope with no item time
+   *  (never deleted by retention), as of the source's last governance pass. */
+  retention_pending?: number;
+  retention_unknown_time?: number;
+  /** Confirmed changes that delete documents when their hour has passed. */
+  pending_changes?: PendingChange[];
+  /** True when Loom could not read the stored retention: the values above are then the
+   *  defaults, not what was saved. */
+  retention_unreadable?: boolean;
   name: string;
   kind: string;
   /** "shared", "connected", "crawl" or "worker"; a later build may write another, which
@@ -754,13 +817,70 @@ export function cutLine(sync: KnowledgeSourceSync, credentialMode?: string): str
   return `${what}; ${then}.`;
 }
 
-/** Why an assigned source is `blocked`, by the reason its worker subject reported. */
-const BLOCKED_LINE: Record<string, string> = {
+/** Why a source is `blocked`: for an assigned source the reason its worker subject
+ *  reported, for another what Loom could not read, so the sync stops. */
+export const BLOCKED_LINE: Record<string, string> = {
   server_off: "The connection was turned off for this agent.",
   mapping_changed:
     "The connection's tools changed or are no longer allowed: check the connection's tool policy, then approve the mapping again.",
   tool_not_allowed: "This connection is not allowed for this agent.",
+  retention_unreadable:
+    "Sync stopped: Loom couldn't read this source's retention settings, so it reads and deletes nothing.",
+  exclusion_rules_unreadable:
+    "Sync stopped: Loom couldn't read the exclusion rules, so it reads nothing that a rule might exclude.",
+  holds_unreadable: "Sync stopped: Loom couldn't read this namespace's legal holds, so it deletes nothing.",
+  suppression_unreadable:
+    "Sync stopped: Loom couldn't read the words kept out after erasures, so it writes nothing that could bring them back.",
 };
+
+/** What an admin does about a source blocked by what Loom could not read: save its
+ *  retention or its exclusion rules again, or ask for a sync once the store reads. A map,
+ *  so a reason that names an object member has no action. */
+export const BLOCKED_ACTION: ReadonlyMap<string, "retention" | "rules" | "sync"> = new Map([
+  ["retention_unreadable", "retention"],
+  ["exclusion_rules_unreadable", "rules"],
+  ["holds_unreadable", "sync"],
+  ["suppression_unreadable", "sync"],
+]);
+
+/** The pending-deletion dialog's title and buttons, which no second "Cancel" sits beside. */
+export const STOP_DELETION_TITLE = "Stop the pending deletion?";
+export const STOP_DELETION = "Stop the deletion";
+export const KEEP_PENDING = "Keep it";
+
+/** The row's retention, "Retention 30 days"; "" for none. */
+export function retentionLine(s: Pick<KnowledgeSource, "retention_days">): string {
+  const days = s.retention_days ?? 0;
+  return days > 0 ? `Retention ${days} ${days === 1 ? "day" : "days"}` : "";
+}
+
+const TYPE_NOUNS: Record<string, [string, string]> = {
+  meeting_transcript: ["meeting transcript", "meeting transcripts"],
+  slack_thread: ["Slack thread", "Slack threads"],
+  slack_channel_day: ["Slack channel day", "Slack channel days"],
+  other_document: ["document", "documents"],
+};
+
+/** "214 meeting transcripts and 3 documents": the counts of `byType` above 0; `documents`
+ *  documents when none is. */
+export function typedCounts(byType: RetentionByType | null | undefined, documents = 0): string {
+  const parts = Object.entries(byType ?? {})
+    .filter(([, n]) => typeof n === "number" && n > 0)
+    .map(([t, n]) => {
+      const [one, many] = TYPE_NOUNS[t] ?? [t, t];
+      return `${n} ${n === 1 ? one : many}`;
+    });
+  if (!parts.length) return documentsWord(documents);
+  return parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
+
+/** What stopping a pending change keeps, as the dialog's body says it. */
+export function stopDeletionBody(change: Pick<PendingChange, "cause" | "previous">): string {
+  if (change.cause === "store_check") return "Deleting what Zoom deleted stays off, and nothing is deleted.";
+  const days = change.previous?.retention_days;
+  const back = typeof days === "number" && days > 0 ? `${days} ${days === 1 ? "day" : "days"}` : "none";
+  return `Retention goes back to ${back}, and nothing is deleted.`;
+}
 
 /** Why an assigned source's turn `failed`, by the reason its worker subject reported. A
  *  map, so a reason that happens to name an object member (`toString`) has no sentence. */

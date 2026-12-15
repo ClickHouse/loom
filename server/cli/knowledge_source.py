@@ -929,9 +929,76 @@ def _slack_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _utc_minute(raw: Any) -> str:
+    """An ISO time of an answer as `2026-12-13 15:05 UTC`; as sent when it does not read."""
+    try:
+        at = datetime.fromisoformat(str(raw))
+    except ValueError:
+        return _one_line(str(raw))
+    at = at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
+    return at.strftime("%Y-%m-%d %H:%M UTC")
+
+
+def cancel_command(namespace: str, name: str, change: dict[str, Any]) -> str:
+    """The SDK CLI's `loom sources retention` command that stops a pending change; '' for
+    an exclusion rule's change, which that command does not stop."""
+    if str(change.get("cause") or "").startswith("rule"):
+        return ""
+    words = ["loom", "sources", "retention", "--namespace", namespace, "--name", name]
+    return shlex.join([*words, "--cancel-pending", str(change.get("id"))])
+
+
+def deferred_words(deferred: dict[str, Any], kind: str) -> str:
+    """`retention passed 2, matched an exclusion rule 1`: the deferred deletions by cause
+    in the words of `hold_causes.cause_words`."""
+    from server.knowledge.domain.hold_causes import cause_words
+
+    return ", ".join(
+        f"{cause_words(str(cause), kind)} {n}"
+        for cause, n in sorted(deferred.items())
+        if type(n) is int and n > 0
+    )
+
+
+def _governance_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
+    """A line for each pending deletion of a listed source, with the SDK CLI's command that
+    stops it (shown to an admin, whose answer names who confirmed it), and one for each
+    source whose deletions legal holds defer (admins). An answer without the fields, an
+    older server's, names none."""
+    lines = []
+    namespace = str(args.namespace or "")
+    for source in out.get("sources") or []:
+        if not isinstance(source, dict):
+            continue
+        name = _one_line(str(source.get("name") or ""))
+        for change in source.get("pending_changes") or []:
+            if not isinstance(change, dict):
+                continue
+            line = (
+                f"{name}: {change.get('documents', 0)} documents will be deleted at "
+                f"{_utc_minute(change.get('deletes_at'))} ({_one_line(str(change.get('id')))})."
+            )
+            stop = cancel_command(namespace, name, change) if namespace else ""
+            if change.get("confirmed_by") is not None and stop:
+                line += f" To stop the deletion: {stop}"
+            lines.append(line)
+        deferred = source.get("deferred_deletions")
+        if isinstance(deferred, dict) and (
+            total := sum(n for n in deferred.values() if type(n) is int and n > 0)
+        ):
+            words = deferred_words(deferred, str(source.get("kind") or ""))
+            lines.append(f"{name}: {total} deletions deferred by legal holds ({words})")
+    return lines
+
+
 def _cmd_list(args: argparse.Namespace) -> int:
     def notes(out: dict[str, Any]) -> list[str]:
-        return _held_lines(args, out) + _suite_held_lines(args, out) + _slack_lines(args, out)
+        return (
+            _held_lines(args, out)
+            + _suite_held_lines(args, out)
+            + _slack_lines(args, out)
+            + _governance_lines(args, out)
+        )
 
     return _call(args, "knowledge.source.list", {}, notes=notes)
 

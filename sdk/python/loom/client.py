@@ -2215,6 +2215,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.rotate", body, **options),
         )
 
+    async def source_set_retention(
+        self, body: _ops.KnowledgeSourceSetRetentionBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceSetRetentionOutput:
+        """`knowledge.source.set_retention`."""
+        return cast(
+            "_ops.KnowledgeSourceSetRetentionOutput",
+            await self._agent.call("knowledge.source.set_retention", body, **options),
+        )
+
     async def source_sync_now(
         self, body: _ops.KnowledgeSourceSyncNowBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceSyncNowOutput:

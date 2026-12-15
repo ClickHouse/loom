@@ -274,6 +274,7 @@ OpName = Literal[
     "knowledge.source.push_status",
     "knowledge.source.remove",
     "knowledge.source.rotate",
+    "knowledge.source.set_retention",
     "knowledge.source.sync_now",
     "knowledge.source.update",
     "knowledge.source.worker.claim",
@@ -806,6 +807,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.push_status",
     "knowledge.source.remove",
     "knowledge.source.rotate",
+    "knowledge.source.set_retention",
     "knowledge.source.sync_now",
     "knowledge.source.update",
     "knowledge.source.worker.claim",
@@ -3872,6 +3874,18 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         30000,
+        True,
+        False,
+    ),
+    "knowledge.source.set_retention": OpSpec(
+        "knowledge.source.set_retention",
+        "KnowledgeSourceSetRetentionInput",
+        "KnowledgeSourceSetRetentionBody",
+        "KnowledgeSourceSetRetentionOutput",
+        False,
+        "admin",
+        "experimental",
+        5000,
         True,
         False,
     ),
@@ -18204,6 +18218,7 @@ class Hold(TypedDict, total=False):
     documents: Required[int]
     deferred_deletions: NotRequired[Optional[dict[str, int]]]
     waiting_erasures: NotRequired[Optional[list["WaitingErasure"]]]
+    conflicts: NotRequired[Optional["HoldConflicts"]]
 
 
 class HoldTargetOut(TypedDict, total=False):
@@ -18223,6 +18238,8 @@ class WaitingErasure(TypedDict, total=False):
     reference: NotRequired[str]
     documents: Required[int]
     turns: NotRequired[int]
+class HoldConflicts(TypedDict, total=False):
+    past_retention: NotRequired[int]
 
 
 class HeldDocument(TypedDict, total=False):
@@ -18493,6 +18510,8 @@ class KnowledgeListEntry(TypedDict, total=False):
     decisions_restorable: NotRequired[int]
     decisions_restorable_until: NotRequired[Optional[str]]
     decisions_restorable_ids: NotRequired[list[str]]
+    past_retention: NotRequired[bool]
+    retention_days: NotRequired[int]
 
 
 class DirectoryPrefix(TypedDict, total=False):
@@ -19611,6 +19630,7 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     repo: NotRequired[str]
     members_notified: NotRequired[bool]
     backfill_days: NotRequired[Optional[int]]
+    retention: NotRequired[Optional["SourceRetentionInput"]]
     dry_run: NotRequired[bool]
 
 
@@ -19626,6 +19646,13 @@ class KnowledgeSourceCrawlSubject(TypedDict, total=False):
 
     type: Required[Literal["person", "group"]]
     email: Required[str]
+
+
+class SourceRetentionInput(TypedDict, total=False):
+    "The retention a source starts with (`knowledge.source.add`)."
+
+    retention_days: NotRequired[Optional[int]]
+    retention_scope: NotRequired[Optional[Literal["discussions", "all"]]]
 
 
 class KnowledgeSourceAddBody(TypedDict, total=False):
@@ -19646,6 +19673,7 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     repo: NotRequired[str]
     members_notified: NotRequired[bool]
     backfill_days: NotRequired[Optional[int]]
+    retention: NotRequired[Optional["SourceRetentionInput"]]
     dry_run: NotRequired[bool]
 
 
@@ -19815,6 +19843,13 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     hold_ids: NotRequired[Optional[list[str]]]
     documents_on_hold: NotRequired[Optional[int]]
     deferred_deletions: NotRequired[Optional[dict[str, int]]]
+    retention_days: NotRequired[int]
+    retention_scope: NotRequired[str]
+    effective_retention: NotRequired[Optional["EffectiveRetention"]]
+    retention_unknown_time: NotRequired[int]
+    retention_pending: NotRequired[int]
+    pending_changes: NotRequired[list["PendingChange"]]
+    retention_unreadable: NotRequired[bool]
     cascade: NotRequired["CascadeCounts"]
     decisions: NotRequired["SourceDecisions"]
 
@@ -19907,6 +19942,36 @@ class KnowledgeSourceExclusion(TypedDict, total=False):
     title: NotRequired[str]
 
 
+class EffectiveRetention(TypedDict, total=False):
+    "The retention that deletes a source's documents first."
+
+    days: Required[int]
+    owner: Required[Literal["source", "namespace", "org"]]
+    clock: Required[Literal["item_time", "ingest_time"]]
+
+
+class PendingChange(TypedDict, total=False):
+    "A confirmed change that deletes a source's documents when its hour has passed."
+
+    id: Required[str]
+    cause: Required[str]
+    deletes_at: Required[str]  # date-time as ISO-8601 text
+    documents: Required[int]
+    by_type: Required["RetentionByType"]
+    previous: NotRequired[Optional[dict[str, Any]]]
+    next: NotRequired[Optional[dict[str, Any]]]
+    confirmed_by: NotRequired[Optional[str]]
+
+
+class RetentionByType(TypedDict, total=False):
+    "Documents by item type."
+
+    meeting_transcript: NotRequired[int]
+    slack_thread: NotRequired[int]
+    slack_channel_day: NotRequired[int]
+    other_document: NotRequired[int]
+
+
 class SourceDecisions(TypedDict, total=False):
     "Decisions mined from a source's live documents, by what a removal would do."
 
@@ -19968,6 +20033,14 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     hold_ids: NotRequired[Optional[list[str]]]
     documents_on_hold: NotRequired[Optional[int]]
     deferred_deletions: NotRequired[Optional[dict[str, int]]]
+    retention_days: NotRequired[int]
+    retention_scope: NotRequired[str]
+    effective_retention: NotRequired[Optional["EffectiveRetention"]]
+    retention_unknown_time: NotRequired[int]
+    retention_pending: NotRequired[int]
+    pending_changes: NotRequired[list["PendingChange"]]
+    retention_unreadable: NotRequired[bool]
+    cascade: NotRequired[Optional["CascadeCounts"]]
 
 
 class KnowledgeSourceCopyCounts(TypedDict, total=False):
@@ -20171,6 +20244,68 @@ class KnowledgeSourceRotateOutput(TypedDict, total=False):
     name: Required[str]
     probe: NotRequired["KnowledgeSourceProbe"]
     rotated_at: NotRequired[str]
+
+
+class KnowledgeSourceSetRetentionInput(TypedDict, total=False):
+    "Set, preview or cancel one source's retention: a partial update. A change that"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    retention_days: NotRequired[Optional[int]]
+    retention_scope: NotRequired[Optional[Literal["discussions", "all"]]]
+    cancel_pending: NotRequired[str]
+    dry_run: NotRequired[bool]
+    confirm: NotRequired[str]
+    preview_sha256: NotRequired[str]
+
+
+class KnowledgeSourceSetRetentionBody(TypedDict, total=False):
+    "Set, preview or cancel one source's retention: a partial update. A change that"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    retention_days: NotRequired[Optional[int]]
+    retention_scope: NotRequired[Optional[Literal["discussions", "all"]]]
+    cancel_pending: NotRequired[str]
+    dry_run: NotRequired[bool]
+    confirm: NotRequired[str]
+    preview_sha256: NotRequired[str]
+
+
+class KnowledgeSourceSetRetentionOutput(TypedDict, total=False):
+    name: Required[str]
+    retention_days: Required[int]
+    retention_scope: Required[str]
+    effective_retention: NotRequired[Optional["EffectiveRetention"]]
+    changed: Required[bool]
+    would_delete: NotRequired[Optional["WouldDelete"]]
+    pending_change: NotRequired[Optional["PendingChange"]]
+    previous: NotRequired[Optional["RetentionValues"]]
+    restored: NotRequired[str]
+    retention_unreadable: NotRequired[bool]
+
+
+class WouldDelete(TypedDict, total=False):
+    "What a retention change deletes for good when it applies, counted as of `as_of`."
+
+    documents: Required[int]
+    by_type: Required["RetentionByType"]
+    decisions_deleted: Required[int]
+    restorable: NotRequired[Literal[False]]
+    decisions_kept: Required[int]
+    decisions_exact: NotRequired[bool]
+    documents_on_hold: NotRequired[Optional[int]]
+    unknown_time: Required[int]
+    as_of: Required[str]  # date-time as ISO-8601 text
+    expires_at: Required[str]  # date-time as ISO-8601 text
+    preview_sha256: NotRequired[str]
+
+
+class RetentionValues(TypedDict, total=False):
+    retention_days: Required[int]
+    retention_scope: Required[str]
 
 
 class KnowledgeSourceSyncNowInput(TypedDict, total=False):

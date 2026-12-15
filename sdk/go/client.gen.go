@@ -1520,6 +1520,9 @@ type DraftOut = wire.DraftOut
 // DraftReviewOut is a model used by Loom operations.
 type DraftReviewOut = wire.DraftReviewOut
 
+// EffectiveRetention is a model used by Loom operations.
+type EffectiveRetention = wire.EffectiveRetention
+
 // EntityDecideInput is the request to entity.decide.
 type EntityDecideInput = wire.EntityDecideInput
 
@@ -1804,6 +1807,9 @@ type HiddenTextTotals = wire.HiddenTextTotals
 
 // Hold is a model used by Loom operations.
 type Hold = wire.Hold
+
+// HoldConflicts is a model used by Loom operations.
+type HoldConflicts = wire.HoldConflicts
 
 // HoldTargetInput is a model used by Loom operations.
 type HoldTargetInput = wire.HoldTargetInput
@@ -2500,6 +2506,12 @@ type KnowledgeSourceRotateInput = wire.KnowledgeSourceRotateInput
 
 // KnowledgeSourceRotateOutput is the response from knowledge.source.rotate.
 type KnowledgeSourceRotateOutput = wire.KnowledgeSourceRotateOutput
+
+// KnowledgeSourceSetRetentionInput is the request to knowledge.source.set_retention.
+type KnowledgeSourceSetRetentionInput = wire.KnowledgeSourceSetRetentionInput
+
+// KnowledgeSourceSetRetentionOutput is the response from knowledge.source.set_retention.
+type KnowledgeSourceSetRetentionOutput = wire.KnowledgeSourceSetRetentionOutput
 
 // KnowledgeSourceSync is a model used by Loom operations.
 type KnowledgeSourceSync = wire.KnowledgeSourceSync
@@ -4019,6 +4031,9 @@ type PartOut = wire.PartOut
 // PathEdge is a model used by Loom operations.
 type PathEdge = wire.PathEdge
 
+// PendingChange is a model used by Loom operations.
+type PendingChange = wire.PendingChange
+
 // PendingForMeEntry is a model used by Loom operations.
 type PendingForMeEntry = wire.PendingForMeEntry
 
@@ -4441,6 +4456,12 @@ type RequirementView = wire.RequirementView
 
 // ResourceIdentity is a model used by Loom operations.
 type ResourceIdentity = wire.ResourceIdentity
+
+// RetentionByType is a model used by Loom operations.
+type RetentionByType = wire.RetentionByType
+
+// RetentionValues is a model used by Loom operations.
+type RetentionValues = wire.RetentionValues
 
 // ReviewEntry is a model used by Loom operations.
 type ReviewEntry = wire.ReviewEntry
@@ -4867,6 +4888,9 @@ type SourceJobs = wire.SourceJobs
 
 // SourceRef is a model used by Loom operations.
 type SourceRef = wire.SourceRef
+
+// SourceRetentionInput is a model used by Loom operations.
+type SourceRetentionInput = wire.SourceRetentionInput
 
 // SourceWithoutReader is a model used by Loom operations.
 type SourceWithoutReader = wire.SourceWithoutReader
@@ -5563,6 +5587,9 @@ type WorklistKind = wire.WorklistKind
 
 // WorklistNotListed is a model used by Loom operations.
 type WorklistNotListed = wire.WorklistNotListed
+
+// WouldDelete is a model used by Loom operations.
+type WouldDelete = wire.WouldDelete
 
 // WouldRun is a model used by Loom operations.
 type WouldRun = wire.WouldRun
@@ -8978,6 +9005,20 @@ func (s KnowledgeService) SourceRotate(ctx context.Context, in KnowledgeSourceRo
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceRotateOutput](s.client, ctx, "knowledge.source.rotate", in)
+}
+
+// SourceSetRetention calls knowledge.source.set_retention.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SourceSetRetention(ctx context.Context, name string, opts ...Option[KnowledgeSourceSetRetentionInput]) (*KnowledgeSourceSetRetentionOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceSetRetentionOutput](s.client, ctx, "knowledge.source.set_retention", in)
 }
 
 // SourceSyncNow calls knowledge.source.sync_now.
@@ -13230,6 +13271,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.push_status":           {idempotent: false, readOnly: false},
 	"knowledge.source.remove":                {idempotent: false, readOnly: false},
 	"knowledge.source.rotate":                {idempotent: false, readOnly: false},
+	"knowledge.source.set_retention":         {idempotent: false, readOnly: false},
 	"knowledge.source.sync_now":              {idempotent: true, readOnly: false},
 	"knowledge.source.update":                {idempotent: false, readOnly: false},
 	"knowledge.source.worker.claim":          {idempotent: false, readOnly: false},

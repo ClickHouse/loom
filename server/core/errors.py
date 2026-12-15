@@ -484,6 +484,10 @@ class PreconditionFailedError(LoomServerError):
     "preview_stale"`, a fresh `would_run`, no hash): show the new counts and preview again.
     `decision.review` answers it to a confirm whose `if_match_sha256` is not the
     decision's content: read the decision again and confirm what it says.
+    `knowledge.source.set_retention` answers it with `reason` `preview_stale` (a fresh
+    `would_delete`, no hash), `change_pending` (with `pending_change`), `change_applied`
+    or `change_unreadable` (with `change_ids`: cancel each with `cancel_pending`): show
+    the new counts to the person and preview again.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
