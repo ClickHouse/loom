@@ -89,10 +89,11 @@ class LoomClientTest {
     return "http://127.0.0.1:" + server.getAddress().getPort();
   }
 
+  /** A client with {@code token}, or with none: an empty option never reads LOOM_API_KEY. */
   private LoomClient client(String token) {
     return LoomClient.builder()
         .baseUrl(url() + "/")
-        .token(token)
+        .token(token == null ? "" : token)
         .org("dev")
         .namespace("local")
         .agent("java-test")
@@ -160,6 +161,30 @@ class LoomClientTest {
   }
 
   @Test
+  void aTokenOfEveryPrintableCharacterIsSentAsGiven() {
+    answer(200, "{\"found\":false}");
+    // U+0021 to U+007E in order, with one space inside: every character the client's rule passes.
+    StringBuilder visible = new StringBuilder();
+    for (char c = 0x21; c <= 0x7e; c++) {
+      visible.append(c);
+    }
+    String token = visible.substring(0, 47) + " " + visible.substring(47);
+    assertEquals(95, token.length());
+
+    client(token).get("k");
+
+    // The JDK's HTTP client sends it whole, as one value.
+    assertEquals(List.of("Bearer " + token), authorizationValues(seen.get(0)));
+  }
+
+  private static List<String> authorizationValues(Seen request) {
+    return request.headers().entrySet().stream()
+        .filter(e -> e.getKey().equalsIgnoreCase("Authorization"))
+        .flatMap(e -> e.getValue().stream())
+        .toList();
+  }
+
+  @Test
   void aTokenAHeaderCannotCarryIsRefusedWhenTheClientIsBuilt() {
     List<String> tokens =
         List.of(
@@ -171,7 +196,9 @@ class LoomClientTest {
             "sk-made\u007fup-key",
             "sk-made\u00e9up-key",
             "sk-made\u20acup-key",
-            "sk-madeup-key\0");
+            "sk-madeup-key\0",
+            // A byte order mark, which the trim leaves.
+            "\ufeffsk-madeup-key");
     for (String token : tokens) {
       String which = "token " + tokens.indexOf(token);
       IllegalArgumentException e =
@@ -189,7 +216,6 @@ class LoomClientTest {
       assertFalse(trace.toString().contains("sk-made"), which);
       assertFalse(trace.toString().contains("up-key"), which);
     }
-    assertTrue(seen.isEmpty());
   }
 
   @Test

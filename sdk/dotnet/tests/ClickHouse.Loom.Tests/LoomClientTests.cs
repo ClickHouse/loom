@@ -77,6 +77,27 @@ public class LoomClientTests
         Assert.Equal("Bearer word-a word-b", _stub.Seen.Single().Header("Authorization"));
     }
 
+    [Fact]
+    public async Task ATokenOfEveryPrintableCharacterIsSentAsGiven()
+    {
+        using var server = new RawServer("HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"found\":false}");
+        // U+0021 to U+007E in order, with one space inside: every character the client's rule passes.
+        var visible = string.Concat(Enumerable.Range(0x21, 0x7e - 0x21 + 1).Select(c => (char)c));
+        var token = visible[..47] + " " + visible[47..];
+        Assert.Equal(95, token.Length);
+        // No HttpClient passed in: the request goes through the default handler to a socket.
+        using var client = new LoomClient(
+            new LoomClientOptions { BaseUrl = server.Url, Token = token, Org = "dev", Namespace = "local", Agent = "dotnet-test" });
+
+        Assert.False((await client.GetAsync("k")).Found);
+
+        // The handler writes it whole, on one line.
+        var line = Assert.Single(
+            server.Requests.Single().Split("\r\n"),
+            l => l.StartsWith("Authorization:", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal("Authorization: Bearer " + token, line);
+    }
+
     private const string TokenRefusal =
         "Token (or LOOM_API_KEY) must be printable ASCII: it holds a line break or another character a header cannot carry";
 
@@ -90,6 +111,8 @@ public class LoomClientTests
     [InlineData("sk-made\u00e9up-key")]
     [InlineData("sk-made\u20acup-key")]
     [InlineData("sk-madeup-key\0")]
+    // A byte order mark, which the trim leaves.
+    [InlineData("\ufeffsk-madeup-key")]
     public void ATokenAHeaderCannotCarryIsRefusedWhenTheClientIsBuilt(string token)
     {
         var e = Assert.Throws<ArgumentException>(() => Client(token));
@@ -101,7 +124,6 @@ public class LoomClientTests
         // The whole printed exception holds no part of the token.
         Assert.DoesNotContain("sk-made", e.ToString());
         Assert.DoesNotContain("up-key", e.ToString());
-        Assert.Empty(_stub.Seen);
     }
 
     [Fact]

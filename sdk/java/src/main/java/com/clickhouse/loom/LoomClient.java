@@ -664,9 +664,8 @@ public final class LoomClient {
     /**
      * The bearer token; else {@code LOOM_API_KEY}; none for a single-user local server. Its ends
      * are trimmed with {@link String#strip()}. A token that then holds a character outside
-     * printable ASCII, such as a line break inside it, cannot be a header value: {@link #build()}
-     * throws {@link IllegalArgumentException}, whose message names the option and holds no part
-     * of the token.
+     * printable ASCII, such as a line break inside it, is refused: {@link #build()} throws {@link
+     * IllegalArgumentException}, whose message names the option and holds no part of the token.
      */
     public Builder token(String token) {
       this.token = token;
@@ -729,8 +728,9 @@ public final class LoomClient {
     }
 
     /**
-     * @throws IllegalArgumentException when the server or a part of the identity is missing, or
-     *     when the token, its ends trimmed, holds a character outside printable ASCII
+     * @throws IllegalArgumentException when the server is missing or is not a URI, a part of the
+     *     identity is missing, or the token, its ends trimmed, holds a character outside printable
+     *     ASCII
      * @throws IllegalStateException when the declaration is set and no store was given, or when
      *     a store was given and the Jackson on the class path is older than 2.16
      */

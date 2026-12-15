@@ -9,7 +9,7 @@ public sealed class LoomClientOptions
     /// <summary>
     /// The bearer token; else <c>LOOM_API_KEY</c>. Blank means none, as on a single-user local server.
     /// Its ends are trimmed with <see cref="string.Trim()"/>. A token that then holds a character
-    /// outside printable ASCII, such as a line break inside it, cannot be a header value: the
+    /// outside printable ASCII, such as a line break inside it, is refused: the
     /// <see cref="LoomClient"/> constructor throws <see cref="ArgumentException"/>, whose message
     /// names the option and holds no part of the token.
     /// </summary>
