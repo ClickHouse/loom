@@ -78,9 +78,10 @@ PURGE_DUE: Final = "purge_due"
 SIZE: Final = "size"
 SLOTS: Final = (METHOD, RESET, BUILD, PURGE, PURGE_DUE, SIZE)
 # How long the first windowed purge request of a namespace waits before the audit
-# rebuilds: every automatic purge of the window shares that one rebuild.
-# not a setting: the window, an audit period and a rebuild stay inside the 24 hours a
-# privacy removal's copies may outlive it
+# rebuilds: every automatic purge of the window shares that one rebuild. The window, an
+# audit period and a rebuild stay inside the 24 hours a privacy removal's copies may
+# outlive it.
+# not a setting: bounded by those 24 hours, as PURGE_DUE_BY is
 PURGE_WINDOW_SECONDS: Final = 43_200
 # The latest an automatic purge's window closes after its removal: the 24 hours less an
 # audit period and a rebuild. The document purge worker and the decision cascade pass
