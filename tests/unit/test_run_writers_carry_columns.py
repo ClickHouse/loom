@@ -5,7 +5,8 @@ default, so a writer that builds its row without the two columns clears them. Ea
 writer below starts from a stored row that holds both and must write them back as
 read, unless it is the writer of that column: `run.begin` of `requirements`,
 `run.complete` of `summary`, and a session brief's fill of a `summary` the run lacks or
-that briefs wrote.
+that briefs wrote. Each of those three stores its texts masked: a credential-shaped span
+as `[redacted]`, and a text a blacklist pattern of the namespace matches as ''.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from server.memory.app import blacklist_guard
 from server.tasks.api.models_run import (
     RunBeginInput,
     RunCompleteInput,
@@ -28,9 +30,13 @@ from server.tasks.store import runs as runs_store
 from tests.unit.ch_fake import RecordingCH, Rows
 from tests.unit.test_run_ledger import _run_row
 
+# No blacklist pattern matches unless a case installs one (`blacklisted`).
+pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
+
 SUMMARY = '{"done":"pinned the runner image","dropped":["a retry loop"]}'
 REQUIREMENTS = '[{"id":"R1","text":"CI is green"}]'
 STORED = {"summary": SUMMARY, "requirements": REQUIREMENTS}
+TOKEN = "ghp_" + "a" * 36
 
 
 def _store(
@@ -236,3 +242,104 @@ def test_a_brief_reads_and_fills_no_curator_row(
     ch = _store(monkeypatch, _run_row(run_id=run_id, version=7))
     assert not asyncio.run(h.fill_summary_from_brief("o", "n", run_id, ["a"], ["b"]))
     assert ch.calls == []
+
+
+@pytest.fixture
+def blacklisted(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """A namespace `n` whose blacklist matches "secret-project"; the hits noted."""
+    hits: list[str] = []
+
+    async def find_match(*, org: str, namespace: str, value: str) -> Any:
+        if namespace != "n" or "secret-project" not in value:
+            return None
+        return blacklist_guard.BlacklistPattern(
+            pattern_id="p1",
+            org=org,
+            namespace=namespace,
+            pattern="secret-project",
+            pattern_type="substring",
+            scope="namespace",
+            reason="",
+        )
+
+    async def note_hit(pattern_id: str) -> None:
+        hits.append(pattern_id)
+
+    monkeypatch.setattr(blacklist_guard, "find_match", find_match)
+    monkeypatch.setattr(blacklist_guard, "note_hit", note_hit)
+    return hits
+
+
+def test_a_begins_requirement_texts_are_stored_masked(env, blacklisted: list[str]) -> None:
+    ch, h = env
+    requirements = [
+        {"id": "R1", "text": f"rotate {TOKEN}"},
+        {"id": "R2", "text": "ship secret-project"},
+        {"id": "R3", "text": "CI is green"},
+    ]
+    _begin(h, requirements=requirements)
+    assert json.loads(_written(ch)["requirements"]) == [
+        {"id": "R1", "text": "rotate [redacted]"},
+        {"id": "R2", "text": ""},
+        {"id": "R3", "text": "CI is green"},
+    ]
+    assert blacklisted == ["p1"]
+
+
+def test_a_closes_summary_is_stored_masked(env, blacklisted: list[str]) -> None:
+    ch, h = env
+    summary = RunSummary(done=f"used {TOKEN}", dropped=["the secret-project port", "caching"])
+    _complete(h, summary=summary)
+    stored = json.loads(_written(ch)["summary"])
+    assert stored == {"done": "used [redacted]", "dropped": ["caching"]}
+    assert blacklisted == ["p1"]
+
+
+def test_a_close_whose_summary_cannot_be_checked_credits_nothing(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The summary is masked before the usage credit: a blacklist check that fails refuses
+    the close before any usage event is written, so the client's retry credits once."""
+    ch, h = env
+    credited: list[str] = []
+
+    async def unreadable(**_: Any) -> None:
+        raise RuntimeError("the blacklist could not be read")
+
+    async def credit(*_: Any, **__: Any) -> None:
+        credited.append("credited")
+
+    monkeypatch.setattr(blacklist_guard, "find_match", unreadable)
+    monkeypatch.setattr(h, "_credit_used", credit)
+    with pytest.raises(RuntimeError):
+        _complete(h, summary=RunSummary(done="split the job"), memories_used=["k1"])
+    assert credited == [] and ch.inserted("agent_runs") == []
+
+
+def test_a_blacklisted_done_alone_stores_no_summary(env, blacklisted: list[str]) -> None:
+    ch, h = env
+    _complete(h, summary=RunSummary(done="finished secret-project"))
+    assert _columns(_written(ch)) == ("", REQUIREMENTS)
+
+
+def test_a_brief_fills_its_items_masked(
+    monkeypatch: pytest.MonkeyPatch, blacklisted: list[str]
+) -> None:
+    from server.tasks.app import run as h
+
+    ch = _store(monkeypatch, _run_row(requirements=REQUIREMENTS, version=7))
+    done = [f"set {TOKEN}", "named secret-project", "fixed CI"]
+    assert asyncio.run(h.fill_summary_from_brief("o", "n", "r1", done, ["secret-project v2"]))
+    filled = json.loads(_written(ch)["summary"])
+    assert filled == {"done": "set [redacted]; fixed CI", "dropped": [], "from_brief": True}
+    assert blacklisted == ["p1", "p1"]
+
+
+def test_a_brief_whose_items_are_all_blacklisted_fills_nothing(
+    monkeypatch: pytest.MonkeyPatch, blacklisted: list[str]
+) -> None:
+    from server.tasks.app import run as h
+
+    ch = _store(monkeypatch, _run_row(requirements=REQUIREMENTS, version=7))
+    assert not asyncio.run(h.fill_summary_from_brief("o", "n", "r1", ["secret-project"], []))
+    assert ch.inserted("agent_runs") == []

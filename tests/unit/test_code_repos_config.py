@@ -58,6 +58,19 @@ def test_entries_fall_back_to_scalars(monkeypatch: pytest.MonkeyPatch) -> None:
     assert repos[1].git_branch == repos[0].git_branch
 
 
+def test_an_entry_takes_its_prefixes_as_a_json_list_or_a_string(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        settings,
+        "code_repos_json",
+        '[{"namespace": "code-a", "git_dir": "var/code_repos/a.git",'
+        '  "path_prefixes": ["server/", "sdk/"]},'
+        ' {"namespace": "code-b", "git_dir": "var/code_repos/b.git", "path_prefixes": "server/"}]',
+    )
+    assert [r.path_prefixes for r in configured_repos()] == [("server/", "sdk/"), ("server/",)]
+
+
 def test_an_entry_names_its_producer_or_leaves_it_to_the_tree(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

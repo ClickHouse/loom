@@ -64,6 +64,9 @@ export interface TypedRecord {
   recorded_at?: string | null;
   /** Set only by a query at a time: `current`, `changed` or `deleted` since. */
   since?: string | null;
+  /** Set only by a query with "About the date": `stated`, or `first_write` when the record
+   *  states no date. */
+  valid_basis?: string | null;
 }
 
 export const RECORD_LIMIT = 100;

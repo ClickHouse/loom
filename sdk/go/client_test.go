@@ -165,6 +165,25 @@ func TestSearchSendsTheQueryAndReturnsTheHits(t *testing.T) {
 	if !reflect.DeepEqual(out.Results, want) {
 		t.Errorf("results\n got: %+v\nwant: %+v", out.Results, want)
 	}
+	if out.Degraded != nil {
+		t.Errorf("degraded = %v, want nil for an answer without the key", out.Degraded)
+	}
+}
+
+func TestSearchReturnsTheDegradedNotes(t *testing.T) {
+	srv, _ := fakeServer(t, 200, `{"results":[],"degraded":["memory.search: read_your_writes_unchecked (Timeout)"]}`, nil)
+
+	out, err := newClient(srv).Search(context.Background(), "deploys", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"memory.search: read_your_writes_unchecked (Timeout)"}
+	if !reflect.DeepEqual(out.Degraded, want) {
+		t.Errorf("degraded\n got: %v\nwant: %v", out.Degraded, want)
+	}
+	if len(out.Results) != 0 {
+		t.Errorf("results = %+v, want none", out.Results)
+	}
 }
 
 func TestSearchWithoutOptionsSendsOnlyTheQuery(t *testing.T) {

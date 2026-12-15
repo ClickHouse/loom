@@ -146,6 +146,7 @@ _SECRET_FIELD = re.compile(
             r"(?:^|_)key$",
             r"(?:^|_)public_keys_json$",
             r"(?:^|_)credentials_json$",
+            r"^router_identity_lookup_keys$",
             r"^code_repos_json$",
             # Its URLs can carry a credential (`_check_rerank_endpoints`).
             r"^rerank_endpoints_json$",

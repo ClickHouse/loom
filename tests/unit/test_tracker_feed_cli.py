@@ -118,13 +118,20 @@ def test_unexpected_failure_does_not_print_secret(monkeypatch, capsys):
     assert capsys.readouterr().err == "tracker feed refused: OSError\n"
 
 
-def test_a_provider_failure_prints_its_fixed_text(monkeypatch, capsys):
-    from server.clients.github_feed import FeedProviderError
+@pytest.mark.parametrize(
+    "kind,text",
+    [
+        ("FeedProviderError", "Linear feed RateLimited"),
+        ("FeedTokenRefused", "Linear feed CredentialRefused"),
+    ],
+)
+def test_a_provider_failure_prints_its_fixed_text(monkeypatch, capsys, kind, text):
+    from server.clients import github_feed
 
-    failure = FeedProviderError("Linear feed RateLimited")
+    failure = getattr(github_feed, kind)(text)
     monkeypatch.setattr(cli, "_run", AsyncMock(side_effect=failure))
     assert cli._command(SimpleNamespace()) == 1
-    assert capsys.readouterr().err == "tracker feed refused: Linear feed RateLimited\n"
+    assert capsys.readouterr().err == f"tracker feed refused: {text}\n"
 
 
 @pytest.mark.asyncio
@@ -389,6 +396,9 @@ def test_documents_passes_its_flags_to_the_feed_and_prints_the_report(
     }
     documents = AsyncMock(return_value=report)
     monkeypatch.setattr(feed, "documents", documents)
+    # Only a sync reports how it ended.
+    run_report = AsyncMock()
+    monkeypatch.setattr(cli, "_report", run_report)
     # The command takes no application value and reads no key file.
     application = Mock()
     monkeypatch.setattr(cli, "_application", application)
@@ -404,6 +414,7 @@ def test_documents_passes_its_flags_to_the_feed_and_prints_the_report(
         record, org="team", owner_uuid="owner", repo=repo, allowed_repos=allowed, rebuild=rebuild
     )
     application.assert_not_called()
+    run_report.assert_not_awaited()
     assert capsys.readouterr().out == (
         '{"repositories": {"team/project": {"documents": 3, "rebuild_cursor": 500}}, '
         '"schema_version": 4}\n'

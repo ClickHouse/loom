@@ -63,6 +63,23 @@ vi.mock("../../api/audit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/audit")>()),
   hasAutoResolved: vi.fn(),
 }));
+// Whether upstream notes wait is shared with the sidebar's dot too: none waits.
+vi.mock("../../api/upstreamProbe", () => ({
+  readUpstreamProbe: vi.fn(async () => ({ flagged: 0, lowerBound: false, edges: false })),
+}));
+// The Upstream changes tab's list, which no other tab reads.
+vi.mock("../../api/upstream", () => ({
+  listUpstreamChanges: vi.fn(async () => ({
+    entries: [],
+    total: 0,
+    groups: 0,
+    capped: false,
+    unknownKind: false,
+    failed: null,
+  })),
+  linkEdge: vi.fn(),
+  countDependents: vi.fn(async () => 0),
+}));
 // The count of the skill drafts that wait is shared with the sidebar too: none waits.
 vi.mock("../../api/skillDrafts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/skillDrafts")>()),
@@ -99,8 +116,12 @@ vi.mock("../../api/definitions", () => ({
   allowBoth: vi.fn(),
   confirmDisagreement: vi.fn(),
 }));
-// The Curator tab's read, which no other tab makes.
-vi.mock("../../api/curator", () => ({ curatorStatus: vi.fn(async () => ({})) }));
+// The Curator tab's read, which no other tab makes, beside how many findings it asks for:
+// the module's own constant, and nothing else of it.
+vi.mock("../../api/curator", async (importOriginal) => ({
+  CURATOR_FINDINGS_MAX: (await importOriginal<typeof import("../../api/curator")>()).CURATOR_FINDINGS_MAX,
+  curatorStatus: vi.fn(async () => ({})),
+}));
 const confirmAction = vi.hoisted(() => vi.fn(async () => true));
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction }));
 // A proposal's review reads its suite checks: no suite covers the key.
@@ -121,6 +142,8 @@ vi.mock("./restates", async (importOriginal) => {
 import { NO_RESTATES, RESTATES_EVENT, restatesFrom, useRestates } from "./restates";
 import { hasAutoResolved } from "../../api/audit";
 import { countSkillDrafts } from "../../api/skillDrafts";
+import { readUpstreamProbe } from "../../api/upstreamProbe";
+import { listUpstreamChanges } from "../../api/upstream";
 import { listStewardship } from "../../api/stewardship";
 import { listSchemaChecks } from "../../api/schemaChecks";
 import { getReport, listReports, updateReport, type ReportDetail } from "../../api/reports";
@@ -1096,6 +1119,46 @@ describe("ReviewQueue", () => {
     seed("ns-b", "admin");
     await waitFor(() => selected(/Conflicts/), WAIT);
     expect(address()).toBe(QUEUE);
+  });
+
+  // Fails when the tab hides while notes wait (a count above 0, a count cut short, a count
+  // that failed) or when the address names it, or shows when none waits.
+  it.each([
+    ["notes wait", { flagged: 3, lowerBound: false, edges: true }, QUEUE, true],
+    ["the count was cut short", { flagged: 0, lowerBound: true, edges: true }, QUEUE, true],
+    ["the count failed", { flagged: null, lowerBound: false, edges: null }, QUEUE, true],
+    ["none waits", { flagged: 0, lowerBound: false, edges: true }, QUEUE, false],
+    ["the address names it", { flagged: 0, lowerBound: false, edges: false }, `${QUEUE}?tab=upstream`, true],
+  ])("shows the Upstream changes tab when %s", async (_why, probe, at, shown) => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    vi.mocked(readUpstreamProbe).mockResolvedValueOnce(probe);
+    window.history.replaceState(null, "", at);
+    seed("ns-a", "viewer");
+    render(<ReviewQueue />);
+    if (shown) {
+      expect(await screen.findByRole("tab", { name: /Upstream changes/ }, WAIT)).toBeInTheDocument();
+    } else {
+      await screen.findByRole("tab", { name: /Corrections/ }, WAIT);
+      await waitFor(() => expect(readUpstreamProbe).toHaveBeenCalled());
+      expect(screen.queryByRole("tab", { name: /Upstream changes/ })).toBeNull();
+    }
+  });
+
+  // Fails when the one-upstream view's key outlives its tab or its namespace.
+  it("drops the upstream shown alone with its tab", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    vi.mocked(readUpstreamProbe).mockResolvedValueOnce({ flagged: 2, lowerBound: false, edges: true });
+    window.history.replaceState(null, "", `${QUEUE}?tab=upstream&upstream=assumption%2Fpg`);
+    seed("ns-a", "viewer");
+    render(<ReviewQueue />);
+    await waitFor(() =>
+      expect(listUpstreamChanges).toHaveBeenCalledWith(
+        { org: ORG, namespace: "ns-a" },
+        expect.objectContaining({ upstreamKey: "assumption/pg" }),
+      ),
+    );
+    await userEvent.click(screen.getByRole("tab", { name: /Conflicts/ }));
+    expect(address()).toBe(`${QUEUE}?tab=conflicts`);
   });
 
   // Fails when a role misses the tab, the tab leaves its place between Schema checks and

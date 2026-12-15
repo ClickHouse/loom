@@ -5256,6 +5256,26 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::CollectionCreateOutput>, crate::CallFailure> {
         self.call("collection.create", &request, options).await
     }
+    /// Call `collection.document_rules_set`.
+    pub async fn collection_document_rules_set(
+        &self,
+        request: crate::CollectionDocumentRulesSetInput,
+    ) -> Result<crate::CollectionDocumentRulesSetOutput, crate::Error> {
+        self.collection_document_rules_set_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `collection.document_rules_set` with per-request options and metadata.
+    pub async fn collection_document_rules_set_with_options(
+        &self,
+        request: crate::CollectionDocumentRulesSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CollectionDocumentRulesSetOutput>, crate::CallFailure>
+    {
+        self.call("collection.document_rules_set", &request, options)
+            .await
+    }
     /// Call `collection.move`.
     pub async fn collection_move(
         &self,
@@ -6409,6 +6429,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::RunCompleteOutput>, crate::CallFailure> {
         self.call("run.complete", &request, options).await
     }
+    /// Call `run.progress`.
+    pub async fn run_progress(
+        &self,
+        request: crate::RunProgressInput,
+    ) -> Result<crate::RunProgressOutput, crate::Error> {
+        self.run_progress_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `run.progress` with per-request options and metadata.
+    pub async fn run_progress_with_options(
+        &self,
+        request: crate::RunProgressInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::RunProgressOutput>, crate::CallFailure> {
+        self.call("run.progress", &request, options).await
+    }
     /// Call `run.get`.
     pub async fn run_get(
         &self,
@@ -6426,6 +6464,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::RunGetOutput>, crate::CallFailure> {
         self.call("run.get", &request, options).await
+    }
+    /// Call `run.active`.
+    pub async fn run_active(
+        &self,
+        request: crate::RunActiveInput,
+    ) -> Result<crate::RunActiveOutput, crate::Error> {
+        self.run_active_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `run.active` with per-request options and metadata.
+    pub async fn run_active_with_options(
+        &self,
+        request: crate::RunActiveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::RunActiveOutput>, crate::CallFailure> {
+        self.call("run.active", &request, options).await
     }
     /// Call `run.reliance`.
     pub async fn run_reliance(
@@ -7309,6 +7365,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::CodeRepoRemoveOutput>, crate::CallFailure> {
         self.call("code.repo.remove", &request, options).await
+    }
+    /// Call `code.repo.remove_all`.
+    pub async fn code_repo_remove_all(
+        &self,
+        request: crate::CodeRepoRemoveAllInput,
+    ) -> Result<crate::CodeRepoRemoveAllOutput, crate::Error> {
+        self.code_repo_remove_all_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.repo.remove_all` with per-request options and metadata.
+    pub async fn code_repo_remove_all_with_options(
+        &self,
+        request: crate::CodeRepoRemoveAllInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeRepoRemoveAllOutput>, crate::CallFailure> {
+        self.call("code.repo.remove_all", &request, options).await
     }
     /// Call `code.repo.set_access`.
     pub async fn code_repo_set_access(
@@ -9104,6 +9178,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::KnowledgeCoveringOutput>, crate::CallFailure> {
         self.call("knowledge.covering", &request, options).await
+    }
+    /// Call `knowledge.draft_decide`.
+    pub async fn knowledge_draft_decide(
+        &self,
+        request: crate::KnowledgeDraftDecideInput,
+    ) -> Result<crate::KnowledgeDraftDecideOutput, crate::Error> {
+        self.knowledge_draft_decide_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.draft_decide` with per-request options and metadata.
+    pub async fn knowledge_draft_decide_with_options(
+        &self,
+        request: crate::KnowledgeDraftDecideInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeDraftDecideOutput>, crate::CallFailure> {
+        self.call("knowledge.draft_decide", &request, options).await
     }
     /// Call `memory.user_corrections.list`.
     pub async fn memory_user_corrections_list(

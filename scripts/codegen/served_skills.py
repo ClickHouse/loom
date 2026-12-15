@@ -205,11 +205,19 @@ SERVED: dict[str, dict[str, Served]] = {
                     "With\n"
                     "> `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused "
                     "with the\n"
-                    "> declarations in its span, at most twice per file per session.\n"
+                    "> declarations in its span, at most twice per file per session. A\n"
+                    "> `loom_code_rename_plan` call runs with the files your checkout changed "
+                    "since the\n"
+                    "> indexed commit added to its `changed_paths`, so the plan leaves them "
+                    "alone.\n"
                     "> `LOOM_CODE_SHUNT=off` or `git config loom.codeShunt off` turns it off.\n\n",
                     "",
                 ),
                 (" The code hook answers\n  only for files unchanged since `as_of`.", ""),
+                (
+                    " (the code hook adds the files your checkout changed as `changed_paths`)",
+                    ", and the files your checkout changed as `changed_paths`",
+                ),
             ),
         ),
     },

@@ -27,6 +27,7 @@ import uuid
 from typing import Any
 
 from loom.cli_curator import _line, _session, _session_options
+from loom.cli_output import print_notes
 from loom.errors import Locked, NotFound, PreconditionFailed
 
 OP = "memory.apply_everywhere"
@@ -262,7 +263,11 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
             status, lines = _refused(e, _line(key))
             print("\n".join(lines))
             return status
-    print(json.dumps(answer, indent=2) if args.json else "\n".join(_answered(answer, args, key)))
+    if args.json:
+        print(json.dumps(answer, indent=2))
+    else:
+        print("\n".join(_answered(answer, args, key)))
+        print_notes(answer)
     found = answer.get("applied") or answer.get("reason") == "not_scoped"
     return 0 if found else 1
 

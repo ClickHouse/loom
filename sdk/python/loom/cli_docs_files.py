@@ -1,6 +1,7 @@
 """`loom docs ls | cat | grep`: the stored documents read as files, with the stored session.
 
-  loom docs ls [<prefix>] [--in NS ...] [-l] [--json]
+  loom docs ls [<prefix>] [--tag T ... | --all-tags T ...] [--no-tag T ...] [--since DATE]
+      [--until DATE] [--order ingested|recent] [--in NS ...] [-l] [--json]
   loom docs cat <address> [--lines A:B | --lines A: | --lines A] [-n] [--json]
   loom docs grep <pattern> [<prefix> ...] [-E] [-i] [-C N] [--in NS ...] [--limit N] [--json]
 
@@ -11,6 +12,14 @@ as `path:line:text`; `grep` prints a context line as `path-line-text` and `--` b
 groups of lines that do not touch. A path may hold ':' (`https://…`): split a line at the
 first `:<digits>:`. On a terminal, a character that is not printable is shown escaped;
 piped output is the text as stored.
+
+`ls` keeps the documents that carry a tag (`--tag`: any one of them, `--all-tags`: every
+one) and leaves out those that carry a `--no-tag` tag. `--since` and `--until` keep the
+documents dated in a range; a day (`YYYY-MM-DD`) is read in UTC. A subfolder counts the
+documents that pass the filters. `--order` lists every document under the folder, at any
+depth, newest first and with no subfolder: by the time Loom wrote it (`ingested`) or by
+the document's date (`recent`). `loom call knowledge.list` reaches `include_superseded`
+and `property_equals`.
 
 `ls` exits 1 when the folder holds nothing, `cat` when the document holds no line in the
 range, `grep` when no line matched; `cat` exits 2 when the document does not exist or you
@@ -28,24 +37,29 @@ import sys
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from loom._not_applied import not_applied
 from loom.cli_docs import (
     CLI_TEXT,
     EXIT_FAILED,
     EXIT_NEGATIVE,
     EXIT_OK,
     add_command,
+    add_filter_options,
     address,
+    filter_fields,
     line,
     positive,
     refuse_not_applied,
     resolve_document,
     warn,
 )
+from loom.cli_output import notes, print_note_lines, print_notes
 from loom.errors import NotFound
 
 if TYPE_CHECKING:
     from loom.agent import Agent
 
+LIST_OP = "knowledge.list"
 LS_MAX_ENTRIES = 10_000  # entries one `ls` prints at most
 LS_PAGE = 500  # entries one listing call asks for
 CAT_PAGE_LINES = 2_000  # lines one knowledge.get range returns at most (the server's bound)
@@ -72,12 +86,26 @@ def _namespaces_option(p: argparse.ArgumentParser, what: str) -> None:
 def add_ls_parser(actions: Any, common: argparse.ArgumentParser) -> None:
     p = _command(actions, common, "ls", "list a folder: its documents and subfolders")
     p.add_argument("prefix", nargs="?", default="", help="the folder (default: the top)")
+    add_filter_options(p, "documents")
+    p.add_argument(
+        "--no-tag",
+        action="append",
+        metavar="T",
+        help="leave out the documents that carry this tag (repeatable, up to 8)",
+    )
+    p.add_argument(
+        "--order",
+        choices=("ingested", "recent"),
+        help="list every document under the folder, newest first, and no subfolder: by "
+        "write time (ingested) or by the document's date (recent)",
+    )
     _namespaces_option(p, "list")
     p.add_argument(
         "-l",
         dest="long",
         action="store_true",
-        help="add a subfolder's document count, a document's write time and title",
+        help="add a subfolder's document count, a document's write time, title, source "
+        "date and source link",
     )
 
 
@@ -143,27 +171,47 @@ def _line_range(text: str) -> tuple[int, int | None]:
     return start, end
 
 
+def _list_body(args: argparse.Namespace) -> dict[str, Any]:
+    """What every page of the listing asks: the folder and the filters, then either the
+    folder view (`delimiter`) or, with --order, every document under the folder in that
+    order: the operation refuses an order beside a delimiter."""
+    body: dict[str, Any] = {}
+    if args.prefix:
+        body["uri_prefix"] = [args.prefix]
+    if args.also:
+        body["namespaces"] = list(args.also)
+    body.update(filter_fields(args))
+    if args.no_tag:
+        body["tags_none"] = list(args.no_tag)
+    if args.order:
+        body["order"] = args.order
+    else:
+        body["delimiter"] = "/"
+    return body
+
+
 async def run_ls(args: argparse.Namespace, agent: Agent) -> int:
-    """The folder's entries in path order, its subfolders ending in '/', a page of the
-    listing at a time, up to LS_MAX_ENTRIES."""
+    """The folder's entries in path order, its subfolders ending in '/', or with --order
+    its documents in the server's order; a page of the listing at a time, up to
+    LS_MAX_ENTRIES. A page whose answer names a field the server did not apply is not
+    printed. Then, once each, what the answers say they are missing."""
+    body = _list_body(args)
     listed: dict[str, list[Mapping[str, Any]]] = {"prefixes": [], "rows": []}
+    said: list[str] = []
     entries = 0
     cursor: str | None = None
     while True:
-        answer = await agent.knowledge.list(
-            uri_prefix=[args.prefix] if args.prefix else None,
-            delimiter="/",
-            namespaces=args.also or None,
-            limit=LS_PAGE,
-            cursor=cursor,
-        )
-        page = sorted(
-            [
-                *(("prefixes", p) for p in answer.get("prefixes") or []),
-                *(("rows", r) for r in answer.get("rows") or []),
-            ],
-            key=lambda e: (e[1]["namespace"], e[1].get("prefix") or e[1]["source_uri"]),
-        )
+        sent = {**body, "limit": LS_PAGE, **({"cursor": cursor} if cursor else {})}
+        answer = await agent.call(LIST_OP, sent)
+        if names := not_applied(answer, sent):
+            return refuse_not_applied(names, what="listed")
+        said += notes(answer)
+        page = [
+            *(("prefixes", p) for p in answer.get("prefixes") or []),
+            *(("rows", r) for r in answer.get("rows") or []),
+        ]
+        if not args.order:
+            page.sort(key=lambda e: (e[1]["namespace"], e[1].get("prefix") or e[1]["source_uri"]))
         room = LS_MAX_ENTRIES - entries
         for kind, entry in page[:room]:
             listed[kind].append(entry)
@@ -178,18 +226,21 @@ async def run_ls(args: argparse.Namespace, agent: Agent) -> int:
             break
     if args.json:
         print(json.dumps(listed, indent=2, default=str))
+    print_note_lines(said)
     return EXIT_OK if entries else EXIT_NEGATIVE
 
 
 def _ls_line(entry: Mapping[str, Any], *, qualified: bool, long: bool) -> str:
     """One entry: its address (a subfolder's ends in '/'), and with `long` a subfolder's
-    document count or a document's write time and title."""
+    document count or a document's write time, title, source date and source link: always
+    five columns, one empty for what the document lacks or the server does not send."""
     name = entry.get("prefix") or entry["source_uri"]
     out = address(entry["namespace"], name, qualified=qualified)
     if long and "prefix" in entry:
         out += f"\t{entry['documents']} documents"
     elif long:
-        out += f"\t{entry.get('ingested_at', '')}\t{entry.get('title', '')}"
+        columns = ("ingested_at", "title", "source_modified_at", "source_link")
+        out = "\t".join([out, *(str(entry.get(column) or "") for column in columns)])
     return line(out)
 
 
@@ -207,25 +258,31 @@ async def run_cat(args: argparse.Namespace, agent: Agent) -> int:
         content = str(doc.get("content") or "")
         if args.json:
             print(json.dumps(doc, indent=2, default=str))
-        elif content:
-            sys.stdout.write(line(content, keep="\t\n") + ("" if content.endswith("\n") else "\n"))
+        else:
+            if content:
+                text = line(content, keep="\t\n")
+                sys.stdout.write(text + ("" if content.endswith("\n") else "\n"))
+            print_notes(doc)
         return EXIT_OK if content else EXIT_NEGATIVE
     return await _cat_lines(args, agent, source_uri)
 
 
 async def _cat_lines(args: argparse.Namespace, agent: Agent, source_uri: str) -> int:
-    """Lines A to B (B: the document's last line unless given), CAT_PAGE_LINES a call."""
+    """Lines A to B (B: the document's last line unless given), CAT_PAGE_LINES a call,
+    then once each what the pages printed as text say they are missing."""
     start, end = args.lines or (1, None)
     at, printed = start, 0
+    said: list[str] = []
     while True:
         last = at + CAT_PAGE_LINES - 1 if end is None else min(end, at + CAT_PAGE_LINES - 1)
         doc = await agent.knowledge.get(
             source_uri, lines=(at, last), include_hidden=args.include_hidden
         )
         if doc is None:
+            print_note_lines(said)
             return _no_such_document(args.address)
         if not doc.get("found"):
-            return _replaced(args, doc, namespace=agent.namespace)
+            return _replaced(args, doc, namespace=agent.namespace, said=said)
         count = int(doc.get("line_count") or 0)
         lines = _range_lines(str(doc.get("content") or ""), at, min(last, count))
         if args.json:
@@ -233,9 +290,11 @@ async def _cat_lines(args: argparse.Namespace, agent: Agent, source_uri: str) ->
             return EXIT_OK if lines else EXIT_NEGATIVE
         for k, text in enumerate(lines):
             print(f"{line(args.address)}:{at + k}:{line(text)}" if args.numbered else line(text))
+        said += notes(doc)
         printed += len(lines)
         at = last + 1
         if at > (count if end is None else min(end, count)):
+            print_note_lines(said)
             return EXIT_OK if printed else EXIT_NEGATIVE
 
 
@@ -250,10 +309,12 @@ def _no_such_document(target: str) -> int:
     return EXIT_FAILED
 
 
-def _replaced(args: argparse.Namespace, doc: Mapping[str, Any], *, namespace: str) -> int:
+def _replaced(
+    args: argparse.Namespace, doc: Mapping[str, Any], *, namespace: str, said: Sequence[str] = ()
+) -> int:
     """A deleted address a live document replaces exits as no such document: with --json
     the answer, else that document, as an address `cat` reads, when the reader may know
-    of it."""
+    of it, after what the pages before it (`said`) and this answer say they are missing."""
     if args.json:
         print(json.dumps(doc, indent=2, default=str))
         return EXIT_FAILED
@@ -264,14 +325,17 @@ def _replaced(args: argparse.Namespace, doc: Mapping[str, Any], *, namespace: st
         ns, uri = str(replacer["namespace"]), str(replacer["source_uri"])
         named = address(ns, uri, qualified=ns != namespace)
         text = CLI_TEXT["cli.files.replaced"].format(address=target, replacer=line(named))
+    print_note_lines([*said, *notes(doc)])
     print(text, file=sys.stderr)
     return EXIT_FAILED
 
 
 async def run_grep(args: argparse.Namespace, agent: Agent) -> int:
-    """Every matching line of the documents in scope, a page at a time, up to --limit."""
+    """Every matching line of the documents in scope, a page at a time, up to --limit.
+    Then, once each, what the answers say they are missing."""
     out = _GrepOutput(qualified=bool(args.also), context=args.context)
     found: list[Mapping[str, Any]] = []
+    said: list[str] = []
     scanned, cursor, stopped = 0, None, False
     while True:
         try:
@@ -293,6 +357,7 @@ async def run_grep(args: argparse.Namespace, agent: Agent) -> int:
             return refuse_not_applied(["knowledge.grep"], what="searched")
         page = answer.get("lines") or []
         found += page
+        said += notes(answer)
         scanned += int(answer.get("scanned_documents") or 0)
         if not args.json:
             for match in page:
@@ -308,6 +373,8 @@ async def run_grep(args: argparse.Namespace, agent: Agent) -> int:
         print(json.dumps(result, indent=2, default=str))
     elif stopped:
         print(CLI_TEXT["cli.files.grep_stopped"].format(n=len(found)), file=sys.stderr)
+    # The object --json prints is built here and holds neither key of an answer.
+    print_note_lines(said)
     return EXIT_OK if found else EXIT_NEGATIVE
 
 

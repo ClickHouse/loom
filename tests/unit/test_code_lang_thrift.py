@@ -7,9 +7,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from server.code.app.index.ingest_parse import LANE_UNIT_LANGS, _lane_module
 from server.code.domain.extract import lang_thrift as th
-from server.code.domain.extract.lane_units import bind_sites
+from server.code.domain.extract.lane_units import LANE_UNIT_LANGS, bind_sites, lane_module
 from server.code.domain.extract.lang_detect import detect_by_extension
 from server.code.domain.extract.name_scope import gate_name_table
 from tests.unit.code_fixtures import assert_linear
@@ -158,7 +157,7 @@ def test_unterminated_input_does_not_raise() -> None:
 def test_registered_as_a_lane() -> None:
     assert detect_by_extension("api/users.thrift") == "thrift"
     assert "thrift" in LANE_UNIT_LANGS
-    assert _lane_module("thrift") is th
+    assert lane_module("thrift") is th
     pf = th.parse_thrift("a.thrift", SRC)
     assert pf.lang == "thrift" and pf.tree is None and pf.includes == ["shared.thrift"]
 

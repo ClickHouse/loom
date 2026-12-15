@@ -21,8 +21,13 @@ _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 DISPLAY_NAME_MAX_BYTES = 200  # not a setting: a label shown in lists, not a document
 
 # What made a directory row: org.create, the backfill of an org placed before the
-# directory, the cell's configuration, or a verified self-service sign-up.
-OrgOrigin = Literal["admin", "backfill", "config", "self_service"]
+# directory, the cell's configuration, a verified self-service sign-up, or a first platform
+# sign-in under `oidc_jit_org_mode=personal` (a personal org).
+OrgOrigin = Literal["admin", "backfill", "config", "self_service", "jit"]
+# The prefix of a personal org's generated name (`u-` and 12 base32 characters): no chosen
+# name takes it, so a generated name never collides with one. An org named so before the
+# rule keeps its name.
+PERSONAL_PREFIX = "u-"
 # The states org.update writes: a create, backfill and the configuration write `active`,
 # and only org.update moves an org between the two. With a router, the release before this
 # one already refuses every state but `active` (docs/architecture/rolling-upgrades.md, rule
@@ -81,6 +86,16 @@ def refusal(name: str, taken: frozenset[str], *, reserved_ok: bool = False) -> s
         return reason
     if name in taken and not reserved_ok:
         return f"org name {name!r} is reserved"
+    return ""
+
+
+def chosen_refusal(name: str, taken: frozenset[str], *, reserved_ok: bool = False) -> str:
+    """`refusal` for a name a person or an operator chose (org.create, a self-service
+    sign-up, a newly configured org), which may not take a personal org's prefix either."""
+    if reason := refusal(name, taken, reserved_ok=reserved_ok):
+        return reason
+    if name.startswith(PERSONAL_PREFIX):
+        return f"org name {name!r} starts with {PERSONAL_PREFIX!r}, the prefix of personal orgs"
     return ""
 
 

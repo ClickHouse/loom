@@ -147,9 +147,9 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "stands down. Use Loom only when asked about upstream, naming the indexed commit.\n\n"
         ),
         Edit(
-            "indexed: work locally.",
-            "indexed: work locally, or with no checkout (a chat client) say the index\n"
-            "does not hold it.",
+            "not indexed: work locally.",
+            "not indexed: work locally,\n"
+            "or with no checkout (a chat client) say the index does not hold it.",
         ),
         Edit(
             " Follow this routing even\n"
@@ -173,6 +173,10 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             until="`git config loom.codeShunt off` turns it off.",
         ),
         Edit(" The code hook answers\n  only for files unchanged since `as_of`.", ""),
+        Edit(
+            " (the code hook adds the files your checkout changed as `changed_paths`)",
+            ", and the files your checkout changed as `changed_paths`",
+        ),
     ),
     "loom-status/SKILL.md": (
         Edit(

@@ -8,6 +8,34 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 <!-- prettier-ignore-start -->
 
+## `run.active`
+
+WHAT: The active runs (coding sessions and SDK runs) of `namespace` and the `namespaces` you name, each with its state (working, waiting_on_person, stuck or unknown), the reason and since when…
+
+`POST /v1/run.active` · MCP `loom_run_active` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `namespaces` | `list[str]` | *(computed)* | Other namespaces whose runs are listed beside `namespace`'s, at most 20 (`@me` is the end user's personal collection). |
+| `repos` | `list[str]` | *(computed)* | Only the runs in these repositories, at most 10: `host/owner/name`, a remote URL, `repo:<id>`, the 10-hex id, or an `owner/name` or code namespace the code index holds. |
+| `states` | `list[Literal['working', 'waiting_on_person', 'stuck', 'unknown', 'completed', 'failed', 'cancelled']]` | *(computed)* | Only the runs in these states; empty lists every state. |
+| `mine` | `bool` | `False` | Only the caller's own runs: those whose `actor` is one of the caller's spellings. |
+| `actors` | `list[str]` | *(computed)* | Only the runs whose `actor` is one of these principals (`human:<subject>`, `process:<subject>`), compared in any case. |
+| `clients` | `list[str]` | *(computed)* | Only the runs of these clients (`claude-code`, `codex`, `sdk-python`, ...). |
+| `task_id` | `str` | `''` | Only the runs working on this task; "" is no filter. |
+| `closed_within_seconds` | `int` | `0` | Also list the runs closed in this many seconds; 0 lists active runs only. |
+| `stuck_idle_seconds` | `int \| None` | `None` | Seconds with an open turn and no report after which a run reads `stuck` (`idle`), for this call; null reads `LOOM_RUN_STUCK_IDLE_SECONDS`. |
+| `limit` | `int` | `100` | At most this many runs. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `runs` | `list[ActiveRun]` | The runs: the caller's own first, then waiting on a person, stuck, working, unknown and closed, each by last activity, newest first; at most `limit`. |
+| `truncated` | `bool` | True when more runs match than `runs` holds: past `limit`, or past the 5,000 runs one call reads. |
+| `namespaces_read` | `list[str]` | The namespaces read: `namespace` and each of `namespaces` the caller may read. |
+| `generated_at` | `str` | When the answer was computed, ISO UTC; each run's state holds at this time. |
+
 ## `run.begin`
 
 Open a RUN — one execution of a task — BEFORE you start working on it.
@@ -33,6 +61,12 @@ Open a RUN — one execution of a task — BEFORE you start working on it.
 | `budget_usd` | `float` | `0.0` | Model spend in USD the run may reach; needs a session_id (0 = none, kept on a re-sent begin of the same run_id). |
 | `budget_seconds` | `int` | `0` | Seconds the run may take (0 = none, kept on a re-sent begin of the same run_id). |
 | `requirements` | `list[Requirement]` | *(computed)* | What the run must achieve, at most 20 `{id, text}` items with ids unique in the run (a repeated id is refused, 422). |
+| `repo` | `str` | `''` | The repository the run works in: `host/owner/name`, a remote URL, `repo:<id>`, the 10-hex id, `owner/name` or a code namespace; stored only while the run has none, as run.progress takes it. |
+| `branch` | `str` | `''` | The branch the run works on; "" keeps the stored one. |
+| `head_sha` | `str` | `''` | The commit the run's checkout is at, hex; "" keeps the stored one. |
+| `base_commit` | `str` | `''` | The commit the run's work started from, hex; "" keeps the stored one. |
+| `task_id` | `str` | `''` | The task the run works on, a Loom task id or the team's own; "" keeps the stored one. |
+| `presence` | `Literal['on', 'off'] \| None` | `None` | Whether people outside the run's namespace may see that it runs; null keeps the stored choice, and a run no begin chose for stores `off`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -109,6 +143,7 @@ Close a run opened with run.begin — call EXACTLY ONCE when the task ends.
 | `reflection` | `RunReflection \| None` | `None` | Optional process learning, written as a `reflection` memory (see RunReflection). |
 | `retain` | `Literal['', 'keep', 'demote', 'expire']` | `''` | What happens to the rows this run wrote. '' = the server default (settings.memory_run_complete_retain, `keep`). |
 | `summary` | `RunSummary \| None` | `None` | What the run did and dropped, stored on the run. |
+| `checks` | `list[CheckIn]` | *(computed)* | The checks the run ran, at most 50, stored as `run.progress` stores them. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -128,6 +163,7 @@ Close a run opened with run.begin — call EXACTLY ONCE when the task ends.
 | `retained` | `int` | Rows this run wrote that the `demote`/`expire` mode left alone (pinned, verified, …); 0 under `keep`. |
 | `demoted` | `int` | Rows whose confidence was lowered by `retain=demote`. |
 | `expiring` | `int` | Rows given an expiry by `retain=expire`. |
+| `checks_recorded` | `int` | The checks stored, one for each distinct check id the call sent. |
 
 ## `run.get`
 
@@ -157,6 +193,10 @@ Replay one run: goal, status, final response, the memories it relied on, the mem
 | `summary` | `RunSummary \| None` | What the run did and dropped, from run.complete or a session brief saved under the run; null when it has none. |
 | `requirements` | `list[RequirementView]` | The requirements run.begin stored, in the order given. |
 | `decisions` | `list[DecisionRow]` | The decisions recorded under the run's id (decision.record with its run_id), newest first, at most 50. |
+| `state` | `RunStateView \| None` | The run's live state and the state computed from it; null for an MCP session's run and a curator's, which report none, and when the read fails (`run_get: state_failed` in `degraded`). |
+| `own` | `bool` | True when the run is the caller's own: its principal is one of the caller's spellings. |
+| `checks` | `list[CheckSummaryView]` | Each check name the run reported, by name, with its newest result and streak; empty when the checks cannot be read (`run_get: checks_failed` in `degraded`). |
+| `check_runs` | `list[CheckRowView]` | The run's newest checks, at most 200, newest first. |
 
 ## `run.grade`
 
@@ -212,6 +252,39 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 | `runs` | `list[RunRow]` | Matching runs in `order_by` order (newest `started_at` first by default), projected to `fields` when given. |
 | `total` | `int \| None` | How many runs match the filters; null on a full page after the first. |
 | `coverage` | `Coverage \| None` | With `served_key`: what the receipts cover, with a `cut` gap past 1,000 runs. |
+
+## `run.progress`
+
+Record what the run reports about its live state and the checks it ran.
+
+`POST /v1/run.progress` · MCP `loom_run_progress` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `user_id` | `str` | `'-'` | The run's user and conversation, as run.begin took them (empty reads as `-`): a token narrowed to one session resolves its scope from these, and reports only on its own run. |
+| `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
+| `run_id` | `str` | required | The run to report on; it must be in this namespace. "-" names no run: a report never acts on the run an X-Loom-Run-Id header names. |
+| `doing` | `str \| None` | `None` | What the run is doing now, one sentence; null keeps the stored value, "" clears it. |
+| `turn_open` | `bool \| None` | `None` | True between a person's prompt and the agent's reply; false after it; null keeps. |
+| `waiting` | `Literal['', 'permission', 'asked_in_session'] \| None` | `None` | A prompt waiting on the person: `permission` or `asked_in_session`; "" clears; null keeps. |
+| `signal_seq` | `int \| None` | `None` | When the client took the turn and wait values above, as a number that only grows within a run (milliseconds since the epoch); a value older than the stored one is not applied. |
+| `last_action` | `str \| None` | `None` | The last action, a few words ("ran pytest"); null keeps. |
+| `repo` | `str \| None` | `None` | The repository, as run.begin takes it; stored only while the run has none. |
+| `branch` | `str \| None` | `None` | The branch the run works on now; null keeps. |
+| `head_sha` | `str \| None` | `None` | The commit the run's checkout is at now, hex; null keeps. |
+| `base_commit` | `str \| None` | `None` | The commit the run's work started from, hex; null keeps. |
+| `task_id` | `str \| None` | `None` | The task the run works on now; null keeps. |
+| `checks` | `list[CheckIn]` | *(computed)* | The checks the run ran, at most 50: stored whatever the run's status and whoever of the namespace's writers reports them (a CI job included), one for each check id. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `run_id` | `str` | The run the report named. |
+| `state_recorded` | `bool` | Whether the run's live state was written. |
+| `checks_recorded` | `int` | The checks stored, one for each distinct check id the call sent. |
+| `live_signal_at` | `str` | When the run first reported live state, ISO UTC; "" before. |
+| `skipped` | `list[str]` | The fields not applied, each "field: reason": `run is <status>`, `not the run's person`, `older signal`, `blacklisted` or `run already has a repository`. |
 
 ## `run.reliance`
 

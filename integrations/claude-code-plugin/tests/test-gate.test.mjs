@@ -1551,7 +1551,15 @@ test("only the last sentence of the person's latest prompt can rule the tests ou
 test("a decline typed after an IDE's open-file block counts, and a row with nothing typed takes none back", () => {
   const ide = "<ide_opened_file>The user opened the file /w/a.py in the IDE.</ide_opened_file>";
   const decline = "Do not run the tests.";
-  assert.equal(declinesTests([said([{ type: "text", text: ide }, { type: "text", text: decline }])]), true);
+  assert.equal(
+    declinesTests([
+      said([
+        { type: "text", text: ide },
+        { type: "text", text: decline },
+      ]),
+    ]),
+    true,
+  );
   assert.equal(declinesTests([said(`${ide}\n${decline}`)]), true);
   // A shell line typed at the prompt, its output and a background task's notice are not prompts.
   const notice =

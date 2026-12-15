@@ -73,7 +73,9 @@ resolved on the revision its change published; one that stays open holds the pla
 dismissing the report itself. A plan whose target or cited document changed since it was
 written is refused as stale; a refused change is tried again by the same command.
 
-`--json` prints the operation's answer.
+`--json` prints the operation's answer. Without it, what the answer says the server did
+not apply or could not read is printed on standard error, after the text; `show` and
+`accept` print it before they say that no correction has the id.
 
 Exit 0 when a listing ends, also an empty one, when `show` printed a correction, when a
 run without `--apply` printed what it would send, when a correction was cancelled and
@@ -94,6 +96,7 @@ from typing import Any
 
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _session, _session_options
+from loom.cli_output import print_notes
 from loom.cli_proposals import _age
 
 LIST_OP = "knowledge.corrections.list"
@@ -460,6 +463,8 @@ def _list(args: argparse.Namespace, base_url: str | None) -> int:
     body = {name: value for name, value in fields.items() if value is not None}
     answer = asyncio.run(_call(args, base_url, LIST_OP, body))
     print(json.dumps(answer, indent=2, default=str) if args.json else render_list(answer))
+    if not args.json:
+        print_notes(answer)
     return 0
 
 
@@ -467,9 +472,12 @@ def _show(args: argparse.Namespace, base_url: str | None) -> int:
     answer = asyncio.run(_call(args, base_url, GET_OP, {"correction_id": args.correction_id}))
     correction = answer.get("correction")
     if not answer.get("found") or not isinstance(correction, Mapping):
+        print_notes(answer)
         print("loom corrections show: no correction you can read has this id", file=sys.stderr)
         return 1
     print(json.dumps(answer, indent=2, default=str) if args.json else render_show(correction))
+    if not args.json:
+        print_notes(answer)
     return 0
 
 
@@ -489,13 +497,15 @@ def _cancel(args: argparse.Namespace, base_url: str | None) -> int:
     correction = answer.get("correction") or {}
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
-    elif correction.get("plan_state") == "rejected":
+        return 0
+    if correction.get("plan_state") == "rejected":
         print(f"rejected: {_line(correction.get('correction_id'))}")
     else:
         print(
             f"{_line(correction.get('state'))}: {_line(correction.get('correction_id'))}"
             f" ({_line(correction.get('reason') or '-')})"
         )
+    print_notes(answer)
     return 0
 
 
@@ -582,6 +592,7 @@ def _accept(args: argparse.Namespace, base_url: str | None) -> int:
         answer = asyncio.run(_call(args, base_url, GET_OP, {"correction_id": args.correction_id}))
         correction = answer.get("correction")
         if not answer.get("found") or not isinstance(correction, Mapping):
+            print_notes(answer)
             print(
                 "loom corrections accept: no correction you can read has this id", file=sys.stderr
             )
@@ -592,10 +603,13 @@ def _accept(args: argparse.Namespace, base_url: str | None) -> int:
             print(APPLY_HINT, file=sys.stderr)
         else:
             print(render_would_accept(correction, args.sha256))
+            print_notes(answer)
         return 0
     body = {"correction_id": args.correction_id, "approved_sha256": args.sha256}
     answer = asyncio.run(_call(args, base_url, APPLY_OP, body))
     print(json.dumps(answer, indent=2, default=str) if args.json else render_accepted(answer))
+    if not args.json:
+        print_notes(answer)
     correction = answer.get("correction") or {}
     return 0 if correction.get("plan_state") == "applied" else 1
 

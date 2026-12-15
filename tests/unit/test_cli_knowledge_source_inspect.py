@@ -289,8 +289,7 @@ def test_what_the_answer_is_missing_goes_to_standard_error(
     """Fails when a field the server did not apply or a note of a partial read prints
     among the answer's own lines, is not on standard error after the held retirement, is
     worded otherwise than the SDK package's commands word it, can break its line, or is
-    printed beside the JSON, or when the server's guess for a field prints on either
-    stream."""
+    printed beside the JSON, or when the server's guess for a field is left out."""
     from loom.cli_output import notes
 
     transport = ("ignored_args", "did_you_mean", "degraded")
@@ -308,14 +307,16 @@ def test_what_the_answer_is_missing_goes_to_standard_error(
     assert printed.err.splitlines()[len(waiting) :] == notes(answer | missing)
 
     guessed = {"ignored_args": ["nam"], "did_you_mean": {"nam": "name"}}
-    _answers(monkeypatch, 200, answer | guessed | {"degraded": ["titles:\ncut"]})
+    guessed |= {"degraded": ["titles:\ncut"]}
+    _answers(monkeypatch, 200, answer | guessed)
     assert _run(argv) == 0
     printed = capsys.readouterr()
     assert not any(line.startswith(transport) for line in printed.out.splitlines())
     assert printed.err.splitlines()[len(waiting) :] == [
-        "not applied by the server: nam",
-        "degraded: titles: cut",
+        "not applied by the server: nam (did you mean name?)",
+        "degraded: titles:\\ncut",
     ]
+    assert printed.err.splitlines()[len(waiting) :] == notes(answer | guessed)
 
     _answers(monkeypatch, 200, answer | missing)
     assert _run([*argv, "--json"]) == 0
@@ -630,3 +631,25 @@ def test_both_commands_need_a_name_and_a_namespace(
 def test_the_documents_bound_is_the_stores() -> None:
     """Fails when the op answers another number of documents than the command says."""
     assert inspect_cli.DOCUMENTS_ANSWERED == DOCUMENTS_LIMIT
+
+
+def test_a_slack_source_prints_its_channels_and_its_window(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server.knowledge.api.models_sources import KnowledgeSourceChannel
+
+    read_from = "2026-12-13T10:00:00+00:00"
+    channels = [
+        KnowledgeSourceChannel(id="C0123ABCD", name="design", read_from=read_from),
+        KnowledgeSourceChannel(
+            id="C0123ABCE", name="", status="channel_private", read_from=read_from
+        ),
+    ]
+    lines = _shown(monkeypatch, capsys, _plain(kind="slack", channels=channels, backfill_days=30))
+    assert "backfill_days: 30" in lines
+    at = lines.index("channels: 2")
+    assert lines[at + 1 : at + 3] == [
+        f"  C0123ABCD\tdesign\tok\t{read_from}",
+        f"  C0123ABCE\t\tchannel_private\t{read_from}",
+    ]
+    assert not any(line.startswith("channels:") for line in _shown(monkeypatch, capsys, _plain()))

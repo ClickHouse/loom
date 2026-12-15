@@ -464,6 +464,22 @@ def test_operation_policies_cover_registry_and_distinguish_filters() -> None:
         assert all(f'"{field}"' in line for field in expected)
 
 
+def test_session_content_table_matches_every_registered_operation(monkeypatch) -> None:
+    # Fails when the generated table and the registry's session_content marks differ:
+    # the Rust client would then send an op on its own that the session rule stops, or
+    # refuse one the rule lets through. It reads the emitted table, so a build that
+    # drops the constant fails here too.
+    from server.operations.registry import ALL_OPERATIONS
+
+    monkeypatch.setattr(gen, "rustfmt", lambda text: text)
+    table = gen.build().split("pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[", 1)[1]
+    names = re.findall(r'"([^"]+)",', table.split("];", 1)[0])
+    marked = {op.name for op in ALL_OPERATIONS if op.session_content}
+    assert marked
+    assert len(names) == len(set(names))
+    assert set(names) == marked
+
+
 def test_digest_session_is_a_filter_and_decision_run_is_authorship() -> None:
     facts = gen.operation_facts()
     digest = next(line for line in facts.splitlines() if line.startswith('("memory.digests",'))

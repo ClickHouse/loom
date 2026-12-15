@@ -39,6 +39,10 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "knowledge.corrections.apply",
         # A person undoes their own import from the CLI; an agent never removes imported history.
         "conversation.undo_import",
+        # A decision on a document draft is a person's, made outside the chat.
+        "knowledge.draft_decide",
+        # A collection's document rules hold agents' writes: a person sets them.
+        "collection.document_rules_set",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",
@@ -153,6 +157,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "code.repo.add_branch",
         # Nor does an MCP tool change who may read an index.
         "code.repo.set_access",
+        # Nor retire a whole repository in one call: a person does that in the dashboard.
+        "code.repo.remove_all",
         # Group edits are a maintainer's action with loom repo-group; code.repo_group.list
         # stays callable by name.
         "code.repo_group.set",
@@ -317,6 +323,8 @@ _MCP_TASK_OPS: frozenset[str] = frozenset(
         "task.list",
         "task.get",
         "inbox.list",
+        # An orchestrator polls the state of the runs it started.
+        "run.active",
     }
 )
 

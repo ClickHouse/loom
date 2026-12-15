@@ -4534,7 +4534,9 @@
                 "include",
                 "credential_file",
                 "dry_run",
-                "no_mining"
+                "no_mining",
+                "backfill_days",
+                "members_notified"
                ]
               }
              ],
@@ -4659,7 +4661,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "gdrive, notion or linear",
+               "help": "The source kind: gdrive, linear, notion, recording or slack",
                "metavar": null
               },
               {
@@ -4719,7 +4721,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "The file holding the source's read-only credential; - reads it from stdin",
+               "help": "The file holding the source's read-only credential (slack: the app's xoxb- bot token, bare or as JSON); - reads it from stdin",
                "metavar": null
               },
               {
@@ -4750,6 +4752,36 @@
                "type": null,
                "required": false,
                "help": "Do not mine decisions from this source's documents.",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--backfill-days"
+               ],
+               "dest": "backfill_days",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "slack: how many days before each channel is added its threads are also read, 0-365 (default 30); fixed once the source is added",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--members-notified"
+               ],
+               "dest": "members_notified",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "slack: say you posted the notice in each channel added; a dry run, or a call without it, prints the notice and writes nothing",
                "metavar": null
               }
              ]
@@ -4790,7 +4822,8 @@
                 "mining",
                 "mining",
                 "paused",
-                "paused"
+                "paused",
+                "members_notified"
                ]
               }
              ],
@@ -5051,6 +5084,21 @@
                "type": null,
                "required": false,
                "help": "Resume a paused worker source. Given alone.",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--members-notified"
+               ],
+               "dest": "members_notified",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "slack: say you posted the notice in each channel added; a dry run, or a call without it, prints the notice and writes nothing",
                "metavar": null
               }
              ]
@@ -14306,7 +14354,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": "The holder the lock names (`holder` in loom._migration_lock, name = 'provider_configuration')",
+           "help": "The holder the lock names (lease `provider_configuration`, as the boot or `loom migrate` that waits on it prints)",
            "metavar": null
           }
          ]
@@ -14320,6 +14368,195 @@
          "dest": "clear",
          "help": "Free the provider configuration lock of a holder whose process stopped (refused while it renews, heartbeats or has a query running).",
          "metavar": "clear"
+        }
+       ]
+      }
+     ]
+    },
+    "deliveries": {
+     "prog": "loom deliveries",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "deliveries_cmd"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "deliveries_cmd",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": null,
+       "subcommands": {
+        "release": {
+         "prog": "loom deliveries release",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "dry_run": true,
+          "apply_gated": true,
+          "func": "server.cli.deliveries:_cmd_release"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "org",
+            "namespace",
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "only this org's",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "only this namespace's (with --org)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreFalseAction",
+           "default": true,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "make them due again (default: dry run)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": true,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "report what --apply would write, write nothing (the default)",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "release": "loom deliveries release"
+       },
+       "choices_help": [
+        {
+         "dest": "release",
+         "help": "Make parked deliveries due again with their attempts at 0, once what refused them is fixed. Leaves out those loom reconcile holds and those whose payload was cleared. Dry run by default.",
+         "metavar": "release"
         }
        ]
       }
@@ -15982,7 +16219,8 @@
         "namespace",
         "format",
         "output",
-        "all"
+        "all",
+        "no_identity"
        ]
       }
      ],
@@ -16080,6 +16318,21 @@
        "type": null,
        "required": false,
        "help": "Also export the facts whose interval has ended and the facts no live memory states, and say so in the export (default: only what a live memory states)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--no-identity"
+       ],
+       "dest": "no_identity",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Export the names as stored: no node joins two names, a name marked not an entity stays, and no alias or decision is exported",
        "metavar": null
       }
      ]
@@ -19689,6 +19942,137 @@
       }
      ]
     },
+    "identity": {
+     "prog": "loom identity",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "identity_cmd"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "identity_cmd",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": null,
+       "subcommands": {
+        "reindex": {
+         "prog": "loom identity reindex",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.identity:_cmd_reindex"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "org"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Only this org (default: every org)",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "reindex": "loom identity reindex"
+       },
+       "choices_help": [
+        {
+         "dest": "reindex",
+         "help": "Write every account's and email grant's row of the router's email-to-org index for this cell's orgs, and delete the rows nothing names any more.",
+         "metavar": "reindex"
+        }
+       ]
+      }
+     ]
+    },
     "doctor": {
      "prog": "loom doctor",
      "usage": null,
@@ -21307,11 +21691,142 @@
            "metavar": null
           }
          ]
+        },
+        "identity": {
+         "prog": "loom router identity",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "router_identity_cmd"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "router_identity_cmd",
+           "action": "_SubParsersAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": "A...",
+           "type": null,
+           "required": true,
+           "help": null,
+           "metavar": null,
+           "subcommands": {
+            "check-key": {
+             "prog": "loom router identity check-key",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.router:_cmd_check_key"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": [
+                "key_id"
+               ]
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [],
+               "dest": "key_id",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": true,
+               "help": "the key's id in LOOM_ROUTER_IDENTITY_LOOKUP_KEYS",
+               "metavar": null
+              }
+             ]
+            }
+           },
+           "aliases_of": {
+            "check-key": "loom router identity check-key"
+           },
+           "choices_help": [
+            {
+             "dest": "check-key",
+             "help": "Check that no row of the email-to-org index is held under a lookup key, so it can be removed from LOOM_ROUTER_IDENTITY_LOOKUP_KEYS; fails while rows remain (run `loom identity reindex` on every cell first) and for the newest key.",
+             "metavar": "check-key"
+            }
+           ]
+          }
+         ]
         }
        },
        "aliases_of": {
         "serve": "loom router serve",
-        "migrate": "loom router migrate"
+        "migrate": "loom router migrate",
+        "identity": "loom router identity"
        },
        "choices_help": [
         {
@@ -21323,6 +21838,11 @@
          "dest": "migrate",
          "help": "Apply the directory's pending migrations.",
          "metavar": "migrate"
+        },
+        {
+         "dest": "identity",
+         "help": "The email-to-org index's lookup keys.",
+         "metavar": "identity"
         }
        ]
       }
@@ -27534,6 +28054,30 @@
      "mutually_exclusive": [],
      "arguments": []
     },
+    "rename-plan": {
+     "prog": "loom rename-plan",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
+    },
     "suites": {
      "prog": "loom suites",
      "usage": null,
@@ -27743,6 +28287,7 @@
     "secrets": "loom secrets",
     "signing-key": "loom signing-key",
     "provider-lock": "loom provider-lock",
+    "deliveries": "loom deliveries",
     "export-analytics": "loom export-analytics",
     "sql-access": "loom sql-access",
     "instance": "loom instance",
@@ -27770,6 +28315,7 @@
     "revoke-token": "loom revoke-token",
     "sso": "loom sso",
     "bot": "loom bot",
+    "identity": "loom identity",
     "doctor": "loom doctor",
     "report": "loom report",
     "drops": "loom drops",
@@ -27822,6 +28368,7 @@
     "repo-group": "loom repo-group",
     "docs": "loom docs",
     "agent-use": "loom agent-use",
+    "rename-plan": "loom rename-plan",
     "suites": "loom suites",
     "definitions": "loom definitions",
     "learnings": "loom learnings",
@@ -27908,6 +28455,11 @@
      "metavar": "provider-lock"
     },
     {
+     "dest": "deliveries",
+     "help": "Memory deliveries in Postgres mode.",
+     "metavar": "deliveries"
+    },
+    {
      "dest": "export-analytics",
      "help": "Write one UTC day of usage and a namespace snapshot to S3 as Parquet, names hashed under LOOM_ANALYTICS_EXPORT_NAME_KEY. Never replaces an object, so a repeated run is safe.",
      "metavar": "export-analytics"
@@ -27949,7 +28501,7 @@
     },
     {
      "dest": "entity-export",
-     "help": "Export a namespace's entity graph (co-occurrence edges + triples) to GraphML or JSON-LD for an external graph or RDF tool. Read-only; every edge carries its provenance and a note that a path is declared, not proven.",
+     "help": "Export a namespace's entity graph (co-occurrence edges + triples) to GraphML or JSON-LD for an external graph or RDF tool: one node per entity of the namespace's identity, with its other names as aliases, and the identity decisions. Read-only; every edge carries its provenance and a note that a path is declared, not proven.",
      "metavar": "entity-export"
     },
     {
@@ -28041,6 +28593,11 @@
      "dest": "bot",
      "help": "Bots and CI jobs that sign in with a key or their CI's identity.",
      "metavar": "bot"
+    },
+    {
+     "dest": "identity",
+     "help": "The router's email-to-org index for this cell.",
+     "metavar": "identity"
     },
     {
      "dest": "doctor",
@@ -28301,6 +28858,11 @@
      "dest": "agent-use",
      "help": "Print how coding agents used the code index, one row per repository (`loom agent-use --help`).",
      "metavar": "agent-use"
+    },
+    {
+     "dest": "rename-plan",
+     "help": "Print the code index's plan to rename a definition, or with `--patch` the whole diff for `git apply` (`loom rename-plan --help`).",
+     "metavar": "rename-plan"
     },
     {
      "dest": "suites",

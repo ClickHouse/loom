@@ -12,8 +12,9 @@ caller can drift.
 
 The text forms those hashes and comparisons read live here too: `canonical_document_text`
 for documents and chunks, `query_text` and `valid_unicode` for a query, which the
-knowledge-gap grouping and the term leg read alike, and `as_valid_unicode` for text a
-store or a printed line must be able to encode.
+knowledge-gap grouping and the term leg read alike, `as_valid_unicode` for text a
+store or a printed line must be able to encode, and `index_email` for the address the
+router's email-to-org index keys.
 """
 
 from __future__ import annotations
@@ -261,6 +262,12 @@ def canonical_document_text(text: str) -> str:
     a chunk."""
     norm = unicodedata.normalize("NFKC", text.strip())
     return " ".join(norm.split())
+
+
+def index_email(email: str) -> str:
+    """An email as the router's email-to-org index keys it (NFKC, trimmed, lowercased), and
+    as a cell compares addresses for it, so the two never disagree."""
+    return unicodedata.normalize("NFKC", email).strip().lower()
 
 
 def query_text(text: str) -> str:

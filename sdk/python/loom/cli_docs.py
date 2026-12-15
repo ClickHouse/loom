@@ -4,6 +4,7 @@
   loom docs ls docs/adr/
   loom docs cat docs/adr/0001.md --lines 10:40 -n
   loom docs grep -i 'token validation' docs/
+  loom docs search 'token validation' --since 2026-12-01
   loom docs stale --repo widgets
   loom docs covering src/auth/token.ts
   loom docs covering --changed
@@ -11,6 +12,7 @@
       --seen a1b2c3d4e5f6 --note "the change kept the token check"
   loom docs enable --repo widgets
   loom docs recheck-hidden --namespace team --apply
+  loom docs check --changed
 
 Every command acts in `--namespace` (default: the first namespace of your token, as
 `loom call` reads it). `--repo` names a repository by its code namespace, owner/name,
@@ -20,10 +22,14 @@ repository; with neither `--namespace` nor `--repo`, a file of the current check
 that repository's document when the checkout's origin is a repository this server
 indexes.
 
-Exit 0 when the command did what was asked, 1 for a negative answer (nothing to print, a
-declined prompt, a section not confirmed), 2 when it could not run: a usage error, no
-terminal for what a person must do, a refusal of the server, a server out of reach, an
-unknown target, or a field or an operation the server does not support.
+What the server did not apply or could not read is printed on standard error after the
+output; with `--json`, only when standard output does not hold the answer, which carries
+both.
+
+Exit 0 when the command did what was asked, 1 for a negative answer (nothing to print, no
+passage, a declined prompt, a section not confirmed), 2 when it could not run: a usage
+error, no terminal for what a person must do, a refusal of the server, a server out of
+reach, an unknown target, or a field or an operation the server does not support.
 """
 
 from __future__ import annotations
@@ -48,13 +54,16 @@ if TYPE_CHECKING:
     from loom.agent import Agent
 
 EXIT_OK, EXIT_NEGATIVE, EXIT_FAILED = 0, 1, 2
-# Every string a `loom docs` command prints of its own, by key.
+# Every string a `loom docs` command prints of its own, by key; `loom call` prints
+# `cli.no_terminal` and `cli.declined` too.
 CLI_TEXT: Mapping[str, str] = {
     "cli.refused": "loom docs {cmd}: {message} ({reason})",
+    # One line a field of a refused request, under the refusal.
+    "cli.refused_field": "  {where}: {message}",
+    # What a command refuses before it sends a request.
+    "cli.usage": "loom docs {cmd}: {message}",
     "cli.not_supported": "this server does not support {field}; nothing was {what}",
-    "cli.no_terminal": (
-        "loom docs {cmd}: a person must run this in their own terminal; agents: tell the user"
-    ),
+    "cli.no_terminal": "{cmd}: a person must run this in their own terminal; agents: tell the user",
     "cli.declined": "nothing was changed",
     "cli.no_such_document": "loom docs {cmd}: {address}: no such document",
     "cli.repo_unknown": "loom docs {cmd}: {ref}: unknown to this server, or you cannot read it",
@@ -82,7 +91,7 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.location_repository": "{repo_path} › {section}",
     "cli.location": "[{uri}] {section}",
     "cli.location_document": "(whole document)",
-    "cli.stale_scope_usage": "loom docs stale: name --repo or --namespace, not both",
+    "cli.scope_usage": "loom docs {cmd}: name --repo or --namespace, not both",
     "cli.stale_ahead": ", your {trunk} is {n} commits ahead",
     "cli.stale_refresh_hint": " (--refresh checks now)",
     "cli.stale_refresh_refused": (
@@ -181,6 +190,51 @@ CLI_TEXT: Mapping[str, str] = {
         "loom docs grep: stopped after {n} lines; narrow the pattern or the prefix, or raise "
         "--limit"
     ),
+    "cli.search.live_sources": (
+        "live_sources is not read here: loom call knowledge.search prints the live section"
+    ),
+    "cli.search.where_revision": "revision {n}",
+    "cli.search.where_from": "from {name}",
+    "cli.search.where_recorded": "recorded {at}",
+    "cli.search.where_key": "key {path}",
+    "cli.search.where_page": "page {n}",
+    "cli.search.where_pages": "pages {a}-{b}",
+    "cli.search.where_slide": "slide {n}",
+    "cli.search.where_slides": "slides {a}-{b}",
+    "cli.search.where_row": "row {n}",
+    "cli.search.where_rows": "rows {a}-{b}",
+    "cli.search.where_line": "line {n}",
+    "cli.search.where_lines": "lines {a}-{b}",
+    "cli.search.and": " and ",
+    "cli.search.scores": "score {score}  similarity {similarity}",
+    "cli.search.score_lexical": "lexical {score}",
+    "cli.search.score_keys": "keys {keys}",
+    "cli.search.score_folded": "folded {n}",
+    "cli.search.score_noise": "noise",
+    "cli.search.not_scored": "not scored: ordered by date",
+    "cli.search.ranked": "ranked by: {parts}",
+    "cli.search.ranked_recent": "ranked by: date, newest first",
+    "cli.search.vector": "vector search {methods}",
+    "cli.search.vector_scanned": "vector search {methods} ({reasons})",
+    "cli.search.method.hnsw": "hnsw index",
+    "cli.search.method.brute_force": "brute force",
+    # Why a search ranked an indexed namespace by the exact scan, by the server's word.
+    "cli.search.skip.building": "index building",
+    "cli.search.skip.merging": "index merging",
+    "cli.search.skip.filtered": "filtered search",
+    "cli.search.skip.page_size": "large page",
+    "cli.search.skip.requested": "brute force requested",
+    "cli.search.skip.unverified": "index not verified",
+    "cli.search.skip.failed": "index failed",
+    "cli.search.lexical": "lexical search {methods}",
+    "cli.search.reranked": "reranked by {name}",
+    "cli.search.tie": (
+        "more passages matched the words equally than the page holds, so the closest in "
+        "meaning are shown"
+    ),
+    "cli.search.not_searched": "not searched: {names}; name one with --namespace to search it",
+    "cli.search.not_searched_more": " and {n} more",
+    "cli.search.more": "more: --cursor {cursor}",
     "cli.hidden.counts": "{namespace}: {n} not checked ({m} with a stored original, {k} without)",
     "cli.hidden.effect": (
         "With --apply each document with a stored original is re-extracted from it. One "
@@ -203,6 +257,78 @@ CLI_TEXT: Mapping[str, str] = {
         "{namespace}: still not checked: {n} ({k} without a stored original, {t} whose text "
         "changed: ingest them again to publish the new text)"
     ),
+    "cli.check.usage": (
+        "loom docs check: name a document, --repo, --namespace, --changed or --local"
+    ),
+    "cli.check.checkout_usage": (
+        "loom docs check: --changed or --local checks this checkout: name one of them, with no "
+        "document or --namespace beside it"
+    ),
+    "cli.check.checkout_codes": (
+        "loom docs check: --changed and --local check only {checked}, not {codes}"
+    ),
+    "cli.check.code_missing": (
+        "this server does not run the document check {code}; nothing was checked"
+    ),
+    "cli.check.header": "{target}: document checks",
+    "cli.check.finding": "{code}  {severity}  documents: {count}{status}",
+    "cli.check.finding_repositories": "{code}  {severity}  repositories: {count}{status}",
+    "cli.check.counts": "counts",
+    "cli.check.not_counted": "not counted (--codes)",
+    "cli.check.place": "  {where}  {detail}",
+    "cli.check.place_group": "  group {group}  {where}  {detail}",
+    "cli.check.place_boilerplate": "  shared boilerplate  {where}  {detail}",
+    "cli.check.low": "  {repo}: {value} {share}",
+    "cli.check.remedy": "  remedy: {remedy}",
+    "cli.check.note": "  note: {note}",
+    "cli.check.not_checked": "{code}: not checked: {reason}",
+    "cli.check.precision": "  precision over {days} days: {buckets}",
+    "cli.check.confirms": (
+        "  confirms: {n}, by agents or unattended {share} · open longer than {days} days: {old}"
+    ),
+    "cli.check.anchor": "  {where}  `{declared}` ({channel} {kind}): {state}",
+    "cli.check.anchor_totals": "anchors of {n} documents by state and channel: {totals}",
+    "cli.check.state.missing": "missing — nothing at the indexed head",
+    "cli.check.state.unresolved": "unresolved — no definition by that name",
+    "cli.check.state.ambiguous": "unresolved — several definitions by that name",
+    "cli.check.state.repository_unknown": (
+        "not compared — the repository is unknown to this server, or you cannot read it"
+    ),
+    "cli.check.state.not_indexed": "not compared — the repository is not indexed yet",
+    "cli.check.state.no_repository_scope": "not compared — the document names no repository",
+    "cli.check.summary": "findings that count: {codes}",
+    "cli.check.summary_clean": "no finding counts",
+    "cli.check.no_checkout": (
+        "loom docs check: --changed and --local read a git checkout; run it inside one"
+    ),
+    "cli.check.no_base": (
+        "loom docs check: this checkout does not hold {base} or its history; fetch the base "
+        "branch (actions/checkout with fetch-depth: 0)"
+    ),
+    "cli.check.local_no_base": (
+        "loom docs check: this checkout does not hold {base}; a symbol anchor resolves after "
+        "merge only in an untracked file"
+    ),
+    "cli.check.git_failed": "loom docs check: git could not list this checkout's files",
+    "cli.check.no_files": "no Markdown file to check",
+    "cli.check.outside": "{path}: its real path is outside the checkout; not checked",
+    "cli.check.dangling": "{path}: a symbolic link to nothing; not checked",
+    "cli.check.too_large": "{path}: over 1 MiB, not checked",
+    "cli.check.checkout_header": (
+        "{repo}: {n} Markdown files of this checkout, against the code indexed at {commit}"
+    ),
+    "cli.check.not_indexed": "no commit yet",
+    "cli.check.file": "{path}",
+    "cli.check.file_not_selected": (
+        "{path}  (the repository's document paths do not select it: it is not a document)"
+    ),
+    "cli.check.text_anchor": "  {code}  {where}  `{declared}` ({channel} {kind}): {state}{status}",
+    "cli.check.text_resolves": (
+        "  anchor_broken  {where}  `{declared}` ({channel} {kind}): {state}; resolves after merge"
+    ),
+    "cli.check.text_warning": "  {code}  {where}  {text}{status}",
+    "cli.check.text_link": "  {code}  {where}  link to `{link}`: no Loom document there{status}",
+    "cli.check.text_note": "{code}: {note}",
 }
 # The address form that names a document's namespace: namespace names never hold '/'.
 KNOWLEDGE_ADDRESS = "knowledge:"
@@ -218,7 +344,7 @@ not run: no terminal, not an admin, an unknown repository, one whose remote name
 owner and name, or a server that does not support it."""
 
 Runner = Callable[[argparse.Namespace, "Agent"], Awaitable[int]]
-Done = Literal["listed", "printed", "searched", "changed"]
+Done = Literal["listed", "printed", "searched", "changed", "checked"]
 
 
 class Stop(Exception):
@@ -230,11 +356,18 @@ class Stop(Exception):
 
 
 def add_parser(sub: Any) -> None:
-    from loom import cli_docs_covering, cli_docs_files, cli_docs_hidden, cli_docs_marks
+    from loom import (
+        cli_docs_check,
+        cli_docs_covering,
+        cli_docs_files,
+        cli_docs_hidden,
+        cli_docs_marks,
+        cli_docs_search,
+    )
 
     p = sub.add_parser(
         "docs",
-        help="Loom's documents from a terminal with the stored session "
+        help="read and search Loom's documents with the stored session "
         "(`loom knowledge` runs on the server host)",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -256,9 +389,11 @@ def add_parser(sub: Any) -> None:
     cli_docs_files.add_ls_parser(actions, common)
     cli_docs_files.add_cat_parser(actions, common)
     cli_docs_files.add_grep_parser(actions, common)
+    cli_docs_search.add_search_parser(actions, common)
     cli_docs_marks.add_stale_parser(actions, common)
     cli_docs_marks.add_confirm_parser(actions, common)
     cli_docs_covering.add_covering_parser(actions, common)
+    cli_docs_check.add_check_parser(actions, common)
     _add_enable_parser(actions, common)
     cli_docs_hidden.add_parser(actions, common)
 
@@ -301,6 +436,55 @@ def _add_enable_parser(actions: Any, common: argparse.ArgumentParser) -> None:
     )
 
 
+def add_filter_options(p: argparse.ArgumentParser, what: str) -> None:
+    """The tag and date filters `search` and `ls` share; `what` is what a tag keeps. Each
+    flag takes one value, so a word after it is never read as a second one."""
+    tags = p.add_mutually_exclusive_group()
+    tags.add_argument(
+        "--tag",
+        action="append",
+        metavar="T",
+        help=f"only {what} that carry this tag (repeatable: any of them)",
+    )
+    tags.add_argument(
+        "--all-tags",
+        action="append",
+        metavar="T",
+        help=f"only {what} that carry this tag (repeatable: every one of them)",
+    )
+    p.add_argument(
+        "--since",
+        metavar="DATE",
+        help="only documents dated at or after DATE: a day (YYYY-MM-DD, in UTC) or ISO 8601 "
+        "with an offset",
+    )
+    p.add_argument("--until", metavar="DATE", help="only documents dated at or before DATE")
+
+
+def filter_fields(args: argparse.Namespace) -> dict[str, Any]:
+    """The operation's fields for the flags of `add_filter_options` that were given."""
+    fields: dict[str, Any] = {}
+    if args.tag:
+        fields["tags"] = list(args.tag)
+    if args.all_tags:
+        fields["tags"] = list(args.all_tags)
+        fields["tags_every"] = True
+    if args.since is not None:
+        fields["since"] = day_bound(args.since)
+    if args.until is not None:
+        fields["until"] = day_bound(args.until, end=True)
+    return fields
+
+
+def day_bound(text: str, *, end: bool = False) -> str:
+    """A day (`YYYY-MM-DD`) as its first second in UTC, or its last with `end`, which is
+    the instant a date filter compares to; any other text as typed, for the server to
+    judge."""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return text
+    return f"{text}T23:59:59Z" if end else f"{text}T00:00:00Z"
+
+
 def positive(text: str) -> int:
     """An argument that counts something: 1 or more."""
     value = int(text)
@@ -311,15 +495,24 @@ def positive(text: str) -> int:
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run one `loom docs` command; its exit code."""
-    from loom import cli_docs_covering, cli_docs_files, cli_docs_hidden, cli_docs_marks
+    from loom import (
+        cli_docs_check,
+        cli_docs_covering,
+        cli_docs_files,
+        cli_docs_hidden,
+        cli_docs_marks,
+        cli_docs_search,
+    )
 
     commands: dict[str, tuple[Runner, Done]] = {
         "ls": (cli_docs_files.run_ls, "listed"),
         "cat": (cli_docs_files.run_cat, "printed"),
         "grep": (cli_docs_files.run_grep, "searched"),
+        "search": (cli_docs_search.run_search, "printed"),
         "stale": (cli_docs_marks.run_stale, "listed"),
         "confirm": (cli_docs_marks.run_confirm, "changed"),
         "covering": (cli_docs_covering.run_covering, "listed"),
+        "check": (cli_docs_check.run_check, "checked"),
         "enable": (run_enable, "changed"),
         "recheck-hidden": (cli_docs_hidden.run_recheck, "changed"),
     }
@@ -387,10 +580,15 @@ def say_text(args: argparse.Namespace, key: str, /, **fields: object) -> None:
 
 def fail(cmd: str, err: LoomError) -> int:
     """Print a refusal of the server, or why it could not be reached, with its reason (the
-    error code when it names none); exit 2."""
+    error code when it names none), then each field a refused request names with what
+    is wrong with it; exit 2."""
     message = err.detail.get("message") or str(err)
     reason = err.detail.get("reason") or err.code
     warn("cli.refused", cmd=cmd, message=message, reason=reason)
+    for named in err.detail.get("errors") or []:
+        if isinstance(named, Mapping):
+            where = ".".join(str(part) for part in named.get("loc") or [])
+            warn("cli.refused_field", where=where, message=named.get("msg") or "")
     return EXIT_FAILED
 
 
@@ -424,7 +622,7 @@ def confirm_on_terminal(prompt: str) -> bool:
 
 def need_terminal(cmd: str) -> int:
     """Refuse what only a person at a terminal may do; exit 2."""
-    warn("cli.no_terminal", cmd=cmd)
+    warn("cli.no_terminal", cmd=f"loom docs {cmd}")
     return EXIT_FAILED
 
 
@@ -561,6 +759,8 @@ def _repo_document_uri(rid: str, path: str) -> str:
 async def run_enable(args: argparse.Namespace, agent: Agent) -> int:
     """Turn on a repository's Markdown files as documents, after a person at a terminal
     read what that does and answered yes."""
+    from loom.cli_output import print_notes  # it imports this module
+
     row = await repository(agent, args.repo, cmd="enable")
     repo, docs = row["namespace"], row.get("documents") or {}
     if "enable_effects" not in docs:
@@ -596,6 +796,7 @@ async def run_enable(args: argparse.Namespace, agent: Agent) -> int:
         print(json.dumps(answer, indent=2, default=str))
     else:
         say("cli.enable_done", repo=repo)
+        print_notes(answer)
     return EXIT_OK
 
 

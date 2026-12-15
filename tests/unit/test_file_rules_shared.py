@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 
 from server.code.domain.index.repo_documents import DEFAULT_AUTO_ANCHOR_EXCLUDE
+from server.knowledge.domain import mark_notes
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_for_file import MemoryForFileInput
@@ -1887,6 +1888,10 @@ async def test_code_repos_rows_name_the_repositorys_primary_namespace(plane: Any
             "auto_anchors": True,
             "auto_anchor_exclude": list(DEFAULT_AUTO_ANCHOR_EXCLUDE),
             "body_marks": "demote",
+            "repo_id": "",  # the fixture's entry has no remote to take an id from
+            "can_enable": True,  # a server with auth off admits everyone
+            "notice": "",  # with no repo_id the option cannot be turned on
+            "enable_effects": mark_notes.documents_enable_effects("code-loom"),
         },
     }
 

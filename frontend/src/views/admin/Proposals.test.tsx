@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
 import { curatorOpinionsRequest, curatorStatus, type CuratorOpinion, type CuratorRequest } from "../../api/curator";
 import { toast, toastError } from "../../components/Toast";
-import type { MemoryById, MemoryProposal, ProposalCitationCheck, SuiteChecks } from "../../api";
+import type { MemoryById, MemoryProposal, ProposalCitationCheck, ProposalDecision, SuiteChecks } from "../../api";
 import { FOUND_NOTE } from "../../lib/citationReasons";
 import { errorLine } from "../../lib/errorWords";
 import { ApiError } from "../../lib/errors";
@@ -746,6 +746,58 @@ describe("ProposalsPanel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Accept reviewed fact" }));
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith("Accepted; it contradicts another fact, so it waits in Conflicts", "ok"),
+    );
+  });
+
+  /** Accepts `P` from its review over an answer whose result carries `over`. */
+  const acceptOver = async (over: Partial<ProposalDecision>) => {
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 1,
+      results: [{ memory_key: "deploy_window", decided: true, status: "active", reason: "", ...over }],
+    });
+    await show([P]);
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "Accept reviewed fact" }));
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+  };
+  const verdicts = (found: number, missed: number) => ({
+    checked: true,
+    verdict_counts: { found, not_in_cited_revision: missed, unchecked: 0 },
+  });
+
+  it("an accept with a citation not found says so in a toast that stays", async () => {
+    // Fails when the server's check after an acceptance reaches no screen, when the toast
+    // names no key once the review is closed, or when it leaves on a clock.
+    await acceptOver({ citation_check: verdicts(3, 2) });
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(toast).toHaveBeenCalledWith("Accepted deploy_window. 2 of its 5 citations were not found.", "info", {
+      stays: true,
+    });
+  });
+
+  it("an accept whose citations were found, were not checked, or that cites nothing toasts as before", async () => {
+    // Fails when a check that found everything, or one that did not run, is said to have
+    // missed a citation.
+    for (const citation_check of [verdicts(3, 0), { checked: false, reason: "over_budget" }, null]) {
+      await acceptOver({ citation_check });
+      expect(toast).toHaveBeenCalledTimes(1);
+      expect(toast).toHaveBeenCalledWith("Accepted", "ok");
+      cleanup();
+      vi.mocked(toast).mockClear();
+      // The panel opens afresh, at an address that names no proposal.
+      window.history.replaceState(null, "", HOME);
+    }
+  });
+
+  it("a conflicted accept with a citation not found says both", async () => {
+    // Fails when the citation sentence replaces where the accepted fact waits, or the
+    // other way round.
+    await acceptOver({ status: "conflicted", citation_check: verdicts(2, 1) });
+    expect(toast).toHaveBeenCalledWith(
+      "Accepted deploy_window; it contradicts another fact, so it waits in Conflicts. 1 of its 3 citations was not found.",
+      "info",
+      { stays: true },
     );
   });
 
@@ -1806,6 +1858,96 @@ describe("a batch of proposals", () => {
     expect(api.decideProposals).toHaveBeenCalledTimes(1);
   });
 
+  /** A decided key's result, with the citations the server's check after the decision
+   *  found and did not find. */
+  const acceptedWith = (key: string, found: number, missed: number): ProposalDecision => ({
+    memory_key: key,
+    decided: true,
+    status: "active",
+    reason: "",
+    code: "",
+    citation_check: { checked: true, verdict_counts: { found, not_in_cited_revision: missed, unchecked: 0 } },
+  });
+  const MISSED = "Citations not found";
+
+  it("the result lists each accepted key with a citation not found", async () => {
+    // Fails when a batch's acceptances say nothing of a citation the server did not find,
+    // when a key whose citations were all found gets a row, or when a missing citation is
+    // listed among the keys left undecided.
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 2,
+      results: [
+        acceptedWith("deploy_window", 2, 1),
+        acceptedWith("standup_time", 3, 0),
+        {
+          memory_key: "rollback_rule",
+          decided: false,
+          status: "proposed",
+          reason: "the text changed since it was read; read it again",
+          code: "changed",
+          citation_check: null,
+        },
+      ],
+    });
+    await show([P, SECOND, THIRD]);
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [THIRD], total: 1 });
+    await pick("deploy_window", "standup_time", "rollback_rule");
+    const dialog = await plan("Accept");
+    await waitFor(() => expect(within(dialog).getAllByText("The complete proposal text")).toHaveLength(3));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Accept 3 proposals" }));
+    expect(await within(dialog).findByText("Accepted 2 of 3")).toHaveAttribute("role", "status");
+    const rows = (name: string) =>
+      within(within(dialog).getByRole("list", { name }))
+        .getAllByRole("listitem")
+        .map((row) => row.textContent);
+    expect(rows(MISSED)).toEqual(["deploy_window1 of its 3 citations was not found."]);
+    expect(rows("Not decided")).toEqual(["rollback_ruleChanged since you read it. Read it again."]);
+    expect(within(dialog).queryByText("standup_time")).toBeNull();
+    // A keyboard reaches the second list, and Close still takes the focus.
+    expect(within(dialog).getByRole("list", { name: MISSED })).toHaveAttribute("tabindex", "0");
+    const close = within(dialog).getAllByRole("button", { name: "Close" }).at(-1) as HTMLElement;
+    await waitFor(() => expect(close).toHaveFocus());
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  it("a result with nothing missing, and a rejection's, draw no such list", async () => {
+    // Fails when an acceptance whose citations were all found, or that cites nothing, grows
+    // a second list, or when a rejection's result claims anything about citations.
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 2,
+      results: [
+        acceptedWith("deploy_window", 3, 0),
+        { memory_key: "standup_time", decided: true, status: "active", reason: "", code: "", citation_check: null },
+      ],
+    });
+    await show([P, SECOND]);
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    await pick("deploy_window", "standup_time");
+    const accept = await plan("Accept");
+    await waitFor(() => expect(within(accept).getAllByText("The complete proposal text")).toHaveLength(2));
+    await userEvent.click(within(accept).getByRole("button", { name: "Accept 2 proposals" }));
+    expect(await within(accept).findByText("Accepted 2 of 2")).toBeInTheDocument();
+    expect(within(accept).queryByRole("list")).toBeNull();
+    cleanup();
+    window.history.replaceState(null, "", HOME);
+
+    // A rejection's rows hold no check; one that did would still draw no list.
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 2,
+      results: [
+        { ...acceptedWith("deploy_window", 2, 1), status: "rejected" },
+        { memory_key: "standup_time", decided: true, status: "rejected", reason: "", code: "", citation_check: null },
+      ],
+    });
+    await show([P, SECOND]);
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    await pick("deploy_window", "standup_time");
+    const reject = await plan("Reject");
+    await userEvent.click(within(reject).getByRole("button", { name: "Reject 2 proposals" }));
+    expect(await within(reject).findByText("Rejected 2 of 2")).toBeInTheDocument();
+    expect(within(reject).queryByRole("list")).toBeNull();
+  });
+
   it("a decided row leaves the selection before the list is read again", async () => {
     // Fails when a decided row stays selected until the list catches up, where a second
     // batch would send it.
@@ -2263,7 +2405,7 @@ describe("the review's suite checks", () => {
     const panel = await within(dialog).findByRole("region", { name: "Suite checks" });
     expect(await within(panel).findByText("No regression suite covers this key.")).toBeInTheDocument();
     expect(vi.mocked(readSuiteResults).mock.calls.map((call) => call.slice(0, 3))).toEqual([
-      [SCOPE, P.memory_key, currentHash],
+      [SCOPE, { memoryKey: P.memory_key }, currentHash],
     ]);
     const after = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
     expect(after(within(dialog).getByText("The complete proposal text"), panel)).toBe(true);
@@ -3158,7 +3300,7 @@ describe("a request for opinions on the Proposals tab", () => {
     expect(curatorStatus).toHaveBeenCalledTimes(3);
     // The read that says done is the one that brings the opinions.
     expect(vi.mocked(curatorStatus).mock.calls[2][1]).toMatchObject({ sections: ["opinions"], memoryIds: ["m1"] });
-    expect(stateLine()).toHaveTextContent("1 of 1 proposal got an opinion.");
+    expect(stateLine()).toHaveTextContent("1 of 1 proposal got an opinion, $0.0000 for 1 model call.");
     expect(rowLine()).toHaveTextContent("Model opinion: Fits, the server says");
     await pass(POLL_MS * 8);
     expect(curatorStatus).toHaveBeenCalledTimes(3);
@@ -3393,7 +3535,7 @@ describe("a request for opinions on the Proposals tab", () => {
       await pass(POLL_MS);
       expect(curatorStatus).toHaveBeenCalledTimes(3);
       expect(idsOf(2)).toEqual(["m1", "m2", "m3"]);
-      expect(stateLine()).toHaveTextContent("2 of 2 proposals got an opinion.");
+      expect(stateLine()).toHaveTextContent("2 of 2 proposals got an opinion, $0.0000 for 2 model calls.");
       expect(lineAt("key_1")).not.toBeNull();
     });
 
@@ -3683,6 +3825,33 @@ describe("the session memories waiting for the caller's review", () => {
       ),
     );
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Kept", "ok"));
+  });
+
+  it("a keep with a citation not found says Kept and the key", async () => {
+    // Fails when the toast of a keep under Mine speaks of accepting, or names no memory once
+    // its review is closed.
+    signIn("writer");
+    ownIs(true);
+    vi.mocked(api.decideProposals).mockResolvedValueOnce({
+      decided: 1,
+      results: [
+        {
+          memory_key: CAPTURE.memory_key,
+          decided: true,
+          status: "active",
+          reason: "",
+          citation_check: { checked: true, verdict_counts: { found: 0, not_in_cited_revision: 1, unchecked: 0 } },
+        },
+      ],
+    });
+    await show([{ ...CAPTURE, actor: "human:alice" }]);
+    const dialog = await open(CAPTURE.memory_key);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Keep" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(`Kept ${CAPTURE.memory_key}. Its citation was not found.`, "info", {
+        stays: true,
+      }),
+    );
   });
 
   it("a writer in its own namespace keeps from a plan in the words of memories", async () => {

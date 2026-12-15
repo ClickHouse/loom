@@ -271,6 +271,42 @@ CORRECTION_IDS = "(namespace, correction_id) IN {pairs:Array(Tuple(String, Strin
 # account and not the person behind it. The correction stays its opener's.
 CORRECTION_DECIDED = "has({spellings:Array(String)}, lowerUTF8(decided_by))"
 CORRECTION_PERSON = f"({CORRECTION_PEOPLE} OR {CORRECTION_DECIDED})"
+
+
+# The kinds of principal that stand for a user, as `label_actors` lists them: a person,
+# an end user (`human:user:<id>`) and a service account; a pattern ClickHouse and
+# Postgres both read.
+PRINCIPAL_KINDS = f"^({HUMAN_PREFIX}({USER})?|{PROCESS_PREFIX})"
+
+
+def names_user(column: str) -> str:
+    """A principal column (`kind:subject`) naming the user under one of their spellings
+    (`spellings`, lower-cased)."""
+    return (
+        "has({spellings:Array(String)},"
+        f" lowerUTF8(replaceRegexpOne({column}, '{PRINCIPAL_KINDS}', '')))"
+    )
+
+
+# A document draft the user wrote (as the end user it was filed under or as its actor's
+# subject), decided, or authorized (the creator of its author's token), under any of the
+# user's spellings.
+DRAFT_PERSON = (
+    "(has({spellings:Array(String)}, lowerUTF8(user_id))"
+    f" OR {names_user('actor')} OR {names_user('decided_by')}"
+    " OR has({spellings:Array(String)}, lowerUTF8(token_creator)))"
+)
+# The columns of a document version that name a person other than its writer, each with
+# the column of when it was set: who published the revision from a draft (at its text
+# write), who protected the document, and who chose the hidden passages every reader is
+# served. The names a user erasure blanks on documents others wrote.
+PERSON_COLUMNS = {
+    "published_by": "ingested_at",
+    "protected_by": "protected_at",
+    "hidden_visible_by": "hidden_visible_at",
+}
+# A document naming the user in one of `PERSON_COLUMNS`, under any of their spellings.
+DOCUMENT_PERSON = "(" + " OR ".join(names_user(c) for c in PERSON_COLUMNS) + ")"
 # A receipt of a read the user made: as the end user the read ran as, or as the token's
 # subject, under any of the user's spellings (`spellings`, as for `MISS_ASKER`). Both
 # columns keep the case the token gave them, so both are lower-cased here.
@@ -309,6 +345,12 @@ CODE_CALLER = f"({UID} OR {LABEL_ACTOR})"
 # recorded in, as for `RECEIPT_READER_UP_TO`. The step deletes every one it finds; a user
 # who keeps making code calls writes more behind it, and those must not fail the census.
 CODE_CALLER_UP_TO = f"({CODE_CALLER} AND ts <= {{recorded_at:DateTime}})"
+# A run's live state the user's runs wrote, up to the second the erasure was recorded in,
+# as for `CODE_CALLER_UP_TO`: a person who keeps running agents writes more behind it.
+RUN_STATE_CALLER_UP_TO = f"({CODE_CALLER} AND updated_at <= {{recorded_at:DateTime}})"
+# The rows the user's runs recorded beside their live state (their checks), by when the
+# server stored each one, up to the second the erasure was recorded in.
+RUN_ROW_CALLER_UP_TO = f"({CODE_CALLER} AND recorded_at <= {{recorded_at:DateTime}})"
 # The same for a code hook's events, by when the server stored each one: an event's `ts` is
 # the hook's clock, and a hook posts events it judged before the erasure after it.
 HOOK_CALLER_UP_TO = f"({CODE_CALLER} AND ingested_at <= {{recorded_at:DateTime}})"

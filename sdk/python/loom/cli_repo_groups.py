@@ -26,7 +26,8 @@ no longer indexed is not in the list, so such an edit drops it and prints it as 
 does not. It prints the command that sets the group again.
 
 `--json` prints the server's answer, and for a `set` that changes nothing, which sends
-nothing, the group as read.
+nothing, the group as read. Without it, what the answer printed says the server did not
+apply or could not read is printed on standard error, after the text.
 
 Exit 0 when the command did what it printed, also when no member changed. Exit 1 when
 the server refuses, when the group changed meanwhile and when a delete is not
@@ -47,6 +48,7 @@ from typing import Any
 
 from loom.cli_curator import _line, _session_options
 from loom.cli_declaration import agent_options
+from loom.cli_output import print_notes
 from loom.errors import PreconditionFailed
 
 LIST, SET, DELETE = "code.repo_group.list", "code.repo_group.set", "code.repo_group.delete"
@@ -224,6 +226,8 @@ async def _set(args: argparse.Namespace, agent: Any) -> int:
         print(f"{_line(args.name)} changed meanwhile; run again", file=sys.stderr)
         return 1
     print(json.dumps(answer, indent=2, default=str) if args.json else render_set(answer))
+    if not args.json:
+        print_notes(answer)
     return 0
 
 
@@ -241,6 +245,8 @@ async def _delete(args: argparse.Namespace, agent: Any) -> int:
             return 1
     answer = await agent.call(DELETE, {"repo_group": args.name})
     print(json.dumps(answer, indent=2, default=str) if args.json else render_delete(answer))
+    if not args.json:
+        print_notes(answer)
     return 0
 
 
@@ -255,6 +261,8 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
             body = {"member": args.namespace} if args.namespace else {}
             answer = await agent.call(LIST, body)
             print(json.dumps(answer, indent=2, default=str) if args.json else render_list(answer))
+            if not args.json:
+                print_notes(answer)
             return 0
         if args.action == "set":
             return await _set(args, agent)

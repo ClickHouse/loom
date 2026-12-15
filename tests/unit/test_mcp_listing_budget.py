@@ -736,7 +736,8 @@ def test_listing_budget_chars_over_four():
     # included, and the coding impact text's pointer to it 10.
     assert _tok({"tools": _listing("coding", False)}) <= CODING_CEILING
     # run.complete's `summary` (53 tokens): the agent that closes a run says what it did and
-    # dropped; run.begin's `requirements` are a caller's and stay hidden.
+    # dropped; run.begin's `requirements` and live-state fields are a caller's and stay
+    # hidden.
     assert _tok({"tools": _listing("atomic", False)}) <= 5_152
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
@@ -1015,6 +1016,17 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
         for mode, count in counts.items():
             row = re.search(rf"^\| `{mode}`[^\n]*\| (\d+) tools:", text, re.MULTILINE)
             assert row and int(row.group(1)) == count, f"{page}: {mode}"
+    readme = (REPO_ROOT / "integrations/claude-code-plugin/README.md").read_text()
+    stated = re.search(
+        r"entry\s+lists\s+(\d+)\s+of\s+its\s+(\d+)\s+tools.*?about\s+(\d+)k\s+tokens",
+        readme,
+        re.DOTALL,
+    )
+    assert stated and stated.groups() == (
+        str(len(both)),
+        str(len(_listing("coding", False))),
+        str(round(_tok(list(both.values())) / 1000)),
+    ), "integrations/claude-code-plugin/README.md: the coding entry sentence"
     # each is strictly smaller than the listing of both planes
     assert _tok(list(listed["memory"].values())) < _tok(list(both.values()))
     assert _tok(list(listed["code"].values())) < _tok(list(both.values()))
@@ -1080,8 +1092,9 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
 
 def test_marked_fields_are_unlisted_but_still_accepted():
     """A field carrying MCP_HIDDEN is absent from every listed
-    schema, the op's model still validates it (HTTP / SDK / MCP by name), and
-    nothing a curated description or skill tells an agent to pass is marked."""
+    schema, the op's model still validates it (HTTP / SDK / MCP by name), and the
+    fields of `keep` stay listed. A marked field a skill names is one
+    `HELP_ONLY_ARGS` puts in the `loom_op` help row."""
     from server.operations.base import MCP_HIDDEN
 
     # `all` lists every core tool plus the stable surface.
@@ -1107,7 +1120,8 @@ def test_marked_fields_are_unlisted_but_still_accepted():
         {"org": "o", "namespace": "n", "query": "q", "kind_prior": "flat", "vector_shortlist": 50}
     )
     assert m.kind_prior == "flat" and m.vector_shortlist == 50
-    # the fields a description or a skill names stay listed
+    # these fields, each named by a description or a skill, stay listed; a marked field
+    # a skill names is in the help row instead (`HELP_ONLY_ARGS`)
     keep = {
         "code.grep": {"include_lessons"},
         "code.search": {"query", "expand", "namespaces", "top_k", "cursor"},

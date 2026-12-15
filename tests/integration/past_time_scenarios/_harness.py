@@ -72,6 +72,9 @@ class Scenario:
     orders: tuple[tuple[int, ...], ...] = ((),)
     # The `loom history` commands it runs.
     commands: frozenset[str] = field(default_factory=frozenset)
+    # It erases a user: until the erasure answers, every namespace of the organization
+    # refuses intake (`scopes.may_cover`), so it is written after the other scenarios.
+    erases_a_user: bool = False
 
 
 def stamp_time(version: int | str) -> datetime:

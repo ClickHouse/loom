@@ -157,7 +157,7 @@ Register or change one of the org's own end-user token issuers.
 | `limit` | `int` | `100` | Rows per page. |
 | `state` | `str \| None` | `None` | Only orgs in this state. |
 | `cell` | `str \| None` | `None` | Only orgs on this cell. |
-| `origin` | `Literal['admin', 'backfill', 'config', 'self_service'] \| None` | `None` | Only orgs of this origin. |
+| `origin` | `Literal['admin', 'backfill', 'config', 'self_service', 'jit'] \| None` | `None` | Only orgs of this origin. |
 | `unclaimed_before` | `str` | `''` | Only orgs a create made whose owner claim expired unredeemed before this time (ISO 8601 with a time zone); empty filters none. |
 
 | Output field | Type | Meaning |

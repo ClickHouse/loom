@@ -18,7 +18,11 @@ import pytest
 from server.core.ch_params import FIELD_BYTES, chunks, format_bind_value
 from server.core.repo_base import query_all_sliced
 from server.memory.store import records
+from server.tasks.api.models_run import RunActiveInput
+from server.tasks.domain.run_states import CHECK_ID_CHARS, CHECKS_PER_CALL, TASK_ID_CHARS
+from server.tasks.store import run_checks, run_state
 from server.tasks.store import runs as runs_store
+from tests.unit.ch_fake import RecordingCH
 
 # 5,000 runs of 128-character ids in one namespace: a fleet read at its scale limit.
 PAIRS = [("team-namespace", f"{i:0128d}") for i in range(5_000)]
@@ -112,3 +116,98 @@ def test_a_failed_slice_raises_its_own_error() -> None:
     ch = _Slow(fail=IDS[-1])
     with pytest.raises(LookupError):
         asyncio.run(query_all_sliced(ch, "SELECT", {"ids": IDS}, "ids", concurrency=4))
+
+
+# 5,000 runs of 128-character ids over 20 namespaces of 64 characters: past what one
+# field carries, so a statement that binds the list whole fails here.
+STATE_PAIRS = [
+    (f"ns{i % 20:02d}".ljust(64, "n"), f"run-{i:05d}".ljust(128, "r")) for i in range(5_000)
+]
+
+
+def _widest_field(ch: RecordingCH) -> int:
+    """The bytes of the longest list parameter any recorded statement bound."""
+    return max(
+        len(format_bind_value(value).encode())
+        for statement in ch.statements()
+        for value in statement.params.values()
+        if isinstance(value, list)
+    )
+
+
+def _answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"run_id": run_id} for _, run_id in params.get("pairs", [])]
+
+
+@pytest.mark.asyncio
+async def test_states_of_binds_its_pairs_a_slice_at_a_time() -> None:
+    ch = RecordingCH().on("FROM loom.run_state", _answer)
+    rows = await run_state.states_of(ch, "o", STATE_PAIRS, live_within_s=3600)
+    assert len(rows) == len(STATE_PAIRS), "every slice is read whole"
+    assert len(ch.statements()) > 1
+    assert _widest_field(ch) <= FIELD_BYTES
+    assert max(len(s.params["pairs"]) for s in ch.statements()) <= run_state.STATES_LIMIT
+
+
+@pytest.mark.asyncio
+async def test_fetch_state_binds_no_list() -> None:
+    ch = RecordingCH().on("FROM loom.run_state", [])
+    await run_state.fetch_state(ch, "o", "n" * 64, "r" * 128)
+    (statement,) = ch.statements()
+    assert not any(isinstance(v, list) for v in statement.params.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "pairs", [STATE_PAIRS, [("n", f"{i}") for i in range(20_000)]], ids=["long", "short"]
+)
+async def test_check_summaries_bind_their_pairs_a_slice_at_a_time(
+    pairs: list[tuple[str, str]],
+) -> None:
+    """One row a run and check name: the LIMIT holds ten names for each run of a slice,
+    whether its ids are long or as short as ids get."""
+    ch = RecordingCH().on("FROM loom.run_checks", [])
+    await run_checks.summaries(ch, "o", pairs, concurrency=4)
+    statements = ch.statements()
+    assert len(statements) > 1
+    assert sum(len(s.params["pairs"]) for s in statements) == len(pairs)
+    assert _widest_field(ch) <= FIELD_BYTES
+    assert all(_limit(s.sql) >= 10 * len(s.params["pairs"]) for s in statements)
+
+
+@pytest.mark.asyncio
+async def test_the_check_limit_read_binds_one_calls_ids_in_one_field() -> None:
+    ch = RecordingCH().on("FROM loom.run_checks", [{"n": 0, "present": 0}])
+    ids = ["c" * CHECK_ID_CHARS] * CHECKS_PER_CALL
+    assert await run_checks.counts(ch, "o", "n" * 64, "r" * 128, ids) == (0, 0)
+    (statement,) = ch.statements()
+    assert _fits(statement.params["ids"])
+
+
+@pytest.mark.asyncio
+async def test_the_fleet_read_binds_each_list_in_one_field() -> None:
+    """run.active's widest call: 20 namespaces beside its own, 20 actors, 10 clients and
+    10 repository ids, each at its longest. No list is sliced, so each binds whole."""
+    widest = RunActiveInput(
+        org="o",
+        namespace="n" * 256,
+        namespaces=[f"{i:02d}".ljust(256, "n") for i in range(20)],
+        actors=[f"human:{i:02d}".ljust(256, "a") for i in range(20)],
+        clients=[f"{i:02d}".ljust(64, "c") for i in range(10)],
+        task_id="t" * TASK_ID_CHARS,
+        closed_within_seconds=86_400,
+    )
+    ch = RecordingCH().on("FROM loom.run_state", [])
+    await run_state.namespace_states(
+        ch,
+        widest.org,
+        [widest.namespace, *widest.namespaces],
+        closed_within_s=widest.closed_within_seconds,
+        task_id=widest.task_id,
+        clients=widest.clients,
+        actors=widest.actors,
+        repo_ids=[f"{i:010x}" for i in range(10)],
+    )
+    (statement,) = ch.statements()
+    assert {"nss", "actors", "clients", "repo_ids"} <= set(statement.params)
+    assert _widest_field(ch) <= FIELD_BYTES

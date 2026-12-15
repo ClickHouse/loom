@@ -28,7 +28,7 @@ from server.knowledge.app.anchor_subject import DocumentAnchors
 from server.knowledge.app.mark_writes import WavePlan
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row
 from server.knowledge.domain.sections import SectionCol
-from server.knowledge.store import document_anchors, document_marks, document_parses
+from server.knowledge.store import document_anchors, document_links, document_marks, document_parses
 from tests.unit.source_claims_fake import FakeLeases
 
 ORG, CNS, REPO = "acme", "acme-billing", "0123456789"
@@ -138,12 +138,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def open_of_documents(org: str, keys: Any, **_: Any) -> dict[Any, list[Any]]:
         return {}
 
+    async def replaced(org: str, keys: Any, **_: Any) -> set[Any]:
+        return set()  # no live document replaces these
+
     async def write_wave(plan: WavePlan, *, at: datetime | None = None) -> None:
         waves.append(plan)
 
     monkeypatch.setattr(document_anchors, "for_documents_many", for_documents_many)
     monkeypatch.setattr(document_parses, "sections_of_many", sections_of_many)
     monkeypatch.setattr(document_marks, "open_of_documents", open_of_documents)
+    monkeypatch.setattr(document_links, "replaced", replaced)
     monkeypatch.setattr(mark_writes, "write_wave", write_wave)
     monkeypatch.setattr(code, "link_cursor", cursors.read)
     monkeypatch.setattr(code, "set_link_cursor", cursors.write)

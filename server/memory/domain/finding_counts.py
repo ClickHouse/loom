@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 # The reports a pass counts, in the order their keys are stored.
-SOURCES: tuple[str, ...] = ("audit", "validate", "worklist")
+SOURCES: tuple[str, ...] = ("audit", "validate", "worklist", "knowledge")
 
 
 @dataclass(frozen=True)
@@ -19,8 +19,8 @@ class Counts:
 
     # Each rule that ran, to its count; a rule with nothing to find holds 0.
     counts: dict[str, int]
-    # The severity the report gave each `audit.` and `validate.` key; a worklist kind
-    # has none.
+    # The severity the report gave each `audit.`, `validate.` and `knowledge.` key; a
+    # worklist kind has none.
     severity: dict[str, str]
     # The version of the rule behind each key of `counts`.
     rule_versions: dict[str, int]

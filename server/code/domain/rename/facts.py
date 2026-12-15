@@ -3,7 +3,7 @@ with its syntactic role, the scope its lookup starts in and the variable it reso
 the scopes and variables those need; and the text of each line a site shows. Pass B
 (`bind`) and the shadowing checks read them, and a cache shares them across requests
 by blob id. Pure: the parse tree arrives as an argument, and the grammar's language
-module (`py_scopes`) supplies the rules.
+module (`py_scopes`, `js_scopes`) supplies the rules.
 
 Lines are 1-based and columns 0-based byte offsets within the line.
 """
@@ -20,7 +20,7 @@ from server.code.domain.extract.treesitter import node_text
 from server.code.domain.identifiers import word_starts
 from server.code.domain.rename.limits import MAX_RECEIVER_ROOTS
 
-FACTS_VERSION = 1  # bump when a walker's output changes: cached facts key on it
+FACTS_VERSION = 3  # bump when a walker's output changes: cached facts key on it
 
 ScopeKind = Literal[
     "module", "class", "function", "comprehension", "generator", "annotation", "block", "object"
@@ -29,17 +29,33 @@ VarKind = Literal[
     "def", "class", "param", "assign", "for", "with", "except", "walrus", "case", "del",
     "import", "import_alias", "from_import", "default_import", "namespace_import",
     "let", "const", "var", "catch", "type", "interface", "enum", "namespace", "member",
+    "enum_member",
 ]  # fmt: skip
 Role = Literal[
     "decl", "ref", "type_ref", "member", "import_spec", "export_spec", "reexport_spec",
-    "key", "shorthand", "kwarg", "string_exact", "string_dotted", "string_annotation",
-    "type_name", "string", "comment", "jsx_text", "all_entry", "fixture_mark", "commonjs",
-    "label", "text",
+    "key", "shorthand", "pattern", "kwarg", "string_exact", "string_dotted",
+    "string_annotation", "type_name", "string", "comment", "jsx_text", "all_entry",
+    "fixture_mark", "commonjs", "label", "text",
 ]  # fmt: skip
 Status = Literal["ok", "parse_failed", "not_utf8", "too_large"]
 
-# Roles that read a name and so resolve to a variable.
-RESOLVED = frozenset({"ref", "type_ref", "shorthand", "export_spec"})
+# Roles that read or write a name and so resolve to a variable. `shorthand` is `{ Foo }`
+# in an object literal; `pattern` is one in an assignment's pattern, which reads the
+# member Foo of the value and writes the variable Foo.
+RESOLVED = frozenset({"ref", "type_ref", "shorthand", "pattern", "export_spec"})
+# Roles whose `Occ.spec` the language's `import_spec` gives.
+SPEC_ROLES = frozenset({"import_spec", "reexport_spec", "export_spec", "key"})
+# Per namespace a read is in (`Language.space`), the namespaces of the bindings it finds:
+# a TypeScript type, a value, or both (''). A member's binding (`member`) answers no read.
+_SEEN_BY = {
+    "": frozenset({"", "type", "value"}),
+    "type": frozenset({"", "type"}),
+    "value": frozenset({"", "value"}),
+}
+# TypeScript and JavaScript: the grammars whose names cross into each other's files, and
+# the component files whose script may import or re-export them, which no plan parses.
+SCRIPT_GRAMMARS = frozenset({"typescript", "tsx", "javascript"})
+COMPONENT_SUFFIXES = (".vue", ".svelte", ".astro", ".mdx")
 # Receiver roots that name the enclosing method's object, never a variable to look up.
 RECEIVER_WORDS = frozenset({"self", "cls", "this", "super"})
 # Calls that import a module by a computed name: what they return has unknown members.
@@ -70,8 +86,10 @@ class Scope:
     receiver: str  # a method's first parameter ('self', 'cls'); '' otherwise
     arrow: bool  # JS arrow function: `this` passes through
     # names bound by computed ones: JS `with` or a direct `eval(` inside; the module of a
-    # Python file whose code may bind any name so (`py_scopes._dynamic`). Either makes
-    # every occurrence in its file but one in a comment a site.
+    # Python file whose code may bind any name so (`py_scopes._dynamic`); or names that
+    # merge into bindings outside the file: a TypeScript ambient module or augmentation
+    # (`js_scopes._augments`). Each makes every occurrence in its file but one in a
+    # comment a site.
     dynamic: bool
     bases: tuple[str, ...]  # class scopes: the bases as written
     fixture: bool  # Python: a function a pytest fixture decorator marks
@@ -100,8 +118,11 @@ class Variable:
     imports: tuple[Import, ...]
     value_type: str  # receiver typing: the callee of `x = C(...)`, or the annotation `x: C`
     dynamic_module: bool  # bound from importlib.import_module / __import__
-    type_only: bool  # TS: an interface or type alias
-    value_only: bool  # TS: let/const/var/function/param
+    type_only: bool  # TS: an interface, a type alias or a type parameter
+    value_only: bool  # TS: let/const/var/function/param/catch
+    # TS/JS: a binding token stands in an `export` statement that exports it under its
+    # name (`export class Foo`, not `export default class Foo`)
+    exported: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,9 +141,11 @@ class Occ:
     # ATTRIBUTE_LISTS a class body lists it in; member: the callee when the receiver is a
     # call ('Owner' of `Owner().x`)
     call_name: str
-    # import_spec: the module; string_dotted: the path before the name; string_annotation:
-    # the whole annotation; type_name (the first argument of `namedtuple(...)` and other
-    # calls that make a type): the name the call's value is assigned to, or ''
+    # import_spec and reexport_spec: the module; export_spec: the public name an alias
+    # gives it (`B` of `export { A as B }`), or ''; key: `export` for the public name an
+    # export gives; string_dotted: the path before the name; string_annotation: the whole
+    # annotation; type_name (the first argument of `namedtuple(...)` and other calls that
+    # make a type): the name the call's value is assigned to, or ''
     spec: str
     # the other values `var`, or a member's `receiver_var`, may take: in an annotation, its
     # answer by position, which an eager evaluation reads, when its late one differs; in a
@@ -131,6 +154,9 @@ class Occ:
     # unbound (`Language.conditional`), what the read finds beyond it. Free (-1, ROOT_FREE
     # for a root) only where a star import or a builtin may answer.
     also: tuple[int, ...] = ()
+    # a `ref` that is a JSX element's tag (`Card` of `<Card />`): renamed to a name that
+    # starts with a lowercase letter, it would name an element by a string (`intrinsic`)
+    tag: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,13 +171,16 @@ class FileFacts:
     variables: tuple[Variable, ...]
     occs: tuple[Occ, ...]  # sorted by (line, col)
     star_specs: tuple[str, ...]  # module-scope star imports, as written
+    # every module specifier the file may write, whatever it imports; none in Python
+    # (`Language.module_specs`)
+    specs: tuple[str, ...]
     # (line, stripped text up to LINE_TEXT_BYTES) per occurrence line, sorted: a tuple,
     # since one FileFacts is shared across requests
     line_text: tuple[tuple[int, str], ...]
 
     def weight(self) -> int:
         """Bytes it holds, near enough for a cache's `maxweight`."""
-        text = sum(len(t) for _, t in self.line_text)
+        text = sum(len(t) for _, t in self.line_text) + sum(len(s) for s in self.specs)
         return 512 + 96 * len(self.occs) + 64 * len(self.variables) + text
 
 
@@ -162,6 +191,7 @@ class Binding(NamedTuple):
     imported: str = ""  # 'from m import X as Y' -> 'X'
     value_type: str = ""  # the callee of `x = C(...)`, or the annotation `x: C`
     dynamic_module: bool = False  # bound from importlib.import_module / __import__
+    exported: bool = False  # as `Variable.exported`
 
 
 class ScopeInfo(NamedTuple):
@@ -193,9 +223,12 @@ class Language(Protocol):
     def IDENT_TYPES(self) -> frozenset[str]: ...
     @property
     def BUILTINS(self) -> frozenset[str]: ...
+    @property
+    def ELEMENT_TAGS(self) -> frozenset[str]: ...
     def enclosing(self, node: Any) -> Any: ...
     def scope_info(self, node: Any, source: bytes) -> ScopeInfo: ...
     def role(self, node: Any) -> tuple[Role, VarKind | None]: ...
+    def space(self, role: Role, kind: VarKind | None) -> str: ...
     def redirect(self, node: Any) -> str: ...
     def is_call(self, node: Any, role: Role) -> bool: ...
     def receiver(self, node: Any, role: Role, source: bytes) -> tuple[str, str, str]: ...
@@ -208,6 +241,7 @@ class Language(Protocol):
     def conditional(self, node: Any, kind: VarKind) -> bool: ...
     def literal(self, node: Any, name: str, source: bytes, start: int) -> TextMatch: ...
     def star_imports(self, root: Any, source: bytes) -> tuple[str, ...]: ...
+    def module_specs(self, source: bytes) -> tuple[str, ...]: ...
     def resolve(
         self,
         name: str,
@@ -221,9 +255,14 @@ class Language(Protocol):
 def _language(grammar: str) -> Language:
     """The rules of `grammar`, imported on first use: the rule modules build this
     module's types."""
-    from server.code.domain.rename import py_scopes
+    from server.code.domain.rename import js_scopes, py_scopes
 
-    languages: dict[str, Language] = {"python": py_scopes}
+    languages: dict[str, Language] = {
+        "python": py_scopes,
+        "typescript": js_scopes,
+        "tsx": js_scopes,
+        "javascript": js_scopes,
+    }
     return languages[grammar]
 
 
@@ -237,6 +276,7 @@ class _Raw:
     role: Role
     scope: int
     kind: VarKind | None = None
+    space: str = ""  # the namespace it binds or reads in (`Language.space`)
     receiver: str = ""
     root: str = ""
     call: bool = False
@@ -248,13 +288,14 @@ class _Raw:
     conditional: bool = False  # a binding token that may leave its name unbound
     annotation: bool = False  # read in an annotation: it may name a later binding
     loop_end: int = 0  # a read in a loop: its end, before which a binding may answer it
+    tag: bool = False  # a read that is a JSX element's tag
 
 
 def failed_facts(
     path: str, blob: str, grammar: str, names: tuple[str, ...], status: Status
 ) -> FileFacts:
     """The facts of a file that could not be read: its status and nothing else."""
-    return FileFacts(path, blob, grammar, names, status, False, (), (), (), (), ())
+    return FileFacts(path, blob, grammar, names, status, False, (), (), (), (), (), ())
 
 
 def file_facts(
@@ -355,18 +396,20 @@ class _Walk:
             # `name=`
             self._scope(head)
         raw = _Raw(node.start_byte, node.end_byte, name, role, self._scope_of(node), kind)
+        raw.space = lang.space(role, kind)
         raw.call = lang.is_call(node, role)
+        raw.tag = role == "ref" and node.parent.type in lang.ELEMENT_TAGS
         if kind is not None:
             raw.binding = lang.binding(node, kind, self.source)
             raw.bound_at = lang.bound_at(node, kind)
             raw.conditional = lang.conditional(node, kind)
-        elif role == "import_spec":
+        elif role in SPEC_ROLES:
             raw.spec = lang.import_spec(node, self.source)
         else:
             raw.annotation = lang.in_annotation(node)
             raw.loop_end = lang.loop_end(node)
-            if role in ("member", "kwarg"):
-                raw.receiver, raw.root, raw.call_name = lang.receiver(node, role, self.source)
+        if role in ("member", "kwarg"):  # a pattern's shorthand binds and reads a member
+            raw.receiver, raw.root, raw.call_name = lang.receiver(node, role, self.source)
         self.raws.append(raw)
 
     def facts(
@@ -383,11 +426,12 @@ class _Walk:
         variables = tuple(
             _variable(i, key, raws, idx, unread) for i, (key, idx) in enumerate(binds.items())
         )
-        # (scope, name) -> (variable id, the byte its first binding takes effect at)
-        var_of = {
-            key: (v.id, min(raws[j].bound_at for j in idx))
-            for (key, idx), v in zip(binds.items(), variables, strict=True)
-        }
+        # (scope, name) -> (namespace, variable id, the byte its first binding takes
+        # effect at) of each variable bound there
+        var_of: dict[tuple[int, str], list[tuple[str, int, int]]] = {}
+        for ((scope, name, space), idx), v in zip(binds.items(), variables, strict=True):
+            at = min(raws[j].bound_at for j in idx)
+            var_of.setdefault((scope, name), []).append((space, v.id, at))
         var_at = {i: v.id for v in variables for i in v.decls}
         star_specs = self.lang.star_imports(self.root, self.source)
         # the class and module variables a binding may leave unbound, or that a binding in
@@ -399,41 +443,57 @@ class _Walk:
             and any(raws[j].conditional or raws[j].scope != v.scope for j in v.decls)
         )
 
-        def find(scope: int, name: str, before: int) -> int:
-            found = var_of.get((scope, name))
-            if found is None or 0 <= before < found[1]:
+        def finder(space: str) -> Callable[[int, str, int], int]:
+            """`find(scope, name, before)` for a read in `space`: the variable bound in
+            `scope` that it sees, with a binding in effect at byte `before` unless that
+            is -1."""
+            seen = _SEEN_BY[space]
+
+            def find(scope: int, name: str, before: int) -> int:
+                for bound, vid, at in var_of.get((scope, name), ()):
+                    if bound in seen and not 0 <= before < at:
+                        return vid
                 return -1
-            return found[0]
+
+            return find
 
         def redirected(scope: int, name: str) -> str:
             return self.redirects.get((scope, name), "")
 
-        def resolve(name: str, scope: int, at: int, skip: frozenset[int]) -> int:
+        def resolve(name: str, scope: int, at: int, skip: frozenset[int], space: str) -> int:
+            find = finder(space)
+
             def past(s: int, n: str, before: int) -> int:
                 return -1 if (got := find(s, n, before)) in skip else got
 
             look = past if skip else find
-            return self.lang.resolve(name, lookup_chain(scopes, scope), look, redirected, at)
+            return self.lang.resolve(
+                name, lookup_chain(scopes, scope, self.grammar), look, redirected, at
+            )
 
         def read(
-            name: str, scope: int, at: int, late: bool, loop_end: int
+            name: str, scope: int, at: int, late: bool, loop_end: int, space: str
         ) -> tuple[int, tuple[int, ...]]:
-            """The variable a read of `name` at byte `at` resolves to, late in an
-            annotation, and the others it may (`Occ.also`): by position in an annotation,
-            and through a binding before `loop_end`, the end of a loop around it."""
+            """The variable a read of `name` in `space` at byte `at` resolves to, late in
+            an annotation, and the others it may (`Occ.also`): by position in an
+            annotation, and through a binding before `loop_end`, the end of a loop around
+            it."""
             found = []
             for when in (-1, at) if late else (at, loop_end) if loop_end else (at,):
                 skip: frozenset[int] = frozenset()
-                while (got := resolve(name, scope, when, skip)) in partial:
+                while (got := resolve(name, scope, when, skip, space)) in partial:
                     found.append(got)
                     skip |= {got}
                 found.append(got)
-            free = bool(star_specs) or name in self.lang.BUILTINS
+            free = (bool(star_specs) and not is_script(self.grammar)) or name in self.lang.BUILTINS
             also = (v for v in found[1:] if v != found[0] and (v >= 0 or free))
             return found[0], tuple(dict.fromkeys(also))
 
         newlines = [m.start() for m in re.finditer(b"\n", self.source)]
-        occs = tuple(_occ(r, i, var_at, read, newlines, unread) for i, r in enumerate(raws))
+        root_space = self.lang.space("ref", None)  # a receiver's root is a value
+        occs = tuple(
+            _occ(r, i, var_at, read, newlines, unread, root_space) for i, r in enumerate(raws)
+        )
         return FileFacts(
             path=path,
             blob=blob,
@@ -445,6 +505,7 @@ class _Walk:
             variables=variables,
             occs=occs,
             star_specs=star_specs,
+            specs=self.lang.module_specs(self.source),
             line_text=_line_text(self.source, newlines, sorted({o.line for o in occs})),
         )
 
@@ -472,11 +533,12 @@ class _Walk:
 
     def _bindings(
         self, raws: list[_Raw], scopes: tuple[Scope, ...]
-    ) -> dict[tuple[int, str], list[int]]:
-        """(binding scope, name) -> the indexes of its binding tokens, in source order.
-        A walrus binds outside its comprehensions; `global` moves a binding to the
-        module, `nonlocal` to the nearest enclosing function that binds the name."""
-        binds: dict[tuple[int, str], list[int]] = {}
+    ) -> dict[tuple[int, str, str], list[int]]:
+        """(binding scope, name, namespace) -> the indexes of its binding tokens, in
+        source order: a TypeScript type and a value of one name are two variables. A
+        walrus binds outside its comprehensions; `global` moves a binding to the module,
+        `nonlocal` to the nearest enclosing function that binds the name."""
+        binds: dict[tuple[int, str, str], list[int]] = {}
         for i, r in enumerate(raws):
             if r.kind is None:
                 continue
@@ -485,25 +547,30 @@ class _Walk:
                 s = scopes[s].parent
             if self.redirects.get((s, r.name)) == "global":
                 s = 0
-            binds.setdefault((s, r.name), []).append(i)
-        for s, name in [k for k in binds if self.redirects.get(k) == "nonlocal"]:
+            binds.setdefault((s, r.name, r.space), []).append(i)
+        for s, name, space in [k for k in binds if self.redirects.get(k[:2]) == "nonlocal"]:
             outer = next(
                 (
                     p.id
                     for p in chain(scopes, scopes[s].parent)
                     if p.kind == "function"
-                    and (p.id, name) in binds
+                    and (p.id, name, space) in binds
                     and not self.redirects.get((p.id, name))
                 ),
                 None,
             )
             if outer is not None:
-                binds[(outer, name)] = sorted(binds[(outer, name)] + binds.pop((s, name)))
+                merged = binds[(outer, name, space)] + binds.pop((s, name, space))
+                binds[(outer, name, space)] = sorted(merged)
         return dict(sorted(binds.items(), key=lambda kv: kv[1][0]))
 
 
 def _variable(
-    i: int, key: tuple[int, str], raws: Sequence[_Raw], idx: list[int], unread: frozenset[str]
+    i: int,
+    key: tuple[int, str, str],
+    raws: Sequence[_Raw],
+    idx: list[int],
+    unread: frozenset[str],
 ) -> Variable:
     found = [(j, r.kind, r.binding) for j in idx if (r := raws[j]).kind is not None]
     # typed only when every binding gives the same type: after `x = Owner()`, a later
@@ -521,8 +588,9 @@ def _variable(
         ),
         value_type="" if value_type.partition(".")[0] in unread else value_type,
         dynamic_module=any(b.dynamic_module for *_, b in found),
-        type_only=False,
-        value_only=False,
+        type_only=key[2] == "type",
+        value_only=key[2] == "value",
+        exported=any(b.exported for *_, b in found),
     )
 
 
@@ -530,23 +598,27 @@ def _occ(
     r: _Raw,
     i: int,
     var_at: Mapping[int, int],
-    read: Callable[[str, int, int, bool, int], tuple[int, tuple[int, ...]]],
+    read: Callable[[str, int, int, bool, int, str], tuple[int, tuple[int, ...]]],
     newlines: list[int],
     unread: frozenset[str],
+    root_space: str,
 ) -> Occ:
+    """The occurrence `r`, the `i`th by position; a receiver's root read in `root_space`."""
     line = bisect.bisect_right(newlines, r.b0) + 1
     col = r.b0 - (newlines[line - 2] + 1 if line > 1 else 0)
     var, receiver_var = -1, -1
     also: tuple[int, ...] = ()
     if r.kind is not None:
         var = var_at[i]
-    elif r.role in RESOLVED:
-        var, also = read(r.name, r.scope, r.b0, r.annotation, r.loop_end)
+    elif r.role in RESOLVED or r.role == "commonjs":
+        # a CommonJS site reads the name it exports or loads: one of a target variable
+        # keeps the file's edits back
+        var, also = read(r.name, r.scope, r.b0, r.annotation, r.loop_end, r.space)
     root = r.root if r.role == "member" else ""
     if root in unread:
         receiver_var = ROOT_UNREAD
     elif root:
-        got, others = read(root, r.scope, r.b0, r.annotation, r.loop_end)
+        got, others = read(root, r.scope, r.b0, r.annotation, r.loop_end, root_space)
         receiver_var, also = (
             got if got >= 0 else ROOT_FREE,
             tuple(v if v >= 0 else ROOT_FREE for v in others),
@@ -565,6 +637,7 @@ def _occ(
         call_name=r.call_name,
         spec=r.spec,
         also=also,
+        tag=r.tag,
     )
 
 
@@ -590,10 +663,15 @@ def chain(scopes: Sequence[Scope], scope: int) -> list[Scope]:
     return out
 
 
-def lookup_chain(scopes: Sequence[Scope], scope: int) -> list[Scope]:
-    """The scopes a name read from `scope` is looked up in, innermost first: `chain`
-    less the class bodies it cannot see. A class body is invisible to the scopes nested
-    in it, except to the annotation scopes directly inside it (PEP 695)."""
+def lookup_chain(scopes: Sequence[Scope], scope: int, grammar: str) -> list[Scope]:
+    """The scopes a name read from `scope` is looked up in, innermost first. In Python,
+    `chain` less the class bodies it cannot see: a class body is invisible to the scopes
+    nested in it, except to the annotation scopes directly inside it (PEP 695). A
+    TypeScript or JavaScript class body binds its members, which no read finds, and a
+    class expression's name, which the whole body sees; an enum body its members, which
+    a read inside it finds."""
+    if is_script(grammar):
+        return chain(scopes, scope)
     out = []
     sees_class = True  # every scope before is an annotation scope
     for s in chain(scopes, scope):
@@ -621,7 +699,7 @@ def method_of(ff: FileFacts, o: Occ) -> Scope | None:
         if s.receiver:
             if s.receiver != o.receiver:
                 return None
-            if ff.grammar != "python":
+            if is_script(ff.grammar):
                 return s
             v = ff.variables[o.receiver_var] if o.receiver_var >= 0 else None
             return s if v is not None and v.scope == s.id and v.kinds == ("param",) else None
@@ -647,3 +725,35 @@ def variables_by_scope(ff: FileFacts) -> dict[tuple[int, str], tuple[Variable, .
     for v in ff.variables:
         out[(v.scope, v.name)] = (*out.get((v.scope, v.name), ()), v)
     return out
+
+
+def lexical(v: Variable) -> bool:
+    """Whether a read of `v`'s name may find it: any binding but a member's, which only a
+    receiver reaches; a TypeScript enum's member is read by its name inside the enum."""
+    return "member" not in v.kinds
+
+
+def is_script(grammar: str) -> bool:
+    """Whether `grammar` is TypeScript's or JavaScript's (`SCRIPT_GRAMMARS`); a rename
+    plan's other grammar is Python's."""
+    return grammar in SCRIPT_GRAMMARS
+
+
+def intrinsic(name: str) -> bool:
+    """Whether a JSX tag of `name` names an element by a string (`<title>` is
+    `createElement("title")`) rather than reading its variable: as Babel and TypeScript
+    read a tag, it starts with a lowercase ASCII letter."""
+    return "a" <= name[:1] <= "z"
+
+
+def exports_by_name(ff: FileFacts) -> bool:
+    """Whether `ff`'s module exports only what an `export` names, one binding per name: a
+    TypeScript or JavaScript module. A Python module exports every module-level binding."""
+    return is_script(ff.grammar)
+
+
+def star_binds(ff: FileFacts) -> tuple[str, ...]:
+    """The star imports that may bind any name at `ff`'s module scope: Python's
+    `from m import *`. A JavaScript `export * from` re-exports its module's names and
+    binds none in the file."""
+    return () if is_script(ff.grammar) else ff.star_specs

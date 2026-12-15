@@ -553,7 +553,7 @@ async def test_the_bulk_audit_counts_a_conflict_only_once_its_mark_landed(monkey
     state.key_of = {"id1": "k"}
     plan = BulkVerdictPlan()
     plan.conflicted, plan.conflict_marks = ["k"], [("id1", ["p"])]
-    await bulk_set._bulk_run_projections(None, write, state, plan, None, {}, {})
+    await bulk_set._bulk_run_projections(None, write, state, plan, None, {})
     assert state.results[0].conflict_verdict == "clear"
     assert audited == [[]]
 

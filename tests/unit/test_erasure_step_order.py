@@ -114,6 +114,8 @@ _LIVING_DOCUMENTS_NS = (
     "living_documents.delete",
     (_LINKS_SCRUB, *_LIVING_TABLES, _LINK_TARGETS, (L, "loom.document_rules")),
 )
+# Agents' held edits, lightweight in every mode: a user's drafts whole, every version.
+_DOCUMENT_DRAFTS = ("document_drafts.delete", ((L, "loom.document_drafts"),))
 
 # The stub answers one namespace that holds sources: its lease taken and released (every
 # erased namespace's lease and the turn lease are only read, which writes nothing).
@@ -146,6 +148,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("code_links.delete", _CODE_LINKS),
     ("working_memory.tombstone", ((D, "loom.working_memory"),)),
     ("entity_canonical_map.tombstone", ((D, "loom.entity_canonical_map"),)),
+    ("entity_name_keys.delete", ((D, "loom.entity_name_keys"),)),
     ("entity_decisions.delete", ((D, "loom.entity_decisions"),)),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
@@ -220,6 +223,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.documents"),
         ),
     ),
+    _DOCUMENT_DRAFTS,
     _LIVING_DOCUMENTS_NS,
     (
         "conversations.tombstone",
@@ -295,6 +299,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("agent_runs.delete", ((D, "loom.agent_run_claims"), (D, "loom.agent_runs"))),
+    ("run_ledger.delete", ((L, "loom.run_state"), (L, "loom.run_checks"))),
     (
         "curation.tombstone",
         ((D, "loom.operator_edges"), (D, "loom.conflict_allowlist"), (D, "loom.memory_categories")),
@@ -472,8 +477,10 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.dataset_rows"),
             (U, "loom.documents"),
             (L, "loom.documents"),
+            (U, "loom.documents"),  # the user's name on others' documents, as `<erased>`
         ),
     ),
+    _DOCUMENT_DRAFTS,
     _LIVING_DOCUMENTS_USER,
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
@@ -556,6 +563,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.agent_runs"),
         ),
     ),
+    ("run_ledger.delete", ((L, "loom.run_state"), (L, "loom.run_checks"))),
     ("learnings_queue.delete", ((D, "loom.learnings_supporters"),)),
     ("consolidation_runs.delete", ((D, "loom.consolidation_runs"),)),
     ("projection_failures.delete", ((D, "loom.memory_projection_failures"),)),

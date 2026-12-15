@@ -400,6 +400,16 @@ module ClickHouse
       CODE = "DIRECTORY_RECONCILING"
     end
 
+    # `DRAFT_LIMIT`: HTTP 409. 409 — an agent's text write under Agent drafts that would hold one draft too many: 20 waiting drafts per author in a namespace (`reason: author_drafts_max`) or 100 in the namespace (`reason…
+    class DraftLimit < Error
+      CODE = "DRAFT_LIMIT"
+    end
+
+    # `DRAFT_OUTDATED`: HTTP 409. 409 — a person's publish of a document draft that a newer revision overtook, or whose document was deleted, after the draft was made.
+    class DraftOutdated < Error
+      CODE = "DRAFT_OUTDATED"
+    end
+
     # `DUPLICATE_FIELD`: Server code
     class DuplicateField < Error
       CODE = "DUPLICATE_FIELD"
@@ -510,6 +520,11 @@ module ClickHouse
       CODE = "IDENTITY_INCOMPLETE"
     end
 
+    # `IDENTITY_INDEX_OFF`: Server code
+    class IdentityIndexOff < Error
+      CODE = "IDENTITY_INDEX_OFF"
+    end
+
     # `INDEXED_ELSEWHERE`: Server code
     class IndexedElsewhere < Error
       CODE = "INDEXED_ELSEWHERE"
@@ -560,7 +575,7 @@ module ClickHouse
       CODE = "KNOWN_AS_OF_IN_FUTURE"
     end
 
-    # `LOCKED`: HTTP 423. 423 — nothing was stored because what the call changes is locked: a memory under a lock (only its user unlocks it), or a document mirrored from a repository file (edit that file and commit).
+    # `LOCKED`: HTTP 423. 423 — nothing was stored because what the call changes is locked: a memory under a lock (only its user unlocks it), a document mirrored from a repository file (edit that file and commit), or a…
     class Locked < Error
       CODE = "LOCKED"
     end
@@ -920,6 +935,11 @@ module ClickHouse
       CODE = "REPO_FROM_CONFIG"
     end
 
+    # `REPO_NAMESPACE_SHARED`: Server code
+    class RepoNamespaceShared < Error
+      CODE = "REPO_NAMESPACE_SHARED"
+    end
+
     # `REPO_NOT_INDEXED`: Server code
     class RepoNotIndexed < Error
       CODE = "REPO_NOT_INDEXED"
@@ -958,6 +978,11 @@ module ClickHouse
     # `ROLE_CEILING`: Server code
     class RoleCeiling < Error
       CODE = "ROLE_CEILING"
+    end
+
+    # `RUN_CHECKS_LIMIT`: HTTP 409. 409 — `run.progress` or `run.complete` reported checks whose new ids would take the run past the distinct check ids it may hold (`limit`); `held` is how many it holds.
+    class RunChecksLimit < Error
+      CODE = "RUN_CHECKS_LIMIT"
     end
 
     # `SANDBOX_UNAVAILABLE`: Server code
@@ -1316,6 +1341,8 @@ module ClickHouse
       "DEFINITION_PROMOTION_REFUSED" => DefinitionPromotionRefused,
       "DEPENDS_ON_NOT_LINKED" => DependsOnNotLinked,
       "DIRECTORY_RECONCILING" => DirectoryReconciling,
+      "DRAFT_LIMIT" => DraftLimit,
+      "DRAFT_OUTDATED" => DraftOutdated,
       "DUPLICATE_FIELD" => DuplicateField,
       "EMAIL_IN_USE" => EmailInUse,
       "EMBEDDING_KEY_CONFLICT" => EmbeddingKeyConflict,
@@ -1338,6 +1365,7 @@ module ClickHouse
       "IDEMPOTENT_IN_PROGRESS" => IdempotentInProgress,
       "IDEMPOTENT_TAKEN_OVER" => IdempotentTakenOver,
       "IDENTITY_INCOMPLETE" => IdentityIncomplete,
+      "IDENTITY_INDEX_OFF" => IdentityIndexOff,
       "INDEXED_ELSEWHERE" => IndexedElsewhere,
       "INTEGRATION_NOT_CONFIGURED" => IntegrationNotConfigured,
       "INTERNAL_ERROR" => InternalError,
@@ -1420,6 +1448,7 @@ module ClickHouse
       "REMOTE_REFUSED" => RemoteRefused,
       "REPO_EXISTS" => RepoExists,
       "REPO_FROM_CONFIG" => RepoFromConfig,
+      "REPO_NAMESPACE_SHARED" => RepoNamespaceShared,
       "REPO_NOT_INDEXED" => RepoNotIndexed,
       "REPO_QUOTA" => RepoQuota,
       "REQUEST_DEADLINE" => RequestDeadline,
@@ -1428,6 +1457,7 @@ module ClickHouse
       "RESOURCE_NOT_FOUND" => ResourceNotFound,
       "RESTRICTED_NOT_OPEN" => RestrictedNotOpen,
       "ROLE_CEILING" => RoleCeiling,
+      "RUN_CHECKS_LIMIT" => RunChecksLimit,
       "SANDBOX_UNAVAILABLE" => SandboxUnavailable,
       "SCHEMA_ACTIVE" => SchemaActive,
       "SCHEMA_NOT_FOUND" => SchemaNotFound,

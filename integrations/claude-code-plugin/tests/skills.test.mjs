@@ -5,6 +5,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { confirmationText } from "../lib/session-switches.mjs";
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const skill = fs.readFileSync(path.join(here, "..", "skills", "loom-code", "SKILL.md"), "utf8");
 
@@ -109,6 +111,14 @@ test("loom-switch is user only, and its body carries the marker the capture filt
   assert.match(memory, /`loom: off-record` keeps the rest of the session\nout of Loom/);
 });
 
+test("loom-switch answers the prompt after the switch only when Loom's line does not say it was not run", () => {
+  // Codex cannot block the prompt of an off-record kept nowhere, and it loads
+  // this body beside the hook's "do not carry out the user's prompt".
+  const text = fs.readFileSync(path.join(here, "..", "skills", "loom-switch", "SKILL.md"), "utf8");
+  assert.match(text, /unless Loom says this prompt was not run, if text follows the switch word/);
+  assert.match(confirmationText("T-DOUBLE"), /this prompt was not run/);
+});
+
 test("loom-memory names the report op and the fields of the memory a report is about", () => {
   // Agents act on SKILL.md and seldom open reference.md: a bullet that names no
   // op or field leaves the agent to guess the call, or to reach for another op.
@@ -118,6 +128,13 @@ test("loom-memory names the report op and the fields of the memory a report is a
   for (const name of ["knowledge.reports.submit", "target_kind", "target_key", "target_version", "version_text"]) {
     assert.ok(bullet[0].includes(`\`${name}`), `the bullet names ${name}`);
   }
+});
+
+test("loom-memory saves a stated fact without waiting for the word remember", () => {
+  // The skill sits near its size cap: a trim must keep this sentence, or the
+  // pasted-transcript and off-record cues read as if a save needs "remember".
+  const memory = fs.readFileSync(path.join(here, "..", "skills", "loom-memory", "SKILL.md"), "utf8");
+  assert.match(memory.replace(/\s+/g, " "), /without waiting for "remember"/);
 });
 
 test("the skill listing stays within its bytes: four listed skills, one short line each", () => {

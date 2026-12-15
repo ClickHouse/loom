@@ -236,7 +236,8 @@ A crash between the read and the save replays events, so `reconcile` must tolera
 
 The Python SDK exposes them as `agent.tasks`. Over MCP, `?toolset=tasks` lists the ones a working agent uses:
 `task.pull`, `task.create`, `task.complete`, `task.fail`, `task.wont_do`, `task.defer`, `task.heartbeat`,
-`task.updates`, `task.list`, `task.get`, `inbox.list`.
+`task.updates`, `task.list`, `task.get`, `inbox.list`, and `run.active`, the state of the runs an orchestrator
+started ([active runs](runs.md#active-runs)).
 
 The dashboard's **Tasks** page lists every inbox of the namespace, with tiles for what needs a person, rows grouped by
 next step, Accept / Won't do inline, and a panel per task (`task.update` with `if_match_version`). A writer moves a
@@ -371,20 +372,20 @@ superseded in the record plane and does not keep the record.
   `decision.chain` serves it, and `decision.outcome` answers not-found for it; record decisions with `decision.record`.
 - **`decision.outcome`**: writes under the record's writer, keeping a pinned row's pin, and answers not-found when
   the writer's row is not live. Its row write is conditional on the row it read: it answers 409 `PRECONDITION_FAILED`
-  when the decision changes during the call or another conditional write holds the key, and 503 when the key's lease
-  store is unreachable; call it again. A re-record that keeps the decision's text leaves the row's value as it was,
-  so the outcome also checks the writer's record before its row write and again before its record write, and answers
-  the same 409 when it moved; caught at the second check, the row holds the outcome's statement and outcome tags
-  until the call is made again, and that call counts as a restatement of the row. The condition is on the row's
-  value, not its pin: a `memory.unpin` that lands between the outcome's read and its write is undone, as the outcome
-  writes the row pinned again.
+  when the decision changes during the call or another conditional write holds the key, and, under the ClickHouse
+  authority, 503 when the key's lease store is unreachable; call it again. A re-record that keeps the decision's text
+  leaves the row's value as it was, so the outcome also checks the writer's record before its row write and again
+  before its record write, and answers the same 409 when it moved; caught at the second check, the row holds the
+  outcome's statement and outcome tags until the call is made again, and that call counts as a restatement of the
+  row. The condition is on the row's value, not its pin: a `memory.unpin` that lands between the outcome's read and
+  its write is undone, as the outcome writes the row pinned again.
 
-| Operation             | Role   | Does                                                                                               |
-| --------------------- | ------ | -------------------------------------------------------------------------------------------------- |
-| `decision.record`     | writer | Record a decision, its causal edges and the facts it depends on.                                   |
-| `decision.precedents` | viewer | Semantic search over past decisions (at most 25), optionally by `category` or `with_outcome_only`. |
-| `decision.chain`      | viewer | Walk causal and dependency edges `upstream`, `downstream` or `both`, up to 4 hops.                 |
-| `decision.outcome`    | writer | Record `realized_outcome` and `success`; credit or charge the memories the deciding run relied on. |
+| Operation             | Role   | Does                                                                                                                                                           |
+| --------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `decision.record`     | writer | Record a decision, its causal edges and the facts it depends on.                                                                                               |
+| `decision.precedents` | viewer | Semantic search over past decisions (at most 25), optionally by `category` or `with_outcome_only`, in the call's namespace and up to 10 readable `namespaces`. |
+| `decision.chain`      | viewer | Walk causal and dependency edges `upstream`, `downstream` or `both`, up to 4 hops.                                                                             |
+| `decision.outcome`    | writer | Record `realized_outcome` and `success`; credit or charge the memories the deciding run relied on.                                                             |
 
 `decision.chain` takes a `caused` or `influenced` edge's `from_key` as upstream of its `to_key`, and a `depends_on` or
 `derived_from` edge's `to_key` as upstream of its `from_key`: `upstream` from a decision reaches what caused it and the
@@ -406,6 +407,73 @@ rec = await agent.decision.record(
 prior = await agent.decision.precedents("how long do we keep transcripts?", category="storage")
 await agent.decision.outcome(rec["memory_key"], "no replay gaps in the quarter", success=True)
 ```
+
+`decision.precedents` searches the call's namespace and, with `namespaces`, up to 10 more namespaces the caller can
+read; a name the caller cannot read refuses the call with 403. The search runs in each namespace, the rows are merged
+by similarity and `top_k` counts them all. Each row names its `namespace` and the `record_id` of the record version it
+reads: a later decision on the same key supersedes that version, which stays readable by its id. A server a release
+behind searches `namespace` alone and names `namespaces` in `ignored_args`, and the Python SDK raises
+`NotAppliedError` for it.
+
+### How a decision was answered
+
+A decision record holds how its answer reached Loom and whom it was for, in three fields the server sets:
+`answered_via`, `addressed_to` and `question_id`. `decision.record` answers the first two, and `decision.precedents`,
+`decision.chain` and `run.get` read all three on each decision.
+
+| `answered_via`             | How the answer came                                                                               | Stored when                                                                                                                                |
+| -------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `in_session`               | The run's person answered in the agent's session                                                  | a `decision.record` call over HTTP with `answered_via: "in_session"` and a `run_id` that names a run of the caller in the call's namespace |
+| `mcp`                      | An agent recorded it over MCP                                                                     | every `decision.record` call over MCP, whatever the body says                                                                              |
+| `agent_http`               | A client recorded it as consumer `loom-cli-agent`, which speaks for an agent                      | every `decision.record` call whose consumer is `loom-cli-agent`, whatever the body says                                                    |
+| `dashboard`, `cli`, `http` | A person answered a question from the dashboard or a terminal, or another HTTP client answered it | never from a `decision.record` body                                                                                                        |
+| `''`                       | Not known                                                                                         | every other call                                                                                                                           |
+
+`dashboard`, `cli` and `in_session` mean a person answered; `mcp`, `agent_http` and `http` mean an agent or another
+program did. A reader reads a stored value it does not know as `''`.
+
+- **In the session**: `in_session` is stored only when the run's person, the principal its live state names, is the
+  caller. A run of another person, a run with no live state, a service account's run and every call on a server
+  without sign-in store `''`. The decision is then for that person (`addressed_to` is `human:<subject>`, case-folded),
+  and its `decision_maker` is the token's principal, whatever the body names.
+- **Not stored as sent**: a call whose `answered_via` is not stored finds it in `ignored_args`. `addressed_to` and
+  `question_id` are never read from a body; a body that sends `addressed_to` finds it in `ignored_args` too.
+- **Question**: `question_id` names the question task a decision answers. `decision.record` stores none.
+- **Outcome**: `decision.outcome` keeps the three fields as the record holds them.
+- **Not authorization**: `answered_via` is provenance. No access check reads it.
+
+A namespace whose `decision` schema was registered before these fields existed gains them, as optional fields of the
+same schema, on its next `decision.record` or `decision.outcome`.
+
+### Decisions that rest on assumptions
+
+A decision made under an assumption names it in `depends_on`; what led to the decision goes
+in `caused_by` or `influenced_by`. The difference is what a later change does: a change to a
+`depends_on` key raises an upstream note on the decision, so every read that serves the
+decision says the assumption it rests on changed, and a change to a `caused_by` or
+`influenced_by` key raises none. Name in `depends_on` only the facts that must stay true for
+the decision to hold.
+
+```python
+await agent.memory.set("vendor/limits/queue", "The queue vendor caps a message at 256 KB.")
+rec = await agent.decision.record(
+    category="architecture",
+    scenario="payload transport for export jobs",
+    reasoning="Export payloads stay under 200 KB, inside the vendor's message cap.",
+    outcome="send export payloads inline on the queue",
+    depends_on=["vendor/limits/queue"],
+)
+```
+
+When `vendor/limits/queue` is revised, reads of the decision carry the change in
+`upstream_changes`, with the text it rested on, who changed it and `keep_call`, and
+`namespace.worklist` lists it under `upstream_changed`. Whoever reads the note checks the
+decision against the new text: while it still holds, the entry's `keep_call` settles the
+note; when it does not, a new `decision.record` revises the decision, which settles its
+notes too. In the dashboard, the Review queue's
+[Upstream changes](dashboard.md#upstream-changes) tab lists every decision waiting on such a
+check, grouped by the assumption that changed
+([when what a fact rests on changes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
 
 ### Extract decisions from a document
 

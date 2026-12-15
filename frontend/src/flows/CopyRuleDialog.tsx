@@ -70,7 +70,6 @@ export function CopyRuleDialog({
   rules,
   onClose,
   onSaved,
-  onCloseAutoFocus,
 }: {
   /** The rule to revise; null adds one. */
   rule: CopyRule | null;
@@ -79,8 +78,6 @@ export function CopyRuleDialog({
   onClose: () => void;
   /** The rule as the server stored it. */
   onSaved: (rule: CopyRule) => void;
-  /** Where the focus goes when the control that opened the dialog has left the page. */
-  onCloseAutoFocus?: (e: Event) => void;
 }) {
   const identity = useIdentity();
   const id = useId();
@@ -206,7 +203,6 @@ export function CopyRuleDialog({
       onOpenChange={(open) => !open && !busy && onClose()}
       title={adding ? "Add copy rule" : "Revise copy rule"}
       className="w-full max-w-[640px]"
-      onCloseAutoFocus={onCloseAutoFocus}
     >
       <form
         noValidate

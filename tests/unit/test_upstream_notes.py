@@ -151,6 +151,17 @@ async def test_an_outrun_read_answers_unknown_and_says_so(store: Store, degraded
     ]
 
 
+async def test_the_slice_scales_with_the_latency_multiplier(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A deployment that scales its op budgets for a ClickHouse across a WAN scales the
+    # slice too: the read that outran 10 ms ends inside 10 ms times 20.
+    monkeypatch.setattr(upstream.settings, "latency_budget_multiplier", 20.0)
+    store.delay = 0.05
+    found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE, slice_s=0.01)
+    assert found[DEP].state == "changed" and degraded == []
+
+
 async def test_a_lagging_history_answers_unknown(store: Store, degraded: list) -> None:
     # the Postgres head is a version the ClickHouse history does not hold yet
     store.heads = {("a", "-", "-", "assumption/pg"): ("up", 1)}

@@ -4,7 +4,8 @@
 // positions (`rerank_*`) are not reasons, so they are skipped. Three moves count places, not
 // score: a reranker's (`rerank_delta`, shown as `reranked`), a memory whose linked code
 // changed (`code_changed_places`, shown as `code changed`) and a memory that rests on one
-// that changed (`upstream_changed_places`, shown as `upstream changed`).
+// that changed (`upstream_changed_places`, shown as `upstream changed`; one move that
+// records both shows as `code and upstream changed`).
 
 export interface WhyTerm {
   /** Plain-language label for the ranking term. */
@@ -60,6 +61,13 @@ export function whyTerms(components: Record<string, unknown> | null | undefined)
     out.push({ label: LABELS[name] ?? name.replace(/_/g, " "), value: raw });
   }
   out.sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
+  // One move records both terms with the same places when the linked code and an upstream
+  // both changed: it shows once.
+  const code = moves.get("code_changed_places");
+  if (code && moves.get("upstream_changed_places")?.value === code.value) {
+    moves.set("code_changed_places", { ...code, label: "code and upstream changed" });
+    moves.delete("upstream_changed_places");
+  }
   // A move counts places, not score: the reranker's, then a stale memory's, then one whose
   // upstream changed, lead, as in the MCP why note.
   return [...[...MOVES.keys()].flatMap((name) => moves.get(name) ?? []), ...out];

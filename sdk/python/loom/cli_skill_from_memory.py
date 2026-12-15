@@ -64,6 +64,8 @@ def fault(args: argparse.Namespace) -> str:
         return "--from-memory needs --name and --description: the draft's frontmatter"
     if args.source_repo or args.source_path or args.source_commit:
         return "--source-repo, --source-path and --source-commit go with a folder"
+    if args.source_class:
+        return "--source-class goes with a folder: a draft built from memories is saved as derived"
     refs = memory_refs(args.from_memory)
     if isinstance(refs, str):
         return refs
@@ -74,7 +76,7 @@ def fault(args: argparse.Namespace) -> str:
 
 def command(args: argparse.Namespace, replaced: dict[str, Any]) -> str:
     """The command that saves the draft this run planned: every flag given, each value
-    quoted for a shell."""
+    quoted for a shell, then the session options the run was given."""
     parts = ["loom", "skill", "save"]
     for value in args.from_memory:
         parts += ["--from-memory", value]
@@ -87,7 +89,7 @@ def command(args: argparse.Namespace, replaced: dict[str, Any]) -> str:
     parts.append("--apply")
     if replaced:
         parts += ["--expected-revision", str(replaced["revision"])]
-    return shlex.join(parts)
+    return shlex.join(parts) + cli_skill._repeated_session(args)
 
 
 def draft_lines(args: argparse.Namespace, answer: dict[str, Any]) -> list[str]:
@@ -157,6 +159,7 @@ def _plan(
     print(cli_skill.render(answer, [], build))
     if answer.get("ok"):
         print(render_plan(args, replaced, dropped))
+    cli_skill._print_notes(args, answer)
     return 0 if answer.get("ok") else 1
 
 

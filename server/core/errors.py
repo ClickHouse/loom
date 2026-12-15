@@ -193,7 +193,12 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     or a correction answers it when the directory ties the token to two accounts: the
     record needs one person. `knowledge.corrections.checkpoint` and
     `knowledge.corrections.close` answer it to an admin of the namespace who did not open
-    the correction: its opener records the stages and the result.
+    the correction: its opener records the stages and the result. A document's
+    protection and a namespace's protected prefixes are changed only by a person over
+    HTTP (`reason: person_only`, with `refused_action`), which is also the answer to an
+    agent's setting change that would close marks on protected documents in a namespace
+    it cannot read; a protection is removed only by its setter or an admin of the
+    namespace (`reason: protection_owner`, with `can_remove`).
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -248,13 +253,37 @@ class UnknownBranchError(LoomServerError):
 
 class DocumentLockedError(LoomServerError):
     """423 — nothing was stored because what the call changes is locked: a memory under a
-    lock (only its user unlocks it), or a document mirrored from a repository file (edit
-    that file and commit). This class raises the document's refusal, with `reason:
-    mirrored_from_repository`, `repo` and `repo_path`; `server.memory.domain.lock` raises
-    the memory's."""
+    lock (only its user unlocks it), a document mirrored from a repository file (edit that
+    file and commit), or a document a person protected against agents' writes (leave it
+    and tell the user). This class raises the documents' refusals, and its `reason` says
+    which: `mirrored_from_repository` names `repo` and `repo_path`; `document_protected`
+    covers a document a person protected and an address under a protected prefix, and
+    names `protected_by`, `protected_at`, `refused_action` and `prefix`, and `source_uris`
+    for a call refused whole. A setting change that would close marks on protected
+    documents answers it with `refused_action` naming the setting and no document.
+    `server.memory.domain.lock` raises the memory's."""
 
     code = "LOCKED"
     status_code = 423
+
+
+class DraftLimitError(LoomServerError):
+    """409 — an agent's text write under Agent drafts that would hold one draft too many:
+    20 waiting drafts per author in a namespace (`reason: author_drafts_max`) or 100 in
+    the namespace (`reason: namespace_drafts_max`). Nothing was stored: ask the user to
+    review the waiting drafts before writing more."""
+
+    code = "DRAFT_LIMIT"
+    status_code = 409
+
+
+class DraftOutdatedError(LoomServerError):
+    """409 — a person's publish of a document draft that a newer revision overtook, or
+    whose document was deleted, after the draft was made. The draft is now `outdated`:
+    reject it, or ask its author for a new draft."""
+
+    code = "DRAFT_OUTDATED"
+    status_code = 409
 
 
 class PreconditionFailedError(LoomServerError):
@@ -318,8 +347,14 @@ class PreconditionFailedError(LoomServerError):
     replacements in `successors`: send one of their keys; and with `reason:
     "no_successor"` and empty `successors` when no live row replaced them: send
     `reaffirm` without `successor_key`.
-    Any other op that answers it names the precondition in its own description, and the
-    message says which one failed."""
+    `knowledge.update_metadata` answers it for `protected: true` on a repository's
+    document (`reason: "mirrored_from_repository"`, with `repo` and `repo_path`): it is
+    read-only in Loom already; protect the file in the repository.
+    `knowledge.draft_decide` answers it with `reason: "draft_decided"` and the `state` of
+    a draft already decided the other way, and with `reason: "draft_live"` for a draft
+    whose text the live revision already holds: reject it with a note. Any other op that
+    answers it names the precondition in its own description, and the message says which
+    one failed."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
@@ -592,6 +627,24 @@ class RepoQuotaError(LoomServerError):
             f"this org already holds {limit} repository indexes; remove one or ask a "
             "platform admin to raise the limit",
             limit=limit,
+        )
+
+
+class RunChecksLimitError(LoomServerError):
+    """409 — `run.progress` or `run.complete` reported checks whose new ids would take the
+    run past the distinct check ids it may hold (`limit`); `held` is how many it holds.
+    Nothing was written; a report of at most `limit - held` new ids, or of ids the run
+    holds, is stored. Report a long-lived job's checks under runs of its own."""
+
+    code = "RUN_CHECKS_LIMIT"
+    status_code = 409
+
+    def __init__(self, limit: int, held: int) -> None:
+        super().__init__(
+            f"this call's new check ids would take the run past {limit}: it holds {held}, "
+            f"room for {max(limit - held, 0)} more",
+            limit=limit,
+            held=held,
         )
 
 
@@ -884,8 +937,12 @@ class OverloadedError(LoomServerError):
     unfinished (`retry_after_s` 60); a write of a knowledge document whose source's claim
     another write held past its 10 s wait (`reason: "source_busy"`, `retry_after_s` 2;
     nothing was written); a `knowledge.grep` call while every grep slot of the process
-    stayed busy past `ch_pool_wait_ms` (`reason: "grep_busy"`). Safe to resend on an
-    idempotent op, or when it came before the handler ran; `retry_after_s` is the wait."""
+    stayed busy past `ch_pool_wait_ms` (`reason: "grep_busy"`); an agent's document change
+    while its namespace's review rules cannot be read (`reason: "rules_unread"`,
+    `retry_after_s` 5; nothing was written); turning protection on while a live replica runs
+    a build that does not enforce it (`reason: "rollout_incomplete"`, `retry_after_s` 30).
+    Safe to resend on an idempotent op, or when it came before the handler ran;
+    `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
     status_code = 503
@@ -1246,6 +1303,8 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     # The org holds its limit: a delete or a raised limit ends it, not a resend.
     "QUOTA_EXCEEDED": ("capacity", False),
     "REPO_QUOTA": ("capacity", False),
+    # The run holds its limit of checks: a resend with new ids never fits.
+    "RUN_CHECKS_LIMIT": ("capacity", False),
     "ASSISTANT_UNAVAILABLE": ("configuration", False),
     "ASSISTANT_UPSTREAM_FAILED": ("dependency", True),
     "GATEWAY_REQUIRED": ("configuration", False),

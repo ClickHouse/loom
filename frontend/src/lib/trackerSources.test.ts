@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { joinState } from "./joinActions";
 import {
   canAdminister,
+  FEED_ERROR_TEXT,
+  feedErrorText,
+  feedProviderLabel,
+  feedUnfilled,
   trackerVerbs,
   freshnessOf,
   mappingProblems,
@@ -133,6 +137,54 @@ describe("sortSources, freshnessOf, namespaceLabel, canAdminister", () => {
     );
     expect(canAdminister(source({ origin: "config", namespaces: [ns({ member_role: "admin" })] }), true)).toBe(false);
     expect(canAdminister(source({ namespaces: [ns({ member_role: "admin" })] }), true)).toBe(false);
+  });
+});
+
+describe("what fills a source", () => {
+  const empty = { issues: 0, prs: 0, last_refresh_at: "" };
+  const run = { provider: "github", last_run_at: "2026-09-16T17:27:00+00:00", ok: true, error: "" };
+
+  it("is unfilled only with no reported run, zero issues and zero pull requests, read through Loom's views", () => {
+    expect(feedUnfilled(source({ feed: null, freshness: empty }))).toBe(true);
+    expect(feedUnfilled(source({ feed: null, freshness: empty, mode: "views" }))).toBe(true);
+    // A release behind, or an unread report: not known, so no warning.
+    expect(feedUnfilled(source({ freshness: empty }))).toBe(false);
+    // A run was reported, whether it succeeded or failed.
+    expect(feedUnfilled(source({ feed: run, freshness: empty }))).toBe(false);
+    expect(feedUnfilled(source({ feed: { ...run, ok: false, error: "provider" }, freshness: empty }))).toBe(false);
+    // The team's own job filled it.
+    expect(feedUnfilled(source({ feed: null, freshness: { ...empty, issues: 1 } }))).toBe(false);
+    expect(feedUnfilled(source({ feed: null, freshness: { ...empty, prs: 1 } }))).toBe(false);
+    // The counts were not read.
+    expect(feedUnfilled(source({ feed: null, freshness: {} }))).toBe(false);
+    // A feed cannot write a mapped source.
+    expect(feedUnfilled(source({ feed: null, freshness: empty, mode: "mapping" }))).toBe(false);
+  });
+
+  it("names the provider as a person writes it", () => {
+    expect(feedProviderLabel("github")).toBe("GitHub");
+    expect(feedProviderLabel("linear")).toBe("Linear");
+    expect(feedProviderLabel("")).toBe("Not reported");
+    expect(feedProviderLabel("gitlab")).toBe("gitlab");
+    // A name of an Object member is a provider this build does not know, shown as sent.
+    expect(feedProviderLabel("constructor")).toBe("constructor");
+  });
+
+  it("has a sentence for each code, and falls back for one it does not hold", () => {
+    const codes = ["credential", "provider", "capacity", "refused", "timeout", "internal"];
+    expect(Object.keys(FEED_ERROR_TEXT).sort()).toEqual([...codes].sort());
+    for (const code of codes) {
+      expect(feedErrorText(code)).toBe(FEED_ERROR_TEXT[code]);
+      expect(feedErrorText(code)).toMatch(/\.$/);
+    }
+    // "token or key" holds for a GitHub token, a GitHub application key and a Linear API key.
+    expect(feedErrorText("credential")).toBe(
+      "The provider refused the feed's credential. Give the feed a valid token or key.",
+    );
+    expect(feedErrorText("quota")).toBe("The feed failed (quota).");
+    expect(feedErrorText("")).toBe("The feed failed.");
+    // A code named like an Object member is still an unknown code.
+    expect(feedErrorText("toString")).toBe("The feed failed (toString).");
   });
 });
 

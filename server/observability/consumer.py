@@ -48,6 +48,10 @@ UI_CONSUMER = "loom-ui"
 ASSISTANT_CONSUMER = "loom-assistant"
 CLI_INSPECT_CONSUMER = "loom-cli-inspect"
 INSPECTOR_CONSUMERS: tuple[str, ...] = (UI_CONSUMER, ASSISTANT_CONSUMER, CLI_INSPECT_CONSUMER)
+# The command line: run by a person at a terminal, or by an agent in its shell, which
+# speaks for the agent (a decision it records is not a person's answer).
+CLI_CONSUMER = "loom-cli"
+CLI_AGENT_CONSUMER = "loom-cli-agent"
 
 # Where the consumer value came from.
 SOURCE_CLAIMED = "claimed"
@@ -139,6 +143,8 @@ __all__ = [
     "CLASS_ANONYMOUS",
     "CLASS_SERVICE_ACCOUNT",
     "CLASS_USER",
+    "CLI_AGENT_CONSUMER",
+    "CLI_CONSUMER",
     "CLI_INSPECT_CONSUMER",
     "CONSUMER_MAX_CHARS",
     "INSPECTOR_CONSUMERS",

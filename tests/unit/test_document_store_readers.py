@@ -72,6 +72,7 @@ READS: dict[str, frozenset[str]] = {
             "document_heads",
             "get_many_by_uris",
             "get_one",
+            "holds_protected",
             "known_uris",
             "list_rows_at",
             "list_with_chunk_counts",
@@ -79,6 +80,8 @@ READS: dict[str, frozenset[str]] = {
             "ordinary_live_source_uris",
             "owner_rows_at",
             "page_documents",
+            "protected_in",
+            "protections",
             "publication_may_land",
             "publications_owed",
             "reconcile_page",
@@ -182,6 +185,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "path_after_sql",
             "prefixes_sql",
             "property_equals_sql",
+            "protected_term",  # a term over the protection columns, no statement
             "publish",
             "row_of",
             "serves_original",
@@ -310,6 +314,15 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the hook slices one section of a row its `covering_rows` built from a page `page_rows` read
     "knowledge.app.covering._section_text": ("inner", "knowledge.app.covering.hook_documents"),
     "knowledge.app.datasets._switch": "writer",
+    "knowledge.app.document_rules.judge_scope_change": "writer",
+    # a write's review of the documents its `replaces` names, which `link_targets` served
+    "knowledge.app.document_rules._protections": "writer",
+    # a draft's decision reads its own document's head under the document's claim, and
+    # the drafts listed read the revision of each one's document
+    "knowledge.app.drafts._claimed_reads": "writer",
+    "knowledge.app.drafts._lives": "count",
+    "knowledge.app.drafts._publish": "writer",
+    "knowledge.app.document_rules.rules_note": "count",
     "knowledge.app.document_gate.admit": "writer",
     "knowledge.app.document_reads._ordinary_rows": (
         "inner",
@@ -352,6 +365,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.move._claimed": "writer",
     "knowledge.app.move._copy": "writer",
     "knowledge.app.move._head_is": "writer",
+    "knowledge.app.move._judge_move": "writer",
     "knowledge.app.move._move": "writer",
     "knowledge.app.move._serves": "writer",
     "knowledge.app.move.handle_knowledge_move": "writer",
@@ -418,6 +432,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/erasure/store/org_deletions.py": "erasure",
     "server/erasure/store/stamped.py": "erasure",
     "server/erasure/store/steps_index_vectors.py": "erasure",
+    "server/erasure/store/steps_living_documents.py": "erasure",
     "server/erasure/store/steps_memory.py": "erasure",
     "server/erasure/store/steps_pg.py": "erasure",
     "server/insights/store/mentor.py": "count",
@@ -427,6 +442,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/app/bm25.py": "count",
     "server/knowledge/app/chunk_writes.py": "writer",
     "server/knowledge/app/download_routes.py": "listed",
+    "server/knowledge/app/drafts.py": "listed",
     "server/knowledge/app/hit_documents.py": "listed",
     "server/knowledge/app/ingest_run.py": "listed",
     "server/knowledge/app/lexical_leg.py": "text",
@@ -455,6 +471,8 @@ TABLE_MODULES: dict[str, str] = {
     # A page's keys and sizes are read under its withhold term, and its text for the
     # keys the sizes' statement returned.
     "server/knowledge/store/document_grep.py": "through: knowledge.app.grep.run_grep",
+    # A draft's state reads the live revision of the draft's own document.
+    "server/knowledge/store/document_drafts.py": "writer",
     # The document check's statements, the near-duplicate rule's too: a report names no
     # address the inspection hides, and its counts count every live document.
     "server/knowledge/store/document_links.py": "through: knowledge.app.inspect._Inspect.hides",

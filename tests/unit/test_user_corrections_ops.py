@@ -332,7 +332,7 @@ async def test_dismiss_permissions(monkeypatch: pytest.MonkeyPatch, table: _Stor
         UserCorrectionsDismissInput(org="o", namespace="n", event_id="e" * 32)
     )
     assert out.dismissed == 1
-    assert table.rewrites[-1] == {"by": "event", "author": DANA, "event": "e" * 32, "key": ""}
+    assert table.rewrites[-1] == {"by": "event", "author": DANA, "events": ["e" * 32], "key": ""}
     # The admin check decides only whose rows are read: it never refuses the call.
     assert asked == [("o", "n", Role.ADMIN, {"hides_answer": False})]
     (rewritten,) = table.inserted
@@ -347,7 +347,7 @@ async def test_dismiss_permissions(monkeypatch: pytest.MonkeyPatch, table: _Stor
     assert table.rewrites[-1] == {
         "by": "key",
         "author": None,
-        "event": "",
+        "events": (),
         "key": "package_manager",
     }
 

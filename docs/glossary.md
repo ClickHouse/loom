@@ -31,6 +31,11 @@ Refuse (`blacklist.add`). See [how a write is judged](concepts/memory.md#how-a-w
 **Blacklist** — registered substrings or regexes that refuse matching writes
 (`422 BLACKLISTED`); `sweep=true` also tombstones existing matches.
 
+**Check** — one test or lint command a run reported with its result (`pass`, `fail`,
+`error` or `skipped`), stored in `loom.run_checks` under its `check_id`, so a resent
+report stores one row. A check may name the run requirement it covers. See
+[checks](features/runs.md#checks).
+
 **Chunk** — a piece of a knowledge document or a source file, stored and embedded
 separately so retrieval can return the passage rather than the whole document.
 
@@ -193,7 +198,13 @@ tombstoned ones too, over every table the read paths touch. Any residue fails th
 privilege. Each op declares the minimum it needs.
 
 **Run** — one agent execution, bracketed by `run.begin` and `run.complete`, recording what
-it recalled and wrote. See [runs](features/runs.md).
+it recalled and wrote and, while it is active, its live state. See [runs](features/runs.md).
+
+**Run state** — what a run's client reports while it works, one row a run in
+`loom.run_state`: its repository, branch and head, whether a turn is open, a prompt
+waiting on the person, what it is doing and when it last did anything. The state label
+(`working`, `waiting_on_person`, `stuck`, `unknown` or the closed status) and its reason
+are computed from it at read time. See [live state](features/runs.md#live-state).
 
 **Scope** — where a memory applies: everywhere, or one session (`scope:session`), one
 branch of one repository (`scope:branch`) or one person (`scope:person`), from its tags.

@@ -29,6 +29,7 @@ from server.identity.app.skill_fork import handle_skill_fork
 from server.identity.app.skill_save import handle_skill_save
 from server.identity.app.skills import handle_skill_check, handle_skill_get, handle_skill_list
 from tests.unit import skill_store
+from tests.unit.cli_notes import NOTED, NOTES, noted
 from tests.unit.principals import NAMESPACE, ORG, acting_as, principal
 from tests.unit.skill_store import ORIGINAL, Skills, folder, save_input
 
@@ -302,6 +303,43 @@ def test_fork_plan_json_is_one_object(server: _Server, capsys: pytest.CaptureFix
         "command": f"loom skill fork {SKILL} --namespace {NAMESPACE} --apply --expected-revision 1",
     }
     assert "-Our own line." in plan["diff"] and "+Roll back with the last tag." in plan["diff"]
+
+
+def test_fork_prints_the_servers_notes_on_standard_error(
+    server: _Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the plan is printed without the notes of the answers it shows (the
+    original's read, the target's and the check), in text or under `--json`, whose object
+    is the plan and holds neither key; when a line those answers share is printed twice;
+    when the notes of the listing behind the replaced revision, which is not printed,
+    are; when the line that says no published skill is read comes without the notes of
+    that read or before them; when a fork prints its text without the notes of its
+    answer; or when `--apply --json`, whose answer holds both keys, prints them again."""
+    server.store.original(folder())
+    _save_by_hand(folder(body="Our own line."))
+    plain = []
+    for flags in ((), ("--json",)):
+        assert _fork(*flags) == 0
+        plain.append(capsys.readouterr())
+        assert plain[-1].err == ""
+    for op in ("skill.get", "skill.check", "skill.fork"):
+        noted(monkeypatch, HANDLERS, op)
+    noted(monkeypatch, HANDLERS, "skill.list", {"degraded": ["the listing"]})
+    for flags, before in zip(((), ("--json",)), plain, strict=True):
+        assert _fork(*flags) == 0
+        printed = capsys.readouterr()
+        assert (printed.out, printed.err) == (before.out, NOTES)
+    assert _fork(skill=f"{ORIGINAL}/no-such") == 1
+    assert capsys.readouterr().err == NOTES + MISSING.replace(NAME, "no-such")
+    assert _fork("--apply", "--expected-revision", "1") == 0
+    printed = capsys.readouterr()
+    assert printed.out.startswith(f"saved {FORK} revision 2 as a draft")
+    assert printed.err == NOTES
+    # The same fork again changes nothing, and its answer is printed whole.
+    assert _fork("--apply", "--expected-revision", "2", "--json") == 0
+    printed = capsys.readouterr()
+    answer = json.loads(printed.out)
+    assert printed.err == "" and {name: answer[name] for name in NOTED} == NOTED
 
 
 def test_fork_plan_of_an_unreadable_original_exits_1_and_reads_no_further(

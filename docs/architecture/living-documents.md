@@ -510,8 +510,9 @@ No step of either leg calls a model.
 ### The claim
 
 The claim on a source is one key, `knowledge-source:{org}:{namespace}:{source_uri}`, of the
-KeeperMap table `loom._migration_lock` (`server/core/leases.py`): of two inserts of a key
-one lands, so one Loom process holds it at a time. `server/knowledge/app/source_claims.py`
+KeeperMap table `loom._migration_lock`, or a row of `loom.leases` under the Postgres
+authority (`server/core/leases.py`): of two takes of a name one lands, so one Loom process
+holds it at a time. `server/knowledge/app/source_claims.py`
 takes it for every route that writes the source's document rows: `knowledge.add`,
 `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`,
 `knowledge.delete`, `knowledge.bulk_delete`, `knowledge.dedup_resolve`, an ingest's
@@ -818,6 +819,258 @@ queued earlier (or by the previous build) is judged again before it is parsed an
 the claim at publish, and fails `mirrored_from_repository`. A change without new text
 (metadata, delete, move, restore) is allowed: the next mirror pass writes the file's
 text again.
+
+## Review: protection and the route table
+
+A person protects a document (`knowledge.update_metadata` `protected`, stored as
+`protected_by`, `protected_at` and `protected_channel` on its `loom.documents` row), or
+every address under a prefix of a namespace (`protected_prefixes` of its
+`loom.document_rules` row, each with its setter and time). An agent's act on either is
+refused ([feature](../features/living-documents.md#protected-documents),
+[who is a person](security.md#person-or-agent-for-documents)).
+
+**The route table.** `document_review.ROUTES` classifies every route that writes or
+removes a document by what it does: `text_write` (`knowledge.upsert`, `add`), `per_entry`
+(`bulk_add`), `job` (`ingest`), `create` (a promotion of a learning), `refuse` (metadata,
+delete, bulk delete, move, restore, dedup, dataset approval), `person_only`
+(`draft_decide`, refused to agents and over MCP) and `exempt`. The exempt
+routes are the text's owners and Loom's own rewrites: the source worker and sync
+(`internal:source-sync`, `internal:source-retire`), the repository mirror
+(`internal:repo-documents`), `loom rechunk` and a `reindex` (`internal:rechunk`,
+`internal:reindex`), the hidden-text recheck (`internal:recheck-hidden`, which publishes
+the live revision's own text again), erasure, retention and namespace deletion, which call
+no write route and are named so the table is the one list of what protection never
+refuses. Every in-process caller passes its route name to the handler (`review_route`),
+and a unit test holds every name to the table.
+
+**The verdict.** `document_review.decide` is pure: an exempt route or actor publishes; new
+text on a repository's document by anyone but its mirror is `mirrored`; a person
+publishes; an agent's act on a protected document, or on any address under a protected
+prefix (the longest that matches, `covering_prefix`), is `locked`. `document_rules.judge`
+reads the namespace's rules only for an agent's act that they decide (`needs_rules`), by
+key with sequential consistency and never cached, so a prefix set through one replica
+holds at the next write through any other; a failed read refuses with 503 `rules_unread`.
+A refusal is 423 `document_protected`, worded as a refused create when no live or
+protected document is at the address. Each text route judges twice, as for a repository's
+document: from the row it read before embedding, and inside the source's claim, where the
+verdict decides. A rebuild (the page's text again with `derived_from` or `replaces`)
+stores no text but changes the page's links, so it is judged at the same two points, the
+second on the head read under the claim, in `knowledge.bulk_add` as in a single write. A
+call of many documents that is refused whole (`judge_all`: bulk delete, the sources and
+destinations of a move) reads the rules once and names up to ten refused addresses. Read
+paths ask the same question (`reader_verdict`, from one rules read per page) to tell an
+agent reader the document is protected: `knowledge.get`, `knowledge.list` rows, outline,
+inspect, search hits, `context.pack`, `knowledge.covering` and the file hook. There a
+failed rules read degrades to no rules, noted, since a note is not a write.
+
+**A write's `replaces`.** It closes the marks of each document it newly names and serves
+it as replaced, so `document_rules.judge`, given the write's links, judges each of them
+after the write's own document by its protection alone (`replaced_refusal`,
+`document_review.protection`: naming a document stores none of its text), wherever the
+route judges its own document: before embedding and inside the claim for a text route,
+inside the claim for `update_metadata`. A document a live edge of the page names already
+(`ResolvedTarget.linked`, read when the write's links are resolved) is not judged: sending
+it again closes none of its marks. The rules of the write's namespace and of the named
+documents' are one read (`rules_of_writes`, once for a whole `bulk_add`), and their
+protection (`documents.protections`) is read only for an agent's write that newly names a
+document. A protected one answers 423 `document_protected` with `refused_action`
+`replaces` and `declared`, the entry as sent, which its text names; a `bulk_add` entry
+answers `refused` with the same `reason`, `refused_action` and `declared`. A frontmatter
+`replaces` is resolved at the document's parse, after its write, and is not judged.
+
+**Protection is sticky.** The three columns are in `documents.STICKY_COLUMNS`: every
+text write carries them from the row it replaces (`carry_sticky`), a metadata edit
+rewrites the whole row, and a delete keeps them on the deleted version, so a restore or a
+new document at the address is judged as protected. A move carries the moved document's,
+or, when it has none, those of the deleted document it lands on. Only `update_metadata`
+`protected` changes them (`protection.protection_fields`), as a person over HTTP;
+removing takes the protector or an administrator of the namespace.
+
+**Settings that close marks.** A setting that closes the marks of many documents at once
+(`document_review.SCOPE_SETTERS`: `namespace.register` turning automatic anchors off or
+changing `document_repo`, `code.repo.set_documents` turning them off or excluding a path,
+`knowledge.source.update` changing a source's `repo`) is judged as a confirm on every
+document of its scope before it is stored (`judge_scope_change`). The scope is the
+namespace, or for a repository every namespace holding a live anchor in it
+(`document_anchors.namespaces_of`), a superset of the documents whose marks would close.
+One rules read and one read of the first live protected document in scope
+(`documents.protected_in`) decide; the first namespace in name order that refuses names
+the refusal, and when the caller cannot read it the answer is 403 `person_only` naming
+nothing of it. A failed rules read answers 503 `rules_unread` naming no namespace, for
+the same reason. A repository whose anchors reach more namespaces than one read lists, or
+than one bound parameter carries, is judged nowhere, so an agent's change of it is
+refused the same way.
+
+**During a rolling upgrade.** A build that does not know protection writes past it.
+Turning protection or a prefix on is refused until every live replica runs the
+migration (`require_review_ready`, `machines.fleet_at`); what was protected before a
+rollback stays stored ([rule 285](rolling-upgrades.md)).
+
+## Review: drafts
+
+Under Agent drafts (`loom.document_rules.document_review = 'agent_drafts'`, set by a
+person through `namespace.register`) `document_review.decide` answers `draft` for an
+agent's text write to a live document, or one whose `replaces` newly names a live
+document (`replaces_existing`, from `document_rules.replaces_live`), and
+`review_required` for its other changes to one and for a job or a promotion over one (a
+promotion held as a draft would answer as published); an unknown stored word reads as
+on. A draft row holds the text and its fields, not an original or the document's links,
+so `writes._verdict` refuses a write judged `draft` that sends `original_bytes_b64`,
+`derived_from` or `replaces` with 403 `review_required` (`writes._judged` a bulk entry
+alone), as it refuses an unchanged write that would rebuild its links. A `draft` verdict
+stores the proposal in `loom.document_drafts` instead of publishing it; nothing a reader,
+the search, the coverage reads or the hook reads ever reads that table but the draft
+reads below ([feature](../features/living-documents.md#agent-drafts)).
+
+**Storing a draft.** `writes.prepare_text` judges the write before it embeds: a `draft`
+verdict skips chunking and embedding. `writes.commit_text` judges again inside the
+source's claim and hands a `draft` to `drafts.store_draft`, which runs under that claim
+and takes none (claims are not re-entrant). It reads the document's drafts with
+sequential consistency, finds the draft the write builds on (`drafts.builds_on`: the
+author's open draft its `expected_draft_sha256` names, from any session, since
+`knowledge.get` serves the author's newest open draft whatever the session; else its
+session's own), refuses a write that does not build on it (`write_outcome.draft_guard`:
+`conflict` `own_draft` while the author holds an open draft, else `draft_decided` for a
+hash of a decided or outdated draft and `draft_unknown` for a hash none of the author's
+drafts has), checks the limits for a new draft (20 open per author, 100 per namespace,
+counted by effective state), and stores one version holding the whole proposal and the
+publish dry run: `anchoring.plan_revision` over the draft text, which reads and plans
+only. The dry run's three lists are the marks' parts the publish would clear (`clears`),
+the marks it would leave open (`keeps_open`) and the commits it would anchor at
+(`anchor_commits`). The same insert writes `outdated` on the stale open drafts it read.
+`knowledge.bulk_add` decides its entries the same way through one `drafts.DraftBatch`:
+one read of every held document's drafts, the limits counted across the batch (an entry
+past them reads nothing more), a dry run only for an entry that stores a draft, and one
+insert of every version once all are decided. A write judged `draft` before the claim but
+`publish` under it answers 503 `rules_changed` (it has no embedding); a bulk entry is
+refused the same way.
+
+**Effective state.** A stored `open` draft is open while its base holds: the live
+revision equals its `base_revision`. A draft at a new address that replaces others
+(`replaces`, which no write of this build stores) holds while nothing is live there, so
+the build that stores such drafts can serve beside this one. Every reader derives the
+state from the live head (`drafts.effective_state`), so a draft that an N-1 write or a
+crash overtook reads `outdated` everywhere and never counts toward the limits. The
+documents effect of each write (`document_effects`) writes `outdated` on the document's
+stored-open drafts that the new head overtook, except the draft it published, with a
+non-sequential read: a draft it misses already reads outdated.
+
+**The decision.** The transport's writer gate scopes `knowledge.draft_decide` to the
+namespace, then the handler refuses an agent and any call not over HTTP
+(`document_rules.require_person`) before reading anything. A reject stores the
+`rejected` version under the document's claim. A publish embeds the draft text before
+the claim (`writes.prepare_text` as the draft's author, guarded by its base:
+`drafts.publish_guard`) and, under the claim, reads the draft, the head and the
+document's drafts again, refuses an outdated draft or one whose title or text changed
+(`approved_sha256` is their hash), embeds again when the author stored another version
+of the draft since (the same text with other fields, which publish as it holds them),
+writes the decision's audit row (`audit.emit_strict`, before the store: a decision
+without its record does not happen), commits the text through `writes.commit_text`, and
+stores the draft's `published` version. The revision carries `published_by` and the
+draft's `change_note`; both are per revision (`documents.PER_REVISION_COLUMNS`): a
+metadata edit keeps them and new text resets them.
+
+**Only the draft's parts close.** The publish passes the dry run's `anchor_commits`
+(`anchor_at`) and `clears` (`draft_clears`) to `plan_revision`. An open part the dry run
+did not clear is held (`anchor_plan.PlanInput.held`): whatever resolution at the head
+says, its row keeps its place, follow state and baselines (only its section path and hash
+are versioned), so a code change made after the draft keeps its mark and episode, and the
+next pass opens no other. A held part closes only when the published text removes its
+declaration (`anchor_changed`, never `text_changed`) or its section, changes the scope,
+or turns automatic anchors off.
+
+**A crash between the revision and the draft's version.** A publish that stored the
+revision but not the `published` version leaves the draft stored `open` with the live
+revision one past its base, holding its fields and change note and published from a
+draft. The next decision on it repairs it (`drafts._landed`): it stores the `published`
+version and writes no second revision. A revision another draft of the document is
+recorded as publishing is not this draft's, so a draft the same as a published one, which
+the outdating missed, is outdated rather than repaired. The revision's author is not
+compared: a publish that keeps the text keeps the document's author.
+
+**Expiry and erasure.** The `knowledge_retired_purge` pass deletes, org by org, every
+version of the drafts decided or outdated more than 30 days ago and of the stored-open
+ones a revision or a delete overtook that long ago (`drafts.expire`), going on from the
+org after the last one a pass finished (its cursor). The overtaking is read from
+ClickHouse's `loom.documents`, as are the counts behind the limits and `has_open_draft`:
+under the Postgres memory authority they trail a commit by its publication, which the
+next read corrects. Erasure deletes a draft whole, every version in one statement, for a
+namespace and for a user who wrote, decided or authorized it (`document_drafts.delete`,
+predicate `DRAFT_PERSON`); `loom erasure-re-verify` deletes the versions written before
+a completed erasure's census. A user erasure's `documents.tombstone` also rewrites the
+documents other people wrote that name the user as `published_by`, `protected_by` or
+`hidden_visible_by` (`PERSON_COLUMNS`, predicate `DOCUMENT_PERSON`): `<erased>` stands
+in for the person on every version, in the Postgres authority's heads and owed rows
+first, so the document stays protected, its revision still reads as published from a
+draft and its reviewed hidden passages stay served. A note names no one for `<erased>`
+(`mark_notes.actor_label`): an agent's refusal says only that the document is protected,
+and only an admin of the namespace removes the protection. Both predicates read a
+principal column (`actor`, `decided_by` and the `PERSON_COLUMNS`) as the user under any
+of their spellings as a person, as an end user (`human:user:<id>`) and as a service
+account (`names_user`). The census counts a document version that still names the user,
+and `loom erasure-re-verify` rewrites the ones a completed erasure left before its
+census, in the Postgres authority's heads and owed rows first, as the step does.
+
+**During a rolling upgrade.** N-1 knows no policy, no drafts and no change note: it
+publishes an agent's write and writes no drafts effect. Turning Agent drafts on is
+refused until every live replica runs migration 241 (`require_review_ready`), and the
+drafts an N-1 write overtook read outdated ([rule 291](rolling-upgrades.md)).
+
+## Review: where rules live
+
+A namespace's and a collection's rules are one `loom.document_rules` row each, keyed by
+`(org, namespace)`. A namespace's rules are set through `namespace.register`; a
+collection's through `collection.document_rules_set`, which takes a `col-` name and
+answers 422 `not_a_collection` for any other. Both write through
+`document_rules.set_namespace_rules` under the namespace's account claim and the rules
+lease, with the same person, sign-in and fleet checks, and the same audit rows.
+`collection.document_rules_set` also needs ADMIN on the collection and records one
+`collection.document_rules` row with the fields it changed (`from`, `to`, `channel`).
+
+**A collection's rules cover it alone.** The judge reads one row, the document's
+namespace's, by key; nothing is inherited down the collection tree. Inheriting would make
+every agent write read its collection's ancestors with sequential consistency, and a
+moved collection would change the rules of its documents without anyone setting them.
+`collection.document_rules_set` answers `children_without`: the collections below it, at
+any depth (the cached sharing tree, `sharing.MAX_DEPTH` levels, nearest first), that the
+caller's token reaches (`sharing.roles`) and that lack a rule the call set, read with
+sequential consistency, at most 100. A child lacks a prefix it does not hold, Agent
+drafts when the call turned them on and it holds them off, or another automatic-anchors
+switch or repository; a child holding more than the call set lacks nothing. The
+dashboard's **Apply to child collections** reads each child's rules just before and sends
+one call per child the person administers with what it lacks added to what it holds: the
+prefixes it does not hold after its own, and Agent drafts when the parent holds them. It
+never removes a prefix or turns Agent drafts off on a child.
+
+**A new child copies its parent.** `collection.create` copies the parent's row to the
+child (`document_rules.copy_rules`) under the child's rules lease and the account claim
+it already holds, before the collection's tree row. The tree row lists the collection and
+lets the parent's grants reach it, so nothing admits a write to it before it holds its
+rules. A failed copy fails the create with nothing in the tree, and a retry copies again;
+a rules row for a name in no tree admits nothing. Such a row stays under a name that is
+free again; the name's next create, at the top level or inside a collection without
+rules, writes the defaults over it, so a new collection never starts with another
+parent's rules. The copy keeps who set each rule and is audited as a set prefix or
+policy, with `copied_from`.
+
+**Reads.** `collection.list` reads the rules of the page's collections in one statement
+with sequential consistency (`document_rules.served_rows`), so a list read again after a
+save shows it, and answers each row's `document_rules`; a failed read answers the list
+without them, noted as a degradation. `namespace.get` reads one namespace's or
+collection's rules with sequential consistency too (`document_rules.served_of`): the
+dashboard's prefix edits, Apply to child collections and Protect every document send a
+whole prefix list built on that read, taken just before each call, which would drop a
+prefix set a moment earlier if the read missed it. `knowledge.list` with `protected`
+reads the listed namespaces' rules with sequential consistency (503 `rules_unread` when
+they cannot be read) and keeps a document protected one by one or under one of their
+prefixes (`documents.protected_term`). A mirrored copy holds no protection of its own,
+but a prefix covers its address as it covers a document's: the mirrored leg keeps the
+copies a prefix of their namespace covers before it cuts the page. `namespace.list_mine`
+with `include_review_counts` counts open drafts and open marks only on the namespaces
+where the gate admits the caller at writer, asked for every active row, since a viewer
+grant may sit under an ancestor collection's or a group's writer grant: no weekly
+reminder covers a collection, so the Review rail is where a collection's drafts are
+counted.
 
 ## Clearing and history
 
@@ -1202,6 +1455,42 @@ through its key or the `source_uri` bloom index, and its live-document subquerie
 point reads; the link check still reads the namespace's live addresses, where its links
 point.
 
+**A checkout's texts.** `check_texts` (`document_checks.check_texts`) groups its entries by
+repository and resolves each through `code_readers.readable_repo`: a repository the caller
+cannot read answers as one the server does not know, `known: false` with nothing checked.
+Each text is parsed by `anchoring.dry_run` as the mirror would store it, at
+`repo_documents.address(repo_id, path)` in the trunk code namespace with the repository
+document's tags, over the row stored there, at most 8 at a time: the parse, its anchors
+resolved at the indexed head, its warnings and its links. As in the mirror's write, the
+stored row's text lets a renamed and edited section keep its key, its sticky columns
+(`auto_anchors_off`) carry and the mutes of a stored record hold. Nothing is written.
+An anchor is broken by `check_rules.broken`, the predicate the stored rule's statement
+holds (`document_anchors._BROKEN`), so a pending name is never broken. A link into the
+trunk code namespace is checked against its live addresses and the files the index holds
+at the head (`memory_links.present_paths`), a link into another namespace through
+`link_targets`, as the stored rule checks them, with the same bounds: a call reads its
+first `CROSS_LINKS_MAX` targets in other namespaces and a text its first `LINKS_MAX` links,
+and its `skipped` names a cut. `loom docs check --changed` sends a branch's files in
+batches of 50 within 1 MiB and leaves out what resolves after the merge: an anchor whose
+file, glob or symbol the branch brings, and a link to a file of the checkout that git
+does not ignore.
+
+**Counted by the curator.** The curator's pass runs `run_checks` with every code, no place
+listed and the near-duplicate rule's bound of `finding: near_duplicate_sections`, and
+stores a `knowledge.<code>` count for each rule that ran
+([the finding counts](curator.md#the-finding-counts)); `namespace.findings_history` serves
+each with `document_checks.meaning`. The pass has no principal, so `authz.row_reach`
+admits every namespace of the org, as with auth off: a link into another namespace counts
+as resolved whenever a live document is at its target, and `anchor_precision_low` folds
+the marks of every namespace. A stored count can then differ from what a reader's own
+`knowledge.inspect` counts, where a target the reader cannot read is broken and the fold
+covers only the namespaces the reader reads. It moves when a document is written or
+deleted at such a target, or a mark closes in such a namespace. This is accepted because
+the pass stores numbers only: no stored row names a target, a document or a mark. Once a
+pass, a count tells at most whether a live document is at an address the namespace's own
+documents link to, or how many of the repositories they anchor to have a flag kind whose
+precision over every namespace's closed marks is low.
+
 ## Browsing documents
 
 `knowledge.list` with `delimiter` lists one folder, `knowledge.get` with `lines` reads a
@@ -1529,7 +1818,10 @@ state reads the marks and tracking anchors of that key, its empty-bodied ancesto
 the document level's (`marks_read.section_view_by_key`), never a sibling's on the same
 heading path, and the document level reads only its own, not the preamble's. Its mark is
 the section's code mark (the document level's code mark, else its source mark; the
-demoting one first), and its `location` comes from `mark_notes.location`. Rows are
+demoting one first), and its `location` comes from `mark_notes.location`. For an agent,
+once the rows name each document's owner and protection, `document_rules.read_verdicts`
+judges every document that is not a repository's, so its notes and edit lines word the
+caller's write mode; a person's verdict is `publish`, with no rules read. Rows are
 ordered by `covering_rank.row_order`: class, glob rank, marked first, sections before the
 document level, title, then the address. Each document
 is read once (its owner, its sections' lookup, its sections' marks), so placing a row
@@ -1845,6 +2137,9 @@ mirrored copy is never a target, so the mirror leg is unchanged.
   reverse table alone.
 - No address enters `loom.document_marks`: a source part stores its `edge_id` and revision
   numbers, and a reader is told the address only through the served view.
+- An agent's act on a protected document is refused before anything is stored, and the
+  verdict that decides is taken inside the source's claim; the rules it reads are never
+  cached.
 
 ## Source entry points
 
@@ -1888,8 +2183,11 @@ mirrored copy is never a target, so the mirror leg is unchanged.
   `read_living`, `Living`; `server/knowledge/app/marks_read.py`: `page_checks`,
   `repo_namespaces`; `server/knowledge/app/inspect_living.py`: `anchor_totals`,
   `repositories`, `trend`; `server/knowledge/app/worklist.py`: `stale_sections`.
-- `server/knowledge/domain/document_review.py`: `ROUTES`, `decide`;
-  `server/knowledge/app/document_rules.py`: `judge`, `refusal`.
+- `server/knowledge/domain/document_review.py`: `ROUTES`, `decide`, `covering_prefix`,
+  `SCOPE_SETTERS`; `server/knowledge/domain/review_rules.py`: `prefixes_change`;
+  `server/knowledge/app/document_rules.py`: `judge`, `judge_all`, `judge_scope_change`,
+  `read_verdicts`, `require_person`, `require_review_ready`, `set_namespace_rules`;
+  `server/knowledge/app/protection.py`: `protection_fields`.
 - `server/core/tombstone_purge.py`: `purge_tombstones`; `server/core/key_range.py`:
   `key_range_where`.
 - `server/knowledge/app/source_claims.py`: `claim_source`, `claim_sources`,

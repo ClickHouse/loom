@@ -1,7 +1,7 @@
 """`loom proposals` (the Python SDK's command): `list` prints a namespace's pending
-proposals, `show` prints one key's proposals whole with the hash of that read, and
-`accept` and `reject` decide the keys named on the command line or in a batch file, each
-with the hash given for it.
+proposals or counts them, `show` prints one key's proposals whole with the hash of that
+read, and `accept`, `reject` and `reopen` decide the keys named on the command line or in
+a batch file, each with the hash given for it.
 
 These tests fail when a key is sent without a hash, when a run without `--apply`
 decides or prints anything but JSON on stdout under `--json`, when a key left undecided
@@ -20,6 +20,16 @@ above labelled proposals. They fail too when a listing that goes on does not nam
 cursor, when `--all` stops before the queue ends or reads a page twice, and when an
 answer that ignored the cursor is printed or exits 0.
 
+They fail when a filter flag or a field token is not sent as the operation's field, when
+a field set by a flag and by a token, or a count combined with a page, reaches the
+server, when a count lists proposals or says `waiting for your review` of a count the
+server did not narrow, when `show` leaves out where a copy came from, who said a session
+memory, how often, or that it is about to be dropped, when a reopen sends a hash nobody
+gave, a reason or a second call, when a server that cannot reopen is answered with
+anything but the one line and exit 1, when an accepted key's missing citations are not
+on its line, and when the fields a server did not apply are not printed on standard
+error.
+
 `review-policy` prints a namespace's review rule with who it covers, and with a value
 the `namespace.register` row that sets it. Its tests fail when a run without `--apply`
 writes, when the row lacks the stored owner or tags, when a stored word is printed as
@@ -33,12 +43,12 @@ import io
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import pytest
 from annotated_types import MaxLen
-from loom import cli, cli_proposals
+from loom import cli, cli_output, cli_proposals
 from pydantic import ValidationError
 
 from server.cli.login import SDK_COMMANDS
@@ -57,6 +67,7 @@ from server.memory.api.models_proposals import (
     ProposalCitationCheck,
     ReplacedMemory,
 )
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_cli_curator import _wired
 
@@ -64,7 +75,7 @@ NOW = datetime(2027, 1, 15, 12, tzinfo=UTC).timestamp()
 LISTED = "a1" * 32
 READ = "b2" * 32
 HINT = "dry run: nothing was sent; re-run with --apply to send it"
-STATUS = {"accept": "active", "reject": "rejected"}
+STATUS = {"accept": "active", "reject": "rejected", "reopen": "proposed"}
 # The graded line of a proposal no graded run relied on, as a current server lists it.
 _GRADED_NONE = "  graded runs     0 pass, 0 fail (runs that started after this text was written)"
 
@@ -80,6 +91,12 @@ def _proposal(key: str, **more: Any) -> dict[str, Any]:
     return MemoryProposal(memory_key=key, **fields).model_dump()
 
 
+class _DecideInputOfTheLastRelease(MemoryProposalDecideInput):
+    """What a replica a release behind takes as a decision: it does not reopen."""
+
+    decision: Literal["accept", "reject"]  # type: ignore[assignment]
+
+
 class _Server:
     """A deployment's three proposal operations. It lists `pending`, serves a row whole
     by id from `rows`, and decides every key sent with a hash except those in
@@ -89,7 +106,11 @@ class _Server:
     that leaves proposals answers a cursor, `after-<n>`, and reads on from it. After
     `current` listings a replica a release behind answers: it does not know `cursor`, so
     it names a cursor sent in `ignored_args`, lists its first page and answers none.
-    Every listing answers `legend`."""
+    Every listing answers `legend` and the members of `extra`; one asked with `only`
+    lists the rows of its page that are `ready`, and one asked with `count_only` lists
+    none and counts the rows that match. A decided key named in `cited` answers that
+    citation check, a decision answers `degraded` when it holds an entry, and with
+    `reopens` off the decision is read as the last release reads it."""
 
     def __init__(
         self,
@@ -99,9 +120,17 @@ class _Server:
         refusal: dict[str, Any] | None = None,
         current: int | None = None,
         legend: str = "",
+        extra: dict[str, Any] | None = None,
+        cited: dict[str, dict[str, Any]] | None = None,
+        degraded: list[str] | None = None,
+        reopens: bool = True,
     ) -> None:
         self.current = current
         self.legend = legend
+        self.extra = extra or {}
+        self.cited = cited or {}
+        self.degraded = degraded or []
+        self.reopens = reopens
         self.pending = pending or []
         self.rows = rows or {}
         self.undecided = undecided or {}
@@ -125,21 +154,25 @@ class _Server:
             if asked.cursor and not behind:
                 listed = listed[int(asked.cursor.removeprefix("after-")) :]
             read = len(self.pending) - len(listed) + asked.limit
+            page = [p for p in listed[: asked.limit] if p.get("ready") or not asked.only]
             answer = MemoryProposalsOutput(
-                proposals=[MemoryProposal(**p) for p in listed[: asked.limit]],
+                proposals=[MemoryProposal(**p) for p in page],
                 total=len(listed),
                 next_cursor=f"after-{read}" if len(listed) > asked.limit and not behind else "",
                 legend=self.legend,
             )
+            if asked.count_only:
+                answer = MemoryProposalsOutput(total=len(listed))
             ignored = {"ignored_args": ["cursor"]} if behind and "cursor" in body else {}
-            return httpx.Response(200, json=answer.model_dump(mode="json") | ignored)
+            return httpx.Response(200, json=answer.model_dump(mode="json") | self.extra | ignored)
         if op == "memory.get_by_id":
             read = MemoryGetByIdInput.model_validate(body)
             row = MemoryGetByIdOutput(**self.rows.get(read.memory_id, {"found": False}))
             return httpx.Response(200, json=row.model_dump(mode="json"))
         assert op == "memory.proposal_decide", op
+        taken = MemoryProposalDecideInput if self.reopens else _DecideInputOfTheLastRelease
         try:
-            decision = MemoryProposalDecideInput.model_validate(body)
+            decision = taken.model_validate(body)
         except ValidationError as e:
             refused = {
                 "code": "VALIDATION_FAILED",
@@ -159,12 +192,14 @@ class _Server:
                     status="proposed" if code else STATUS[decision.decision],
                     reason=reason,
                     code=code,
+                    citation_check=None if code else self.cited.get(key),
                 )
             )
         answer_ = MemoryProposalDecideOutput(
             decided=sum(r.decided for r in results), results=results
         )
-        return httpx.Response(200, json=answer_.model_dump(mode="json"))
+        degraded = {"degraded": self.degraded} if self.degraded else {}
+        return httpx.Response(200, json=answer_.model_dump(mode="json") | degraded)
 
 
 def _checks(state: str, **more: Any) -> dict[str, Any]:
@@ -207,7 +242,7 @@ def test_the_command_is_in_both_command_lists() -> None:
     assert "proposals" in cli.COMMANDS and "proposals" in SDK_COMMANDS
 
 
-@pytest.mark.parametrize("decision", ["accept", "reject"])
+@pytest.mark.parametrize("decision", ["accept", "reject", "reopen"])
 def test_a_decision_without_a_hash_sends_nothing(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -217,6 +252,11 @@ def test_a_decision_without_a_hash_sends_nothing(
     server = _wired(monkeypatch, tmp_path, _Server())
     code, out, err = _run(capsys, decision, "deploy_window", "--apply")
     assert (code, out) == (2, "") and "--sha256" in err
+    # `show` lists no rejected proposal, so a reopen is not sent there for its hash.
+    held = "the content_sha256 the proposal held when it was rejected"
+    assert (held in err, "loom proposals show" in err) == (
+        (True, False) if decision == "reopen" else (False, True)
+    )
     # A batch whose second line names no hash sends neither line.
     batch = tmp_path / "batch.jsonl"
     batch.write_text(
@@ -1443,6 +1483,488 @@ def test_a_role_below_admin_reads_the_servers_refusal(
     assert len(server.calls) == 1
 
 
+_SET_TWICE = "{} is set by a flag and by a field; give it once\n"
+_COUNT_ALONE = (
+    "loom proposals list: a count takes no --ready, --cursor or --all: it counts every "
+    "pending proposal that matches --key, --prefix, --tag and --mine\n"
+)
+_OFFERED = "offered_before=2027-01-10T09:00:00Z"
+
+
+def test_list_sends_each_filter_as_the_operations_field(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--prefix`, `--tag`, `--ready`, `--mine` or `--key` is sent under another
+    name than the operation's field, when a repeated `--tag` loses a tag or its order,
+    and when a plain `list` sends a filter nobody gave."""
+    server = _wired(monkeypatch, tmp_path, _Server(pending=[_proposal("k", ready="accept")]))
+    filters = ("--prefix", "lesson_", "--tag", "billing", "--tag", "refunds", "--ready")
+    code, _, err = _run(capsys, "list", *filters, "--mine", "--key", "k")
+    assert (code, err) == (0, "")
+    [sent] = server.sent("memory.proposals")
+    assert (sent["prefix"], sent["tags"]) == ("lesson_", ["billing", "refunds"])
+    assert (sent["only"], sent["mine"], sent["memory_keys"]) == ("ready", True, ["k"])
+    assert "count_only" not in sent
+    server.calls.clear()
+    assert _run(capsys, "list")[0] == 0
+    [plain] = server.sent("memory.proposals")
+    assert not {"prefix", "tags", "only", "count_only", "mine"} & set(plain)
+
+
+def test_list_takes_any_other_field_as_a_token(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a field of the operation that has no flag cannot be given as
+    `name=value`, is sent untyped, or loses an element of a list; when a field set by a
+    flag and by a token, or a token that names another namespace or org than the flags,
+    reaches the server; and when a name the operation lacks is sent."""
+    server = _wired(monkeypatch, tmp_path, _Server(pending=_queue(150)))
+    code, _, err = _run(capsys, "list", "--mine", "--count", _OFFERED, "corrected=true")
+    assert (code, err) == (0, "")
+    [sent] = server.sent("memory.proposals")
+    # The time is sent as its text and `true` as a boolean, as the operation types them.
+    assert (sent["offered_before"], sent["corrected"]) == ("2027-01-10T09:00:00Z", True)
+    assert (sent["mine"], sent["count_only"]) == (True, True)
+    server.calls.clear()
+    assert _run(capsys, "list", "tags=a", "tags=b")[0] == 0
+    assert server.sent("memory.proposals")[0]["tags"] == ["a", "b"]
+    # `--all` pages by the limit a token names, as by `--limit`.
+    server.calls.clear()
+    code, out, _ = _run(capsys, "list", "--all", "limit=100")
+    assert code == 0 and out.split("\n")[-2] == "150 pending"
+    assert [body["limit"] for body in server.sent("memory.proposals")] == [100, 100]
+    server.calls.clear()
+    twice = {
+        "tags": ("--tag", "a", "tags=b"),
+        "limit": ("--limit", "5", "limit=6"),
+        # A token names no other scope than the flags name.
+        "namespace": ("namespace=other",),
+        "org": ("org=other",),
+    }
+    for field, given in twice.items():
+        refused = "loom proposals list: " + _SET_TWICE.format(field)
+        assert _run(capsys, "list", *given) == (2, "", refused)
+    with pytest.raises(SystemExit) as unknown:
+        cli.main(["proposals", "list", "--namespace", "team", "prefx=a"])
+    assert unknown.value.code == 2 and "prefx" in capsys.readouterr().err
+    assert server.calls == []
+
+
+def test_a_ready_listing_counts_what_it_lists(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a `--ready` listing counts its rows as pending, which the answer's
+    `total` (every pending proposal, ready or not) would make of them, drops the cursor
+    line, stops sending `only` after the first page of `--all`, or says of a queue with
+    nothing ready that no proposal is pending."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    ready = {"key_0000": "accept", "key_0002": "reject", "key_0003": "accept"}
+    pending = [_proposal(f"key_{i:04d}", ready=ready.get(f"key_{i:04d}", "")) for i in range(5)]
+    server = _wired(monkeypatch, tmp_path, _Server(pending=pending))
+    code, out, err = _run(capsys, "list", "--ready", "--limit", "2")
+    assert (code, err) == (0, "")
+    assert _keys(out) == ["key_0000"]
+    assert out.split("\n")[-3:] == ["1 ready", _MORE.format("after-2"), ""]
+    server.calls.clear()
+    code, out, err = _run(capsys, "list", "--ready", "--all", "--limit", "2")
+    assert (code, err) == (0, "")
+    assert _keys(out) == list(ready)
+    assert out.split("\n")[-2:] == ["3 ready", ""] and "pending" not in out
+    assert [body["only"] for body in server.sent("memory.proposals")] == ["ready"] * 3
+    # Five proposals are pending and none is ready.
+    server.pending = _queue(5)
+    for paging in ((), ("--all",)):
+        assert _run(capsys, "list", "--ready", *paging) == (0, "No proposal is ready.\n", "")
+    # Without `--ready` the count line is the queue's.
+    assert _run(capsys, "list")[1].split("\n")[-2] == "5 pending"
+
+
+def test_count_prints_the_total_and_lists_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--count` lists a proposal, pages, or sends another field than
+    `count_only`; when the lines of a count of the caller's session memories are printed
+    for a count the server did not narrow to them, or without the field that asks for
+    each; and when a count is sent together with `--ready`, a cursor or `--all`."""
+    server = _wired(monkeypatch, tmp_path, _Server(pending=_queue(12)))
+    assert _run(capsys, "list", "--count") == (0, "12 pending\n", "")
+    [sent] = server.sent("memory.proposals")
+    assert sent["count_only"] is True and "limit" not in sent
+    code, out, err = _run(capsys, "list", "--count", "--json")
+    assert (code, err) == (0, "")
+    assert (json.loads(out)["total"], json.loads(out)["proposals"]) == (12, [])
+
+    waiting = "3 pending, waiting for your review"
+    dropped = (
+        "A session memory is dropped once it has been offered to you for review and is {} old."
+    )
+    server.pending = _queue(3)
+    server.extra = {"capture_ttl_days": 14, "expiring_3d": 1, "corrected_7d": 2}
+    code, out, err = _run(capsys, "list", "--count", "--mine", _OFFERED, "corrected=true")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        waiting,
+        "  1 dropped within 3 days unless decided",
+        "  2 deleted in the last 7 days",
+        dropped.format("14 days"),
+        "",
+    ]
+    # Neither count was asked for: the answer's zeros are not printed as counts.
+    _, out, _ = _run(capsys, "list", "--count", "--mine")
+    assert out.split("\n") == [waiting, dropped.format("14 days"), ""]
+    server.extra = {"capture_ttl_days": 1}
+    _, out, _ = _run(capsys, "list", "--count", "--mine")
+    assert out.split("\n") == [waiting, dropped.format("1 day"), ""]
+    # A server that does not know `mine` counted every pending proposal.
+    server.extra = {"ignored_args": ["mine"]}
+    code, out, err = _run(capsys, "list", "--count", "--mine")
+    assert (code, out) == (0, "3 pending\n")
+    assert err == "not applied by the server: mine\n"
+
+    server.calls.clear()
+    for paged in (("--all",), ("--ready",), ("--cursor", "after-2"), ("only=ready",)):
+        assert _run(capsys, "list", "--count", *paged) == (2, "", _COUNT_ALONE)
+    assert server.calls == []
+
+
+def _shown(capsys: pytest.CaptureFixture[str], key: str, *tokens: str) -> list[str]:
+    """The lines `show` prints above the text of the one proposal under `key`."""
+    code, out, err = _run(capsys, "show", key, *tokens)
+    assert (code, err) == (0, "")
+    return _head(out)
+
+
+_PROPOSED = "  proposed        2027-01-12 09:00:00.000 (3d ago)"
+
+
+def test_show_prints_where_a_copy_came_from(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show` does not name the namespace, the rule and the revision a copy
+    rule's run copied the text from under the proposer, names a source for a proposal
+    the answer names no rule or no namespace for, or prints a served name unescaped."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    pending = [
+        _proposal("copied", copied_from="handbook", copy_rule="rule-7f3a@3"),
+        _proposal("typed"),
+        _proposal("no_revision", copied_from="handbook", copy_rule="rule-7f3a"),
+        _proposal("no_rule", copied_from="handbook", copy_rule="@3"),
+        _proposal("no_namespace", copy_rule="rule-7f3a@3"),
+        # The rule is what stands before the last `@`.
+        _proposal("forged", copied_from="hand\x1b[2Jbook", copy_rule="rule@7f3a@4\n"),
+    ]
+    rows = {f"id-of-{p['memory_key']}": _read(p["memory_key"]) for p in pending}
+    _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows))
+    assert _shown(capsys, "copied")[1:4] == [
+        "  proposer        process:release-bot",
+        "  copied from     handbook by copy rule rule-7f3a, revision 3",
+        _PROPOSED,
+    ]
+    for key in ("typed", "no_revision", "no_rule", "no_namespace"):
+        head = _shown(capsys, key)
+        assert head[2] == _PROPOSED and "copied from" not in "\n".join(head), key
+    assert _shown(capsys, "forged")[2] == (
+        "  copied from     hand\\x1b[2Jbook by copy rule rule@7f3a, revision 4\\n"
+    )
+
+
+def test_show_prints_who_said_it_and_how_often(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show` leaves out who said a session memory or how often it was said,
+    prints either above the label or below the source, repeats what the label says, or
+    prints a count for a memory said once or one whose count was not read."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    source = _source("conversation", "readable", "thr-standup")
+    pending = [
+        _proposal("labelled", label="(undecided)", said_by="user", seen_count=3, source=source),
+        _proposal("no_label", said_by="mixed", seen_count=2),
+        _proposal("named", label="(undecided, said=assistant)", said_by="assistant", seen_count=1),
+        _proposal("unread", said_by="", seen_count=0),
+    ]
+    rows = {f"id-of-{p['memory_key']}": _read(p["memory_key"]) for p in pending}
+    _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows))
+    assert _shown(capsys, "labelled")[2:7] == [
+        _PROPOSED,
+        "  label           (undecided)",
+        "  said by         user",
+        "  times said      3",
+        "  source          conversation thr-standup (readable); class extracted",
+    ]
+    assert _shown(capsys, "no_label")[2:6] == [
+        _PROPOSED,
+        "  said by         mixed",
+        "  times said      2",
+        _GRADED_NONE,
+    ]
+    # The label names who said it; the memory was said once.
+    assert _shown(capsys, "named")[2:5] == [
+        _PROPOSED,
+        "  label           (undecided, said=assistant)",
+        _GRADED_NONE,
+    ]
+    assert _shown(capsys, "unread")[2:4] == [_PROPOSED, _GRADED_NONE]
+
+
+def test_show_prints_that_a_session_memory_is_about_to_be_dropped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show` cannot send the fields that make the server mark a session
+    memory as expiring, drops the key from that listing, leaves the mark out or prints
+    it for a proposal the server did not mark; when a token replaces the key or the
+    namespace the command names; and when a key the fields given filtered out is said
+    to hold no pending proposal."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    pending = [
+        _proposal("k", label="(undecided)", said_by="user", seen_count=2, expiring=True),
+        _proposal("kept"),
+    ]
+    rows = {f"id-of-{p['memory_key']}": _read(p["memory_key"]) for p in pending}
+    server = _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows))
+    assert _shown(capsys, "k", "mine=true", _OFFERED)[3:8] == [
+        "  label           (undecided)",
+        "  said by         user",
+        "  times said      2",
+        "  expires         dropped within 3 days unless it is decided",
+        _GRADED_NONE,
+    ]
+    [sent] = server.sent("memory.proposals")
+    assert (sent["memory_keys"], sent["mine"]) == (["k"], True)
+    assert sent["offered_before"] == "2027-01-10T09:00:00Z"
+    assert "expires" not in "\n".join(_shown(capsys, "kept", "mine=true", _OFFERED))
+
+    server.calls.clear()
+    for token, field in (("memory_keys=x", "memory_keys"), ("namespace=other", "namespace")):
+        refused = "loom proposals show: " + _SET_TWICE.format(field)
+        assert _run(capsys, "show", "k", token) == (2, "", refused)
+    assert server.calls == []
+    # Without --org a token names the org, for the listing and for the read.
+    assert cli.main(["proposals", "show", "k", "org=other", "--namespace", "team"]) == 0
+    capsys.readouterr()
+    assert [body["org"] for _, body in server.calls] == ["other", "other"]
+    server.calls.clear()
+    none = "loom proposals show: no pending proposal holds this key"
+    assert _run(capsys, "show", "absent", "mine=true") == (
+        1,
+        "",
+        f"{none} and matches the fields given\n",
+    )
+    assert _run(capsys, "show", "absent") == (1, "", f"{none}\n")
+
+
+def test_show_json_prints_each_proposal_with_its_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show --json` prints anything but one array of each proposal read, as
+    the listing served its row and as the read answered it, prints the legend, prints a
+    row that was not read, or exits 0 for a key nothing holds or a row it could not
+    read."""
+    pending = [
+        _proposal("deploy_day", label="(undecided)", memory_id="id-1"),
+        _proposal("deploy_day", memory_id="id-2"),
+        _proposal("standup", memory_id="id-3"),
+    ]
+    rows = {"id-1": _read("deploy_day"), "id-2": _read("deploy_day")}
+    server = _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows, legend=_LEGEND))
+    code, out, err = _run(capsys, "show", "deploy_day", "--json")
+    assert (code, err) == (0, "")
+    read = MemoryGetByIdOutput(**_read("deploy_day")).model_dump(mode="json")
+    assert json.loads(out) == [
+        {"proposal": MemoryProposal(**row).model_dump(mode="json"), "read": read}
+        for row in pending[:2]
+    ]
+    # The read's hash is the one an acceptance sends; the legend is the listing's.
+    assert READ in out and _LEGEND not in out
+    unheld = "loom proposals show: no pending proposal holds this key\n"
+    assert _run(capsys, "show", "absent", "--json") == (1, "", unheld)
+    # A row that cannot be read any more is left out of the array.
+    del server.rows["id-2"]
+    unread = "loom proposals show: the proposal could not be read; list it again\n"
+    code, out, err = _run(capsys, "show", "deploy_day", "--json")
+    assert (code, err) == (1, unread)
+    assert [shown["proposal"]["memory_id"] for shown in json.loads(out)] == ["id-1"]
+    assert _run(capsys, "show", "standup", "--json") == (1, "", unread)
+
+
+def test_reopen_without_apply_prints_the_key_and_the_hash_and_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a reopen without `--apply` sends or reads anything, prints another hash
+    than the one given, or puts the hint on standard output under `--json`; when a batch
+    is more than one call or loses a key; and when a reopen takes a reason, which the
+    server does not keep."""
+    server = _wired(monkeypatch, tmp_path, _Server())
+    code, out, err = _run(capsys, "reopen", "deploy_window", "--sha256", LISTED)
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [f"would reopen deploy_window  {LISTED}", HINT, ""]
+    code, out, err = _run(capsys, "reopen", "deploy_window", "--sha256", LISTED, "--json")
+    assert (code, err) == (0, HINT + "\n")
+    assert json.loads(out) == {
+        "memory_keys": ["deploy_window"],
+        "decision": "reopen",
+        "approved_sha256": {"deploy_window": LISTED},
+    }
+    assert server.calls == []
+    # The lines of the file a rejection was sent from reopen what it rejected.
+    batch = tmp_path / "batch.jsonl"
+    named = {"deploy_window": LISTED, "standup_time": READ}
+    batch.write_text("".join(json.dumps({"key": k, "sha256": h}) + "\n" for k, h in named.items()))
+    code, out, err = _run(capsys, "reopen", "--from", str(batch), "--apply")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "reopen: 2 of 2 decided",
+        "  proposed: deploy_window",
+        "  proposed: standup_time",
+        "",
+    ]
+    [(op, body)] = server.calls
+    assert op == "memory.proposal_decide"
+    assert (body["memory_keys"], body["decision"]) == (list(named), "reopen")
+    assert body["approved_sha256"] == named and "reason" not in body
+    with pytest.raises(SystemExit) as refused:
+        cli.main(
+            ["proposals", "reopen", "k", "--sha256", READ, "--reason", "x", "--namespace", "t"]
+        )
+    assert refused.value.code == 2
+    assert len(server.calls) == 1
+
+
+def test_a_reopen_of_a_key_that_is_not_rejected_exits_1(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a key the server did not reopen exits 0 or loses the server's code and
+    reason."""
+    left = {"deploy_window": ("not_rejected", "no rejected proposal holds this key")}
+    _wired(monkeypatch, tmp_path, _Server(undecided=left))
+    code, out, err = _run(capsys, "reopen", "deploy_window", "--sha256", LISTED, "--apply")
+    assert (code, err) == (1, "")
+    assert out.split("\n") == [
+        "reopen: 0 of 1 decided",
+        "  not_rejected (no rejected proposal holds this key): deploy_window",
+        "",
+    ]
+
+
+def test_a_server_a_release_behind_says_it_does_not_reopen(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a reopen that a replica of the last release refuses prints anything on
+    standard output, exits 0, is sent again, or is printed as a validation error the
+    reader cannot act on; and when any other refusal of a reopen, or an accept on that
+    replica, is answered with that line."""
+    behind = (
+        "loom proposals reopen: this server is a release behind and cannot reopen a proposal "
+        "yet; nothing was changed. Try again after the upgrade.\n"
+    )
+    server = _wired(monkeypatch, tmp_path, _Server(reopens=False))
+    reopen = ("reopen", "deploy_window", "--sha256", LISTED, "--apply")
+    for more in ((), ("--json",)):
+        assert _run(capsys, *reopen, *more) == (1, "", behind)
+    assert len(server.calls) == 2
+    # That replica decides what it knows.
+    code, out, err = _run(capsys, "accept", "deploy_window", "--sha256", READ, "--apply")
+    assert (code, err) == (0, "") and out.startswith("accept: 1 of 1 decided\n")
+    # A reopen a current server refuses for another field is printed as its refusal.
+    (cap,) = (
+        m.max_length
+        for m in MemoryProposalDecideInput.model_fields["memory_keys"].metadata
+        if isinstance(m, MaxLen)
+    )
+    server.reopens = True
+    batch = tmp_path / "batch.jsonl"
+    keys = [f"key-{n:04d}" for n in range(cap + 1)]
+    batch.write_text("".join(json.dumps({"key": k, "sha256": LISTED}) + "\n" for k in keys))
+    code, out, err = _run(capsys, "reopen", "--from", str(batch), "--apply")
+    assert (code, out) == (1, "")
+    assert err.startswith("loom proposals: ") and "\n  memory_keys: " in err
+    assert "release behind" not in err
+
+
+def test_an_accept_says_which_citations_were_not_found(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the line of an accepted key leaves out how many of its citations the
+    server did not find in the cited revision, or that it did not check them and why,
+    counts them against another total than every citation, prints a note for a key
+    whose citations were all found or unchecked or that cites nothing, or changes what
+    `--json` prints."""
+    cited = {
+        "returns_window": _citations(
+            verdict_counts={"found": 2, "not_in_cited_revision": 2, "unchecked": 1}
+        ),
+        "refund_policy": ProposalCitationCheck(checked=False, reason="over_budget").model_dump(),
+        "no_reason": ProposalCitationCheck(checked=False).model_dump(),
+        "all_read": _citations(
+            verdict_counts={"found": 3, "not_in_cited_revision": 0, "unchecked": 2}
+        ),
+    }
+    server = _wired(monkeypatch, tmp_path, _Server(cited=cited))
+    keys = ["returns_window", "deploy_window", "refund_policy", "no_reason", "all_read"]
+    batch = tmp_path / "batch.jsonl"
+    batch.write_text("".join(json.dumps({"key": k, "sha256": READ}) + "\n" for k in keys))
+    code, out, err = _run(capsys, "accept", "--from", str(batch), "--apply")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "accept: 5 of 5 decided",
+        "  active (2 of 5 citations not found in the cited revision): returns_window",
+        "  active: deploy_window",
+        "  active (citations not checked: over_budget): refund_policy",
+        "  active (citations not checked): no_reason",
+        "  active: all_read",
+        "",
+    ]
+    code, out, err = _run(capsys, "accept", "--from", str(batch), "--apply", "--json")
+    assert (code, err) == (0, "")
+    results = [
+        MemoryProposalDecision(
+            memory_key=key, decided=True, status="active", citation_check=cited.get(key)
+        )
+        for key in keys
+    ]
+    answer = MemoryProposalDecideOutput(decided=5, results=results)
+    assert json.loads(out) == answer.model_dump(mode="json")
+    assert len(server.sent("memory.proposal_decide")) == 2
+
+
+def test_notes_go_to_standard_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a field the server did not apply or a part of the answer it could not
+    read is not said after the text of `list`, a count, `show` or a decision, is said
+    once a page under `--all`, is printed on standard output, or is printed beside a
+    `--json` answer that holds it; `show --json` holds its reads and not its listing."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    extra = {"ignored_args": ["mine"], "degraded": ["checks_unread"]}
+    said = "".join(f"{line}\n" for line in cli_output.notes(extra))
+    assert said == "not applied by the server: mine\ndegraded: checks_unread\n"
+    rows = {"id-of-key_0000": _read("key_0000")}
+    server = _wired(monkeypatch, tmp_path, _Server(pending=_queue(3), rows=rows, extra=extra))
+    code, out, err = _run(capsys, "list", "--mine")
+    assert (code, err) == (0, said) and out.endswith("\n3 pending\n")
+    assert _run(capsys, "list", "--mine", "--count") == (0, "3 pending\n", said)
+    code, out, err = _run(capsys, "show", "key_0000", "mine=true")
+    assert (code, err) == (0, said) and _head(out)[0] == "key_0000"
+    # Three pages name the same field: it is said once.
+    code, out, err = _run(capsys, "list", "--mine", "--all", "--limit", "1")
+    assert (code, err) == (0, said) and out.endswith("\n3 pending\n")
+    assert len(server.sent("memory.proposals")) == 6
+    for whole in (("list", "--json"), ("list", "--all", "--json"), ("list", "--count", "--json")):
+        code, out, err = _run(capsys, *whole)
+        assert (code, err) == (0, "") and '"degraded"' in out
+    code, out, err = _run(capsys, "show", "key_0000", "--json")
+    assert (code, err) == (0, said) and "degraded" not in out
+
+    server.degraded = ["audit_unwritten"]
+    decided = ("accept", "key_0000", "--sha256", READ, "--apply")
+    assert _run(capsys, *decided) == (
+        0,
+        "accept: 1 of 1 decided\n  active: key_0000\n",
+        "degraded: audit_unwritten\n",
+    )
+    code, out, err = _run(capsys, *decided, "--json")
+    assert (code, err) == (0, "") and json.loads(out)["degraded"] == ["audit_unwritten"]
+
+
 # What `namespace.get` answers for the registered namespace `team`: `review-policy` sends
 # the owner and the tags back, and leaves every other setting to the stored row.
 STORED_ROW: dict[str, Any] = {
@@ -1472,11 +1994,18 @@ COVERS = (
 class _Registry:
     """A deployment's `namespace.get` and `namespace.register` for one namespace. It serves
     `row` through the read's output model, reads each register through the operation's
-    input model and keeps it, and answers `refusal` in place of registering."""
+    input model and keeps it, and answers `refusal` in place of registering. `noted`
+    holds, by operation, the keys its answer carries beside its fields."""
 
-    def __init__(self, row: dict[str, Any], refusal: httpx.Response | None = None) -> None:
+    def __init__(
+        self,
+        row: dict[str, Any],
+        refusal: httpx.Response | None = None,
+        noted: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
         self.row = row
         self.refusal = refusal
+        self.noted = noted or {}
         self.calls: list[str] = []
         self.registered: list[dict[str, Any]] = []
 
@@ -1485,14 +2014,15 @@ class _Registry:
         self.calls.append(op)
         if op == "namespace.get":
             served = NamespaceGetOutput(**self.row).model_dump(mode="json", exclude_unset=True)
-            return httpx.Response(200, json=served)
+            return httpx.Response(200, json={**served, **self.noted.get(op, {})})
         assert op == "namespace.register", op
         body = json.loads(request.content)
         NamespaceRegisterInput.model_validate(body)
         self.registered.append(body)
         if self.refusal is not None:
             return self.refusal
-        return httpx.Response(200, json={"registered": True, "namespace": self.row["namespace"]})
+        answer = {"registered": True, "namespace": self.row["namespace"]}
+        return httpx.Response(200, json={**answer, **self.noted.get(op, {})})
 
 
 def _policy(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
@@ -1569,6 +2099,54 @@ def test_review_policy_prints_the_stored_rule_with_no_value(
     assert json.loads(out)["owner_email"] == "owner@example.com"
     assert json.loads(out).get("review_policy") == stored.get("review_policy")
     assert wire.registered == []
+
+
+def test_review_policy_read_prints_the_notes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the rule is printed and what the read's answer says the server did not
+    apply or could not read is not, when the notes change the printed rule, or when
+    `--json`, whose answer holds both keys, prints them a second time."""
+    wire = _wired(monkeypatch, tmp_path, _Registry(STORED_ROW))
+    plain = _policy(capsys)
+    wire.noted = {"namespace.get": NOTED}
+    assert _policy(capsys) == (0, plain[1], NOTES)
+    code, out, err = _policy(capsys, "--json")
+    assert (code, err) == (0, "")
+    assert {name: json.loads(out)[name] for name in NOTED} == NOTED
+
+
+def test_review_policy_write_prints_the_notes_in_text_and_under_json(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the notes of the write's answer are dropped, in text or under `--json`,
+    whose object is the row sent and holds neither key; when the notes of the read, which
+    is not printed, are printed; and when a run that sends nothing prints a note."""
+    noted = {"namespace.register": NOTED, "namespace.get": {"degraded": ["the read"]}}
+    wire = _wired(monkeypatch, tmp_path, _Registry(STORED_ROW, noted=noted))
+    assert _policy(capsys, "independent", "--apply") == (0, "review policy: independent\n", NOTES)
+    code, out, err = _policy(capsys, "independent", "--apply", "--json")
+    assert (code, err) == (0, NOTES) and json.loads(out) == TURN_ON
+    assert len(wire.registered) == 2
+    code, out, err = _policy(capsys, "independent")
+    assert (code, err) == (0, "") and out.endswith(HINT + "\n")
+    assert _policy(capsys, "independent", "--json")[2] == HINT + "\n"
+    assert len(wire.registered) == 2
+
+
+def test_review_policy_exits_1_and_claims_nothing_when_the_rule_was_not_applied(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a server that answers 200 and names `review_policy` among the fields it
+    did not apply is reported as holding the rule: an exit code of 0, or the line that
+    states the stored rule."""
+    unapplied = {"namespace.register": {"ignored_args": ["review_policy"]}}
+    wire = _wired(monkeypatch, tmp_path, _Registry(STORED_ROW, noted=unapplied))
+    note = "not applied by the server: review_policy\n"
+    assert _policy(capsys, "independent", "--apply") == (1, "", note)
+    code, out, err = _policy(capsys, "independent", "--apply", "--json")
+    assert (code, err) == (1, note) and json.loads(out) == TURN_ON
+    assert len(wire.registered) == 2
 
 
 def test_review_policy_of_a_namespace_with_no_row_exits_1(
@@ -1675,3 +2253,20 @@ def test_review_policy_help_says_who_is_covered(capsys: pytest.CaptureFixture[st
         Path(__file__).resolve().parents[2] / "frontend/src/flows/NamespacePolicyControls.tsx"
     ).read_text(encoding="utf-8")
     assert COVERS in control
+
+
+def test_the_help_names_reopen_and_no_longer_sends_a_reopen_to_loom_call(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when `loom proposals reopen --help` does not exist, when the help lacks the
+    action, the filters, the count or which hash a reopen takes, and when it still says
+    the command cannot reopen or sends the reader to `loom call` for it."""
+    with pytest.raises(SystemExit) as shown:
+        cli.main(["proposals", "reopen", "--help"])
+    assert shown.value.code == 0
+    said = " ".join(capsys.readouterr().out.split())
+    which_hash = "the hash it held when it was rejected, which is the hash the rejection sent"
+    for text in ("reopen", "--prefix", "--tag", "--ready", "--count", "show --json", which_hash):
+        assert text in said, text
+    assert "does not reopen a rejection" not in said
+    assert "loom call memory.proposal_decide" not in said

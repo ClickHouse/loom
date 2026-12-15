@@ -7,7 +7,8 @@
 // A verdict is {action: "allow" | "deny" | "rewrite", events, scope}: `events`
 // holds one event per read or search judged (none for a call that is neither),
 // each in the server's CodeHookEvent shape, `text` the refusal of a deny,
-// `input` the tool input a rewrite runs with. A deny carries the index's
+// `input` the tool input a rewrite runs with, and `decision` a rewrite's
+// permission decision when it has one. A deny carries the index's
 // answer: the declarations of the lines a read asked for, or a symbol's
 // definition.
 //
@@ -22,6 +23,10 @@
 // (localChanges, pathState): a file this checkout changed, in a commit or in
 // its working tree, runs locally, and where that cannot be proven nothing in
 // the checkout is answered. A refused call runs when repeated.
+//
+// A rename plan of the checkout's repository (code.rename_plan) runs with
+// the checkout's changed files added to its `changed_paths`, which the plan
+// never edits (fillRenamePlan). It records no event.
 //
 // Fail-open: no token, no repository or an unindexed one, a lookup the index
 // did not answer in full, a file that may differ from the indexed commit, a
@@ -80,7 +85,13 @@ import {
   symbolAnswer,
   symbolInPattern,
 } from "./code-shunt.mjs";
-import { LOCAL_DIFF_CAP, NO_FULL_ANSWER_REASONS, PATH_MAX, PATTERN_MAX } from "./code-contract.mjs";
+import {
+  LOCAL_DIFF_CAP,
+  NO_FULL_ANSWER_REASONS,
+  PATH_MAX,
+  PATTERN_MAX,
+  RENAME_CHANGED_PATHS_MAX,
+} from "./code-contract.mjs";
 import { resolveTimeoutMs } from "./hook-bounds.mjs";
 import { lookupDue, readCache } from "./repo-due.mjs";
 import { resolveIndexedRepo, writeCache } from "./repo-scope.mjs";
@@ -443,6 +454,16 @@ export function worktreeStatus(root, rel, deadline = Date.now() + GIT_TIMEOUT_MS
   return gitBefore(deadline, [...args, "-z", "--", rel], root, true);
 }
 
+/** The paths the working tree at `root` changed against HEAD, untracked files
+ *  included and ignored ones not, a rename under both names; null when git
+ *  did not answer by `deadline` or listed more than its output buffer holds. */
+export function worktreeChanges(root, deadline) {
+  const args = ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames"];
+  const out = gitBefore(deadline, [...args, "--untracked-files=all", "--ignored=no"], root, true);
+  // Each entry is `XY <path>`; with no rename detection, one path each.
+  return out == null ? null : out.split("\0").flatMap((entry) => (entry.length > 3 ? [entry.slice(3)] : []));
+}
+
 /** Why `rel` runs locally under `state` (localChanges) and its `statusLine`
  *  (worktreeStatus): index_base_unknown or base_diff_capped when nothing in
  *  the checkout is answered, untracked (an ignored file too) or modified when
@@ -653,6 +674,57 @@ function judgeToolCall(call) {
   return { action: "allow", events: [event], scope };
 }
 
+// The server refuses a whole rename plan for one changed path that is not
+// repository-relative (server/code/app/rename/handler.py changed_paths): an
+// empty path, one that starts with `/` or a drive (`c:`), holds a NUL or has a
+// `..` segment, once its ends are trimmed, `\` is read as `/` and each leading
+// `./` is dropped. PY_SPACE trims what Python's str.strip() does and U+FEFF
+// too, which can only make a call run as sent.
+const PY_SPACE = /^[\s\x1c-\x1f\x85]+|[\s\x1c-\x1f\x85]+$/g;
+
+function repoRelative(raw) {
+  let rel = raw.replace(PY_SPACE, "").replaceAll("\\", "/");
+  while (rel.startsWith("./")) rel = rel.slice(2);
+  return Boolean(rel) && !/^(\/|[A-Za-z]:)/.test(rel) && !rel.includes("\0") && !rel.split("/").includes("..");
+}
+
+/**
+ * A call of the Loom rename-plan tool (`call.rename_plan.input`, its input),
+ * run with the checkout's changed files in its `changed_paths`, which the plan
+ * never edits: the files committed since the indexed commit (localChanges) and
+ * the working tree's changes, untracked files included (worktreeChanges), with
+ * the caller's own, sorted. A call that names no namespace is sent with the
+ * checkout's org and namespace, as the server fills them only on a connection
+ * bound to the checkout, so the plan and its changed files are of one
+ * repository. It runs as asked outside an indexed checkout, with the hook
+ * off, for a plan that names another repository than the checkout's, where
+ * the changed files cannot be told (no base both sides hold, more files than
+ * git lists here, no git answer in time), when they are more than the op
+ * takes and when the op would refuse the list: the caller's is not a list of
+ * strings, or a path is not repository-relative (repoRelative). No event:
+ * the hook judged no read or search.
+ */
+async function fillRenamePlan(call, ctx) {
+  const { input } = call.rename_plan;
+  const raw = input.changed_paths;
+  if (raw !== undefined && !(Array.isArray(raw) && raw.every((p) => typeof p === "string"))) return ALLOW;
+  const given = raw ?? [];
+  const repo = await indexedCheckout(call, ctx.deadline);
+  const ofCheckout =
+    repo && (!input.namespace || input.namespace === repo.namespace) && (!input.org || input.org === repo.org);
+  if (!ofCheckout || repo.off) return ALLOW;
+  const state = await localChanges(repo.root, repo, { deadline: ctx.deadline });
+  if (state.mode !== "local" && state.mode !== "server") return ALLOW;
+  const worktree = worktreeChanges(repo.root, ctx.deadline);
+  if (!worktree) return ALLOW;
+  const paths = [...new Set([...state.committed, ...worktree, ...given])].sort();
+  if (paths.length > RENAME_CHANGED_PATHS_MAX || !paths.every(repoRelative)) return ALLOW;
+  const scope = { org: repo.org, namespace: repo.namespace };
+  // Allowed: a rewrite with no decision can be refused in auto mode, and Codex
+  // 0.177.3 was recorded applying the input only with one. The plan edits nothing.
+  return { action: "rewrite", input: { ...input, ...scope, changed_paths: paths }, events: [], decision: "allow" };
+}
+
 /**
  * The verdict on one call. `ctx.deadline` is the epoch ms by which the client
  * must have its reply: a verdict ready only past it is allow, its answer
@@ -663,11 +735,13 @@ function judgeToolCall(call) {
  * adapter's READ_CAPS, what the client shows of one call of each tool;
  * `ctx.shellPrefix` the adapter's SHELL_PREFIX, which names a shell segment's
  * tool (`Bash:cat`). A call without `enforce: true` is never refused
- * (REFUSAL_UNVERIFIED).
+ * (REFUSAL_UNVERIFIED). A rename plan's call is a rewrite or allow
+ * (fillRenamePlan).
  */
 export async function judge(call, ctx) {
   if (!planeEnabled("code")) return ALLOW;
   if (call.kind === "tool_call") return judgeToolCall(call);
+  if (call.kind === "rename_plan") return fillRenamePlan(call, ctx);
   const shell = call.kind === "shell";
   const bulks = shell && envSwitch("LOOM_SHUNT_BASH", true) ? ctx.segments : [];
   // A shell command with no read or search in it has nothing to judge: it

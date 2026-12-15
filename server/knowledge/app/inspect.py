@@ -11,9 +11,10 @@ document section, namespace.audit's findings on memory rows shaped like document
 called in process and cited by code and count, the anchors and open marks of living
 documents (`inspect_living`), and the document check's findings on anchors, links,
 built-from sources, near-duplicate sections and size budgets, each naming its documents
-and sections (`document_checks`; `finding` pages one of them). Nothing parses a
-document, nothing calls an extractor, and nothing is written but what `knowledge.get`'s
-read repairs under the Postgres authority (below).
+and sections (`document_checks`; `finding` pages one of them). Nothing parses a stored
+document (`check_texts` parses the texts it is sent and answers nothing else), nothing
+calls an extractor, and nothing is written but what `knowledge.get`'s read repairs under
+the Postgres authority (below).
 
 Documents are the namespace's under any read scope, as every `knowledge.*` read serves
 them, and so are the job rows, which knowledge.ingest_status serves to any of the
@@ -38,7 +39,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from contextlib import nullcontext
 from datetime import date, datetime
 from typing import Any, cast
@@ -86,6 +87,7 @@ from server.knowledge.api.models_inspect import (
 from server.knowledge.app import (
     copy_freshness,
     document_checks,
+    document_rules,
     extractors,
     ingest_jobs,
     inspect_living,
@@ -95,12 +97,14 @@ from server.knowledge.app import (
     source_publication,
     source_titles,
 )
-from server.knowledge.app.document_rules import text_owner_of
+from server.knowledge.app.document_rules import ReaderDoc, text_owner_of
 from server.knowledge.app.ingest_run import JOB_LEASE_S
 from server.knowledge.domain import check_rules, hidden_text, mark_notes
 from server.knowledge.domain import chunk_terms as terms
 from server.knowledge.domain.check_rules import Key
+from server.knowledge.domain.document_review import NO_RULES, ReviewRules
 from server.knowledge.domain.ingest_states import OPEN_STATES
+from server.knowledge.domain.mark_notes import ReaderVerdict
 from server.knowledge.store import chunk_terms as chunk_terms_store
 from server.knowledge.store import document_parses, pg_documents
 from server.knowledge.store import documents as documents_repo
@@ -166,6 +170,15 @@ _INGESTED_REFS = [
     "knowledge.ingest",
 ]
 _RECHUNK = "loom rechunk --org <org> --namespace <namespace> --source-uri <uri> --apply"
+# The re-index is the reader's step and the rechunk command the operator's, and the remedy says so.
+_REINDEX = (
+    "For a text document, a metadata update with the re-index flag set, which needs no "
+    "other change, cuts and embeds its stored text again under the server's model; the "
+    "call takes the writer role. The rechunk command does the same and runs on the "
+    "server host: ask the deployment's operator for it when the documents are too many "
+    "to update one at a time."
+)
+_REINDEX_REFS = ["knowledge.update_metadata", "reindex", _RECHUNK]
 
 
 # code: (contract, health column, detail, remedy, refs); a hit is a warning, a clean check
@@ -177,17 +190,16 @@ _CHECKS: dict[str, tuple[RuleContract, str, str, str, list[str]]] = {
         "without_chunks",
         "Live documents with no live chunk: search cannot return them. A write that stored "
         "the document and not its chunks leaves one.",
-        "For a text document, write it again, or cut it into chunks again with the rechunk "
-        "command." + _INGESTED,
-        ["knowledge.search", "knowledge.upsert", _RECHUNK, *_INGESTED_REFS],
+        _REINDEX + _INGESTED,
+        ["knowledge.search", *_REINDEX_REFS, *_INGESTED_REFS],
     ),
     "unembedded_chunks": (
         # No wire op writes a chunk without its vector, so a hit is never a write in flight.
         RuleContract("system_state", 1),
         "unembedded",
         "Live documents with a live chunk that has no vector: search does not return that chunk.",
-        "For a text document, the rechunk command embeds it again." + _INGESTED,
-        ["knowledge.search", _RECHUNK, *_INGESTED_REFS],
+        _REINDEX + _INGESTED,
+        ["knowledge.search", *_REINDEX_REFS, *_INGESTED_REFS],
     ),
     "chunks_under_other_model": (
         RuleContract(
@@ -200,9 +212,8 @@ _CHECKS: dict[str, tuple[RuleContract, str, str, str, list[str]]] = {
         "other_model",
         "Live documents whose live chunks were all embedded by a model other than this "
         "server's: search reads only the server's model, so it does not return them.",
-        "For a text document, the rechunk command cuts and embeds it again under the "
-        "current model." + _INGESTED,
-        ["knowledge.search", "documents_without_chunks", _RECHUNK, *_INGESTED_REFS],
+        _REINDEX + _INGESTED,
+        ["knowledge.search", "documents_without_chunks", *_REINDEX_REFS, *_INGESTED_REFS],
     ),
     "mixed_live_versions": (
         RuleContract(
@@ -600,12 +611,28 @@ class _Inspect:
         # the namespaces holding or seeing marks of each repository: the flag precision
         # and the repository totals both read them
         self.mark_namespaces = marks_read.MarkNamespaces(inp.org, op=SOURCE_OP)
+        self._review_rules: asyncio.Task[Mapping[str, ReviewRules]] | None = None
 
     async def withheld(self) -> copy_freshness.Withheld:
         """The namespace's sources past the withhold bound, read once for the inspection."""
         if self._withheld is None:
             self._withheld = await copy_freshness.withheld(self.inp.org, [self.inp.namespace])
         return self._withheld
+
+    def review_rules(self) -> asyncio.Task[Mapping[str, ReviewRules]]:
+        """The namespace's review rules for the caller (`inspect_living.agent_rules`): one
+        read for the inspection, started by the first section that asks and shared by the
+        others."""
+        if self._review_rules is None:
+            i = self.inp
+            self._review_rules = asyncio.create_task(inspect_living.agent_rules(i.org, i.namespace))
+        return self._review_rules
+
+    def close(self) -> None:
+        """End the report's shared reads: a section that failed may have left the rules
+        read unawaited, and no read outlives the report."""
+        if self._review_rules is not None:
+            self._review_rules.cancel()  # a no-op once read
 
     async def hides(self, source_uri: str) -> bool:
         """Whether the inspection names no document at the address: a copy of an
@@ -1152,7 +1179,7 @@ class _Inspect:
         docs = [d for d in listed if d.source_uri in shown]
         await self.guarded(
             "listed.anchors_and_marks",
-            lambda: inspect_living.document_living(i.org, i.namespace, docs),
+            lambda: inspect_living.document_living(i.org, i.namespace, docs, self.review_rules),
             None,
         )
 
@@ -1260,12 +1287,21 @@ class _Inspect:
         served = marks_read.served(page)[key]
         row = None
         if any(m.closed is None for m in served.marks):
-            # only an open episode's note names where its text is fixed
+            # only an open episode's note names where its text is fixed and who may fix it
             row = await documents_repo.get_one(
                 i.org, i.namespace, i.source_uri, include_superseded=True
             )
         owner = text_owner_of(row, uri=i.source_uri)
-        outs = marks_read.mark_outs(served, owner=owner, mode=mark_notes.write_mode(owner))
+        verdict: ReaderVerdict = "publish"
+        if row is not None:
+            rules = await self.review_rules()
+            verdict = document_rules.reader_verdict(
+                ReaderDoc(*key, owner.kind, row.protected_by),
+                rules.get(i.namespace, NO_RULES),
+                actor=document_rules.review_actor(),
+            )
+        mode = mark_notes.write_mode(owner, verdict)
+        outs = marks_read.mark_outs(served, owner=owner, mode=mode)
         outs.sort(key=lambda m: (m.since, m.mark_id), reverse=True)
         doc.stale_history = outs[: marks_read.HISTORY_MAX]
         doc.stale_history_more = len(outs) > marks_read.HISTORY_MAX
@@ -1433,13 +1469,16 @@ async def _document_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOut
     left unread and named in `skipped` (`findings` for the chunk checks). A mirrored copy
     is not read."""
     run = _Inspect(input)
-    computed_at = naive_utc_now()
-    await run.unpublished()
-    listed = await run.one()
-    findings = await run.document_checks()
-    for name in _NAMESPACE_SECTIONS:
-        run.skipped.append(f"{name}: not read for one document")
-    return _unread_report(run, computed_at, listed=listed, findings=findings)
+    try:
+        computed_at = naive_utc_now()
+        await run.unpublished()
+        listed = await run.one()
+        findings = await run.document_checks()
+        for name in _NAMESPACE_SECTIONS:
+            run.skipped.append(f"{name}: not read for one document")
+        return _unread_report(run, computed_at, listed=listed, findings=findings)
+    finally:
+        run.close()
 
 
 async def _finding_inspect(
@@ -1461,6 +1500,19 @@ async def _finding_inspect(
         if name != "findings":  # it holds the one finding
             run.skipped.append(f"{name}: not read for one finding")
     return _unread_report(run, computed_at, listed=[], findings=findings)
+
+
+async def _check_texts_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOutput:
+    """The checks of the Markdown texts `check_texts` sends, alone: every section of the
+    namespace is left unread and named in `skipped`."""
+    run = _Inspect(input)
+    computed_at = naive_utc_now()
+    checked = await document_checks.check_texts(input.org, input.check_texts)
+    run.skipped += checked.skipped
+    for name in ("listed", *_NAMESPACE_SECTIONS):
+        run.skipped.append(f"{name}: not read with check_texts")
+    report = _unread_report(run, computed_at, listed=[], findings=[])
+    return report.model_copy(update={"check_results": checked.results})
 
 
 def _unread_report(
@@ -1488,9 +1540,42 @@ def _unread_report(
     )
 
 
+def _check_texts_valid(input: KnowledgeInspectInput) -> None:
+    """A 422 for `check_texts` sent with another mode's field, holding more than
+    CHECK_TEXTS_BYTES_MAX bytes of text, or naming a path that is not a repository's."""
+    sent = {
+        "source_uri": bool(input.source_uri),
+        "finding": bool(input.finding),
+        "sample_cursor": input.sample_cursor is not None,
+    }
+    if any(sent.values()):
+        raise ValidationError(
+            "check_texts is answered alone: send it without source_uri, finding and sample_cursor",
+            reason="field_combination",
+            fields=["check_texts", *(name for name, on in sent.items() if on)],
+        )
+    total = sum(check_rules.utf8_bytes(t.content) for t in input.check_texts)
+    if total > check_rules.CHECK_TEXTS_BYTES_MAX:
+        raise ValidationError(
+            f"check_texts hold {total} bytes of text; one call takes at most "
+            f"{check_rules.CHECK_TEXTS_BYTES_MAX}: send them in batches",
+            reason="check_texts_too_large",
+            limit_bytes=check_rules.CHECK_TEXTS_BYTES_MAX,
+            total_bytes=total,
+        )
+    for index, entry in enumerate(input.check_texts):
+        if problem := check_rules.repo_path_problem(entry.repo_path):
+            raise ValidationError(
+                f"check_texts[{index}]: {problem}", reason="bad_repo_path", index=index
+            )
+
+
 def _check_combination(input: KnowledgeInspectInput) -> Key | None:
     """The key `sample_cursor` resumes `finding`'s places after; a 422 for a `finding` or
-    `sample_cursor` the document check cannot answer."""
+    `sample_cursor` the document check cannot answer, or for `check_texts` it cannot."""
+    if input.check_texts:
+        _check_texts_valid(input)
+        return None
     if input.sample_cursor is not None and not input.finding:
         raise ValidationError(
             "sample_cursor pages one finding: name it in finding",
@@ -1516,6 +1601,8 @@ def _check_combination(input: KnowledgeInspectInput) -> Key | None:
 
 async def handle_knowledge_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOutput:
     after = _check_combination(input)
+    if input.check_texts:
+        return await _check_texts_inspect(input)
     if input.finding:
         return await _finding_inspect(input, after)
     if input.source_uri:
@@ -1565,69 +1652,72 @@ async def _ordinary_inspect(
     input: KnowledgeInspectInput, *, checks: bool
 ) -> KnowledgeInspectOutput:
     run = _Inspect(input)
-    computed_at = naive_utc_now()
-    model = await run.guarded("embedder", _embedder_model, "")
-    await run.unpublished()
-    documents = await run.documents()
-    postings: PostingsState | None = None
-    if model:
-        chunks = await run.chunks(model)
-        findings = await run.findings(model)
-        postings, text_ranking = await run.postings(model)
-        if text_ranking is not None:
-            findings.append(text_ranking)
-    else:
-        # Without the server's model, nothing says which chunks search reads.
-        chunks, findings = ChunkTotals(), []
-        for code in (*_CHECKS, TEXT_RANKING):
-            run.rules.skip(code, "the embedder could not be built")
-        run.skipped.append("postings: not read without the server's embedding model")
-    findings += await run.document_checks() if checks else run.copies(check_rules.CODES)
-    await run.unprojected_jobs()
-    ingestions, ingest_findings = await run.ingestions()
-    extraction, incomplete = await run.extraction()
-    if incomplete is not None:
-        ingest_findings.append(incomplete)
-    hidden = await run.hidden_text()
-    listed = await run.listed(model)
-    # The decision rows and the audit's findings are memory rows: under Postgres they are
-    # read once ClickHouse holds what the namespace committed, in one wait the audit
-    # does not repeat, and none at all once Postgres was found down (already said).
-    published = pg_validation.published_reads(
-        input.org,
-        [input.namespace],
-        lambda reason: run.skipped.append(f"{pg_validation.PROJECTION}: {reason}"),
-        down=bool(run.pg_not_answered),
-    )
-    async with published:
-        decisions = await run.decisions(listed)
-        memory_findings = await run.memory_findings()
-    anchors, repositories = await run.living(listed, computed_at.date())
-    for t in repositories:
-        t.precision = run.precision.get(t.repo)
-    return KnowledgeInspectOutput(
-        org=input.org,
-        namespace=input.namespace,
-        computed_at=computed_at,
-        documents=documents,
-        chunks=chunks,
-        postings=postings,
-        decisions=decisions,
-        listed=listed,
-        listed_complete=run.documents_whole
-        and documents.live is not None
-        and len(listed) >= documents.live,
-        findings=findings,
-        ingestions=ingestions,
-        extraction=extraction,
-        ingest_findings=ingest_findings,
-        hidden_text=hidden,
-        coverage=run.rules.coverage,
-        memory_findings=memory_findings,
-        anchors=anchors,
-        repositories=repositories,
-        skipped=run.skipped,
-    )
+    try:
+        computed_at = naive_utc_now()
+        model = await run.guarded("embedder", _embedder_model, "")
+        await run.unpublished()
+        documents = await run.documents()
+        postings: PostingsState | None = None
+        if model:
+            chunks = await run.chunks(model)
+            findings = await run.findings(model)
+            postings, text_ranking = await run.postings(model)
+            if text_ranking is not None:
+                findings.append(text_ranking)
+        else:
+            # Without the server's model, nothing says which chunks search reads.
+            chunks, findings = ChunkTotals(), []
+            for code in (*_CHECKS, TEXT_RANKING):
+                run.rules.skip(code, "the embedder could not be built")
+            run.skipped.append("postings: not read without the server's embedding model")
+        findings += await run.document_checks() if checks else run.copies(check_rules.CODES)
+        await run.unprojected_jobs()
+        ingestions, ingest_findings = await run.ingestions()
+        extraction, incomplete = await run.extraction()
+        if incomplete is not None:
+            ingest_findings.append(incomplete)
+        hidden = await run.hidden_text()
+        listed = await run.listed(model)
+        # The decision rows and the audit's findings are memory rows: under Postgres they are
+        # read once ClickHouse holds what the namespace committed, in one wait the audit
+        # does not repeat, and none at all once Postgres was found down (already said).
+        published = pg_validation.published_reads(
+            input.org,
+            [input.namespace],
+            lambda reason: run.skipped.append(f"{pg_validation.PROJECTION}: {reason}"),
+            down=bool(run.pg_not_answered),
+        )
+        async with published:
+            decisions = await run.decisions(listed)
+            memory_findings = await run.memory_findings()
+        anchors, repositories = await run.living(listed, computed_at.date())
+        for t in repositories:
+            t.precision = run.precision.get(t.repo)
+        return KnowledgeInspectOutput(
+            org=input.org,
+            namespace=input.namespace,
+            computed_at=computed_at,
+            documents=documents,
+            chunks=chunks,
+            postings=postings,
+            decisions=decisions,
+            listed=listed,
+            listed_complete=run.documents_whole
+            and documents.live is not None
+            and len(listed) >= documents.live,
+            findings=findings,
+            ingestions=ingestions,
+            extraction=extraction,
+            ingest_findings=ingest_findings,
+            hidden_text=hidden,
+            coverage=run.rules.coverage,
+            memory_findings=memory_findings,
+            anchors=anchors,
+            repositories=repositories,
+            skipped=run.skipped,
+        )
+    finally:
+        run.close()
 
 
 async def _extractor_configured() -> bool:

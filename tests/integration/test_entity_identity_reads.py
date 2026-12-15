@@ -4,6 +4,7 @@ or in pages, and the decisions naming a set of names. Skips without LOOM_CH_HOST
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -314,3 +315,107 @@ async def test_each_namespace_binds_its_own_names(ch: Any) -> None:
     assert "thomas" in by_ns["a"] and "thomas" not in by_ns["b"]
     assert "toma" in by_ns["b"], "a row of the searched namespaces holds it"
     assert found["a"].widened("Tom") and not found["b"].widened("Tom")
+
+
+async def test_every_aggregate_counts_a_cluster_once(agent: Any, ch: Any) -> None:
+    """`tom` joined to `thomas` is one entity of the taxonomy, the summary, the outline and
+    the export, and `misc` marked not an entity is in none of them. The taxonomy kept
+    before the join and the decision is not served after either. Fails when a reader
+    counts stored names or the memo key misses the map or the decisions."""
+    from server.memory.app.entity_export import export_entity_graph
+
+    await _write(
+        agent,
+        ("employment", ["thomas", "acme"], []),
+        ("home", ["tom", "nyc"], []),
+        ("chore", ["misc", "acme"], []),
+    )
+    org, ns = "test-org", agent.namespace
+
+    async def counted() -> dict[str, int]:
+        taxonomy = await agent.call("namespace.taxonomy")
+        return {e["value"]: e["count"] for e in taxonomy["entities"]}
+
+    async def stored() -> bool:
+        return (await counted()).get("tom") == 1
+
+    await eventually(stored, description="the taxonomy kept with stored names")
+    await _join(ch, org, ns, ("tom", "thomas"))
+    await _decide(ch, org, ns, "not_entity", "misc")
+    assert await counted() == {"thomas": 2, "acme": 2, "nyc": 1}
+
+    async def hubs() -> dict[str, int]:
+        outline = await agent.call("memory.outline")
+        return {h["entity"]: h["degree"] for h in outline["hubs"]}
+
+    async def outlined() -> bool:
+        return "thomas" in await hubs()
+
+    await eventually(outlined, description="the entity edges projected")
+    assert set(await hubs()) == {"thomas", "acme", "nyc"}
+    assert (await hubs())["thomas"] == 2
+    summary = await agent.call("namespace.summary")
+    assert {e["entity"] for e in summary["top_entities"]} == {"thomas", "acme", "nyc"}
+
+    doc = json.loads(await export_entity_graph(ch, org=org, namespace=ns, fmt="jsonld"))
+    nodes = {i["label"]: i for i in doc["@graph"] if i["@type"] == "loom:Entity"}
+    assert set(nodes) == {"thomas", "acme", "nyc"}
+    assert [a["label"] for a in nodes["thomas"]["owl:sameAs"]] == ["tom"]
+    assert [d["entity"] for d in doc["loom:decisions"]] == ["misc"]
+
+
+async def test_a_new_spelling_joins_and_every_row_keeps_its_name_as_written(
+    agent: Any, ch: Any
+) -> None:
+    """`billing_service`, set first, maps to itself; `billing service`, bulk-set after,
+    joins it, and both are filed under their blocking keys. Each row's edges keep the name
+    it was written with, and a read of either spelling answers for both. Fails when a write
+    stores the canonical name or a name the map holds is mapped again."""
+    org, ns = "test-org", agent.namespace
+    scope = {"org": org, "ns": ns}
+    await agent.memory.set(
+        "one", "billing_service bills acme", entities=["billing_service", "acme"]
+    )
+    await _write(agent, ("two", ["billing service", "ledger"], []))
+    await _write(agent, ("three", ["billing_service", "ledger"], []))
+
+    async def mapped() -> dict[str, str]:
+        rows = await ch.query_all(
+            "SELECT mention_text, canonical_text FROM loom.entity_canonical_map FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "SETTINGS select_sequential_consistency = 1",
+            params=scope,
+        )
+        return {r["mention_text"]: r["canonical_text"] for r in rows}
+
+    joined = await eventually(
+        lambda: _holds(mapped, "billing service"), description="the new spelling mapped"
+    )
+    assert joined["billing service"] == "billing_service"
+    assert joined["billing_service"] == "billing_service"
+    keyed = await ch.query_all(
+        "SELECT DISTINCT name FROM loom.entity_name_keys "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "SETTINGS select_sequential_consistency = 1",
+        params=scope,
+    )
+    assert {r["name"] for r in keyed} >= {"billing_service", "billing service", "ledger"}
+    edges = await ch.query_all(
+        "SELECT DISTINCT arrayJoin([entity_a, entity_b]) AS name FROM loom.entity_edges "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "SETTINGS select_sequential_consistency = 1",
+        params=scope,
+    )
+    assert {r["name"] for r in edges} == {
+        "billing_service",
+        "billing service",
+        "acme",
+        "ledger",
+    }
+    timeline = await agent.call("memory.timeline", entity="billing service")
+    assert {e["memory_key"] for e in timeline["events"]} == {"one", "two", "three"}
+
+
+async def _holds(read: Any, name: str) -> dict[str, str] | None:
+    got: dict[str, str] = await read()
+    return got if name in got else None

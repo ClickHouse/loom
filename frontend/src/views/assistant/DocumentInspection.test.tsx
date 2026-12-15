@@ -117,6 +117,64 @@ describe("DocumentInspection", () => {
     ).toBe("Lexical index: reset requested 3m ago, its postings are deleted and written again");
   });
 
+  // Fails when the line stops at the state and leaves out what the last check wrote and found.
+  it("says what the last check filled and found", () => {
+    expect(
+      line({
+        ...NONE,
+        state: "complete",
+        chunk_rows: 1_200_000,
+        rankable_chunks: 1_200_000,
+        checked_at: ago(12),
+        filled_by_last_check: 1_500,
+        orphans_found_by_last_check: 3,
+      }),
+    ).toBe(`Lexical index: complete, checked 12m ago. The last check filled ${fmtInt(1_500)} and found 3 orphans.`);
+  });
+
+  // Fails when a zero count is printed beside the other, or one orphan reads as several.
+  it("says one count alone when the other is zero", () => {
+    expect(
+      line({
+        ...NONE,
+        state: "filling",
+        chunk_rows: 492_000,
+        rankable_chunks: 1_200_000,
+        filled_by_last_check: 492_000,
+      }),
+    ).toBe(`Lexical index: filling, 41% of ${fmtInt(1_200_000)} chunks. The last check filled ${fmtInt(492_000)}.`);
+    expect(
+      line({
+        ...NONE,
+        state: "complete",
+        chunk_rows: 12,
+        rankable_chunks: 12,
+        checked_at: ago(12),
+        orphans_found_by_last_check: 1,
+      }),
+    ).toBe("Lexical index: complete, checked 12m ago. The last check found 1 orphan.");
+  });
+
+  // Fails when a pending reset shows counts of the postings it is about to delete.
+  it("says nothing of the last check while a reset is pending", () => {
+    const checked: PostingsState = {
+      ...NONE,
+      state: "complete",
+      chunk_rows: 12,
+      rankable_chunks: 12,
+      checked_at: ago(50),
+      filled_by_last_check: 7,
+      orphans_found_by_last_check: 2,
+    };
+    // The same block says its counts once no reset is pending.
+    expect(line(checked)).toBe(
+      "Lexical index: complete, checked 50m ago. The last check filled 7 and found 2 orphans.",
+    );
+    expect(line({ ...checked, reset_requested_at: ago(3) })).toBe(
+      "Lexical index: reset requested 3m ago, its postings are deleted and written again",
+    );
+  });
+
   it("says a failed read was not read, and shows no line for an answer without the block", () => {
     expect(line(null, { skipped: ["postings: TimeoutError"] })).toBe("Lexical index: not read");
     expect(line(undefined)).toBeNull();

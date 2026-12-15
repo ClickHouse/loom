@@ -53,7 +53,7 @@ import { RUNS_SERVED_THIS } from "../lib/runsWords";
 import { PageLink } from "../components/PageLink";
 import { invalidateSharedCollections } from "../lib/collectionPlaces";
 import { InYourSessions } from "../components/InYourSessions";
-import { docsText } from "../lib/docsText";
+import { docsCount, docsText } from "../lib/docsText";
 import { takeUpNamespace } from "../lib/takeUpNamespace";
 import { useCollectionTakeUp } from "../lib/useCollectionTakeUp";
 import { isCollectionName, isMemoryNamespace, kindOf } from "../lib/namespace";
@@ -71,9 +71,10 @@ import { confirmAction } from "../components/ConfirmDialog";
 import { WriteConflictDialog } from "../components/WriteConflictNotice";
 import { CREATE_ONLY, type WriteConflict, changedSinceListed, conflictOf, overRevision } from "../lib/guardedWrite";
 import { IconButton } from "../components/IconButton";
+import { LeaveOutOfChecks } from "../components/LeaveOutOfChecks";
 import { ListRow, Loading, LoadingSkeleton, PageHeader, TagList, Tip, Unavailable } from "../components/ui";
 import { needsRole, useNamespaceRoleRead } from "../lib/namespaceRole";
-import { ROLE_LOADING, needsLine } from "../lib/callReason";
+import { ROLE_LOADING, callReason, needsLine } from "../lib/callReason";
 import { BusyButton } from "../components/ui/BusyButton";
 import { ListState } from "../components/ui/ListState";
 import { DropZone } from "../components/ui/DropZone";
@@ -84,6 +85,8 @@ import { displayLink } from "../lib/displayLink";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import { DatasetsDialog } from "../flows/DatasetsDialog";
+import { isRepositoryDocument, LockBadge } from "../components/docs/LockBadge";
+import { setDocumentProtection } from "../api/documentRules";
 import { Modal } from "../components/ui/Modal";
 import {
   collectionsListState,
@@ -150,6 +153,8 @@ import { LibraryPropertyFilters, propertyFiltered, propertyValues } from "./Libr
 
 // The Dates button's row: the record time and the list's date range.
 const DATES_PANEL_ID = "library-dates";
+// The Checks button's panel: the namespace's document check.
+const CHECKS_PANEL_ID = "library-checks";
 
 // Loaded with the Library's place view; SourcesList decides whether its button shows.
 const SourcesList = lazy(() => import("./SourcesList").then((m) => ({ default: m.SourcesList })));
@@ -157,11 +162,17 @@ const SourcesList = lazy(() => import("./SourcesList").then((m) => ({ default: m
 const AddSourceToDestination = lazy(() =>
   import("./SourceDestination").then((m) => ({ default: m.AddSourceToDestination })),
 );
+// Loaded when Protect… is pressed with documents selected.
+const ProtectDialog = lazy(() =>
+  import("../components/docs/ProtectDialog").then((m) => ({ default: m.ProtectDialog })),
+);
 // The item dialog opens on a click: its chunk loads on the first open, as in the memory
 // drawer and on the Review queue's Stewardship tab.
 const StewardshipDialog = lazy(() =>
   import("../flows/StewardshipDialog").then((m) => ({ default: m.StewardshipDialog })),
 );
+// Loaded when the Checks button opens the namespace's document check.
+const LibraryChecks = lazy(() => import("./LibraryChecks").then((m) => ({ default: m.LibraryChecks })));
 // Loaded when a document's preview opens: the section reads only once it is unfolded.
 const ServedRevisionsSection = lazy(() =>
   import("../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisionsSection })),
@@ -441,6 +452,17 @@ export function Documents() {
   const [sourcesPanel, setSourcesPanel] = useState<HTMLDivElement | null>(null);
   // The gaps tile lists other people's questions: an admin of the place shown sees it.
   const seesGaps = shown ? shown.role === "admin" : canCall("knowledge.gaps.list", roleRead.role, whoami);
+  // The document check reads one namespace: no collection, and not All documents.
+  const seesChecks = !shown && callReason("knowledge.inspect", roleRead, whoami, identity.namespace) === null;
+  const checksOpen = useUrlParam("checks") === "1";
+  // The documents the preview left out of the content checks, as "<namespace>/<source_uri>".
+  const [leftOutOfChecks, setLeftOutOfChecks] = useState<ReadonlySet<string>>(new Set());
+  const [, setChecksMoves] = useState(0);
+  const toggleChecks = () => {
+    setViewParam("checks", checksOpen ? null : "1");
+    // The address moved without a navigation: the page reads it again.
+    setChecksMoves((n) => n + 1);
+  };
   const phone = useMedia(PHONE_QUERY);
   // The places are a tree beside the documents where <main> has room for both; narrower, or
   // not measured yet, the select stands in.
@@ -518,6 +540,27 @@ export function Documents() {
     setReadRange("/");
     toast(RANGE_IGNORED, "info");
   };
+  // The Protected filter: only documents an agent cannot change. A server a release behind
+  // lists every document and names the field among those it ignored; the filter is then
+  // dropped and the page says why.
+  const [protectedOnly, setProtectedOnly] = useState(false);
+  const protectedSent = protectedOnly ? { protected: true } : {};
+  const dropIgnoredProtected = () => {
+    setProtectedOnly(false);
+    toast(docsText("ui.review.protected_ignored"), "info");
+  };
+  const protectedButton = (className: string) => (
+    <span className={className}>
+      <IconButton
+        icon="lock"
+        type={protectedOnly ? "secondary" : "ghost"}
+        label={docsText("ui.review.protected_only")}
+        tooltip={docsText("ui.review.protected_only_hint")}
+        aria-pressed={protectedOnly}
+        onClick={() => setProtectedOnly((v) => !v)}
+      />
+    </span>
+  );
   // The record time and the date range wait behind the Dates button, so the first document
   // keeps its place. Either one coming into force (a link, Back) opens them; the person
   // folds them, the button then filled while one is in force, as a filter in force is.
@@ -584,6 +627,10 @@ export function Documents() {
   );
   useEffect(() => setMoving(null), [place]);
   const [editEntry, setEditEntry] = useState<KnowledgeEntry | null>(null);
+  // The selected documents the Protect dialog covers, and a removal of protection in flight.
+  const [protecting, setProtecting] = useState<KnowledgeEntry[] | null>(null);
+  const [unprotecting, setUnprotecting] = useState(false);
+  useEffect(() => setProtecting(null), [place]);
   // The document whose steward is shown: every reader of the row opens it, and the dialog
   // says the role a change needs.
   const [stewardOf, setStewardOf] = useState<KnowledgeEntry | null>(null);
@@ -669,7 +716,7 @@ export function Documents() {
   const shownScope = useRef("");
   // The tags, the date range and the filters the rows on screen were read for, and why the
   // last read failed.
-  const readStamp = `${serverTags}\n${readRange}\n${living.stale}/${living.mine}/${hiddenOnly}`;
+  const readStamp = `${serverTags}\n${readRange}\n${living.stale}/${living.mine}/${hiddenOnly}/${protectedOnly}`;
   const [rowsFor, setRowsFor] = useState("");
   const [loadError, setLoadError] = useState<unknown>(null);
   // The namespace the failed read was for: an error belongs to the place it came from.
@@ -730,6 +777,7 @@ export function Documents() {
         order,
         holdsHiddenText: hiddenOnly,
         ...rangeSent,
+        ...protectedSent,
         ...(tags.length ? { tags } : {}),
         ...livingOptions(filter),
       },
@@ -758,6 +806,7 @@ export function Documents() {
             setHiddenOnly(false);
             toast(HIDDEN_FILTER_IGNORED, "info");
           }
+          if (protectedOnly && r.protectedIgnored) dropIgnoredProtected();
           setLoadError(null);
           setRows(ignored.length ? [] : r.rows);
           setRowsScope(scope);
@@ -769,7 +818,7 @@ export function Documents() {
           // range comes with the address, so the first read of a place can be inside one:
           // one that returned none says nothing of the library, and its passages are offered.
           if (r.rows?.length || readIsRanged) setListedScope(at);
-          else if (!tags.length && !filter.stale && !filter.mine && !hiddenOnly) setListedScope("");
+          else if (!tags.length && !filter.stale && !filter.mine && !hiddenOnly && !protectedOnly) setListedScope("");
           // A collection that answers again earns a fresh re-read if it is refused later.
           reReadFor.current = "";
           setRowsFor(stamp);
@@ -797,6 +846,7 @@ export function Documents() {
     readKey,
     serverTags,
     readRange,
+    protectedOnly,
     serverOrder,
     living,
     hiddenOnly,
@@ -838,6 +888,7 @@ export function Documents() {
     !loadError &&
     serverTags === "[]" &&
     tagKey === serverTags &&
+    !protectedOnly &&
     !ranged &&
     readRange === rangeKey &&
     !livingOn &&
@@ -885,6 +936,7 @@ export function Documents() {
           order: serverOrder,
           holdsHiddenText: hiddenOnly,
           ...rangeSent,
+          ...protectedSent,
           ...(readTags.length ? { tags: readTags } : {}),
           ...livingOptions(living),
         },
@@ -910,6 +962,11 @@ export function Documents() {
       if (hiddenOnly && r.hiddenIgnored) {
         setHiddenOnly(false);
         toast(HIDDEN_FILTER_IGNORED, "info");
+        return;
+      }
+      // Nor are its unprotected documents added under the Protected filter.
+      if (protectedOnly && r.protectedIgnored) {
+        dropIgnoredProtected();
         return;
       }
       setRows((prev) => [...(prev || []), ...r.rows]);
@@ -1442,7 +1499,8 @@ export function Documents() {
     !!editEntry ||
     !!moving ||
     !!stewardOf ||
-    !!deleteConflict;
+    !!deleteConflict ||
+    !!protecting;
   const selection = useRowSelection(rowKeys, { enabled: !dialogOpen && rowKeys.length > 0 });
   const { selected } = selection;
   const clearSelection = selection.clear;
@@ -1532,6 +1590,37 @@ export function Documents() {
       setBulkBusy(false);
     }
   };
+  // Remove the protection a person set on each document, one call per document; a protected
+  // prefix of its place stays (the place's document rules hold it). The server refuses
+  // anyone but the setter and an admin of the place, naming them.
+  const onRemoveProtection = async (docs: KnowledgeEntry[]) => {
+    const own = docs.filter((r) => r.protected_by);
+    if (own.length === 0 || unprotecting) return;
+    setUnprotecting(true);
+    const done = new Set<string>();
+    try {
+      for (const r of own) {
+        try {
+          await setDocumentProtection(placeOf(r), r.source_uri, false);
+          done.add(rowKeyOf(r, across));
+        } catch (e) {
+          toastError(docsText("ui.review.remove_failed", { name: r.title || r.source_uri }), e);
+        }
+      }
+      if (done.size === 0) return;
+      toast(docsCount("ui.review.removed", done.size), "ok");
+      const lifted = (r: KnowledgeEntry): KnowledgeEntry =>
+        done.has(rowKeyOf(r, across))
+          ? { ...r, protected: r.protected_prefix != null || null, protected_by: "", protected_at: null }
+          : r;
+      setRows((prev) => prev && prev.map(lifted));
+      setPreviewEntry((p) => p && lifted(p));
+      reload();
+    } finally {
+      if (mounted.current) setUnprotecting(false);
+    }
+  };
+  const selectedRows = () => [...selectedByPlace().values()].flat();
   // The selected rows, by the place each is in, in the list's order.
   const selectedByPlace = () => {
     const out = new Map<string, KnowledgeEntry[]>();
@@ -1640,13 +1729,11 @@ export function Documents() {
   const lastCount = useRef("");
   if (countText && !reading) lastCount.current = countText;
   const countShown = reading ? lastCount.current : countText;
-  const hiddenToggle = (className: string) => (
-    <Checkbox
-      label="Holds hidden text"
-      checked={hiddenOnly}
-      onCheckedChange={(v) => setHiddenOnly(v === true)}
-      className={className}
-    />
+  // A filter the server applies to the whole library, so it is drawn whatever the rows loaded
+  // hold: once, in the line of figures under the title, or under a phone's toolbar. Neither
+  // toolbar has room for it beside the search.
+  const hiddenFilter = !emptyLibrary && !resolving && (
+    <Checkbox label="Holds hidden text" checked={hiddenOnly} onCheckedChange={(v) => setHiddenOnly(v === true)} />
   );
   const sortSelect = (className: string) => (
     <Select
@@ -1914,6 +2001,8 @@ export function Documents() {
       }}
       identity={{ org: identity.org, namespace: identity.namespace }}
       place={addsTo ? distinctTitle(addsTo, repeated) : identity.namespace}
+      // The collection's row as this page lists it, which holds the role there.
+      placeRole={addsTo ?? undefined}
       tree={folderTree}
       initialDrop={initialDrop}
       // Folders wait for a list still being read (or read again after it failed), or one too
@@ -2083,6 +2172,18 @@ export function Documents() {
                   Add a source
                 </Button>
               ))}
+            {/* A disclosure toggle: its icon alone in a phone's header, as Sources; wider, the
+                line of figures under the title holds it, since the title row has no room
+                for it beside the scope and the other actions. */}
+            {seesChecks && !resolving && !all && phone && (
+              <IconButton
+                icon="check-in-circle"
+                label={docsText("ui.checks.button")}
+                aria-expanded={checksOpen}
+                aria-controls={checksOpen ? CHECKS_PANEL_ID : undefined}
+                onClick={toggleChecks}
+              />
+            )}
             {seesGaps && !resolving && !all && (
               <QueryHistorySources
                 key={`${identity.org}/${identity.namespace}`}
@@ -2094,6 +2195,7 @@ export function Documents() {
             {/* In the header from the `sm` width up, where the toolbar beside the tree has no
                 room for it; a phone has it under the toolbar. */}
             {datesButton("hidden sm:inline-flex")}
+            {protectedButton("hidden sm:inline-flex")}
             {share.button}
             {/* The empty state's own Add is the one primary while it shows. */}
             {!emptyLibrary && !resolving && (
@@ -2129,6 +2231,7 @@ export function Documents() {
       >
         {share.line}
         {sessions && <InYourSessions entry={sessions.entry} kind={sessions.kind} onTakeUp={sessions.takeUp} />}
+        {!phone && hiddenFilter}
         <span className={`min-w-0 items-center gap-1 ${headerCollection ? "hidden shrink-0 sm:flex" : "flex"}`}>
           <span className="min-w-0 truncate">
             {docCount && aggregateStats && rows && rows.length > 0
@@ -2147,7 +2250,34 @@ export function Documents() {
             tooltip="Reference docs your agents can read. Memories are what the agent remembered; the library is what you gave it to read."
           />
         </span>
+        {/* Its negative margin keeps the line the height of its text. */}
+        {seesChecks && !resolving && !all && !phone && (
+          <Button
+            type="empty"
+            htmlType="button"
+            className="-my-1 ml-auto"
+            aria-expanded={checksOpen}
+            aria-controls={checksOpen ? CHECKS_PANEL_ID : undefined}
+            iconRight={checksOpen ? "chevron-up" : "chevron-down"}
+            onClick={toggleChecks}
+          >
+            {docsText("ui.checks.button")}
+          </Button>
+        )}
       </div>
+      {seesChecks && checksOpen && !resolving && !all && (
+        <div id={CHECKS_PANEL_ID}>
+          <Suspense fallback={<Loading label="Loading the document checks" />}>
+            <LibraryChecks
+              key={`${identity.org}/${identity.namespace}`}
+              org={identity.org}
+              namespace={identity.namespace}
+              onOpenDocument={openPassage}
+              writeReason={writeReason}
+            />
+          </Suspense>
+        </div>
+      )}
 
       {/* The Sources button opens the place's sources here, so a closed list costs the rows
           no room. */}
@@ -2179,6 +2309,18 @@ export function Documents() {
                     reason:
                       selectedPlaces.length > 1 ? "Add to collection… takes documents from one place at a time." : null,
                     onClick: () => moveSelection("add-to-collection"),
+                  },
+                  {
+                    label: docsText("ui.review.protect_selected"),
+                    icon: "lock",
+                    onClick: () => setProtecting(selectedRows()),
+                  },
+                  {
+                    label: docsText("ui.review.remove_protection"),
+                    icon: "cross",
+                    loading: unprotecting,
+                    reason: selectedRows().some((r) => r.protected_by) ? null : docsText("ui.review.none_protected"),
+                    onClick: () => void onRemoveProtection(selectedRows()),
                   },
                   { label: "Delete", icon: "trash", danger: true, loading: bulkBusy, onClick: onBulkDelete },
                 ],
@@ -2214,17 +2356,17 @@ export function Documents() {
           </Button>
         )}
         {canFindPassages && passagesToggle("hidden shrink-0 sm:inline-flex")}
-        {hiddenToggle("hidden shrink-0 sm:inline-flex")}
         {sortSelect("hidden w-40 shrink-0 sm:block")}
       </ListToolbar>
       {/* A phone's toolbar has room for the search only; the passage toggle, the sort and
           the Dates button sit under it. */}
       <div className="-mt-1 mb-3 flex items-center justify-end gap-2 sm:hidden">
         {canFindPassages && passagesToggle("mr-auto")}
-        {hiddenToggle("inline-flex shrink-0")}
         {sortSelect("w-32 shrink sm:w-40")}
         {datesButton("inline-flex shrink-0")}
+        {protectedButton("inline-flex shrink-0")}
       </div>
+      {phone && hiddenFilter && <div className="-mt-1 mb-3">{hiddenFilter}</div>}
       {!emptyLibrary && !resolving && livingShown && <LivingFilters filter={living} onChange={setLiving} />}
       {!emptyLibrary && !resolving && propertiesShown && (
         <LibraryPropertyFilters filter={living} values={values} onChange={(f) => setLiving({ ...living, ...f })} />
@@ -2307,6 +2449,7 @@ export function Documents() {
             if (!v) setReplacing(null);
           }}
           identity={placeOf(replacing.entry)}
+          placeRole={byName.get(placeOf(replacing.entry).namespace)}
           onAdded={reloadAfterWrite}
           replaceMode={{
             sourceUri: replacing.entry.source_uri,
@@ -2340,6 +2483,24 @@ export function Documents() {
           onReload={() => reloadDocument(deleteConflict.entry, !!deleteConflict.conflict.current)}
           onClose={() => setDeleteConflict(null)}
         />
+      )}
+      {protecting && (
+        <Suspense fallback={null}>
+          <ProtectDialog
+            org={identity.org}
+            target={{ kind: "documents", rows: protecting, fallbackNamespace: identity.namespace }}
+            onClose={() => setProtecting(null)}
+            onDone={(docs) => {
+              if (docs.length === 0) return;
+              const done = new Set(docs.map((d) => `${d.namespace}\n${d.source_uri}`));
+              const keys = protecting
+                .filter((r) => done.has(`${placeOf(r).namespace}\n${r.source_uri}`))
+                .map((r) => rowKeyOf(r, across));
+              selection.drop(keys);
+              reload();
+            }}
+          />
+        </Suspense>
       )}
       {stewardOf && (
         <Suspense fallback={null}>
@@ -2466,7 +2627,9 @@ export function Documents() {
             }
             onClear={() => {
               setQuery("");
+              setHiddenOnly(false);
               if (ranged) setRange({ from: "", to: "" });
+              setProtectedOnly(false);
             }}
           />
         )}
@@ -2557,10 +2720,23 @@ export function Documents() {
             {!pastPanel && (
               <ReplacedByBadge replacedBy={previewDoc?.replaced_by} pageNs={previewNs} onOpen={openPassage} />
             )}
+            {previewEntry?.protected && (
+              <LockBadge
+                protection={previewEntry}
+                // A repository's document is protected in the repository, not here.
+                onRemove={
+                  previewReason || isRepositoryDocument(previewEntry)
+                    ? undefined
+                    : () => void onRemoveProtection([previewEntry])
+                }
+                removing={unprotecting}
+              />
+            )}
           </div>
           {previewEntry && (
-            // On a phone the buttons wrap under the details; wider, they stay at the right.
-            <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
+            // On a phone the buttons wrap under the details; wider, they stay at the right and
+            // wrap there once they outgrow the dialog's width.
+            <div className="flex flex-wrap items-center gap-2 sm:justify-end">
               {previewEntry.has_blob && (
                 <Button type="secondary" htmlType="button" iconLeft="table" onClick={() => setTablesFor(previewEntry)}>
                   Tables
@@ -2584,6 +2760,14 @@ export function Documents() {
                   </Button>
                 </Unavailable>
               )}
+              <LeaveOutOfChecks
+                org={identity.org}
+                namespace={previewNs}
+                sourceUri={previewEntry.source_uri}
+                reason={previewReason}
+                left={leftOutOfChecks.has(`${previewNs}/${previewEntry.source_uri}`)}
+                onLeft={(uri) => setLeftOutOfChecks((s) => new Set(s).add(`${previewNs}/${uri}`))}
+              />
               <AskAboutThis
                 what="document"
                 // A collection's document is not in the namespace the answer reads: said by title.
@@ -3137,6 +3321,7 @@ const DocRow = memo(function DocRow({
                 <span className="sr-only">, not checked for text its original hid</span>
               </span>
             )}
+            {r.protected && <LockBadge compact protection={r} />}
           </span>
           {/* The meta slot: flush right; under 640 px its own line. */}
           <span className="basis-full text-xs text-text-muted tabular sm:ml-auto sm:basis-auto sm:shrink-0">

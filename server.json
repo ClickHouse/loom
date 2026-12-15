@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.ClickHouse/loom",
   "title": "ClickHouse Loom",
-  "description": "ClickHouse Loom: memory for coding agents, linked to your code. A self-hosted server for shared memory, a code index, document search, decision records, and run history.",
+  "description": "Memory for coding agents, linked to your code: a code index, documents, decisions and run history.",
   "version": "1.4.1",
   "websiteUrl": "https://loom.clickhouse.com/docs/",
   "repository": {

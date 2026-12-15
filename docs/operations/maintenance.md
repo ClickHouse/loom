@@ -72,6 +72,13 @@ before ClickHouse applies it; watch `system.mutations`.
 - **`loom rechunk --org ORG --namespace NS`** re-runs every live document through
   `knowledge.upsert` from its stored content, so documents pick up the current chunking,
   chunk context and vectors (`--source-uri` for one document). Dry run until `--apply`.
+  The deployment's operator runs it, like every command on this page.
+  `knowledge.update_metadata` with `reindex=true` rewrites one text document the same
+  way through the API, and the chunk findings of
+  [`knowledge.inspect`](../features/knowledge.md#inspecting-a-namespaces-documents) name
+  it before this command. Without `--source-uri` the command also rewrites each ingested
+  file as a text document: in a namespace that holds ingested files, run it for one text
+  document at a time.
 - **`loom lexical-stats-rebuild --org ORG --namespace NS`** recomputes the BM25 document
   frequencies, and the spelling counts of memory search's query spelling, from live rows.
   The views that fold them see only inserts, so supersession, tombstones and bulk deletes

@@ -7,6 +7,14 @@
 //                       Code loom-record's hook keeps the begin in the run
 //                       state and its detached process asks it here, so the
 //                       prompt does not wait for the answer.
+//                       Every prompt then reports the run's live state
+//                       (run.progress): the turn open, no wait, and with the
+//                       begin the checkout's branch, HEAD and merge base.
+//   Stop, Interrupt, PermissionRequest, Notification, PreToolUse
+//                     → run.progress with the turn or wait the event set
+//                       (lib/run-progress.mjs); at Stop also the branch, HEAD
+//                       and, where the namespace records conversations, the
+//                       first sentence of the reply as `doing`.
 //   SessionEnd        → run.complete with the transcript's last assistant
 //                       text as final_response. outcome:"none" — the hook
 //                       knows the run ended, not whether it succeeded, and
@@ -33,6 +41,18 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { readRecording } from "../lib/recording.mjs";
+import {
+  SIGNAL_EVENTS,
+  checkoutFacts,
+  endRunState,
+  firstSentence,
+  jobSignal,
+  noteSignal,
+  progressBody,
+  reportsTurns,
+  sendProgress,
+} from "../lib/run-progress.mjs";
 import { parseLines, readTail } from "../lib/transcript.mjs";
 import {
   beginBody,
@@ -77,8 +97,20 @@ async function main() {
   const sp = sessionStatePath("run", sessionId);
 
   // An off session's run gets only its mark: a begin with its goal withheld,
-  // a close with no final text (lib/off-record-gate.mjs lets nothing else out).
+  // a close with no final text, reports of its turn and wait alone
+  // (lib/off-record-gate.mjs lets nothing else out).
   const view = offView(payload);
+  // The turn and wait this event set, stamped: written here when the host
+  // started this script (Codex, the generic wiring), handed over in the job by
+  // Claude Code's launcher, which wrote it before it started this copy.
+  const turns = reportsTurns();
+  const inHook = !process.argv[4];
+  const signal = inHook
+    ? SIGNAL_EVENTS.has(event)
+      ? noteSignal(event, payload, { turns })
+      : null
+    : jobSignal(payload);
+  const progress = (fields) => progressBody(scope, sessionId, fields, { marker: signal, turns, off: view.off });
 
   if (event === "UserPromptSubmit") {
     const prompt = String(payload.prompt || "");
@@ -101,33 +133,40 @@ async function main() {
       : sw.kind && !sw.rest
         ? null
         : keepRunBegin(payload, () => scope, { view });
-    if (!kept?.attempted || !kept.body || kept.refused) {
+    if (kept?.attempted && kept.body && !kept.refused && !(await begin(kept, payload, view, opts))) {
       scheduleExit(0);
       return;
     }
-    // Awaited: the server may answer another id than the derived one, and later hooks use it.
-    const { at } = kept;
-    const body = markedBegin(kept.body, view);
-    const res = await postBoundedResult("run.begin", body, opts);
-    // A SessionEnd or a later prompt that came before the answer has written its own
-    // state: marked begun now, a run SessionEnd closed would keep a resumed session's
-    // next prompt from opening one.
-    if (readRunState(sessionId).at !== at) {
-      scheduleExit(0);
-      return;
-    }
-    const runId = res.status >= 200 && res.status < 300 && res.body ? res.body.run_id : "";
-    // 408, 429 and a 2xx with no usable id may still have opened the run.
-    const transient = res.status === 408 || res.status === 429 || res.status >= 500 || res.status < 300;
-    if (typeof runId === "string" && runId) writeRunBegun(sessionId, runId);
-    else if (transient) writeJsonFile(sp, { attempted: true, body, at: Date.now() });
-    else if (kept.retry) writeJsonFile(sp, { refused: true, attempted: true, body, at: Date.now() });
-    else writeJsonFile(sp, { refused: true, at: Date.now() });
+    // Whether this prompt began the run or an earlier one did: the turn is open.
+    if (readRunState(sessionId).begun) await sendProgress(progress({ last_action: "prompt" }), opts);
     scheduleExit(0);
     return;
   }
 
+  // Each report needs the run's begin answered: one before it sends nothing,
+  // and the next heals.
+  if (SIGNAL_EVENTS.has(event) && event !== "UserPromptSubmit") {
+    if (!signal || !readRunState(sessionId).begun) return scheduleExit(0);
+    if (event === "Stop") {
+      const fields = view.off ? {} : { ...checkoutFacts(payload.cwd), ...doingField(payload, scope, view) };
+      await sendProgress(progress(fields), opts);
+    } else {
+      // A wait or an interrupt: under Codex the hook posts and exits inside the
+      // event's budget; a Claude Code copy, which nothing waits on, takes the
+      // hooks' own bound.
+      await sendProgress(
+        progress({}),
+        inHook ? { ...opts, timeoutMs: Math.min(700, opts.timeoutMs), wait: true } : opts,
+      );
+    }
+    return scheduleExit(0);
+  }
+
   if (event === "SessionEnd") {
+    // The live-state marker goes also where no run was begun: each prompt and
+    // wait wrote it whatever the begin answered. Claude Code's launcher
+    // removes it in the hook.
+    if (inHook) endRunState(sessionId);
     // Read before a request is awaited: loom-session-memory, which runs
     // beside this script, removes the stash.
     const recalled = readRecalledStash(sessionId);
@@ -185,6 +224,46 @@ async function main() {
     return scheduleExit(0, 0);
   }
   scheduleExit(0);
+}
+
+/** Ask the begin `kept` holds for the session of `payload`, the checkout's facts
+ *  added unless the session is off (`view`); false when a later hook has written
+ *  the run state meanwhile. */
+async function begin(kept, payload, view, opts) {
+  // Awaited: the server may answer another id than the derived one, and later hooks use it.
+  const sessionId = payload.session_id;
+  const sp = sessionStatePath("run", sessionId);
+  const { at } = kept;
+  const facts = view.off ? null : checkoutFacts(payload.cwd);
+  const body = { ...markedBegin(kept.body, view), ...facts };
+  const res = await postBoundedResult("run.begin", body, opts);
+  // A SessionEnd or a later prompt that came before the answer has written its own
+  // state: marked begun now, a run SessionEnd closed would keep a resumed session's
+  // next prompt from opening one.
+  if (readRunState(sessionId).at !== at) return false;
+  const runId = res.status >= 200 && res.status < 300 && res.body ? res.body.run_id : "";
+  // 408, 429 and a 2xx with no usable id may still have opened the run.
+  const transient = res.status === 408 || res.status === 429 || res.status >= 500 || res.status < 300;
+  // The begin's HEAD is where the session's commits start.
+  if (typeof runId === "string" && runId) writeRunBegun(sessionId, runId, { startHead: facts?.head_sha });
+  else if (transient) writeJsonFile(sp, { attempted: true, body, at: Date.now() });
+  else if (kept.retry) writeJsonFile(sp, { refused: true, attempted: true, body, at: Date.now() });
+  else writeJsonFile(sp, { refused: true, at: Date.now() });
+  return true;
+}
+
+/** `{doing}` with the first sentence of the reply that ended the turn, where the
+ *  namespace's Record conversations switch reads on as last cached; {} where it
+ *  reads off or unknown. */
+function doingField(payload, scope, view) {
+  if (readRecording(resolveServerUrl(), scope.org, scope.namespace) !== true) return {};
+  const transcript = payload.transcript_path || "";
+  const text =
+    (typeof payload.last_assistant_message === "string" ? payload.last_assistant_message : "") ||
+    (transcript ? lastAssistantText(keptObjs(parseLines(readTail(transcript)), view)) : "") ||
+    lastAssistant(keptTurns(readJournal(payload.session_id), view));
+  const doing = firstSentence(text);
+  return doing ? { doing } : {};
 }
 
 runHookMain(main);
