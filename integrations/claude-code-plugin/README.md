@@ -1126,7 +1126,7 @@ Codex's hook wiring — at
 [`integrations/codex-plugin/`](https://github.com/ClickHouse/loom/tree/main/integrations/codex-plugin):
 `codex plugin marketplace add ClickHouse/loom && codex plugin add loom@loom`;
 the plugin bundles its MCP entry with the URL and
-`toolset=core,coding,tracker,tasks` fixed (Codex plugins have no install-time
+`toolset=coding` fixed (Codex plugins have no install-time
 options). See
 [Codex](https://loom.clickhouse.com/docs/features/integrations/codex/).
 The scripts learn which client runs them from their third argument
