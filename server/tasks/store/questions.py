@@ -18,7 +18,7 @@ from server.tasks.store.repo import TASK_COLS
 from server.tasks.store.rows import OpenQuestionRow, QuestionCountRow, TaskRow
 
 # The rows `question_counts` answers: one per (namespace, inbox, for_me).
-COUNT_ROWS = 1000
+COUNT_ROWS = 1000  # not a setting: it bounds one read
 
 # The statements filtered by the `q_run_id` bloom index skip granules exactly: a skipped
 # granule holds no version of a matching question, because every version of a question

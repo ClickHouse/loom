@@ -30,6 +30,7 @@ QUESTION_INBOX_CREATOR: Final = "process:question_inbox"
 # The `owner_agent` of a default inbox: no agent pulls it, a person answers.
 QUESTION_INBOX_AGENT: Final = "questions"
 # The open questions one run may hold; the next ask is refused.
+# not a setting: the limit QuestionLimitError and the tasks guide ("Five open a run") state
 MAX_OPEN_PER_RUN: Final = 5
 # The brief's shape; a brief of another version is not a question this build reads.
 BRIEF_VERSION: Final = 1
@@ -61,6 +62,7 @@ SETTLED_OUTCOME_KEYS: Final = (
     "answered_via",
 )
 # The longest inbox name (`InboxRegisterInput.inbox`).
+# not a setting: the wire bound of an inbox name, which the SDK's default names share
 INBOX_MAX: Final = 128
 # The characters an inbox name takes (`InboxRegisterInput.inbox`), and those it refuses.
 _INBOX_CHARS = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*")
