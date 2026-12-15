@@ -759,10 +759,11 @@ def _drift_problems(state: HealthState) -> list[Problem]:
         )
     else:
         single = (
-            "On one server, if only the embedding settings differ and you intended the change, "
-            "run `loom deployment publish --yes` inside the recreated loom container, "
-            "then `loom reembed` for stored memories. Otherwise restore the published "
-            "environment, including LOOM_JWT_SECRET, and restart. "
+            "On one server, publish only an intentional embedding change. Use a distinct "
+            "model ID for a different embedding space. Inside the recreated loom container, "
+            "run `loom deployment publish --yes`, then `loom reembed` for stored memories. "
+            "For unexpected differences, restore the published environment including "
+            "LOOM_JWT_SECRET and restart. "
         )
     return [
         Problem(

@@ -156,6 +156,7 @@ def test_drift_recovery_distinguishes_one_server_from_replicas() -> None:
     assert "one server" in problem.fix and "replicas" in problem.fix
     assert "loom deployment publish --yes" in problem.fix
     assert "loom reembed" in problem.fix
+    assert "distinct model ID" in problem.fix
 
     mismatch = HealthState(config_drift=change, width_mismatches={"embedding": (384, 3072)})
     [problem] = [p for p in collect_problems(settings, mismatch) if p.code == "config_drift"]
