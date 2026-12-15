@@ -30,8 +30,8 @@ text than the person typed.
 
 The server address is printed without any `user:password@`, query or fragment, by the
 rule every text of the SDK that names a server shows it through
-(`loom._address.server_shown`). `SERVER_PLACEHOLDER` stands in for an address that cannot
-be shown: `--server` is never left out for a run that gave it.
+(`loom._address.server_shown`). Its `SERVER_PLACEHOLDER` stands in for an address that
+cannot be shown: `--server` is never left out for a run that gave it.
 """
 
 from __future__ import annotations
@@ -45,10 +45,7 @@ from typing import Any
 
 import httpx
 
-# Names of this module too: the address a printed command carries after `--server`, and
-# the word it carries for an address that cannot be shown.
-from loom._address import SERVER_PLACEHOLDER as SERVER_PLACEHOLDER
-from loom._address import server_shown as server_shown
+from loom._address import server_shown
 from loom.cli_declaration import WITHHELD_HINT, refusal_hint
 from loom.cli_docs import _escaped
 from loom.credentials import signed_in_server

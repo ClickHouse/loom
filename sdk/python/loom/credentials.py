@@ -11,10 +11,10 @@ access token as it goes. `logout()` revokes the session on the server and forget
 A profile is one sign-in to one server: `profile="staging"` (or
 `LOOM_PROFILE=staging`) keeps a second server's tokens beside the first.
 
-`login()` takes the server's address alone and refuses one that holds a
-`user:password@`, a query or a fragment before it sends a request. Every message
-here that names a server, and the `server` that `whoami()` answers, show the address
-without them (`loom._address.server_shown`).
+`login()` takes the server's address alone, an `@` in its path written `%40`, and
+refuses any other before it sends a request: one that holds a `user:password@`, a
+query or a fragment. Every message here that names a server, and the `server` that
+`whoami()` answers, show the address without them (`loom._address.server_shown`).
 
 The refresh token rotates on every use and the server ends the session when
 a spent one comes back, so two processes must never refresh the same profile
@@ -616,11 +616,13 @@ def _check_wait(wait_s: float) -> None:
 def _check_address(server: str) -> None:
     """Refuse to sign in at an address that a text would not show as given: the
     address a session is stored under is then the one every text names. The refusal
-    names the address to give, or none when its parts cannot be told apart."""
+    names the address to give where it can tell one, and otherwise says how to write
+    the address: an `@` in the path, which cannot be told from the end of a
+    `user:password@`, is written `%40`."""
     shown = server_shown(server)
     if shown == server:
         return
-    named = "" if shown == SERVER_PLACEHOLDER else f": {shown}"
+    named = "; an @ in its path is written %40" if shown == SERVER_PLACEHOLDER else f": {shown}"
     refused = LoomError(
         f"sign in at the server's address alone, without user:password@, query or fragment{named}"
     )
@@ -645,7 +647,9 @@ def _cell_url(server: str, org: str, host: Any) -> str:
     refused = LoomError(f"the router at {shown} named no usable host for org {org!r}: {host!r}")
     refused.code = INVALID_RESPONSE_CODE
     refused.status = 200  # the router answered; its answer is what is wrong
-    if not isinstance(host, str) or not host or any(c.isspace() for c in host):
+    # An `@` ends a user part, an empty one too: no bare host holds one, and the address
+    # stored for the cell is then the one every text shows.
+    if not isinstance(host, str) or not host or "@" in host or any(c.isspace() for c in host):
         raise refused
     try:
         parts = urlsplit(f"//{host}")
@@ -682,9 +686,10 @@ def login(
     the router's lookup names it (`org_server`). Blocks until the sign-in is
     approved, denied or expires (ten minutes). Returns what `whoami()` returns.
 
-    `server` is the server's address alone: scheme, host, port and path. One that
-    holds a `user:password@`, a query or a fragment is refused before any request is
-    sent, and the refusal names the address to give."""
+    `server` is the server's address alone: scheme, host, port and path, an `@` in
+    the path written `%40`. Any other is refused before any request is sent: the
+    refusal names the address to give where it can tell one, and otherwise says how
+    to write the address."""
     server = (server or os.environ.get("LOOM_BASE_URL") or DEFAULT_SERVER).rstrip("/")
     _check_address(server)
     _check_wait(wait_s)
@@ -859,10 +864,13 @@ def _entry_for(profile: str, server: str | None) -> dict[str, Any]:
     if not entry:
         raise AuthInvalid(f"not signed in (profile {profile!r}); run `loom login`")
     if server is not None and entry["server"] != server:
-        raise AuthInvalid(
-            f"profile {profile!r} is now signed in to {server_shown(entry['server'])}, "
-            f"not {server_shown(server)}"
-        )
+        held, asked = server_shown(entry["server"]), server_shown(server)
+        if held == asked:  # the two differ only in what a text does not show
+            raise AuthInvalid(
+                f"profile {profile!r} signed in again to {held}; "
+                "build a new client to use its session"
+            )
+        raise AuthInvalid(f"profile {profile!r} is now signed in to {held}, not {asked}")
     return dict(entry)
 
 

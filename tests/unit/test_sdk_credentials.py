@@ -1108,6 +1108,7 @@ def test_login_with_an_org_reaches_the_cell_over_https_whatever_the_routers_sche
     [
         {"a": 1},
         "x@evil.example",
+        "@eu-2.example",
         "eu-2.example/p",
         "a b.example",
         "eu-2.example:port",
@@ -1251,6 +1252,8 @@ _SHOWN = "https://loom.example/base"
 _ROUTED = "https://ci:made-up@loom.example/base#frag"
 _DISCOVERY = "/base/.well-known/oauth-authorization-server"
 _REFUSAL = "sign in at the server's address alone, without user:password@, query or fragment"
+# How the refusal ends where it can name no address: how to write one.
+_WRITTEN = "; an @ in its path is written %40"
 _TOKENS = {"access_token": "a1", "refresh_token": "r1", "expires_in": 3600}
 _EXPIRED = {**_TOKENS, "expires_in": -60}
 
@@ -1277,20 +1280,48 @@ def _refused_login(server: Any, *given: str, **options: Any) -> LoomError:
         ("https://ci:made-up@loom.example", ": https://loom.example"),
         ("https://loom.example/?key=word", ": https://loom.example/"),
         ("https://loom.example#frag", ": https://loom.example"),
-        # Its parts cannot be told apart: the refusal names no address.
-        ("https://ci:made-up@loom.example:port", ""),
-        ("ci:made-up@loom.example", ""),
-        ("https://ci:8443/made-up@loom.example", ""),
+        # Its parts cannot be told apart: the refusal names no address and says how to
+        # write one.
+        ("https://loom.example/@team", _WRITTEN),
+        ("https://ci:made-up@loom.example:port", _WRITTEN),
+        ("ci:made-up@loom.example", _WRITTEN),
+        ("https://ci:8443/made-up@loom.example", _WRITTEN),
     ],
 )
 def test_login_takes_the_server_s_address_alone(server, given: str, named: str) -> None:
-    """Fails when `login`, given an address that holds a `user:password@`, a query or a
-    fragment, sends a request (the lookup of `org` included), stores a session, or
-    refuses with a text that holds more of the address than scheme, host, port and
-    path."""
+    """Fails when `login`, given an address that holds a `user:password@`, a query, a
+    fragment or an `@` in its path, sends a request (the lookup of `org` included),
+    stores a session, or refuses with a text that holds more of the address than
+    scheme, host, port and path, or that names neither an address nor how to write
+    one."""
     assert str(_refused_login(server, given)) == f"{_REFUSAL}{named}"
     assert str(_refused_login(server, given, org="acme")) == f"{_REFUSAL}{named}"
     assert not credentials.CREDENTIALS_FILE.exists()
+
+
+def test_login_signs_in_at_an_address_whose_path_writes_an_at_sign_as_percent_40(server) -> None:
+    """Fails when `login` refuses an address whose path holds `%40`, sends a request to
+    another path than the one given, or stores or names another address."""
+    given = "https://loom.example/%40team"
+    asked: list[bytes] = []
+    real = server.answer
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.raw_path)
+        return real(request)
+
+    server.answer = answer
+    # The stub reads a request's path decoded.
+    server.queued["/@team/.well-known/oauth-authorization-server"] = [
+        httpx.Response(200, json=_META)
+    ]
+    server.queued["/@team/v1/whoami"] = [httpx.Response(200, json={"subject": "al", "org": "acme"})]
+    printed: list[str] = []
+    info = credentials.login(given, open_browser=False, echo=printed.append)
+    assert asked[0] == b"/%40team/.well-known/oauth-authorization-server"
+    assert asked[-1] == b"/%40team/v1/whoami"
+    assert info["server"] == given and printed[-1] == f"Signed in to {given} as al (acme)."
+    assert _stored()["profiles"]["default"]["server"] == given
 
 
 def test_login_refuses_such_an_address_read_from_the_environment(server, monkeypatch) -> None:
@@ -1308,12 +1339,19 @@ def test_a_refused_login_leaves_the_profile_s_session_as_it_is(server) -> None:
     assert credentials.CREDENTIALS_FILE.read_bytes() == before
 
 
-def test_loom_login_prints_the_refusal_on_standard_error_and_exits_1(server, capsys) -> None:
+@pytest.mark.parametrize(
+    ("given", "named"),
+    [(_ADDRESS, f": {_SHOWN}"), ("https://loom.example/@team", _WRITTEN)],
+    ids=["an address it can name", "an @ in the path"],
+)
+def test_loom_login_prints_the_refusal_on_standard_error_and_exits_1(
+    server, capsys, given: str, named: str
+) -> None:
     """Fails when `loom login --server` with such an address exits 0, prints on standard
     output, or prints more than the one line."""
-    assert cli.main(["login", "--server", _ADDRESS, "--no-browser"]) == 1
+    assert cli.main(["login", "--server", given, "--no-browser"]) == 1
     printed = capsys.readouterr()
-    assert (printed.out, printed.err) == ("", f"loom login: {_REFUSAL}: {_SHOWN}\n")
+    assert (printed.out, printed.err) == ("", f"loom login: {_REFUSAL}{named}\n")
     assert server.sent == [] and not credentials.CREDENTIALS_FILE.exists()
 
 
@@ -1340,6 +1378,20 @@ def test_a_session_asked_for_another_server_names_both_addresses_alone(server) -
         f"profile 'default' is now signed in to {_SHOWN}, not https://other.example"
     )
     assert _stored()["profiles"]["default"]["server"] == _ADDRESS
+
+
+def test_a_session_whose_profile_signed_in_again_names_the_one_address_once(server) -> None:
+    """Fails when the refusal of a client whose profile signed in again names the same
+    address twice: the address the client was made for and the stored one read alike
+    once each is shown without its `user:password@`, query and fragment."""
+    credentials._save("default", _SHOWN, _TOKENS, session="s")
+    auth = credentials.StoredLogin("default", _ADDRESS)
+    with pytest.raises(AuthInvalid) as refused:
+        auth._token(httpx.Request("GET", f"{_SHOWN}/v1/ping"))
+    assert str(refused.value) == (
+        f"profile 'default' signed in again to {_SHOWN}; build a new client to use its session"
+    )
+    assert server.sent == [] and _stored()["profiles"]["default"]["server"] == _SHOWN
 
 
 def test_a_session_refused_to_another_host_names_its_server_address_alone(server) -> None:

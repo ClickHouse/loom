@@ -158,8 +158,9 @@ def test_every_text_of_the_sdk_shows_a_server_address_through_the_one_rule() -> 
 
     Fails when a message, a repr or a printed line formats a server address as given,
     and names its `module:line`. Not seen here, and held by the cases of each text: an
-    address read under another name, one passed through a call, and a text joined
-    without an f-string."""
+    address read under another name, one passed through a call, a text joined without
+    an f-string, and a text that opens with the address and a `/`, whatever follows
+    the route."""
     texts = []
     for module in sorted((SDK_ROOT / "loom").rglob("*.py")):
         for node in ast.walk(ast.parse(module.read_text(encoding="utf-8"))):
@@ -220,6 +221,25 @@ def test_an_unreachable_error_names_the_server_address_alone(
     """Fails when a request that got no complete response is reported with the address's
     `user:password@`, query or fragment."""
     assert str(unreachable_error(_ADDRESS, exc)) == said
+
+
+def test_an_unreachable_error_names_a_request_that_was_not_built_by_its_type_alone() -> None:
+    """Fails when the error for a request the HTTP library refuses to build holds any of
+    the library's text, which describes the request, headers included: the reason is
+    the exception type's name, and the exception rides along as the cause."""
+    refused = httpx.LocalProtocolError("Illegal header value b'Bearer key-part\\nrest-word'")
+    err = unreachable_error(_ADDRESS, refused)
+    assert str(err) == f"cannot reach {_SHOWN}: LocalProtocolError"
+    assert not any(part in str(err) for part in ("Bearer", "key-part", "rest-word", "Illegal"))
+    assert err.__cause__ is refused
+    assert (err.category, err.retryable) == ("input", False)
+
+
+def test_an_unreachable_error_keeps_the_detail_of_any_other_request_error() -> None:
+    """Fails when the reason of a request error other than one the HTTP library refuses
+    to build loses the library's text, which says why the server was not reached."""
+    said = str(unreachable_error(_ADDRESS, httpx.ProxyError("407 Proxy Authentication Required")))
+    assert said == f"cannot reach {_SHOWN}: ProxyError: 407 Proxy Authentication Required"
 
 
 async def test_a_request_goes_to_the_base_address_as_given() -> None:

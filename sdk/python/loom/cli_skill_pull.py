@@ -344,6 +344,7 @@ def render_status(reports: list[dict[str, Any]]) -> str:
         if r["pull"]:
             served += f": revision {r['published_revision']} is published"
         elif served == _ELSEWHERE:
+            # Any report's address goes through the rule; `copy_report`'s own reads the same.
             served += f" ({server_shown(r['server'])})"
         line = f"{r['path']}  {r['skill']} revision {r['revision']}  {r['files']}, {served}"
         lines.append(line if r["reviewed"] else f"{line}, not reviewed")

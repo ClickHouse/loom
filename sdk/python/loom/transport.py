@@ -256,9 +256,13 @@ def unreachable_error(
     <reason>`, or `no response from <address>: <reason>` for a write that broke
     off or a call that timed out, the address being `base_url` without any
     `user:password@`, query or fragment; `code="NETWORK"`, `status=0`, `request_id`
-    the id this SDK sent. The httpx exception rides along as `__cause__`."""
+    the id this SDK sent. The reason is the exception type's name and its text; for
+    a request httpx will not build (`httpx.LocalProtocolError`) it is the name alone:
+    that text describes the request, headers included, and no part of a request
+    belongs in a text that names a server. The httpx exception rides along as
+    `__cause__`."""
     shown = server_shown(base_url)
-    detail = str(exc).strip()
+    detail = "" if isinstance(exc, httpx.LocalProtocolError) else str(exc).strip()
     reason = type(exc).__name__ + (f": {detail}" if detail else "")
     if isinstance(exc, _CUT_OFF_ERRORS):
         where = f"response from {shown} cut off"
