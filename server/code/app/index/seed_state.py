@@ -20,8 +20,8 @@ Every change is one compare-and-set on `rev` (`advance`, `note`, `settle`, `offe
 writes its intent, does the content work, which a repeat of the step can redo, and writes
 the completion. A step that finds the document in another phase than it began in (a clear,
 a give-up, another seeder) does not write and raises `SeedMoved`, so a stale seeder never
-moves a cursor past a clear. `rev` is the publication generation `common.bound_to_publication`
-binds a read to.
+moves a cursor past a clear. `(epoch, rev)` is the publication generation
+`common.bound_to_publication` binds a read to.
 
 The document is also where a namespace's chunk-id seed lives for as long as the namespace
 does: published branches keep a `done` document with their seed. A namespace that is gone

@@ -188,7 +188,9 @@ full stop covers it.
    published from a base keeps its seed, and a build in flight is given up and the branch takes
    the full build. A read of a namespace being seeded is refused (`gates.refuse_unpublished`),
    and the answer of a read that a seed started, went on or ended under is dropped
-   (`gates.serve_published`, by the `rev` of the seed document); this is the first build that
+   (`gates.serve_published`, by the generation of the seed document: its `(epoch, rev)`, or
+   `("legacy", v)` from the earlier build's seed-cursor row for a namespace with no document
+   yet); this is the first build that
    refuses such reads, and the full stop from 1.4 puts no earlier build beside it
    ([upgrades](../operations/upgrades.md#the-full-stop-from-14)). The copy and its heal run
    only while the base may still seed the branch (`seed._access_refusal`); the check runs at the
