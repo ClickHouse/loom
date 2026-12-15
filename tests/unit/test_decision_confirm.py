@@ -5,7 +5,8 @@ A defect these fail on: a 403 that names the decision the caller cannot read; a 
 that closes a part whose decision the caller cannot read; a confirm over an older version
 that closes a part; a grant that could not be read answered with a 403 or a close; a
 confirmed edge that keeps the version it was linked at, so the next pass raises it again;
-an edge stamped with a user its decision's owner is not."""
+an edge stamped with a user its decision's owner is not; a part two entries name answered
+`cleared` twice; an edges read for a confirm that closes nothing."""
 
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ from server.core.errors import (
 )
 from server.knowledge.api.models_anchors import SeenDecision
 from server.knowledge.app import decision_confirm
-from server.knowledge.app.marks_confirm import ConfirmEntry
+from server.knowledge.app.decision_confirm import DecisionEntry
 from server.knowledge.domain import document_links as rules
 from server.knowledge.domain import marks
 from server.knowledge.domain.marks import Close, Mark, PartChange
@@ -166,16 +167,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     return w
 
 
-def _seen(index: int, key: str, version: int = 4, *, section: str = "") -> ConfirmEntry:
-    seen = SeenDecision(namespace=DNS, key=key, version=version)
-    return ConfirmEntry(index, section, "", seen_decision=seen)
+def _seen(index: int, key: str, version: int = 4, *, section: str = "") -> DecisionEntry:
+    return DecisionEntry(index, section, SeenDecision(namespace=DNS, key=key, version=version), "")
 
 
-def _by_mark(index: int, mark_id: str = "m1") -> ConfirmEntry:
-    return ConfirmEntry(index, "", "", mark_id=mark_id)
+def _by_mark(index: int, mark_id: str = "m1") -> DecisionEntry:
+    return DecisionEntry(index, "", None, mark_id)
 
 
-async def _confirm(mark: Mark | None, *entries: ConfirmEntry) -> decision_confirm.DecisionConfirm:
+async def _confirm(mark: Mark | None, *entries: DecisionEntry) -> decision_confirm.DecisionConfirm:
     return await decision_confirm.plan(_doc(), entries, mark, close=CLOSE)
 
 
@@ -271,6 +271,21 @@ async def test_an_entry_without_an_open_part_is_not_open(world: _World) -> None:
     out = await _confirm(_mark(_part(D)), _seen(0, E), _by_mark(1, "m-other"))
     assert [(r.index, r.result) for r in out.results] == [(0, "not_open"), (1, "not_open")]
     assert (out.change, out.edges) == (None, [])
+    assert world.edge_reads == 0  # nothing closes: no edge moves on
+
+
+async def test_a_part_two_entries_name_is_closed_by_the_first(world: _World) -> None:
+    """The second entry naming a part, by its decision or by the mark, answers not_open."""
+    out = await _confirm(_mark(_part(D), _part(E)), _seen(0, D), _seen(1, D), _by_mark(2))
+    assert [(r.index, r.result) for r in out.results] == [
+        (0, "cleared"),
+        (1, "not_open"),
+        (2, "cleared"),
+    ]
+    out = await _confirm(_mark(_part(D)), _by_mark(0), _seen(1, D), _by_mark(2))
+    assert [r.result for r in out.results] == ["cleared", "not_open", "not_open"]
+    assert out.change is not None and not out.change[1].open
+    assert [e["target_uri"] for e in out.edges] == [D]
 
 
 async def test_a_decision_entry_with_a_section_is_refused(world: _World) -> None:

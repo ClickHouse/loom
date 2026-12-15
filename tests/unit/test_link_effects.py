@@ -10,7 +10,7 @@ live, or that a live document replaces; more than the inline limit written in th
 an effect on a page the route holds taken again (ClaimNested), also across its effect
 waves; a wave that inserts a table twice or outside its claims; a moved page whose edges
 keep the old identity, are read from a replica behind, or sit beside the edges its new
-address held; a new document over a deleted page that takes the page's edges; a new
+address held; a moved document that leaves its rests_on edges behind; a new document over a deleted page that takes the page's edges; a new
 revision whose pages are not observed (a reindex over a title edit); a part named by an
 address its reader cannot read, or a failed naming read that fails a stored write; a link
 plan that reads the open marks its wave read; a new replaces link that leaves a mark of
@@ -125,7 +125,12 @@ class _Store:
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def of_documents(
-            org: str, docs: Any, *, include_ended: bool = False, **_: Any
+            org: str,
+            docs: Any,
+            *,
+            kinds: Any = ("derived_from",),
+            include_ended: bool = False,
+            **_: Any,
         ) -> list[LinkRow]:
             self.reads.append("edges")
             self.sequential.append(sequential_reads_active())
@@ -134,6 +139,7 @@ class _Store:
                 e
                 for e in self.edges
                 if (e["namespace"], e["source_uri"]) in wanted
+                and e["kind"] in kinds
                 and (include_ended or e["tombstoned_at"] is None)
             ]
 
@@ -1027,6 +1033,28 @@ async def test_a_later_builds_rests_on_edges_survive_revisions_end_on_delete_and
     (row,) = _rests_on_rows(wave.to_plan())
     assert (row["edge_id"], row["user_id"], row["agent"]) == ("d1", "-", "bot")
     assert (row["tombstoned_at"], row["state"], row["target_revision"]) == (None, "revised", 3)
+
+
+@pytest.mark.asyncio
+async def test_a_moved_document_carries_its_rests_on_edges(store: _Store) -> None:
+    """Fails when knowledge.move leaves a later build's rests_on edge behind: the source's
+    delete ends it, and the moved document keeps its decision mark with no live edge."""
+    dst = _doc("kb/moved.md", namespace="team", user_id="-", agent="bot")
+    left = document_links.link_row(_rests_on_edge("d0"), namespace="team", source_uri="kb/moved.md")
+    store.edges = [_edge("e1", A), _rests_on_edge(), _replaces_edge("r1", PAGE, OLD), left]
+    rows, ids = await link_effects.carry_on_move(_doc(), dst, actor="human:ada", at=AT)
+    assert sorted(ids) == ["d1", "e1"]  # the arrival's frontmatter plans its replaces again
+    (copy,) = [r for r in rows if r["edge_id"] == ids["d1"]]
+    assert (copy["namespace"], copy["source_uri"], copy["kind"]) == (
+        "team",
+        "kb/moved.md",
+        "rests_on",
+    )
+    assert (copy["user_id"], copy["agent"], copy["tombstoned_at"]) == ("-", "bot", None)
+    kept = ("target_namespace", "target_uri", "target_key", "target_revision", "state")
+    assert {k: copy[k] for k in kept} == {k: store.edge("d1")[k] for k in kept}  # type: ignore[literal-required]
+    (ended,) = [r for r in rows if r["edge_id"] == "d0"]  # a deleted document's, left there
+    assert ended["tombstoned_at"] == AT
 
 
 @pytest.mark.asyncio

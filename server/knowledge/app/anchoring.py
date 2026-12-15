@@ -106,7 +106,7 @@ from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, SectionLo
 from server.knowledge.domain.sections import to_record as sections_to_record
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR, SYNC_WORKER_ACTOR
 from server.knowledge.store import document_anchors, document_links, document_marks, document_parses
-from server.knowledge.store.document_links import LinkRow
+from server.knowledge.store.document_links import RESTS_ON, LinkRow
 from server.knowledge.store.document_marks import DocIdentity
 from server.knowledge.store.document_parses import ParseRow
 from server.knowledge.store.documents import DocumentRow
@@ -160,11 +160,18 @@ class RevisionPlan:
 
     def with_link_warnings(self, warnings: Sequence[LinkWarning]) -> RevisionPlan:
         """The plan with its parse record holding the frontmatter replaces not linked. A
-        kept record is written again when they changed: the writer's grants decide them."""
+        kept record is written again when they changed: the writer's grants decide them.
+        A later build's kept record also holds its `decisions` warnings, which this build
+        cannot derive: they stay as stored."""
         text = json.dumps([asdict(w) for w in warnings])
         if self.parse is not None:
             return replace(self, parse=cast(ParseRow, {**self.parse, "link_warnings": text}))
-        if self.kept is None or self.kept["link_warnings"] == text:
+        if self.kept is None:
+            return self
+        stored = json.loads(self.kept["link_warnings"] or "[]")
+        later = [w for w in stored if w.get("key") == DECISIONS_KEY]
+        text = json.dumps([*(asdict(w) for w in warnings), *later])
+        if self.kept["link_warnings"] == text:
             return self
         return replace(self, parse=cast(ParseRow, {**self.kept, "link_warnings": text}))
 
@@ -1937,8 +1944,9 @@ async def carry_code_state(
 
 async def revive(doc: DocumentRow, restored: DocumentRow, *, actor: str, at: datetime) -> None:
     """A restored document's state as its delete left it (under the claim, after the
-    restore's publish and before its effects): the anchor rows and the parse record that
-    delete tombstoned live again, and the episodes it closed `document_deleted` open again.
+    restore's publish and before its effects): the anchor rows, the parse record and the
+    rests_on edges that delete tombstoned or ended live again, and the episodes it closed
+    `document_deleted` open again.
 
     The delete's effects wrote every tombstone and close at one instant, which the parse
     record's tombstone keeps to the millisecond. The document's own tombstone
@@ -1947,8 +1955,10 @@ async def revive(doc: DocumentRow, restored: DocumentRow, *, actor: str, at: dat
     is it for a delete within a day of the tombstone purge: the purge pages each table on
     its own, so it may have taken the anchors and left the record, and a record revived
     without them would read current. The restore's effects parse the text again instead.
-    A page's source mark and a decision mark open again in every case: the purge takes
-    no episode, and the restore's effects raise a part only on a change they observe."""
+    The rests_on edges come back with the record that names them: every build reads it
+    as current, and none links them again from it. A page's source mark and a decision
+    mark open again in every case: the purge takes no episode, and the restore's effects
+    raise a part only on a change they observe."""
     deleted_at = doc.superseded_at
     if deleted_at is None:
         return
@@ -1957,12 +1967,29 @@ async def revive(doc: DocumentRow, restored: DocumentRow, *, actor: str, at: dat
     gone_at = _code_gone_at(rec, deleted_at, at)
     with sequential_reads():
         closed = await document_marks.closed_by_delete(org, ns, uri, gone_at or deleted_at)
+        edges = (
+            await document_links.of_documents(org, [(ns, uri)], kinds=RESTS_ON, include_ended=True)
+            if gone_at is not None
+            else []
+        )
     wave = WavePlan()
     if rec is not None and gone_at is not None:
         gone = [r for r in rows if r["tombstoned_at"] == gone_at]
         wave.anchors = [
             anchor_row(r, version=version_after(r["version"], at), actor=actor, tombstoned_at=None)
             for r in gone
+        ]
+        # nothing checked them since the delete: their checked_at stays
+        wave.links = [
+            document_links.link_row(
+                e,
+                actor=actor,
+                tombstoned_at=None,
+                checked_at=e["checked_at"],
+                **_identity(restored)._asdict(),
+            )
+            for e in edges
+            if e["tombstoned_at"] == gone_at
         ]
         wave.parses = [
             cast(

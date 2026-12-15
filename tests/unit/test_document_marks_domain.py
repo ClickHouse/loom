@@ -338,21 +338,3 @@ def test_worst_state_of_a_decision_mark() -> None:
 def test_close_order_names_every_close_how() -> None:
     assert set(marks.CLOSE_ORDER) == set(get_args(marks.CloseHow))
     assert len(marks.CLOSE_ORDER) == len(set(marks.CLOSE_ORDER))
-
-
-def test_scrub_addresses() -> None:
-    """Fails when an erased decision's address survives in a part's key or successor, or
-    when two scrubbed parts of one mark share a key."""
-    m = _decision_mark(
-        _decision(ADDRESS_A),
-        _decision(ADDRESS_B, state="deleted", successor=ADDRESS_A),
-        _decision(ADDRESS_C),
-    )
-    m = marks.close_parts(m, {ADDRESS_B}, _close("confirmed")) or m
-    out = marks.scrub_addresses(m, {ADDRESS_A})
-    a, b, c = out.parts
-    assert (a["key"], a["closed_at"]) == ("erased:0", None)
-    assert (b["key"], b["successor"]) == (ADDRESS_B, "")
-    assert c == m.parts[2]
-    assert len({p["key"] for p in out.parts}) == 3
-    assert marks.scrub_addresses(m, {"other/decision:" + "d" * 16}) is m

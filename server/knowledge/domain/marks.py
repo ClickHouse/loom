@@ -17,7 +17,7 @@ import uuid
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Any, Final, Literal, Protocol, TypedDict, cast, get_args
+from typing import Any, Literal, Protocol, TypedDict, cast, get_args
 
 from server.code.domain.index.repo_documents import BODY_MARKS_DEFAULT
 from server.code.domain.index.repo_documents import BodyMarks as BodyMarksOption
@@ -65,14 +65,6 @@ _ORDER: dict[Cause, tuple[PartState, ...]] = {
     "source": SOURCE_ORDER,
     "decision": DECISION_ORDER,
 }
-# how a decision change reads as a part state
-DECISION_STATE: dict[str, PartState] = {
-    "superseded": "deleted",
-    "retired": "deleted",
-    "expired": "deleted",
-    "revised": "revised",
-    "outcome_recorded": "revised",
-}
 # precedence when one part qualifies for several closes, highest first; never derived
 # from CloseHow's declaration order. An erased decision outranks a revision dropping it,
 # which outranks a confirm sent with that revision; a return closes only what nothing
@@ -93,8 +85,6 @@ CLOSE_ORDER: tuple[CloseHow, ...] = (
     "rebuilt",
     "source_dropped",
 )
-# the key prefix a scrubbed decision part takes, with the part's index in its mark
-ERASED_KEY: Final = "erased:"
 BodyMarks = Mapping[str, BodyMarksOption]  # repo_id -> that repository's option
 # the namespace episode ids are derived in (uuid5); never changed: ids would stop matching
 MARK_NAMESPACE = uuid.UUID("e2268817-d1f8-47b4-a36d-7df66c829863")
@@ -546,33 +536,6 @@ def rekeyed(mark: Mark, keys: Mapping[str, str]) -> Mark:
         for p in mark.parts
     )
     return replace(mark, parts=parts)
-
-
-def scrub_parts(parts: Sequence[Part], gone: Collection[str]) -> tuple[Part, ...]:
-    """`parts` naming none of the decision addresses in `gone`: a part keyed by one, open
-    or closed, is keyed `erased:<i>` (`i` its index in `parts`, so keys stay unique and
-    the open row and the episode row of a mark agree), and a successor naming one is ''."""
-    out: list[Part] = []
-    for i, p in enumerate(parts):
-        key, successor = p["key"] in gone, p["successor"] in gone
-        if key or successor:
-            p = cast(
-                Part,
-                {
-                    **p,
-                    "key": f"{ERASED_KEY}{i}" if key else p["key"],
-                    "successor": "" if successor else p["successor"],
-                },
-            )
-        out.append(p)
-    return tuple(out)
-
-
-def scrub_addresses(mark: Mark, gone: Collection[str]) -> Mark:
-    """`mark` naming none of the decision addresses in `gone` (`scrub_parts`); the same
-    mark when it names none."""
-    parts = scrub_parts(mark.parts, gone)
-    return mark if parts == mark.parts else replace(mark, parts=parts)
 
 
 def carried_open(mark: Mark, *, org: str, namespace: str, source_uri: str, at: datetime) -> Mark:

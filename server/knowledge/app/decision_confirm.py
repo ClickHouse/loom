@@ -6,8 +6,9 @@ read the change behind them.
 claim, with its open decision mark. A `seen_decision` names a decision the caller must
 read, checked before any part is looked up, so the answer never says whether the
 document rests on a decision they cannot read; a `mark_id` closes the parts of the mark
-whose decision the caller reads and leaves the others open. The version an entry names
-must be the decision's version now: any other refuses the call 409 `decision_changed`.
+whose decision the caller reads and leaves the others open. A part two entries name is
+closed by the first, and the second answers `not_open`. The version an entry names must
+be the decision's version now: any other refuses the call 409 `decision_changed`.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from server.auth.authz import Role, row_reach
 from server.core.ch import sequential_reads
@@ -25,9 +26,9 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.knowledge.app.marks_confirm import ConfirmEntry, ConfirmResult
+from server.knowledge.api.models_anchors import SeenDecision
 from server.knowledge.domain import marks
-from server.knowledge.domain.decision_links import split_address
+from server.knowledge.domain.decision_links import join_address, split_address
 from server.knowledge.domain.document_links import READ_SLACK_S, edge_user
 from server.knowledge.domain.mark_notes import refusal_text
 from server.knowledge.domain.marks import Close, Mark, Part
@@ -41,13 +42,31 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
+class DecisionEntry:
+    """One confirm entry that names a decision or the document's decision mark."""
+
+    index: int
+    section: str
+    seen: SeenDecision | None
+    mark_id: str
+
+
+@dataclass(frozen=True)
+class DecisionResult:
+    index: int
+    mark_id: str
+    result: Literal["cleared", "not_open"]
+    state: str = ""  # the mark's worst state
+
+
+@dataclass(frozen=True)
 class DecisionConfirm:
-    results: list[ConfirmResult]
+    results: list[DecisionResult]
     change: tuple[Mark, Mark] | None  # (before, after) of the decision mark
     edges: list[LinkRow]  # the confirmed parts' edges, moved on to the version now
 
 
-def _refuse_sections(entries: Sequence[ConfirmEntry]) -> None:
+def _refuse_sections(entries: Sequence[DecisionEntry]) -> None:
     for e in entries:
         if e.section:
             text = refusal_text("confirm_section_not_document", index=e.index)
@@ -70,26 +89,24 @@ async def _readable(org: str, refs: Iterable[Ref]) -> set[Ref]:
     return {r for r, v in views.items() if v.readable}
 
 
-def _ref(address: str) -> Ref:
-    ns, key = split_address(address)
-    return ns, key
-
-
 def _named(
-    entries: Sequence[ConfirmEntry], mark: Mark | None, readable: set[Ref]
+    entries: Sequence[DecisionEntry], mark: Mark | None, readable: set[Ref]
 ) -> dict[int, list[Part]]:
-    """index -> the open parts each entry names ([]: not open): a `seen_decision` the part
-    keyed by its address, a `mark_id` every open part of the mark the caller reads."""
-    open_by_key = {p["key"]: p for p in marks.open_parts(mark)} if mark is not None else {}
+    """index -> the open parts each entry closes ([]: not open): a `seen_decision` the part
+    keyed by its address, a `mark_id` every open part of the mark the caller reads, each
+    part only for the first entry that names it."""
+    open_parts = marks.open_parts(mark) if mark is not None else []
+    left = {p["key"]: p for p in open_parts}
     out: dict[int, list[Part]] = {}
     for e in entries:
-        if e.seen_decision is not None:
-            part = open_by_key.get(f"{e.seen_decision.namespace}/{e.seen_decision.key}")
+        if e.seen is not None:
+            part = left.pop(join_address(e.seen.namespace, e.seen.key), None)
             out[e.index] = [part] if part is not None else []
         elif mark is not None and mark.mark_id == e.mark_id:
-            out[e.index] = [p for k, p in open_by_key.items() if _ref(k) in readable]
-            if not out[e.index]:
+            if not any(split_address(p["key"]) in readable for p in open_parts):
                 raise _cannot_read()
+            mine = [k for k in left if split_address(k) in readable]
+            out[e.index] = [left.pop(k) for k in mine]
         else:
             out[e.index] = []
     return out
@@ -107,7 +124,7 @@ async def _states(org: str, refs: Iterable[Ref]) -> dict[Ref, KeyState]:
 
 
 def _refuse_changed(
-    entries: Sequence[ConfirmEntry],
+    entries: Sequence[DecisionEntry],
     named: Mapping[int, list[Part]],
     states: Mapping[Ref, KeyState],
 ) -> None:
@@ -115,8 +132,8 @@ def _refuse_changed(
     the one its entry read (a `mark_id` entry read the part's `revision_now`)."""
     for e in entries:
         for p in named[e.index]:
-            ns, key = _ref(p["key"])
-            seen = e.seen_decision.version if e.seen_decision is not None else p["revision_now"]
+            ns, key = split_address(p["key"])
+            seen = e.seen.version if e.seen is not None else p["revision_now"]
             state = states.get((ns, key))
             now = state.ordinal if state is not None else 0
             if now != seen:
@@ -147,7 +164,7 @@ def _moved_on(edge: LinkRow, state: KeyState, close: Close) -> LinkRow:
 
 
 async def plan(
-    doc: DocumentRow, entries: Sequence[ConfirmEntry], mark: Mark | None, *, close: Close
+    doc: DocumentRow, entries: Sequence[DecisionEntry], mark: Mark | None, *, close: Close
 ) -> DecisionConfirm:
     """What the decision `entries` of a confirm of the live `doc` write, `mark` being its
     open decision mark as read under its claim; raises before anything is written:
@@ -157,25 +174,26 @@ async def plan(
     doc). Each named part closes `confirmed` and its live rests_on edge takes the
     decision's version now, its digest and its owner."""
     _refuse_sections(entries)
-    seen = [(e.seen_decision.namespace, e.seen_decision.key) for e in entries if e.seen_decision]
+    seen = [(e.seen.namespace, e.seen.key) for e in entries if e.seen is not None]
     asked = mark if mark is not None and any(e.mark_id == mark.mark_id for e in entries) else None
-    parts = [_ref(p["key"]) for p in marks.open_parts(asked)] if asked is not None else []
+    parts = [split_address(p["key"]) for p in marks.open_parts(asked)] if asked is not None else []
     readable = await _readable(doc.org, [*seen, *parts])
     if any(r not in readable for r in seen):
         raise _cannot_read()
     named = _named(entries, mark, readable)
     closing = {p["key"] for ps in named.values() for p in ps}
+    edges: list[LinkRow] = []
     with sequential_reads():
-        states = await _states(doc.org, map(_ref, sorted(closing)))
-        edges = await document_links.of_documents(
-            doc.org, [(doc.namespace, doc.source_uri)], kinds=RESTS_ON
-        )
+        states = await _states(doc.org, map(split_address, sorted(closing)))
+        if closing:
+            page = (doc.namespace, doc.source_uri)
+            edges = await document_links.of_documents(doc.org, [page], kinds=RESTS_ON)
     _refuse_changed(entries, named, states)
     state = marks.worst_state(mark) if mark is not None else ""
     results = [
-        ConfirmResult(e.index, "", mark.mark_id, "cleared", state=state)
+        DecisionResult(e.index, mark.mark_id, "cleared", state)
         if mark is not None and named[e.index]
-        else ConfirmResult(e.index, "", "", "not_open")
+        else DecisionResult(e.index, "", "not_open")
         for e in entries
     ]
     after = marks.close_parts(mark, closing, close) if mark is not None else None

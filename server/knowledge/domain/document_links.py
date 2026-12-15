@@ -14,11 +14,10 @@ Pure: no I/O.
 from __future__ import annotations
 
 import hashlib
-import json
 import posixpath
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Final, Literal, Protocol, get_args
+from typing import Final, Literal, Protocol
 
 from server.code.domain.index import repo_documents
 from server.core.naming import validate_namespace_name
@@ -28,21 +27,8 @@ from server.memory.domain.use_guidance import SourceState
 Kind = Literal["derived_from", "replaces", "rests_on"]
 EdgeState = Literal["live", "revised", "deleted", "gone"]
 DeclaredBy = Literal["field", "frontmatter"]
-# the frontmatter keys that declare replaces, and the one that names decisions
-LinkKey = Literal["replaces", "supersedes", "decisions"]
-LinkWarningCode = Literal[
-    "replaces_unknown",
-    "bad_syntax",
-    "limit_exceeded",
-    # a decisions: entry (`decision_links.WarningCode`)
-    "unknown",
-    "not_live",
-    "not_a_key",
-    "not_linked_yet",
-    "own_namespace_only",
-    "still_names_changed",
-    "decision_key_in_supersedes",
-]
+LinkKey = Literal["replaces", "supersedes"]  # the frontmatter keys that declare replaces
+LinkWarningCode = Literal["replaces_unknown", "bad_syntax", "limit_exceeded"]
 
 DERIVED_FROM_MAX = 50  # not a setting: sources one write may name
 REPLACES_MAX = 10  # not a setting: documents one field or one frontmatter may replace
@@ -373,17 +359,6 @@ class LinkWarning:
     declared: str  # the entry as written; '' for limit_exceeded
     # bad_syntax: why; limit_exceeded: the count; replaces_unknown: '' or UNVERIFIED
     detail: str = ""
-
-
-def decode_link_warnings(text: str) -> list[LinkWarning]:
-    """The warnings a parse record stores, leaving out an entry whose code or key this
-    build does not know (a newer build's), so a stored record never fails a read."""
-    codes, keys = get_args(LinkWarningCode), get_args(LinkKey)
-    return [
-        LinkWarning(**w)
-        for w in json.loads(text or "[]")
-        if w.get("code") in codes and w.get("key") in keys
-    ]
 
 
 def _replaces_edge(r: ResolvedFacts, declared_by: DeclaredBy, edge_id: str) -> dict[str, object]:

@@ -2227,18 +2227,24 @@ purged). Feature:
 
 **Readers before writers.** Migration `253_decision_mark_cause.sql` appends the two enum
 values, and a build that writes them waits for `fleet_at(ch, DECISION_LINKS_MIGRATION)`
-([rolling upgrades](./rolling-upgrades.md), rule 320). Every build at or above it reads
+([rolling upgrades](./rolling-upgrades.md), rule 327). Every build at or above it reads
 them: `anchoring._links` keeps only the `LINK_KEYS` pairs of a parse record and
-`_decision_pairs` reads the `decisions` ones; `LinkWave.load` reads `rests_on` edges, and
-the planners of `replaces` and `derived_from` read only their kind, so a revision that
-keeps the `decisions` frontmatter key leaves the edges as they are. A revision that
-removes the whole key (`anchoring.drops_decisions`: the previous record named decisions,
-the new parse names none) ends them and closes the decision parts `decision_dropped`
-(`LinkItem.drops_decisions`, `LinkWave.close_decisions`); a delete ends them, and an
-identity move carries them to the new identity (`_item_diff`). The links leg observes no
-`rests_on` edge against a document head: it only writes one again whose reverse row is
-missing (`link_pass._page_effects`). The tombstone purge and the erasure bind the
-three-value enums (`document_purge._KIND`, `steps_living_documents._EDGE_KEY`).
+`_decision_pairs` reads the `decisions` ones, and a write that keeps a record writes it
+again with the record's `decisions` link warnings beside its own
+(`RevisionPlan.with_link_warnings`); `LinkWave.load` reads `rests_on` edges, and the
+planners of `replaces` and `derived_from` read only their kind, so a revision that keeps
+the `decisions` frontmatter key leaves the edges as they are. A revision that removes the
+whole key (`anchoring.drops_decisions`: the previous record named decisions, the new
+parse names none) ends them and closes the decision parts `decision_dropped`
+(`LinkItem.drops_decisions`, `LinkWave.close_decisions`); a delete ends them, and a
+restore that revives the parse record revives the edges the delete ended
+(`anchoring.revive`), since every build reads that record as current and none links
+them again. An identity move carries them to the new identity (`_item_diff`), and a
+`knowledge.move` copies them to the destination with its derived_from edges
+(`link_effects.carry_on_move`). The links leg observes no `rests_on` edge against a
+document head: it only writes one again whose reverse row is missing
+(`link_pass._page_effects`). The tombstone purge and the erasure bind the three-value
+enums (`document_purge._KIND`, `steps_living_documents._EDGE_KEY`).
 
 **Confirm.** A confirm entry with `seen_decision` (or a `mark_id` of a decision mark) is
 planned by `decision_confirm.plan` under the document's claim. It refuses a `section`
@@ -2250,7 +2256,8 @@ unverifiable grant is a 503) and answers a decision the caller cannot read with 
 `decision_changed` with `version_now`, and nothing of the call is stored. Otherwise each
 named part closes `confirmed` and its edge gets a new version at the decision's version
 and digest now, its `target_user_id` from `document_links.edge_user`, so a user erasure
-deletes the edges to that user's decisions and never another writer's.
+deletes the edges to that user's decisions and never another writer's. Of two entries
+that name one part, the first closes it and the second answers `not_open`.
 
 **Reads.** `knowledge.list` narrows a stale list by `cause` (one predicate on the open
 marks) and lists the documents that rest on one decision with `rests_on`

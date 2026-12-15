@@ -152,9 +152,8 @@ def warnings_out(outcome: AnchorOutcome) -> list[AnchorWarningOut]:
 
 
 def link_warnings_out(outcome: AnchorOutcome) -> list[LinkWarningOut]:
-    """A write's frontmatter `replaces` stored but not linked, each with its sentence; the
-    wire's link warnings name no `decisions` entry."""
-    return [anchor_views.link_warning_out(w) for w in outcome.link_warnings if w.key != "decisions"]
+    """A write's frontmatter `replaces` stored but not linked, each with its sentence."""
+    return [anchor_views.link_warning_out(w) for w in outcome.link_warnings]
 
 
 async def _plan(

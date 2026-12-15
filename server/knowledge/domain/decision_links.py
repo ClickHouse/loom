@@ -1,5 +1,4 @@
-"""What a document's `decisions:` names, how a decision change reads on a link, and the
-decision cause's constants.
+"""What a document's `decisions:` names, and the decision cause's constants.
 
 A document rests on a decision through a `rests_on` edge whose target is the decision's
 key in its namespace, and is marked with cause `decision` when that decision changes.
@@ -11,32 +10,17 @@ Pure: no I/O.
 from __future__ import annotations
 
 import re
-from typing import Final, Literal, NamedTuple
+from typing import Final, NamedTuple
 
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.memory.domain.decision_schema import DECISION_KEY
 
-DECISIONS_MAX: Final = 20  # not a setting: keys one document links
 FM_KEY: Final = "decisions"  # the frontmatter key, and the `fm_links` pair kind
-LINK_KIND: Final = "rests_on"  # document_links.kind
-CAUSE: Final = "decision"  # document marks' cause
 # The migration that lets every table hold the decision cause and the rests_on kind: no
 # build writes either until every replica runs it. Tied to its file by
 # tests/unit/test_decision_links_migration_constant.py.
 DECISION_LINKS_MIGRATION: Final = 253
-DECISIONS_SINCE_PARSE_VERSION: Final = 7  # the parse version whose records hold decisions pairs
 MEMORY_PREFIX: Final = "memory:"
-
-WarningCode = Literal[
-    "unknown",
-    "not_live",
-    "not_a_key",
-    "not_linked_yet",
-    "own_namespace_only",
-    "still_names_changed",
-    "decision_key_in_supersedes",
-]
-ChangeKind = Literal["superseded", "revised", "outcome_recorded", "retired", "expired"]
 
 
 class DecisionRef(NamedTuple):
@@ -50,7 +34,7 @@ class DecisionRef(NamedTuple):
     def address(self) -> str:
         """`<namespace>/decision:<hex>`: the part key, the `fm_links` address, the edge's
         target as one string."""
-        return f"{self.namespace}/{self.key}"
+        return join_address(self.namespace, self.key)
 
 
 _REF = re.compile(
@@ -75,11 +59,9 @@ def parse_ref(item: str, home_ns: str) -> DecisionRef | None:
     return DecisionRef(m["ns"] or home_ns, m["key"], text)
 
 
-def display_key(address: str, doc_namespace: str) -> str:
-    """How a note prints a decision of a document in `doc_namespace`: bare in the
-    document's own namespace, else `<namespace>/decision:<hex>`."""
-    ns, key = split_address(address)
-    return key if ns == doc_namespace else address
+def join_address(namespace: str, key: str) -> str:
+    """The `<namespace>/decision:<hex>` address of the decision `key` of `namespace`."""
+    return f"{namespace}/{key}"
 
 
 def split_address(address: str) -> tuple[str, str]:

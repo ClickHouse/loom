@@ -3,15 +3,16 @@
 `plan_links` plans the edges and the source mark of the documents a write wave holds,
 read again under their claims: the sources a write sends, the documents its field and
 its frontmatter replace, the end of a deleted document's edges. A document's rests_on
-edges are left as they are, except that a delete ends them, an identity move carries
-them, and a revision whose frontmatter no longer has a `decisions` key ends them and
-closes its decision mark's parts. The caller's one `write_plans` inserts them with the
-wave's anchors and code marks. `write_effects` composes the effects on other documents
-(the pages built from a source that changed, a document a new replaces edge names, the
-replaces of a document no longer live, an edge whose reverse row is missing) and writes
-them in claim waves of their own; what it cannot take now goes to the reconcile as focus
-items. This module never inserts: every row lands through `mark_writes.write_wave`, so
-two effects on one document compose into one version.
+edges are left as they are, except that a delete ends them, an identity move and a
+`knowledge.move` (`carry_on_move`) carry them, and a revision whose frontmatter no longer
+has a `decisions` key ends them and closes its decision mark's parts. The caller's one
+`write_plans` inserts them with the wave's anchors and code marks. `write_effects`
+composes the effects on other documents (the pages built from a source that changed, a
+document a new replaces edge names, the replaces of a document no longer live, an edge
+whose reverse row is missing) and writes them in claim waves of their own; what it
+cannot take now goes to the reconcile as focus items. This module never inserts: every
+row lands through `mark_writes.write_wave`, so two effects on one document compose into
+one version.
 """
 
 from __future__ import annotations
@@ -792,15 +793,17 @@ async def named(
 async def carry_on_move(
     src: DocumentRow, dst: DocumentRow, *, actor: str, at: datetime
 ) -> tuple[list[LinkRow], dict[str, str]]:
-    """knowledge.move: src's live derived_from edges as dst's, under new edge ids and
-    dst's identity, every target field and state kept, with an end version of each edge
-    dst still holds (a deleted document's there, inert until the move lands on it); and
-    old edge id -> new, which the carried source mark's parts take.
-    `anchoring.carry_code_state` writes both in its wave; src's own edges stay, inert,
-    with the deleted document."""
+    """knowledge.move: src's live derived_from and rests_on edges as dst's, under new
+    edge ids and dst's identity, every target field and state kept, with an end version
+    of each edge dst still holds (a deleted document's there, inert until the move lands
+    on it); and old edge id -> new, which the carried source mark's parts take.
+    `anchoring.carry_code_state` writes both in its wave; src's own derived_from edges
+    stay, inert, with the deleted document, and its delete ends its rests_on edges."""
     here, there = (src.namespace, src.source_uri), (dst.namespace, dst.source_uri)
     with sequential_reads():
-        rows = await document_links.of_documents(src.org, [here, there])
+        rows = await document_links.of_documents(
+            src.org, [here, there], kinds=("derived_from", "rests_on")
+        )
     held = [r for r in rows if (r["namespace"], r["source_uri"]) == here]
     ids = {r["edge_id"]: _new_edge_id() for r in held}
     copies = [

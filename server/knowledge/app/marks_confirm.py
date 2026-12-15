@@ -29,7 +29,7 @@ from server.auth.authz import Role, row_reach
 from server.core.ch import sequential_reads
 from server.core.errors import AuthInsufficientError, BackendUnavailableError, ValidationError
 from server.knowledge.api.models_anchors import MarkRef, SeenDecision, SeenSource
-from server.knowledge.app import link_confirm, link_effects, mark_refs
+from server.knowledge.app import decision_confirm, link_confirm, link_effects, mark_refs
 from server.knowledge.app.mark_writes import MarkWrites, WavePlan, write_wave
 from server.knowledge.domain import hidden_text, marks
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, version_after
@@ -247,6 +247,10 @@ def _source_result(r: link_confirm.SourceResult) -> ConfirmResult:
     return ConfirmResult(r.index, "", r.mark_id, r.result, "", r.state, r.revision_now, r.deleted)
 
 
+def _decision_result(r: decision_confirm.DecisionResult) -> ConfirmResult:
+    return ConfirmResult(r.index, "", r.mark_id, r.result, state=r.state)
+
+
 async def plan_confirm(
     doc: DocumentRow,
     entries: Sequence[ConfirmEntry],
@@ -258,8 +262,6 @@ async def plan_confirm(
 ) -> ConfirmPlan:
     """What confirming `entries` of the live `doc` as `actor` through `channel` writes,
     read under the document's claim; raises before anything is written (module doc)."""
-    from server.knowledge.app import decision_confirm  # it plans with this module's entries
-
     kind = marks.actor_kind(actor)
     if kind != "person" and not note.strip():
         raise ValidationError(refusal_text("confirm_note_required"), reason="note_required")
@@ -274,7 +276,11 @@ async def plan_confirm(
         for e in entries
         if e.form(held_by_id) == "source"
     ]
-    decided = [e for e in entries if e.form(held_by_id) == "decision"]
+    decided = [
+        decision_confirm.DecisionEntry(e.index, e.section, e.seen_decision, e.mark_id)
+        for e in entries
+        if e.form(held_by_id) == "decision"
+    ]
     sections = await _sections(doc)
     keys = _keys(doc, code, sections)
     by_key = {m.section_key: m for m in held if m.cause == "code"}
@@ -296,7 +302,7 @@ async def plan_confirm(
         [
             *code_results,
             *(_source_result(r) for r in (sources.results if sources else [])),
-            *(decisions.results if decisions else []),
+            *(_decision_result(r) for r in (decisions.results if decisions else [])),
         ],
         key=lambda r: r.index,
     )

@@ -2,13 +2,16 @@
 neither, from rows as a later build writes them: a stale list narrowed by cause and a list
 of the documents resting on one decision; every read of a marked document answers; a
 revision that removes the whole `decisions` key ends the document's `rests_on` edges and
-closes its decision parts; the tombstone purge and both erasures reach `rests_on` rows.
+closes its decision parts; a move carries the edges and the mark, and a restore brings
+back the edges its delete ended; the tombstone purge and both erasures reach `rests_on`
+rows.
 
 A defect these fail on: a `cause` filter that keeps another cause's marks, a `rests_on`
 filter that lists a document resting on another decision, a read that refuses a
 `decision` cause or a `decision` part, a revision that leaves a `rests_on` edge live for a
-document that no longer names a decision, and a keyed statement whose bound enum type
-cannot hold `rests_on` (a purge or an erasure that fails or leaves the row).
+document that no longer names a decision, a move or a delete and restore that leaves an
+open decision mark with no live edge, and a keyed statement whose bound enum type cannot
+hold `rests_on` (a purge or an erasure that fails or leaves the row).
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
@@ -58,9 +61,10 @@ class _Loom:
         self.url, self.org = url, unique_org("rests-on")
         self.ns = f"ro-{uuid.uuid4().hex[:8]}"
         self.dns = f"ro-team-{uuid.uuid4().hex[:6]}"
+        self.to_ns = f"ro-to-{uuid.uuid4().hex[:6]}"  # where a move takes a document
         self.token = mint(
             org=self.org,
-            namespaces=[self.ns],
+            namespaces=[self.ns, self.to_ns],
             roles=["writer"],
             subject="ada@example.com",
             is_service_account=False,
@@ -92,11 +96,11 @@ def loom(control_plane_url: str, mint_test_token: Callable[..., str]) -> _Loom:
     return _Loom(control_plane_url, mint_test_token)
 
 
-def _identity(ch: Any, loom: _Loom, uri: str) -> DocIdentity:
+def _identity(ch: Any, loom: _Loom, uri: str, ns: str = "") -> DocIdentity:
     (row,) = ch.query(
         "SELECT agent, user_id, session_id FROM loom.documents FINAL WHERE org = {o:String}"
         " AND namespace = {n:String} AND source_uri = {u:String} AND superseded_at IS NULL",
-        parameters={"o": loom.org, "n": loom.ns, "u": uri},
+        parameters={"o": loom.org, "n": ns or loom.ns, "u": uri},
     ).result_rows
     return DocIdentity(*row)
 
@@ -185,15 +189,19 @@ async def _seed(loom: _Loom, by_uri: dict[str, DocIdentity], *rows: Any) -> None
     await document_links.insert([r for r in rows if not isinstance(r, tuple)])
 
 
-def _live_rests_on(ch: Any, loom: _Loom, uri: str) -> int:
-    return int(
-        ch.query(
-            "SELECT count() FROM loom.document_links FINAL WHERE org = {o:String}"
-            " AND namespace = {n:String} AND source_uri = {u:String} AND kind = 'rests_on'"
-            " AND tombstoned_at IS NULL",
-            parameters={"o": loom.org, "n": loom.ns, "u": uri},
-        ).result_rows[0][0]
+def _live_edges(ch: Any, loom: _Loom, uri: str, ns: str = "") -> list[dict[str, Any]]:
+    """The document's live rests_on edges, each as its newest version."""
+    out = ch.query(
+        "SELECT agent, user_id, target_namespace, target_uri FROM loom.document_links FINAL"
+        " WHERE org = {o:String} AND namespace = {n:String} AND source_uri = {u:String}"
+        " AND kind = 'rests_on' AND tombstoned_at IS NULL",
+        parameters={"o": loom.org, "n": ns or loom.ns, "u": uri},
     )
+    return [dict(zip(out.column_names, r, strict=True)) for r in out.result_rows]
+
+
+def _live_rests_on(ch: Any, loom: _Loom, uri: str) -> int:
+    return len(_live_edges(ch, loom, uri))
 
 
 def _marked(loom: _Loom, ch: Any) -> None:
@@ -237,13 +245,11 @@ def test_reader_build_serves_decision_rows_while_nothing_writes_them(
     assert S in {h["source_uri"] for h in hits["results"]}
 
 
-def test_a_revision_here_that_removes_decisions_leaves_no_live_edge(
-    loom: _Loom, ch_client: Any
-) -> None:
-    """Rows as the build that links decisions writes them (a version-7 record holding a
-    `decisions` pair, the edge, the mark), then a revision through this build."""
+def _later_build(loom: _Loom, ch: Any) -> None:
+    """S names D, with the rows the build that links decisions writes for it: a version-7
+    record holding a `decisions` pair, the edge and the mark."""
     loom.write(S, f"---\ndecisions:\n  - {loom.address(D)}\n---\n{S_TEXT}")
-    ids = {S: _identity(ch_client, loom, S)}
+    ids = {S: _identity(ch, loom, S)}
 
     async def later_build() -> None:
         rec = (await document_parses.records(loom.org, loom.ns, [S]))[S]
@@ -260,7 +266,13 @@ def test_a_revision_here_that_removes_decisions_leaves_no_live_edge(
         await _seed(loom, ids, mark, _edge(loom.org, loom.ns, S, loom.dns, D))
 
     run(later_build)
-    assert _live_rests_on(ch_client, loom, S) == 1
+    assert _live_rests_on(ch, loom, S) == 1
+
+
+def test_a_revision_here_that_removes_decisions_leaves_no_live_edge(
+    loom: _Loom, ch_client: Any
+) -> None:
+    _later_build(loom, ch_client)
     out = loom.write(S, S_TEXT)
     assert [m["cause"] for m in out["marks_cleared"]] == ["decision"]
     assert _live_rests_on(ch_client, loom, S) == 0
@@ -271,6 +283,40 @@ def test_a_revision_here_that_removes_decisions_leaves_no_live_edge(
     assert rec["parse_version"] == grammar.PARSE_VERSION
     assert not grammar.names_decisions(rec["properties"], rec["properties_skipped"])
     assert all(kind != "decisions" for kind, _ in rec["fm_links"])
+
+
+def test_a_move_carries_the_rests_on_edge_and_the_decision_mark(
+    loom: _Loom, ch_client: Any
+) -> None:
+    """The moved record names D and reads current where the document went, so no build
+    links D again: the edge goes with it, under the identity there, and the source's
+    delete ends the one left behind."""
+    _later_build(loom, ch_client)
+    out = loom.post("knowledge.move", {"to_namespace": loom.to_ns, "source_uris": [S]})
+    assert [r["moved"] for r in out["results"]] == [True], out
+    assert _live_rests_on(ch_client, loom, S) == 0
+    (edge,) = _live_edges(ch_client, loom, S, loom.to_ns)
+    there = _identity(ch_client, loom, S, loom.to_ns)
+    assert (edge["agent"], edge["user_id"]) == (there.agent, there.user_id)
+    assert (edge["target_namespace"], edge["target_uri"]) == (loom.dns, D)
+    got = loom.post("knowledge.get", {"namespace": loom.to_ns, "source_uri": S})
+    (mark,) = got["stale_sections"]
+    assert (mark["cause"], [p["key"] for p in mark["parts"]]) == ("decision", [loom.address(D)])
+
+
+def test_a_restore_brings_back_the_rests_on_edge_its_delete_ended(
+    loom: _Loom, ch_client: Any
+) -> None:
+    """The restore revives the record naming D, which reads current, so no build links D
+    again: the edge its delete ended comes back with the decision mark."""
+    _later_build(loom, ch_client)
+    loom.post("knowledge.delete", {"source_uri": S})
+    assert _live_rests_on(ch_client, loom, S) == 0
+    assert loom.post("knowledge.restore", {"source_uri": S})["restored"]
+    (edge,) = _live_edges(ch_client, loom, S)
+    assert (edge["target_namespace"], edge["target_uri"]) == (loom.dns, D)
+    (mark,) = loom.post("knowledge.get", {"source_uri": S})["stale_sections"]
+    assert (mark["cause"], [p["key"] for p in mark["parts"]]) == ("decision", [loom.address(D)])
 
 
 def _rows(ch: Any, table: str, where: str, params: dict[str, Any]) -> int:

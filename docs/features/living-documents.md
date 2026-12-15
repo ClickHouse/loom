@@ -579,9 +579,9 @@ follows marks it.
 A document rests on a decision of Loom's memory (a `decision:<hex>` key) through a
 `rests_on` link. A change to such a decision marks the document: a document-level mark
 with `cause: "decision"`, one part per changed decision, which ranks the document
-`possibly_stale`. A caller who cannot read a decision of the mark gets
-`change_readable: false` and a `cannot_check_note` naming who can check it. A stale list
-narrows to these marks with `cause: "decision"`, and `rests_on` lists the documents that
+`possibly_stale`. The mark does not name what changed: every caller gets
+`change_readable: false` and a `cannot_check_note`, and a reader of the decision confirms
+it with the version they read (below). A stale list narrows to these marks with `cause: "decision"`, and `rests_on` lists the documents that
 rest on one decision ([the stale list](#the-stale-list)).
 
 When the document still holds, confirm each decision at the version you read:

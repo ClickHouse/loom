@@ -12,7 +12,6 @@ read as an address."""
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from dataclasses import replace
 from itertools import count
@@ -454,21 +453,3 @@ def test_edge_user(owner: _Owner, user: str) -> None:
     """Fails when a user's erasure could delete another writer's link to a live team
     decision, or miss the link to its own departed one."""
     assert rules.edge_user(owner) == user
-
-
-def test_decode_link_warnings_skips_what_this_build_does_not_know() -> None:
-    """Fails when a newer build's stored warning fails the read of a record."""
-    text = json.dumps(
-        [
-            {"code": "bad_syntax", "key": "replaces", "declared": "x", "detail": "why"},
-            {"code": "not_linked_yet", "key": "decisions", "declared": "decision:a"},
-            {"code": "a_later_code", "key": "replaces", "declared": "y"},
-            {"code": "unknown", "key": "a_later_key", "declared": "z"},
-        ]
-    )
-    got = rules.decode_link_warnings(text)
-    assert [(w.code, w.key) for w in got] == [
-        ("bad_syntax", "replaces"),
-        ("not_linked_yet", "decisions"),
-    ]
-    assert rules.decode_link_warnings("") == []

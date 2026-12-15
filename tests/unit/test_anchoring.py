@@ -924,6 +924,28 @@ async def test_a_kept_record_is_written_again_only_when_its_link_warnings_change
     assert kept == {k: v for k, v in stored.items() if k not in ("link_warnings", "version")}
 
 
+async def test_a_kept_record_keeps_a_later_builds_decisions_warnings(world: _World) -> None:
+    """Fails when a same-text save writes a later build's kept record again with this
+    build's replaces warnings alone: that build reads the record as current and never
+    parses it again, so its `decisions` warnings would stay lost."""
+    entry = "knowledge:team/kb/old.md"
+    first = _doc(f"---\nreplaces: {entry}\n---\n# Guide\n", namespace="docs")
+    stored = (await _plan(first)).parse
+    assert stored is not None
+    unverified = LinkWarning("replaces_unknown", "replaces", entry, UNVERIFIED)
+    replaces = {"code": "replaces_unknown", "key": "replaces", "declared": entry}
+    decisions = {"code": "unknown", "key": "decisions", "declared": "decision:" + "a" * 16}
+    later = [replaces | {"detail": UNVERIFIED}, decisions | {"detail": ""}]
+    world.records[first.source_uri] = {**stored, "link_warnings": json.dumps(later)}
+    again = await _plan(
+        first.model_copy(update={"version": 2}), prior=first, at=T0 + timedelta(minutes=1)
+    )
+    assert again.parse is None and again.with_link_warnings([unverified]).parse is None
+    rewritten = again.with_link_warnings([]).parse
+    assert rewritten is not None
+    assert json.loads(rewritten["link_warnings"]) == [decisions | {"detail": ""}]
+
+
 async def test_a_text_over_an_older_parse_versions_record_says_so(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
