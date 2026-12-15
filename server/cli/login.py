@@ -1,7 +1,7 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
 instructions | repo-group | docs | agent-use | rename-plan | suites | definitions |
-learnings | stewardship | tasks | git-hook | runs | guardrails | why`:
+learnings | stewardship | tasks | git-hook | runs | guardrails | why | catch-up`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -80,6 +80,8 @@ SDK_COMMANDS = {
     "(`loom guardrails --help`).",
     "why": "Print why lines of a file exist: the merged pull requests that last changed them, "
     "the runs behind each and the decisions linked to the file (`loom why --help`).",
+    "catch-up": "Print what merged in a folder, a file or a symbol since your last catch-up "
+    "there, with the runs behind each pull request (`loom catch-up --help`).",
 }
 
 

@@ -16,6 +16,9 @@ MEMORY = "memory"
 DOCUMENT = "document"
 # A namespace's skill: the key is its name, the version its revision.
 SKILL = "skill"
+# A person's catch-up position in a code namespace (`code.catch_up` with `remember`): the
+# key is the scope read, the version the position. No read's answer carries one.
+CODE_CATCH_UP = "code_catch_up"
 
 
 class Item(NamedTuple):

@@ -1,11 +1,12 @@
 """What the commands a person reads at a terminal share: the session, the check that the
-server serves an op, the sentences they print, and how they print times, days and
-tables, the way the dashboard writes them."""
+server serves an op, the sentences they print, how they print times, days and tables,
+the way the dashboard writes them, and whether a person or an agent's shell runs them."""
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import os
 import shutil
 import sys
 import time
@@ -13,7 +14,8 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING
 
-from loom.cli_docs import EXIT_FAILED, _escaped, docs_session
+from loom.cli_declaration import workload_agent
+from loom.cli_docs import EXIT_FAILED, _escaped, docs_session, on_terminal
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -41,6 +43,14 @@ TEXT: Mapping[str, str] = {
 }
 # The narrowest a `table` cell is cut to, unless the caller names another.
 CELL_FLOOR = 12
+# Variables a coding agent's shell carries: Claude Code's, a Loom plugin's run id, and the
+# Codex sandbox's.
+AGENT_MARKERS: tuple[str, ...] = (
+    "CLAUDECODE",
+    "LOOM_RUN_ID",
+    "CODEX_SANDBOX",
+    "CODEX_SANDBOX_NETWORK_DISABLED",
+)
 _ELLIPSIS = "…"
 
 
@@ -107,12 +117,25 @@ def ago(at: object, *, now: float | None = None) -> str:
     return f"{int(gone // 86400)} d ago"
 
 
+def _today() -> date:
+    """The UTC day: the year `day` leaves unsaid."""
+    return datetime.now(UTC).date()
+
+
 def day(d: date, *, today: date | None = None) -> str:
     """A day as a list row writes it: "Dec 3", or "Dec 3, 2025" in another year than
     `today`'s (the UTC day for None)."""
-    this_year = (today or datetime.now(UTC).date()).year
+    this_year = (today or _today()).year
     text = f"{d:%b} {d.day}"
     return text if d.year == this_year else f"{text}, {d.year}"
+
+
+def day_text(text: object) -> str:
+    """`day` of the ISO 8601 date or time `text` holds; '' when it holds none."""
+    try:
+        return day(date.fromisoformat(str(text)[:10]))
+    except ValueError:
+        return ""
 
 
 def _cut(cell: str, width: int) -> str:
@@ -156,3 +179,22 @@ def terminal_width() -> int:
     """The terminal's width when standard output is one; 0 when it is piped, whose output
     is never cut."""
     return shutil.get_terminal_size().columns if sys.stdout.isatty() else 0
+
+
+def agent_session(env: Mapping[str, str] | None = None) -> bool:
+    """Whether the command runs in an agent's shell: one of `AGENT_MARKERS` is set, or it
+    runs as a workload agent (`workload_agent`)."""
+    environ = os.environ if env is None else env
+    return any(environ.get(name) for name in AGENT_MARKERS) or workload_agent(environ)
+
+
+def person_at_terminal(*, need_stdin: bool = False, env: Mapping[str, str] | None = None) -> bool:
+    """Whether a person reads the command at a terminal: standard output (and, with
+    `need_stdin`, standard input: `on_terminal`) is one, and the command does not run in
+    an agent's shell (`agent_session`). A command acts for its person only then; a
+    stream that cannot be asked is no terminal."""
+    try:
+        terminal = on_terminal() if need_stdin else sys.stdout.isatty()
+    except (AttributeError, OSError, ValueError):
+        return False
+    return terminal is True and not agent_session(env)

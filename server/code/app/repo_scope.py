@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.auth.authz import row_in_scope, row_reach
+from server.code.app.common import resolve_code_identity
 from server.code.domain.index import repo_documents
 from server.code.domain.index.remote import repo_id_of
 from server.code.domain.index.repos import (
@@ -27,6 +28,7 @@ from server.code.domain.index.repos import (
 from server.code.domain.scope import current_code_scope
 from server.observability import degradations
 from server.operations.base import Role
+from server.settings import settings
 
 log = logging.getLogger("loom.repo_scope")
 
@@ -208,6 +210,17 @@ async def readable_repository(org: str, *, repo: str, namespace: str) -> Readabl
     if cfg is None or not await row_in_scope(org, read, Role.VIEWER):
         return None
     return ReadableRepository(found, read, cfg)
+
+
+async def requested_repository(input: Any) -> tuple[str, ReadableRepository | None]:
+    """(org, `readable_repository`) of a request that names its repository by `repo` or
+    a code `namespace`: with neither, the deployment's code namespace
+    (`resolve_code_identity`)."""
+    org = input.org or settings.code_org
+    named = input.named_namespace
+    if not input.repo and not named:
+        org, named = resolve_code_identity(input.org, input.namespace)
+    return org, await readable_repository(org, repo=input.repo, namespace=named)
 
 
 async def anchor_targets(org: str, repo_ids: Sequence[str]) -> dict[str, AnchorTarget]:

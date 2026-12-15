@@ -373,6 +373,16 @@ What an agent framework holds between turns:
   and `namespace` are sent only when given, so the server reads the deployment's code
   namespace by default. Read `verdict` and `causes`
   ([why a line exists](../features/code-index/history-and-prs.md#why-a-line-exists)).
+- `await bot.code.catch_up(prefix=..., since="last", remember=False)` asks
+  [`code.catch_up`](operations/code.md#codecatch_up) what merged in an area since your
+  last catch-up there: the merged pull requests that changed the folder (`prefix`, `/`
+  for the whole repository), the file (`path`) or the files that define a `symbol`, by
+  module, each with the runs you can read linked to it. Name exactly one scope
+  (`ValueError` otherwise). `since` is `last`, a date, a date and time, an answer's
+  `next_since` or a commit; `remember=True` keeps the newest pull request listed as your
+  position, so pass it only when the person asks to mark the area as read. `repo`,
+  `until` and `namespace` are sent only when given
+  ([catch up on an area](../features/code-index/history-and-prs.md#catch-up-on-an-area)).
 - `bot.run_scope(goal=...)` is an `async with` block that begins a run, stamps
   its `run_id` on the writes inside and labels every call inside with it (the
   `X-Loom-Run-Id` header, not a filter, so a call to an op whose input has no `run_id`

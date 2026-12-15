@@ -481,11 +481,14 @@ claim opens a row before its ClickHouse insert, so ClickHouse rows stay plain.
 
 An erasure page deletes, in its transaction and after its rows, the key of each of its
 memories that no head or revision still holds ([erasure](#erasure)): a user's page leaves
-the rows of a memory's other identities, and their key with them. The deleted key stays in
-its partition's dead row until the partition is rewritten, and in the base backups and WAL
-archived before then: the ciphertext left in freed pages, the WAL and base backups is
-unreadable once that rewrite has run and those backups and WAL have expired. An org's
-deletion deletes its keys after every table a sealed row lives in.
+the rows of a memory's other identities, and their key with them. The decision purge
+(`pg_memory.delete_pg_memory_keys`, [decision lineage](decision-lineage.md#purge)) does
+the same in the transaction that deletes its memories' rows, with the same statement
+(`pg_followers.DELETE_CONTENT_KEYS_SQL`). The deleted key stays in its partition's dead
+row until the partition is rewritten, and in the base backups and WAL archived before
+then: the ciphertext left in freed pages, the WAL and base backups is unreadable once
+that rewrite has run and those backups and WAL have expired. An org's deletion deletes
+its keys after every table a sealed row lives in.
 
 No build writes a key or a sealed row, or rewrites a key partition, yet: the readers and
 the erasure come first. Knowledge payloads and replay answers are not sealed yet.
@@ -1433,7 +1436,8 @@ confirm is sent and no marker is written.
   passed since it, once every replica gives the same answer: an older version or none (a row
   erased or redacted, or one never written).
 - **Erasure** deletes the markers of the revisions it deletes, in the statement that deletes
-  them, and a namespace's erasure every marker of the namespace on its last page. In a
+  them (`pg_followers.UNMARKED_CTE`, which the decision purge's delete of revisions shares),
+  and a namespace's erasure every marker of the namespace on its last page. In a
   user's scope a direct write's marker names no revision and stands for an insert other
   users' rows may share, so it is left to the sweep. The census
   (`pg:loom.memory_unconfirmed`, step `pg_memory.delete`) counts a revision's markers, and
@@ -2318,6 +2322,18 @@ The ClickHouse steps then remove the documents and chunks. A source written befo
 namespace had heads has no head to lock: a write of it racing the erasure is the race it
 is under the ClickHouse authority. The knowledge retention worker sweeps expired
 evidence.
+
+A privacy removal's purge (`knowledge_document_purge`,
+[decision lineage](decision-lineage.md#purge)) runs the same statements for its
+addresses before any ClickHouse delete (`pg_documents.delete_pg_knowledge_by_uris`): in
+one transaction under the namespace's document lock, below each address's floor, it
+deletes the deleted heads (never a live one), their deliveries, the finished ingestion
+jobs created before the removal (a whole purge only) and the dataset catalog rows, keeps
+every removed `doc_id` in `loom.erased_documents`, so no write built from a purged
+revision commits, then waits out the removed deliveries' leases. It answers the
+addresses whose locked head was written since the purge read them, maybe not yet in
+ClickHouse, and the ClickHouse deletes leave those addresses' rows without a revision. A
+deadlock with a concurrent erasure runs the transaction again, three times in all.
 
 ### Knowledge search
 

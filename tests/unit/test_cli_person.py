@@ -1,5 +1,6 @@
 """What the person commands share: times and days as the dashboard writes them, tables cut
-to a terminal's width, the not-served check and the refusal line."""
+to a terminal's width, the not-served check, the refusal line, and whether a person or an
+agent's shell runs them."""
 
 from __future__ import annotations
 
@@ -51,6 +52,23 @@ def test_ago_reads_iso_text_and_datetimes_and_dashes_what_is_no_time() -> None:
 )
 def test_day_names_the_year_only_outside_this_one(day: date, said: str) -> None:
     assert cli_person.day(day, today=date(2026, 12, 15)) == said
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("2026-12-03T10:00:00Z", "Dec 3"),
+        ("2025-09-20", "Sep 20, 2025"),
+        ("", ""),
+        (None, ""),
+        ("soon", ""),
+    ],
+)
+def test_day_text_says_the_day_an_iso_date_or_time_holds(
+    monkeypatch: pytest.MonkeyPatch, text: object, said: str
+) -> None:
+    monkeypatch.setattr(cli_person, "_today", lambda: date(2026, 12, 15))
+    assert cli_person.day_text(text) == said
 
 
 HEADER = ("PR", "TITLE", "AUTHOR", "MERGED")
@@ -106,3 +124,63 @@ def test_a_refusal_prints_its_message_and_reason(capsys) -> None:
     err.detail = {"message": "no read on code-x", "reason": "FORBIDDEN"}
     assert cli_person.refused("why", err) == 2
     assert capsys.readouterr().err == "loom why: no read on code-x (FORBIDDEN)\n"
+
+
+class _Stream:
+    def __init__(self, tty: bool) -> None:
+        self.tty = tty
+
+    def isatty(self) -> bool:
+        return self.tty
+
+
+@pytest.mark.parametrize(
+    ("env", "agent"),
+    [
+        ({}, False),
+        ({"TERM": "xterm"}, False),
+        ({"CLAUDECODE": "1"}, True),
+        ({"LOOM_RUN_ID": "run-1"}, True),
+        ({"CODEX_SANDBOX": "seatbelt"}, True),
+        ({"CODEX_SANDBOX_NETWORK_DISABLED": "1"}, True),
+        ({"CLAUDECODE": ""}, False),
+        ({"LOOM_CLIENT_ID": "ci-bot"}, False),
+        ({"LOOM_CLIENT_ID": "ci-bot", "LOOM_WORKLOAD_TOKEN": "t"}, True),
+        ({"LOOM_CLIENT_ID": "ci-bot", "LOOM_WORKLOAD_TOKEN_FILE": "/run/t"}, True),
+        ({"LOOM_WORKLOAD_TOKEN": "t"}, False),
+    ],
+)
+def test_an_agents_shell_is_told_by_its_variables(env: dict[str, str], agent: bool) -> None:
+    assert cli_person.agent_session(env) is agent
+
+
+@pytest.mark.parametrize(
+    ("stdout", "stdin", "need_stdin", "env", "person"),
+    [
+        (True, True, False, {}, True),
+        (True, False, False, {}, True),
+        (True, False, True, {}, False),
+        (False, True, False, {}, False),
+        (True, True, False, {"CLAUDECODE": "1"}, False),
+    ],
+)
+def test_a_person_reads_at_a_terminal_outside_an_agents_shell(
+    monkeypatch: pytest.MonkeyPatch,
+    stdout: bool,
+    stdin: bool,
+    need_stdin: bool,
+    env: dict[str, str],
+    person: bool,
+) -> None:
+    monkeypatch.setattr(cli_person.sys, "stdout", _Stream(stdout))
+    monkeypatch.setattr(cli_person.sys, "stdin", _Stream(stdin))
+    assert cli_person.person_at_terminal(need_stdin=need_stdin, env=env) is person
+
+
+def test_a_closed_stream_is_no_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Closed:
+        def isatty(self) -> bool:
+            raise ValueError("I/O operation on closed file")
+
+    monkeypatch.setattr(cli_person.sys, "stdout", _Closed())
+    assert cli_person.person_at_terminal(env={}) is False
