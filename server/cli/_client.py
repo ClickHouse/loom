@@ -674,14 +674,14 @@ def session_words(args: object, options: Sequence[tuple[str, str]] = OWN_OPTIONS
     return _words(args, options)
 
 
-def _stored_server(profile: str) -> str | None:
-    """The server the stored session of `profile` signed in to; None without the SDK
-    and without a session. '' for an entry that names no server, which is no session
+def _stored_server() -> str | None:
+    """The server the default profile's stored session signed in to; None without the
+    SDK and without a session. '' for an entry that names no server, which is no session
     and nothing a command of the SDK resolves a server from: a line is printed whatever
     the credentials file holds."""
     sessions = _sessions()
     try:
-        signed_in = sessions.signed_in_server(profile) if sessions is not None else None
+        signed_in = sessions.signed_in_server("default") if sessions is not None else None
     except (KeyError, TypeError):
         return ""
     return str(signed_in).rstrip("/") if signed_in else None
@@ -696,7 +696,7 @@ def _sdk_server(*, session: bool) -> str | None:
     command is run in need not hold it."""
     if os.environ.get("LOOM_BASE_URL") or (session and os.environ.get("LOOM_PROFILE", "").strip()):
         return None
-    stored = _stored_server("default") if session else None
+    stored = _stored_server() if session else None
     return DEFAULT_BASE_URL if stored is None else stored or None
 
 
