@@ -1,0 +1,369 @@
+"""`docs/guides/without-the-dashboard.md` against the code: its table has a row for every
+entry of the dashboard's navigation and names every command family that has a view, and
+every command, flag, operation, field and SDK method the page names exists. Each check
+reads a page and returns its faults, so the last case can hand it a wrong line."""
+
+from __future__ import annotations
+
+import argparse
+import functools
+import importlib
+import json
+import re
+import shlex
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import loom
+import pytest
+from loom import cli, cli_fields
+
+from server.operations.dashboard import NOT_IN_DASHBOARD
+from server.operations.registry import OPERATIONS_BY_NAME
+from tests.unit._docs_tables import code_spans, ops_in, table
+from tests.unit.cli_commands import parsed
+from tests.unit.markdown_links import FENCE
+
+ROOT = Path(__file__).resolve().parents[2]
+GUIDE = ROOT / "docs/guides/without-the-dashboard.md"
+SIDEBAR = ROOT / "frontend/src/layout/Sidebar.tsx"
+TREE = json.loads((ROOT / "tests/unit/snapshots/cli_tree.json").read_text(encoding="utf-8"))
+HEADING = "## Dashboard view → command and SDK call"
+VIEW, COMMAND, SDK = COLUMNS = [
+    "Dashboard",
+    "Command, or operation for `loom call`",
+    "SDK (`agent = loom.Agent(org, namespace, name)`)",
+]
+
+# A navigation entry: its `id`, then its `label`.
+_LABEL = re.compile(r'\{\s*id:\s*"[^"]+",\s*label:\s*"([^"]+)"')
+# A printed command: a line of a code block, with or without its prompt, or a code span
+# that starts with `loom `.
+_PRINTED = re.compile(r"(?:^[ \t]*(?:\$ )?|`)loom ([^`\n]*)", re.MULTILINE)
+# The shell words that end a command.
+_END = {"|", ">", ">>", "<", ";", "&&", "\\"}
+_NAME = re.compile(r"[a-z][a-z0-9-]*")
+_FLAG = re.compile(r"--?[A-Za-z][\w-]*")
+_FIELD = re.compile(r"([A-Za-z_][\w.]*):?=")
+_SDK_NAME = re.compile(r"agent((?:\.\w+)+)(\.\*)?")
+_SDK_MODULE = re.compile(r"(loom\.\w+)\.(\w+)")
+_SDK_METHOD = re.compile(r"\.(\w+)\(")
+
+# The command families with no dashboard view, each with the reason.
+_NO_VIEW = {
+    "instructions": "renders a checkout's instruction file; it calls no operation",
+    "git-hook": "installs a hook in a checkout; it calls no operation",
+    "rename-plan": "its operation has no dashboard control",
+}
+# The operation of each family whose reason is that it has no dashboard control.
+_NO_VIEW_OPS = {"rename-plan": "code.rename_plan"}
+
+
+def _text(page: Path) -> str:
+    """The page, each command that continues on the next line joined into one line."""
+    return re.sub(r"\\\n[ \t]*", "", page.read_text(encoding="utf-8"))
+
+
+def _rows(page: Path) -> list[dict[str, str]]:
+    """The rows of the page's table of views; none for a page without it."""
+    held = f"\n{HEADING}\n" in page.read_text(encoding="utf-8")
+    return table(page, HEADING, COLUMNS) if held else []
+
+
+def _words(command: str) -> list[str]:
+    """The words of a command after `loom`, up to a comment, a pipe or a redirect."""
+    try:
+        words = shlex.split(command, comments=True)
+    except ValueError:
+        words = command.split()
+    end = next((n for n, word in enumerate(words) if word in _END), len(words))
+    return words[:end]
+
+
+def _printed(page: Path) -> list[list[str]]:
+    """The words of every command the page prints."""
+    return [_words(found) for found in _PRINTED.findall(_text(page))]
+
+
+def _calls(page: Path) -> list[tuple[str, list[str]]]:
+    """Each `loom call` line of the page as its target and the words after it."""
+    return [
+        (words[1], words[2:]) for words in _printed(page) if words[0:1] == ["call"] and words[1:]
+    ]
+
+
+@functools.cache
+def _sdk_parser() -> argparse.ArgumentParser:
+    """The SDK's parser, built once: the checks only read it."""
+    return cli.build_parser("loom")
+
+
+def _subcommands(node: Any) -> dict[str, Any]:
+    """The subcommands of a parser: the SDK's own, or a node of the command tree, where
+    `aliases_of` names the command each alias stands for."""
+    if isinstance(node, argparse.ArgumentParser):
+        return {
+            name: child
+            for action in node._actions
+            if isinstance(action, argparse._SubParsersAction)
+            for name, child in action.choices.items()
+        }
+    found: dict[str, Any] = {}
+    for argument in node["arguments"]:
+        named = argument.get("subcommands") or {}
+        by_prog = {child["prog"]: child for child in named.values()}
+        found |= named
+        found |= {
+            alias: by_prog[prog] for alias, prog in (argument.get("aliases_of") or {}).items()
+        }
+    return found
+
+
+def _options(node: Any) -> set[str]:
+    """The option strings of a parser of either kind."""
+    if isinstance(node, argparse.ArgumentParser):
+        return {option for action in node._actions for option in action.option_strings}
+    return {option for argument in node["arguments"] for option in argument["option_strings"]}
+
+
+def _walk(words: list[str]) -> tuple[Any, list[str], str | None]:
+    """The parser `words` end at, the words after it, and the word that names no
+    subcommand, if one does. An SDK command is read in the SDK's parser, any other in the
+    command tree."""
+    node: Any = _sdk_parser() if words[:1] and words[0] in cli.COMMANDS else TREE
+    rest = list(words)
+    while rest and (children := _subcommands(node)):
+        if rest[0] in children:
+            node, rest = children[rest[0]], rest[1:]
+        elif _NAME.fullmatch(rest[0]):
+            return node, rest, rest[0]
+        else:
+            break
+    return node, rest, None
+
+
+def _unknown_flags(node: Any, words: list[str]) -> list[str]:
+    """The words that have the form of a flag, up to any `=`, and are no option of the
+    parser. Every command takes `--help`."""
+    flags = [word.split("=")[0] for word in words]
+    known = _options(node) | {"--help", "-h"}
+    return [flag for flag in flags if _FLAG.fullmatch(flag) and flag not in known]
+
+
+def _labels() -> list[str]:
+    """The label of every entry of the dashboard's navigation."""
+    return _LABEL.findall(SIDEBAR.read_text(encoding="utf-8"))
+
+
+def navigation_faults(page: Path) -> list[str]:
+    """The navigation labels with no row: a first cell is the label, or starts with it
+    followed by `:` or ` (`."""
+    cells = [row[VIEW] for row in _rows(page)]
+    return [
+        label
+        for label in _labels()
+        if not any(cell == label or cell.startswith((f"{label}:", f"{label} (")) for cell in cells)
+    ]
+
+
+def _families_named(page: Path) -> set[str]:
+    """The second word of every `loom ` span of the table's second column."""
+    spans = [span.split() for row in _rows(page) for span in code_spans(row[COMMAND])]
+    return {words[1] for words in spans if words[0] == "loom" and words[1:]}
+
+
+def family_faults(page: Path) -> list[str]:
+    """The command families with a view that no row names."""
+    named = _families_named(page)
+    return [name for name, _ in cli.FAMILIES if name not in named and name not in _NO_VIEW]
+
+
+def command_faults(page: Path) -> list[str]:
+    """The printed commands that name no command."""
+    return [
+        f"loom {' '.join(words)}: no command {unknown!r}"
+        for words in _printed(page)
+        if (unknown := _walk(words)[2])
+    ]
+
+
+def flag_faults(page: Path) -> list[str]:
+    """The flags a printed command does not take, and in a table cell the `--` spans
+    that the last command printed before them does not take."""
+    faults: list[str] = []
+    for words in _printed(page):
+        node, rest, unknown = _walk(words)
+        if not unknown:
+            faults += [f"loom {' '.join(words)}: no flag {f}" for f in _unknown_flags(node, rest)]
+    for row in _rows(page):
+        for cell in row.values():
+            last: Any = None
+            for span in code_spans(cell):
+                if span.startswith("loom "):
+                    last = _walk(_words(span.removeprefix("loom ")))[0]
+                elif span.startswith("--") and (last is None or _unknown_flags(last, span.split())):
+                    faults.append(f"{row[VIEW]}: {span} is no flag of the command before it")
+    return faults
+
+
+def operation_faults(page: Path) -> list[str]:
+    """The `loom call` targets and the operation spans of the second column that are
+    not registered operations."""
+    named = [target for target, _ in _calls(page) if not target.startswith(("/", "-", "<"))]
+    named += [op for row in _rows(page) for op in ops_in(row[COMMAND])]
+    return [f"{op}: not an operation" for op in named if op not in OPERATIONS_BY_NAME]
+
+
+def field_faults(page: Path) -> list[str]:
+    """The `name=` and `name:=` words of a `loom call <op>` line that are no field of
+    the operation."""
+    faults: list[str] = []
+    for target, rest in _calls(page):
+        if target not in OPERATIONS_BY_NAME:
+            continue
+        fields = {form.field for form in cli_fields.forms(target)} | set(cli_fields.ANY_OP_KEYS)
+        names = [found.group(1) for word in rest if (found := _FIELD.match(word))]
+        faults += [
+            f"loom call {target}: no field {name!r}"
+            for name in names
+            if name not in fields and name.split(".")[0] not in fields
+        ]
+    return faults
+
+
+def _reached(start: Any, names: list[str]) -> Any:
+    """The object `names` lead to from `start`; `AttributeError` when one is missing."""
+    return functools.reduce(getattr, names, start)
+
+
+def sdk_faults(page: Path) -> list[str]:
+    """The Python names of the third column that do not exist: `agent.<client>.<method>`
+    and `agent.client.<group>.<method>` on an agent built without a server,
+    `loom.<module>.<function>`, and a `.method(` span on the object the last full name
+    of its cell reached. `agent.<client>.*` needs the client only."""
+    agent = loom.Agent("o", "n", "a", base_url="http://loom.test", api_key="k", auto_run=False)
+    faults: list[str] = []
+    for row in _rows(page):
+        holder: Any = None
+        for span in code_spans(row[SDK]):
+            try:
+                if found := _SDK_NAME.match(span):
+                    names = found.group(1).split(".")[1:]
+                    _reached(agent, names)
+                    holder = _reached(agent, names if found.group(2) else names[:-1])
+                elif found := _SDK_MODULE.match(span):
+                    holder = importlib.import_module(found.group(1))
+                    getattr(holder, found.group(2))
+                elif found := _SDK_METHOD.match(span):
+                    getattr(holder, found.group(1))
+            except (AttributeError, ImportError):
+                faults.append(f"{row[VIEW]}: {span} does not exist")
+    return faults
+
+
+def console_faults(page: Path) -> list[str]:
+    """The lines of a code block that run an SDK command other than `loom call` and
+    that its parser refuses."""
+    faults: list[str] = []
+    for block in FENCE.finditer(_text(page)):
+        for line in block.group(0).splitlines():
+            if not line.startswith(("loom ", "$ loom ")):
+                continue
+            words = _words(line.split("loom ", 1)[1])
+            if not words or words[0] not in cli.COMMANDS or words[0] == "call":
+                continue
+            try:
+                parsed(shlex.join(["loom", *words]))
+            except SystemExit as stop:
+                # `--help` exits 0 after it prints: the parser took the line.
+                if stop.code:
+                    faults.append(f"{line}: refused by the parser")
+    return faults
+
+
+def test_every_navigation_entry_has_a_row() -> None:
+    labels = _labels()
+    # A change to how the navigation is declared must not leave this case reading nothing.
+    assert len(labels) >= 20
+    assert {"Memories", "Orgs", "Instance transfers"} <= set(labels)
+    assert not navigation_faults(GUIDE)
+
+
+def test_every_command_family_is_named_in_the_table() -> None:
+    assert not family_faults(GUIDE)
+    families = {name for name, _ in cli.FAMILIES}
+    stale = [name for name in _NO_VIEW if name in _families_named(GUIDE) or name not in families]
+    assert not stale, stale
+    assert set(_NO_VIEW_OPS) <= set(_NO_VIEW)
+    assert set(_NO_VIEW_OPS.values()) <= set(NOT_IN_DASHBOARD)
+
+
+def test_every_printed_command_is_a_command() -> None:
+    assert len(_printed(GUIDE)) > 140
+    assert not command_faults(GUIDE)
+
+
+def test_every_printed_flag_is_a_flag_of_its_command() -> None:
+    assert not flag_faults(GUIDE)
+
+
+def test_every_operation_named_is_registered() -> None:
+    assert not operation_faults(GUIDE)
+
+
+def test_every_loom_call_field_is_a_field_of_its_operation() -> None:
+    assert not field_faults(GUIDE)
+
+
+def test_every_sdk_method_named_exists() -> None:
+    assert not sdk_faults(GUIDE)
+
+
+def test_every_console_line_of_an_sdk_command_parses() -> None:
+    assert not console_faults(GUIDE)
+
+
+def test_a_console_line_that_asks_for_help_is_no_fault(tmp_path: Path) -> None:
+    page = tmp_path / "page.md"
+    page.write_text("```console\n$ loom reports list --help\n```\n", encoding="utf-8")
+    assert not console_faults(page)
+
+
+def _table(rows: list[tuple[str, str, str]]) -> str:
+    """A page that holds the table of views with `rows`."""
+    lines = [COLUMNS, ["---"] * 3, *rows]
+    return f"\n{HEADING}\n\n" + "".join(f"| {' | '.join(cells)} |\n" for cells in lines)
+
+
+def _all_labels_but_one() -> str:
+    return _table([(label, "", "") for label in _labels()[1:]])
+
+
+def _all_families_but_one() -> str:
+    families = [name for name, _ in cli.FAMILIES if name not in _NO_VIEW]
+    return _table([("Memories", f"`loom {name}`", "") for name in families[1:]])
+
+
+@pytest.mark.parametrize(
+    ("check", "page"),
+    [
+        (command_faults, "`loom reports lst`"),
+        (flag_faults, "`loom history versions <key> --dif`"),
+        (flag_faults, _table([("Memories", "`--apply` writes it", "")])),
+        (flag_faults, _table([("Memories", "`loom history versions <key>`, `--diff --dif`", "")])),
+        (operation_faults, "`loom call memory.serch query=x`"),
+        (field_faults, "`loom call memory.search topk=5`"),
+        (operation_faults, _table([("Memories", "`memory.histroy`", "")])),
+        (sdk_faults, _table([("Tracker sources", "", "`agent.tracker.source_add(...)`")])),
+        (console_faults, "```console\n$ loom reports list\n```\n"),
+        (navigation_faults, _all_labels_but_one),
+        (family_faults, _all_families_but_one),
+    ],
+)
+def test_the_checks_refuse_a_wrong_name(
+    check: Callable[[Path], list[str]], page: str | Callable[[], str], tmp_path: Path
+) -> None:
+    made_up = tmp_path / "page.md"
+    made_up.write_text(page if isinstance(page, str) else page(), encoding="utf-8")
+    assert len(check(made_up)) == 1

@@ -3528,7 +3528,8 @@
           "exclude_replaced",
           "has_open_draft",
           "my_drafts",
-          "protected"
+          "protected",
+          "deleted_only"
         ],
         "outline": [
           "source_uri",

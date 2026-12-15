@@ -1047,6 +1047,13 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_MEMORY_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` | `int` | `0` | live | Namespaces of one org whose memory search vectors get an HNSW index in loom.memory_vectors, the largest first. 0 turns the memory index off: no write copies a vector into it and the index worker drops every partition. Set 0 and wait for loom.memory_vectors to empty before a rollback to a build without the index. |
 | `LOOM_MEMORY_VECTOR_INDEX_MIN_ROWS` | `int` | `600000` | live | loom.memory_embeddings rows a namespace must hold before its memory vectors are indexed: past the largest read set the exact scan was measured at. An indexed namespace keeps its index until it holds fewer than half as many. |
 
+### Decision lineage
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_DECISION_CASCADE_ENABLED` | `bool` | `True` | live | Runs the cascade of decision_cascade: decisions mined from a document that left every read are retired (a restorable removal), deleted (a privacy removal) or kept (a person stood behind them). False stops it in an incident: no row is retired, deleted or kept while off, edges stay as they are, and the next pass after it is turned on resumes. |
+| `LOOM_DECISION_CASCADE_BEHIND_INTERVAL_SECONDS` | `int` | `30` |  | Seconds decision_cascade waits, instead of its 300, after a pass that left work it can do at once: a namespace's candidate page cut at 2,000 rows, or the pass stopped at 80% of its deadline. A pass whose only leftovers are purges waiting on a mutation waits 300. |
+
 ### Knowledge gaps
 
 | Variable | Type | Default | Live | Meaning |

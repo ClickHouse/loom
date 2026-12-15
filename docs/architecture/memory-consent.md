@@ -5,6 +5,11 @@ A deletion contracts memory and records content refusal before its tombstone com
 `memory.clear` keep canonical JSON hashes and normalized literal fingerprints in
 `memory_refusals`. Refusal records contain no deleted plaintext and have no TTL. Ordinary
 revision, supersession, expiry and an internal move do not express permanent refusal.
+Nor does the decision cascade
+([decision lineage](decision-lineage.md#the-cascade)): a mined decision it retires
+because its document left every read is a writer tombstone with no content refusal, so a
+document restored or uploaded again is mined again, and a decision it purges after a
+privacy removal of its document records none either.
 
 A point deletion applies to the same user in its namespace, across agents and sessions.
 A user erasure applies across the organization, including namespaces created later.

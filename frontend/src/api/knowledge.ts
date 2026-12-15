@@ -73,7 +73,27 @@ export interface KnowledgeEntry {
   /** For a writer of its namespace, the agents' drafts of the document that wait for
    *  review, without their text; absent when none waits or the caller does not write there. */
   open_drafts?: OpenDraft[] | null;
+  // A row of `deletedOnly`: never named in `fields` (a server a release behind refuses
+  // a name it does not know). Absent from a live document's row.
+  /** When it was deleted (UTC). */
+  deleted_at?: string | null;
+  /** Why: "" when nothing recorded says. */
+  deleted_reason?: DeletedReason;
+  /** The source the reason names, for `excluded`, `source_retired`, `store_retired` and
+   *  `copy_expired`. */
+  deleted_source?: string;
+  /** Who deleted, moved or excluded it, answered to the namespace's writers. */
+  deleted_by?: string;
+  /** Decisions the cascade retired for it, and those a restore now brings back (by
+   *  `decisions_restorable_until`, their memory ids in `decisions_restorable_ids`). */
+  decisions_retired?: number;
+  decisions_restorable?: number;
+  decisions_restorable_until?: string | null;
+  decisions_restorable_ids?: string[];
 }
+
+/** Why a deleted document was deleted (`knowledge.list` `deleted_only`). */
+export type DeletedReason = "" | "person" | "moved" | "excluded" | "source_retired" | "store_retired" | "copy_expired";
 
 export interface KnowledgeListResponse {
   rows: KnowledgeEntry[];
@@ -402,6 +422,9 @@ export async function listKnowledge(
     protected?: boolean;
     /** Only documents with a draft waiting for review (writers of their place). */
     has_open_draft?: boolean;
+    /** The place's deleted documents a restore can still bring back, newest deletion
+     *  first; with `uriPrefix`, `limit` and `cursor` only. */
+    deletedOnly?: boolean;
   } & RequestOpts = {},
 ): Promise<KnowledgeListResponse> {
   const body: Record<string, unknown> = {
@@ -435,6 +458,23 @@ export async function listKnowledge(
     ...(opts.has_open_draft ? { has_open_draft: true } : {}),
   };
   if (opts.cursor) body["cursor"] = opts.cursor;
+  // The deleted documents take none of the live list's filters: the body names only what
+  // combines with `deleted_only`.
+  if (opts.deletedOnly) {
+    const { org, namespace, limit, uri_prefix, cursor } = body;
+    return post<KnowledgeListResponse>(
+      "/v1/knowledge.list",
+      {
+        org,
+        namespace,
+        limit,
+        deleted_only: true,
+        ...(uri_prefix ? { uri_prefix } : {}),
+        ...(cursor ? { cursor } : {}),
+      },
+      opts.signal,
+    );
+  }
   return post<KnowledgeListResponse>("/v1/knowledge.list", body, opts.signal);
 }
 
@@ -576,6 +616,11 @@ export type KnowledgeRestoreResult = {
   revision: number | null;
   chunks_restored: number;
   original: "kept" | "gone" | "none";
+  /** The decisions the cascade retired for the document that came back with it, and those
+   *  that did not: replaced since, or retired more than 14 days ago. Absent from a server a
+   *  release behind. */
+  decisions_restored?: number;
+  decisions_not_restored?: { replaced: number; expired: number };
   /** With reason `purged`: what removed it. */
   purge_cause?: PurgeCause | "";
   /** With reason `purged`: when it was purged, or when it was removed while its purge is
@@ -1656,6 +1701,52 @@ export const DOCUMENT_CHECK_CODES = [
 ] as const;
 
 export type DocumentCheckCode = (typeof DOCUMENT_CHECK_CODES)[number];
+
+/** What removing one document would do to the decisions mined from it. */
+export interface RemovalEffect {
+  source_uri: string;
+  /** Retired (or deleted for good, for a privacy removal): no person stood behind them. */
+  decisions_unfrozen: number;
+  /** Kept, read as "source gone": a person stood behind them. */
+  decisions_frozen: number;
+}
+
+// The addresses one knowledge.inspect `decisions_of` takes (its max_length).
+export const EFFECTS_MAX = 50;
+
+/** POST /v1/knowledge.inspect with `decisions_of`: what removing each of `uris` would do
+ *  to the decisions mined from it, in calls of `EFFECTS_MAX`, summed. Null when a call
+ *  failed or the server does not know `decisions_of` (a removal never waits on it). */
+export async function inspectRemovalEffects(
+  id: Pick<Identity, "org" | "namespace">,
+  uris: string[],
+  signal?: AbortSignal,
+): Promise<{ unfrozen: number; frozen: number } | null> {
+  let unfrozen = 0;
+  let frozen = 0;
+  try {
+    for (let i = 0; i < uris.length; i += EFFECTS_MAX) {
+      const r = await post<{ removal_effects?: RemovalEffect[]; ignored_args?: string[] }>(
+        "/v1/knowledge.inspect",
+        {
+          org: id.org,
+          namespace: id.namespace,
+          decisions_of: uris.slice(i, i + EFFECTS_MAX),
+          sample_limit: 0,
+        },
+        signal,
+      );
+      if (r.ignored_args?.includes("decisions_of")) return null;
+      for (const e of r.removal_effects ?? []) {
+        unfrozen += e.decisions_unfrozen;
+        frozen += e.decisions_frozen;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return { unfrozen, frozen };
+}
 
 /** POST /v1/knowledge.inspect: the namespace's report, each finding with at most
  *  `sample_limit` places. */

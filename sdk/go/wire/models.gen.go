@@ -814,6 +814,13 @@ type CarriedEdge struct {
 	AlreadyPresent *bool  `json:"already_present,omitempty"`
 }
 
+// CascadeCounts is a model used by Loom operations.
+type CascadeCounts struct {
+	Retired *int64 `json:"retired,omitempty"`
+	Deleted *int64 `json:"deleted,omitempty"`
+	Kept    *int64 `json:"kept,omitempty"`
+}
+
 // CatalogColumn is a model used by Loom operations.
 type CatalogColumn struct {
 	Name    string `json:"name"`
@@ -6052,6 +6059,12 @@ type DecisionView struct {
 	RevokeReason Optional[string] `json:"revoke_reason,omitempty"`
 }
 
+// DecisionsNotRestored is a model used by Loom operations.
+type DecisionsNotRestored struct {
+	Replaced *int64 `json:"replaced,omitempty"`
+	Expired  *int64 `json:"expired,omitempty"`
+}
+
 // DedupCluster is a model used by Loom operations.
 type DedupCluster struct {
 	CanonicalID    string            `json:"canonical_id"`
@@ -8938,6 +8951,7 @@ type KnowledgeInspectInput struct {
 	DocumentBudgetBytes *int64           `json:"document_budget_bytes,omitempty"`
 	SectionBudgetBytes  *int64           `json:"section_budget_bytes,omitempty"`
 	CheckTexts          *[]CheckTextIn   `json:"check_texts,omitempty"`
+	DecisionsOf         *[]string        `json:"decisions_of,omitempty"`
 }
 
 // KnowledgeInspectOutput is the response from knowledge.inspect.
@@ -8965,6 +8979,8 @@ type KnowledgeInspectOutput struct {
 	Anchors        *AnchorTotals           `json:"anchors,omitempty"`
 	Repositories   *[]RepoAnchorTotals     `json:"repositories,omitempty"`
 	CheckResults   *[]CheckTextResult      `json:"check_results,omitempty"`
+	RemovalEffects *[]RemovalEffect        `json:"removal_effects,omitempty"`
+	Cascade        Optional[CascadeCounts] `json:"cascade,omitempty"`
 	Skipped        *[]string               `json:"skipped,omitempty"`
 }
 
@@ -9079,40 +9095,48 @@ type KnowledgeLegalHoldUpdateOutput struct {
 
 // KnowledgeListEntry is a model used by Loom operations.
 type KnowledgeListEntry struct {
-	Namespace            *string                     `json:"namespace,omitempty"`
-	SourceURI            *string                     `json:"source_uri,omitempty"`
-	Title                *string                     `json:"title,omitempty"`
-	Description          *string                     `json:"description,omitempty"`
-	Tags                 *[]string                   `json:"tags,omitempty"`
-	IngestedAt           *string                     `json:"ingested_at,omitempty"`
-	ChunkCount           *int64                      `json:"chunk_count,omitempty"`
-	Superseded           *bool                       `json:"superseded,omitempty"`
-	HasBlob              *bool                       `json:"has_blob,omitempty"`
-	BlobSize             *int64                      `json:"blob_size,omitempty"`
-	BlobContentType      *string                     `json:"blob_content_type,omitempty"`
-	OriginalFilename     *string                     `json:"original_filename,omitempty"`
-	ContentPreview       *string                     `json:"content_preview,omitempty"`
-	SourceLink           Optional[string]            `json:"source_link,omitempty"`
-	SourceModifiedAt     Optional[string]            `json:"source_modified_at,omitempty"`
-	AnchorWarnings       *int64                      `json:"anchor_warnings,omitempty"`
-	Properties           Optional[map[string]string] `json:"properties,omitempty"`
-	Protected            Optional[bool]              `json:"protected,omitempty"`
-	ProtectedBy          Optional[string]            `json:"protected_by,omitempty"`
-	ProtectedAt          Optional[string]            `json:"protected_at,omitempty"`
-	ProtectedPrefix      Optional[string]            `json:"protected_prefix,omitempty"`
-	TextOwner            Optional[TextOwner]         `json:"text_owner,omitempty"`
-	Marks                *[]MarkOut                  `json:"marks,omitempty"`
-	TracksCodeIn         *[]string                   `json:"tracks_code_in,omitempty"`
-	Steward              Optional[string]            `json:"steward,omitempty"`
-	Responsible          Optional[string]            `json:"responsible,omitempty"`
-	OpenDrafts           Optional[[]OpenDraftOut]    `json:"open_drafts,omitempty"`
-	HiddenChecked        Optional[bool]              `json:"hidden_checked,omitempty"`
-	HoldsHiddenText      *bool                       `json:"holds_hidden_text,omitempty"`
-	HiddenNewSinceReview *bool                       `json:"hidden_new_since_review,omitempty"`
-	HiddenReviewedBy     *string                     `json:"hidden_reviewed_by,omitempty"`
-	ReplacedBy           Optional[ReplacedByOut]     `json:"replaced_by,omitempty"`
-	OnHold               Optional[bool]              `json:"on_hold,omitempty"`
-	HoldIds              Optional[[]string]          `json:"hold_ids,omitempty"`
+	Namespace                *string                     `json:"namespace,omitempty"`
+	SourceURI                *string                     `json:"source_uri,omitempty"`
+	Title                    *string                     `json:"title,omitempty"`
+	Description              *string                     `json:"description,omitempty"`
+	Tags                     *[]string                   `json:"tags,omitempty"`
+	IngestedAt               *string                     `json:"ingested_at,omitempty"`
+	ChunkCount               *int64                      `json:"chunk_count,omitempty"`
+	Superseded               *bool                       `json:"superseded,omitempty"`
+	HasBlob                  *bool                       `json:"has_blob,omitempty"`
+	BlobSize                 *int64                      `json:"blob_size,omitempty"`
+	BlobContentType          *string                     `json:"blob_content_type,omitempty"`
+	OriginalFilename         *string                     `json:"original_filename,omitempty"`
+	ContentPreview           *string                     `json:"content_preview,omitempty"`
+	SourceLink               Optional[string]            `json:"source_link,omitempty"`
+	SourceModifiedAt         Optional[string]            `json:"source_modified_at,omitempty"`
+	AnchorWarnings           *int64                      `json:"anchor_warnings,omitempty"`
+	Properties               Optional[map[string]string] `json:"properties,omitempty"`
+	Protected                Optional[bool]              `json:"protected,omitempty"`
+	ProtectedBy              Optional[string]            `json:"protected_by,omitempty"`
+	ProtectedAt              Optional[string]            `json:"protected_at,omitempty"`
+	ProtectedPrefix          Optional[string]            `json:"protected_prefix,omitempty"`
+	TextOwner                Optional[TextOwner]         `json:"text_owner,omitempty"`
+	Marks                    *[]MarkOut                  `json:"marks,omitempty"`
+	TracksCodeIn             *[]string                   `json:"tracks_code_in,omitempty"`
+	Steward                  Optional[string]            `json:"steward,omitempty"`
+	Responsible              Optional[string]            `json:"responsible,omitempty"`
+	OpenDrafts               Optional[[]OpenDraftOut]    `json:"open_drafts,omitempty"`
+	HiddenChecked            Optional[bool]              `json:"hidden_checked,omitempty"`
+	HoldsHiddenText          *bool                       `json:"holds_hidden_text,omitempty"`
+	HiddenNewSinceReview     *bool                       `json:"hidden_new_since_review,omitempty"`
+	HiddenReviewedBy         *string                     `json:"hidden_reviewed_by,omitempty"`
+	ReplacedBy               Optional[ReplacedByOut]     `json:"replaced_by,omitempty"`
+	OnHold                   Optional[bool]              `json:"on_hold,omitempty"`
+	HoldIds                  Optional[[]string]          `json:"hold_ids,omitempty"`
+	DeletedAt                Optional[string]            `json:"deleted_at,omitempty"`
+	DeletedReason            *string                     `json:"deleted_reason,omitempty"`
+	DeletedSource            *string                     `json:"deleted_source,omitempty"`
+	DeletedBy                *string                     `json:"deleted_by,omitempty"`
+	DecisionsRetired         *int64                      `json:"decisions_retired,omitempty"`
+	DecisionsRestorable      *int64                      `json:"decisions_restorable,omitempty"`
+	DecisionsRestorableUntil Optional[string]            `json:"decisions_restorable_until,omitempty"`
+	DecisionsRestorableIds   *[]string                   `json:"decisions_restorable_ids,omitempty"`
 }
 
 // KnowledgeListInput is the request to knowledge.list.
@@ -9142,6 +9166,7 @@ type KnowledgeListInput struct {
 	Mine              *bool              `json:"mine,omitempty"`
 	HoldsHiddenText   *bool              `json:"holds_hidden_text,omitempty"`
 	HiddenNotChecked  *bool              `json:"hidden_not_checked,omitempty"`
+	DeletedOnly       *bool              `json:"deleted_only,omitempty"`
 }
 
 // KnowledgeListOutput is the response from knowledge.list.
@@ -9535,18 +9560,20 @@ type KnowledgeRestoreInput struct {
 
 // KnowledgeRestoreOutput is the response from knowledge.restore.
 type KnowledgeRestoreOutput struct {
-	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored       *bool              `json:"mirrored,omitempty"`
-	Degraded       *[]string          `json:"degraded,omitempty"`
-	Restored       bool               `json:"restored"`
-	Reason         *string            `json:"reason,omitempty"`
-	PurgeCause     *string            `json:"purge_cause,omitempty"`
-	PurgedAt       Optional[string]   `json:"purged_at,omitempty"`
-	DocID          *string            `json:"doc_id,omitempty"`
-	Revision       Optional[int64]    `json:"revision,omitempty"`
-	ChunksRestored *int64             `json:"chunks_restored,omitempty"`
-	Original       *string            `json:"original,omitempty"`
+	IgnoredArgs          *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean           *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored             *bool                 `json:"mirrored,omitempty"`
+	Degraded             *[]string             `json:"degraded,omitempty"`
+	Restored             bool                  `json:"restored"`
+	Reason               *string               `json:"reason,omitempty"`
+	PurgeCause           *string               `json:"purge_cause,omitempty"`
+	PurgedAt             Optional[string]      `json:"purged_at,omitempty"`
+	DocID                *string               `json:"doc_id,omitempty"`
+	Revision             Optional[int64]       `json:"revision,omitempty"`
+	ChunksRestored       *int64                `json:"chunks_restored,omitempty"`
+	Original             *string               `json:"original,omitempty"`
+	DecisionsRestored    *int64                `json:"decisions_restored,omitempty"`
+	DecisionsNotRestored *DecisionsNotRestored `json:"decisions_not_restored,omitempty"`
 }
 
 // KnowledgeSchemaChecksGetInput is the request to knowledge.schema_checks.get.
@@ -9878,6 +9905,8 @@ type KnowledgeSourceInspectOutput struct {
 	HoldIds            Optional[[]string]                  `json:"hold_ids,omitempty"`
 	DocumentsOnHold    Optional[int64]                     `json:"documents_on_hold,omitempty"`
 	DeferredDeletions  Optional[map[string]int64]          `json:"deferred_deletions,omitempty"`
+	Cascade            *CascadeCounts                      `json:"cascade,omitempty"`
+	Decisions          *SourceDecisions                    `json:"decisions,omitempty"`
 }
 
 // KnowledgeSourceListInput is the request to knowledge.source.list.
@@ -12853,6 +12882,7 @@ type MemoryListEntry struct {
 	RedactionReason Optional[string]         `json:"redaction_reason,omitempty"`
 	Withheld        Optional[string]         `json:"withheld,omitempty"`
 	MemoryKey       *string                  `json:"memory_key,omitempty"`
+	MemoryID        *string                  `json:"memory_id,omitempty"`
 	MemoryType      *string                  `json:"memory_type,omitempty"`
 	Confidence      *float64                 `json:"confidence,omitempty"`
 	Version         *int64                   `json:"version,omitempty"`
@@ -17697,6 +17727,13 @@ type RelatedGrepEvidence struct {
 	Dependencies       *[]GrepDependency             `json:"dependencies,omitempty"`
 }
 
+// RemovalEffect is a model used by Loom operations.
+type RemovalEffect struct {
+	SourceURI         string `json:"source_uri"`
+	DecisionsUnfrozen int64  `json:"decisions_unfrozen"`
+	DecisionsFrozen   int64  `json:"decisions_frozen"`
+}
+
 // RenameCandidate is a model used by Loom operations.
 type RenameCandidate struct {
 	SymbolID      string  `json:"symbol_id"`
@@ -19645,6 +19682,12 @@ type SnapshotTypeRow struct {
 	DedupThreshold Optional[float64] `json:"dedup_threshold,omitempty"`
 	HotQuota       *int64            `json:"hot_quota,omitempty"`
 	ConflictPolicy *string           `json:"conflict_policy,omitempty"`
+}
+
+// SourceDecisions is a model used by Loom operations.
+type SourceDecisions struct {
+	Unfrozen *int64 `json:"unfrozen,omitempty"`
+	Frozen   *int64 `json:"frozen,omitempty"`
 }
 
 // SourceJobs is a model used by Loom operations.

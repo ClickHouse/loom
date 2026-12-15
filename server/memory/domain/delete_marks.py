@@ -39,7 +39,12 @@ row moved twice names only its last source, and a reader of the whole trace, a w
 answer included, reads it without the marker (`trace_body`, `TRACE_BODY_SQL` in a
 statement).
 
-No caller may write any of the five prefixes, nor the move marker anywhere in a trace.
+The decision cascade stamps the tombstone of a mined decision whose document left every
+read with the removal's cause (`decision_cascade:<cause>`), and the tombstone of one
+removed for privacy, which its purge follows, with `decision_cascade:privacy:<cause>`. A
+restore and every other version drop the prefix (`carried_trace`).
+
+No caller may write any of the six prefixes, nor the move marker anywhere in a trace.
 """
 
 from __future__ import annotations
@@ -51,6 +56,8 @@ COPY_RULE_TRACE = "copy_rule:"
 CORRECTION_TRACE = "correction:"
 AMEND_TRACE = "amend:"
 RESTORE_CARRY_TRACE = "restore-carry:"
+CASCADE_TRACE = "decision_cascade:"
+CASCADE_PRIVACY_TRACE = "decision_cascade:privacy:"
 MOVE_MARK = "\nmoved:"
 # A row's `source_trace` as its writer stored it, in a statement: `trace_body`.
 TRACE_BODY_SQL = "splitByString('\\nmoved:', source_trace)[1]"
@@ -88,6 +95,28 @@ def restore_carry_delete(trace: str | None) -> tuple[int, int | None] | None:
     if not sep or not version.isdigit() or (colon and not checked.isdigit()):
         return None
     return int(version), int(checked) if colon else None
+
+
+def cascade_trace(cause: str) -> str:
+    """The trace of the tombstone the decision cascade writes when it retires a mined
+    decision whose document was removed for `cause`."""
+    return f"{CASCADE_TRACE}{cause}"
+
+
+def cascade_privacy_trace(cause: str) -> str:
+    """The trace of the tombstone the decision cascade writes before it purges a mined
+    decision whose document was removed for privacy (`cause`)."""
+    return f"{CASCADE_PRIVACY_TRACE}{cause}"
+
+
+def is_cascade(trace: str | None) -> bool:
+    """Whether `trace` is a decision cascade tombstone's, a privacy one included."""
+    return (trace or "").startswith(CASCADE_TRACE)
+
+
+def is_cascade_privacy(trace: str | None) -> bool:
+    """Whether `trace` is that of a tombstone the decision cascade wrote before a purge."""
+    return (trace or "").startswith(CASCADE_PRIVACY_TRACE)
 
 
 def copy_rule_trace(rule_id: str, revision: int | None = None) -> str:
@@ -166,6 +195,7 @@ def caller_trace(trace: str) -> str:
         CORRECTION_TRACE,
         AMEND_TRACE,
         RESTORE_CARRY_TRACE,
+        CASCADE_TRACE,
     )
     for reserved in reserved_prefixes:
         if trace.startswith(reserved):
@@ -177,11 +207,12 @@ def caller_trace(trace: str) -> str:
 
 def carried_trace(trace: str | None) -> str:
     """A row's `source_trace` as a new version of the row carries it: the marker stays on
-    memory.delete_version's and `loom restore-carry`'s own tombstones, memory.amend's
-    prefix on its own correction, whose trace behind the prefix is carried, and
-    memory.move's marker on the version the move wrote."""
+    memory.delete_version's and `loom restore-carry`'s own tombstones and the decision
+    cascade's on its own tombstone, memory.amend's prefix on its own correction, whose
+    trace behind the prefix is carried, and memory.move's marker on the version the move
+    wrote."""
     trace = trace or ""
-    if trace.startswith((DELETE_VERSION_TRACE, RESTORE_CARRY_TRACE)):
+    if trace.startswith((DELETE_VERSION_TRACE, RESTORE_CARRY_TRACE, CASCADE_TRACE)):
         return ""
     return trace_body(trace.removeprefix(AMEND_TRACE))
 

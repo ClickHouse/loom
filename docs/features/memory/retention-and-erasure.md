@@ -111,6 +111,12 @@ the row and its prior versions in `loom.memory_versions` stay on disk:
   `user_id="*"` with an `agent` that agent's rows for every user. A scope that names nobody
   but `'-'` is refused, as a namespace-wide clear is. Locked rows stay and are counted in
   `locked_skipped`. Cleared values receive the same permanent refusal as a point deletion.
+- A decision the extractor mined only from documents that have all been deleted, moved
+  or retired is tombstoned by the decision cascade with no refusal. Restoring its
+  document within 14 days brings it back; `memory.restore` brings it back alone, and it
+  then stays while its document is gone. A decision whose document was removed for
+  privacy is purged, every version and copy, and cannot be restored
+  ([decision lineage](../../architecture/decision-lineage.md#the-cascade)).
 
 To remove the bytes, use an [erasure](#erasure). To strip one value but keep the row and
 audit trail, use [`memory.redact`](./history-and-provenance.md#scrubbing-history-memoryredact).
