@@ -14,6 +14,7 @@ document (`server/core/control_state.py`), key `seed/<org>:<namespace>`, version
     head, tries, unindexable, retired, through
                   where the heal and the edge pass stopped, for the head they reconciled
     full          why the branch takes the full build
+    discard       whether a give-up discards copied rows and resets the file cursor
     at            when the document was last written
 
 Every change is one compare-and-set on `rev` (`advance`, `note`, `settle`, `offer`): a step

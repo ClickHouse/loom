@@ -302,10 +302,12 @@ async def _give_up(
     past it (`SeedMoved`: another seeder advanced or published, or was cleared or given up
     meanwhile) the call stops with nothing discarded. A build past `choose`, or a choice that
     found live rows under the branch (`leftover`), also writes the cursor back and discards
-    the copy; a plain `choose` give-up has nothing to discard. The document ends (`done`,
-    with why) only after the reservation landed: a call that dies in between leaves
-    `giving_up`, and the next call runs the give-up again. Every caller returns None to the
-    ingest pass in the same call, so the full build starts at once."""
+    the copy; a plain `choose` give-up has nothing to discard. The reservation records
+    whether it must discard (`discard`): a resumed `giving_up` honours the recorded value,
+    so a plain `choose` give-up resumed after a crash discards nothing. The document ends
+    (`done`, with why) only after the reservation landed: a call that dies in between
+    leaves `giving_up`, and the next call runs the give-up again. Every caller returns None
+    to the ingest pass in the same call, so the full build starts at once."""
     from server.code.app.index.bootstrap import CURSOR_KEY as SLICE_KEY
 
     logger.info("seed: %s is built in full: %s", cfg.label, why)
@@ -318,6 +320,14 @@ async def _give_up(
     # cover with them until a later reconcile: they go behind the phase like a copy's. A
     # plain `choose` give-up reserves `giving_up` too, so a stale call whose document another
     # pass advanced or published stops on `SeedMoved` instead of settling it.
+    # What the give-up discards is decided at the reservation and recorded there: a resumed
+    # `giving_up` honours what its reservation recorded instead of inferring it from the
+    # `giving_up` phase it now observes.
+    recorded = have.get("discard")
+    if phase == GIVING_UP and recorded is not None:
+        discard = bool(recorded)
+    else:
+        discard = leftover or any(p != CHOOSE for p in reservable)
     if leftover or reservable:
         if not reservable:
             logger.info("seed: %s: give-up stopped: the document is not a build to end", cfg.label)
@@ -330,6 +340,7 @@ async def _give_up(
                 expect=reservable,
                 expect_epoch=observed_epoch,
                 full=why,
+                discard=discard,
             )
         except seed_state.SeedMoved as e:
             logger.info("seed: %s: give-up stopped: %s", cfg.label, e)
@@ -341,7 +352,7 @@ async def _give_up(
         # copy's. The full build resumes from the file cursor, so that goes back before
         # the rows do: a discard that leaves it at its mark tombstones files the build
         # would not index again.
-        if leftover or any(p != CHOOSE for p in reservable):
+        if discard:
             await repo.set_state(cfg.org, cfg.namespace, SLICE_KEY, "")
             await repo.seed_discard(cfg.org, cfg.namespace)
     await _drop_carried(repo, cfg)

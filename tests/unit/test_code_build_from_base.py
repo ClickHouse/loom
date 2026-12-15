@@ -2065,6 +2065,106 @@ async def test_a_stale_choose_give_up_does_not_settle_a_document_another_pass_mo
     assert seed_control.rev(_ORG, "code-feat") == 2
 
 
+async def test_a_resumed_plain_choose_give_up_does_not_discard_the_full_build(
+    monkeypatch: pytest.MonkeyPatch, seed_control: Any
+) -> None:
+    """A plain `choose` give-up reserves `giving_up` with discard False. A pass that
+    resumes it after a crash before settle must not reset the full build's cursor or
+    discard the rows that build wrote."""
+    _hold(seed.CHOOSE, candidates=["code-main"], epoch="e")
+    repo = _Repo({"code-feat": {"backfill_cursor:index": {"value": "12"}}})
+    real_settle = seed_state.settle
+
+    async def crash_settle(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("crash before settle")
+
+    monkeypatch.setattr(seed_state, "settle", crash_settle)
+    with pytest.raises(RuntimeError):
+        await seed._give_up(repo, _cfg(), "no base qualifies", expect=(seed.CHOOSE,), epoch="e")
+    body = _doc()
+    assert body["phase"] == seed_state.GIVING_UP
+    assert body.get("discard") is False
+    assert repo.discarded == [] and repo.written == []
+
+    monkeypatch.setattr(seed_state, "settle", real_settle)
+    await seed.build_step(_cfg(), repo, "c" * 40, result=None)
+    assert repo.discarded == [], "a plain choose give-up has nothing to discard"
+    assert not [w for w in repo.written if w[1] == "backfill_cursor:index"]
+    assert await repo.get_state(_ORG, "code-feat", "backfill_cursor:index") == "12"
+    assert _doc()["phase"] == seed_state.DONE
+
+
+async def test_a_choose_give_up_with_leftover_rows_records_discard_and_resumes_it(
+    monkeypatch: pytest.MonkeyPatch, seed_control: Any
+) -> None:
+    """A `choose` give-up that found live rows records discard True; a resume after a
+    crash before settle honours it, resetting the cursor and discarding the rows."""
+    _hold(seed.CHOOSE, candidates=["code-main"], epoch="e")
+    repo = _Repo({"code-feat": {"backfill_cursor:index": {"value": "12"}}})
+    real_settle = seed_state.settle
+
+    async def crash_settle(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("crash before settle")
+
+    monkeypatch.setattr(seed_state, "settle", crash_settle)
+    with pytest.raises(RuntimeError):
+        await seed._give_up(
+            repo,
+            _cfg(),
+            "the branch already holds rows",
+            leftover=True,
+            expect=(seed.CHOOSE,),
+            epoch="e",
+        )
+    body = _doc()
+    assert body["phase"] == seed_state.GIVING_UP
+    assert body.get("discard") is True
+    assert repo.discarded == ["code-feat"]
+
+    monkeypatch.setattr(seed_state, "settle", real_settle)
+    repo.discarded.clear()
+    repo.written.clear()
+    await seed.build_step(_cfg(), repo, "c" * 40, result=None)
+    assert repo.discarded == ["code-feat"]
+    assert any(w[1] == "backfill_cursor:index" and w[2] == "" for w in repo.written)
+    assert _doc()["phase"] == seed_state.DONE
+
+
+async def test_a_copy_give_up_records_discard_and_resumes_it(
+    monkeypatch: pytest.MonkeyPatch, seed_control: Any
+) -> None:
+    """A give-up observed past `choose` reserves `giving_up` with discard True; a resume
+    after a crash before settle resets the full build cursor and discards its rows."""
+    _hold(seed.COPY, base="code-main", epoch="e")
+    repo = _Repo({"code-feat": {"backfill_cursor:index": {"value": "12"}}})
+    real_settle = seed_state.settle
+
+    async def crash_settle(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("crash before settle")
+
+    monkeypatch.setattr(seed_state, "settle", crash_settle)
+    with pytest.raises(RuntimeError):
+        await seed._give_up(
+            repo,
+            _cfg(),
+            "the base is no longer indexed here",
+            expect=(seed.COPY,),
+            epoch="e",
+        )
+    body = _doc()
+    assert body["phase"] == seed_state.GIVING_UP
+    assert body.get("discard") is True
+
+    monkeypatch.setattr(seed_state, "settle", real_settle)
+    repo.discarded.clear()
+    repo.written.clear()
+    repo.state.setdefault("code-feat", {})["backfill_cursor:index"] = {"value": "12"}
+    await seed.build_step(_cfg(), repo, "c" * 40, result=None)
+    assert repo.discarded == ["code-feat"]
+    assert any(w[1] == "backfill_cursor:index" and w[2] == "" for w in repo.written)
+    assert _doc()["phase"] == seed_state.DONE
+
+
 @pytest.mark.seeding_read
 async def test_a_copy_give_up_stops_on_another_incarnation_after_erase_and_re_add(
     monkeypatch: pytest.MonkeyPatch, seed_control: Any
