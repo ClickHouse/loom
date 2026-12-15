@@ -16,6 +16,7 @@ from typing import Any, cast
 from server.core import leases, readiness
 from server.core.datetimes import utc_now as _now
 from server.core.errors import PreconditionFailedError
+from server.observability.metrics import record_question_event
 from server.tasks.api.models_task import (
     TaskAcceptInput,
     TaskBlockInput,
@@ -77,6 +78,7 @@ from server.tasks.app.trust import (
     _triage_note,
 )
 from server.tasks.domain.cursors import BACKFILLED
+from server.tasks.domain.questions import QUESTION_KIND, is_question
 from server.tasks.domain.reminders import REMINDER_KIND, is_reminder
 from server.tasks.domain.states import TaskStatus
 from server.tasks.store import repo as repo
@@ -88,6 +90,8 @@ async def handle_task_create(input: TaskCreateInput) -> TaskCreateOutput:
 
     if input.kind == REMINDER_KIND:
         raise _invalid(f"the kind {REMINDER_KIND!r} is reserved for the reminder Loom posts")
+    if input.kind == QUESTION_KIND:
+        raise _invalid(f"the kind {QUESTION_KIND!r} is reserved for question.ask")
     inbox = await _load_inbox(input.org, input.inbox)
     subject = _caller_subject(input.from_subject)
     await _require_poster(inbox, subject, input.agent)
@@ -593,6 +597,12 @@ async def handle_task_block(input: TaskBlockInput) -> TaskOutput:
     return TaskOutput(task=_payload(row), seq=seq)
 
 
+# A question waits for a person without a lease, so only question.answer or task.cancel
+# moves it; its brief, poster and inbox stay as question.ask wrote them, because the
+# erasure predicate and the answer's status read them.
+_QUESTION_ONLY = "a question is answered with question.answer or dismissed with task.cancel"
+
+
 async def handle_task_unblock(input: TaskUnblockInput) -> TaskOutput:
     """Owner side, or the poster when the task is blocked on the sender."""
 
@@ -603,6 +613,8 @@ async def handle_task_unblock(input: TaskUnblockInput) -> TaskOutput:
     if not owner_side and not poster:
         _owner_refusal(unverified)
         raise _not_found()
+    if is_question(task):
+        raise _invalid(_QUESTION_ONLY)
     if task["status"] != "blocked":
         raise await _state_conflict("TASK_NOT_BLOCKED", task)
     row, seq = await _record(
@@ -734,6 +746,8 @@ async def handle_task_cancel(input: TaskReasonInput) -> TaskOutput:
         owner="",
         lease_until=None,
     )
+    if is_question(task):
+        record_question_event("dismissed")
     return TaskOutput(task=_payload(row), seq=seq)
 
 
@@ -741,6 +755,8 @@ async def handle_task_reopen(input: TaskReasonInput) -> TaskOutput:
     """Owner side, a person: ``failed`` or ``wont_do`` back to ``todo``."""
 
     task = await _load_task_owner_side(input.org, input.task_id)
+    if is_question(task):
+        raise _invalid(_QUESTION_ONLY)
     if task["status"] not in ("failed", "wont_do", "cancelled"):
         raise await _state_conflict("TASK_NOT_REOPENABLE", task)
     backend = await repo.lease_backend()
@@ -781,6 +797,8 @@ async def handle_task_update(input: TaskUpdateInput) -> TaskUpdateOutput:
         # Its brief is the one place a reminder names an account, which user erasure
         # deletes it by; an edit could write a name anywhere else on the row.
         raise _invalid("a reminder is not edited; cancel it or mark it wont_do")
+    if is_question(task):
+        raise _invalid(_QUESTION_ONLY)
     if task["status"] not in EDITABLE:
         raise _conflict("TASK_NOT_EDITABLE", f"task is {task['status']!r}; add a note instead")
     if int(task["version"]) != int(input.if_match_version):
@@ -835,6 +853,8 @@ async def handle_task_reassign(input: TaskReassignInput) -> TaskReassignOutput:
     if is_reminder(task):
         # A copy in another inbox would show the brief to that inbox's readers.
         raise _invalid("a reminder is not moved to another inbox")
+    if is_question(task):
+        raise _invalid(_QUESTION_ONLY)
     if task["status"] in TERMINAL:
         raise await _state_conflict("TASK_TERMINAL", task, want="it is already finished")
     dest = await _load_inbox(input.org, input.to_inbox)

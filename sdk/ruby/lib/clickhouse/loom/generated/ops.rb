@@ -455,6 +455,8 @@ module ClickHouse
         "profile_schema.clear" => OpSpec.new("profile_schema.clear", "profile_schema", "clear", true, false, "admin", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "profile_schema.get" => OpSpec.new("profile_schema.get", "profile_schema", "get", true, true, "viewer", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "profile_schema.set" => OpSpec.new("profile_schema.set", "profile_schema", "set", true, false, "admin", "experimental", %w[org namespace json_schema].freeze, %w[org namespace json_schema].freeze),
+        "question.answer" => OpSpec.new("question.answer", "question", "answer", false, false, "writer", "experimental", %w[org namespace agent question_id choice text note].freeze, %w[org namespace question_id choice].freeze),
+        "question.ask" => OpSpec.new("question.ask", "question", "ask", true, false, "writer", "experimental", %w[org namespace agent run_id question context options recommended recommended_reason links to deadline force question_id idempotency_key wait_seconds].freeze, %w[org namespace].freeze),
         "run.active" => OpSpec.new("run.active", "run", "active", true, true, "viewer", "experimental", %w[org namespace namespaces repos states mine actors clients task_id pr_number closed_within_seconds stuck_idle_seconds limit].freeze, %w[org namespace].freeze),
         "run.begin" => OpSpec.new("run.begin", "run", "begin", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id goal user_request expected_outcome environment model consumer role metadata budget_usd budget_seconds requirements repo branch head_sha base_commit task_id presence].freeze, %w[org namespace agent goal].freeze),
         "run.compare_revisions" => OpSpec.new("run.compare_revisions", "run", "compare_revisions", true, true, "viewer", "experimental", %w[org namespace kind key baseline compared task_set run_namespaces since until].freeze, %w[org namespace key baseline compared].freeze),
@@ -489,14 +491,14 @@ module ClickHouse
         "task.cancel" => OpSpec.new("task.cancel", "task", "cancel", false, false, "writer", "experimental", %w[org namespace agent task_id reason fence].freeze, %w[org namespace task_id reason].freeze),
         "task.claim" => OpSpec.new("task.claim", "task", "claim", false, false, "writer", "experimental", %w[org namespace agent task_id lease_seconds].freeze, %w[org namespace task_id].freeze),
         "task.complete" => OpSpec.new("task.complete", "task", "complete", false, false, "writer", "experimental", %w[org namespace agent task_id fence outcome note].freeze, %w[org namespace task_id fence].freeze),
-        "task.counts" => OpSpec.new("task.counts", "task", "counts", true, true, "viewer", "experimental", %w[org namespace agent inbox].freeze, %w[org namespace].freeze),
+        "task.counts" => OpSpec.new("task.counts", "task", "counts", true, true, "viewer", "experimental", %w[org namespace agent inbox question_namespaces].freeze, %w[org namespace].freeze),
         "task.create" => OpSpec.new("task.create", "task", "create", true, false, "writer", "experimental", %w[org namespace agent inbox kind title brief priority disclosure not_before deadline origin parent_task_id idempotency_key from_subject].freeze, %w[org namespace inbox kind title].freeze),
         "task.defer" => OpSpec.new("task.defer", "task", "defer", false, false, "writer", "experimental", %w[org namespace agent task_id fence reason resume_at].freeze, %w[org namespace task_id fence reason].freeze),
         "task.fail" => OpSpec.new("task.fail", "task", "fail", false, false, "writer", "experimental", %w[org namespace agent task_id fence reason outcome].freeze, %w[org namespace task_id fence reason].freeze),
         "task.get" => OpSpec.new("task.get", "task", "get", true, true, "viewer", "experimental", %w[org namespace agent task_id].freeze, %w[org namespace task_id].freeze),
         "task.heartbeat" => OpSpec.new("task.heartbeat", "task", "heartbeat", true, false, "writer", "experimental", %w[org namespace agent task_id fence lease_seconds].freeze, %w[org namespace task_id fence].freeze),
         "task.history" => OpSpec.new("task.history", "task", "history", true, true, "viewer", "experimental", %w[org namespace agent task_id limit].freeze, %w[org namespace task_id].freeze),
-        "task.list" => OpSpec.new("task.list", "task", "list", true, true, "viewer", "experimental", %w[org namespace agent inbox posted_by_me posted_by statuses kinds owner limit fields newest_first].freeze, %w[org namespace].freeze),
+        "task.list" => OpSpec.new("task.list", "task", "list", true, true, "viewer", "experimental", %w[org namespace agent inbox posted_by_me posted_by statuses kinds owner limit fields newest_first for_me].freeze, %w[org namespace].freeze),
         "task.progress" => OpSpec.new("task.progress", "task", "progress", false, false, "writer", "experimental", %w[org namespace agent task_id fence note].freeze, %w[org namespace task_id fence note].freeze),
         "task.pull" => OpSpec.new("task.pull", "task", "pull", false, false, "writer", "experimental", %w[org namespace agent inbox kinds limit wait_seconds lease_seconds status].freeze, %w[org namespace inbox].freeze),
         "task.reassign" => OpSpec.new("task.reassign", "task", "reassign", false, false, "writer", "experimental", %w[org namespace agent task_id to_inbox reason].freeze, %w[org namespace task_id to_inbox reason].freeze),
@@ -3625,6 +3627,23 @@ module ClickHouse
         end
       end
 
+      # The `question.*` operations.
+      class QuestionOps < OpGroup
+        # `question.answer` (writer, experimental).
+        # Answer a question as a writer of the namespace its inbox belongs to; send that
+        # Required: org, namespace, question_id, choice.
+        def answer(body = nil, request_options: nil, **fields)
+          call_op("question.answer", body, fields, request_options)
+        end
+
+        # `question.ask` (writer, Idempotency-Key, experimental).
+        # Ask, or with `question_id` read a question asked before and wait for its answer.
+        # Required: org, namespace.
+        def ask(body = nil, request_options: nil, **fields)
+          call_op("question.ask", body, fields, request_options)
+        end
+      end
+
       # The `run.*` operations.
       class RunOps < OpGroup
         # `run.active` (viewer, read-only, experimental).
@@ -4229,6 +4248,7 @@ module ClickHouse
         "procedure" => ProcedureOps,
         "profile" => ProfileOps,
         "profile_schema" => ProfileSchemaOps,
+        "question" => QuestionOps,
         "run" => RunOps,
         "search" => SearchOps,
         "session" => SessionOps,
@@ -4393,6 +4413,10 @@ module ClickHouse
 
         def profile_schema
           op_group("profile_schema")
+        end
+
+        def question
+          op_group("question")
         end
 
         def run

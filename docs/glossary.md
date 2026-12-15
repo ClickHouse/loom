@@ -184,6 +184,11 @@ graph, code, tracker, runs and tasks, audit.
 **Projection** — a row derived from a write (an embedding, a graph edge, a summary).
 A projection that fails is recorded and retried (`ops.projection_failures.*`).
 
+**Question** — what an agent asks a person during a run (`question.ask`): a task of kind
+`question` with two to six options and a recommended one. A person's answer
+(`question.answer`) is recorded as a decision, and the agent reads it by waiting on the
+question. See [questions](features/tasks-and-decisions.md#questions).
+
 **Read scope** — `read_scope`, which bounds a read inside one namespace: `namespace`
 (every row, the default), `own_user` or `own_session`. A token's claim is a ceiling a
 request can narrow but not widen.

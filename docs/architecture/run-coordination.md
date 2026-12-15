@@ -106,6 +106,18 @@ stored value it does not know to its safe default, `''` for `waiting` and `off` 
 `client` is `LowCardinality(String)` too, and free-form: the begin's `environment`, else
 its `consumer`, cut to 64 characters.
 
+Questions are rows of `loom.tasks`, the task inbox's table, which keeps its key
+`(org, inbox, task_id)`. Migration `248_tasks_question_columns.sql` adds three columns
+ClickHouse computes from a question's `brief` on every insert: `q_run_namespace` and
+`q_run_id`, the asking run, and `q_addressed_to`, the person the question is for. Each is
+`''` on a task of another kind. They are `MATERIALIZED`, so no build names them in an
+insert (`TASK_FIELDS` leaves them out and `TASK_READ_FIELDS` adds them for reads), and a
+row an older build inserts carries them too. A bloom index on `q_run_id` serves the reads
+of one run's questions. A question's `kind`, `inbox`, `namespace` and brief are the same
+in every version of its row, since no op edits or moves a question, so the question reads
+filter them in `PREWHERE` under `FINAL` and filter `status` and `is_deleted`, which
+change, after it.
+
 ## Live state
 
 Three writers write the row, each a whole row with every column:
@@ -694,6 +706,63 @@ per-namespace search for each at once, merges the rows by similarity and cuts th
 slot claim (`scan_slots.counting`), as one search does. Each row carries its `namespace` and the `record_id` of the
 record version it reads.
 
+## Questions
+
+`question.ask` posts a task of kind `question`, blocked on a person, in a `questions-`
+inbox; `question.answer` records the answer as a decision of the inbox's namespace and
+closes the task. The handlers are in `server/tasks/app/questions.py`, the pure rules in
+`server/tasks/domain/questions.py`.
+
+- **The inbox.** A question asked without `to` waits in `default_inbox(run namespace)`,
+  which the first ask registers with the run's namespace as its owner and
+  `process:question_inbox` as its creator. The inbox's owner namespace decides who
+  answers: its writers. `inbox.register` refuses a new name starting with `questions-`
+  other than the caller namespace's own default (`reserved_for_questions`), so no
+  namespace takes another's before its first question. An ask names the inbox in its
+  answer, and a poll sends it back as `to`, so the poll reads the row by the whole key
+  (`fetch_task` with `inbox`); a poll without it reads the body namespace's default
+  inbox, then the org by id, which counts a `poll_inbox_miss`. The inbox is where to
+  look, never a grant: the row found answers only to its poster or a reader of its
+  namespace.
+- **Text order.** The ask masks its texts (`clean`), checks them against the blacklist
+  of the inbox's owner namespace and only then sends the question to the precedent
+  search, so no unmasked or blacklisted text reaches the embedding provider. The default
+  inbox's owner is the run's namespace, so its check and the precedent search run beside
+  the reads of the idempotency key, the inbox and the run's open questions; the regex
+  work of that check is charged once. A `to` inbox's owner is known only once the inbox
+  is read, and its question is searched after the check.
+- **Settling.** `settles` reads the precedents the search answered. The search scores a
+  precedent's whole statement (scenario, outcome, reason, alternatives) against the
+  question alone, so the same question never scores near 1: a precedent under the
+  question's own decision key (`decision_key("question", question)`) whose outcome is
+  one of the question's option labels counts, and is served, as similarity 1; one that
+  chose an option the question does not offer keeps its score. A settled question is
+  posted and closed in one ask: two events, no lease row, and an outcome naming the
+  precedent's record version and the similarity served.
+- **The answer.** `question.answer` holds a claim on the question
+  (`question.answer/<task id>`), reads the row again, records the decision (with
+  `DecisionProvenance`: `answered_via` from `answer_via`, `addressed_to` from the brief,
+  `question_id`) and only then writes the `done` version, so an acknowledged answer is
+  durable. The task's `outcome` keeps `ANSWER_OUTCOME_KEYS` alone: the choice and the
+  decision's key, namespace and record id, never the answer's text, note or answerer,
+  and the `done` version is written as `ANSWER_ACTOR`, so the answerer is named in the
+  decision alone. A replay of an ask's key found under the create claim is waited on
+  after the claim is released, so a concurrent ask of the key replays it too.
+- **Serving an answer.** Every answer to one question text in one namespace writes the
+  same decision key, so a later answer supersedes the key's active record. `answer_view`
+  therefore reads the record version the outcome names (`decision_versions`, active or
+  superseded, never tombstoned): a plain read, then one read with sequential consistency
+  of the ids it missed.
+- **Waiting.** A poll with `wait_seconds` waits on `task_key(org, task_id)`, which every
+  task transition notifies on its process, and reads the row again every
+  `RECHECK_SECONDS`, which is how it sees an answer written on another process.
+- **Reads for other planes.** `open_questions_for` is the worklist's `question` kind,
+  and `questions_for_run` is `run.get`'s `questions`; both read `server/tasks/store/questions.py`.
+  The worklist's read and `question_counts` read the question inboxes the namespaces own
+  (`loom.task_inboxes`, whose owner never changes), so they meet those inboxes' sort-key
+  ranges rather than the org's whole question history, and the worklist counts and lists
+  in one read of up to 1,001 rows. `questions_for_run` checks each other namespace once.
+
 ## Intents and overlaps
 
 `handle_run_intent` (`server/tasks/app/run_intent.py`) takes a call through these steps:
@@ -876,6 +945,17 @@ the four tables in each scope:
 The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 `server/erasure/store/mutations.py`): a person's rows sit among every other run's.
 
+A question is a task, which a namespace erasure deletes with its inbox. A user erasure's
+step `tasks.person_delete` (`delete_person_tasks_by_user`) deletes the tasks
+`PERSON_TASKS` matches: the reminders that name the user, and the questions addressed to
+one of the user's label spellings (`q_addressed_to`) or posted by one of the user's
+subjects (`from_subject`). A question's events carry no question text, and its outcome
+no answer text and no answerer, so the answerer needs no task predicate. The answer
+lives in the decision it recorded, a row of the namespace with `user_id` `-`: a
+namespace erasure removes it, and the answerer's user erasure does not, so the decision
+keeps the answer's text, its note and `decision_maker` naming the answerer. Erasing it
+by answerer would need a user predicate over decision records that no step has yet.
+
 ## Rolling upgrades
 
 - [A run's live state is written by N only](rolling-upgrades.md#the-rules)
@@ -888,6 +968,7 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 - [Intents are recorded by N only, and the plugins call `run.intent` only when health advertises it](rolling-upgrades.md#the-rules)
 - [Runs by PR are served by N only; clients check `ignored_args`](rolling-upgrades.md#the-rules)
 - [`code.why` is served by N only](rolling-upgrades.md#the-rules)
+- [Questions are served by N only](rolling-upgrades.md#the-rules)
 
 ## Invariants
 
@@ -931,6 +1012,16 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 - A code answer lists a linked run only to a reader of the run's namespace, and none to
   a token narrowed below the namespace; a run's decisions never change a review brief's
   verdict.
+- A question is posted by `question.ask` alone; its brief, poster and inbox are never
+  edited and it is never moved, so every version of its row holds the brief the
+  computed columns and the erasure predicate read.
+- No question text reaches the precedent search before it is masked and has passed the
+  inbox owner's blacklist.
+- A question's row and events hold no answer text and no answerer: its outcome keeps
+  `ANSWER_OUTCOME_KEYS`, and the answer's `done` event and the row's `last_actor` name
+  `ANSWER_ACTOR`. A served answer reads the decision record version its answer wrote,
+  never the key's active record.
+- A question the caller cannot read answers as missing (404), whatever the reason.
 
 ## Source entry points
 
@@ -981,7 +1072,18 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 - `server/tasks/domain/run_text.py`, `server/tasks/app/run_text.py` — `clean`, `masked`,
   `masked_texts`.
 - `server/erasure/store/steps_ledgers.py` — `delete_run_ledger_by_namespace`,
-  `delete_run_ledger_by_user`, `delete_run_ledger_by_session`.
+  `delete_run_ledger_by_user`, `delete_run_ledger_by_session`,
+  `delete_person_tasks_by_user`; `server/erasure/store/predicates.py` — `PERSON_TASKS`.
+- `schemas/migrations/248_tasks_question_columns.sql` — the question columns.
+- `server/tasks/domain/questions.py` — `default_inbox`, `reserved_for_questions`,
+  `derived_key`, `build_brief`, `parse_brief`, `question_status`, `resolve_choice`,
+  `settles`.
+- `server/tasks/app/questions.py` — `handle_question_ask`, `handle_question_answer`,
+  `answer_view`, `open_questions_for`, `questions_for_run`.
+- `server/tasks/store/questions.py` — `open_for_run`, `for_run`, `open_for_namespace`,
+  `question_counts`.
+- `server/memory/app/decision.py` — `decision_versions`;
+  `server/memory/store/records.py` — `decision_record_versions`.
 
 ## Related
 

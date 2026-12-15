@@ -2225,6 +2225,13 @@ The task inbox workers and what run.complete does to a run's rows.
 | `LOOM_RUN_STUCK_FAIL_STREAK` | `int` | `3` | live | Failing results (fail or error) of one check name in a row, over its 50 newest, that make a run read stuck (reason repeated_failure; 0 = off). |
 | `LOOM_RUN_INTENT_HOOK_ENABLED` | `bool` | `True` | live | Advertised in GET /v1/health as run_intent_hook, for a coding plugin to call run.intent before the first edit of a file only while it is on. No plugin calls run.intent, and the op answers either way. |
 
+### Questions
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_QUESTION_PRECEDENT_MIN_SIMILARITY` | `float` | `0.85` | live | Similarity at or above which a person's decided precedent settles a new question without asking anyone. The search scores a precedent's whole decision statement against the question; a precedent recorded for the same question text counts as 1. |
+| `LOOM_QUESTION_PRECEDENT_FROM_AGENTS` | `bool` | `False` | live | Whether a precedent an agent answered (over MCP or an agent's shell) also settles questions: for a factory whose orchestrator answers its workers. |
+
 ## Tracker
 
 The tracker plane: records, duplicate checks, bisect.

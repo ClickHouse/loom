@@ -43,10 +43,10 @@ from server.erasure.store.predicates import (
     NS_IN,
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
+    PERSON_TASKS,
     RECEIPT_NS_BEFORE,
     RECEIPT_READER,
     RECEIPT_READER_UP_TO,
-    REMINDER_ACCOUNTS,
     REPORT_FILED,
     REPORT_MAINTAINED,
     REPORT_REASON_BY,
@@ -1150,21 +1150,25 @@ async def delete_tasks_by_namespace(
         return await _delete_many(_TASK_TABLES, org, NS_EQ, {"ns": namespace}, ch)
 
 
-async def delete_reminder_tasks_by_user(
+async def delete_person_tasks_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Every row version of every reminder task whose brief names the user under any of
-    their spellings (`REMINDER_ACCOUNTS`), in every namespace of the org: one mutation by
-    predicate, under the lease `delete_tasks_by_namespace` holds. A reminder's events
-    stay: they hold no brief."""
+    """Every row version of every task that names the user under any of their spellings
+    (`PERSON_TASKS`), in every namespace of the org: a reminder whose brief names them, a
+    question addressed to them or posted by their token. One mutation by predicate, under
+    the lease `delete_tasks_by_namespace` holds. The tasks' events stay: they hold no
+    brief and no question text."""
     async with _tasks_writer_lease(org, ch):
         return await delete_scoped(
             "loom.tasks",
             org=org,
-            scope_where=REMINDER_ACCOUNTS,
+            scope_where=PERSON_TASKS,
             # Sorted, as the label scrub's: a rerun's tag then matches its own pending
             # mutation.
-            params={"spellings": sorted(set(spellings))},
+            params={
+                "spellings": sorted(set(spellings)),
+                "label_actors": label_actors(spellings),
+            },
             ch=ch,
         )
 
