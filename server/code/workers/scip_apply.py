@@ -124,8 +124,7 @@ async def _run(result: CodeScipApplyResult) -> None:
             # the move reads the rows from this stamp, though a pass moves it before the
             # move (`watermark_stamp`)
             held_to = await watermark_stamp(repo, org, ns, tier)
-            # it can run on a host without the batch's commit (`uncovered_of`)
-            stats = await apply_delta(repo, org, ns, delta, tier=tier, unproven=True)
+            stats = await apply_delta(repo, org, ns, delta, tier=tier)
             if not await _publish(repo, batch, delta, tier=tier, held_to=held_to):
                 held.add(watermark)
                 result.batches_held += 1
@@ -209,9 +208,7 @@ async def _publish(
                 await _mark_unlisted(repo, org, ns, delta, since=settled, held_to=held_to)
             else:
                 holds_to = settled
-                await mark_uncovered(
-                    repo, org, ns, tier, commit, until=holds_to, unproven=True, held_to=held_to
-                )
+                await mark_uncovered(repo, org, ns, tier, commit, until=holds_to, held_to=held_to)
             # Each producer moves its own tier's watermark: a shared key would let one
             # tier's batch at an older commit move another's back. It moves first, so a
             # batch that reads applied has moved it.
@@ -284,7 +281,7 @@ async def _mark_unlisted(
                 held_to=held_to,
             )
             uncovered = await uncovered_of(
-                repo, org, ns, delta.commit, [p for p in page if p in held], unproven=True
+                repo, org, ns, delta.commit, [p for p in page if p in held]
             )
             asked = [p for p in page if p not in listed or p in uncovered]
             to_mark = await repo.scip_covered_paths(org, ns, asked)

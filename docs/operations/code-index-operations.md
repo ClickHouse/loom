@@ -1884,9 +1884,11 @@ file reads stale until a later move on a host whose mirror holds the commit find
 holding the commit's bytes, or a later apply there finds it covered, so run
 `code_scip_apply` on the hosts that hold the mirrors of the entries uploads feed: on a
 tier only uploads feed, whose batches all apply where no mirror holds their commits, the
-marks never end. A native pass builds from the entry's mirror, so its checks find it. On
-an entry another Loom instance indexes, or a namespace no configured entry holds, no host
-here mirrors it, nothing can tie a row, and the rows read by their age alone.
+marks never end. A native pass builds from the entry's mirror, so its checks find it; one
+whose read of the mirror fails marks the rows it checks in the same way, and the next move
+whose read works ends the marks of those that hold the build's bytes. On an entry another
+Loom instance indexes, or a namespace no configured entry holds, no host here mirrors it,
+nothing can tie a row, and the rows read by their age alone.
 
 The fast tier builds a file's row long before it inserts it: a round's rows are written
 when the round ends. So it stamps every live file row as it inserts it, inside the

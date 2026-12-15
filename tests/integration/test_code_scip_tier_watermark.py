@@ -1264,16 +1264,24 @@ async def test_a_restamp_while_a_batch_applies_or_waits_leaves_the_rows_it_passe
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["works", "fails"])
 @pytest.mark.parametrize("before", [True, False], ids=["before-the-stamp", "after"])
 @pytest.mark.parametrize("tier", ["go", "typescript", "python"])
 async def test_a_native_pass_on_a_lagging_mirror_leaves_a_later_row_stale(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str, before: bool
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    tier: str,
+    before: bool,
+    read: str,
 ) -> None:
     """This host's mirror ends at `a`; a fast tier whose mirror is ahead wrote the file's
     row at `b`. The window to `a` holds no change to the file, so the pass applies nothing
     of it. A row written before the pass's stamp reads current by its age, so the move
-    reads it against `a` and marks it; one written after reads stale by its age and gets
-    no mark, which would outlive the next build."""
+    reads it against `a` and marks it, also when the read of the row's commit in the
+    mirror fails, since nothing then ties it to `a`; one written after reads stale by its
+    age and gets no mark, which would outlive the next build."""
+    from server.code.app.index import gitrepo
     from server.code.workers import scip_py_delta as py_worker
     from server.code.workers import scip_ts_delta as ts_worker
 
@@ -1303,6 +1311,8 @@ async def test_a_native_pass_on_a_lagging_mirror_leaves_a_later_row_stale(
     with monkeypatch.context() as clock:
         if tier != "python":
             clock.setattr(worker, "target_stamp", lambda: _ago(10))
+        if read == "fails":
+            clock.setattr(gitrepo, "not_contained", AsyncMock(side_effect=OSError("no read")))
         await worker._run_repo(repo, cfg, getattr(worker, _RESULTS[tier])())
     assert await repo.get_state(org, ns, worker.WATERMARK) == c["a"]
     assert await repo.scip_stale_paths(org, ns, [path]) == {path}

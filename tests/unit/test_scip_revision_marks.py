@@ -133,41 +133,35 @@ async def test_a_row_reads_stale_against_a_build_only_past_its_commit_and_with_o
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cause", ["no entry", "no mirror", "commit not held"])
-async def test_a_mirror_that_cannot_say_leaves_the_rows_to_their_age(
+@pytest.mark.parametrize("cause", ["no entry", "no mirror", "commit not held", "read fails"])
+async def test_a_mirror_that_cannot_say_marks_each_row_of_another_commit(
     history: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cause: str
 ) -> None:
+    """An entry nothing mirrors leaves the rows to their age. Where the entry is mirrored
+    but the read of the build's commit fails, or this host lacks the mirror or the commit,
+    nothing ties a row to the build: a native pass's check and an uploaded batch's mark each
+    row indexed at another commit, and leave one at the build's."""
     c, blobs = history["commits"], history["blobs"]
     git_dir = str(tmp_path / "absent.git") if cause == "no mirror" else history["git_dir"]
     cfg = None if cause == "no entry" else repo_config(org="o", namespace="n", git_dir=git_dir)
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg)
     build = MISSING if cause == "commit not held" else c["a"]
-    # no host can read an entry nothing mirrors; a mirrored one this host cannot read
-    assert await scip_delta._mirror_for("o", "n", build) == (None if cause == "no entry" else "")
-    repo = _Marks({}, {"a.go": (c["b"], blobs[("b", "a.go")])})
-    assert await scip_delta.uncovered_of(repo, "o", "n", build, ["a.go"]) == set()  # type: ignore[arg-type]
-    assert repo.reads == []  # no row read that could mark nothing
+    if cause == "read fails":
 
+        async def raises(*_: Any) -> set[str]:
+            raise OSError("the ancestry read failed")
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("unproven", [False, True], ids=["native", "uploaded-batch"])
-async def test_a_failed_read_of_a_mirror_that_holds_the_commit_marks_only_for_a_batch(
-    history: dict[str, Any], monkeypatch: pytest.MonkeyPatch, unproven: bool
-) -> None:
-    """The mirror holds the build's commit, but the read of the rows against it fails: a
-    native pass's check leaves the rows to their age, and an uploaded batch's marks each
-    one indexed at another commit, as where the mirror lacks the commit."""
-    c, blobs = history["commits"], history["blobs"]
-    cfg = repo_config(org="o", namespace="n", git_dir=history["git_dir"])
-    monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg)
-
-    async def failed(*_: Any) -> None:
-        return None
-
-    monkeypatch.setattr(scip_delta, "_untied", failed)
-    repo = _Marks({}, {"a.go": (c["b"], blobs[("b", "a.go")])})
-    got = await scip_delta.uncovered_of(repo, "o", "n", c["a"], ["a.go"], unproven=unproven)  # type: ignore[arg-type]
-    assert got == ({"a.go"} if unproven else set())
+        monkeypatch.setattr(gitrepo, "not_contained", raises)
+    else:
+        # no host can read an entry nothing mirrors; a mirrored one this host cannot read
+        want = None if cause == "no entry" else ""
+        assert await scip_delta._mirror_for("o", "n", build) == want
+    rows = {"a.go": (c["b"], blobs[("b", "a.go")]), "b.go": (build, blobs[("a", "b.go")])}
+    repo = _Marks({}, rows)
+    got = await scip_delta.uncovered_of(repo, "o", "n", build, ["a.go", "b.go"])  # type: ignore[arg-type]
+    assert got == (set() if cause == "no entry" else {"a.go"})
+    if cause == "no entry":
+        assert repo.reads == []  # no row read that could mark nothing
 
 
 @pytest.mark.asyncio
