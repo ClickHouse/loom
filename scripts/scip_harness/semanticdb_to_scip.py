@@ -285,20 +285,25 @@ def convert_document(doc, package_name: str, package_version: str):
     return out
 
 
+def _new_index(sourceroot: str) -> scip_pb2.Index:
+    """An index with no documents, whose paths are relative to `sourceroot`."""
+    index = scip_pb2.Index()
+    index.metadata.project_root = str(Path(sourceroot).absolute())
+    index.metadata.tool_info.name = TOOL_NAME
+    index.metadata.tool_info.version = TOOL_VERSION
+    index.metadata.text_document_encoding = scip_pb2.TextEncoding.UTF8
+    return index
+
+
 def convert_directory(
     sourceroot: str,
     semanticdb_dir: str,
     package_name: str,
     package_version: str,
-    project_root: str | None = None,
     exclude: set[str] | None = None,
 ) -> scip_pb2.Index:
-    index = scip_pb2.Index()
-    index.metadata.project_root = str(Path(project_root or sourceroot).absolute())
-    index.metadata.tool_info.name = TOOL_NAME
-    index.metadata.tool_info.version = TOOL_VERSION
+    index = _new_index(sourceroot)
     index.metadata.tool_info.arguments.append(f"semanticdb-dir={semanticdb_dir}")
-    index.metadata.text_document_encoding = scip_pb2.TextEncoding.UTF8
 
     for root, _dirs, files in os.walk(semanticdb_dir):
         for fn in sorted(files):
@@ -377,11 +382,7 @@ def main(argv: list[str] | None = None) -> int:
         p.error("nothing to do: pass --semanticdb-dir or --merge-from")
 
     prefix = a.prefix.strip("/") + "/" if a.prefix.strip("/") else ""
-    index = scip_pb2.Index()
-    index.metadata.project_root = str(Path(a.sourceroot).absolute())
-    index.metadata.tool_info.name = TOOL_NAME
-    index.metadata.tool_info.version = TOOL_VERSION
-    index.metadata.text_document_encoding = scip_pb2.TextEncoding.UTF8
+    index = _new_index(a.sourceroot)
     by_path: dict[str, int] = {}
     for merged in a.merge_from:
         other = scip_pb2.Index()
