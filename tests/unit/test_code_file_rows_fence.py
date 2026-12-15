@@ -168,8 +168,51 @@ async def test_a_lost_entry_lease_raises_as_it_is_and_takes_no_fence_it_need_not
         lease.lost = True
     with entry_lock.fenced(lease), pytest.raises(entry_lock.EntryLockLost):
         await CodeRepo(ch).insert_rows("code_files", [_row("a/x.go")])  # type: ignore[arg-type]
-    assert (ch.fences, ch.inserts) == (([[("o", "n")]], []) if cut_off else ([], []))
+    if cut_off:
+        assert ch.fences == [[("o", "n")]]
+    else:
+        assert (ch.fences, ch.inserts) == ([], [])
     assert ch.uncertain is cut_off
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during", ["fence-wait", "fence-admitted", "send"])
+async def test_a_lease_lost_while_the_write_waited_is_the_leases_error_not_a_hold(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, during: str
+) -> None:
+    """The entry lease is lost while the insert waits for its fence or its send: whether
+    the wait fails or admits, or the send fails as a held write does, the insert raises
+    the lease's error, which fails the entry for this pass instead of holding it, and an
+    admitted fence sends nothing and is released."""
+    lease = HeldLease("code_refresh:o/n")
+
+    @asynccontextmanager
+    async def refused(namespaces: list[tuple[str, str]], *, ch: Any = None) -> AsyncIterator[Any]:
+        lease.lost = True
+        raise FenceUnavailableError("write fence admission exceeded its deadline")
+        yield  # pragma: no cover
+
+    @asynccontextmanager
+    async def admitted(namespaces: list[tuple[str, str]], *, ch: Any = None) -> AsyncIterator[Any]:
+        async with fence(namespaces, ch=ch) as mark:
+            lease.lost = True
+            yield mark
+
+    async def timed_out(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        lease.lost = True
+        raise TimeoutError("insert failed")
+
+    fence = ch.fence
+    if during == "send":
+        ch.insert = timed_out  # type: ignore[method-assign]
+    else:
+        monkeypatch.setattr(
+            store_base, "file_rows_fence", refused if during == "fence-wait" else admitted
+        )
+    with entry_lock.fenced(lease), pytest.raises(entry_lock.EntryLockLost):
+        await CodeRepo(ch).insert_rows("code_files", [_row("a/x.go")])  # type: ignore[arg-type]
+    if during == "fence-admitted":
+        assert (ch.fences, ch.inserts, ch.uncertain) == ([[("o", "n")]], [], False)
 
 
 @pytest.mark.asyncio

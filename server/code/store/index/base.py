@@ -156,9 +156,9 @@ class CodeRepoBase:
         answer, a server state that clears) is held as well, so the round that sent it
         writes nothing more and a bootstrap slice keeps its cursor; ClickHouse refusing the
         rows raises as it is. The entry lease of a pass (`write_fence`) is checked before
-        the fence is taken and before each attempt the insert sends: a lost lease raises
-        `EntryLockLost` as it is, and an attempt it cut off still leaves the fence to
-        expire."""
+        the fence is taken, before each attempt the insert sends, and before a failure is
+        read as held: a lost lease raises `EntryLockLost`, and an attempt it cut off still
+        leaves the fence to expire."""
         from server.core import rmt_carry
         from server.core.lease_writes import FenceUnavailableError
         from server.core.leases import LeaseUnavailable
@@ -181,11 +181,15 @@ class CodeRepoBase:
                         uncertain(bool(unanswered))
                         raise
         except (FenceUnavailableError, LeaseUnavailable) as e:
+            if check is not None:
+                check()  # a lease lost while it waited for the fence is the lease's error
             logger.warning("code_files: the file-rows fence of %s is held: %s", names, e)
             raise FileRowsHeld(f"the file-rows fence of {names} is held: {caller_text(e)}") from e
         except Exception as e:
             if not await self._passes(e):
                 raise
+            if check is not None:
+                check()  # a lease lost while the insert was out is the lease's error
             logger.warning("code_files: the file-row insert of %s is held: %s", names, e)
             raise FileRowsHeld(f"the file-row insert of {names} failed: {caller_text(e)}") from e
 
