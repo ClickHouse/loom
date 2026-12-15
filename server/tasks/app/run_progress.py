@@ -39,6 +39,7 @@ from server.memory.domain.trust import HUMAN_PREFIX
 from server.observability import degradations, metrics
 from server.observability.run_context import clean_run_id
 from server.settings import settings
+from server.tasks.api.models_question import QuestionSummary
 from server.tasks.api.models_run import (
     CheckIn,
     CheckRowView,
@@ -53,10 +54,12 @@ from server.tasks.api.models_run import (
     RunProgressOutput,
     RunStateView,
     RunSummary,
+    VisibleTo,
 )
-from server.tasks.app import repo_ref, run_text
+from server.tasks.app import repo_ref, run_text, run_visibility
 from server.tasks.app.common import _readable
 from server.tasks.app.linked_runs import stored_summary
+from server.tasks.app.questions import questions_for_run
 from server.tasks.app.run import _parse_metadata
 from server.tasks.app.run_resolve import refuse_reserved, resolve_run
 from server.tasks.domain.intents import from_code_index
@@ -746,7 +749,7 @@ def state_facts(run: Mapping[str, Any], stored: RunStateRow) -> StateFacts:
 # The decisions run.get lists for a run, newest first.
 RUN_DECISIONS = 50
 # The checks run.get lists for a run, newest first.
-RUN_CHECK_ROWS = 200
+RUN_CHECK_ROWS = 200  # not a setting: the bound of one run.get answer's `check_runs`
 # How long an intent is kept after it was last reported: the table's TTL.
 INTENTS_KEPT = timedelta(days=30)
 
@@ -763,6 +766,7 @@ _REQUIREMENTS = TypeAdapter(list[RequirementView])
 # run.get's check lists, built as dicts and validated once each.
 _CHECK_SUMMARIES = TypeAdapter(list[CheckSummaryView])
 _CHECK_ROWS = TypeAdapter(list[CheckRowView])
+_VISIBLE = TypeAdapter(list[VisibleTo])
 
 
 class RunStory(TypedDict):
@@ -778,6 +782,9 @@ class RunStory(TypedDict):
     intents: list[IntentView]
     intents_expired: bool
     code: RunCode
+    questions: list[QuestionSummary]
+    visible_to: list[VisibleTo] | None
+    cwd: str | None
 
 
 async def _optional[T](part: str, read: Awaitable[T], empty: T) -> T:
@@ -808,14 +815,14 @@ async def _checks(ch: Any, run: RunLedgerRow) -> RunChecks:
 
 async def _code(
     run: RunLedgerRow,
-    live: Awaitable[tuple[RunStateView | None, bool, list[IntentView] | None]],
+    live: Awaitable[_LiveParts],
 ) -> RunCode:
     """The run's commits and pull requests, in the repository its live state names once it
     is read (every repository when it names none)."""
     org, ns, run_id = str(run["org"]), str(run["namespace"]), str(run["run_id"])
     if is_reserved_run_id(run_id):
         return RunCode()
-    view, _, _ = await live
+    view, *_ = await live
     return await run_links.for_run(org, ns, run_id, view.repo_id if view is not None else "")
 
 
@@ -826,22 +833,24 @@ def _check_views(rows: Sequence[Mapping[str, Any]]) -> list[CheckRowView]:
 async def run_story(ch: Any, run: RunLedgerRow, input: RunGetInput) -> RunStory:
     """The summary and requirements the run's row `run` stores, each requirement with its
     coverage, the run's checks, the decisions recorded under its id, its live state
-    (computed with its checks), whether it is the caller's own, its intents, and its
-    commits and pull requests. The reads run concurrently, and any that fails answers
-    empty."""
+    (computed with its checks), whether it is the caller's own, its intents, its commits
+    and pull requests and, on the caller's own run, who sees it and its working directory.
+    The reads run concurrently, and any that fails answers empty."""
     async with asyncio.TaskGroup() as tg:
         checks = tg.create_task(_optional("checks", _checks(ch, run), RunChecks([], [])))
         decisions = tg.create_task(_optional("decisions", _decisions(input), []))
-        live = tg.create_task(_optional("state", _live(ch, run, checks), (None, False, None)))
+        live = tg.create_task(_optional("state", _live(ch, run, checks), _NO_LIVE))
         code = tg.create_task(_optional("code", _code(run, live), RunCode()))
+        questions = tg.create_task(_optional("questions", _questions(run), []))
     found = checks.result()
-    state, own, intents = live.result()
+    state, own, intents, visible = live.result()
     # Read from the run's row, which outlives its state and its intents: a run begun
     # longer ago than intents are kept that lists none has lost any it reported. Not
     # when the read failed, or for a run that records none (None for both).
     started = to_naive_utc(run.get("started_at"))
     kept_from = naive_utc_now_ms() - INTENTS_KEPT
     expired = intents == [] and started is not None and started < kept_from
+    cwd = str(_parse_metadata(run.get("metadata")).get("cwd") or "") if own else ""
     return {
         "summary": stored_summary(run.get("summary")),
         "requirements": _REQUIREMENTS.validate_python(
@@ -855,26 +864,47 @@ async def run_story(ch: Any, run: RunLedgerRow, input: RunGetInput) -> RunStory:
         "intents": intents or [],
         "intents_expired": expired,
         "code": code.result(),
+        "questions": questions.result(),
+        "visible_to": visible,
+        "cwd": cwd or None,
     }
 
 
-async def _live(
-    ch: Any, run: RunLedgerRow, checks: Awaitable[RunChecks]
-) -> tuple[RunStateView | None, bool, list[IntentView] | None]:
-    """The live state of the run `run`, computed with its `checks` once they are read,
-    whether it is the caller's own, and its intents, from one read of the state: those in
-    the repository the state names, else (no state, or one with no repository) those in
-    any repository. An MCP session's run and a curator's have no live state and record
-    no intents: None for both. Intents that could not be read are None too."""
+async def _questions(run: RunLedgerRow) -> list[QuestionSummary]:
     if is_reserved_run_id(str(run["run_id"])):
-        return None, False, None
+        return []
+    return await questions_for_run(str(run["org"]), str(run["namespace"]), str(run["run_id"]))
+
+
+type _LiveParts = tuple[RunStateView | None, bool, list[IntentView] | None, list[VisibleTo] | None]
+# What `_live` answers for a run with no live state, and when its read fails.
+_NO_LIVE: _LiveParts = (None, False, None, None)
+
+
+async def _live(ch: Any, run: RunLedgerRow, checks: Awaitable[RunChecks]) -> _LiveParts:
+    """The live state of the run `run`, computed with its `checks` once they are read,
+    whether it is the caller's own, its intents, from one read of the state: those in
+    the repository the state names, else (no state, or one with no repository) those in
+    any repository, and, on the caller's own run, who sees it. An MCP session's run and a
+    curator's have no live state and record no intents: None for both. Intents that could
+    not be read are None too."""
+    if is_reserved_run_id(str(run["run_id"])):
+        return _NO_LIVE
     org, ns, run_id = str(run["org"]), str(run["namespace"]), str(run["run_id"])
     stored: RunStateRow = await state_store.fetch_state(ch, org, ns, run_id) or {}
+    repo_id = str(stored.get("repo_id") or "")
     own, intents = await asyncio.gather(
         RunCaller(org).owns(str(stored.get("actor") or "")),
-        _optional("intents", _intents(ch, run, str(stored.get("repo_id") or "")), None),
+        _optional("intents", _intents(ch, run, repo_id), None),
     )
-    return _view(run, stored, (await checks).summaries), own, intents
+    visible = (
+        _VISIBLE.validate_python(
+            run_visibility.visible_for(org, ns, stored, scope=settings.run_presence_scope)
+        )
+        if own
+        else None
+    )
+    return _view(run, stored, (await checks).summaries), own, intents, visible
 
 
 async def _intents(ch: Any, run: RunLedgerRow, repo_id: str) -> list[IntentView]:

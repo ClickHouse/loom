@@ -230,6 +230,12 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # Each namespace's Postgres write stamp, only ever raised.
     "server/core/write_stamps.py": {("", "INSERT INTO", "{TABLE}"): 1},
+    # The unconfirmed markers of a clear or a direct write, and the sweep's delete.
+    "server/core/unconfirmed.py": {
+        ("", "INSERT INTO", "{TABLE}"): 1,
+        ("delete", "DELETE FROM", "{TABLE}"): 1,
+    },
+    "server/memory/store/pg_memory.py": {("_mark_sql", "INSERT INTO", "{unconfirmed.TABLE}"): 1},
     # The secret reseal over its fixed list of sealed Postgres columns.
     "server/cli/secrets.py": {("reseal_postgres", "UPDATE", "{table}"): 1},
     # Each index table, emptied when a re-embedding publishes.
@@ -292,10 +298,12 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/erasure/store/steps_principals.py": {
         ("rewrite_live_rows", "INSERT INTO", "{table}"): 1
     },
-    # A transfer's stored bundle bytes, and a deleted transfer's older versions, by its id.
+    # A transfer's stored bundle bytes, a deleted transfer's older versions, and every
+    # version of one a boot carried into a job, by its id.
     "server/identity/store/instance_transfers.py": {
         ("drop_parts", "DELETE FROM", "{PARTS}"): 1,
         ("drop_older_versions", "DELETE FROM", "{LEDGER}"): 1,
+        ("drop_transfers", "DELETE FROM", "{LEDGER}"): 1,
     },
     "server/insights/domain/analysis.py": {("entity_sql", "INSERT INTO", "{db}"): 1},
     "server/insights/domain/provider_prepared_ddl.py": {

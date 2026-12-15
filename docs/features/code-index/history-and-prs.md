@@ -24,12 +24,13 @@ incident records join in through a linked [tracker](../tracker/overview.md).
 
 The runs linked to a pull request ([runs linked to a PR](#runs-linked-to-a-pr)) come from
 clients that report commits or a pull request number to `run.progress` or `run.complete`,
-such as a CI job or an SDK run, and from a `Loom-Run:` trailer in a merged pull request's
-body or in the commit that landed it
-([the Loom-Run trailer](../runs.md#the-loom-run-trailer)). No coding plugin reports
-commits or a pull request ([client coverage](../runs.md#client-coverage)). A run is
-listed only to a reader of its namespace, and only where the code namespace read has its
-repository configured.
+such as the Claude Code and Codex plugins
+([commits and pull requests](../runs.md#commits-and-pull-requests),
+[client coverage](../runs.md#client-coverage)), a CI job or an SDK run, and from a
+`Loom-Run:` trailer in a merged pull request's body or in the commit that landed it
+([the Loom-Run trailer](../runs.md#the-loom-run-trailer)). A run is listed only to a
+reader of its namespace, and only where the code namespace read has its repository
+configured.
 
 ## The PR plane
 
@@ -187,6 +188,7 @@ no merged-date search, so the branch is matched on each PR's `base.ref` and
 | Before I open a PR: does one like it already exist?                         | `code.pr_check`                                                                          |
 | Which merged PRs could have introduced this bug?                            | `code.bisect_candidates`                                                                 |
 | Which release branches still carry the bug a fix removed?                   | `code.backport_gap` (one fix), `code.backport_gaps` (every labelled fix)                 |
+| How do two branches differ, and which others change the same code?          | `code.branch.diff` (`overlaps` for the others)                                           |
 | Which CI build first carried this commit?                                   | `code.first_build`                                                                       |
 
 Arguments are in the [operations reference](../../reference/operations.md#code).
@@ -1110,8 +1112,9 @@ file, as `memory.for_file` lists them.
 `pr_history_from` is the day of the PR history's oldest merge: the blame starts at its
 parent, so a line last changed before it names no pull request. On a release-branch
 namespace the history begins at the older of that branch's oldest backport and the trunk's
-oldest merge, the trunk's only when you can read the trunk. Loom keeps the start for ten
-minutes.
+oldest merge, the trunk's only when you can read the trunk. When your grant on the trunk
+cannot be read, the history begins at the branch's oldest backport and `degraded` names
+`identity: why_trunk_unverified`. Loom keeps the start for ten minutes.
 
 With `at_commit`, the lines are first placed at the indexed head, as `code.edit_context`
 places names: `mapped` holds `from_commit`, `to_commit`, the file's `path` at the head and
@@ -1307,6 +1310,71 @@ maintainers labelled for backport, per release branch, gaps first. The
 on, effective only with `LOOM_CODE_PR_HISTORY_ENABLED`); the op reads that table.
 `wanted_only: false` includes unlabelled fixes. Every branch namespace is authorized
 before it is read, failing closed.
+
+## Branch diff
+
+`code.branch.diff` takes `namespace`, `against` (another namespace, usually the trunk's) and
+an optional `path_prefix`, and answers what the two indexes hold differently: the files
+added, removed and changed (judged by blob), then the definitions added, removed or changed
+on those paths, from the tree-sitter symbol rows. A definition counts as changed when its
+signature, the length of its line span or its text differs (`reasons`: `signature`, `size`,
+`body`). The text is compared through the content hashes of the chunks that carry the
+definition's text, so a one-line fix inside a body is a change: a function or container
+chunk is the definition's by its first tag, and a chunk that packs several SQL test
+statements (with statement records on) is every one of those statements', since its text
+cannot say which of them changed. One that only moved down the file because lines were
+added above it is counted in `definitions_moved` and not listed. A definition no chunk
+carries (one nested in another's chunk, or a body-less declaration a container's skeleton
+lists) is compared by signature and span only; the enclosing definition carries its edit.
+
+It compares the two **indexed heads, tip to tip**, and pins both `git_head` values in the
+answer (`head`, `base`). A change already on `against` and absent from `namespace` shows as
+a removal, so `divergence` states how the heads relate: their `merge_base`, and `ahead` and
+`behind`, the commits each head has that the other lacks. A branch with `behind: 0` is up
+to date with `against`, and its removals are its own; otherwise some may be additions made
+on `against` after the fork. The divergence is read from the git mirror both namespaces
+share, never cloned or fetched for this: two git reads, each bounded at 2 s. Without that
+mirror on the serving process, with a head the mirror lacks, or when git fails or runs out
+of time, it is `unknown` with a `reason`, and the rest of the answer stands. If a head moves, repeated file or definition reads disagree, or
+the checks find an unfinished publish, `heads_stable` is false. This applies to both
+sides and to overlap rows. A deletion can retire all of a file's chunks before changing
+its file row. On a compared path, and for an overlap row on every path the diff names,
+a live file row that still records chunks over an entirely tombstoned cohort is evidence
+of that retirement. Live chunks without a
+definition tag also count, including those of a file that has settled on a constant.
+A repair at the published head can tombstone rows while `git_head` stays fixed. A
+finished heal, backfill batch, or path retirement records the identity and version
+of the tombstones it wrote. The branch diff settles those rows at that head. A retry
+that writes no tombstones leaves earlier unverified tombstones unsettled.
+
+The git checks compare captured commits with the pinned head and file blobs with its
+tree. After a history rewrite, a commit outside the pinned head's ancestry can supply
+unchanged definitions when the blob at every captured path matches the pinned tree.
+The file check includes tombstones within the request's prefix, and limits a sibling's
+check to the overlap paths. When the mirror holds the head, a tombstone scan that
+exceeds its file limit leaves `heads_stable` false. The tree check skips a missing
+mirror or a head it has yet to fetch. A tree listing that exceeds its budget sets
+`heads_stable` to false, as does a read of the branch's ignore file or `.gitattributes`
+that does not finish inside the same budget.
+The index reads use sequential consistency, and a provenance lookup that runs past
+the Git read budget leaves its `as_of` block empty and names
+`code_index: as_of_unread` in `degraded`. A true result reports
+agreement of the available checks. An older worker can publish without a cursor,
+and rows outside the checks or invisible to them can escape the fence.
+
+Both namespaces are authorized before any read, failing closed: one the caller cannot read
+refuses the call, as in every named fan-out. `overlaps: true` adds the other namespaces of
+the same repository that change a definition `namespace` changes against the same
+`against`; a candidate the caller cannot read, or that has no index yet, is skipped and
+named in `overlaps_skipped`. At most 16 readable candidates are compared; an unreadable one
+takes no slot. Each list is cut at `limit`
+(default 100, at most 500). Only the file lists (`files_added_total`, `files_removed_total`,
+`files_changed_total`) and the definition lists (`definitions_total`, and each overlap's own
+`definitions_total`) carry a total; `overlaps` and `overlaps_skipped` carry none, and
+`truncated` is true when any list, those two included, was cut. There is no continuation,
+so narrow a large answer with `path_prefix`. A side that holds more than 200,000 files under the prefix
+refuses and asks for a narrower one, and the definitions of at most the first 2,000
+differing paths are read (`definitions_complete` says when more differ).
 
 ## First build
 

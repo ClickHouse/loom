@@ -62,6 +62,9 @@ ACTIONS: dict[str, list[str]] = {
         "Change the deployment's run settings",
         "Record what a run is changing and hear of overlaps",
         "Find the runs of a pull request",
+        "Close a run with a summary, checks and commits",
+        "Fill a run's summary from a saved brief",
+        "Choose who sees a run's presence",
     ],
     "history": [
         "Read a review brief in call order",
@@ -78,6 +81,7 @@ BEFORE_ROWS: dict[str, list[str]] = {
         "Radius overlaps and `changed_on_trunk`",
         "Commits and PRs linked to merged pull requests",
         "Runs of a PR by number",
+        "Across people: overlaps with a teammate's run in a namespace you do not read",
     ],
     "history": ["Reading order of a review brief", "Why a line exists"],
 }
@@ -314,6 +318,8 @@ def test_the_sections_the_pages_link_to_exist() -> None:
         "### Client coverage",
         "### Runs of a pull request",
         "## Intents and overlaps",
+        "### Overlaps you cannot see in full",
+        "## Who sees a run",
     ):
         assert section(PAGES["runs"], heading).strip(), heading
 

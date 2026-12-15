@@ -16,7 +16,12 @@ from urllib.parse import quote
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.code.domain.index.state import SCIP_STALE_PREFIX, IndexState, StateEntry
+from server.code.domain.index.state import (
+    SCIP_STALE_PREFIX,
+    IndexState,
+    StateEntry,
+)
+from server.code.store.index.repair_evidence import capture_written_rows
 from server.code.store.index.rows import (
     _TABLE_COLS,
     VERSION_INVARIANT_COLS,
@@ -135,11 +140,13 @@ class CodeRepoBase:
 
             for target, part in twin_rows(rows).items():
                 await self._fenced_insert(target, part)
+            capture_written_rows(table, rows)
             return
         if table == "code_files" and any(_is_fenced(r) for r in rows):
             await self._insert_fenced_file_rows(rows)
             return
         await self._fenced_insert(f"loom.{table}", rows)
+        capture_written_rows(table, rows)
 
     async def _insert_fenced_file_rows(self, rows: list[dict[str, Any]]) -> None:
         """`rows` hold a live file row (`_is_fenced`): each such row is stamped, and the

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.auth.authz import row_in_scope
+from server.auth import authz
 from server.code.api.models_common import CodeDecisionRef
 from server.code.api.models_history import CodeBlameRangeInput, CodeWhyOutput, WhyPr
 from server.code.app import at_commit, run_links
@@ -96,10 +96,14 @@ async def ledger_horizon(repo: CodeRepo, org: str, target: ReadableRepository) -
     """The PR history's horizon for `target`'s namespace, None when its ledger holds no
     merge. A release-branch namespace's ledger holds its backports only, and its history
     holds the trunk's from before the cut: the oldest merge of the two ledgers counts, the
-    trunk's when the caller may read it. A store failure raises."""
+    trunk's when the caller may read it; an unread trunk grant is named in `degraded`. A
+    store failure raises."""
     ns, trunk = target.namespace, target.repository.code_namespace
     reads = [(ns, str(target.cfg.git_branch or ""))]
-    if trunk != ns and await row_in_scope(org, trunk, Role.VIEWER, hides_answer=False):
+    reach = await authz.row_reach(org, trunk, Role.VIEWER) if trunk != ns else False
+    if reach is None:
+        degradations.partial("identity", "why_trunk_unverified")
+    if reach:
         trunk_cfg = repo_for_namespace(org, trunk)
         reads.append((trunk, str(trunk_cfg.git_branch or "") if trunk_cfg else ""))
     key = (org, tuple(reads))

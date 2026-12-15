@@ -54,6 +54,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "code.backport_gaps": ("sdk_method",),
     "code.bisect_candidates": ("sdk_method",),
     "code.blame_range": ("sdk_method",),
+    "code.branch.diff": ("sdk_method",),
     "code.calibrate": (
         "sdk_method",
         "sdk_example",
@@ -397,8 +398,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "plugin_hook",
     ),
-    "entity.decide": ("sdk_method",),
-    "entity.history": ("sdk_method",),
+    "entity.decide": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "entity.history": (
+        "sdk_method",
+        "dashboard",
+    ),
     "erasure.export": (
         "sdk_method",
         "dashboard",
@@ -1488,6 +1495,8 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "question.answer": ("sdk_method",),
+    "question.ask": ("sdk_method",),
     "run.active": ("sdk_method",),
     "run.begin": (
         "sdk_method",

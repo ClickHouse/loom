@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, TypedDict, cast
 
+from server.code.domain.index.blame_range import MAX_UNMAPPED_COMMITS
 from server.code.domain.run_links import PENDING_DAYS
 from server.core.ch_writes import batched_insert_settings
 from server.core.repo_base import query_all_sliced
@@ -63,18 +64,18 @@ LINK_GROUP_COLUMNS = """pr_number, namespace, run_id,
        argMinIf(actor, version, actor != '') AS link_actor,
        argMinIf(client, version, client != '') AS link_client,
        if(minIf(presence = 'on', source != 'trailer') = 1, 'on', 'off') AS link_presence"""
-# not a setting: a call's shas and markers come first; the resolver links what is cut
+# not a setting: a call's shas and the run's markers come first; the resolver links the rest
 RUN_LINKS_LIMIT = 1000
-# not a setting: the runs docs give `run.get` the run's oldest 500 links
+# not a setting: the runs docs tell clients `run.get` reads the run's oldest 500 links
 FOR_RUN_LIMIT = 500
-# not a setting: the runs docs give the resolver 500 pending commits a repository a pass
+# not a setting: a page; the cursor carries the rest to the next pass
 PENDING_BATCH = 500
 # not a setting: a statement's pairs or PR numbers, a few hundred, have a handful of markers each
 MARKERS_LIMIT = 5000
-# not a setting: a slice's PR numbers have a handful of runs each
+# not a setting: a call's PR numbers, at most 50 a history page, have a handful of runs each
 PR_RUNS_LIMIT = 5000
-# not a setting: a blame passes a few hundred commits, and a run pushes several of them
-DIRECT_RUNS_LIMIT = 500
+# `code.why` passes a blame's unmapped commits: 25 runs a commit is room over the few each has
+DIRECT_RUNS_LIMIT = 25 * MAX_UNMAPPED_COMMITS
 # The pending scan's FINAL: every version of a key keeps its first `recorded_at`, so no key
 # spans two partitions.
 _PER_PARTITION_FINAL = {"do_not_merge_across_partitions_select_final": 1}
@@ -159,8 +160,8 @@ async def direct_for_shas(
 ) -> list[dict[str, Any]]:
     """One row per run that pushed one of `shas` straight to the trunk
     (`LINK_GROUP_COLUMNS`, `pr_number` 0). A row sums several shas of one run, so the
-    list is bound whole: a caller passes blamed commits, at most a few hundred shas, one
-    field."""
+    list is bound whole: a caller passes a blame's unmapped commits, at most
+    `MAX_UNMAPPED_COMMITS` shas, one field."""
     if not shas:
         return []
     rows = await ch.query_all(

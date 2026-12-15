@@ -1599,6 +1599,29 @@ async def _run_intent_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await run_intents.for_run(ch, ORG, "", NS, "r1")
 
 
+async def _question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The question statements: a run's open questions and its questions (the `q_run_id`
+    bloom reads), a namespace's open questions for its caller and the counts of several
+    namespaces (both by the question inboxes they own), a poll's read by the whole sort
+    key, `task.list` and `task.counts` with `for_me`, and the decision record versions a
+    served answer reads."""
+    from server.memory.store import records
+    from server.tasks.store import questions, repo
+
+    me = ["human:ana@x.io"]
+    await questions.open_for_run(ORG, NS, "r1", limit=6, ch=ch)
+    await questions.for_run(ORG, NS, "r1", ch=ch)
+    await questions.open_for_namespace(ORG, NS, me, limit=1001, ch=ch)
+    await questions.question_counts(ORG, [NS, "team"], me, ch=ch)
+    task_id = "00000000-0000-4000-8000-000000000001"
+    await repo.fetch_task(ORG, task_id, inbox=f"questions-{NS}", ch=ch)
+    await repo.list_tasks(ORG, inbox=f"questions-{NS}", for_me=me, ch=ch)
+    await repo.inbox_counts(ORG, namespace=NS, me=me, ch=ch)
+    await records.decision_record_versions(
+        ORG, NS, [("decision:k", "00000000-0000-4000-8000-000000000002")], ch=ch
+    )
+
+
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads that leave a curator pass's row out and that no other drive reaches:
     run.list's ungraded page and its count (a filled input takes the first value of
@@ -2216,12 +2239,15 @@ async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _discussion_turn_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The turn-map reads by key: the maps of several revisions with their turns and with
-    the header columns only (`knowledge.get` without include_turns), then whether any
-    version of a map is stored at one key (`knowledge.move`'s whole-copy branch)."""
+    the header columns only (`knowledge.get` without include_turns), a search page's 50
+    cited revisions across namespaces, then whether any version of a map is stored at one
+    key (`knowledge.move`'s whole-copy branch)."""
     from server.knowledge.store import discussion_turns as store
 
     keys = [(NS, "doc://a", 3), (NS, "doc://b", 1)]
     await store.turn_maps_many(ORG, keys, ch=ch)
+    page = [(f"{NS}-{i % 3}", f"doc://{i}", i + 1) for i in range(50)]
+    await store.turn_maps_many(ORG, page, ch=ch)
     await store.turn_maps_many(ORG, keys, with_turns=False, ch=ch)
     await store.has_turn_map(ORG, NS, "doc://a", 3, ch=ch)
 
@@ -2943,6 +2969,7 @@ def cases() -> list[Case]:
     out.append(Case("run_state.reads", "server.tasks.store.run_state", _run_state_reads, {}))
     out.append(Case("run_checks.reads", "server.tasks.store.run_checks", _run_check_reads, {}))
     out.append(Case("run_intents.reads", "server.tasks.store.run_intents", _run_intent_reads, {}))
+    out.append(Case("questions.reads", "server.tasks.store.questions", _question_reads, {}))
     out.append(
         Case(
             "user_corrections.reads",

@@ -3,7 +3,7 @@
 search and its reader block, the loom_search text and its repository decisions,
 context.pack's memories and decisions, memory.stack and memory.for_file once the memory
 it rests on is revised, superseded, deleted or expired after it was written, and only
-then; writing the edge again settles it.
+then; writing the edge again, or verifying the memory, settles it.
 
 Handlers run in-process; skips without LOOM_CH_HOST (house rule).
 """
@@ -60,6 +60,18 @@ async def _link(namespace: str, from_key: str, to_key: str, relation: str = "dep
         )
     )
     assert out.linked
+
+
+async def _verify(namespace: str, key: str = DECISION) -> None:
+    from server.memory.api.models_crud import MemoryVerifyInput
+    from server.memory.app.verify import handle_memory_verify
+
+    out = await handle_memory_verify(
+        MemoryVerifyInput(
+            org=ORG, namespace=namespace, agent=AGENT, memory_key=key, actor="process:you"
+        )
+    )
+    assert out.found and out.changed
 
 
 async def _get(namespace: str, key: str = DECISION) -> dict[str, Any]:
@@ -124,6 +136,21 @@ async def test_a_change_in_the_second_of_the_edge_counts_as_seen(ns: str) -> Non
     await _link(ns, DECISION, ASSUMPTION)
     await _set(ns, ASSUMPTION, "Billing moved to advisory locks.")
     assert "upstream_changes" not in await _get(ns)
+
+
+async def test_a_verify_in_the_second_of_the_change_settles_it(ns: str) -> None:
+    """`verified_at` keeps whole seconds: a verify in the second of an upstream change
+    settles the note, and a change in a later second raises it again."""
+    await _rested(ns)
+    await asyncio.sleep(1 - time.time() % 1 + 0.01)  # the start of a second
+    await _set(ns, ASSUMPTION, "Billing moved to Postgres advisory locks for ledger writes.")
+    assert [c["change"] for c in (await _get(ns))["upstream_changes"]] == ["revised"]
+    await _verify(ns)
+    settled = await _get(ns)
+    assert "upstream_changes" not in settled and not settled.get("degraded")
+    await asyncio.sleep(1 - time.time() % 1 + 0.01)
+    await _set(ns, ASSUMPTION, "Billing moved to Postgres table locks for ledger writes.")
+    assert [c["change"] for c in (await _get(ns))["upstream_changes"]] == ["revised"]
 
 
 async def test_a_superseded_and_a_deleted_upstream(ns: str) -> None:
