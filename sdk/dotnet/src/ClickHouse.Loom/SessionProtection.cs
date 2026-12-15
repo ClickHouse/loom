@@ -57,7 +57,8 @@ public sealed class SessionProtectionUnavailableException : Exception
 
 /// <summary>
 /// A call of a <see cref="LoomClient.WithAutomaticCapture"/> client was not sent: the store does
-/// not read <see cref="SessionProtectionState.Clean"/>.
+/// not read <see cref="SessionProtectionState.Clean"/>, the store could not be read, or the client
+/// or a copy of it marked the store or withheld an answer before, whatever the store reads then.
 /// </summary>
 public sealed class AutomaticCaptureSuppressedException : Exception
 {
@@ -78,6 +79,24 @@ internal sealed class SessionProtectionLatch
     internal SessionProtectionLatch(ISessionProtectionStore store) => _store = store;
 
     /// <summary>
+    /// A task the client waits for no longer than the call's deadline. The task runs on by itself
+    /// after the wait ends, and a fault in it is read here, so it is never an unobserved exception.
+    /// </summary>
+    internal static T Watched<T>(T task)
+        where T : Task
+    {
+        if (!task.IsCompleted)
+        {
+            _ = task.ContinueWith(
+                static late => _ = late.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+        return task;
+    }
+
+    /// <summary>
     /// Whether an automatic send is refused. A store that reads anything but clean, or that cannot
     /// be read, latches; the store is not read again after that.
     /// </summary>
@@ -89,7 +108,7 @@ internal sealed class SessionProtectionLatch
         }
         try
         {
-            if (await _store.ReadAsync().WaitAsync(deadline).ConfigureAwait(false) != SessionProtectionState.Clean)
+            if (await Watched(_store.ReadAsync()).WaitAsync(deadline).ConfigureAwait(false) != SessionProtectionState.Clean)
             {
                 _tainted = true;
             }
@@ -117,8 +136,8 @@ internal sealed class SessionProtectionLatch
         SessionProtectionState state;
         try
         {
-            await _store.MarkAsync().WaitAsync(deadline).ConfigureAwait(false);
-            state = await _store.ReadAsync().WaitAsync(deadline).ConfigureAwait(false);
+            await Watched(_store.MarkAsync()).WaitAsync(deadline).ConfigureAwait(false);
+            state = await Watched(_store.ReadAsync()).WaitAsync(deadline).ConfigureAwait(false);
         }
         catch (Exception)
         {

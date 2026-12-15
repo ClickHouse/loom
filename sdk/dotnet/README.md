@@ -93,10 +93,12 @@ never answers `Clean` for a state it did not find. `MarkAsync` completes only af
 state is durably stored and succeeds on a state that is already protected: the client calls it
 for every flagged answer and for every answer it cannot check.
 
-A store over a table of the application; `IConversationTable` stands for the application's own
-data access:
+A store over a table of the application, as a class in a file of its own; `IConversationTable`
+stands for the application's own data access:
 
 ```csharp
+using ClickHouse.Loom;
+
 sealed class ConversationStore(IConversationTable table, string conversationId) : ISessionProtectionStore
 {
     public async Task<SessionProtectionState> ReadAsync()
@@ -109,7 +111,12 @@ sealed class ConversationStore(IConversationTable table, string conversationId) 
     // Completes after the update is committed.
     public Task MarkAsync() => table.SetProtectedAsync(conversationId);
 }
+```
 
+The client of one conversation, built with that store and the declaration; `table` is the
+application's `IConversationTable` and `conversationId` names the conversation:
+
+```csharp
 using var loom = new LoomClient(new LoomClientOptions
 {
     BaseUrl = "http://localhost:7777",
@@ -129,11 +136,16 @@ With a store:
   object, one that is not UTF-8 or starts with a byte order mark, one whose arrays and objects
   nest more than 512 deep, one that did not arrive whole, and an answer that is not HTTP. A number
   of any length is read, and an unpaired surrogate escape is read as U+FFFD.
+- An `HttpClient` passed to the constructor keeps its `MaxResponseContentBufferSize`: an answer
+  over that limit is withheld and marks the store.
 - What the application sends on its own (a framework callback, a scheduled job, a hook) goes
-  through `loom.WithAutomaticCapture()`. Once the store reads anything but `Clean`, every call of
-  that client throws `AutomaticCaptureSuppressedException` and sends nothing. Calls of the plain
-  client go on.
-- The client waits for the store no longer than the call's `Timeout`.
+  through `loom.WithAutomaticCapture()`. Every call of that client throws
+  `AutomaticCaptureSuppressedException` and sends nothing in three cases: the store reads
+  anything but `Clean`; the store cannot be read; this client or a copy of it marked the store or
+  withheld an answer before, whatever the store reads then. Calls of the plain client go on.
+- The client waits for the store no longer than the call's `Timeout`. A call of the automatic
+  client whose store read outlasts it throws `LoomException` with code `TIMEOUT` and sends
+  nothing, and the next call reads the store again.
 
 A withheld answer throws `SessionProtectionUnavailableException`. It and
 `AutomaticCaptureSuppressedException` are not `LoomException` and carry no text of an answer. With
@@ -142,7 +154,9 @@ a store, a call cancelled or timed out after its answer began to arrive throws
 
 ## Errors
 
-A non-2xx answer throws `LoomException`. Match on `Code` (`NOT_FOUND`, `RATE_LIMITED`, …), not
+A non-2xx answer throws `LoomException`; with a store, one the client cannot check throws
+`SessionProtectionUnavailableException` and marks the store
+([session protection](#session-protection)). Match on `Code` (`NOT_FOUND`, `RATE_LIMITED`, …), not
 on the message. `Category` says whose move it is (`input`, `auth`, `capacity`, `dependency`,
 `configuration`, `internal`) and `Retryable` whether resending can succeed later, after
 `RetryAfterSeconds` when set. When the body names neither, both follow the HTTP status, as
@@ -165,7 +179,9 @@ catch (LoomException e) when (e.Code == "RATE_LIMITED")
 ## Redirects
 
 The `HttpClient` the client creates does not follow redirects: a 3xx answer throws a
-`LoomException`, so a memory write is never sent on to another address. An `HttpClient` you pass
+`LoomException`, so a memory write is never sent on to another address. With a store, a 3xx
+answer the client cannot check throws `SessionProtectionUnavailableException` and marks the store
+([session protection](#session-protection)). An `HttpClient` you pass
 to the constructor keeps its own settings. .NET's default handler follows a 307 or 308 and sends
 the body again; set `AllowAutoRedirect = false` on its handler for the same behavior.
 

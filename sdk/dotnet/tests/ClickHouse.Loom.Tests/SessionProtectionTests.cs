@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -132,6 +133,61 @@ public class SessionProtectionTests
     }
 
     [Fact]
+    public async Task AMirroredAnswerIsWithheldWhenTheConfirmingReadThrows()
+    {
+        var store = new RecordingStore { ReadFails = new IOException("private words of the store") };
+        _stub.Answer(200, Mirrored);
+        var e = await Assert.ThrowsAsync<SessionProtectionUnavailableException>(() => Client(store).GetAsync("k"));
+
+        CarriesNothing(e);
+        Assert.Equal(1, store.Marks);
+        Assert.Equal(1, store.Reads);
+    }
+
+    [Fact]
+    public async Task EveryMirroredAnswerAsksTheStoreAgain()
+    {
+        var store = new RecordingStore();
+        var client = Client(store);
+        _stub.Answer(200, Mirrored);
+        Assert.True((await client.GetAsync("k")).Found);
+        Assert.True((await client.GetAsync("k")).Found);
+
+        // Nothing is remembered as confirmed: each answer is marked and read back.
+        Assert.Equal(2, store.Marks);
+        Assert.Equal(2, store.Reads);
+    }
+
+    // A store method that is not async: it throws before it returns a task, or returns none.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStoreMethodThatGivesNoTaskIsNeverClean(bool returnsNull)
+    {
+        var store = new NoTaskStore(returnsNull);
+        await Assert.ThrowsAsync<AutomaticCaptureSuppressedException>(() => Client(store).WithAutomaticCapture().SetAsync("k", "v"));
+        Assert.Empty(_stub.Seen);
+        Assert.Equal(1, store.Reads);
+
+        _stub.Answer(200, Mirrored);
+        var e = await Assert.ThrowsAsync<SessionProtectionUnavailableException>(() => Client(store).GetAsync("k"));
+        CarriesNothing(e);
+        Assert.Equal(1, store.Marks);
+    }
+
+    [Fact]
+    public async Task APastTimeAnswerIsCheckedBeforeItsCoverageIsLookedAt()
+    {
+        var store = new RecordingStore();
+        _stub.Answer(200, Mirrored);
+        var e = await Assert.ThrowsAsync<LoomException>(() => Client(store).GetAsync("k", DateTimeOffset.UnixEpoch, null));
+
+        Assert.Equal(LoomClient.PastTimeNotAnswered, e.Code);
+        Assert.Equal(1, store.Marks);
+        Assert.Equal(SessionProtectionState.Protected, store.State);
+    }
+
+    [Fact]
     public async Task AMirroredRefusalMarksTheStore()
     {
         var store = new RecordingStore();
@@ -181,6 +237,76 @@ public class SessionProtectionTests
         Assert.Equal(1, store.Marks);
         Assert.Equal(SessionProtectionState.Protected, store.State);
         Assert.Single(server.Requests);
+    }
+
+    // A line that is not HTTP and surfaces inside the exception of a call that ends: under the
+    // client's Timeout and under the caller's cancellation, from a handler of the application and
+    // from the runtime's own, whose connection hands the line over as the call ends.
+    [Theory(Timeout = 10_000)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AnAnswerThatIsNotHttpAsTheCallEndsIsWithheldAndMarksTheStore(bool runtimeHandler, bool callerCancels)
+    {
+        var store = new RecordingStore();
+        var began = Gate();
+        HttpMessageHandler handler = runtimeHandler
+            ? new SocketsHttpHandler { ConnectCallback = (_, _) => new ValueTask<Stream>(new LineOnceClosed(began)) }
+            : new NotHttpOnceCancelled(began);
+        using var client = new LoomClient(
+            Protection.Options(store, timeout: callerCancels ? null : TimeSpan.FromMilliseconds(200)),
+            new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan });
+        using var cancel = new CancellationTokenSource();
+
+        var call = client.GetAsync("k", cancellationToken: cancel.Token);
+        await began.Task;
+        if (callerCancels)
+        {
+            cancel.Cancel();
+        }
+        var e = await Assert.ThrowsAsync<SessionProtectionUnavailableException>(() => call);
+
+        CarriesNothing(e);
+        Assert.Equal(1, store.Marks);
+        Assert.Equal(SessionProtectionState.Protected, store.State);
+    }
+
+    // A passed-in HttpClient whose buffer holds 32 bytes, and a body of more, with and without a declared length.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnAnswerOverTheLimitOfTheApplicationsHttpClientIsWithheldAndMarksTheStore(bool chunked)
+    {
+        const string body = """{"found":true,"value":"private words past the limit"}""";
+        var store = new RecordingStore();
+        using var server = new RawServer(chunked
+            ? $"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{body.Length:x}\r\n{body}\r\n0\r\n\r\n"
+            : $"HTTP/1.1 200 OK\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n{body}");
+        using var http = new HttpClient(new SocketsHttpHandler()) { MaxResponseContentBufferSize = 32 };
+        using var client = new LoomClient(Protection.Options(store, baseUrl: server.Url), http);
+        var e = await Assert.ThrowsAsync<SessionProtectionUnavailableException>(() => client.GetAsync("k"));
+
+        CarriesNothing(e);
+        Assert.Equal(1, store.Marks);
+        Assert.Equal(SessionProtectionState.Protected, store.State);
+        Assert.Single(server.Requests);
+    }
+
+    [Fact]
+    public async Task AnAnswerUnderTheLimitOfTheApplicationsHttpClientIsRead()
+    {
+        const string body = """{"found":true,"value":"v"}""";
+        var store = new RecordingStore();
+        using var server = new RawServer($"HTTP/1.1 200 OK\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n{body}");
+        using var http = new HttpClient(new SocketsHttpHandler()) { MaxResponseContentBufferSize = 32 };
+        using var client = new LoomClient(Protection.Options(store, baseUrl: server.Url), http);
+        var r = await client.GetAsync("k");
+
+        Assert.True(r.Found);
+        Assert.Equal("v", r.Value!.Value.GetString());
+        Assert.Equal(0, store.Reads);
+        Assert.Equal(0, store.Marks);
     }
 
     [Fact(Timeout = 10_000)]
@@ -253,14 +379,41 @@ public class SessionProtectionTests
         Assert.Equal(0, store.Marks);
     }
 
-    [Fact]
-    public async Task AnEmpty204MarksNothing()
+    // The handler never answers: the call ends at its Timeout, then at the caller's cancellation.
+    [Fact(Timeout = 10_000)]
+    public async Task ACallThatEndsBeforeItsHeadWithAStoreIsTheErrorItWas()
+    {
+        _stub.Hang = true;
+        var store = new RecordingStore();
+        LoomClient Timed(ISessionProtectionStore? with) => new(
+            Protection.Options(with, timeout: TimeSpan.FromMilliseconds(200)),
+            new HttpClient(_stub) { Timeout = Timeout.InfiniteTimeSpan });
+
+        var without = await Assert.ThrowsAsync<LoomException>(() => Timed(null).GetAsync("k"));
+        var e = await Assert.ThrowsAsync<LoomException>(() => Timed(store).GetAsync("k"));
+        Assert.Equal("TIMEOUT", e.Code);
+        Assert.Equal(0, e.Status);
+        Assert.Equal((without.Code, without.Status, without.Message), (e.Code, e.Status, e.Message));
+        Assert.Equal(without.InnerException?.GetType(), e.InnerException?.GetType());
+
+        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Client(store).GetAsync("k", cancellationToken: cancel.Token));
+
+        Assert.Equal(0, store.Reads);
+        Assert.Equal(0, store.Marks);
+    }
+
+    [Theory]
+    [InlineData(204, "BAD_RESPONSE")]
+    [InlineData(304, "")]
+    public async Task AnEmpty204Or304MarksNothing(int status, string code)
     {
         var store = new RecordingStore();
-        _stub.Answer(204, "");
+        _stub.Answer(status, "");
         var e = await Assert.ThrowsAsync<LoomException>(() => Client(store).GetAsync("k"));
 
-        Assert.Equal("BAD_RESPONSE", e.Code);
+        Assert.Equal(code, e.Code);
+        Assert.Equal(status, e.Status);
         Assert.Equal(0, store.Reads);
         Assert.Equal(0, store.Marks);
     }
@@ -298,6 +451,8 @@ public class SessionProtectionTests
     [Theory]
     [InlineData("""{"found":true,"value":"a\ud800b"}""", "a\uFFFDb")]
     [InlineData("""{"found":true,"value":"\ud83d\ude00"}""", "\U0001F600")]
+    [InlineData("""{"found":true,"value":"A\ud83d\ude00"}""", "A\U0001F600")]
+    [InlineData("""{"found":true,"value":"A\uDBFFB"}""", "A\ufffdB")]
     [InlineData("""{"found":true,"value":"\\ud800"}""", "\\ud800")]
     public async Task TheCallerGetsTheTextTheCheckRead(string body, string value)
     {
@@ -484,6 +639,106 @@ public class SessionProtectionTests
         Assert.Single(_stub.Seen);
     }
 
+    [Fact(Timeout = 10_000)]
+    public async Task AMarkThatOutlastsItsCallStillLands()
+    {
+        var gate = Gate();
+        var store = new RecordingStore { MarkGate = gate };
+        _stub.Answer(200, Mirrored);
+        var client = new LoomClient(
+            Protection.Options(store, timeout: TimeSpan.FromMilliseconds(300)),
+            new HttpClient(_stub) { Timeout = Timeout.InfiniteTimeSpan });
+        await Assert.ThrowsAsync<SessionProtectionUnavailableException>(() => client.GetAsync("k"));
+        Assert.Equal(SessionProtectionState.Clean, store.State);
+
+        // The client stopped waiting; the store's own task goes on and stores the state.
+        gate.SetResult();
+        await store.MarkEnded.Task;
+        Assert.Equal(SessionProtectionState.Protected, store.State);
+    }
+
+    // The four waits the client ends at the call's deadline: the store's read before an automatic
+    // call, its mark, its read after a mark, and the body of an answer. Each task faults after
+    // its call ended.
+    [Theory(Timeout = 30_000)]
+    [InlineData("read")]
+    [InlineData("mark")]
+    [InlineData("confirm")]
+    [InlineData("body")]
+    public async Task ATaskThatFaultsAfterItsCallEndedIsNotLeftUnobserved(string slow)
+    {
+        var late = new LateFault();
+        var control = new LateFault();
+        var unobserved = new ConcurrentBag<Guid>();
+        void Record(object? sender, UnobservedTaskExceptionEventArgs args)
+        {
+            foreach (var id in LateFault.Ids(args.Exception))
+            {
+                unobserved.Add(id);
+            }
+        }
+
+        TaskScheduler.UnobservedTaskException += Record;
+        try
+        {
+            await EndsBeforeItsTaskAsync(slow, late);
+            late.Fault();
+            // A task nothing reads: a collection that finalizes abandoned tasks reports it.
+            control.Fault();
+            for (var pass = 0; pass < 20 && !unobserved.Contains(control.Id); pass++)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+
+            Assert.Contains(control.Id, unobserved);
+            Assert.DoesNotContain(late.Id, unobserved);
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= Record;
+        }
+    }
+
+    // One call that ends while the task named by slow is still running: at its Timeout, or, for
+    // the read before an automatic call, at the caller's cancellation.
+    private async Task EndsBeforeItsTaskAsync(string slow, LateFault late)
+    {
+        var options = Protection.Options(new SlowStore(slow, late), timeout: slow == "read" ? null : TimeSpan.FromMilliseconds(200));
+        _stub.Answer(200, Mirrored);
+        HttpMessageHandler handler = slow == "body" ? new Head(new SlowContent(late)) : _stub;
+        var client = new LoomClient(options, new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan });
+        if (slow != "read")
+        {
+            await Assert.ThrowsAsync<SessionProtectionUnavailableException>(() => client.GetAsync("k"));
+            return;
+        }
+        // The exception of a read that was cut short names the wait it ended, and that wait holds
+        // the store's task. The call is made and cancelled on a thread of its own, so nothing
+        // holds the exception, or the task, once that thread has ended.
+        string? ended = null;
+        var thread = new Thread(() =>
+        {
+            using var cancel = new CancellationTokenSource();
+            var call = client.WithAutomaticCapture().SetAsync("k", "v", cancellationToken: cancel.Token);
+            cancel.Cancel();
+            try
+            {
+                call.GetAwaiter().GetResult();
+                ended = "answered";
+            }
+            catch (Exception e)
+            {
+                // The kind only: the exception itself is not kept.
+                ended = e is OperationCanceledException ? "cancelled" : e.GetType().Name;
+            }
+        });
+        thread.Start();
+        thread.Join();
+        Assert.Equal("cancelled", ended);
+        Assert.Empty(_stub.Seen);
+    }
+
     [Fact(Timeout = 30_000)]
     public async Task ConcurrentCallsWithOneMirroredAnswerStopEveryLaterCapture()
     {
@@ -548,6 +803,9 @@ internal sealed class RecordingStore(SessionProtectionState state = SessionProte
 
     public TaskCompletionSource MarkBegan { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    /// <summary>Completes when a mark has stored its state.</summary>
+    public TaskCompletionSource MarkEnded { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     public async Task<SessionProtectionState> ReadAsync()
     {
         Interlocked.Increment(ref _reads);
@@ -575,7 +833,169 @@ internal sealed class RecordingStore(SessionProtectionState state = SessionProte
         {
             Volatile.Write(ref _state, (int)SessionProtectionState.Protected);
         }
+        MarkEnded.TrySetResult();
     }
+}
+
+/// <summary>A store whose methods are not async: each throws before it returns a task, or returns none.</summary>
+internal sealed class NoTaskStore(bool returnsNull) : ISessionProtectionStore
+{
+    private int _reads;
+    private int _marks;
+
+    public int Reads => Volatile.Read(ref _reads);
+
+    public int Marks => Volatile.Read(ref _marks);
+
+    public Task<SessionProtectionState> ReadAsync()
+    {
+        Interlocked.Increment(ref _reads);
+        return returnsNull ? null! : throw new IOException("private words of the store");
+    }
+
+    public Task MarkAsync()
+    {
+        Interlocked.Increment(ref _marks);
+        return returnsNull ? null! : throw new IOException("private words of the store");
+    }
+}
+
+/// <summary>A task that is still running when its call ends, and faults when the test says so.</summary>
+internal sealed class LateFault
+{
+    // Completed in line, and dropped as it faults, so nothing but the client could still hold the task.
+    private TaskCompletionSource<SessionProtectionState>? _pending = new();
+
+    public Guid Id { get; } = Guid.NewGuid();
+
+    public Task<SessionProtectionState> Task => _pending!.Task;
+
+    public void Fault() => Interlocked.Exchange(ref _pending, null)!.SetException(new LateFaultException(Id));
+
+    /// <summary>The late faults an exception holds, at any depth.</summary>
+    public static IEnumerable<Guid> Ids(Exception? e)
+    {
+        for (; e is not null; e = e.InnerException)
+        {
+            if (e is LateFaultException fault)
+            {
+                yield return fault.Id;
+            }
+            if (e is AggregateException several)
+            {
+                foreach (var id in several.InnerExceptions.SelectMany(Ids))
+                {
+                    yield return id;
+                }
+                yield break;
+            }
+        }
+    }
+
+    private sealed class LateFaultException(Guid id) : Exception("the task faulted after its call ended")
+    {
+        public Guid Id { get; } = id;
+    }
+}
+
+/// <summary>A store one of whose tasks is a <see cref="LateFault"/>: its read, its mark, or its read after a mark.</summary>
+internal sealed class SlowStore(string slow, LateFault late) : ISessionProtectionStore
+{
+    public Task<SessionProtectionState> ReadAsync() =>
+        slow is "read" or "confirm" ? late.Task : Task.FromResult(SessionProtectionState.Clean);
+
+    public Task MarkAsync() => slow == "mark" ? late.Task : Task.CompletedTask;
+}
+
+/// <summary>A body whose read is a <see cref="LateFault"/>.</summary>
+internal sealed class SlowContent(LateFault late) : HttpContent
+{
+    protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) => late.Task;
+
+    protected override bool TryComputeLength(out long length)
+    {
+        length = 0;
+        return false;
+    }
+}
+
+/// <summary>A transport that answers the head of a 200 at once, with the body given.</summary>
+internal sealed class Head(HttpContent body) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = body });
+}
+
+/// <summary>
+/// A transport that waits until its call is cancelled and then fails as a cancelled call whose
+/// cause is an answer that is not HTTP.
+/// </summary>
+internal sealed class NotHttpOnceCancelled(TaskCompletionSource began) : HttpMessageHandler
+{
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = cancellationToken.Register(() => cancelled.TrySetResult());
+        began.TrySetResult();
+        await cancelled.Task;
+        const string text = "Received an invalid status line: 'private words'";
+        throw new TaskCanceledException(text, new HttpRequestException(HttpRequestError.InvalidResponse, text));
+    }
+}
+
+/// <summary>
+/// A connection that hands over a line that is not HTTP once it is closed. The runtime's handler
+/// closes the connection of a call that is cancelled.
+/// </summary>
+internal sealed class LineOnceClosed(TaskCompletionSource began) : Stream
+{
+    private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _sent;
+
+    public override bool CanRead => true;
+
+    public override bool CanSeek => false;
+
+    public override bool CanWrite => true;
+
+    public override long Length => throw new NotSupportedException();
+
+    public override long Position
+    {
+        get => throw new NotSupportedException();
+        set => throw new NotSupportedException();
+    }
+
+    public override void Flush()
+    {
+    }
+
+    public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    public override void Write(byte[] buffer, int offset, int count)
+    {
+    }
+
+    public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        began.TrySetResult();
+        await _closed.Task;
+        if (Interlocked.Exchange(ref _sent, 1) == 1)
+        {
+            return 0;
+        }
+        return Encoding.ASCII.GetBytes("private words from the peer\r\n\r\n", buffer.Span);
+    }
+
+    protected override void Dispose(bool disposing) => _closed.TrySetResult();
 }
 
 /// <summary>A transport whose answer's head arrives and whose body never does.</summary>

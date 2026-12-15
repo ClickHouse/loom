@@ -13,7 +13,9 @@ namespace ClickHouse.Loom;
 /// <remarks>
 /// Every op is <c>POST {BaseUrl}/v1/{op}</c> with a JSON body and, when a token is set,
 /// <c>Authorization: Bearer {token}</c>. The identity (org, namespace, agent) is bound once and
-/// stamped on every call. A non-2xx answer throws <see cref="LoomException"/>. Any other op is
+/// stamped on every call. A non-2xx answer throws <see cref="LoomException"/>; with a
+/// <see cref="LoomClientOptions.SessionProtection"/> store, an answer the client cannot check
+/// throws <see cref="SessionProtectionUnavailableException"/> and marks the store. Any other op is
 /// reached through <see cref="CallAsync"/>.
 /// </remarks>
 public sealed class LoomClient : IDisposable
@@ -84,8 +86,10 @@ public sealed class LoomClient : IDisposable
 
     /// <param name="options">The server, the token and the identity.</param>
     /// <param name="httpClient">
-    /// A preconfigured client (proxy, TLS, handler); its own redirect setting applies. Without one,
-    /// the client makes its own, which does not follow redirects.
+    /// A preconfigured client (proxy, TLS, handler); its own redirect setting and its
+    /// <see cref="HttpClient.MaxResponseContentBufferSize"/> apply, with a store too, where an answer
+    /// over that limit is withheld. Without one, the client makes its own, which does not follow
+    /// redirects.
     /// </param>
     public LoomClient(LoomClientOptions options, HttpClient? httpClient = null)
     {
@@ -148,14 +152,18 @@ public sealed class LoomClient : IDisposable
 
     /// <summary>
     /// A client for what the application sends on its own (a framework callback, a scheduled job, a
-    /// hook), not what an agent chose. Once the store reads anything but
-    /// <see cref="SessionProtectionState.Clean"/>, each of its calls throws
-    /// <see cref="AutomaticCaptureSuppressedException"/> and sends nothing.
+    /// hook), not what an agent chose. Each of its calls throws
+    /// <see cref="AutomaticCaptureSuppressedException"/> and sends nothing when the store reads
+    /// anything but <see cref="SessionProtectionState.Clean"/>, when the store cannot be read, and
+    /// after this client or a copy of it marked the store or withheld an answer, whatever the store
+    /// reads then.
     /// </summary>
     /// <remarks>
-    /// The returned client shares this client's <see cref="HttpClient"/>, settings, run label,
-    /// declaration and store, and does not own the <see cref="HttpClient"/>. A client without a
-    /// <see cref="LoomClientOptions.SessionProtection"/> store throws
+    /// A store read that outlasts <see cref="LoomClientOptions.Timeout"/> throws
+    /// <see cref="LoomException"/> with code <c>TIMEOUT</c>, sends nothing, and the next call reads
+    /// the store again. The returned client shares this client's <see cref="HttpClient"/>, settings,
+    /// run label, declaration and store, and does not own the <see cref="HttpClient"/>. A client
+    /// without a <see cref="LoomClientOptions.SessionProtection"/> store throws
     /// <see cref="InvalidOperationException"/>: nothing could say that the session is clean.
     /// </remarks>
     public LoomClient WithAutomaticCapture() => _protection is null
@@ -339,6 +347,11 @@ public sealed class LoomClient : IDisposable
             {
                 try
                 {
+                    // The body is read after the head, so the HttpClient's limit is applied here: a
+                    // body over it fails the read. The load takes no token, so the wait ends at the
+                    // deadline and the response's disposal ends the load.
+                    await SessionProtectionLatch.Watched(response.Content.LoadIntoBufferAsync(_http.MaxResponseContentBufferSize))
+                        .WaitAsync(deadline.Token).ConfigureAwait(false);
                     // The bytes as they came: the check decodes them itself.
                     bytes = await response.Content.ReadAsByteArrayAsync(deadline.Token).ConfigureAwait(false);
                 }
@@ -353,10 +366,10 @@ public sealed class LoomClient : IDisposable
             requestIdEchoed = response.Headers.TryGetValues("X-Request-Id", out var ids) ? ids.First() : requestId;
             retryAfter = response.Headers.RetryAfter?.Delta?.TotalSeconds;
         }
-        catch (HttpRequestException e) when (_protection is not null && e.HttpRequestError == HttpRequestError.InvalidResponse)
+        catch (Exception e) when (_protection is not null && NotHttp(e))
         {
             // An answer that is not HTTP cannot be checked: it is withheld, and the exception, which
-            // quotes the line received, stays here.
+            // quotes the line received, stays here, also when a timeout or a cancellation wraps it.
             await _protection.MarkAsync(deadline.Token).ConfigureAwait(false);
             throw new SessionProtectionUnavailableException();
         }
@@ -417,6 +430,20 @@ public sealed class LoomClient : IDisposable
 
     private static string Instant(DateTimeOffset at) =>
         at.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'", CultureInfo.InvariantCulture);
+
+    // Whether an exception, or one it wraps at any depth, says that the answer is not HTTP.
+    private static bool NotHttp(Exception? e)
+    {
+        for (; e is not null; e = e.InnerException)
+        {
+            if (e is HttpRequestException { HttpRequestError: HttpRequestError.InvalidResponse }
+                || (e is AggregateException several && several.InnerExceptions.Any(NotHttp)))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     private static LoomException NoAnswer(string op, string code, string message, string requestId, Exception inner) =>
         new(op, 0, code, $"{op}: {message}", "dependency", true, null, requestId, null, inner);
