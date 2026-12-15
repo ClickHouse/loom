@@ -96,7 +96,7 @@ async def handle_verify(input: OrgDomainVerifyInput) -> OrgDomainVerifyOutput:
     try:
         published = await hosts.txt_records(TXT_PREFIX + domain, timeout_s=DNS_TIMEOUT_S)
     except hosts.DnsError as e:  # a lookup the admin retries
-        log.info("org.domain.verify: the TXT lookup of %s failed: %r", domain, e)
+        log.info("org.domain.verify: the TXT lookup of %s failed: %r", domain, e.__cause__ or e)
         raise BackendUnavailableError(
             f"the TXT record at {TXT_PREFIX}{domain} could not be read; try again",
             operation="org.domain.verify",

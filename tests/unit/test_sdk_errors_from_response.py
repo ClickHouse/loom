@@ -155,6 +155,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "ORDER_RECENT_NEEDS_LEXICAL": ValidationError,
     "ORDER_RECENT_NO_RERANK": ValidationError,
     "ORDER_RECENT_NEEDS_A_WORD": ValidationError,
+    "GLOSSARY_NEEDS_LEXICAL": ValidationError,
+    "GLOSSARY_ORDER_RECENT": ValidationError,
     "TOO_MANY_TOKENS": ValidationError,  # a 422 a knowledge.search with `match: "all"` gets
     # the 422s the cursor of a knowledge.search ordered by date is refused with
     "CURSOR_INVALID": ValidationError,
@@ -169,6 +171,9 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "UNKNOWN_BRANCH": NotFound,  # a 404 with no SDK class: mapped by status
     "PRECONDITION_FAILED": PreconditionFailed,
     "LOCKED": Locked,
+    # Document drafts: two 409s the SDK maps by code, told apart by `.code`.
+    "DRAFT_LIMIT": PreconditionFailed,
+    "DRAFT_OUTDATED": PreconditionFailed,
     "LEGAL_HOLD": Locked,  # a 423 with no SDK class: mapped by status
     "HOLDS_UNREADABLE": BackendUnavailable,  # a 503 with no SDK class: mapped by status
     "GRANT_WOULD_DOWNGRADE": PreconditionFailed,
@@ -204,6 +209,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "RUN_CHECKS_LIMIT": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "RUN_NOT_YOURS": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "RUN_REQUIRED": ValidationError,  # a 422 with no SDK class: mapped by status
+    "ONE_REPO_REQUIRED": ValidationError,  # a 422 with no SDK class: mapped by status
     "DEFINITION_CEILING": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "DEFINITION_NAME_TAKEN": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "DEFINITION_PROMOTION_REFUSED": ValidationError,  # a 422 with no SDK class

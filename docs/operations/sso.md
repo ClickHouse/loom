@@ -174,7 +174,8 @@ For a person with no account:
 - A JIT account's namespace is `u-<name>-<8 hex>`, named from the email.
   With JIT on, nobody else can create one. A name someone made before JIT
   was turned on stays theirs, and the person gets the next free one
-  (`-2`, `-3`, then a random suffix).
+  (`-2`, `-3`, then a random suffix). The same goes for a name that already
+  holds data, or grants on it, with no account.
 
 ### Personal orgs
 

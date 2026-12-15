@@ -1586,6 +1586,12 @@ type FindingSection = wire.FindingSection
 // Gap is a model used by Loom operations.
 type Gap = wire.Gap
 
+// GlossaryDefinition is a model used by Loom operations.
+type GlossaryDefinition = wire.GlossaryDefinition
+
+// GlossaryResult is a model used by Loom operations.
+type GlossaryResult = wire.GlossaryResult
+
 // GrantEntry is a model used by Loom operations.
 type GrantEntry = wire.GrantEntry
 
@@ -2959,6 +2965,9 @@ type MemoryGetOutput = wire.MemoryGetOutput
 
 // MemoryHealthFootprint is a model used by Loom operations.
 type MemoryHealthFootprint = wire.MemoryHealthFootprint
+
+// MemoryHealthIdentity is a model used by Loom operations.
+type MemoryHealthIdentity = wire.MemoryHealthIdentity
 
 // MemoryHealthInput is the request to memory.health.
 type MemoryHealthInput = wire.MemoryHealthInput

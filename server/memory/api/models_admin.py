@@ -4,6 +4,7 @@ consolidate_apply, consolidations.list."""
 from __future__ import annotations
 
 from datetime import date, datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -385,6 +386,28 @@ class UserCorrectionRate(BaseModel):
     weeks: list[UserCorrectionWeek] = Field(default_factory=list)
 
 
+class MemoryHealthIdentity(BaseModel):
+    """Where the one-time identity pass stands in the namespace, and what it changed."""
+
+    # `swept` once the pass has swept the namespace. `pending` until then while it has
+    # repaired the namespace, its walk over every namespace has not ended, or a
+    # catch-up in hand has not passed the namespace's org. `not_needed` otherwise: the
+    # walk has ended and no catch-up in hand can still reach the namespace's org.
+    pass_state: Literal["pending", "swept", "not_needed"]
+    # Joins the identifier gate refuses that the pass cut, each with an entry.
+    healed: int | None = None
+    # Spelling-variant groups joined by this release.
+    variant_groups: int | None = None
+    # Graph rows written under a reversed join that the pass re-derived from their text.
+    repaired_rows: int | None = None
+    # Graph rows of such a join whose text names no single other name of its group.
+    not_rederived: int | None = None
+    # Rows search still serves that hold a joined name their text does not name.
+    residue_rows: int | None = None
+    # When the pass swept the namespace (ISO 8601, UTC).
+    swept_at: str | None = None
+
+
 class MemoryHealthOutput(BaseModel):
     # Active, untombstoned rows in the namespace, across every agent and user.
     live: int
@@ -422,6 +445,9 @@ class MemoryHealthOutput(BaseModel):
     # read, before every replica keeps the events, with `events_only`, or from a server
     # that does not report it.
     user_corrections: UserCorrectionRate | None = None
+    # The one-time identity pass in this namespace. Null when it could not be read in
+    # time, or from a server that does not report it.
+    identity: MemoryHealthIdentity | None = None
 
 
 # ============================================================

@@ -7962,6 +7962,8 @@ export interface KnowledgeSearchInput {
   rerank?: string;
   brute_force?: boolean;
   known_as_of?: string | null;
+  glossary?: boolean;
+  glossary_namespaces?: string[];
   /** Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. Empty runs  */
   live_sources?: LiveSourceRef[];
   include_hidden?: boolean;
@@ -7998,6 +8000,7 @@ export interface SearchHit {
   block_type?: string;
   locator?: Record<string, unknown> | null;
   keys_matched?: string[];
+  glossary_name?: string;
   noise?: boolean;
   synced_from?: SyncedFrom | null;
   code_state?: "" | "fresh" | "moved" | "changed" | "unresolved" | "missing" | "unknown";
@@ -8065,6 +8068,19 @@ export interface LiveSourceOutcome {
   reason?: "" | "kind" | "owner" | "inactive" | "limit" | "hits" | "time";
 }
 
+export interface GlossaryResult {
+  status: "expanded" | "no_match" | "ambiguous" | "capped" | "timed_out" | "failed";
+  definitions?: GlossaryDefinition[];
+}
+
+export interface GlossaryDefinition {
+  namespace: string;
+  memory_key: string;
+  version: number;
+  promotion_event: string;
+  content_sha256: string;
+}
+
 export interface KnowledgeSearchOutput {
   results: SearchHit[];
   reranked_by?: string;
@@ -8079,6 +8095,7 @@ export interface KnowledgeSearchOutput {
   live?: KnowledgeLiveResults | null;
   coverage?: Coverage | null;
   code_note?: string;
+  glossary?: GlossaryResult | null;
 }
 
 export interface KnowledgeSourceCrawlOptions {
@@ -11675,6 +11692,16 @@ export interface UserCorrectionWeek {
   per_session?: number | null;
 }
 
+export interface MemoryHealthIdentity {
+  pass_state: "pending" | "swept" | "not_needed";
+  healed?: number | null;
+  variant_groups?: number | null;
+  repaired_rows?: number | null;
+  not_rederived?: number | null;
+  residue_rows?: number | null;
+  swept_at?: string | null;
+}
+
 export interface MemoryHealthOutput {
   live: number;
   recalled_ever: number;
@@ -11691,6 +11718,7 @@ export interface MemoryHealthOutput {
   conflicted?: number | null;
   store_writes?: MemoryHealthStoreWrites | null;
   user_corrections?: UserCorrectionRate | null;
+  identity?: MemoryHealthIdentity | null;
 }
 
 export interface MemoryHistoryInput {
@@ -16028,6 +16056,7 @@ export interface RunActiveInput {
   actors?: string[];
   clients?: string[];
   task_id?: string;
+  pr_number?: number;
   closed_within_seconds?: number;
   stuck_idle_seconds?: number | null;
   limit?: number;
@@ -16058,6 +16087,7 @@ export interface ActiveRun {
   closed_at?: string | null;
   own?: boolean | null;
   cwd?: string | null;
+  pr_numbers?: number[] | null;
 }
 
 export interface CheckSummaryView {
@@ -19840,7 +19870,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "profile_schema.clear", group: "profile_schema", method: "clear", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "profile_schema.get", group: "profile_schema", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "profile_schema.set", group: "profile_schema", method: "set", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
-  { name: "run.active", group: "run", method: "active", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
+  { name: "run.active", group: "run", method: "active", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"pr_number": ""} },
   { name: "run.begin", group: "run", method: "begin", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "run.compare_revisions", group: "run", method: "compareRevisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "run.complete", group: "run", method: "complete", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 800, audit: true, readOnly: false },

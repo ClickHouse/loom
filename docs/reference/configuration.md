@@ -516,6 +516,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_CROSSREF_ENABLED` | `bool` | `True` |  | SQL <-> C++ crossref (code_test_map from registrations and test queries) for each C++ entry whose git_head moved since its last run. |
 | `LOOM_CODE_CROSSREF_INTERVAL_SECONDS` | `int` | `1800` |  | Seconds between crossref passes. |
 | `LOOM_CODE_SCIP_LOCK_DIR` | `str` | `'var/cron/locks'` |  | Directory of the per-entry lock files the C/C++ code_scip_full and code_scip_delta passes on this host take (`scip.<org>.<namespace>.lock`): a full re-index and a delta never work on one entry at once; different entries run side by side. `loom code entry-lock` takes the same lock. |
+| `LOOM_CODE_TIER_BEHIND_INTERVAL_SECONDS` | `int` | `5` |  | Seconds a compiler-tier pass (the four delta tiers and the C/C++ full re-index) waits, instead of its interval, after it ended before an entry whose last run would not fit the time the pass had left; the next pass starts at that entry (1 to 300). |
 | `LOOM_CODE_SCIP_TS_DELTA_ENABLED` | `bool` | `True` |  | TypeScript compiler-tier deltas: scip-typescript over an entry with `scip_producer` "typescript" when git_head outruns scip_commit_ts. The worker prepares dependencies with lifecycle scripts disabled; needs Node 22+ and the toolchain from scripts/install-code-toolchains.sh (in the image). |
 | `LOOM_CODE_SCIP_TS_DELTA_INTERVAL_SECONDS` | `int` | `600` |  | Seconds between TypeScript delta passes. |
 | `LOOM_CODE_SCIP_TYPESCRIPT_PATH` | `str` | `'scip-typescript'` |  | The scip-typescript binary: a name looked up on PATH, or a path. |
@@ -1207,7 +1208,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_MEMORY_SHARED_DEFINITIONS_MAX` | `int` | `500` | live | Most shared definitions a namespace holds; a promotion past it is refused. Also how many definitions memory.definitions.disputes compares, the first by key (docs/concepts/identities-and-namespaces.md). |
-| `LOOM_MEMORY_TERM_LEG_WAIT_MS` | `int` | `100` | live | How much longer memory.search waits for its term leg once the other legs are done; past it the leg adds nothing (docs/concepts/identities-and-namespaces.md). |
+| `LOOM_MEMORY_TERM_LEG_WAIT_MS` | `int` | `100` | live | How much longer memory.search waits for its term leg once the other legs are done, and knowledge.search for its `glossary` match once its ordinary search is done; past it nothing is added (docs/concepts/identities-and-namespaces.md). |
 
 ### Prompt safety and search priors
 

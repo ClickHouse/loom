@@ -674,7 +674,11 @@ flowchart TD
   `entity_decisions.scrub` sets the principal that made or revoked a decision to
   `<erased>` and empties its words, matched by the user's spellings case-folded as for
   usage labels, and the census counts what is left across the org. A namespace erasure
-  deletes the namespace's decisions.
+  deletes the namespace's decisions. The one-time identity pass checks the erasure
+  ledger before every page it reads and waits while an unfinished erasure may reach the
+  namespace; an erasure recorded while a page is in hand can still meet that page's
+  writes, which can leave a removed name's blocking keys in `loom.entity_name_keys`
+  until a namespace erasure deletes them.
 
 ### The federated cascade
 

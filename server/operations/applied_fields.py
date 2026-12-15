@@ -108,4 +108,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.
     "namespace.worklist": {"upstream_key": ""},
+    # A server a release behind lists every run of the namespaces read, as though each
+    # were the pull request's, and names `pr_number` in `ignored_args`.
+    "run.active": {"pr_number": ""},
 }

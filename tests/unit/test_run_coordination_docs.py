@@ -55,6 +55,7 @@ ACTIONS: dict[str, list[str]] = {
         "List active runs with their state",
         "Change the deployment's run settings",
         "Record what a run is changing and hear of overlaps",
+        "Find the runs of a pull request",
     ],
 }
 BEFORE = {"runs": "## Before you start"}
@@ -64,6 +65,7 @@ BEFORE_ROWS: dict[str, list[str]] = {
         "Live state of a run",
         "Radius overlaps and `changed_on_trunk`",
         "Commits and PRs linked to merged pull requests",
+        "Runs of a PR by number",
     ]
 }
 # The hand-written Python SDK classes a cell may name, by module.
@@ -278,6 +280,7 @@ def test_the_sections_the_pages_link_to_exist() -> None:
         "### How a call names its run",
         "### States",
         "### Client coverage",
+        "### Runs of a pull request",
         "## Intents and overlaps",
     ):
         assert section(PAGES["runs"], heading).strip(), heading

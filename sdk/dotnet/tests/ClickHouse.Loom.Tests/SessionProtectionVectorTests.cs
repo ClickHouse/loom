@@ -13,37 +13,14 @@ namespace ClickHouse.Loom.Tests;
 /// </summary>
 public class SessionProtectionVectorTests
 {
-    // The inputs on which JSON decoders differ, in the form of the shared file.
+    // Inputs on which JSON decoders differ and that the shared file does not hold, in its form.
     private const string EdgeInputs = """
         {
-          "description": "The edge inputs every client reads the same way, in the form of the shared file.",
+          "description": "Edge inputs the shared file does not hold, in its form.",
           "vectors": [
-            {"name": "body-nested-101-marked", "body": ["{\"mirrored\":true,\"a\":", {"unit": "[", "count": 100}, {"unit": "]", "count": 100}, "}"], "expect": "mirrored"},
-            {"name": "body-nested-512", "body": ["{\"a\":", {"unit": "[", "count": 511}, {"unit": "]", "count": 511}, "}"], "expect": "clean"},
-            {"name": "body-nested-513", "body": ["{\"a\":", {"unit": "[", "count": 512}, {"unit": "]", "count": 512}, "}"], "expect": "refused"},
-            {"name": "body-nested-513-marked", "body": ["{\"mirrored\":true,\"a\":", {"unit": "[", "count": 512}, {"unit": "]", "count": 512}, "}"], "expect": "refused"},
-            {"name": "body-text-nested-512", "body": ["{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"a\\\":", {"unit": "[", "count": 511}, {"unit": "]", "count": 511}, "}\"}]}"], "expect": "clean"},
-            {"name": "body-text-nested-513", "body": ["{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"a\\\":", {"unit": "[", "count": 512}, {"unit": "]", "count": 512}, "}\"}]}"], "expect": "refused"},
-            {"name": "body-unpaired-surrogate", "body": ["{\"note\":\"\\ud800\"}"], "expect": "clean"},
-            {"name": "body-text-unpaired-surrogates-plain", "body": ["{\"content\":[{\"type\":\"text\",\"text\":\"x \\ud800 y \\udc00\"}]}"], "expect": "clean"},
-            {"name": "body-text-unpaired-surrogate-is-text", "body": ["{\"content\":[{\"type\":\"text\",\"text\":\"\\ud800{\\\"mirrored\\\":true}\"}]}"], "expect": "clean"},
-            {"name": "body-text-unpaired-surrogate-in-object", "body": ["{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"mirrored\\\":true,\\\"a\\\":\\\"\\ud800\\\"}\"}]}"], "expect": "mirrored"},
-            {"name": "body-text-unpaired-surrogate-escape-in-object", "body": ["{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"mirrored\\\":true,\\\"a\\\":\\\"\\\\ud800\\\"}\"}]}"], "expect": "mirrored"},
-            {"name": "body-text-unpaired-surrogate-after-object", "body": ["{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"mirrored\\\":true}\\udc00\"}]}"], "expect": "refused"},
-            {"name": "body-text-unpaired-surrogates-under", "body": ["{\"content\":[{\"type\":\"text\",\"text\":\"", {"unit": "\\ud800 ", "count": 1048576}, "\"}]}"], "expect": "clean"},
-            {"name": "body-text-unpaired-surrogates-over", "body": ["{\"content\":[{\"type\":\"text\",\"text\":\"", {"unit": "\\ud800 ", "count": 1048577}, "\"}]}"], "expect": "refused"},
-            {"name": "body-invalid-utf8-byte", "body": ["{\"note\":\"", 255, "\"}"], "expect": "refused"},
-            {"name": "body-invalid-utf8-byte-marked", "body": ["{\"mirrored\":true,\"note\":\"", 255, "\"}"], "expect": "refused"},
-            {"name": "body-utf8-cut-sequence", "body": ["{\"note\":\"", 195, "\"}"], "expect": "refused"},
-            {"name": "body-utf8-surrogate-bytes", "body": ["{\"note\":\"", 237, 160, 128, "\"}"], "expect": "refused"},
-            {"name": "body-byte-order-mark", "body": [239, 187, 191, "{\"found\":false}"], "expect": "refused"},
-            {"name": "body-byte-order-mark-marked", "body": [239, 187, 191, "{\"mirrored\":true}"], "expect": "refused"},
-            {"name": "body-utf16", "body": [123, 0, 34, 0, 97, 0, 34, 0, 58, 0, 49, 0, 125, 0], "expect": "refused"},
-            {"name": "body-integer-4301-digits", "body": ["{\"n\":", {"unit": "1", "count": 4301}, "}"], "expect": "clean"},
-            {"name": "body-integer-4301-digits-marked", "body": ["{\"mirrored\":true,\"n\":", {"unit": "1", "count": 4301}, "}"], "expect": "mirrored"},
-            {"name": "body-text-integer-4301-digits", "body": ["{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"n\\\":", {"unit": "1", "count": 4301}, "}\"}]}"], "expect": "clean"},
             {"name": "body-repeated-mark-last-false", "body": ["{\"mirrored\":true,\"mirrored\":false}"], "expect": "clean"},
             {"name": "body-repeated-mark-last-true", "body": ["{\"mirrored\":false,\"mirrored\":true}"], "expect": "mirrored"},
+            {"name": "body-repeated-key-first-value-nested-513", "body": ["{\"a\":", {"unit": "[", "count": 512}, {"unit": "]", "count": 512}, ",\"a\":0}"], "expect": "refused"},
             {"name": "body-escaped-mark-key", "body": ["{\"\\u006dirrored\":true}"], "expect": "mirrored"},
             {"name": "body-escaped-mark-key-last-true", "body": ["{\"mirrored\":false,\"\\u006dirrored\":true}"], "expect": "mirrored"},
             {"name": "body-escaped-mark-key-last-false", "body": ["{\"\\u006dirrored\":true,\"mirrored\":false}"], "expect": "clean"},

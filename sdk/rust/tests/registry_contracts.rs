@@ -3677,6 +3677,11 @@ fn memory_health() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.health:user_corrections"
     );
+    assert_eq!(
+        encoded["identity"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.health:identity"
+    );
 }
 #[test]
 fn memory_reindex() {
@@ -4303,6 +4308,11 @@ fn knowledge_search() {
         encoded["code_note"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.search:code_note"
+    );
+    assert_eq!(
+        encoded["glossary"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.search:glossary"
     );
 }
 #[test]

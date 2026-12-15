@@ -11,10 +11,11 @@ them. A run's intents are what it reports changing, the files and symbols, in
 `loom.run_intents`; `run.intent` writes them and answers the other live runs on the same
 code in the namespaces the caller reads. A run's links tie the commits it made to the
 pull requests they landed in, one row a commit in `loom.code_run_links`, which the PR
-history worker resolves. This page describes the tables, the version rule every
-live-state write follows, how a call names its run, how the state is computed, how
-checks are summed up and cover requirements, how one read lists the runs of several
-namespaces, how commits are linked to pull requests, how a decision records the way its
+history worker resolves; `run.active` lists the runs of one pull request from them. This
+page describes the tables, the version rule every live-state write follows, how a call
+names its run, how the state is computed, how checks are summed up and cover
+requirements, how one read lists the runs of several namespaces, how commits are linked
+to pull requests and a pull request's runs are found, how a decision records the way its
 answer came and whom it was for, how intents meet, the erasure of the rows and how two
 builds serve the tables side by side. What a caller sends and reads is in
 [live state](../features/runs.md#live-state), [checks](../features/runs.md#checks),
@@ -412,7 +413,7 @@ first, then `STATE_ORDER` (waiting on a person, stuck, working, unknown, closed)
 newest activity first. Only the runs that the cut to `limit` keeps are built into
 answers. Only own rows carry `cwd`. `mine` with no spelling, or `repos`
 that resolve to no id, match no run and send no statement. Closed runs are listed for
-at most a day (`CLOSED_WITHIN_ANY`), or 30 days for one task's.
+at most a day (`CLOSED_WITHIN_ANY`), or 30 days for one task's or one pull request's.
 
 ## Links from commits to runs
 
@@ -547,6 +548,37 @@ pull requests.
 that list linked runs, which `views_for_links` in `server/tasks/app/linked_runs.py` turns
 into `LinkedRun` entries: a run in a namespace the caller reads is listed whole, any other is
 left out and counted in `hidden`.
+
+### Runs of a pull request
+
+`run.active` with `pr_number` (`_linked_rows` in `server/tasks/app/run_active.py`) takes
+its candidates from the links instead of the namespaces' key prefix, and then runs the
+fleet read's other steps ([the fleet read](#the-fleet-read)):
+
+1. `run_links.for_prs` reads the key prefix `(org, repo_id, pr_number)` of the one
+   repository `repos` names (`ONE_REPO_REQUIRED` otherwise, after the gate), one row a
+   run. Beside it, `repo_ref.readable_code_namespace` tells whether the caller reads the
+   repository's code namespace. When it does not, only the runs whose strongest source
+   is `explicit` stay: the run named the pull request itself. The resolver links the
+   others from the repository's PR history, items and mirror, and a run's writers can
+   name a repository they cannot read, so listing those runs would tell them its pull
+   requests, which `run.get` withholds from them too (`_as_recorded`).
+2. `linked_runs.readable_of`, the rule the code answers' linked runs follow too, checks
+   each distinct namespace of the links once with
+   `row_in_scope(org, namespace, VIEWER)`; a run in a namespace that fails is dropped and
+   not counted, and a check that cannot be verified fails closed. The namespaces the call
+   names do not narrow the list.
+3. `states_of` reads the live-state rows of the remaining pairs by key, whatever their
+   status. A run with no row (it expired 30 days after the run's last write, or the
+   server opened the run and never wrote one) is built from its link group: person and
+   client from `link_actor` and `link_client`, the repository from the call; the run
+   row's status, times and identity, read with `LINKED_HEAD_COLUMNS`, give the rest.
+   The task, client and actor filters, which the fleet read binds in SQL, apply to
+   these rows in Python.
+
+From there the run rows, the check summaries, the state, the `states` filter, the closed
+window and the sort are the fleet read's. A closed window above a day needs `task_id` or
+`pr_number`. Each run carries `pr_numbers: [pr_number]`.
 
 ## Answer provenance
 
@@ -802,6 +834,7 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 - [Decision provenance is stored by N only](rolling-upgrades.md#the-rules): an outcome
   the previous build records rewrites the record without the provenance fields.
 - [Intents are recorded by N only, and the plugins call `run.intent` only when health advertises it](rolling-upgrades.md#the-rules)
+- [Runs by PR are served by N only; clients check `ignored_args`](rolling-upgrades.md#the-rules)
 
 ## Invariants
 
@@ -839,6 +872,9 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
   same insert.
 - No reader aggregates link rows with `any()`: a trailer row never decides a run's
   person, client or presence.
+- `run.active` with `pr_number` lists a linked run only from a namespace the caller
+  reads, and of a repository whose code namespace the caller does not read only a run
+  that named the pull request itself.
 
 ## Source entry points
 
@@ -855,7 +891,8 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 - `server/tasks/app/run_progress.py` — `handle_run_progress`, `write_begin_state`,
   `write_close_state`, `state_facts`, `task_inbox_of`, `check_drafts`,
   `admit_checks`, `check_rows`, `close_checks`, `run_story`.
-- `server/tasks/app/run_active.py` — `handle_run_active`, the fleet read.
+- `server/tasks/app/run_active.py` — `handle_run_active`, the fleet read, and
+  `_linked_rows`, the runs of a pull request.
 - `server/tasks/app/run_resolve.py` — `resolve_run`, the run a call acts on, and
   `requested_run_id`; `run_person`, the person of a run;
   `server/observability/run_context.py` — `claimed_run`, `set_claimed_run`.
