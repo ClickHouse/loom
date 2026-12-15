@@ -3,11 +3,14 @@
 -- subject (`<feature>:<subject>`); `body` is the feature's whole control state for the subject;
 -- `rev` is the key's version, raised by one in the same strict statement that replaces `body`,
 -- so it is the fence a reader waits on and never a clock; `gen` is the document's incarnation,
--- a random hex set at create and carried unchanged by every compare-and-set, so a key deleted
--- and created again cannot satisfy a write or delete that read the earlier one; `by` is a nonce
--- of the write that made the value, read back to tell a landed write from a lost one. Of two
--- writers that read one value one lands (`keeper_map_strict_mode = 1`: Keeper checks the znode
--- version in the same multi-op as the write, as it does for loom.task_leases and the keys of
+-- a random hex set at create and carried unchanged by every compare-and-set: a key deleted
+-- keeps its row (and its Keeper znode) as a tombstone at `rev + 1` with the reserved body
+-- `{"__tombstone__": true}` and the same `gen`, and create revives it by compare-and-set with a
+-- new `gen` and `rev = tombstone rev + 1`, so rev never restarts and a conditional write or
+-- delete that read an earlier incarnation cannot match the new one; `by` is a nonce of the
+-- write that made the value, read back to tell a landed write from a lost one. Of two writers
+-- that read one value one lands (`keeper_map_strict_mode = 1`: Keeper checks the znode version
+-- in the same multi-op as the write, as it does for loom.task_leases and the keys of
 -- loom._migration_lock).
 --
 -- A Keeper key per subject: a change is one Keeper write and no part. The table knows no

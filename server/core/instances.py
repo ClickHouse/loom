@@ -54,6 +54,7 @@ from server.core import (
     pg,
     readiness,
 )
+from server.core.background import detached_task
 from server.core.ch import heartbeat_slot, query_tag, set_query_tag
 from server.settings import settings
 
@@ -399,10 +400,11 @@ async def _prune(ch: Any) -> None:
 
 
 async def _sweep_dead_keys(ch: Any) -> None:
-    try:
-        await control_state.sweep_dead(ch)
-    except Exception as e:  # noqa: BLE001 — a later sweep retries
-        log.warning("control state sweep failed: %s", e)
+    with query_tag(QUERY_TAG):
+        try:
+            await control_state.sweep_dead(ch)
+        except Exception as e:  # noqa: BLE001 — a later sweep retries
+            log.warning("control state sweep failed: %s", e)
 
 
 def _start_dead_sweep(ch: Any) -> None:
@@ -412,7 +414,7 @@ def _start_dead_sweep(ch: Any) -> None:
         return
     if _dead_sweep is not None and not _dead_sweep.done():
         return
-    _dead_sweep = asyncio.create_task(_sweep_dead_keys(ch))
+    _dead_sweep = detached_task(_sweep_dead_keys(ch), name="loom-control-state-sweep")
 
 
 async def tick(ch: Any, *, leader: bool) -> None:
@@ -501,11 +503,28 @@ STOP_S = 5.0
 SHUTDOWN_DRAIN_BUDGET_S = 40.0
 
 
+async def _drain_dead_sweep() -> None:
+    """Cancel and await the sweep task this process started, so shutdown does not run it
+    into a closed pool."""
+    global _dead_sweep
+    task, _dead_sweep = _dead_sweep, None
+    if task is None or task.done():
+        return
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    except Exception as e:  # noqa: BLE001 — shutdown goes on
+        log.warning("control state sweep not drained: %s: %s", type(e).__name__, e)
+
+
 async def stop(ch: Any) -> None:
     """Mark this process's row stopped, so it stops counting at once; best effort,
     within `STOP_S`."""
     from server.core.ch import statement_timeout
 
+    await _drain_dead_sweep()
     try:
         async with asyncio.timeout(STOP_S):
             with query_tag(QUERY_TAG), statement_timeout(STOP_S), heartbeat_slot():

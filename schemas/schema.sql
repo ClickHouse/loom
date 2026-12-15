@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 256 tables + 6 views + 26 materialized views.
+-- Counts: 257 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (256)
+-- Tables (257)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -1669,6 +1669,18 @@ PARTITION BY toYYYYMM(expires_at)
 ORDER BY (org, namespace, blob_key)
 TTL expires_at + toIntervalDay(1)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.control_state
+CREATE TABLE IF NOT EXISTS loom.control_state
+(
+    `key` String,
+    `rev` UInt64 DEFAULT 1,
+    `by` String DEFAULT '',
+    `gen` String DEFAULT '',
+    `body` String DEFAULT ''
+)
+ENGINE = KeeperMap('/loom/control_state')
+PRIMARY KEY key;
 
 -- loom.conversation_embeddings
 CREATE TABLE IF NOT EXISTS loom.conversation_embeddings
@@ -6730,7 +6742,7 @@ CREATE VIEW IF NOT EXISTS loom.sql_v1_memories
     `memory_id` UUID,
     `memory_type` LowCardinality(String),
     `value` Nullable(String),
-    `value_withheld` String,
+    `value_withheld` LowCardinality(String),
     `version` UInt64,
     `status` Enum8('active' = 1, 'conflicted' = 2, 'tombstoned' = 3, 'duplicate' = 4, 'superseded' = 5, 'rejected' = 6, 'proposed' = 7),
     `confidence` Float32,
@@ -6834,7 +6846,7 @@ CREATE VIEW IF NOT EXISTS loom.sql_v1_memory_history
     `memory_id` UUID,
     `memory_type` LowCardinality(String),
     `value` Nullable(String),
-    `value_withheld` String,
+    `value_withheld` LowCardinality(String),
     `version` UInt64,
     `status` Enum8('active' = 1, 'conflicted' = 2, 'tombstoned' = 3, 'duplicate' = 4, 'superseded' = 5, 'rejected' = 6, 'proposed' = 7),
     `confidence` Float32,

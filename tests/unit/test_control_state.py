@@ -24,6 +24,8 @@ class _Ch:
         self.sent: list[tuple[str, dict[str, Any]]] = []
         self.raises: Exception | None = None
         self.row: dict[str, Any] | None = None
+        self.rows: list[dict[str, Any]] | None = None
+        self.prefix_calls: list[tuple[str, dict[str, Any]]] = []
         self.echo_by = False  # the key reads back with the nonce and generation sent last
 
     async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
@@ -46,6 +48,9 @@ class _Ch:
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
+        self.prefix_calls.append((sql, dict(params or {})))
+        if self.rows is not None:
+            return list(self.rows)
         return [self.row] if self.row else []
 
 
@@ -192,8 +197,10 @@ async def test_the_dead_keys_of_a_feature_are_swept_at_the_revision_and_incarnat
     assert await cs.sweep_dead() == 1
     assert seen == ["f:k"]
     sql, params = ch.sent[-1]
-    assert sql.startswith("ALTER TABLE loom.control_state DELETE") and params["rev"] == 2
+    assert sql.startswith("ALTER TABLE loom.control_state UPDATE") and params["rev"] == 2
     assert params["gen"] == "g1"
+    assert params["body"] == cs.TOMBSTONE_JSON
+    assert "DELETE" not in sql
 
 
 async def test_a_sweep_is_bounded_in_documents_and_in_time(
@@ -204,8 +211,11 @@ async def test_a_sweep_is_bounded_in_documents_and_in_time(
     deleted: list[tuple[str, str]] = []
 
     class _State:
-        async def read_prefix(self, prefix: str, *, limit: int | None = None) -> list[cs.Versioned]:
-            return docs if limit is None else docs[:limit]
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            rows = [doc for doc in docs if after_key is None or doc.key > after_key]
+            return rows if limit is None else rows[:limit]
 
         async def delete_if(self, key: str, rev: int, gen: str) -> bool:
             deleted.append((key, gen))
@@ -234,7 +244,9 @@ async def test_a_sweep_is_bounded_in_documents_and_in_time(
 
 
 def _prefix_of(row: dict[str, Any]) -> Any:
-    async def read_prefix(_prefix: str, *, limit: int | None = None) -> list[cs.Versioned]:
+    async def read_prefix(
+        _prefix: str, *, limit: int | None = None, after_key: str | None = None
+    ) -> list[cs.Versioned]:
         return [cs.Versioned("f:k", int(row["rev"]), str(row["gen"]), "x", json.loads(row["body"]))]
 
     return read_prefix
@@ -372,3 +384,172 @@ async def test_a_key_that_keeps_moving_is_overloaded_not_looped_on(
     with pytest.raises(OverloadedError):
         await cs.mutate(keys, "f:k", add)
     assert keys.sends == cs.ATTEMPTS
+
+
+async def test_a_create_reads_back_its_gen_after_a_later_cas_advanced_the_rev() -> None:
+    ch = _Ch()
+    ch.raises, ch.row, ch.echo_by = RuntimeError("timeout"), _row(6, by="later-writer"), True
+    assert await cs.KeeperControlState(ch).create("f:k", {"n": 0}) is True
+
+
+async def test_read_and_read_prefix_skip_tombstones() -> None:
+    ch = _Ch()
+    state = cs.KeeperControlState(ch)
+    tomb = {**_row(4, gen="g1"), "body": cs.TOMBSTONE_JSON}
+    ch.row = tomb
+    assert await state.read("f:k") is None
+    live = _row(2, gen="g2", n=2)
+    live["key"] = "f:b"
+    ch.rows = [tomb, live]
+    assert [v.key for v in await state.read_prefix("f:")] == ["f:b"]
+    sql, params = ch.prefix_calls[-1]
+    assert "ORDER BY key" in sql and "body != {tombstone:String}" in sql
+    assert params["tombstone"] == cs.TOMBSTONE_JSON
+    ch.prefix_calls.clear()
+    assert [v.key for v in await state.read_prefix("f:", limit=1, after_key="f:a")] == ["f:b"]
+    sql, params = ch.prefix_calls[-1]
+    assert "AND key > {after:String}" in sql and params["after"] == "f:a"
+    assert params["limit"] == 1
+
+
+async def test_a_delete_posts_a_tombstone_at_the_next_revision_with_the_same_gen() -> None:
+    ch = _Ch()
+    state = cs.KeeperControlState(ch)
+    ch.row = None
+    assert await state.delete_if("f:k", 2, "g1") is True
+    sql, params = ch.sent[-1]
+    assert sql == cs.TOMBSTONE_UPDATE
+    assert "DELETE" not in sql
+    assert (params["rev"], params["gen"]) == (2, "g1")
+    assert params["body"] == cs.TOMBSTONE_JSON
+    assert "body != {tombstone:String}" in sql
+
+
+async def test_cas_and_delete_never_match_a_tombstone() -> None:
+    ch = _Ch()
+    state = cs.KeeperControlState(ch)
+    ch.row = {**_row(3, gen="g1"), "body": cs.TOMBSTONE_JSON}
+    assert await state.cas("f:k", 3, "g1", {"n": 1}) is False
+    sql, params = ch.sent[-1]
+    assert "body != {tombstone:String}" in sql
+    assert params["gen"] == "g1"
+    assert await state.delete_if("f:k", 3, "g1") is True, "tombstone is gone"
+    sql, params = ch.sent[-1]
+    assert "body != {tombstone:String}" in sql
+
+
+async def test_a_create_revives_a_tombstone_with_a_new_gen_and_the_next_revision() -> None:
+    class _Revive:
+        def __init__(self) -> None:
+            self.sent: list[tuple[str, dict[str, Any]]] = []
+            self.row = {
+                "key": "f:k",
+                "rev": 4,
+                "gen": "old-gen",
+                "by": "x",
+                "body": cs.TOMBSTONE_JSON,
+            }
+
+        async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+            params = dict(params or {})
+            self.sent.append((sql, params))
+            if sql == cs.INSERT:
+                raise RuntimeError("Node exists")
+            assert sql == cs.REVIVE
+            assert (params["rev"], params["old_gen"]) == (4, "old-gen")
+            self.row = {
+                "key": "f:k",
+                "rev": 5,
+                "gen": params["gen"],
+                "by": params["by"],
+                "body": params["body"],
+            }
+
+        async def query_one(
+            self, sql: str, params: dict[str, Any] | None = None
+        ) -> dict[str, Any] | None:
+            return self.row
+
+    ch = _Revive()
+    state = cs.KeeperControlState(ch)
+    assert await state.create("f:k", {"n": 1}) is True
+    assert ch.sent[-1][0] == cs.REVIVE
+    revived = await state.read("f:k")
+    assert revived is not None and (revived.rev, revived.body) == (5, {"n": 1})
+    assert revived.gen != "old-gen"
+
+
+async def test_mutate_treats_an_equal_body_as_a_no_op(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    keys = _Keys()
+    keys.value = (7, "g0", {"n": 3})
+
+    async def same(cur: cs.Versioned | None) -> cs.Change[str]:
+        assert cur is not None
+        return cs.write({"n": 3}, "same")
+
+    assert await cs.mutate(keys, "f:k", same) == cs.Done("same", 7)
+    assert keys.sends == 0
+
+
+async def test_the_sweep_cursor_continues_past_a_live_page_and_across_prefixes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cs, "_DEAD", {})
+    docs = {
+        "f:a": cs.Versioned("f:a", 1, "ga", "x", {"dead": False}),
+        "f:b": cs.Versioned("f:b", 1, "gb", "x", {"dead": False}),
+        "f:c": cs.Versioned("f:c", 1, "gc", "x", {"dead": False}),
+        "f:d": cs.Versioned("f:d", 1, "gd", "x", {"dead": True}),
+        "f:e": cs.Versioned("f:e", 1, "ge", "x", {"dead": True}),
+        "g:a": cs.Versioned("g:a", 1, "gg", "x", {"dead": True}),
+    }
+    deleted: list[str] = []
+    calls: list[tuple[str, int | None, str | None]] = []
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            calls.append((prefix, limit, after_key))
+            keys = sorted(
+                k
+                for k, doc in docs.items()
+                if k.startswith(prefix)
+                and k not in deleted
+                and (after_key is None or k > after_key)
+            )
+            if limit is not None:
+                keys = keys[:limit]
+            return [docs[k] for k in keys]
+
+        async def delete_if(self, key: str, rev: int, gen: str) -> bool:
+            deleted.append(key)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        return bool(doc.body["dead"])
+
+    cs.register_dead("f:", is_dead)
+    cs.register_dead("g:", is_dead)
+    assert await cs.sweep_dead(max_docs=2, budget_s=30) == 0
+    assert calls[0] == ("f:", 2, None)
+    assert await cs.sweep_dead(max_docs=2, budget_s=30) == 1
+    assert calls[-1] == ("f:", 2, "f:b")
+    assert await cs.sweep_dead(max_docs=2, budget_s=30) == 2
+    assert set(deleted) == {"f:d", "f:e", "g:a"}
+    assert ("g:", 1, None) in calls
+    assert await cs.sweep_dead(max_docs=2, budget_s=30) == 0
+
+
+async def test_a_delete_whose_answer_was_lost_reads_back_as_gone() -> None:
+    ch = _Ch()
+    state = cs.KeeperControlState(ch)
+    ch.raises, ch.row = RuntimeError("timeout"), None
+    assert await state.delete_if("f:k", 2, "g1") is True
+    ch.raises, ch.row = RuntimeError("timeout"), _row(2)
+    with pytest.raises(RuntimeError):
+        await state.delete_if("f:k", 2, "g1")

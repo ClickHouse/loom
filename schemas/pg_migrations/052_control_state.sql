@@ -5,11 +5,14 @@
 -- replaces `body` and tested in its WHERE (`UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3`),
 -- so of two writers that read one value one lands and `rev` is the fence a reader waits on,
 -- never a clock; `gen` is the document's incarnation, a random hex set at create and carried
--- unchanged by every compare-and-set; `by` is a nonce of the write that made the value. The
--- ClickHouse authority keeps the same documents in the KeeperMap table of the same name
--- (ClickHouse migration 248); the table knows no feature.
+-- unchanged by every compare-and-set; a delete writes the reserved tombstone body
+-- `{"__tombstone__": true}` at `rev + 1` with the same `gen` instead of removing the row, and
+-- create revives a tombstone by compare-and-set with a new `gen` and `rev = tombstone rev + 1`,
+-- so rev never restarts; `by` is a nonce of the write that made the value. The ClickHouse
+-- authority keeps the same documents in the KeeperMap table of the same name (ClickHouse
+-- migration 251); the table knows no feature.
 --
--- Numbered one above the highest on origin/main (050_memory_deliveries_silent_sends.sql).
+-- Numbered one above the highest on origin/main (051_memory_unconfirmed.sql).
 CREATE TABLE IF NOT EXISTS loom.control_state (
     key text COLLATE "C" PRIMARY KEY,
     rev bigint NOT NULL DEFAULT 1,
