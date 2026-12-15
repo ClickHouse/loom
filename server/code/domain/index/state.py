@@ -7,6 +7,7 @@ import re
 from datetime import datetime
 from typing import TypedDict
 
+from server.core.datetimes import as_aware_utc
 from server.core.errors import stored_caller_text
 
 
@@ -22,6 +23,14 @@ class StateEntry(TypedDict, total=False):
 
 # state_key -> entry: what `CodeRepo.all_state` reads for one namespace.
 IndexState = dict[str, StateEntry]
+
+
+def written_at(entry: StateEntry | None) -> int:
+    """When `entry` was written, as Unix seconds on the store's clock (its
+    `updated_at`, naive UTC); 0 for no entry."""
+    at = as_aware_utc((entry or {}).get("updated_at"))
+    return int(at.timestamp()) if at else 0
+
 
 # The state key of an entry's bootstrap stage, whose detail is JSON.
 STAGE_KEY = "bootstrap_stage"

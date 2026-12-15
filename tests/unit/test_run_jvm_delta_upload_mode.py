@@ -163,10 +163,14 @@ def _script(r: dict[str, object], *args: str, **extra: str) -> subprocess.Comple
     )
 
 
+# When the fast tier reached git_head, as the identity read gives it.
+_REACHED_AT = 1_760_000_000
+
+
 def _run(
     r: dict[str, object], *, wm: str, head: str, bare: str, owner: str = "manual"
 ) -> tuple[str, str]:
-    done = _script(r, FAKE_IDENT=f"org code-x {wm} {head} {bare} {owner}")
+    done = _script(r, FAKE_IDENT=f"org code-x {wm} {head} {bare} {owner} {_REACHED_AT}")
     done.check_returncode()
     calls = Path(str(r["calls"]))
     return done.stdout, calls.read_text() if calls.exists() else ""
@@ -233,7 +237,7 @@ def test_a_scala_pass_logs_no_line_per_payload_or_source(scala_repos) -> None:
     directory, file or source: the stderr of a pass over a large tree is its
     failures and skips."""
     r = scala_repos
-    done = _script(r, FAKE_IDENT=f"org code-x {r['c1']} {r['c2']} {r['bare']} manual")
+    done = _script(r, FAKE_IDENT=f"org code-x {r['c1']} {r['c2']} {r['bare']} manual {_REACHED_AT}")
     done.check_returncode()
     assert "semanticdb_to_scip.py" in Path(str(r["calls"])).read_text()
     assert "DEBUG" not in done.stderr
@@ -288,7 +292,7 @@ def test_the_manual_jvm_pass_goes_where_the_entry_says(
     from tests.unit.code_fixtures import repo_config
 
     repo = AsyncMock()
-    repo.get_state.return_value = ""
+    repo.all_state.return_value = {}
     monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
     cfg = repo_config(
@@ -301,7 +305,45 @@ def test_the_manual_jvm_pass_goes_where_the_entry_says(
 
     exec(_ident_snippet(), {})
 
-    assert capsys.readouterr().out.split()[-1] == owner
+    assert capsys.readouterr().out.split()[5] == owner
+
+
+def test_the_identity_read_gives_when_the_fast_tier_reached_git_head(monkeypatch, capsys) -> None:
+    """The delta's indexed_at is git_head's write time on the store's clock, not the
+    host's: the watermark's time then says which fast-tier rows the build saw."""
+    from datetime import datetime
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import repo_registry
+    from server.code.domain.index import repos
+    from server.code.store import index as store_index
+    from server.core import ch
+    from tests.unit.code_fixtures import repo_config
+
+    repo = AsyncMock()
+    reached = datetime(2026, 12, 1, 9, 30, 5)  # naive UTC, as ClickHouse returns it
+    repo.all_state.return_value = {
+        "git_head": {"value": "b" * 40, "updated_at": reached},
+        "scip_commit_jvm": {"value": "a" * 40, "updated_at": datetime(2026, 11, 30)},
+    }
+    monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
+    cfg = repo_config(org="org", namespace="code-x", scip_producer="jvm")
+    monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
+    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
+    monkeypatch.setenv("ORG_ARG", "org")
+    monkeypatch.setenv("NS_ARG", "code-x")
+
+    exec(_ident_snippet(), {})
+
+    org, ns, wm, head, _bare, owner, indexed_at = capsys.readouterr().out.split()
+    assert (org, ns, wm, head, owner) == ("org", "code-x", "a" * 40, "b" * 40, "manual")
+    assert int(indexed_at) == 1_796_117_405  # 2026-12-01T09:30:05Z
+
+
+def test_an_upload_carries_the_identity_read_s_time_as_indexed_at(repos) -> None:
+    _out, calls = _run(repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]))
+    assert f"--indexed-at {_REACHED_AT} " in calls
 
 
 def test_the_identity_read_loads_the_repository_registry_before_listing_entries(
@@ -319,7 +361,7 @@ def test_the_identity_read_loads_the_repository_registry_before_listing_entries(
     from server.settings import settings
 
     repo = AsyncMock()
-    repo.get_state.return_value = ""
+    repo.all_state.return_value = {}
     repo.registry_rows.return_value = [
         {
             "org": "org",
@@ -343,7 +385,7 @@ def test_the_identity_read_loads_the_repository_registry_before_listing_entries(
     finally:
         repo_registry.reset_for_tests()
 
-    assert capsys.readouterr().out.split()[-1] == "go"
+    assert capsys.readouterr().out.split()[5] == "go"
 
 
 def test_an_entry_another_instance_indexes_stops_the_identity_read(monkeypatch) -> None:
@@ -368,7 +410,7 @@ def test_an_entry_another_instance_indexes_stops_the_identity_read(monkeypatch) 
 
     with pytest.raises(SystemExit, match=r"^run_jvm_delta: .* is indexed by another Loom"):
         exec(_ident_snippet(), {})
-    repo.get_state.assert_not_called()
+    repo.all_state.assert_not_called()
 
 
 def test_a_name_holding_a_newline_reaches_the_converter_whole(tmp_path: Path) -> None:
@@ -834,7 +876,7 @@ def test_upload_mode_refuses_a_partial_module_selection(repos) -> None:
         "http://loom",
         "org",
         "code-x",
-        FAKE_IDENT=f"org code-x {r['c1']} {r['c2']} {r['bare']} manual",
+        FAKE_IDENT=f"org code-x {r['c1']} {r['c2']} {r['bare']} manual {_REACHED_AT}",
         MODULES="a-module",
     )
     assert done.returncode != 0
@@ -1182,7 +1224,7 @@ def test_an_upload_s_builds_see_no_variable_outside_the_allowlist(repos) -> None
     r = repos
     done = _script(
         r,
-        FAKE_IDENT=f"org code-x {r['c1']} {r['c2']} {r['bare']} manual",
+        FAKE_IDENT=f"org code-x {r['c1']} {r['c2']} {r['bare']} manual {_REACHED_AT}",
         LOOM_CH_PASSWORD="ch-secret",
         CLICKHOUSE_PASSWORD="ch-secret",
         LOOM_JWT_SECRET="jwt-secret",
@@ -1370,7 +1412,7 @@ def test_the_sandbox_requirement_reaches_the_build_job(tmp_path: Path) -> None:
         env={
             **os.environ,
             "LOOM_CODE_SANDBOX_REQUIRED": "true",
-            "FAKE_IDENT": f"org code-x - {head} - manual",
+            "FAKE_IDENT": f"org code-x - {head} - manual {_REACHED_AT}",
             "CALLS": str(tmp_path / "calls"),
             "PYTHON": str(bin_dir / "python"),
             "SCIP_JAVA": str(bin_dir / "scip-java"),
@@ -1476,7 +1518,7 @@ def test_a_sandbox_requirement_from_a_settings_file_reaches_the_build_job(tmp_pa
         **os.environ,
         "LOOM_SETTINGS_FILE": str(settings_file),
         "LOOM_ENV_FILE": "",
-        "FAKE_IDENT": f"org code-x - {head} - manual",
+        "FAKE_IDENT": f"org code-x - {head} - manual {_REACHED_AT}",
         "CALLS": str(tmp_path / "calls"),
         "PYTHON": str(bins / "python"),
         "SCIP_JAVA": str(bins / "scip-java"),

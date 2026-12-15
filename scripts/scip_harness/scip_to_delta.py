@@ -1456,9 +1456,7 @@ def _prepare(
     # JVM definitions resolve through a map built index-wide: the qualified
     # name is scoped by the defining document, so a cross-file reference
     # lands on the row its target defines
-    _JVM, _JVM_DEFS = (
-        _jvm_prepass(data, scip_pb2, skips, path_prefix) if is_jvm else (None, None)
-    )
+    _JVM, _JVM_DEFS = _jvm_prepass(data, scip_pb2, skips, path_prefix) if is_jvm else (None, None)
     # Go symbols take the fast tier's package scope
     _GO = (
         _GoContext(src.root if src.available else None, path_prefix)
@@ -2038,7 +2036,8 @@ def main() -> int:
         "--indexed-at",
         type=int,
         default=0,
-        help="unix seconds when the build that produced this delta started",
+        help="unix seconds, on the server's clock, when the fast tier reached --commit "
+        "(the watermark's time); 0 leaves the apply time",
     )
     ap.add_argument(
         "--full",

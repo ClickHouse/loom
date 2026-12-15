@@ -131,11 +131,11 @@ async def _run(result: CodeScipApplyResult) -> None:
             # gauge and delta worker read it); python batches advance
             # "scip_commit_py".
             producer = str(batch.get("producer") or "")
-            # The watermark's time is when the build that produced the delta
-            # STARTED, not when it applied: a fast-tier file written while the
-            # build runs reads as stale, not current, when the freshness check
-            # compares it against the watermark. Older deltas carry no
-            # indexed_at; the watermark keeps the apply time for them.
+            # The watermark's time is the delta's indexed_at when it carries one
+            # (the JVM harness: when the fast tier reached the commit the build
+            # indexed), not the apply time: a fast-tier file rewritten for a later
+            # commit while the build ran reads as stale against it
+            # (`scip_stale_paths`). A delta without one keeps the apply time.
             at = None
             if getattr(delta, "indexed_at", 0):
                 from datetime import UTC, datetime

@@ -617,7 +617,13 @@ class SymbolsMixin(CodeRepoBase):
         tier's rows no longer describe; a skipped document left the rows of its earlier
         state, until this build applies the file again (`_marks_in_force`). Both lists
         travel in statements that each fit one HTTP form field, `paths` and its marks
-        under every tier cut together (`_stale_read_groups`)."""
+        under every tier cut together (`_stale_read_groups`).
+
+        The JVM watermark's time is when the fast tier reached the commit the build
+        indexed (the delta's `indexed_at`), not when its delta applied, and a Java or
+        Scala row is current for it when written before that second or at that commit
+        (`indexed_commit`): a row the fast tier wrote for a later commit while the
+        build ran, in that same second too, is stale."""
         if not paths:
             return set()
         asked = list(dict.fromkeys(paths))
@@ -636,14 +642,19 @@ class SymbolsMixin(CodeRepoBase):
                      WHERE org = {org:String} AND namespace = {ns:String}) AS t_py,
                     (SELECT maxIf(updated_at, state_key = 'scip_commit_jvm')
                      FROM loom.code_index_state FINAL
-                     WHERE org = {org:String} AND namespace = {ns:String}) AS t_jvm
+                     WHERE org = {org:String} AND namespace = {ns:String}) AS t_jvm,
+                    (SELECT anyIf(state_value, state_key = 'scip_commit_jvm')
+                     FROM loom.code_index_state FINAL
+                     WHERE org = {org:String} AND namespace = {ns:String}) AS c_jvm
                 SELECT path
                 FROM loom.code_files FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
                   AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
-                  AND created_at <= if(endsWith(path, '.py') AND t_py > toDateTime(0), t_py,
-                         if((endsWith(path, '.java') OR endsWith(path, '.scala'))
-                            AND t_jvm > toDateTime(0), t_jvm, t_scip))
+                  AND if((endsWith(path, '.java') OR endsWith(path, '.scala'))
+                         AND t_jvm > toDateTime(0),
+                         created_at < t_jvm OR (c_jvm != '' AND indexed_commit = c_jvm),
+                         created_at <= if(endsWith(path, '.py') AND t_py > toDateTime(0),
+                                          t_py, t_scip))
                   AND path NOT IN ("""
                 + _marks_in_force("state_key IN {marks:Array(String)}")
                 + """)

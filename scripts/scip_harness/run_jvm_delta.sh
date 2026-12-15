@@ -46,11 +46,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 NO_GC=(-c gc.auto=0 -c maintenance.auto=false)
 
 CHECKOUT=$(absolute_dir "${1:?checkout path}")
-# The freshness check compares a fast-tier file's write time against the
-# compiler tier's watermark. The watermark's time must be when the BUILD
-# started, not when the delta applied: a file written while the build runs
-# must read as stale.
-INDEXED_AT=$(date +%s)
+# An offline delta carries no indexed_at: its watermark, if it ever applies,
+# takes the apply time.
+INDEXED_AT=0
 SCIP_JAVA=${SCIP_JAVA:-scip-java}
 MAVEN=${MAVEN:-mvn}
 
@@ -73,11 +71,15 @@ else
   # converter — a namespace-scoped writer token 403s on a body without
   # them; the transport then checks GLOBAL roles), the fast tier's git_head
   # (the commit this pass indexes — the checkout's own HEAD only says where
-  # the last pass left it), the entry's bare clone, and who may move the
-  # checkout: another tier's worker whose checkout it is. "-" stands for an
-  # empty field so `read` keeps the columns aligned. An entry another Loom
-  # instance indexes ends the read with a non-zero exit, and with it the
-  # script: this host fetches and checks out nothing for it.
+  # the last pass left it), the entry's bare clone, who may move the
+  # checkout (another tier's worker whose checkout it is), and when the fast
+  # tier reached git_head, on the store's clock. That time is the delta's
+  # indexed_at, which the apply writes as the watermark's time: a file the
+  # fast tier rewrites for a later commit while the build runs reads as
+  # stale against it. "-" stands for an empty field so `read` keeps the
+  # columns aligned. An entry another Loom instance indexes ends the read
+  # with a non-zero exit, and with it the script: this host fetches and
+  # checks out nothing for it.
   IDENT=$(
     cd "$LOOM_ROOT" && ORG_ARG="$ORG_ARG" NS_ARG="$NS_ARG" "$PYTHON" - <<PYEOF
 import asyncio, os
@@ -103,8 +105,11 @@ async def m():
         raise SystemExit(
             f"run_jvm_delta: {cfg.label} {INDEXED_ELSEWHERE}: run it on that instance"
         )
-    wm = await repo.get_state(org, ns, "scip_commit_jvm")
-    head = await repo.get_state(org, ns, "git_head")
+    from server.code.domain.index.state import written_at
+    state = await repo.all_state(org, ns)
+    wm = (state.get("scip_commit_jvm") or {}).get("value")
+    head = (state.get("git_head") or {}).get("value")
+    indexed_at = written_at(state.get("git_head")) if head else 0
     bare = os.path.abspath(cfg.git_dir or settings.code_git_dir) if cfg else ""
     producer = cfg.scip_producer if cfg else ""
     extras = tuple(cfg.scip_extra_producers) if cfg else ()
@@ -114,12 +119,12 @@ async def m():
         owner = producer  # its in-process worker moves this checkout
     else:
         owner = "none"  # no jvm opt-in: a producer inferred from the tree claims nothing
-    print(org, ns, wm or "-", head or "-", bare or "-", owner)
+    print(org, ns, wm or "-", head or "-", bare or "-", owner, indexed_at)
     await c.disconnect()
 asyncio.run(m())
 PYEOF
   )
-  read -r ORG NS BASE HEAD_SHA BARE OWNER <<<"$IDENT"
+  read -r ORG NS BASE HEAD_SHA BARE OWNER INDEXED_AT <<<"$IDENT"
   [[ "$BASE" == "-" ]] && BASE=""
   if [[ "$OWNER" == "none" ]]; then
     echo ">> $NS: the entry names no jvm producer — no jvm tier"
