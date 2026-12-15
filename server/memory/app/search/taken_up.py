@@ -41,7 +41,7 @@ from server.memory.api.models_search import (
 )
 from server.memory.app import scan_ceiling
 from server.memory.app.instruction_hide import count_stated, drop_stated
-from server.memory.app.search import pg_validation, vector_legs, verdict
+from server.memory.app.search import date_window, pg_validation, vector_legs, verdict
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.guidance import _memory_evidence, attach_stage
 from server.memory.app.search.review_filter import head_passes
@@ -323,8 +323,9 @@ async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
     answer is built when this runs, and waits `BUDGET_S` from here at most (`_budget`): a
     namespace with no answer `ROW_READ_RESERVE_S` before that end is cut and named, and
     the rest of the budget is the row read's. That one read of the current rows of the
-    hits says which hit is still served and who wrote it; without it no taken-up hit is
-    answered. Each answered hit carries its scope label, as a home hit does."""
+    hits, with the read of their dates under a window, says which hit is still served and
+    who wrote it; without it no taken-up hit is answered. Each answered hit carries its
+    scope label, as a home hit does."""
     read: _Read | None = ctx.taken_up
     if read is None or read.task is None:
         return
@@ -390,16 +391,25 @@ async def _rows(
     of a status a search does not serve, and when the row holds another body, or is
     another revision of a hit whose vector row carries no hash. Under `reviewed_only` a
     hit whose row does not pass the review rule is left out too, judged on the same
-    read."""
+    read, and under `since` or `until` one whose head is dated outside the window, judged
+    on a date read made beside it (`date_window.keys_inside`)."""
     keys: dict[int, IdentityKey] = {
         i: (input.org, *pg_validation.doc_key(h, input.namespace))
         for i, h in enumerate(hits)
         if h._row_identity is not None
     }
-    heads = await guidance_heads(sorted(set(keys.values())))
+    wanted = sorted(set(keys.values()))
+    heads_read = asyncio.ensure_future(guidance_heads(wanted))
+    dates_read = asyncio.ensure_future(date_window.keys_inside(input, wanted))
+    await gather_or_cancel(heads_read, dates_read)
+    heads, inside = heads_read.result(), dates_read.result()
     accepted = input.model_copy(update=_ACCEPTED_ONLY)
     _, served = _memory_evidence(accepted, hits, keys, heads, parked=False)
-    return {i: row for i, row in served.items() if not input.reviewed_only or head_passes(row)}
+    return {
+        i: row
+        for i, row in served.items()
+        if (not input.reviewed_only or head_passes(row)) and (inside is None or keys[i] in inside)
+    }
 
 
 def _answered(

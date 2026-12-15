@@ -8342,6 +8342,18 @@ pub struct MemorySearchInput {
         deserialize_with = "present_value"
     )]
     pub stated_dates_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
 }
 impl MemorySearchInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -8426,6 +8438,8 @@ impl MemorySearchInput {
             as_of: None,
             as_of_basis: None,
             stated_dates_only: None,
+            since: None,
+            until: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -8871,6 +8885,22 @@ impl MemorySearchInput {
     }
     pub fn stated_dates_only(mut self, stated_dates_only: bool) -> Self {
         self.stated_dates_only = Some(stated_dates_only);
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
         self
     }
     pub async fn send(
@@ -39191,6 +39221,8 @@ pub struct Hold {
     pub released_at: Option<String>,
     pub coverage: Vec<TargetCoverage>,
     pub documents: Integer,
+    #[serde(default = "default_hold_deferred_deletions")]
+    pub deferred_deletions: Option<std::collections::HashMap<String, Integer>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39203,6 +39235,8 @@ pub struct HeldDocument {
     pub target: String,
     #[serde(default = "default_held_document_deferred_cause")]
     pub deferred_cause: Option<String>,
+    #[serde(default = "default_held_document_also_held_by")]
+    pub also_held_by: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39213,6 +39247,30 @@ pub struct KnowledgeLegalHoldGetOutput {
     pub documents: Vec<HeldDocument>,
     #[serde(default = "default_knowledge_legal_hold_get_output_next_cursor")]
     pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum HoldTargetInputKind {
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "document")]
+    Document,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct HoldTargetInput {
+    pub kind: HoldTargetInputKind,
+    pub value: String,
+}
+impl HoldTargetInput {
+    pub fn new(kind: HoldTargetInputKind, value: impl Into<String>) -> Self {
+        Self {
+            kind,
+            value: value.into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39242,6 +39300,18 @@ pub struct KnowledgeLegalHoldGetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub waiting_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub if_removed: Option<Vec<HoldTargetInput>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub limit: Option<Integer>,
     #[serde(
         default,
@@ -39257,6 +39327,8 @@ impl KnowledgeLegalHoldGetInput {
             namespace: None,
             hold_id: hold_id.into(),
             documents: None,
+            waiting_only: None,
+            if_removed: None,
             limit: None,
             cursor: None,
         }
@@ -39271,6 +39343,14 @@ impl KnowledgeLegalHoldGetInput {
     }
     pub fn documents(mut self, documents: bool) -> Self {
         self.documents = Some(documents);
+        self
+    }
+    pub fn waiting_only(mut self, waiting_only: bool) -> Self {
+        self.waiting_only = Some(waiting_only);
+        self
+    }
+    pub fn if_removed(mut self, if_removed: Vec<HoldTargetInput>) -> Self {
+        self.if_removed = Some(if_removed);
         self
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
@@ -39418,30 +39498,6 @@ impl KnowledgeLegalHoldListInput {
 pub struct KnowledgeLegalHoldPlaceOutput {
     pub hold: Hold,
     pub placed: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum HoldTargetInputKind {
-    #[serde(rename = "source")]
-    Source,
-    #[serde(rename = "document")]
-    Document,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct HoldTargetInput {
-    pub kind: HoldTargetInputKind,
-    pub value: String,
-}
-impl HoldTargetInput {
-    pub fn new(kind: HoldTargetInputKind, value: impl Into<String>) -> Self {
-        Self {
-            kind,
-            value: value.into(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44240,6 +44296,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub hold_ids: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_inspect_output_documents_on_hold")]
     pub documents_on_hold: Option<Integer>,
+    #[serde(default = "default_knowledge_source_inspect_output_deferred_deletions")]
+    pub deferred_deletions: Option<std::collections::HashMap<String, Integer>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44347,6 +44405,8 @@ pub struct KnowledgeSourceEntry {
     pub hold_ids: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_entry_documents_on_hold")]
     pub documents_on_hold: Option<Integer>,
+    #[serde(default = "default_knowledge_source_entry_deferred_deletions")]
+    pub deferred_deletions: Option<std::collections::HashMap<String, Integer>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44864,6 +44924,8 @@ pub struct KnowledgeSourceRemoveOutput {
     pub name: String,
     #[serde(default = "default_knowledge_source_remove_output_documents_pending")]
     pub documents_pending: Integer,
+    #[serde(default = "default_knowledge_source_remove_output_documents_on_hold")]
+    pub documents_on_hold: Integer,
     #[serde(default = "default_knowledge_source_remove_output_copies")]
     pub copies: String,
 }
@@ -66613,6 +66675,18 @@ pub struct MemorySearchTraceInput {
         deserialize_with = "present_value"
     )]
     pub stated_dates_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
 }
 impl MemorySearchTraceInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -66697,6 +66771,8 @@ impl MemorySearchTraceInput {
             as_of: None,
             as_of_basis: None,
             stated_dates_only: None,
+            since: None,
+            until: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -67151,6 +67227,22 @@ impl MemorySearchTraceInput {
     }
     pub fn stated_dates_only(mut self, stated_dates_only: bool) -> Self {
         self.stated_dates_only = Some(stated_dates_only);
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
         self
     }
     pub async fn send(
@@ -85626,6 +85718,18 @@ pub struct SearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub recipe: Option<SearchInputRecipe>,
@@ -85686,6 +85790,8 @@ impl SearchInput {
             namespace_scope: None,
             known_as_of: None,
             as_of: None,
+            since: None,
+            until: None,
             recipe: None,
             bodies: None,
             explain: None,
@@ -85750,6 +85856,22 @@ impl SearchInput {
     }
     pub fn as_of_null(mut self) -> Self {
         self.as_of = Some(None);
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
         self
     }
     pub fn recipe(mut self, recipe: SearchInputRecipe) -> Self {
@@ -101298,11 +101420,17 @@ fn default_hold_released_by() -> String {
 fn default_hold_released_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_hold_deferred_deletions() -> Option<std::collections::HashMap<String, Integer>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_held_document_item_time() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_held_document_deferred_cause() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_held_document_also_held_by() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_legal_hold_get_output_documents() -> Vec<HeldDocument> {
     serde_json::from_str("[]").expect("schema default")
@@ -102054,6 +102182,10 @@ fn default_knowledge_source_inspect_output_hold_ids() -> Option<Vec<String>> {
 fn default_knowledge_source_inspect_output_documents_on_hold() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_deferred_deletions(
+) -> Option<std::collections::HashMap<String, Integer>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_entry_credential_mode() -> String {
     serde_json::from_str("\"shared\"").expect("schema default")
 }
@@ -102138,6 +102270,10 @@ fn default_knowledge_source_entry_hold_ids() -> Option<Vec<String>> {
 fn default_knowledge_source_entry_documents_on_hold() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_entry_deferred_deletions(
+) -> Option<std::collections::HashMap<String, Integer>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_list_output_sources() -> Vec<KnowledgeSourceEntry> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -102212,6 +102348,9 @@ fn default_push_status_output_last_delivery_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_remove_output_documents_pending() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_remove_output_documents_on_hold() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_source_remove_output_copies() -> String {

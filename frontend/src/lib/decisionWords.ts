@@ -6,11 +6,14 @@ import type { DecisionOrigin } from "../api";
 export interface OriginWords {
   /** The badge beside the decision's type. */
   badge: string;
+  /** The word before the decision's date: a meeting or chat decision is dated by when its
+   *  outcome was said. */
+  dated: "Said" | "Decided";
 }
 
 export const ORIGIN_WORDS: Record<DecisionOrigin, OriginWords> = {
-  meeting: { badge: "From a meeting transcript" },
-  chat: { badge: "From Slack" },
-  document: { badge: "From a document" },
-  recorded: { badge: "Recorded" },
+  meeting: { badge: "From a meeting transcript", dated: "Said" },
+  chat: { badge: "From Slack", dated: "Said" },
+  document: { badge: "From a document", dated: "Decided" },
+  recorded: { badge: "Recorded", dated: "Decided" },
 };

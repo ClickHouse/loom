@@ -23,6 +23,7 @@ from server.core.ch import own_write_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.knowledge.domain.legal_holds import covered_sql
 from server.knowledge.domain.removals import Removal, record_doc_id
 
 TABLE: Final = "loom.document_removals"
@@ -262,6 +263,43 @@ async def deferred_namespaces(*, ch: _CHClient | None = None) -> dict[tuple[str,
         {"lim": DEFERRED_NAMESPACES_MAX},
     )
     return {(str(r["org"]), str(r["namespace"])): int(r["v"]) for r in rows}
+
+
+# Deferred records no active hold of their namespace covers: by the address, by any
+# `source:` tag of its head, or by the source the record names. `{held_ns}` is the one
+# namespace; a hold target of a kind this build does not know fails the statement.
+_FREE: Final = f"NOT {covered_sql()}"
+
+
+async def free_deferred(
+    org: str,
+    namespace: str,
+    *,
+    after: Key,
+    upto: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[Removal]:
+    """One page of the namespace's deferred records no active hold covers, in key order
+    after `after` and below the address hash `upto` ("g" sorts above every hash): what a
+    hold release may run. Read past every cache, as the holds are."""
+    with own_write_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE {_NS} AND state = 'deferred'"
+            " AND (address_sha256, removal_id) > ({a_hash:String}, {a_id:String})"
+            f" AND address_sha256 < {{upto:String}} AND {_FREE}"
+            " ORDER BY address_sha256, removal_id LIMIT {lim:UInt32}",
+            {
+                "org": org,
+                "ns": namespace,
+                "held_ns": [namespace],
+                "a_hash": after[0],
+                "a_id": after[1],
+                "upto": upto,
+                "lim": limit,
+            },
+        )
+    return [removal(r) for r in rows]
 
 
 async def stored(

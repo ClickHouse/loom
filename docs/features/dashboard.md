@@ -119,6 +119,12 @@ an entity to see its connections; the Inspector's Identity section shows which s
 names are that entity, and `/graph?seed=<name>&panel=identity` opens it. See
 [entity graph](entity-graph.md) and [correcting identity](entity-graph.md#correcting-identity).
 
+**Memories** lists and counts memories across the users and sessions your token can
+read. If its [read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)
+requires a user or session it does not name, enter the requested **User id** or
+**Session id** and choose **Show memories**. Use the session id the agent saved the
+memory under.
+
 In a memory's drawer, an **Edit** or the **Restore** of a superseded memory that a
 required regression suite refuses is shown as a notice in place: under the text field of
 the edit, or under the Status row of the restore. The editor stays open with the text as

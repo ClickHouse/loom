@@ -6055,7 +6055,70 @@ full stop covers it.
      written, so N-1's erasure misses nothing and a rollback leaves nothing behind. The
      mixed-version gate does not check this rule.
 
-314. **A session erasure's audit rows around its ledger rows** (migration
+314. **Deferred removals and the release leg** (no migration): nothing is gated. Only N
+     writes `deferred` records in `loom.document_removals` for a document a hold keeps
+     from a background deletion, and only N runs the `knowledge_source_governance` worker,
+     which runs them after a release. No hold can be placed on either build (`placement`
+     `not_in_release`), so production holds no such record, and
+     `document_removals.privacy_remove` has no production caller: the release leg calls it
+     only for a privacy cause, and no build registers an evaluator for one yet, so the leg
+     keeps those records. N-1's sync and retirement queue keep a held document without a
+     record (the funnel refuses its tombstone), which N's release leg never sees: a later
+     listing retires it, as on N-1. N's retired-version purge, old-tombstone purge and
+     original-blob GC skip held rows; N-1's do not, which loses nothing while no hold
+     exists. N-1 names `get`'s `waiting_only` and `if_removed` in `ignored_args` and pages
+     every document the hold covers, each without a `deferred_cause`; it answers no
+     `deferred_deletions` on holds and sources, and no `documents_on_hold` on
+     `knowledge.source.remove`. A rollback leaves the records, which N-1 neither reads nor
+     writes, and stops the release leg; the mixed-version gate does not check this rule.
+
+315. **Decision time on reads** (no migration): N serves a decision's `made_at` as its
+     record's `valid_at`, else its `created_at`, on `decision.precedents`,
+     `decision.chain`, `run.get` and the linked runs of `code.why` and
+     `code.review_brief`, and `context.pack` prints that date on a recorded decision's
+     line; N-1 serves the `created_at`. The dashboard renders either answer the same way,
+     so behind N-1 a decision mined from a meeting reads as said on the day it was mined.
+     `memory.search` and `search.query` take `since` and `until` on N only, and N's
+     `memory.search_trace` refuses them: N-1 answers each unfiltered and names both in
+     `ignored_args`, on which the Python and TypeScript SDKs raise `NotAppliedError` and
+     `loom memory-search --since` prints no hit. A page parked by N records its window,
+     which N-1 neither reads nor writes; an N page call refuses a page whose window
+     differs from the call's, so a page parked by N-1 is refused to a call that sends a
+     window. Nothing new is stored, so a rollback leaves nothing behind and no erasure is
+     affected. The mixed-version gate does not check this rule.
+
+316. **A JVM-tier SCIP delta is `delta_version` 3** (producer `scip-jvm`, watermark
+     `scip_commit_jvm`, written by `scripts/scip_harness/run_jvm_delta.sh`; no
+     migration). N's `code_scip_apply` applies versions 1 to 3 and moves the watermark
+     of the tier the batch's producer names. N fails a batch whose producer maps to
+     `scip_commit_jvm` and that names no `indexed_at` before it writes a row, while N-1
+     applies a version 1 or 2 batch under `scip-java` as C++ rows that move
+     `scip_commit`: during the upgrade, the replica that picks such a batch decides
+     which. A delta file that a worker or
+     `scip-full --apply-delta` reads applies as the reader's own tier, so it stays at
+     versions 1 and 2. N-1 applies versions 1 and 2 only and maps a
+     producer it does not know to the C++ tier, so it fails a version-3 batch
+     (`unsupported delta_version 3`) and moves no watermark, instead of applying the
+     upload as C++ rows and advancing `scip_commit`; a rollback past N does the same.
+     The harness reads the failed batch from `code.scip_status` and exits nonzero, so
+     the window is uploaded again by its next run; `loom code scip-retry <batch_id>`
+     applies the failed batch once N runs the workers, as long as no later JVM batch has
+     applied. N-1 neither reads nor writes `scip_commit_jvm` or `scip_stale:jvm:` marks.
+     Its `scip_stale_paths` reads the JVM tier's `.java` and `.scala` compiler rows
+     against `scip_commit`: in a namespace with both a C++ tier and a JVM tier, a Java or
+     Scala file the fast tier rewrote reads as current once the C++ watermark passes
+     its file row, so N-1 serves that file's older JVM edges as current; in a
+     JVM-only namespace `scip_commit` is unset and those rows read as stale. N appends
+     `scip_commit_jvm` to the counts fingerprint only once it is set, so the builds agree
+     on the shared `coverage` row of every namespace without a JVM tier; in one with a
+     JVM tier each build computes and publishes that row again after the other
+     publishes it, once per counts fingerprint while both serve the namespace.
+     It still reports a failing `tier_health:jvm` record, which
+     `loom code entry-lock --tier jvm` on N writes, in `code_tier_failing` with a lag
+     of -1, but its status and gauges list no JVM tier, and it neither writes nor
+     forgets the record. The mixed-version gate does not check this rule.
+
+317. **A session erasure's audit rows around its ledger rows** (migration
      `251_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the

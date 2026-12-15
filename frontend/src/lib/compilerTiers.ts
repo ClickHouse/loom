@@ -17,6 +17,9 @@ export interface TierCard {
   watermark: string;
   lag: number;
   updatedAt?: string;
+  // What updatedAt is: when the watermark advanced, or for the JVM tier when the fast tier
+  // reached the watermark's commit, which the harness's upload dates it by.
+  updatedLabel: "advanced" | "as of";
   workers: string[];
   note: string;
 }
@@ -33,6 +36,7 @@ export function tierCards(st: Pick<CodeIndexStatus, "compiler_tiers">): TierCard
         icon: "none",
         watermark: "",
         lag: -1,
+        updatedLabel: "advanced",
         workers: [],
         note: "No scip_producer on this entry and no compiler watermark yet. The tree's manifests (go.mod, tsconfig.json, CMakeLists.txt, pyproject.toml) decide which compiler worker owns it.",
       },
@@ -45,6 +49,7 @@ export function tierCards(st: Pick<CodeIndexStatus, "compiler_tiers">): TierCard
     watermark: t.commit,
     lag: t.lag,
     updatedAt: t.updated_at || undefined,
+    updatedLabel: t.producer === "jvm" ? "as of" : "advanced",
     workers: t.workers,
     note: t.note,
   }));

@@ -60,7 +60,7 @@ export async function listMemories(
     asOf?: string;
     cursor?: string;
   } & RequestOpts = {},
-): Promise<MemoryListResponse> {
+): Promise<MemoryListResponse & { hiddenProfiles?: number }> {
   // Without an agent the Memories view shows every agent's rows, so it sends `agent=*` to
   // drop the server's per-agent filter.
   const out = await post<MemoryListResponse>(
@@ -99,10 +99,10 @@ export async function listMemories(
   // Profile sections have their own /profile view — exclude from the
   // generic Memories list by default. Pass include_profile=true to opt in.
   if (!opts.include_profile) {
-    return {
-      ...out,
-      entries: (out.entries || []).filter((e) => e.memory_type !== "profile"),
-    };
+    const rows = out.entries ?? [];
+    const entries = rows.filter((e) => e.memory_type !== "profile");
+    // The pager still advances over these rows and the server counts them.
+    return { ...out, entries, hiddenProfiles: rows.length - entries.length };
   }
   return out;
 }
@@ -128,6 +128,8 @@ export async function memoryChanges(
     {
       org: id.org,
       namespace: id.namespace,
+      ...(id.user_id && id.user_id !== "*" ? { user_id: id.user_id } : {}),
+      ...(id.session_id && id.session_id !== "*" ? { session_id: id.session_id } : {}),
       since,
       limit: opts.limit ?? 200,
       ...(opts.until ? { until: opts.until } : {}),
@@ -207,10 +209,10 @@ export async function getMemoryById(
   return post<MemoryById>("/v1/memory.get_by_id", body, opts.signal);
 }
 
-/** POST /v1/memory.bulk_get — N keys in one CH round-trip. `agent: "*"` is the
- *  namespace-wide lookup the Memories list needs: the page mixes writers, and under the
- *  wildcard the server opens the unset user/session axes the same way memory.get does.
- *  `results` holds the hits keyed by memory_key; `missing` the keys with no live row. */
+/** Read a page of keys in one call. With `agent: "*"`, an omitted user or session
+ *  matches all values just like an explicit `"*"`. Named IDs still narrow the read.
+ *  Only the newest matching row answers for each key, so check its writer before
+ *  using the value as a preview. */
 export async function bulkGetMemories(
   id: Identity,
   keys: string[],
