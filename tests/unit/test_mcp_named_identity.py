@@ -43,8 +43,10 @@ def _reader(identity: dict[str, Any]) -> tuple[Any, ...]:
 def test_a_field_the_input_lacks_is_the_one_the_call_names() -> None:
     op, input = _document_read()
     assert _reader(_span_identity(op, input, TOKEN, "r", "conn-9", NAMED)) == AS_NAMED
-    # A JSON number is published in its string form, as HTTP publishes a body's.
-    assert _span_identity(op, input, TOKEN, "r", "conn-9", {"user_id": 7})["user_id"] == "7"
+    # A field the input lacks is taken only as a string: a JSON number names no user, so
+    # the user published is the token's subject, as over HTTP.
+    numbered = _span_identity(op, input, TOKEN, "r", "conn-9", {"user_id": 7})
+    assert numbered["user_id"] == TOKEN.subject
 
 
 @pytest.mark.parametrize(

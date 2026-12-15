@@ -177,17 +177,24 @@ of `memory.apply` refuse an unknown key at validation instead (422 `VALIDATION_F
 naming its path), so a misspelt predicate cannot widen a filter.
 
 **After the handler.** The ledger row carries latency and the embedding and LLM spend of the
-call. Its `memory_key` column takes the key only as the string the call sent, and `args`
-keeps a key the column holds in the projection's identifier form, cut at 200 characters. The
-row of a call that did not succeed takes each identity field the same way: a list, an
-object, a number or a boolean in one of them is filed as unset. That row also files as unset
-a string the call sent past its field's bound: 1,024 characters for `agent`, `user_id`,
-`session_id` and `memory_key` on every such row, and 2,048 bytes for `org` and 128
-characters for `namespace` on the row of a call refused before admission. An `org` or
-`namespace` left unset that way is filed under the tenant the gate admitted the call in,
-and before admission `org` is the token's org. A row that does not take an identity field
-the call sent holds no `memory_key` and no argument of the call: the erasure of a user finds
-a row by the `user_id` the call sent, so a row filed without it holds nothing of the call.
+call. Its `org` and `namespace` are the ones the gate admitted the call in, and the body is
+not read for them. Before admission the row takes an `org` or a `namespace` only where the
+op's input has the field, and is otherwise filed in the token's org. Its `memory_key` column
+takes the key only as the string the call sent, and `args` keeps a key the column holds in
+the projection's identifier form, cut at 200 characters. An `agent`, `user_id` or
+`session_id` the op's input has no field for is taken on every row only as a string of at
+most 1,024 characters. The row of a call that did not succeed takes each identity field
+that way: a list, an object, a number or a boolean in one of them is filed as unset. That
+row also files as unset a string the call sent past its field's bound: 1,024 characters for
+`agent`, `user_id`, `session_id` and `memory_key` on every such row, and 2,048 bytes for
+`org` and 128 characters for `namespace` on the row of a call refused before admission. A
+row that does not take an `agent`, `user_id` or `session_id` the call sent holds no
+`memory_key` and no argument of the call, and neither does the row of a call that did not
+succeed and sent an `org` or a `namespace` that is no string or is past its bound: the
+erasure of a user finds a row by the `user_id` the call sent, so a row filed without it
+holds nothing of the call.
+The trace row of a `code.*` call refused at validation names the org, namespace, agent and
+user its ledger row names, and is built from the arguments that row is built from.
 Latency runs from the outermost ASGI layer (`HTTPApplication`, whose entry stamps the
 request in `request_work.http_owner`) to the handler's return, so the middleware and the
 gates above count against the budget; `Server-Timing` carries it as `app` and the handler's

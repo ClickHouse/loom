@@ -501,7 +501,9 @@ def test_an_http_refusal_naming_another_org_is_ledgered_in_the_token_s(monkeypat
     # A code.* 422 also leaves a code-trace row, recorded the same way.
     traced: list[dict] = []
     monkeypatch.setattr(
-        http, "schedule_code_trace_validation_failure", lambda op, body, errors: traced.append(body)
+        http,
+        "schedule_code_trace_validation_failure",
+        lambda op, body, errors, filed: traced.append(filed),
     )
     with pytest.raises(HTTPException):
         http._validate_payload(OPERATIONS_BY_NAME["code.search"], "r", {"org": "acme"}, eve)
@@ -1939,7 +1941,7 @@ def test_the_ledger_reads_an_absent_org_or_namespace_as_the_gates_do() -> None:
     def _identity(auth: Any, admitted: tuple[str, str] | None) -> tuple[str, str]:
         set_current_auth(auth)
         request_work.begin().admitted = admitted
-        out = ledger_identity(blank)
+        out = ledger_identity("memory.set", blank)
         return out["org"], out["namespace"]
 
     def run(auth: Any, admitted: tuple[str, str] | None = None) -> tuple[str, str]:

@@ -316,17 +316,21 @@ A `budget.violated` row carries the request's end-to-end `elapsed_ms`, its Loom 
 end of the one before it. A refusal before the handler is recorded at 0 ms. The wait before
 the outermost layer, while the event loop is busy, is `loom.event_loop.lag_ms`.
 
-A call that names no org or namespace is recorded under the ones the gate admitted it
-against (a code op's default is the deployment's code namespace), so the row is that
-tenant's: its SLIs, the cost rollup, `subject_last_seen` and the history policy's counts
-all see it there. A call that names no org and is refused before the gate is recorded
-under the token's org (`-` for an org-wide token or with auth off), so `cost.summary`,
-the connected-agents view and `subject_last_seen` count it in that org too. A refused call
-in a deleting or deleted org names no org, so its deletion finds no row of it ([deleting an
-org](../../architecture/cells.md#deleting-an-org)). The row of a call that did not succeed
-takes an identity field or `memory_key` only as a string within the field's bound, and a row
-that does not take an identity field the call sent holds no `memory_key` and no argument of
-the call ([after the handler](../../architecture/system-overview.md#http)).
+A call is recorded under the org and namespace the gate admitted it against, so the row is
+that tenant's: its SLIs, the cost rollup, `subject_last_seen` and the history policy's
+counts all see it there. A call that names no namespace is admitted against `-`, or
+against the deployment's code namespace when it is a code op, and so is every call to an op
+whose input has no `namespace` field. An `org` or a `namespace` in the body of an op whose
+input has no such field names nothing on the row. A call that names no org and is refused
+before the gate is recorded under the token's org (`-` for an org-wide token or with auth
+off), so `cost.summary`, the connected-agents view and `subject_last_seen` count it in that
+org too. A refused call in a deleting or deleted org names no org, so its deletion finds no
+row of it ([deleting an org](../../architecture/cells.md#deleting-an-org)). The row of a
+call that did not succeed takes an identity field or `memory_key` only as a string within
+the field's bound, and every row takes that way an `agent`, `user_id` or `session_id` the
+op's input has no field for. A row that does not take a field bounded that way holds no
+`memory_key` and no argument of the call ([after the
+handler](../../architecture/system-overview.md#http)).
 
 What counts against the server:
 

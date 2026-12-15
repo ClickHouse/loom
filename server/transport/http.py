@@ -85,7 +85,6 @@ from server.transport._common import (
     ledger_identity,
     op_audit_actor,
     request_id_from,
-    request_identity,
     sli_columns,
     validation_errors,
     validation_note,
@@ -421,7 +420,12 @@ def _validate_payload(op: Operation, request_id: str, raw_body: Any, auth: AuthI
             error_code="VALIDATION_FAILED",
             error=validation_note(errors),
         )
-        schedule_code_trace_validation_failure(op.name, body, errors)
+        schedule_code_trace_validation_failure(
+            op.name,
+            ledger_arguments(op.name, body, failed=True),
+            errors,
+            ledger_identity(op.name, body, failed=True),
+        )
         raise HTTPException(
             status_code=422,
             detail={
@@ -687,7 +691,7 @@ def _stamp_admitted_tenant(op: Operation, call: _HttpCall) -> None:
     (`ledger_identity`). Runs once the read scope is bound, so a token pinned to a
     user is published as that user, whatever the body names."""
     request_id, auth, identity = call.request_id, call.auth, call.identity
-    filed = ledger_identity(call.raw_body)
+    filed = ledger_identity(op.name, call.raw_body)
     # A ledger user that is unset (SENTINEL) is published as the token's subject, so
     # a federated token's traces carry the real user.
     effective_user_id = filed["user_id"]
@@ -957,7 +961,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
 
             # The token is verified: its `consumer` claim, else the body's field, else its class.
             bind_current_consumer(raw_body, auth)
-            call.identity = request_identity(raw_body)
+            call.identity = ledger_identity(op.name, raw_body)
 
             # The shared admission sequence (server/transport/gates.py): authorization,
             # the namespace tier, what an admitted call leaves, read scope, policy.
@@ -981,10 +985,11 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             with required_call_exit(
                 op_name=op.name,
                 # Read only for the `REQUEST_INTERRUPTED` row, a call that did not succeed.
-                identity=ledger_identity(raw_body, failed=True),
+                identity=ledger_identity(op.name, raw_body, failed=True),
                 request_id=request_id,
                 run_id=run_id_of(
-                    ledger_arguments(raw_body, failed=True), op.input_model.model_fields
+                    ledger_arguments(op.name, raw_body, failed=True),
+                    op.input_model.model_fields,
                 ),
                 impersonated_by=(auth.impersonated_by or "") if auth is not None else "",
                 **sli_columns(op.name, "http"),
@@ -1032,7 +1037,7 @@ def _mentor_headers(
         from server.insights.app import mentor as _mentor
 
         # The tenant the call was admitted in, as its ledger row names it.
-        tenant = ledger_identity(raw_body)
+        tenant = ledger_identity(op.name, raw_body)
         hint = _mentor.call_hint(
             op.name,
             raw_body,
@@ -1040,7 +1045,7 @@ def _mentor_headers(
             session_key=_mentor.session_key_for("", {**raw_body, **tenant}),
             org=present(tenant["org"]) or "",
             namespace=present(tenant["namespace"]) or "",
-            agent=str(raw_body.get("agent") or "-"),
+            agent=tenant["agent"] or "-",
         )
         set_hint_context(hint[0] if hint else "")
         if hint is not None:
@@ -1075,9 +1080,9 @@ def _emit_event(
     error: BaseException | None = None,
     answered: BaseException | None = None,
 ) -> None:
-    identity = ledger_identity(raw_body, failed=not success)
+    identity = ledger_identity(op.name, raw_body, failed=not success)
     # What the row holds of the call beside its identity (`ledger_arguments`).
-    filed = ledger_arguments(raw_body, failed=not success)
+    filed = ledger_arguments(op.name, raw_body, failed=not success)
     # memory_key (memory.* family) lets cost.summary roll up per key; empty for ops
     # without one and for a key the row does not take.
     memory_key = filed.get("memory_key", "")

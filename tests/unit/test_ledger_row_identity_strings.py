@@ -2,7 +2,9 @@
 only as the string the call sent, and only up to the field's bound: a list, an object, a
 number, a boolean or a longer string in one of them leaves the column unset, on both
 transports, and the call is answered as before. A row that does not take an identity field
-the call sent holds no memory key and no argument of the call."""
+the call sent holds no memory key and no argument of the call. An agent, a user or a session
+the op's input has no field for is bounded the same way on every row, and the row of a call
+the gate admitted names the org and namespace it was admitted in."""
 
 from __future__ import annotations
 
@@ -25,7 +27,6 @@ from server.transport._common import (
     ROW_NAME_CHARS,
     ledger_arguments,
     ledger_identity,
-    request_identity,
 )
 from server.transport.mcp_ledger import one_refusal_row_each
 from tests.unit.nesting_transports import IDENT, probe, wire
@@ -54,6 +55,8 @@ _CODE = {
     "failed": "INTERNAL_ERROR",
     "interrupted": "REQUEST_INTERRUPTED",
 }
+# An op whose input declares the five identity fields, and one whose input has none.
+_DECLARES_ALL, _DECLARES_NONE = "memory.set", "erasure.status"
 
 
 class _Keyed(BaseModel):
@@ -74,6 +77,16 @@ class _Tenant(BaseModel):
     org: str
     namespace: str
     run_id: str = ""
+
+
+class _Bare(BaseModel):
+    """An input with no identity field."""
+
+    note: str = ""
+
+
+class _BareNeeds(_Bare):
+    text: str
 
 
 class _Out(BaseModel):
@@ -104,15 +117,22 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     needs = probe("test.row_identity_needs", _Needs, _Out, _run)
     fails = probe("test.row_identity_fails", _Tenant, _Out, _fail)
     stops = probe("test.row_identity_stops", _Tenant, _Out, _stop)
-    wired = wire(monkeypatch, [op, needs, fails, stops], rows)
+    bare = {
+        "bare_op": probe("test.row_bare", _Bare, _Out, _run),
+        "bare_needs": probe("test.row_bare_needs", _BareNeeds, _Out, _run),
+        "bare_fails": probe("test.row_bare_fails", _Bare, _Out, _fail),
+        "bare_stops": probe("test.row_bare_stops", _Bare, _Out, _stop),
+    }
+    wired = wire(monkeypatch, [op, needs, fails, stops, *bare.values()], rows)
     register_exception_handler(wired.app)
-    for served in (op, needs, fails, stops):
+    for served in (op, needs, fails, stops, *bare.values()):
         monkeypatch.setitem(registry.OPERATIONS_BY_NAME, served.name, served)
     return {
         "op": op,
         "needs": needs,
         "fails": fails,
         "stops": stops,
+        **bare,
         "ran": ran,
         "rows": rows,
         "wired": wired,
@@ -254,8 +274,7 @@ def test_a_call_whose_fields_are_strings_is_served_and_filed_as_sent(
     changes for a call whose identity fields and `memory_key` are strings."""
     op, wired, rows = env["op"], env["wired"], env["rows"]
     call = {**IDENT, "user_id": "u", "session_id": "s", "memory_key": "k"}
-    assert request_identity(call) == {**IDENT, "user_id": "u", "session_id": "s"}
-    assert ledger_identity(call) == request_identity(call)
+    assert ledger_identity(op.name, call) == {**IDENT, "user_id": "u", "session_id": "s"}
     assert wired.post(op, call).status_code == 200
     assert wired.call(op, call)["isError"] is False
     over_http, over_mcp = rows
@@ -267,24 +286,21 @@ def test_a_call_whose_fields_are_strings_is_served_and_filed_as_sent(
 
 
 def test_only_the_row_of_a_call_that_did_not_succeed_leaves_a_field_unset() -> None:
-    """Fails when `request_identity`, which HTTP's authorization target reads after
-    validation, or the identity a served call is published under, stops giving a
-    field's text or a long string whole: only the row of a call that did not succeed
-    leaves the field unset."""
+    """Fails when the identity a served call is published under stops giving the text of
+    a field the op's input declares, or a long string whole: only the row of a call
+    that did not succeed leaves such a field unset."""
     body = {**IDENT, "agent": ["a"], "user_id": 7, "session_id": None}
     as_text = {**IDENT, "agent": "['a']", "user_id": "7", "session_id": "-"}
-    assert request_identity(body) == as_text
-    assert ledger_identity(body) == as_text
-    assert ledger_identity(body, failed=True) == {
+    assert ledger_identity(_DECLARES_ALL, body) == as_text
+    assert ledger_identity(_DECLARES_ALL, body, failed=True) == {
         **IDENT,
         "agent": "-",
         "user_id": "-",
         "session_id": "-",
     }
     long = {**IDENT, "agent": _LONG, "user_id": _LONG, "session_id": _LONG}
-    assert request_identity(long) == long
-    assert ledger_identity(long) == long
-    assert ledger_identity(long, failed=True) == {
+    assert ledger_identity(_DECLARES_ALL, long) == long
+    assert ledger_identity(_DECLARES_ALL, long, failed=True) == {
         **IDENT,
         "agent": "-",
         "user_id": "-",
@@ -396,29 +412,55 @@ async def _endpoint(op: Any, body: dict[str, Any]) -> Any:
     return await http._make_endpoint(op)(Request(scope, receive), Response())
 
 
-def _row_of(env: dict[str, Any], outcome: str, transport: str, body: dict[str, Any]) -> Any:
-    """The one row `body` leaves when its call is refused at validation, runs and fails,
-    or is interrupted, over `transport`."""
+def _row_of(
+    env: dict[str, Any], outcome: str, transport: str, body: dict[str, Any], *, bare: bool = False
+) -> Any:
+    """The one row `body` leaves when its call is served, refused at validation, runs and
+    fails, or is interrupted, over `transport`. `bare` calls the probes whose input has
+    no identity field."""
     wired, rows = env["wired"], env["rows"]
-    if outcome == "refused":
+    kind = "bare_" if bare else ""
+    if outcome == "served":
         if transport == "http":
-            assert wired.post(env["needs"], body).status_code == 422
+            assert wired.post(env[kind + "op"], body).status_code == 200
         else:
-            assert wired.call(env["needs"], body)["isError"] is True
+            assert wired.call(env[kind + "op"], body)["isError"] is False
+    elif outcome == "refused":
+        if transport == "http":
+            assert wired.post(env[kind + "needs"], body).status_code == 422
+        else:
+            assert wired.call(env[kind + "needs"], body)["isError"] is True
     elif outcome == "failed":
         if transport == "http":
-            assert wired.post(env["fails"], body).status_code == 500
+            assert wired.post(env[kind + "fails"], body).status_code == 500
         else:
-            assert "error" in wired.frames(env["fails"], body, batch=False).json()
+            assert "error" in wired.frames(env[kind + "fails"], body, batch=False).json()
     else:
         with pytest.raises(_Stopped):
             if transport == "http":
-                asyncio.run(_endpoint(env["stops"], body))
+                asyncio.run(_endpoint(env[kind + "stops"], body))
             else:
-                wired.call(env["stops"], body)
+                wired.call(env[kind + "stops"], body)
     (row,) = rows
-    assert (row.success, row.error_code, row.transport) == (False, _CODE[outcome], transport)
+    served = outcome == "served"
+    assert (row.success, row.error_code) == (served, "" if served else _CODE[outcome])
+    assert row.transport == transport
     return row
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+@pytest.mark.parametrize("outcome", ["served", *sorted(_CODE)])
+def test_a_call_to_an_op_with_no_identity_field_is_filed_where_it_was_admitted(
+    env: dict[str, Any], outcome: str, transport: str
+) -> None:
+    """Fails when the row of a call to an op whose input has no identity field is filed
+    under a namespace its body carries, one the token reads, or drops the agent, user
+    and session the body carries as strings within the bound: a served call, a refusal,
+    a call whose handler failed and an interrupted call, on both transports, are filed
+    in the token's org with no namespace."""
+    body = {**IDENT, "user_id": "u", "session_id": "s"}
+    row = _row_of(env, outcome, transport, body, bare=True)
+    assert _columns(row) == {**body, "namespace": "-", "memory_key": ""}
 
 
 @pytest.mark.parametrize("transport", ["http", "mcp"])
@@ -500,7 +542,7 @@ def test_an_admitted_call_that_fails_is_filed_under_the_namespace_it_was_admitte
     op, wired, rows = env["fails"], env["wired"], env["rows"]
     admitted = "n" * (NAMESPACE_MAX_LEN + 1)
     body = {**IDENT, "namespace": admitted, "memory_key": "k"}
-    assert ledger_identity(body, failed=True)["namespace"] == "-"
+    assert ledger_identity(op.name, body, failed=True)["namespace"] == "-"
     assert wired.post(op, body).status_code == 500
     (row,) = rows
     assert (row.success, row.error_code) == (False, "INTERNAL_ERROR")
@@ -570,11 +612,12 @@ def test_a_field_at_its_bound_is_filed_and_one_past_it_is_unset(
     bound (an org's 2,048 bytes, a namespace's 128 characters, 1,024 characters for the
     rest) or keeps one past it, or when a row that takes every field loses its
     arguments, or one that does not take a field keeps them."""
-    assert ledger_identity({**IDENT, field: fits}, failed=True) == {**_FILED, field: fits}
-    assert ledger_identity({**IDENT, field: longer}, failed=True) == {**_FILED, field: "-"}
+    op = _DECLARES_ALL
+    assert ledger_identity(op, {**IDENT, field: fits}, failed=True) == {**_FILED, field: fits}
+    assert ledger_identity(op, {**IDENT, field: longer}, failed=True) == {**_FILED, field: "-"}
     kept = {**IDENT, "memory_key": "k", field: fits}
-    assert ledger_arguments(kept, failed=True) == kept
-    assert ledger_arguments({**IDENT, "memory_key": "k", field: longer}, failed=True) == {}
+    assert ledger_arguments(op, kept, failed=True) == kept
+    assert ledger_arguments(op, {**IDENT, "memory_key": "k", field: longer}, failed=True) == {}
 
 
 @pytest.mark.parametrize("shape", sorted(_TAKEN))
@@ -585,9 +628,10 @@ def test_a_string_within_its_bound_is_filed_as_the_gates_read_it(field: str, sha
     are filed stripped, a blank one as unset, and the other fields as sent."""
     value = _TAKEN[shape]
     filed = (value.strip() or "-") if field in ("org", "namespace") else value
-    assert ledger_identity({**IDENT, field: value}, failed=True) == {**_FILED, field: filed}
+    named = ledger_identity(_DECLARES_ALL, {**IDENT, field: value}, failed=True)
+    assert named == {**_FILED, field: filed}
     body = {**IDENT, "memory_key": "k", field: value}
-    assert ledger_arguments(body, failed=True) == body
+    assert ledger_arguments(_DECLARES_ALL, body, failed=True) == body
 
 
 @pytest.mark.parametrize("shape", sorted(_NOT_A_STRING))
@@ -595,14 +639,36 @@ def test_a_string_within_its_bound_is_filed_as_the_gates_read_it(field: str, sha
 def test_only_a_failed_call_that_sent_an_untaken_field_is_filed_without_arguments(
     field: str, shape: str
 ) -> None:
-    """Fails when a served call's row loses its arguments, or the row of a call that did
-    not succeed keeps them beside an identity field it does not take. A null field is
-    one the call did not send."""
+    """Fails when a served call's row loses its arguments for a field the op's input
+    declares, or the row of a call that did not succeed keeps them beside an identity
+    field it does not take. A null field is one the call did not send."""
     body = {**IDENT, "memory_key": "k", "text": "t", field: _NOT_A_STRING[shape]}
-    assert ledger_arguments(body, failed=False) == body
-    assert ledger_arguments(body, failed=True) == {}
+    assert ledger_arguments(_DECLARES_ALL, body, failed=False) == body
+    assert ledger_arguments(_DECLARES_ALL, body, failed=True) == {}
     absent = {**body, field: None}
-    assert ledger_arguments(absent, failed=True) == absent
+    assert ledger_arguments(_DECLARES_ALL, absent, failed=True) == absent
+
+
+@pytest.mark.parametrize("shape", sorted(_UNTAKEN))
+@pytest.mark.parametrize("field", ["agent", "user_id", "session_id"])
+def test_a_label_the_input_has_no_field_for_is_bounded_on_a_served_row_too(
+    field: str, shape: str
+) -> None:
+    """Fails when a served call's row holds the text of a list or a number, or a string
+    past the bound, sent as an `agent`, a `user_id` or a `session_id` the op's input has
+    no field for, or keeps the call's arguments beside it: an erasure finds a row by the
+    id the call sent. An `org` and a `namespace` the input has no field for, within
+    their bounds, name nothing on the row and keep its arguments."""
+    taken = {**IDENT, "memory_key": "k", "text": "t", "user_id": "u", "session_id": "s"}
+    assert ledger_arguments(_DECLARES_NONE, taken, failed=False) == taken
+    named = ledger_identity(_DECLARES_NONE, taken)
+    assert named == {"org": "-", "namespace": "-", "agent": "a", "user_id": "u", "session_id": "s"}
+    body = {**taken, field: _UNTAKEN[shape]}
+    assert ledger_arguments(_DECLARES_NONE, body, failed=False) == {}
+    assert ledger_identity(_DECLARES_NONE, body) == {**named, field: "-"}
+    # The same call to an op whose input declares the field keeps both.
+    assert ledger_arguments(_DECLARES_ALL, body, failed=False) == body
+    assert ledger_identity(_DECLARES_ALL, body)[field] == str(_UNTAKEN[shape])
 
 
 @pytest.mark.parametrize("shape", sorted(_NOT_A_STRING))
@@ -614,7 +680,7 @@ def test_a_memory_key_that_is_no_string_is_left_out_of_every_rows_arguments(
     an object, a number or a boolean, on a served call's row or a failed one's, or lose
     another argument with it."""
     body = {**IDENT, "text": "t", "memory_key": _NOT_A_STRING[shape]}
-    assert ledger_arguments(body, failed=failed) == {**IDENT, "text": "t"}
+    assert ledger_arguments(_DECLARES_ALL, body, failed=failed) == {**IDENT, "text": "t"}
     assert "memory_key" in body
 
 
