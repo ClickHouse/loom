@@ -386,18 +386,25 @@ from scip-java's own build. A module without semanticdb
 payloads after a successful build simply indexes Java-only (the plugin is
 not declared). A window of deletions only emits the tombstones without a
 rebuild; a window with no JVM change at all uploads one empty delta so the
-watermark still advances. A full backfill emits only the tracked JVM files
+watermark still advances. A window that changes a pom carries every tracked JVM
+source, since a pom reaches modules outside its directory (a child names its
+parent by `<relativePath>`) and the pass builds every module either way. A full
+backfill emits only the tracked JVM files
 — scip-java also indexes what javac compiles out of untracked derived
 sources, and those rows would never be re-emitted or tombstoned. A JVM
 source outside every module's tree (a stray, or a build the Maven harness
-does not index) fails the pass rather than advancing over it. A Java source of
-the pass's change list that the pass index holds no document for (its pom
-deleted under a surviving parent, compiler excludes, a moved source directory)
-is retired, as is a Scala source its module emits no payload for: the delta
-lists it as deleted, which tombstones its compiler rows and leaves the fast
-tier's. The `MODULES` env runs named modules only (exempt from the stray check
-and from that retirement), in `DELTA_OUT` mode only: an upload refuses it,
-since the watermark would pass the other modules.
+does not index) fails the pass rather than advancing over it. One rule retires
+compiler rows: a Java or Scala source of the pass's change list (every tracked
+source in a full run) that the pass index holds no document for (its pom
+deleted under a surviving parent, compiler excludes, a moved source directory,
+a module without the SemanticDB plugin) is retired: the delta lists it as
+deleted, which tombstones its compiler rows and leaves the fast tier's.
+scip-java writes its own Java payloads to `--targetroot` in the build's
+temporary directory, so the payload scan of a module's `target/` reads only
+what the Scala plugin (or a declared `semanticdb-javac`) wrote there. The
+`MODULES` env runs named modules only (exempt from the stray check and from
+that retirement), in `DELTA_OUT` mode only: an upload refuses it, since the
+watermark would pass the other modules.
 A 431-file Scala module converts its 293,714 occurrences in about 3 s. The
 pass needs `mvn`, a JDK 11+, and the protobuf runtime the converter already
 needs.

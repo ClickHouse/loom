@@ -314,8 +314,9 @@ def convert_directory(
                 except ValueError as e:
                     raise ValueError(f"{Path(root) / fn}: {e}") from e
                 # A Scala document with no occurrences (a file cut down to comments)
-                # still joins: the harness counts its payload as emitted, so only its
-                # empty entry in the delta retires the file's earlier compiler rows.
+                # still joins: the pass index then holds a document for the file, so
+                # the harness does not retire it, and only its empty entry in the
+                # delta retires the file's earlier compiler rows.
                 if converted.relative_path:
                     index.documents.append(converted)
     return index

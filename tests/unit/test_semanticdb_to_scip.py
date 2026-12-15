@@ -301,9 +301,10 @@ def test_convert_directory_walks_the_semanticdb_tree(tmp_path):
 
 
 def test_a_scala_document_without_occurrences_retires_its_file_in_the_delta(tmp_path):
-    """A file cut down to comments still emits a payload, which the harness counts as
-    emitted and so does not retire: its document must reach the delta as an entry with
-    no symbols, which the apply reads as "tombstone this file's compiler rows"."""
+    """A file cut down to comments still emits a payload, whose document puts the file
+    in the pass index, so the harness does not retire it: its document must reach the
+    delta as an entry with no symbols, which the apply reads as "tombstone this file's
+    compiler rows"."""
     pb = _semanticdb()
     sem_dir = tmp_path / "META-INF" / "semanticdb"
     sem_dir.mkdir(parents=True)

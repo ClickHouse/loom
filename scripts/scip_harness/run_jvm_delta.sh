@@ -226,30 +226,22 @@ if [[ -n "$BASE" ]]; then
       --changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt" --producer scip-jvm
     exit 0
   fi
-  # A pom can change what the compiler emits from UNCHANGED sources —
-  # declaring the semanticdb plugin is the common case. Expand the window to
-  # every JVM source under a changed pom so those modules' rows are
-  # re-emitted; otherwise an empty delta would advance the watermark past
-  # sources whose rows never land.
+  # A pom can change what the compiler emits from UNCHANGED sources
+  # (declaring or removing the semanticdb plugin, compiler excludes), and not
+  # only below it: a child names its parent by <relativePath>, anywhere in the
+  # tree. A changed pom puts every tracked JVM source in the change list, so
+  # each document is re-emitted and the retirement rule after the merge
+  # retires a source no build documents any more. The pass builds every
+  # module either way; only the delta grows.
   if grep -qzE '(^|/)pom\.xml$' "$WORK/changed.txt"; then
-    grep -zE '(^|/)pom\.xml$' "$WORK/changed.txt" >"$WORK/changed_poms.txt"
-    while IFS= read -r -d '' pom; do
-      dir=$(parent_dir "$pom")
-      if [[ "$dir" == "." ]]; then
-        # the usual single-module layout: a root pom's compiler settings
-        # affect every source, not none
-        head_files '*.java' '*.scala'
-      else
-        head_files "$dir/*.java" "$dir/*.scala"
-      fi
-    done <"$WORK/changed_poms.txt" >>"$WORK/changed.txt"
+    head_files '*.java' '*.scala' >>"$WORK/changed.txt"
     sort -zu "$WORK/changed.txt" -o "$WORK/changed.txt"
   fi
-  # A DELETED pom leaves sources without compiler configuration — but a
-  # module nested under it that still has its own pom is live. Retire the
-  # sources no such module claims; rebuild the rest so their rows stay exact.
-  # A surviving parent above the deleted pom does not claim them: its own
-  # build compiles its source directories, not a former child's.
+  # A DELETED pom leaves sources without compiler configuration. A source
+  # under a surviving module below the root (nested under the deleted pom, or
+  # a parent above it) joins the change list: the retirement rule after the
+  # merge retires it when no build documents it. A source no such module
+  # claims is retired here.
   if grep -qzE '(^|/)pom\.xml$' "$WORK/deleted.txt"; then
     head_files 'pom.xml' '**/pom.xml' >"$WORK/live_poms.txt"
     LIVE_MODS=()
@@ -268,7 +260,7 @@ if [[ -n "$BASE" ]]; then
     while IFS= read -r -d '' src; do
       live=0
       for mod in "${LIVE_MODS[@]}"; do
-        if [[ "$mod" != "." && "$src" == "$mod/"* && ("$dir" == "." || "$mod" == "$dir/"*) ]]; then
+        if [[ "$mod" != "." && "$src" == "$mod/"* ]]; then
           live=1
           break
         fi
@@ -306,8 +298,8 @@ else
   # and those rows would land and never be re-emitted or tombstoned
   head_files '*.java' '*.scala' >"$WORK/tracked.txt"
   : >"$WORK/deleted.txt" # the stray check reads the same two paths in both modes
-  # A full run still retires rows: a Scala module whose plugin was removed
-  # emits no payload, and its old compiler rows must not survive the pass.
+  # every tracked source is the change list, so the retirement rule after the
+  # merge still retires one no build documents (a module without the plugin)
   CHANGE_LIST=$WORK/tracked.txt
 fi
 
@@ -404,9 +396,12 @@ build_module() {
   # scip-java drives the module's own Maven build (its clean verify re-runs
   # the scala compile, so the .semanticdb files are in place after it). It
   # never sees the writer token. Exiting 0 without an index is a Scala-only
-  # module's norm; a module with Java sources and no index is a failure.
+  # module's norm; a module with Java sources and no index is a failure. Its
+  # own Java payloads go to <work>, not to the module's default
+  # target/semanticdb-targetroot, where the Scala payload scan would read them.
   if ((n_java > 0)); then
     if run_build "$TREE/$dir" "$work" "$SCIP_JAVA" index --build-tool=Maven \
+      --targetroot "$work/semanticdb-targetroot" \
       --output "$work/mod.scip" >"$work/scip-java.log" 2>&1 \
       && [[ -e "$work/mod.scip" ]]; then
       new_part
@@ -487,13 +482,11 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
       done
   )
   # File-level, not directory-level: a directory can hold a tracked fixture
-  # beside fresh output. Each tracked payload file is skipped, here and in the
-  # retirement below; the rest convert.
-  local -A tracked=()
+  # beside fresh output. Each tracked payload file is skipped; the rest
+  # convert.
   for semdir in "${semdirs[@]}"; do
     local -a excludes=()
     while IFS= read -r -d '' tracked_file; do
-      tracked["$tracked_file"]=1
       excludes+=(--exclude "$TREE/$tracked_file")
     done < <(git_paths -C "$TREE" ls-files -z -- "$dir/${semdir#./}/")
     new_part
@@ -508,45 +501,8 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
     fi
   done
 
-  # A source with no emitted document must not keep last pass's compiler
-  # row. Payload files are named after the module-relative source path, so
-  # the difference between the module's own sources and the emitted paths
-  # is exactly what to retire. Excluding nested modules keeps a parent from
-  # tombstoning a live child; unrecognisable (synthetic) payload names are
-  # left alone rather than guessed at.
-  if ((n_scala > 0)); then
-    : >"$work/emitted.txt"
-    for semdir in "${semdirs[@]}"; do
-      (cd "$TREE/$dir" && find "$semdir" -name '*.semanticdb' -print0) 2>/dev/null \
-        | while IFS= read -r -d '' f; do
-          # A tracked payload was excluded from conversion, so it is not
-          # "emitted" either: its source's old row must still retire.
-          rel=${f#./}
-          [[ "$dir" != "." ]] && rel=$dir/$rel
-          [[ -n "${tracked["$rel"]+set}" ]] && continue
-          rel=${f#*META-INF/semanticdb/}
-          rel=${rel%.semanticdb}
-          printf '%s\0' "$rel"
-        done >>"$work/emitted.txt"
-    done
-    # retire when: nothing was emitted (the whole directory was tracked), or
-    # the emitted paths are verifiable source paths.
-    if [[ ! -s "$work/emitted.txt" ]] || grep -qz '\.scala$' "$work/emitted.txt"; then
-      if ((${#semdirs[@]} == 0)); then
-        echo "skip $dir: no semanticdb payloads (is the plugin declared? Java-only)"
-      fi
-      local -A emitted=()
-      local e
-      while IFS= read -r -d '' e; do emitted["$e"]=1; done <"$work/emitted.txt"
-      while IFS= read -r -d '' src; do
-        mod_src=$src
-        [[ "$dir" != "." ]] && mod_src=${src#"$dir"/}
-        if [[ -z "${emitted["$mod_src"]+set}" ]]; then
-          printf '%s\0' "$src" >>"$WORK/deleted.txt"
-        fi
-      done < <(module_sources "$dir" scala)
-      sort -zu "$WORK/deleted.txt" -o "$WORK/deleted.txt"
-    fi
+  if ((n_scala > 0 && ${#semdirs[@]} == 0)); then
+    echo "skip $dir: no semanticdb payloads (is the plugin declared? Java-only)"
   fi
 }
 
@@ -597,16 +553,16 @@ else
   : >"$WORK/indexed.txt"
 fi
 
-# A Java source of the pass's change list that the pass index holds no
-# document for retires, whatever kept it out of every module's compile (its
-# pom deleted under a surviving parent, compiler <excludes>, a moved source
-# directory): its earlier compiler rows would otherwise read as current. The
-# apply tombstones only the compiler tier's rows of a deleted path; the fast
-# tier's stay. A failed module never gets here: the pass exited above. A
-# MODULES run builds part of the tree, so the rest of its window has no
-# document by design.
+# The one retirement rule: a Java or Scala source of the pass's change list
+# that the pass index holds no document for retires, whatever kept it out
+# (its pom deleted under a surviving parent, compiler <excludes>, a moved
+# source directory, a module without the SemanticDB plugin): its earlier
+# compiler rows would otherwise read as current. The apply tombstones only
+# the compiler tier's rows of a deleted path; the fast tier's stay. A failed
+# module never gets here: the pass exited above. A MODULES run builds part of
+# the tree, so the rest of its window has no document by design.
 if [[ -z "${MODULES:-}" ]]; then
-  LC_ALL=C comm -z -23 <(grep -zE '\.java$' "$CHANGE_LIST" | LC_ALL=C sort -zu) \
+  LC_ALL=C comm -z -23 <(grep -zE '\.(java|scala)$' "$CHANGE_LIST" | LC_ALL=C sort -zu) \
     <(LC_ALL=C sort -zu "$WORK/indexed.txt") >>"$WORK/deleted.txt"
   sort -zu "$WORK/deleted.txt" -o "$WORK/deleted.txt"
 fi

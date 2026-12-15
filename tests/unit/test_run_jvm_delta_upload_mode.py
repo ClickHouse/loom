@@ -56,24 +56,38 @@ if [[ "$1" == "-" ]]; then
   exit 0
 fi
 echo "py $(basename "$1") $*" >>"$(dirname "$0")/../calls"
-prefix="" out="" paths_out="" merge=()
+prefix="" out="" paths_out="" semdir="" merge=()
+declare -A excluded=()
 while [[ $# -gt 0 ]]; do
   # the lists are NUL-separated: one logged line a path
   if [[ "$1" == "--changed-files" ]]; then tr '\\0' '\\n' <"$2" | sed 's/^/changed /' >>"$(dirname "$0")/../calls"; fi
   if [[ "$1" == "--deleted-files" ]]; then tr '\\0' '\\n' <"$2" | sed 's/^/deleted /' >>"$(dirname "$0")/../calls"; fi
   if [[ "$1" == "--prefix" ]]; then prefix=$2; fi
   if [[ "$1" == "--merge-from" ]]; then merge+=("$2"); fi
+  if [[ "$1" == "--semanticdb-dir" ]]; then semdir=$2; fi
+  if [[ "$1" == "--exclude" ]]; then excluded["$2"]=1; fi
   if [[ "$1" == "--out" ]]; then out=$2; fi
   if [[ "$1" == "--paths-out" ]]; then paths_out=$2; fi
   shift
 done
 # An index here is its documents' paths, NUL-terminated: a converter writes the
-# index it names, the merged ones' paths under its prefix (a semanticdb tree adds
-# none), and lists them when asked.
+# index it names, the merged ones' paths under its prefix, and lists them when
+# asked. A semanticdb tree adds one document per Scala payload it does not
+# exclude (the real converter keeps Scala documents only), at the source path
+# the payload is named for.
 if [[ -n "$out" ]]; then
-  for m in "${merge[@]}"; do
-    while IFS= read -r -d '' doc; do printf '%s\\0' "${prefix:+$prefix/}$doc"; done <"$m"
-  done >"$out"
+  {
+    for m in "${merge[@]}"; do
+      while IFS= read -r -d '' doc; do printf '%s\\0' "${prefix:+$prefix/}$doc"; done <"$m"
+    done
+    if [[ -n "$semdir" ]]; then
+      while IFS= read -r -d '' f; do
+        [[ -n "${excluded["$PWD/${f#./}"]+set}" ]] && continue
+        rel=${f#*META-INF/semanticdb/}
+        printf '%s\\0' "${prefix:+$prefix/}${rel%.semanticdb}"
+      done < <(find "$semdir" -name '*.scala.semanticdb' -print0)
+    fi
+  } >"$out"
   if [[ -n "$paths_out" ]]; then cp "$out" "$paths_out"; fi
 fi
 """
@@ -92,16 +106,23 @@ while [[ $# -gt 0 ]]; do
 done
 """
 
-# The Scala route's build stub: a compile that leaves one .semanticdb payload
-# behind, as the semanticdb-scalac plugin would.
+# The Scala route's build stub: a root install that leaves a .semanticdb payload
+# for every Scala source under its module's target/, named for the source's
+# module-relative path, as the semanticdb-scalac plugin would. A source belongs
+# to the nearest module above it.
 _FAKE_MVN = """#!/usr/bin/env bash
 echo "mvn $*" >>"$(dirname "$0")/../calls"
 [[ -n "${LOOM_API_KEY:-}" ]] && echo "TOKEN LEAK mvn" >>"$(dirname "$0")/../calls"
-# a real root install emits payloads under each module's target/
 while IFS= read -r pom; do
   mod=$(dirname "$pom")
   mkdir -p "$mod/target/classes/META-INF/semanticdb"
-  : >"$mod/target/classes/META-INF/semanticdb/example.semanticdb"
+  while IFS= read -r src; do
+    owner=$(dirname "$src")
+    while [[ ! -e "$owner/pom.xml" ]]; do owner=$(dirname "$owner"); done
+    [[ "$owner" == "$mod" ]] || continue
+    payload="$mod/target/classes/META-INF/semanticdb/${src#"$mod"/}.semanticdb"
+    mkdir -p "$(dirname "$payload")" && : >"$payload"
+  done < <(find "$mod" -name '*.scala' -not -path '*/target/*')
 done < <(find . -name pom.xml -not -path "*/target/*")
 """
 
@@ -2009,8 +2030,8 @@ mkdir -p parent/target/classes/META-INF/semanticdb
 
 def test_a_tracked_payload_inside_target_is_not_converted(tmp_path: Path) -> None:
     """A tracked fixture that happens to live under target/ must not be
-    converted as fresh output: cleanup preserves it, and the scan skips it —
-    the two rules are the same. The source's old row is retired instead."""
+    converted as fresh output: the conversion excludes it by file, and the
+    source's old row is retired instead."""
     work = _payload_work(tmp_path, "tracked-target-work", {"A.scala": "object A {}\n"})
     tracked = work / "target" / "classes" / "META-INF" / "semanticdb" / "A.scala.semanticdb"
     tracked.parent.mkdir(parents=True)
@@ -2198,3 +2219,130 @@ def test_a_partial_module_selection_retires_nothing_outside_its_modules(tmp_path
     calls = _offline(tmp_path, work, "--full", head, MODULES="a")
     assert "changed b/B.java" in calls
     assert "deleted b/B.java" not in calls
+
+
+def test_a_changed_scala_source_beside_java_payloads_only_is_retired(tmp_path: Path) -> None:
+    """A mixed module whose pom no longer declares the Scala plugin, while
+    semanticdb-javac still writes Java payloads under its target/: the build
+    leaves only `*.java.semanticdb` there. A changed Scala source that no
+    document covers is retired by the same rule as a Java source; the Java
+    source scip-java documents is not."""
+    work = _payload_work(
+        tmp_path,
+        "mixed-module",
+        {"src/main/java/A.java": "class A {}\n", "src/main/scala/S.scala": "object S {}\n"},
+    )
+    base = _git(work, "rev-parse", "HEAD")
+    (work / "src" / "main" / "scala" / "S.scala").write_text("object S { val n = 1 }\n")
+    head = _commit_all(work, "edit S")
+    java_payloads_mvn = """#!/usr/bin/env bash
+echo "mvn $*" >>"$(dirname "$0")/../calls"
+mkdir -p target/classes/META-INF/semanticdb/src/main/java
+: >target/classes/META-INF/semanticdb/src/main/java/A.java.semanticdb
+"""
+    (_bins(tmp_path, java_payloads_mvn) / "scip-java").write_text(_SRC_MAIN_SCIP_JAVA)
+    calls = _offline(tmp_path, work, base, head)
+    assert "--semanticdb-dir ./target/classes/META-INF/semanticdb" in calls
+    assert "changed src/main/scala/S.scala" in calls
+    assert "deleted src/main/scala/S.scala" in calls
+    assert "deleted src/main/java/A.java" not in calls
+
+
+@pytest.mark.parametrize(
+    ("deleted_poms", "survivor", "retired"),
+    [
+        # `a/y` sits under the first deleted pom; `x` sorts after it
+        (("a/pom.xml", "x/pom.xml"), "a/y", ("a/src/main/java/A.java", "x/src/main/java/X.java")),
+        # the root pom and one that sorts after it
+        (("pom.xml", "web/pom.xml"), "core", ("web/src/main/java/W.java",)),
+    ],
+)
+def test_two_deleted_poms_leave_a_surviving_module_s_unchanged_source_live(
+    tmp_path: Path, deleted_poms: tuple[str, ...], survivor: str, retired: tuple[str, ...]
+) -> None:
+    """Whichever deleted pom the window lists last, a module that still has its
+    pom keeps its unchanged source: it is rebuilt, not retired. The sources no
+    surviving module claims are retired."""
+    files = {
+        f"{survivor}/pom.xml": _POM.replace("__ARTIFACT__", "survivor"),
+        f"{survivor}/src/main/java/B.java": "class B {}\n",
+    }
+    for pom in deleted_poms:
+        if pom != "pom.xml":
+            files[pom] = _POM.replace("__ARTIFACT__", pom.split("/")[0])
+    files.update({path: "class R {}\n" for path in retired})
+    work = _payload_work(tmp_path, "two-poms-gone", files)
+    base = _git(work, "rev-parse", "HEAD")
+    for pom in deleted_poms:
+        (work / pom).unlink()
+    head = _commit_all(work, "two poms gone")
+    (_bins(tmp_path) / "scip-java").write_text(_SRC_MAIN_SCIP_JAVA)
+    calls = _offline(tmp_path, work, base, head)
+    assert f"changed {survivor}/src/main/java/B.java" in calls
+    assert f"deleted {survivor}/src/main/java/B.java" not in calls
+    for path in retired:
+        assert f"deleted {path}" in calls
+
+
+def test_scip_java_s_own_payloads_stay_out_of_the_payload_scan(tmp_path: Path) -> None:
+    """scip-java writes its Java SemanticDB payloads to `--targetroot`, by default
+    the module's `target/semanticdb-targetroot`. The pass sends them to the build's
+    own writable directory, outside the tree, so no conversion reads them."""
+    work = _payload_work(tmp_path, "targetroot", {"src/main/java/A.java": "class A {}\n"})
+    head = _git(work, "rev-parse", "HEAD")
+    targetroot_java = """#!/usr/bin/env bash
+echo "scip-java $*" >>"$(dirname "$0")/../calls"
+root=target/semanticdb-targetroot
+while [[ $# -gt 0 ]]; do
+  [[ "$1" == "--targetroot" ]] && root=$2
+  [[ "$1" == "--output" ]] && find src/main/java -name '*.java' -print0 >"$2"
+  shift
+done
+echo "TARGETROOT $root" >>"$(dirname "$0")/../calls"
+mkdir -p "$root/META-INF/semanticdb/src/main/java"
+: >"$root/META-INF/semanticdb/src/main/java/A.java.semanticdb"
+"""
+    quiet_mvn = '#!/usr/bin/env bash\necho "mvn $*" >>"$(dirname "$0")/../calls"\n'
+    (_bins(tmp_path, quiet_mvn) / "scip-java").write_text(targetroot_java)
+    calls = _offline(tmp_path, work, "--full", head)
+    assert "--semanticdb-dir" not in calls
+    targetroot = calls.split("TARGETROOT ", 1)[1].splitlines()[0]
+    writable = [
+        line.split(" ", 3)[3] for line in calls.splitlines() if "JVM BUILD WRITABLE" in line
+    ]
+    tree = calls.split("JVM BUILD TREE ", 1)[1].splitlines()[0]
+    assert not targetroot.startswith(tree + "/")
+    assert any(targetroot.startswith(w + "/") for w in writable)
+    assert "deleted src/main/java/A.java" not in calls
+
+
+def test_a_changed_parent_pom_beside_its_child_re_emits_the_child_s_sources(
+    tmp_path: Path,
+) -> None:
+    """`app/pom.xml` names `parent/pom.xml` by `<relativePath>`, so a change to the
+    parent (the Scala plugin removed) reaches `app`'s unchanged sources from outside
+    its directory. Every tracked source joins the change list: the Scala source no
+    build documents any more is retired, and the Java source scip-java documents is
+    re-emitted."""
+    work = _payload_work(
+        tmp_path,
+        "sibling-parent",
+        {
+            "parent/pom.xml": _POM.replace("__ARTIFACT__", "parent"),
+            "app/pom.xml": _POM.replace("__ARTIFACT__", "app"),
+            "app/src/main/java/A.java": "class A {}\n",
+            "app/src/main/scala/S.scala": "object S {}\n",
+        },
+    )
+    base = _git(work, "rev-parse", "HEAD")
+    (work / "parent" / "pom.xml").write_text(
+        _POM.replace("__ARTIFACT__", "parent").replace("0.1.0", "0.2.0")
+    )
+    head = _commit_all(work, "parent pom drops the plugin")
+    quiet_mvn = '#!/usr/bin/env bash\necho "mvn $*" >>"$(dirname "$0")/../calls"\n'
+    (_bins(tmp_path, quiet_mvn) / "scip-java").write_text(_SRC_MAIN_SCIP_JAVA)
+    calls = _offline(tmp_path, work, base, head)
+    assert "changed app/src/main/scala/S.scala" in calls
+    assert "deleted app/src/main/scala/S.scala" in calls
+    assert "changed app/src/main/java/A.java" in calls
+    assert "deleted app/src/main/java/A.java" not in calls
