@@ -229,6 +229,9 @@ test("the last action names a program, a tool or a path, never an argument", () 
   assert.equal(ran("pnpm exec tsc --noEmit"), "ran tsc");
   assert.equal(ran("uv sync"), "ran uv sync");
   assert.equal(ran(""), "ran a command");
+  // A backslash at a line's end continues the part; `&&` there does not end it.
+  assert.equal(ran("pytest \\\n  -q tests/"), "ran pytest");
+  assert.equal(ran("cd app &&\n  make lint"), "ran make lint");
   // Codex's shell tool, an argv list.
   assert.equal(act("exec_command", { cmd: "uv run pytest tests" }), "ran pytest");
   assert.equal(act("shell", { command: ["bash", "-lc", "ls -la"] }), "ran ls");

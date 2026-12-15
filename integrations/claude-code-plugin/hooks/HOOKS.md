@@ -1885,19 +1885,28 @@ they had already run; none had the flag on its first <program> run.` The
   an earlier run again. A command of the exit-status table is a check whose
   result is the call's exit status: `go test`, `cargo test`, `npm test`,
   `pnpm test`, `yarn test`, `bun test`, `vitest`, `jest`, `tsc`, `eslint`,
-  `biome`, `make test`, `make lint`, `make check` and each prefix
-  `LOOM_CHECK_COMMANDS` names (comma-separated, 1 to 80 characters each),
-  after a leading `VAR=value`, `time`, `npx`, `bunx`, `pnpm exec`, `uv run`
-  or `poetry run`. The status is the command's last list part's, so the
-  table is read there alone, and only where no pipe or `&` takes the status
+  `biome check`, `biome ci`, `biome lint`, `make test`, `make lint`,
+  `make check` and each prefix `LOOM_CHECK_COMMANDS` names (comma-separated,
+  1 to 80 characters each). The command and a prefix are both read past a
+  leading `VAR=value`, `time`, `npx`, `bunx`, `pnpm exec`, `uv run` or
+  `poetry run`, so the prefix `npx playwright test` names the check
+  `playwright test`, which `playwright test` runs too. A program named alone
+  and asked only its version or help or `--init` (`tsc --version`) runs no
+  check. The status is the command's last list part's, so the table is read
+  there alone, and only where no pipe or `&` takes the status
   (`go test ./... | tee log` and `go test ./... &` are none) and the host
-  tells a pass from a failure. Claude Code runs PostToolUseFailure for a
-  non-zero status, so its PostToolUse is a pass; another host's call counts
-  only where its result carries an exit code, since a failure event alone
-  (the generic wiring's) would record a run's failures and never the pass
-  that ends them. Codex hands the hook the output text alone, so under Codex
-  only summary lines are checks. Where the status cannot be read, such a
-  command is no reason to report at once. A command that did not end in the
+  tells a pass from a failure. A failure is that part's only where it ran:
+  after a part joined to it by `&&` that may be what failed
+  (`npm ci && npm test`) the failure names no check, while a `cd`, `export`
+  or `source` there is taken to have passed. Claude Code runs
+  PostToolUseFailure for a non-zero status, so its PostToolUse is a pass;
+  another host's call counts only where its result carries an exit code,
+  since a failure event alone (the generic wiring's) would record a run's
+  failures and never the pass that ends them. Codex hands the hook the
+  output text alone, so under Codex only summary lines are checks. Where the
+  status cannot be read, such a command is no reason to report at once,
+  even one that starts a test runner (`go test`, `make test`); a summary
+  line it printed still is. A command that did not end in the
   foreground is none: one sent to the background, moved there or ended at
   its timeout, or interrupted. A check's name never carries the command's
   arguments. Its command is redacted, then cut to 300 characters from the

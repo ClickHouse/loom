@@ -364,13 +364,17 @@ under the same ids, so the close adds no row. A check is either a summary line p
 at the end of the call's output by pytest (`1 failed, 12 passed in 0.52s`), unittest,
 vitest, ruff or mypy, named after that tool, or a command whose exit status is its
 result: `go test`, `cargo test`, `npm test`, `pnpm test`, `yarn test`, `bun test`,
-`vitest`, `jest`, `tsc`, `eslint`, `biome`, `make test`, `make lint`, `make check`, or a
-prefix the client's `LOOM_CHECK_COMMANDS` names. The exit status is read only from the
-last part of the shell command, and only where no pipe or `&` follows it: in
-`go test ./... | tee log` the status is `tee`'s. A call that did not end in the
-foreground (sent to the background, moved there or ended at its timeout, or
-interrupted) has no exit status, and a command that only reads, such as `tail` of a
-saved log, adds no check whatever it prints. A check's name is the tool or the command
+`vitest`, `jest`, `tsc`, `eslint`, `biome check`, `biome ci`, `biome lint`, `make test`,
+`make lint`, `make check`, or a prefix the client's `LOOM_CHECK_COMMANDS` names. A
+leading `npx`, `uv run`, `time` or `VAR=value` is skipped in the command and in the
+prefix alike, and `tsc --version` or `jest --help` is no check. The exit status is read
+only from the last part of the shell command, and only where no pipe or `&` follows it:
+in `go test ./... | tee log` the status is `tee`'s. A failure is that part's only where
+nothing before it joined by `&&` may have failed, except a `cd`, `export` or `source`:
+when `npm ci && npm test` fails, `npm ci` may be what failed, so no check is recorded. A
+call that did not end in the foreground (sent to the background, moved there or ended
+at its timeout, or interrupted) has no exit status, and a command that only reads, such
+as `tail` of a saved log, adds no check whatever it prints. A check's name is the tool or the command
 without its arguments, so one name sums up every run of it. Codex tells its hooks no
 exit status, so a Codex session reports summary-line checks only, and a client wired
 through `hooks/hooks.generic.json` ([other clients](integrations/claude-code.md#other-clients))

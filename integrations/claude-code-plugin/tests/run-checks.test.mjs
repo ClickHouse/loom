@@ -105,7 +105,9 @@ test("a command of the exit-status table is a check that takes the call's status
     ["CI=1 npx jest --runInBand", "jest"],
     ["pnpm exec tsc --noEmit", "tsc"],
     ["node_modules/.bin/eslint src", "eslint"],
-    ["bunx biome check .", "biome"],
+    ["bunx biome check .", "biome check"],
+    ["biome ci", "biome ci"],
+    ["npx @biomejs/biome lint src", "biome lint"],
     ["time make test", "make test"],
     ["uv run make lint", "make lint"],
     ["poetry run make check", "make check"],
@@ -121,6 +123,21 @@ test("a command of the exit-status table is a check that takes the call's status
   // A name is the command's, never its arguments: `make test-unit` is no `make test`.
   assert.deepEqual(ran(shell("make test-unit")), []);
   assert.deepEqual(ran(shell("go vet ./...")), []);
+  // A program asked only its version or help, or to write its config, runs
+  // no check, nor does a biome subcommand that checks nothing; after a
+  // subcommand `-v` is the runner's own flag.
+  for (const command of [
+    "npx tsc --version",
+    "jest --help",
+    "eslint -v",
+    "vitest -h",
+    "jest --init",
+    "biome format --write .",
+    "biome init",
+  ]) {
+    assert.deepEqual(ran(shell(command)), [], command);
+  }
+  assert.deepEqual(ran(shell("go test -v")), [["go test", "pass", ""]]);
 });
 
 test("the exit status is the last part's, and only where no pipe or `&` takes it", () => {
@@ -140,6 +157,25 @@ test("the exit status is the last part's, and only where no pipe or `&` takes it
   assert.deepEqual(ran(shell("go test -run 'A&B' ./...")), [["go test", "pass", ""]]);
   // A summary line counts whatever the pipe: pytest printed it.
   assert.deepEqual(ran(shell("pytest -q | tail -3", "5 passed in 0.3s\n")), [["pytest", "pass", "5 passed in 0.3s"]]);
+});
+
+test("a failure is the last part's only where that part ran", () => {
+  // A part before it joined by `&&` may be what failed, the last never run.
+  assert.deepEqual(ran(shell("ruff check . && go test ./...", "Found 1 error.\n", { failed: true })), [
+    ["ruff", "fail", "Found 1 error."],
+  ]);
+  assert.deepEqual(ran(shell("npm ci && npm test", "", { failed: true })), []);
+  assert.deepEqual(ran(shell("npm ci &&\n  npm test", "", { failed: true })), []);
+  // A passing list ran every part.
+  assert.deepEqual(ran(shell("npm ci && npm test")), [["npm test", "pass", ""]]);
+  // A part that only sets up is taken to have passed, and after `;` or `||`
+  // the last part ran.
+  assert.deepEqual(ran(shell("cd pkg && export CI=1 && cargo test", "", { failed: true })), [
+    ["cargo test", "fail", ""],
+  ]);
+  assert.deepEqual(ran(shell("cd pkg &&\n  go test ./...", "", { failed: true })), [["go test", "fail", ""]]);
+  assert.deepEqual(ran(shell("npm ci; npm test", "", { failed: true })), [["npm test", "fail", ""]]);
+  assert.deepEqual(ran(shell("npm ci || make test", "", { failed: true })), [["make test", "fail", ""]]);
 });
 
 test("one call that runs two checks reports both, each from its own line", () => {
@@ -173,7 +209,7 @@ test("one call that runs two checks reports both, each from its own line", () =>
 
 test("LOOM_CHECK_COMMANDS names more commands by their leading words", () => {
   const env = { LOOM_CHECK_COMMANDS: " just  test , ./scripts/check.sh," + "x".repeat(81) };
-  assert.deepEqual(checkCommandsEnv(env), ["just test", "./scripts/check.sh"]);
+  assert.deepEqual(checkCommandsEnv(env), [["just", "test"], ["./scripts/check.sh"]]);
   assert.deepEqual(ran(shell("just test -v", "ok"), env), [["just test", "pass", ""]]);
   assert.deepEqual(ran(shell("FOO=1 ./scripts/check.sh --fast", "", { failed: true }), env), [
     ["./scripts/check.sh", "fail", ""],
@@ -182,6 +218,18 @@ test("LOOM_CHECK_COMMANDS names more commands by their leading words", () => {
   assert.deepEqual(ran(shell("just test")), []);
   assert.equal(isCheckCommand("just test", env), true);
   assert.equal(isCheckCommand("just test", {}), false);
+  // A prefix is read from its program on, as a command is: one check
+  // whether the command starts with `npx`, `uv run` or neither.
+  const started = { LOOM_CHECK_COMMANDS: "npx playwright test,uv run tox" };
+  assert.deepEqual(checkCommandsEnv(started), [["playwright", "test"], ["tox"]]);
+  for (const [command, name] of [
+    ["npx playwright test --project=chromium", "playwright test"],
+    ["playwright test", "playwright test"],
+    ["CI=1 uv run tox -e py312", "tox"],
+    ["poetry run tox", "tox"],
+  ]) {
+    assert.deepEqual(ran(shell(command, "", { failed: true }), started), [[name, "fail", ""]], command);
+  }
 });
 
 test("a wrapper that prints a runner's summary reports that runner's check", () => {
@@ -321,6 +369,15 @@ test("a check is due a report at once, inside the minute, and never off the reco
   assert.equal(due(["PostToolUse", lint]), false);
   assert.equal(due(["PostToolUse", { ...lint, tool_response: { exit_code: 0 } }]), true);
   assert.equal(due(["PostToolUse", { ...lint, tool_response: "make: Nothing to be done" }]), false);
+  // Also one that starts a test runner: with no status it leaves no check.
+  for (const command of ["go test ./...", "make test", "npx jest"]) {
+    const [, call] = shell(command, "ok");
+    assert.equal(due(["PostToolUse", call]), false, command);
+    assert.equal(due(["PostToolUse", call], { statusByEvent: true }), true, command);
+    assert.equal(due(["PostToolUse", { ...call, tool_response: { exitCode: 1 } }]), true, command);
+  }
+  // Its summary line still is a check.
+  assert.equal(due(shell("go vet ./... && go test ./... && pytest", "1 passed in 0.1s\n")), true);
 });
 
 test("the session's log keeps one check a check id, and the close reads its newest", (t) => {

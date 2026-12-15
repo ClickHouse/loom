@@ -641,6 +641,28 @@ export function programWords(part) {
   }
 }
 
+/** The list parts of `command` as the shell reads it, trimmed, each with the
+ *  separator that joins it to the part before ("" for the first): a
+ *  backslash at a line's end joins the next line, and an empty part
+ *  (`cd pkg &&` at a line's end) is dropped, its separator kept for the
+ *  next one. The last part's exit status is the command's. */
+export function listParts(command) {
+  const text = String(command || "").replace(/\\\n/g, " ");
+  const parts = [];
+  let at = 0;
+  let sep = "";
+  for (const piece of splitOutsideQuotes(text, LIST_SEPARATORS)) {
+    at += piece.length;
+    // The separator the piece was cut at; no separator starts another.
+    const next = LIST_SEPARATORS.find((s) => text.startsWith(s, at)) ?? "";
+    at += next.length;
+    if (!piece.trim()) continue;
+    parts.push({ part: piece.trim(), sep });
+    sep = next;
+  }
+  return parts;
+}
+
 /**
  * True when `command` reads as one that wrote no file: every part of it,
  * across `;`, `&&`, `||`, `|` and newlines, starts one of READ_PROGRAMS with

@@ -39,7 +39,7 @@ import { isLoomTool } from "./mentor-hint.mjs";
 import { appendChecks, checksOf, ranCheck, withoutRefusedChecks } from "./run-checks.mjs";
 import { COMMIT_ID, readRunState, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
 import { offView } from "./session-switches.mjs";
-import { LIST_SEPARATORS, commandText, normalizeToolName, programWords, splitOutsideQuotes } from "./shell-command.mjs";
+import { commandText, listParts, normalizeToolName, programWords } from "./shell-command.mjs";
 import { readJsonFile, removeFile, sessionStatePath, writeJsonFile } from "./tmp-state.mjs";
 
 export const THROTTLE_MS = 60_000;
@@ -240,8 +240,7 @@ export function lastActionOf(payload, { root = "" } = {}) {
   } else if (tool === "Bash") {
     // The last part of a list is what the call was for (`cd app && pytest`),
     // from its program on (`programWords`): `CI=1 npx jest` ran jest.
-    const parts = splitOutsideQuotes(commandText(payload.tool_input), LIST_SEPARATORS).filter((p) => p.trim());
-    const words = programWords(parts.at(-1) || "");
+    const words = programWords(listParts(commandText(payload.tool_input)).at(-1)?.part ?? "");
     const name = (i) => path.basename(words[i] || "");
     // `python -m pytest` runs pytest.
     const at = PYTHON_RE.test(name(0)) && words[1] === "-m" && WORD_RE.test(words[2] || "") ? 2 : 0;
