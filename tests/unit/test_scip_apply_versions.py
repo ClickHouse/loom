@@ -6,24 +6,23 @@ is the apply time."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 
+from server.code.app.index import scip_delta as sd
 from server.code.workers import scip_apply as w
 from tests.unit.scip_apply_fakes import FakeApplyRepo, pending_batch
 
 
 def _delta(version: int, commit: str, **fields: object) -> str:
     """A serialized delta, as the converter uploads it."""
-    from server.code.app.index.scip_delta import ScipDelta
-
-    return ScipDelta(delta_version=version, commit=commit, **fields).model_dump_json()
+    return sd.ScipDelta(delta_version=version, commit=commit, **fields).model_dump_json()
 
 
 def _applying(monkeypatch, applied: list) -> None:
     """The real delta parse and version gate; the apply records what reached it."""
-    import server.code.app.index.scip_delta as sd
 
     async def record(repo_, org, ns, delta, *, tier, **_):
         applied.append((ns, delta.delta_version, delta.commit, tier))
@@ -113,8 +112,6 @@ async def test_a_delta_s_indexed_at_is_the_watermark_s_time(monkeypatch) -> None
     """A fast-tier file rewritten for a later commit while the build ran must read as
     stale: the watermark's time is the delta's indexed_at, when the fast tier reached
     the indexed commit, not the apply time."""
-    from datetime import UTC, datetime
-
     batch = pending_batch("code-jvm", "b1")
     batch["producer"] = "scip-jvm"
     reached = 1_760_000_000
@@ -156,8 +153,6 @@ async def test_an_indexed_at_the_watermark_column_cannot_hold_fails_before_any_r
 async def test_an_indexed_at_past_the_apply_time_writes_the_apply_time(monkeypatch) -> None:
     """A watermark dated ahead would read every fast-tier write until then as
     current: a later indexed_at than the apply is the apply time."""
-    from datetime import UTC, datetime
-
     now = datetime(2026, 6, 1, 12, 0, 0)
     monkeypatch.setattr(w, "naive_utc_now", lambda: now)
     batch = pending_batch("code-jvm", "b1")
