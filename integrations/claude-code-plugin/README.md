@@ -49,20 +49,20 @@ clients](https://loom.clickhouse.com/docs/features/integrations/mcp-clients/).
 (save / revise / read / delete, the eight code tools, the ranged read and the pre-edit
 context, bisect candidates, PR check, blast radius and rename plan, `loom_search`,
 `loom_op`), about 6k tokens per `tools/list` in the plugin's compact shapes, of which a
-session loads none up front; every other op runs through `loom_op {op, arguments}`. The entry leaves out
-three tools whose op a hook runs for the session: `loom_context_pack` (SessionStart and
-the prompt hook load the pack), `loom_working_memory_set` (a hook writes the session's
-note) and `loom_tracker_duplicate_check` (the issue-search redirect asks the tracker
-record; it needs the code plane, so memory mode keeps the tool). Each op still runs
-through `loom_op`, for example `{"op": "working_memory.set", "arguments": {…}}`. The
-listing follows the entry's URL, not the session's hooks: where a hook is switched off
-(`LOOM_INJECT_CONTEXT=false`, `LOOM_PROMPT_RECALL=off`, `LOOM_WORKING_MEMORY=off`,
-`LOOM_TRACKER_SHUNT=off`, `LOOM_CODE_SHUNT=off`), and for the redirect in a checkout
-that is not indexed or under `claude --bare`, no hook runs the op and `loom_op` is the
-way to it. The entry also leaves out `loom_activate` and declares no MCP resources: the
-tool and the `loom://primer` resource return the Loom-first rules and the authored
-profile, and the entry's startup instructions carry the profile and one paragraph in
-place of the rules.
+session loads none up front; every other op runs through `loom_op {op, arguments}`. The
+entry leaves out three tools whose op a hook runs for the session: `loom_context_pack`
+(SessionStart and the prompt hook load the pack), `loom_working_memory_set` (a hook
+writes the session's note) and `loom_tracker_duplicate_check` (the issue-search redirect
+asks the tracker record; it needs the code plane, so memory mode keeps the tool). Each
+op still runs through `loom_op`, for example
+`{"op": "working_memory.set", "arguments": {…}}`. The listing follows the entry's URL,
+not the session's hooks: where a hook is switched off (`LOOM_INJECT_CONTEXT=false`,
+`LOOM_PROMPT_RECALL=off`, `LOOM_WORKING_MEMORY=off`, `LOOM_TRACKER_SHUNT=off`,
+`LOOM_CODE_SHUNT=off`), and for the redirect in a checkout that is not indexed or under
+`claude --bare`, no hook runs the op and `loom_op` is the way to it. The entry also
+leaves out `loom_activate` and declares no MCP resources: the tool and the
+`loom://primer` resource return the Loom-first rules and the authored profile, and the
+entry's startup instructions carry the profile and one paragraph in place of the rules.
 
 > **Bare mode skips hooks.** `claude --bare` (chosen by some agent harnesses for prompt-cache and cost reasons) does not run PreToolUse hooks, so the token shunt and the outcome capture in this plugin do not fire there. A harness that wants the shunt under bare mode needs the SDK backend's hook path instead.
 
