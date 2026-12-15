@@ -534,7 +534,7 @@ HTTP 422, raised as `server.core.errors.CursorVersionUnknownError`. 422 — the 
 
 #### `DATE_RANGE_EMPTY`
 
-HTTP 422, raised as `server.core.errors.DateRangeEmptyError`. 422 — a read names `until` earlier than `since`, a date range that holds no document: swap the two bounds. Category `input`, retryable: no.
+HTTP 422, raised as `server.core.errors.DateRangeEmptyError`. 422 — a read names `until` earlier than `since`, a date range that holds no document or memory row: swap the two bounds. Category `input`, retryable: no.
 
 #### `DEDUP_PAIR_NOT_FOUND`
 

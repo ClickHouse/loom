@@ -7593,11 +7593,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "replaces": "",
     },
     "memory.for_file": {"include_documents": ""},
+    "memory.search": {"since": "", "until": ""},
     "memory.link": {"reaffirm": "", "successor_key": ""},
     "memory.set_from_messages": {"source_class": ""},
     "namespace.worklist": {"upstream_key": ""},
     "run.active": {"my_repos": "", "pr_number": ""},
-    "search.query": {"include_turns": ""},
+    "search.query": {"include_turns": "", "since": "", "until": ""},
     "task.counts": {"question_namespaces": ""},
     "task.list": {"for_me": ""},
 }
@@ -26109,6 +26110,8 @@ class MemorySearchInput(TypedDict, total=False):
     as_of: NotRequired[Optional[str]]
     as_of_basis: NotRequired[Literal["valid_time", "knowledge_time"]]
     stated_dates_only: NotRequired[bool]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
 
 
 class MemorySearchBody(TypedDict, total=False):
@@ -26202,6 +26205,8 @@ class MemorySearchBody(TypedDict, total=False):
     as_of: NotRequired[Optional[str]]
     as_of_basis: NotRequired[Literal["valid_time", "knowledge_time"]]
     stated_dates_only: NotRequired[bool]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
 
 
 class MemorySearchOutput(TypedDict, total=False):
@@ -26354,6 +26359,8 @@ class MemorySearchTraceInput(TypedDict, total=False):
     as_of: NotRequired[Optional[str]]
     as_of_basis: NotRequired[Literal["valid_time", "knowledge_time"]]
     stated_dates_only: NotRequired[bool]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
 
 
 class MemorySearchTraceBody(TypedDict, total=False):
@@ -26447,6 +26454,8 @@ class MemorySearchTraceBody(TypedDict, total=False):
     as_of: NotRequired[Optional[str]]
     as_of_basis: NotRequired[Literal["valid_time", "knowledge_time"]]
     stated_dates_only: NotRequired[bool]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
 
 
 class MemorySearchTraceOutput(TypedDict, total=False):
@@ -31553,6 +31562,8 @@ class SearchQueryInput(TypedDict, total=False):
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
     known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]
     ]
@@ -31579,6 +31590,8 @@ class SearchQueryBody(TypedDict, total=False):
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
     known_as_of: NotRequired[Optional[str]]
     as_of: NotRequired[Optional[str]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]
     ]

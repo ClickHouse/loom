@@ -8342,6 +8342,18 @@ pub struct MemorySearchInput {
         deserialize_with = "present_value"
     )]
     pub stated_dates_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
 }
 impl MemorySearchInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -8426,6 +8438,8 @@ impl MemorySearchInput {
             as_of: None,
             as_of_basis: None,
             stated_dates_only: None,
+            since: None,
+            until: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -8871,6 +8885,22 @@ impl MemorySearchInput {
     }
     pub fn stated_dates_only(mut self, stated_dates_only: bool) -> Self {
         self.stated_dates_only = Some(stated_dates_only);
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
         self
     }
     pub async fn send(
@@ -66645,6 +66675,18 @@ pub struct MemorySearchTraceInput {
         deserialize_with = "present_value"
     )]
     pub stated_dates_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
 }
 impl MemorySearchTraceInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -66729,6 +66771,8 @@ impl MemorySearchTraceInput {
             as_of: None,
             as_of_basis: None,
             stated_dates_only: None,
+            since: None,
+            until: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -67183,6 +67227,22 @@ impl MemorySearchTraceInput {
     }
     pub fn stated_dates_only(mut self, stated_dates_only: bool) -> Self {
         self.stated_dates_only = Some(stated_dates_only);
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
         self
     }
     pub async fn send(
@@ -85658,6 +85718,18 @@ pub struct SearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub recipe: Option<SearchInputRecipe>,
@@ -85718,6 +85790,8 @@ impl SearchInput {
             namespace_scope: None,
             known_as_of: None,
             as_of: None,
+            since: None,
+            until: None,
             recipe: None,
             bodies: None,
             explain: None,
@@ -85782,6 +85856,22 @@ impl SearchInput {
     }
     pub fn as_of_null(mut self) -> Self {
         self.as_of = Some(None);
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
         self
     }
     pub fn recipe(mut self, recipe: SearchInputRecipe) -> Self {

@@ -8,6 +8,7 @@ statement the legs issue under a combination is rendered through the stub.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from server.memory.domain.search_types import SearchQuery
@@ -144,6 +145,18 @@ async def _served_flags(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _date_window(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.search's `since` and `until` on the fact leg's row date."""
+    await _vector_search(
+        ch,
+        _q(
+            search_mode=c["search_mode"],
+            since=datetime(2026, 11, 2) if c["since"] else None,
+            until=datetime(2026, 11, 9, 23, 59, 59) if c["until"] else None,
+        ),
+    )
+
+
 async def _fact_leg_codes_first(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The thread pin is a setting."""
     await _vector_search(ch, _q(search_mode="semantic", top_k=30))
@@ -253,6 +266,17 @@ def cases() -> list[Case]:
                 "scope": ("private", "shared"),
                 "include_duplicates": (False, True),
                 "include_superseded": (False, True),
+            },
+            rows=_ROWS,
+        ),
+        Case(
+            "vector_search.date_window",
+            MODULE,
+            _date_window,
+            {
+                "since": (False, True),
+                "until": (False, True),
+                "search_mode": ("semantic", "hybrid", "lexical"),
             },
             rows=_ROWS,
         ),

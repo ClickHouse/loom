@@ -6072,7 +6072,22 @@ full stop covers it.
      `knowledge.source.remove`. A rollback leaves the records, which N-1 neither reads nor
      writes, and stops the release leg; the mixed-version gate does not check this rule.
 
-315. **An MCP request's `id` is bounded by N only** (`POST /mcp`; no migration, no stored
+315. **Decision time on reads** (no migration): N serves a decision's `made_at` as its
+     record's `valid_at`, else its `created_at`, on `decision.precedents`,
+     `decision.chain`, `run.get` and the linked runs of `code.why` and
+     `code.review_brief`, and `context.pack` prints that date on a recorded decision's
+     line; N-1 serves the `created_at`. The dashboard renders either answer the same way,
+     so behind N-1 a decision mined from a meeting reads as said on the day it was mined.
+     `memory.search` and `search.query` take `since` and `until` on N only, and N's
+     `memory.search_trace` refuses them: N-1 answers each unfiltered and names both in
+     `ignored_args`, on which the Python and TypeScript SDKs raise `NotAppliedError` and
+     `loom memory-search --since` prints no hit. A page parked by N records its window,
+     which N-1 neither reads nor writes; an N page call refuses a page whose window
+     differs from the call's, so a page parked by N-1 is refused to a call that sends a
+     window. Nothing new is stored, so a rollback leaves nothing behind and no erasure is
+     affected. The mixed-version gate does not check this rule.
+
+316. **An MCP request's `id` is bounded by N only** (`POST /mcp`; no migration, no stored
      form): N answers invalid request `-32600` under the id `loom-transport`, and runs
      nothing, for a request whose `id` is not a string of at most 4,096 bytes as JSON
      that is valid UTF-8 or an integer of at most 128 bits; N-1 serves such a request

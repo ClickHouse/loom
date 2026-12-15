@@ -27146,6 +27146,8 @@
         "search_mode",
         "namespace_scope",
         "reviewed_only",
+        "since",
+        "until",
         "tags",
         "memory_type",
         "explain",
@@ -27364,6 +27366,36 @@
        "required": false,
        "help": "only rows a person other than the writer verified at their current text",
        "metavar": null
+      },
+      {
+       "option_strings": [
+        "--since"
+       ],
+       "dest": "since",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Only rows dated at or after this ISO 8601 time with an offset (2026-11-02T00:00:00Z): when what a row states happened, else when it was written.",
+       "metavar": "TIME"
+      },
+      {
+       "option_strings": [
+        "--until"
+       ],
+       "dest": "until",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Only rows dated at or before this ISO 8601 time with an offset, by the same date.",
+       "metavar": "TIME"
       },
       {
        "option_strings": [
