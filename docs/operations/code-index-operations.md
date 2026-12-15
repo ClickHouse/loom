@@ -605,7 +605,10 @@ such a module out of the root pom's `<modules>`. A JVM upload from any other upl
 second the fast tier reached the commit: `code.repos` gives it as the entry's `indexed_at`,
 the `git_head` row's time (`YYYY-MM-DD HH:MM:SS`, UTC), which dates only the commit
 `git_head` names. The converter refuses to upload without it, and `code_scip_apply` fails
-such a batch before it writes a row or moves `scip_commit_jvm`.
+such a batch before it writes a row or moves `scip_commit_jvm`. The converter also reads
+the source to bound every call edge: run it where the index's `project_root` is, or pass
+`--source-root` naming a checkout of the commit. Without a readable source root it warns,
+and the upload carries no call edges.
 
 An entry that names no `scip_producer` gets every tier whose build file its tree carries:
 `go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or `package.json` at the

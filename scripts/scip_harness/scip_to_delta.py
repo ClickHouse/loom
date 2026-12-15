@@ -976,17 +976,22 @@ class _OverloadsIncomplete(Exception):
     document may declare the type's only constructor, so the call's edge is unknown."""
 
 
-# What `str.splitlines` ends a line at besides LF (`read_text` makes CR and CRLF one
-# LF): javac ends a line at none of them and no producer at all of them, so below one
-# the split list can number lines apart from the producer.
-_NON_LF_BREAK_RE = re.compile("[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
+# The line ends `str.splitlines` and every JVM producer agree on are LF and CRLF. Below
+# any other character one of them ends a line at, the split list can number lines apart
+# from the producer: javac and scalameta from 4.9 (semanticdb-scalac's line index) end
+# one at a lone CR and earlier scalameta does not, Scala 3 also ends one at FF and SU,
+# and `splitlines` at a lone CR, VT, FF, U+001C to U+001E, U+0085, U+2028 and U+2029.
+_NON_LF_BREAK_RE = re.compile("\r(?!\n)|[\x0b\x0c\x1a\x1c\x1d\x1e\x85\u2028\u2029]")
 
 
 class _SourceLines:
-    """Lines of the checkout's files, read on demand — the factory test needs
-    the text before the type token on its line. `None` for a file the root
-    does not hold (the converter then emits what it emitted before).
-    `non_lf_breaks`: the paths read whose text holds a `_NON_LF_BREAK_RE` break."""
+    """Lines of the checkout's files, read on demand: the C++ factory test needs the
+    text before the type token on its line, and the source bounds every JVM fallback
+    call edge (`_jvm_in_body`). `None` for a file the root does not hold, and for every
+    file without a readable root: the converter then emits no factory constructor
+    edge, and a JVM document no fallback call edge. `non_lf_breaks`: the paths read
+    whose text holds a `_NON_LF_BREAK_RE` break (read with `newline=""`, so a lone CR
+    stays visible)."""
 
     def __init__(self, root: Path | None) -> None:
         self.root = root
@@ -1005,7 +1010,8 @@ class _SourceLines:
                 self._cache.clear()
             try:
                 assert self.root is not None
-                text = (self.root / rel).read_text("utf-8", errors="replace")
+                with open(self.root / rel, encoding="utf-8", errors="replace", newline="") as fh:
+                    text = fh.read()
             except OSError:
                 self._cache[rel] = None
             else:
@@ -1224,6 +1230,10 @@ class _Skips:
 
 # The line the converter writes to stderr for each skipped document; the server logs it.
 SKIPPED_WARNING = "scip_to_delta: warning: skipped document"
+NO_SOURCE_WARNING = (
+    "scip_to_delta: warning: no readable source root (--source-root, else the index's "
+    "project_root), so this JVM delta carries no call edges"
+)
 
 
 def _stream_documents(
@@ -1455,6 +1465,8 @@ def _prepare(
     scheme, manager = _index_head(data, scip_pb2, skips)
     is_ts = scheme == TS_SCHEME
     is_jvm = scheme in JVM_SCHEMES and manager == JVM_MANAGER
+    if is_jvm and not src.available:
+        print(NO_SOURCE_WARNING, file=sys.stderr)
     # JVM definitions resolve through a map built index-wide: the qualified
     # name is scoped by the defining document, so a cross-file reference
     # lands on the row its target defines
@@ -1531,6 +1543,8 @@ def _factory_ends(doc, lines: list[str] | None, wanted: bool) -> list:
 
 # What ends a JVM callable's body on its definition's line: a statement or a block.
 _BODY_END_RE = re.compile(r"[;}]")
+# Before a definition on its line, what makes the line's indentation another block's
+_BLOCK_MARK_RE = re.compile(r"[{};]")
 
 
 def _jvm_in_body(
@@ -1539,16 +1553,20 @@ def _jvm_in_body(
     """Is the reference at (`line`, `col`) inside the body of the callable defined at
     (`d_line`, `d_col`), 1-based lines? A JVM index carries no body spans, so the
     source bounds the body: on the definition's line it ends at the first `;` or `}`
-    after the definition, and below it at the first non-blank line whose indentation
-    does not extend the definition line's (a closing `}`, the next statement of a class
-    or object body, a `static {` block). In code laid out by its nesting the bound ends
-    a body early, which loses an edge, and never late. Without the source, no
-    reference is inside. `ends` holds the document's bounds below a definition line,
-    each found once."""
+    after the definition. It reaches below that line only when no `{`, `}` or `;`
+    precedes the definition there (`object Main { def helper() = 1` keeps the rest of
+    its line alone), so that the line's indentation is the callable's own, and ends at
+    the first non-blank line whose indentation does not extend it (a closing `}`, the
+    next statement of a class or object body, a `static {` block). In code laid out by
+    its nesting the bound ends a body early, which loses an edge, and never late.
+    Without the source, no reference is inside. `ends` holds the document's bounds
+    below a definition line, each found once."""
     if lines is None or not 0 < d_line <= line <= len(lines):
         return False
     head = lines[d_line - 1]
-    if _BODY_END_RE.search(head, d_col, col if line == d_line else len(head)):
+    if line == d_line:
+        return not _BODY_END_RE.search(head, d_col, col)
+    if _BODY_END_RE.search(head, d_col) or _BLOCK_MARK_RE.search(head, 0, d_col):
         return False
     end = ends.get(d_line)
     if end is None:
@@ -1688,7 +1706,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
     # later (narrower) containing span overwrites a wider one
     fn_spans.sort(key=lambda t: (t[0], -t[1]))
     # the source the JVM fallback bounds bodies by: none where the split list's line
-    # numbers are not the producer's
+    # numbers may not be the producer's
     body_lines = None if rel in run.src.non_lf_breaks else lines
     body_ends: dict[int, int] = {}
 
@@ -1701,8 +1719,8 @@ def _convert_document(doc, run: _Run) -> dict | None:
         positions whatever order the producer wrote them in, means it is not inside.
         A callable defined where another definition is (a constructor at its
         class's name) has no body of its own in the source. Otherwise the source
-        bounds the body (`_jvm_in_body`); a document holding a line break javac
-        does not count has no source to bound it by."""
+        bounds the body (`_jvm_in_body`); a document holding a line end the producer
+        and `splitlines` may count apart has no source to bound it by."""
         if fn_spans:
             return False
         lo = bisect.bisect_left(all_defs, (d_line, d_col))
@@ -1929,10 +1947,11 @@ def convert(
 ) -> dict:
     """The whole delta as one dict (the command line streams it instead).
     `changed`: the relative paths to emit (None = every document).
-    `source_root`: the checkout to read source lines from for the factory
-    constructor test. None = the index's own project_root;
-    "" = disabled (the delta then carries no factory constructor edges and
-    does not claim the feature). `full`: this delta covers the whole
+    `source_root`: the checkout to read source lines from, for the factory
+    constructor test and the bound of every JVM fallback call edge. None = the
+    index's own project_root; "" = none (the delta then carries no factory
+    constructor edges and does not claim the feature, and a JVM delta carries no
+    call edges, which a warning says). `full`: this delta covers the whole
     namespace (the harness's --full run lists every tracked file as
     changed, so `changed is None` alone cannot tell). `path_prefix`: the
     module's directory, prefixed onto every emitted path."""
@@ -2150,8 +2169,9 @@ def main() -> int:
     ap.add_argument(
         "--source-root",
         default=None,
-        help="checkout to read source lines from for factory constructor calls; "
-        "default: the index's project_root; '' disables",
+        help="checkout at --commit to read source lines from, for C++ factory "
+        "constructor calls and to bound every JVM call edge; default: the index's "
+        "project_root; '' reads none, and a JVM delta then carries no call edges",
     )
     args = ap.parse_args()
     if args.source_root and not Path(args.source_root).is_dir():

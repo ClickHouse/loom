@@ -346,15 +346,19 @@ spelling, one branch for both:
   only inside that callable's body as the source bounds it: the body ends at
   a `;` or `}` after the definition on its line, and at the first later
   non-blank line indented no deeper than the definition's line (a closing
-  `}`, the next statement of a class or object body, a `static {` block). No
-  edge when any other definition lies between them (a field initializer),
-  when the callable shares its position with another definition (an implicit
-  constructor at its class's name), without the source, or for a reference
-  outside every span of a document that carries enclosing ranges, nor in a
-  document holding a line break other than LF that Python's `splitlines`
-  honours (FF, VT, U+001C to U+001E, U+0085, U+2028, U+2029), whose line
-  numbers can differ from the producer's. Every doubt loses the edge rather
-  than guessing one; targets the pass index defines nowhere (the JDK, a
+  `}`, the next statement of a class or object body, a `static {` block).
+  A definition after a `{`, `}` or `;` on its line, as in
+  `object Main { def helper() = 1`, has the rest of that line as its body:
+  the line's indentation is the enclosing block's. No edge when any other
+  definition lies between them (a field initializer), when the callable
+  shares its position with another definition (an implicit constructor at
+  its class's name), without the source, or for a reference outside every
+  span of a document that carries enclosing ranges, nor in a document
+  holding a line end other than LF and CRLF that Python's `splitlines` or a
+  producer honours (a lone CR, which scalameta before 4.9 does not count; FF
+  and SU, which Scala 3 counts; VT, U+001C to U+001E, U+0085, U+2028,
+  U+2029), whose line numbers can differ from the producer's. Every doubt
+  loses the edge rather than guessing one; targets the pass index defines nowhere (the JDK, a
   dependency) emit no edge. Two common layouts lose every such edge: Allman
   braces put a method's `{` on its own line at the method's indent, and
   scalafmt's default dangling `)` puts a multi-line signature's `): T = {` at
@@ -402,8 +406,11 @@ the watermark. An uploader with only a token, such as a CI job that runs
 `scip_to_delta.py --producer scip-java`, reads it from `code.repos`: the
 entry's `indexed_at` is the `git_head` row's time (`YYYY-MM-DD HH:MM:SS`,
 UTC), converted to Unix seconds. That time dates only the commit `git_head`
-names, so the upload's `--commit` is that commit. The path lists are
-NUL-separated, as every harness's are (`git_paths`).
+names, so the upload's `--commit` is that commit. The converter reads the
+source of every document to bound its call edges: run it where the index's
+`project_root` is, or pass `--source-root` naming a checkout of `--commit`.
+Without a readable source root it warns and the delta carries no call edges.
+The path lists are NUL-separated, as every harness's are (`git_paths`).
 
 A module's producer failure (scip-java nonzero, a merge failure) fails the
 pass BEFORE anything uploads — nothing advances, the next pass retries the

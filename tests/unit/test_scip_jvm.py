@@ -619,16 +619,29 @@ _OUTSIDE_A_BODY = {
         _JAVA,
         "class Main { void helper() {} static { run(); } static void run() {} }\n",
     ),
+    "scala-def-after-brace": (
+        "src/main/scala/example/Main.scala",
+        _SCALA,
+        "object Main { def helper(): Int = 1\n  run()\n  def run(): Unit = ()\n}\n",
+    ),
+    "java-method-after-brace": (
+        "src/main/java/example/Main.java",
+        _JAVA,
+        "class Main { void helper() {\n    }\n    static {\n        run();\n    }\n"
+        "    static void run() {}\n}\n",
+    ),
 }
 
 
 @pytest.mark.parametrize("case", sorted(_OUTSIDE_A_BODY))
 def test_a_statement_after_a_callable_s_body_emits_no_call_edge(tmp_path: Path, case: str):
     """`object Main { def helper(): Int = 1; run(); … }` laid out one statement a
-    line, a Java `static { run(); }` or instance initializer after a method, and
-    either on one line: the call is in the class or object body, not in `helper`.
-    The source ends `helper`'s body at the next line indented no deeper than its
-    definition, or at a `;` or `}` after it on its line, so the call binds nothing."""
+    line, a Java `static { run(); }` or instance initializer after a method, either
+    on one line, or `helper` defined after the `{` that opens the class or object:
+    the call is in the class or object body, not in `helper`. The source ends
+    `helper`'s body at the next line indented no deeper than its definition, or at
+    a `;` or `}` after it on its line, and at the end of its line when a `{`, `}` or
+    `;` comes before it there, so the call binds nothing."""
     rel, scheme, src = _OUTSIDE_A_BODY[case]
     occs = [
         _occ(scheme + "example/Main#helper().", *_at(src, "helper"), 1),
@@ -659,7 +672,32 @@ def test_without_the_source_a_jvm_reference_binds_no_call_edge(tmp_path: Path):
     assert edge["from_qualified_name"].endswith("::Main.helper")
 
 
-@pytest.mark.parametrize("brk", ["\f", "\v", "\x1c", "\x1d", "\x1e", "\x85", " ", " "])
+def test_a_jvm_index_converted_without_a_readable_source_root_warns(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    """Without the source a JVM delta carries no fallback call edge, so a conversion
+    with no readable source root (`--source-root ''`, an index that names no
+    project_root, or one whose project_root the converting host does not hold) says so
+    on stderr, once a conversion. With the source it says nothing."""
+    rel = "src/main/java/example/Main.java"
+    src = _INSIDE_A_BODY
+    occs = [
+        _occ(_JAVA + "example/Main#helper().", *_at(src, "helper"), 1),
+        _occ(_JAVA + "example/Main#run().", *_at(src, "run"), 0),
+        _occ(_JAVA + "example/Main#run().", *_at(src, "run", 1), 1),
+    ]
+    data = _index(_document(rel, occs))
+    elsewhere = pb.Index()
+    elsewhere.metadata.project_root = (tmp_path / "elsewhere").as_uri()
+    elsewhere.documents.append(_document(rel, occs))
+    for index, root in ((data, ""), (data, None), (elsewhere.SerializeToString(), None)):
+        c._prepare(index, pb, root, exclude_generated=False, path_prefix="", skips=c._Skips())
+    assert capsys.readouterr().err.count(c.NO_SOURCE_WARNING) == 3
+    assert _edges(rel, occs, _source(tmp_path, rel, src))
+    assert c.NO_SOURCE_WARNING not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("brk", ["\f", "\v", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"])
 def test_a_document_holding_a_break_javac_does_not_count_binds_no_call_edge(
     tmp_path: Path, brk: str
 ):
@@ -687,6 +725,46 @@ def test_a_document_holding_a_break_javac_does_not_count_binds_no_call_edge(
         _occ(_JAVA + "example/Main#run().", *_at(inside, "run", 1), 1),
     ]
     assert _edges(rel, occs, _source(tmp_path, rel, inside)) == []
+
+
+def _stray(brk: str) -> str:
+    """A Scala document with `brk` in a comment above `helper`."""
+    return (
+        f"object Main {{\n  // a stray{brk} here\n  def helper(): Int = 1; run()\n"
+        "  def run(): Unit = ()\n}\n"
+    )
+
+
+# Scala documents holding a line end some producer numbers lines by and `splitlines`
+# does not, or the reverse, each with the text the producer's line numbers count LF in
+_SCALA_BREAKS = {
+    # semanticdb-scalac before scalameta 4.9 ends a line at LF alone
+    "lone-cr": (_stray("\r"), lambda text: text),
+    "cr-only": (_stray("").replace("\n", "\r"), lambda text: text),
+    # Scala 3 also ends one at SU (U+001A)
+    "su": (_stray("\x1a"), lambda text: text.replace("\x1a", "\n")),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_SCALA_BREAKS))
+def test_a_scala_document_holding_a_line_end_producers_disagree_on_binds_no_call_edge(
+    tmp_path: Path, case: str
+):
+    """semanticdb-scalac numbers lines by scalameta's line index, which ends a line at a
+    lone CR only from 4.9, and Scala 3 also ends one at SU, which `splitlines` does not.
+    A stray one in a comment numbers every line below it apart from the producer's, so
+    the body check reads another line than `helper`'s, finds no `;` before `run()`,
+    and binds the call in the object body to `helper`; a CR-only file puts the whole
+    document on the producer's line 0. Such a document binds no fallback edge."""
+    rel = "src/main/scala/example/Main.scala"
+    src, producer_text = _SCALA_BREAKS[case]
+    at = producer_text(src)
+    occs = [
+        _occ(_SCALA + "example/Main#helper().", *_at(at, "helper"), 1),
+        _occ(_SCALA + "example/Main#run().", *_at(at, "run"), 0),
+        _occ(_SCALA + "example/Main#run().", *_at(at, "run", 1), 1),
+    ]
+    assert _edges(rel, occs, _source(tmp_path, rel, src)) == []
 
 
 class _ReadCount(list):
