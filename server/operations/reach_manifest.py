@@ -1530,7 +1530,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "dashboard",
     ),
-    "run.intent": ("sdk_method",),
+    "run.intent": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "run.list": (
         "sdk_method",
         "dashboard",

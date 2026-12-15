@@ -85,7 +85,10 @@ import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";
 import { runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
+import { writeRunFlags } from "../lib/run-flags.mjs";
+import { presenceNotice } from "../lib/run-presence.mjs";
 import { codexRunLine } from "../lib/run-progress.mjs";
+import { readCache } from "../lib/repo-due.mjs";
 import { startStoreWrites } from "../lib/store-writes.mjs";
 import { serverVersionLine } from "../lib/server-version.mjs";
 import {
@@ -261,12 +264,14 @@ async function main() {
   const tokenBudget = Math.round(envNumber("LOOM_CONTEXT_TOKEN_BUDGET", 1200, { min: 200, max: 12000 }));
 
   // One GET /v1/health beside the primer: its round trip sets later hooks' bound,
-  // its `version` feeds the minimum server version line, and its body the
-  // operator gaps of the attention section.
+  // its `version` feeds the minimum server version line, its body the
+  // operator gaps of the attention section and the run flags the edit hooks
+  // and the run's begin read (lib/run-flags.mjs).
   const serverUrl = resolveServerUrl();
   const health = probeHealth(serverUrl)
     .then(({ ms, body }) => {
       if (ms) recordRoundTrip(serverUrl, ms);
+      writeRunFlags(serverUrl, body);
       return { versionLine: serverVersionLine(body, { serverUrl }), body };
     })
     .catch(() => ({ versionLine: "", body: null }));
@@ -374,8 +379,20 @@ async function main() {
       /* the next judged call sweeps */
     }
   }
+  // Who sees the presence of the person's runs on this repository, told once
+  // per audience before any run shares it; only for a repository in the code
+  // index, as this start's lookup or the cached entry says.
+  const presence = runLedgerEnabled()
+    ? presenceNotice({
+        health: healthBody,
+        repo: scope.repo,
+        indexed: codeIndex ? codeIndex.indexed === true : Boolean(root) && readCache(root)?.indexed === true,
+        plugin: ownsMcpEntry(),
+      })
+    : null;
   const attention = attentionFor(scope, serverUrl, scopeKey, {
     codeNotices: codeIndex?.notices || [],
+    presence,
     memory,
     healthBody,
     nsState,
@@ -437,7 +454,8 @@ async function main() {
  *  the conflicts line and review notice, the server's operator gaps, the
  *  person's user-correction offers and the notice that Loom counts them
  *  (lib/user-corrections.mjs), native memory beside Loom
- *  (lib/native-memory.mjs), the namespace's notices, what the providers
+ *  (lib/native-memory.mjs), the namespace's notices, who sees the presence of
+ *  the person's runs (`presence`, lib/run-presence.mjs), what the providers
  *  found, the session and branch memories that ended (`ended`), a start that
  *  could not keep an off or copied session's record (`startWriteLost`), once
  *  the switches where the client's wiring applies them (`switches`), and the
@@ -453,6 +471,7 @@ function attentionFor(
   scopeKey,
   {
     codeNotices,
+    presence,
     memory,
     healthBody,
     nsState,
@@ -484,6 +503,7 @@ function attentionFor(
     items: offerYields(items, sessionId),
     notices: [
       ...startNotices(scope, nsState, startWriteLost),
+      ...(presence ? [presence] : []),
       ...offers.notices,
       ...conflicts.notices,
       ...(switches ? [SWITCHES_NOTICE] : []),

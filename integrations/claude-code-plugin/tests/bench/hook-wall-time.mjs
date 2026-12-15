@@ -13,7 +13,7 @@
 //
 //   node tests/bench/hook-wall-time.mjs --plugin <plugin dir> [--latency 300]
 //        [--tools 55] [--stops 3] [--runs 5] [--settle <ms>] [--json out.json]
-//        [--mode both|memory|code] [--scenario session|code-bash]
+//        [--mode both|memory|code] [--scenario session|code-bash|first-edit]
 //
 // Scenario `session`: half the session's shell commands only read (a grep of
 // one file), the rest run tests. Scenario `code-bash` measures the code hook
@@ -25,7 +25,11 @@
 // Claude Code cannot split (a heredoc with a redirect, a `case` block, a
 // process substitution), which starts every Bash handler, and a Codex shell
 // command with nothing to judge. The report gives each class's firings,
-// processes, p50 and p95, and the p95 target it is held to.
+// processes, p50 and p95, and the p95 target it is held to. Scenario
+// `first-edit` edits `--tools` distinct files once each, after the run's begin
+// was answered, against a server whose health answer advertises run intents
+// (`run_intent_hook`) and whose run.intent names no overlap: each edit's
+// PreToolUse waits for run.intent. The report adds the p99.
 //
 // To compare two revisions, run it on each one's plugin directory (for
 // `main`: `git archive origin/main integrations/claude-code-plugin | tar -x
@@ -38,6 +42,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { repoIdentity } from "../../lib/loom-client.mjs";
+import { sessionStatePath } from "../../lib/tmp-state.mjs";
 import { hostStarts } from "../hook-if.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -60,7 +65,7 @@ function args(argv) {
     o[k] = typeof o[k] === "number" ? Number(argv[++i]) : argv[++i];
   }
   if (!o.plugin) throw new Error("--plugin <dir> is required");
-  if (!["session", "code-bash"].includes(o.scenario)) throw new Error(`unknown scenario ${o.scenario}`);
+  if (!["session", "code-bash", "first-edit"].includes(o.scenario)) throw new Error(`unknown scenario ${o.scenario}`);
   o.plugin = path.resolve(o.plugin);
   return o;
 }
@@ -107,8 +112,9 @@ function outline(rel, asOf) {
   return { entries, total: entries.length, returned: entries.length, elided: 0, as_of: { commit: asOf } };
 }
 
-/** The stub server. `asOf` is the commit it reports as indexed: the checkout's HEAD. */
-async function stub(latencyMs) {
+/** The stub server. `asOf` is the commit it reports as indexed: the checkout's HEAD.
+ *  `intents`: its health answer advertises run intents and run.intent answers. */
+async function stub(latencyMs, { intents = false } = {}) {
   const ops = [];
   const state = { asOf: "" };
   const server = http.createServer((req, res) => {
@@ -139,6 +145,11 @@ async function stub(latencyMs) {
       } else if (op === "code.changed_paths") answer = { known: true, reason: "", paths: [] };
       else if (op === "run.begin") answer = { run_id: body.run_id };
       else if (op === "code.test_gate") answer = { tests: [], untested: [] };
+      else if (op === "health" && intents) answer = { status: "ok", run_intent_hook: true };
+      else if (op === "run.intent") {
+        const recorded = (body.paths || []).length;
+        answer = { recorded, run_id: body.run_id, overlaps: [], changed_on_trunk: [], cause: "", truncated: false };
+      }
       setTimeout(() => {
         // The server sends no Connection or Keep-Alive header; without them node adds both.
         res.removeHeader("connection");
@@ -158,8 +169,9 @@ async function stub(latencyMs) {
 }
 
 /** The session's checkout, one commit, and `big` long files beside the short
- *  ones; `src/changed.py`, long too, is edited after the commit. */
-function sandbox(big) {
+ *  ones, and `edited` files `src/e<i>.py` for one edit each; `src/changed.py`,
+ *  long too, is edited after the commit. */
+function sandbox(big, edited = 0) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-hook-bench-")));
   const home = path.join(dir, "home");
   const tmp = path.join(dir, "tmp");
@@ -176,6 +188,8 @@ function sandbox(big) {
   git("remote", "add", "origin", origin);
   fs.mkdirSync(path.join(cwd, "src"));
   for (let i = 0; i < 8; i++) fs.writeFileSync(path.join(cwd, "src", `m${i}.py`), `def f${i}():\n    return ${i}\n`);
+  for (let i = 0; i < edited; i++)
+    fs.writeFileSync(path.join(cwd, "src", `e${i}.py`), `def g${i}():\n    return ${i}\n`);
   const long = (head) =>
     `${head}\n    pass\n${Array.from({ length: BIG_LINES - 2 }, (_, i) => `x${i} = ${i}`).join("\n")}\n`;
   for (let k = 0; k < big; k++)
@@ -276,7 +290,8 @@ function runOne(h, plugin, env, stdin) {
 
 async function session(o, manifest, server) {
   const code = o.scenario === "code-bash";
-  const box = sandbox(code ? o.tools : 0);
+  const firstEdit = o.scenario === "first-edit";
+  const box = sandbox(code ? o.tools : 0, firstEdit ? o.tools : 0);
   server.state.asOf = box.head;
   const sid = `bench-${process.pid}-${Date.now()}`;
   const endpoint = new URL("/mcp?toolset=coding&schema_profile=plugin", server.url);
@@ -346,7 +361,7 @@ async function session(o, manifest, server) {
   // scenario every other shell command only reads (a grep of one file) and the
   // rest run tests; code-bash takes them from its cycle.
   const kinds = [];
-  for (let i = 0; i < o.tools; i++) kinds.push(i % 7 === 3 ? "Edit" : i % 14 === 6 ? "Read" : "Bash");
+  for (let i = 0; i < o.tools; i++) kinds.push(firstEdit || i % 7 === 3 ? "Edit" : i % 14 === 6 ? "Read" : "Bash");
   let shells = 0;
   const counts = { N: 0, U: 0, L: 0, A: 0 };
   const stopAfter = new Set();
@@ -371,9 +386,12 @@ async function session(o, manifest, server) {
       await fire("UserPromptSubmit", { prompt: text });
       line({ type: "user", message: { role: "user", content: text } });
       prompt = false;
+      // The first edit's run.intent waits for the run's begin, which a detached
+      // process sends: every edit measured is one that asks.
+      if (firstEdit) await begun(box.tmp, sid);
     }
     const tool = kinds[i];
-    const file = path.join(box.cwd, "src", `m${i % 8}.py`);
+    const file = path.join(box.cwd, "src", firstEdit ? `e${i}.py` : `m${i % 8}.py`);
     const shell = tool === "Bash" ? shells++ : -1;
     const reads = shell % 2 === 0;
     const [codeKind, codeCommand] = code && tool === "Bash" ? codeBashCommand(shell, counts) : [];
@@ -489,13 +507,30 @@ async function session(o, manifest, server) {
   };
 }
 
+/** Wait, at most ten seconds, until the session's run state says its begin was answered. */
+async function begun(tmp, sid) {
+  const file = sessionStatePath("run", sid, { tmp });
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    try {
+      if (JSON.parse(fs.readFileSync(file, "utf8")).begun === true) return;
+    } catch {
+      /* not written yet */
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error("the run's begin was never answered");
+}
+
 const median = (xs) => {
   if (!xs.length) return 0;
   const s = [...xs].sort((a, b) => a - b);
   return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
 };
 // Nearest rank: the smallest value at least 95 % of the values are at or under.
-const p95 = (xs) => (xs.length ? [...xs].sort((a, b) => a - b)[Math.ceil(0.95 * xs.length) - 1] : 0);
+const rank = (q) => (xs) => (xs.length ? [...xs].sort((a, b) => a - b)[Math.ceil(q * xs.length) - 1] : 0);
+const p95 = rank(0.95);
+const p99 = rank(0.99);
 const sum = (xs) => xs.reduce((a, b) => a + b, 0);
 
 async function main() {
@@ -503,7 +538,7 @@ async function main() {
   const manifest = JSON.parse(fs.readFileSync(path.join(o.plugin, "hooks", "hooks.json"), "utf8"));
   const runs = [];
   for (let r = 0; r < o.runs; r++) {
-    const server = await stub(o.latency);
+    const server = await stub(o.latency, { intents: o.scenario === "first-edit" });
     let s;
     try {
       s = await session(o, manifest, server);
@@ -530,6 +565,7 @@ async function main() {
       processes: Math.max(...all.map((e) => e.hooks.length)),
       medianMs: median(ms),
       p95Ms: p95(ms),
+      p99Ms: p99(ms),
       sessionMs: median(runs.map((r) => sum(r.events.filter((e) => kindOf(e) === k).map((e) => e.ms)))),
     };
   });
@@ -596,10 +632,10 @@ async function main() {
   console.log(
     `plugin ${o.plugin}\nscenario ${o.scenario}, mode ${o.mode || "both"}, latency ${o.latency} ms, ${o.tools} tool calls, ${o.stops} stops, ${o.runs} runs`,
   );
-  console.log(`\n${"event".padEnd(44)} firings  denied  procs  p50 ms  p95 ms  session ms`);
+  console.log(`\n${"event".padEnd(44)} firings  denied  procs  p50 ms  p95 ms  p99 ms  session ms`);
   for (const e of perEvent)
     console.log(
-      `${e.kind.padEnd(44)} ${String(e.firings).padStart(7)} ${String(e.denied).padStart(7)} ${String(e.processes).padStart(6)} ${f(e.medianMs)}  ${f(e.p95Ms)}      ${f(e.sessionMs)}`,
+      `${e.kind.padEnd(44)} ${String(e.firings).padStart(7)} ${String(e.denied).padStart(7)} ${String(e.processes).padStart(6)} ${f(e.medianMs)}  ${f(e.p95Ms)}  ${f(e.p99Ms)}      ${f(e.sessionMs)}`,
     );
   console.log(`session hook wall time: ${out.sessionHookWallMs.toFixed(0)} ms`);
   if (targets.length) {

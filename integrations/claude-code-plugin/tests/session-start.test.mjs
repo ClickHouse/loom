@@ -59,6 +59,7 @@ import {
   writeCache,
 } from "../lib/repo-scope.mjs";
 import { readCache } from "../lib/repo-due.mjs";
+import { readRunFlags } from "../lib/run-flags.mjs";
 import { askedStatePath, checkoutDir, repoIdentity, tokenId, writePrivateFile } from "../lib/loom-client.mjs";
 import { blockKeyFor, buildSessionState, parseGitStatus } from "../lib/working-memory.mjs";
 import { instructionBlock } from "../lib/agent-instructions.mjs";
@@ -2925,4 +2926,60 @@ test("the repository groups that hold the checkout's repository are named, also 
   // Two code lines: the repository's tag goes under the memory primer's heading.
   assert.match(own, new RegExp(`^${SCOPE_OWN}\\n${line}\\n\\n# Loom memory primer: ${TAG_OWN}${SWITCHES}\\n$`));
   assert.doesNotMatch(own, /loom_code_rename_plan/, "the plugin's own entry is routed by the server");
+});
+
+// Who sees the presence of the person's runs (lib/run-presence.mjs).
+
+const PRESENCE_NOTICE = /^Maintainers of x\/y see your active Loom runs on it: you, the agent, client and namespace, /;
+
+test("the presence notice follows the start's own notices and comes before the counting notice; the run flags are kept", async (t) => {
+  const health = { status: "ok", run_intent_hook: true, run_presence_scope: "maintainers" };
+  const loom = await fakeLoom({
+    answers: {
+      health: () => health,
+      "namespace.get": () => PERSONAL_TOKEN_STATE,
+      "memory.user_corrections.list": () => ({ counting: true, shown: "own", offers: [] }),
+    },
+  });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url) };
+  const start = async () => JSON.parse(await startSession(loom.url, dir, home, { env })).systemMessage;
+  assert.match(await start(), TOKEN_NOTICE);
+  const presence = await start();
+  assert.match(presence, PRESENCE_NOTICE);
+  assert.ok(
+    presence.endsWith(
+      "They never see goals, summaries, replies or commands. Turn this off with the plugin option run_presence. " +
+        "This applies to runs you start from now on.",
+    ),
+    presence,
+  );
+  assert.match(await start(), /^Loom counts user corrections in code-x: /);
+  assert.deepEqual(readRunFlags(loom.url, { tmp: home }), {
+    intent: { served: true, on: true },
+    presence: { served: true, scope: "maintainers" },
+  });
+  // Shown once per repository and audience: a wider audience shows it again.
+  health.run_presence_scope = "readers";
+  assert.match(await start(), /^Everyone who reads x\/y's code index sees your active Loom runs on it: /);
+  assert.doesNotMatch(await startSession(loom.url, dir, home, { env }), /active Loom runs/);
+});
+
+test("Codex is told who sees its runs in the section's first line, with the variable that turns it off", async (t) => {
+  const loom = await fakeLoom({ answers: { health: () => ({ run_presence_scope: "maintainers" }) } });
+  t.after(loom.close);
+  const { home, dir } = checkout(t);
+  const text = await startSession(loom.url, dir, home, { client: "codex" });
+  assert.match(
+    text,
+    /\n## Loom: needs attention\nTell the user once: Maintainers of x\/y see your active Loom runs on it: [^\n]*Turn this off with LOOM_RUN_PRESENCE=off\. This applies to runs you start from now on\.\n/,
+  );
+  // Off with the variable: no notice, and the server is still asked nothing more.
+  const other = checkout(t);
+  const off = await startSession(loom.url, other.dir, other.home, {
+    client: "codex",
+    env: { LOOM_RUN_PRESENCE: "off" },
+  });
+  assert.doesNotMatch(off, /active Loom runs/);
 });

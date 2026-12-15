@@ -1080,9 +1080,10 @@ from the run's row, says that a run begun more than 30 days ago lists none: any 
 it reported have expired.
 
 `settings.run_intent_hook_enabled` is advertised in `GET /v1/health` as
-`run_intent_hook`, for a coding plugin to read at session start and call `run.intent`
-before a file's first edit only while it is on. No plugin calls `run.intent`, and the op
-answers either way.
+`run_intent_hook`. The coding plugins keep it from the session start's health answer for a
+day per server (`lib/run-flags.mjs`) and call `run.intent` before a file's first edit only
+while it is on, waiting at most 800 ms; off, or against a server that does not advertise
+the key, they record each file after the edit. The op answers either way.
 
 ## Who sees a run
 

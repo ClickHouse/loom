@@ -355,6 +355,6 @@ test("the bodies the wire fixture records are the ones the plugin builds", () =>
 test("Codex's agent is told its run's id", () => {
   assert.equal(
     codexRunLine("cx-019a"),
-    "# Loom: this session's run id is cx-019a; pass it as run_id to run.complete and run.progress.",
+    "# Loom: this session's run id is cx-019a; pass it as run_id to run.complete, run.progress and run.intent.",
   );
 });

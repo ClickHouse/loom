@@ -113,19 +113,9 @@ function namedCommitters(part, call) {
  * call's host path.
  */
 export function codeSignalOf(event, payload) {
-  if (normalizeToolName(payload.tool_name || "") !== "Bash") return null;
-  if (callFailed(event, payload, MISSING_STATUS_PASSES) === true) return null;
-  const input = payload.tool_input && typeof payload.tool_input === "object" ? payload.tool_input : {};
-  let dir = path.resolve(checkoutDir(payload), typeof input.workdir === "string" ? input.workdir : "");
+  if (!ranOk(event, payload)) return null;
   const signal = { commit: false, push: false, pr: false, dir: "", committers: [], head: "" };
-  for (const { part } of listParts(commandText(input))) {
-    const words = programWords(part);
-    if (words[0] === "cd") {
-      const to = dir === null ? null : cdTarget(words);
-      dir = to === null ? null : path.resolve(dir, to);
-      continue;
-    }
-    if (dir === null) continue;
+  for (const { part, words, dir } of placedParts(payload)) {
     const call = gitCall(part);
     if (call) signal.committers.push(...namedCommitters(part, call));
     if (call?.sub === "commit" || call?.sub === "push") {
@@ -138,6 +128,55 @@ export function codeSignalOf(event, payload) {
     }
   }
   return signal.commit || signal.push || signal.pr ? signal : null;
+}
+
+/** Whether `payload` is a shell call that did not fail (callFailed,
+ *  MISSING_STATUS_PASSES). */
+const ranOk = (event, payload) =>
+  normalizeToolName(payload.tool_name || "") === "Bash" && callFailed(event, payload, MISSING_STATUS_PASSES) !== true;
+
+/** The parts of the shell call of `payload`, each `{part, words, dir}` with
+ *  its program's words and the directory it runs in, as the command's `cd`
+ *  parts and Codex's `workdir` place it; a part after a `cd` whose directory
+ *  the shell would work out (cdTarget) is left out. */
+function* placedParts(payload) {
+  const input = payload.tool_input && typeof payload.tool_input === "object" ? payload.tool_input : {};
+  let dir = path.resolve(checkoutDir(payload), typeof input.workdir === "string" ? input.workdir : "");
+  for (const { part } of listParts(commandText(input))) {
+    const words = programWords(part);
+    if (words[0] === "cd") {
+      const to = dir === null ? null : cdTarget(words);
+      dir = to === null ? null : path.resolve(dir, to);
+    } else if (dir !== null) {
+      yield { part, words, dir };
+    }
+  }
+}
+
+// A git operand the shell expands or that names many files: not one path.
+const NOT_A_PATH = /[*?[\]$`{}~]/;
+const DRY_RUN = new Set(["-n", "--dry-run"]);
+
+/** The files a shell call that did not fail moved or removed with `git mv`
+ *  or `git rm`, each by its absolute path (both sides of a move), as git
+ *  reads them from the directory its call runs in; an option, a glob and an
+ *  operand the shell expands are left out, and so is a dry run. Read from the
+ *  payload alone: the launcher asks it on the host path. */
+export function movedFiles(event, payload) {
+  if (!ranOk(event, payload)) return [];
+  const files = [];
+  for (const { part, dir } of placedParts(payload)) {
+    const call = gitCall(part);
+    if ((call?.sub !== "mv" && call?.sub !== "rm") || call.args.some((a) => DRY_RUN.has(a))) continue;
+    const at = path.resolve(dir, call.dir);
+    let operands = false;
+    for (const word of call.args) {
+      if (!operands && word === "--") operands = true;
+      else if ((operands || !word.startsWith("-")) && word && !NOT_A_PATH.test(word))
+        files.push(path.resolve(at, word));
+    }
+  }
+  return [...new Set(files)];
 }
 
 /** The branch a `%D` list of ref names checks out (`HEAD -> fix/parser`), ""
