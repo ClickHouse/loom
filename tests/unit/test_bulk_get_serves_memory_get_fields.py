@@ -172,6 +172,43 @@ async def test_list_reads_usage_only_when_the_projection_serves_it(served) -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["projection", "complete"])
+@pytest.mark.parametrize("with_token", [True, False])
+async def test_list_long_value_token_uses_complete_revision(monkeypatch, served, mode, with_token):
+    import json
+
+    from server.core.hashing import sha256_value
+    from server.memory.domain.trust import canonical_content_sha256
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", mode)
+    value = {"body": "x" * 3000, "note": None, "nested": {}}
+    full = _row("plain", value=json.dumps(value), content_sha256=sha256_value(value))
+    preview = full.model_copy(update={"value": json.dumps(value)[:2048], "value_truncated": True})
+    previews = []
+
+    async def rows(*args, **kwargs):
+        previews.append(kwargs["preview"])
+        return [preview if kwargs["preview"] else full]
+
+    monkeypatch.setattr(memory_repo, "list_by_namespace", rows)
+    out = await query._handle_memory_list(
+        MemoryListInput(
+            org="o",
+            namespace="n",
+            agent="a",
+            fields=[] if with_token else ["value", "value_truncated"],
+        )
+    )
+    entry = out.entries[0]
+    assert entry.value_truncated
+    assert len(entry.value) <= 2049
+    assert previews == [not (mode == "projection" and with_token)]
+    if with_token:
+        assert entry.content_sha256 == canonical_content_sha256(value)
+
+
+@pytest.mark.asyncio
 async def test_emit_many_writes_rows_that_verify_like_emit_rows(monkeypatch) -> None:
     inserts: list[list[dict[str, Any]]] = []
     settings_seen: list[dict[str, Any]] = []

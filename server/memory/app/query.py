@@ -406,6 +406,12 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     count_only = bool(input.count_only)
     rows: list[Any] = []
     if not count_only:
+        # A projection token needs the whole value; the stored full hash cannot recover it.
+        projection_token = (
+            not pg.enabled()
+            and _trust.content_hash_mode() == "projection"
+            and (keep is None or "content_sha256" in keep)
+        )
         # +1 to detect truncation.
         rows = await memory_repo.list_by_namespace(
             identity,
@@ -421,7 +427,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
             limit=input.limit + 1,
             offset=input.offset,
             include_tombstoned=input.include_tombstoned,
-            preview=True,  # The stored 2 KB preview, not the value
+            preview=not projection_token,
             **_served,
             **ids,
             scope=scope,
@@ -488,7 +494,13 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
                     value=pv,
                     value_truncated=pcut,
                     # A short secret's hash can be guessed; a high row's comes with the value.
-                    content_sha256="" if r.sensitivity == "high" else _trust.row_content_hash(r),
+                    content_sha256=(
+                        ""
+                        if r.sensitivity == "high"
+                        else _trust.row_content_sha256(r)
+                        if r.value_truncated
+                        else _trust.row_content_hash(r)
+                    ),
                     char_limit=r.char_limit,
                     instruction_refs=refs.get(str(r.memory_id), []),
                     fact_scope_label=person_label(input.org, r.tags, r.actor),
