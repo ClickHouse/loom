@@ -749,6 +749,7 @@ python scripts/codegen/docs_reference.py
 | `loom docs protect` | let only a person change a document or every document under a prefix (a person, at a terminal) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<target>`, `--prefix`, `--repo` |
 | `loom docs unprotect` | remove a document's or a prefix's protection (a person, at a terminal) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<target>`, `--prefix`, `--repo` |
 | `loom docs review-policy` | show or set whether agents' edits of published documents wait for a person | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<policy>`, `--apply` |
+| `loom docs deleted` | list the deleted documents a restore can still bring back | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<PREFIX>`, `--limit`, `--cursor` |
 | `loom agent-use` | Print how coding agents used the code index, one row per repository (`loom agent-use --help`). | `--namespace`, `--repo-group`, `--branch`, `--days`, `--client`, `--json`, `--org`, `--server`, `--profile` |
 | `loom rename-plan` | Print the code index's plan to rename a definition, or with `--patch` the whole diff for `git apply` (`loom rename-plan --help`). | `<NAME>`, `<NEW_NAME>`, `--namespace`, `--symbol-id`, `--patch`, `--offset`, `--include-mentions`, `--org`, `--server`, `--profile` |
 | `loom suites` | List and read a namespace's regression suites, publish one from a file, retire one, dismiss draft cases, and read or record the results of its cases (`loom suites --help`). |  |

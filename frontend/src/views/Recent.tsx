@@ -14,14 +14,7 @@ import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { MemoryReadScope } from "../components/MemoryReadScope";
 import { Select } from "@clickhouse/click-ui/Select";
-import {
-  getMemory,
-  pinMemory,
-  isAuthDisabled,
-  storedToken,
-  type Identity,
-  type MemoryListEntry,
-} from "../api";
+import { getMemory, pinMemory, isAuthDisabled, storedToken, type Identity, type MemoryListEntry } from "../api";
 import { useStore, useIdentity } from "../lib/state";
 import { loadDockRuntime, useDock } from "../lib/assistantDock";
 import { STARTERS_WAIT } from "./assistant/startersWait";
