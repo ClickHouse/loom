@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 import pytest
 from loom import cli
+from loom.credentials import signed_in_server
 from loom.errors import AuthInsufficient
 
 from tests.unit.cli_commands import parsed, session_of
@@ -219,6 +220,34 @@ def test_the_sign_in_a_refusal_names_keeps_the_server_of_the_profiles_session(
     assert cli.main(["connect", "google", "--profile", "new"]) == 1
     assert capsys.readouterr().err == f"{hint}sign-in with `loom login --profile new`.\n"
     assert len(wire.seen) == 2
+
+
+def test_the_sign_in_a_refusal_names_keeps_the_server_of_the_default_session(
+    wire, capsys, monkeypatch, tmp_path
+) -> None:
+    """Fails when the `loom login` named to a run given neither `--server` nor
+    `--profile`, with `LOOM_BASE_URL` unset, leaves out the server of the default
+    profile's session, which is the server the run asked: `loom login` signs in at
+    localhost and replaces that session. Fails too when it names a profile, or when a
+    run that read its server from `LOOM_BASE_URL` prints a server: `loom login` reads
+    the same variable."""
+    hint = "loom connect: could not read your provider dashboard link. Check your server and "
+    # The stored file answers in place of the fixture's stand-in.
+    monkeypatch.setattr("loom.credentials.signed_in_server", signed_in_server)
+    stored = {"access_token": "t", "expires_at": int(time.time()) + 3600}
+    profiles = {"default": {**stored, "server": "https://ci:s3cret@staging.loom.example"}}
+    (tmp_path / "credentials").write_text(json.dumps({"profiles": profiles}))
+    wire.status = 403
+    server = "https://staging.loom.example"
+    assert cli.main(["connect", "google"]) == 1
+    err = capsys.readouterr().err
+    assert err == f"{hint}sign-in with `loom login --server {server}`.\n"
+    assert session_of(err.split("`")[1]) == (None, server, None)
+    assert wire.seen[-1].url.host == "staging.loom.example"
+    monkeypatch.setenv("LOOM_BASE_URL", "https://other.loom.example")
+    assert cli.main(["connect", "google"]) == 1
+    assert capsys.readouterr().err == f"{hint}sign-in with `loom login`.\n"
+    assert wire.seen[-1].url.host == "other.loom.example" and len(wire.seen) == 2
 
 
 @pytest.mark.parametrize(

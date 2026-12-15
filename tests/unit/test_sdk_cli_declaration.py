@@ -524,7 +524,13 @@ _NO_SESSION = {
 
 _PRINTERS = {
     ("cli_output", name)
-    for name in ("session_words", "session_tail", "printed_command", "shell_command")
+    for name in (
+        "session_words",
+        "session_tail",
+        "printed_command",
+        "shell_command",
+        "typed_command",
+    )
 }
 # `loom <command>` where a line starts to name a command, and the subject of an error
 # line (`loom skill delete: `), which names the command that failed. A formatted value
@@ -648,11 +654,12 @@ def test_every_printed_command_goes_through_the_one_printer() -> None:
     (`cli_output.session_words`), itself or from a function of its module, calls
     `" ".join`, which quotes no word. A function that holds a
     text in which `loom <command>` starts, the word `loom` in a list, or a read of
-    `args.command`, calls `cli_output.session_words`, `session_tail`, `printed_command`
-    or `shell_command`, or `_NO_SESSION` says why not. A function that holds a list of
-    words and nothing else also passes when a function of its module that calls the
-    printer names it: a list is no line yet, and its caller prints it. Fails too when the
-    table names a function that is gone or that the rule does not name.
+    `args.command`, calls `cli_output.session_words`, `session_tail`, `printed_command`,
+    `shell_command` or `typed_command`, or `_NO_SESSION` says why not. A function that
+    holds a list of words and nothing else also passes when a function of its module
+    that calls the printer names it: a list is no line yet, and its caller prints it.
+    Fails too when the table names a function that is gone or that the rule does not
+    name.
 
     Limits. A sentence that names a command cannot be told from a command to run: a new
     sentence costs one line of the table. A line built on a `program` or `command`

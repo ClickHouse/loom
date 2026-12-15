@@ -89,11 +89,14 @@ A command `loom` prints for you to run next repeats the `--server` you gave as
 the address without any `user:password@`, query or fragment. Where it cannot
 show the address it prints `<server-url>`, which stands for the server's
 address written without `user:password@`: write that in its place before you
-run the command. `loom login --profile NAME` signs in at `--server`, else
-`LOOM_BASE_URL`, else localhost, and replaces the session `NAME` holds, so a
-sign-in hint for a run given `--profile` and no `--server` names the server of
-that profile's session. A sign-in hint never repeats `--org`, which at
-`loom login` picks the org's cell.
+run the command. `loom login` signs in at `--server`, else `LOOM_BASE_URL`,
+else localhost, and replaces the session its profile holds, so a sign-in hint
+for a run given `--profile` and no `--server` names the server of that
+profile's session. A hint for a run given neither option names the server of
+the session stored without `--profile` when `LOOM_BASE_URL` is unset; when it
+is set, `loom login` signs in there, as the run did, and the hint names no
+server. A sign-in hint never repeats `--org`, which at `loom login` picks the
+org's cell.
 
 **CI and services** have no one to approve a code. Give them a token that reads
 only the namespaces they need instead, made under **Settings → Tokens** (_Only what you

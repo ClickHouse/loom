@@ -9,13 +9,19 @@ drives the terminal.
 
 A printed command is one line a POSIX shell splits into the words of a command the
 parser takes, and it carries each of `--org`, `--server` and `--profile` the printing run
-was given: run as printed, it acts on the server and org that run acted on, or is
-refused before any request. What the run read from the environment or the stored
-session is not printed: the next command in the same shell reads the same. `loom login`
-is the exception, because it reads no stored session: it signs in at `--server`, else
-`LOOM_BASE_URL`, else localhost, and replaces the session its profile holds. A printed
-`loom login` of a run given `--profile` and no `--server` names the server that
-profile's session is for (`login_words`).
+was given: run as printed, it acts on the server and org that run acted on, or sends no
+request. What the run read from the environment or the stored session is not printed:
+the next command in the same shell reads the same. `loom login` is the exception,
+because it reads no stored session: it signs in at `--server`, else `LOOM_BASE_URL`,
+else localhost, and replaces the session its profile holds. A printed `loom login` of a
+run given no `--server` names the server of the stored session that run asked: the
+session of its `--profile`, or the default profile's for a run given neither option
+and no `LOOM_BASE_URL` (`login_words`).
+
+A word of a printed command has its characters that are not printable escaped, as the
+text of an answer has. The words a command prints back as its run was given them are
+the exception (`typed_command`): an escape there would reach the next run as other
+text than the person typed.
 
 `--org` is printed where the printed command sends it as the org of its call. A printed
 `loom login`, where `--org` selects the cell to sign in at, and `loom call --list`,
@@ -30,6 +36,7 @@ The server address is printed without any `user:password@`, query or fragment
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shlex
 import sys
@@ -61,8 +68,8 @@ def option(flag: str, value: str) -> list[str]:
 
 
 # What a printed command holds in place of a server address that cannot be shown. No
-# client takes it as an address, so the command is refused before any request until the
-# reader writes the server's address, without `user:password@`, in its place.
+# client takes it as an address, so the command sends no request until the reader
+# writes the server's address, without `user:password@`, in its place.
 SERVER_PLACEHOLDER = "<server-url>"
 
 # Where a credential can ride in a server address: before an `@`, in a query, in a
@@ -117,16 +124,16 @@ def login_words(args: argparse.Namespace) -> list[str]:
     """The `--server` and `--profile` of a printed `loom login`, where `--org` selects a
     cell and is left out. `loom login` signs in at `--server`, else `LOOM_BASE_URL`, else
     localhost, never at the server of a stored session, and replaces the session its
-    profile holds. So for a run given `--profile` and no `--server` the server is the
-    one that profile's session is for, which is the one the run asked; `--profile`
-    stands alone only when the profile holds no session."""
+    profile holds. So for a run given no `--server` that asked the server of a stored
+    session, the server is that one: the session of its `--profile`, or, for a run given
+    neither option and with `LOOM_BASE_URL` unset, the default profile's. The profile
+    is named only when the run named it, and no server when the profile holds no
+    session or the run read its server from `LOOM_BASE_URL`, as `loom login` does."""
     profile = getattr(args, "profile", None)
-    if profile and not getattr(args, "server", None):
-        if stored := signed_in_server(str(profile)):
-            return [
-                *option("--server", server_shown(stored)),
-                *option("--profile", str(profile)),
-            ]
+    asked_a_session = profile or not os.environ.get("LOOM_BASE_URL")
+    if asked_a_session and not getattr(args, "server", None):
+        if stored := signed_in_server(str(profile) if profile else None):
+            return [*option("--server", server_shown(stored)), *server_words(args)]
     return server_words(args)
 
 
@@ -148,6 +155,17 @@ def session_tail(session: Sequence[str]) -> str:
     word quoted for a shell and escaped, for each. For a line that holds a placeholder a
     shell quote would change (`<namespace>`), or that is built on the program as run."""
     return "".join(f" {_escaped(shlex.quote(word))}" for word in session)
+
+
+def typed_command(
+    words: Sequence[str], session: Sequence[str], answered: Sequence[str] = ()
+) -> str:
+    """The command a run was given, printed for the person to run again with words of an
+    answer after it. `words` and the session options are the exact text of
+    `shell_command`: a shell passes an escape as its own characters, so a typed value
+    printed escaped would be sent as other text than the run that printed it sent.
+    `answered` is the server's text: quoted and escaped, word by word."""
+    return shell_command(words, session) + session_tail(answered)
 
 
 def _entries(answer: object, key: str) -> list[Any]:

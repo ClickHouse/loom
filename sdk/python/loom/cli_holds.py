@@ -229,22 +229,24 @@ def add_parser(sub: Any) -> None:
 def apply_command(args: argparse.Namespace, would_run: Mapping[str, Any] | None = None) -> str:
     """The command that applies a dry run: the arguments as given, in the order given,
     without --dry-run (and without a confirm or hash sent with it); with
-    `--confirm H-N --preview-sha256 <hash>` when the preview lets something run. The
-    hash is the answer's text: the printer quotes and escapes it as it does every word."""
+    `--confirm H-N --preview-sha256 <hash>` when the preview lets something run. A
+    typed value is printed as typed, so the command sends what the dry run previewed;
+    the hash is the answer's text, which the printer quotes and escapes."""
     words = _typed(args, leave_out=("--dry-run", "--confirm", "--preview-sha256"))
     digest = str((would_run or {}).get("preview_sha256") or "")
     after: list[str] = []
     if digest:
         after += cli_output.option("--confirm", hold_label(args))
         after += cli_output.option("--preview-sha256", digest)
-    return cli_output.printed_command(words, cli_output.session_words(args), after)
+    return cli_output.typed_command(words, cli_output.session_words(args), after)
 
 
 def _next_page(args: argparse.Namespace, cursor: object) -> str:
-    """The command that prints the next page: the arguments as given, with `cursor`."""
+    """The command that prints the next page: the arguments as given, with `cursor`,
+    the answer's text, quoted and escaped."""
     words = _typed(args, leave_out=("--cursor",))
     after = cli_output.option("--cursor", str(cursor))
-    return cli_output.printed_command(words, cli_output.session_words(args), after)
+    return cli_output.typed_command(words, cli_output.session_words(args), after)
 
 
 def _typed(args: argparse.Namespace, *, leave_out: Sequence[str]) -> list[str]:

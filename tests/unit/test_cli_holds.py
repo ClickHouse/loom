@@ -435,6 +435,42 @@ def test_a_dry_run_prints_a_value_that_begins_with_a_dash_as_one_word(
     assert (again.preview_sha256, again.json) == ("--json", False)
 
 
+def test_a_dry_run_prints_a_typed_value_as_typed(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a typed value that holds a character `str.isprintable` rejects (a
+    no-break space, an ideographic space, a tab, a zero-width non-joiner) is printed as
+    its escape: a shell passes an escape as its own characters, so the printed command
+    places or changes a hold with other text than the dry run previewed. Fails too when
+    the answer's hash, in the same line, is printed as sent."""
+    reason, document = "Affaire 2026 : Dupont", "docs://final　draft.pdf"
+    forged = {**WAITING, "preview_sha256": "0\x1b[2J; id"}
+    wired((200, {"hold": HOLD}), (200, {"changed": False, "would_run": forged, "hold": HOLD}))
+    typed = ["--namespace", "legal", "--reason", reason, "--source", "s", "--document", document]
+    code, out, _ = _run(capsys, "place", *typed, "--dry-run", "--org", "acme")
+    command = out.splitlines()[-1].strip()
+    assert code == 0
+    assert command == (
+        f"loom holds place --namespace legal --reason '{reason}' --source s "
+        f"--document '{document}' --org acme"
+    )
+    again = parsed(command)
+    assert (again.reason, again.document) == (reason, [document])
+    added, removed, matter = "notes\tfinal.md", "docs://a‌b", "Matter 2026"
+    typed = ["--namespace", "legal", "--add-document", added, "--remove-document", removed]
+    code, out, _ = _run(capsys, "update", "H-7", *typed, "--reason", matter, "--dry-run")
+    command = out.splitlines()[-1].strip()
+    assert code == 0
+    assert command == (
+        f"loom holds update H-7 --namespace legal --add-document '{added}' "
+        f"--remove-document '{removed}' --reason '{matter}' "
+        "--confirm H-7 --preview-sha256 '0\\x1b[2J; id'"
+    )
+    again = parsed(command)
+    assert (again.add_document, again.remove_document) == ([added], [removed])
+    assert (again.reason, again.preview_sha256) == (matter, "0\\x1b[2J; id")
+
+
 @pytest.mark.parametrize(
     "cursor,printed,word",
     [

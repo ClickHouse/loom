@@ -1323,11 +1323,13 @@ def test_server_words_leave_the_org_out() -> None:
     assert session_of(login) == (None, "https://l.example", "work")
 
 
-def test_login_words_name_the_server_of_the_profiles_session(tmp_path) -> None:
+def test_login_words_name_the_server_of_the_profiles_session(tmp_path, monkeypatch) -> None:
     """Fails when the options of a printed `loom login`, for a run given `--profile` and
     no `--server`, leave out the server that profile's session is for or show its
-    `user:password@` or query; when a profile that holds no session, or a run given no
-    `--profile`, prints a server of a stored session; when a run's own `--server` is
+    `user:password@` or query; when a run given neither option, with `LOOM_BASE_URL`
+    unset, leaves out the server of the default profile's session, or names the profile;
+    when a run that read its server from `LOOM_BASE_URL`, or a profile that holds no
+    session, prints a server of a stored session; when a run's own `--server` is
     replaced; or when the run's `--org` is printed."""
     stored = {
         "default": "https://first.loom.example",
@@ -1349,9 +1351,24 @@ def test_login_words_name_the_server_of_the_profiles_session(tmp_path) -> None:
     given = ["--server", "https://l.example", "--profile", "work"]
     assert words(profile="work", server="https://l.example", org="acme") == given
     assert words(server="https://l.example") == given[:2]
-    assert words() == words(org="acme") == cli_output.login_words(argparse.Namespace()) == []
     login = cli_output.printed_command(["loom", "login"], words(profile="work"))
     assert session_of(login) == (None, staging, "work")
+
+    def neither() -> list[str]:
+        assert words() == words(org="acme") == cli_output.login_words(argparse.Namespace())
+        return words()
+
+    # A run given neither asked the server of the default profile's session, and the
+    # `loom login` it names reads `LOOM_PROFILE` as that run did.
+    assert neither() == ["--server", "https://first.loom.example"]
+    for profile, shown in (("held", f"{staging}/base"), ("odd", _WORD[1]), ("new", None)):
+        monkeypatch.setenv("LOOM_PROFILE", profile)
+        assert neither() == (["--server", shown] if shown else []), profile
+    monkeypatch.delenv("LOOM_PROFILE")
+    # `loom login` signs in at `LOOM_BASE_URL`, as the run that read it did.
+    monkeypatch.setenv("LOOM_BASE_URL", "https://other.loom.example")
+    assert neither() == []
+    assert words(profile="work", org="acme") == ["--server", staging, "--profile", "work"]
 
 
 # Addresses that hold an `@` the URL parser does not read as the end of a
@@ -1426,12 +1443,16 @@ def test_a_hint_never_prints_an_address_it_cannot_show(server: str, wire, capsys
     assert session_of(listing) == (None, cli_output.SERVER_PLACEHOLDER, "work")
     with pytest.raises(SystemExit):
         cli.main(["call", "memory.search", "qurey=x", "--org", "acme", "--server", server])
-    route = capsys.readouterr().err.strip().partition("types nothing: ")[2]
+    refused = capsys.readouterr()
+    route = refused.err.strip().partition("types nothing: ")[2]
     assert route == "loom call /v1/memory.search --server '<server-url>'"
+    # The whole of the output, the refusal's own words before the route included.
+    held = server.partition("@")[0].removeprefix("https://")
+    assert refused.out == "" and server not in refused.err and held not in refused.err
     assert wire.seen == []
 
 
-def test_the_placeholder_address_is_refused_before_any_request(wire, capsys, monkeypatch) -> None:
+def test_the_placeholder_address_sends_no_request(wire, capsys, monkeypatch) -> None:
     """Fails when a command given the placeholder in place of a server address sends a
     request or reaches the default server: `loom call` and `loom login` exit 1 with the
     client's refusal, and `loom call --list` prints the installed table."""
@@ -1467,6 +1488,23 @@ def test_shell_command_keeps_a_line_feed_and_printed_command_escapes_it() -> Non
     assert shown == "loom skill reject team/x --revision 2 --note 'one\\ntwo\\x1b[2J'"
     assert "\n" not in shown and shown.isprintable()
     assert cli_output.session_tail(["--profile", "a\nb"]) == " --profile 'a\\nb'"
+
+
+def test_typed_command_keeps_the_words_given_and_escapes_the_answers() -> None:
+    """Fails when a word the run was given, or a session option, that holds a character
+    which is not printable (a no-break space, an ideographic space, a tab) is printed as
+    its escape: the shell passes the escape as its own characters to the next run. Fails
+    too when a word of the answer is printed as sent."""
+    words = ["loom", "holds", "place", "--reason", "Affaire 2026 : Dupont", "--source", "a\tb"]
+    session = ["--profile", "my　work"]
+    line = cli_output.typed_command(words, session, ["--cursor", "a b\n\x1b[2J"])
+    assert line == (
+        "loom holds place --reason 'Affaire 2026 : Dupont' --source 'a\tb' "
+        "--profile 'my　work' --cursor 'a\\xa0b\\n\\x1b[2J'"
+    )
+    assert shlex.split(line) == [*words, *session, "--cursor", "a\\xa0b\\n\\x1b[2J"]
+    assert cli_output.typed_command(words, session) == cli_output.shell_command(words, session)
+    assert cli_output.typed_command(_SHOW, []) == shlex.join(_SHOW)
 
 
 def test_the_words_after_the_options_stay_after_them() -> None:
