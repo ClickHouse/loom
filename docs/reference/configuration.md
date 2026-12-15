@@ -547,6 +547,13 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_SCIP_GO_JOBS` | `int` | `2` |  | Go modules the delta harness builds in parallel (about 4 GB of memory each). |
 | `LOOM_CODE_SCIP_GO_MODCACHE` | `str` | `'var/gocache'` |  | Root of the Go module caches kept across passes: one per entry beneath it (<root>/<org>/<namespace>), never shared between repositories. |
 | `LOOM_CODE_SCIP_GO_PRIVATE` | `str` | `''` |  | GOPRIVATE and GONOSUMDB for the Go delta harness: module paths fetched directly, without the proxy or checksum database (a vanity import host). Empty = none. |
+| `LOOM_CODE_SCIP_JVM_DELTA_ENABLED` | `bool` | `False` |  | JVM compiler-tier deltas: the repository's Maven build as one repository job (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for Scala), for an entry whose scip_producer is "jvm" (explicit, or inferred from a root pom.xml). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and scip-java (scripts/install-jvm-toolchain.sh; in the image). |
+| `LOOM_CODE_SCIP_JVM_DELTA_INTERVAL_SECONDS` | `int` | `900` |  | Seconds between JVM delta passes. |
+| `LOOM_CODE_SCIP_JAVA_PATH` | `str` | `'scip-java'` |  | The scip-java launcher: a name looked up in code_scip_jvm_bin_dir, then on PATH; or a path. |
+| `LOOM_CODE_SCIP_JVM_BIN_DIR` | `str` | `''` |  | Directory holding java, javac, mvn and scip-java, searched before PATH; empty = PATH only. |
+| `LOOM_CODE_SCIP_JVM_DELTA_TIMEOUT_SECONDS` | `int` | `7200` |  | Seconds the JVM delta harness may run before it is killed; also the pass deadline. |
+| `LOOM_CODE_SCIP_JVM_HEAP_MB` | `int` | `4096` |  | Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and scip-java's. Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. |
+| `LOOM_CODE_SCIP_JVM_CACHE` | `str` | `'var/jvmcache'` |  | Root of the JVM tier's directories: one per entry beneath it (<root>/<org>/<namespace>), marked as the tier's and never shared between repositories. What a pass downloads and writes there is removed after the pass. Give it its own directory, not one that holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in code_scip_go_modcache. |
 
 ### PR history
 

@@ -48,8 +48,8 @@ class TierHealth:
     is when it was first noted); all are empty once the tier is ok."""
 
     tier: str
-    # ok | failing | unavailable (a dependency the tier cannot fetch on this host:
-    # noted, not failing; the next run that builds without one clears it)
+    # ok | failing | unavailable (a note, not a failure: a dependency the tier cannot
+    # fetch on this host, or no build root built; the next run without it clears it)
     state: str = "ok"
     kind: str = ""
     error: str = ""
@@ -125,19 +125,30 @@ def failed(
     )
 
 
-def unavailable(prev: TierHealth | None, tier: str, error: str, now: datetime) -> TierHealth:
-    """The record when the run finished but left out what it cannot fetch on this host
-    (a Go module whose dependencies are private): a note, not a failure, that keeps
-    no count of passes."""
+def unavailable(
+    prev: TierHealth | None,
+    tier: str,
+    error: str,
+    now: datetime,
+    *,
+    kind: str = "dependency_unavailable",
+) -> TierHealth:
+    """The record when the run finished but left out what it could not build: a note of
+    `kind`, not a failure, that keeps no count of passes. `dependency_unavailable` for
+    what it cannot fetch on this host (a Go module whose dependencies are private);
+    `jvm_not_built` when no build root of the tree built. A note of another kind than
+    `prev`'s starts a new `failing_since`."""
     text = redact(error)
     at = _iso(now)
     ongoing = prev if prev is not None and prev.state == "unavailable" else None
+    if ongoing is not None and ongoing.kind != kind:
+        ongoing = None
     return TierHealth(
         tier=tier,
         state="unavailable",
-        kind="dependency_unavailable",
+        kind=kind,
         error=text[-ERROR_CHARS:],
-        fix=fix_for("dependency_unavailable", text),
+        fix=fix_for(kind, text),
         failing_since=(ongoing.failing_since if ongoing else "") or at,
         last_failed_at=at,
         last_ok_at=prev.last_ok_at if prev else "",
@@ -395,6 +406,16 @@ _CHECKOUT_FILE = re.compile(r"/(?:package\.json|yarn\.lock) is \d+ bytes")
 _OVER_CAP = re.compile(r" is \d+ bytes; max \d+")
 
 
+# What each reason a JVM build root is skipped for needs, for the notes' fixes.
+_JVM_ROOT_NEEDS = (
+    "A Maven root needs Java or Scala in its default reactor, outside src/*/resources and "
+    "not only in a profile's modules. A Bazel, Mill or Ant build is not indexed and needs "
+    "no action; other sources in no build root need a pom.xml in a directory above them. "
+    "Gradle and sbt roots are not built by this Loom version; the first pass of a version "
+    "that builds them rebuilds every root."
+)
+
+
 def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
     """The one fix for a failure of `kind`, naming what the error names; with
     `name_where=False` the same fix without the host, repository or submodule."""
@@ -468,6 +489,14 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
             "credential for its host (a credential helper or ~/.netrc in its HOME). Go "
             "says the same of a required module path or version that is wrong or gone: "
             "check the path first if the module is not private."
+        )
+    if kind == "jvm_not_built":
+        return (
+            "No build root of this repository built, so its Java and Scala files get no "
+            "compiler rows; the note's text names each skipped root with its reason, and "
+            f"the sources in no build root. {_JVM_ROOT_NEEDS} A commit that changes a "
+            "root's build files rebuilds that root at the next pass. The note clears at the "
+            "first pass that builds a root."
         )
     if kind == "file_refused" and "(code_scip_delta_max_nodes)" in text:
         return (
@@ -593,6 +622,7 @@ REASONS: dict[str, str] = {
     "harness": "indexer failed",
     "module": "module failed to build",
     "dependency_unavailable": "dependency unavailable",
+    "jvm_not_built": "no build root built",
     "unknown": "unclassified error",
 }
 # Whose fix each kind is, for the fleet gauges: `tenant` for the tenant's own
@@ -609,6 +639,7 @@ OWNER_BY_KIND: dict[str, str] = {
     "module": "tenant",
     "file_refused": "tenant",
     "dependency_unavailable": "tenant",
+    "jvm_not_built": "tenant",
     "disk": "operator",
     "egress": "operator",
     "git_lock": "operator",

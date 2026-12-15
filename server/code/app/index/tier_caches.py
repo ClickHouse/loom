@@ -39,6 +39,7 @@ class CacheRoot(NamedTuple):
 # Every cache root; no root may be, hold or sit in another (unsafe_root).
 CACHE_ROOTS: tuple[CacheRoot, ...] = (
     CacheRoot("code_scip_go_modcache", "go", "code_scip_go_delta_enabled"),
+    CacheRoot("code_scip_jvm_cache", "jvm", "code_scip_jvm_delta_enabled"),
 )
 
 

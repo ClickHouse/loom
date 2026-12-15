@@ -210,6 +210,7 @@ def test_the_code_workers_that_read_an_entrys_mirror_are_sharded() -> None:
         "code_scip_ts_delta",
         "code_scip_py_delta",
         "code_scip_go_delta",
+        "code_scip_jvm_delta",
         "code_scip_full",
         "memory_code_links",
         "code_doc_anchors",

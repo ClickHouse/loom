@@ -568,7 +568,9 @@ async def _index_quality(
 def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
     """A note per compiler tier none of whose workers runs anywhere (`switched_off_tiers`).
     With `applies_uploads` (code_scip_apply runs), the text is for a tier with no watermark:
-    it names code.scip_ingest and code.scip_status beside the switch."""
+    it names code.scip_ingest and code.scip_status beside the switch. A tier whose worker is
+    off on purpose says so (`TierSpec.off_note`) instead of asking for the switch, and adds
+    that an upload still applies only where one does."""
     from server.code.app.index.tier_health import RECORDED_BY, switched_off_tiers
     from server.code.domain.index.compiler_tiers import TIERS
 
@@ -578,10 +580,17 @@ def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
     notes = {}
     for spec in TIERS:
         tiers = [tier for tier, worker in RECORDED_BY.items() if worker in spec.workers]
-        if tiers and off.issuperset(tiers):
+        if off.issuperset(tiers):
             names = " and ".join(f"LOOM_{RECORDED_BY[tier].upper()}_ENABLED" for tier in tiers)
             them = "them" if len(tiers) > 1 else "it"
-            if applies_uploads:
+            if spec.off_note:
+                notes[spec.producer] = spec.off_note + (
+                    " An index uploaded through code.scip_ingest still applies "
+                    "(code.scip_status shows a batch already sent)."
+                    if applies_uploads
+                    else ""
+                )
+            elif applies_uploads:
                 switch = "the switches" if len(tiers) > 1 else "the switch"
                 notes[spec.producer] = (
                     f"{spec.tool} is switched off here ({names}) and no {spec.tool} index "
@@ -1166,7 +1175,7 @@ def _text_languages(
     extension, most files first. A lane this build parses (`fast_langs`) names its rows from
     before the lane "(not re-read yet)", with the command that re-reads them; an extension
     that names no source language is not listed. A language with an extension whose text
-    files hold compiler-tier symbols (`compiler_exts`: Scala's, once a JVM upload applied)
+    files hold compiler-tier symbols (`compiler_exts`: Scala's, once a JVM delta applied)
     is at tier `compiler`."""
     by_name: dict[str, CodeTextLanguage] = {}
     for r in text_exts:

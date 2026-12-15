@@ -652,8 +652,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_apply_enabled",
         "code_scip_apply_interval_seconds",
     ),
-    # The per-merge compiler tiers: scip-clang, scip-typescript, scip-python
-    # and scip-go. Each pass runs under its harness timeout plus headroom, not
+    # The per-merge compiler tiers: scip-clang, scip-typescript, scip-python,
+    # scip-go and scip-java. Each pass runs under its harness timeout plus headroom, not
     # the four-interval default: a window over a large tree (and a fresh pod's
     # first configure or install) takes far longer than the interval, and an
     # entry's harness timeout must fire before the pass is cancelled mid-apply.
@@ -711,6 +711,18 @@ _WORKERS: tuple[_Worker, ...] = (
         sharded=True,
         # fetch and forced checkout
         max_pass_fetch_budgets=2,
+    ),
+    _Worker(
+        "code_scip_jvm_delta",
+        "server.code.workers.scip_jvm_delta",
+        "code_scip_jvm_delta_enabled",
+        "code_scip_jvm_delta_interval_seconds",
+        max_pass_setting="code_scip_jvm_delta_timeout_seconds",
+        max_pass_headroom=_TIER_HEADROOM_S,
+        behind_interval="code_tier_behind_interval_seconds",
+        sharded=True,
+        # fetch, forced checkout, clean and its one retry
+        max_pass_fetch_budgets=4,
     ),
     # The C++ tier's full re-index (seeds and heals scip_commit) and the
     # SQL <-> C++ crossref.
@@ -1338,6 +1350,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "code_scip_ts_delta": _CODE_TIER,
     "code_scip_py_delta": _CODE_TIER,
     "code_scip_go_delta": _CODE_TIER,
+    "code_scip_jvm_delta": _CODE_TIER,
     "code_scip_full": _CODE_TIER,
     "code_crossref": _picks("server.code.workers.crossref.run_pass"),
     "code_pr_history": _picks("server.code.workers.pr_history._run"),

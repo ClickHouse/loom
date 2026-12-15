@@ -57,8 +57,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 CHECKOUT_GIT=(-c gc.auto=0 -c maintenance.auto=false -c core.hooksPath=/dev/null)
 
 CHECKOUT=$(absolute_dir "${1:?checkout path}")
-# An offline delta carries no indexed_at: no delta-file reader applies a
-# version-3 delta, and an upload of one without indexed_at fails before any row.
+# The DELTA_OUT modes write no indexed_at: in job mode the worker dates
+# scip_commit_jvm from when git_head was written as its pass began, and reads the
+# file at version 3; an upload without indexed_at still fails before any row.
 INDEXED_AT=0
 SCIP_JAVA=${SCIP_JAVA:-scip-java}
 MAVEN=${MAVEN:-mvn}
