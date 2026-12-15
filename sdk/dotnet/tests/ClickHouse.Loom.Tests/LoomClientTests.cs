@@ -211,6 +211,197 @@ public class LoomClientTests
         Assert.Equal("internal", e.Category);
     }
 
+    private LoomClient ClientWith(ISessionProtectionStore? store) => new(Protection.Options(store), new HttpClient(_stub));
+
+    // `levels` arrays, each the only item of the one above.
+    private static string Arrays(int levels) => new string('[', levels) + new string(']', levels);
+
+    // `levels` objects, each a value of the one above, which opens with `open`.
+    private static string Objects(int levels, string open = """{"a":""") =>
+        string.Concat(Enumerable.Repeat(open, levels - 1)) + "{}" + new string('}', levels - 1);
+
+    // A memory.get answer whose arrays and objects nest `levels` deep: the answer object, then the value's arrays.
+    private static string AnswerOfArrays(int levels) => """{"found":true,"value":""" + Arrays(levels - 1) + "}";
+
+    // 65 is one level more than System.Text.Json reads by default; 512 is the client's bound.
+    public static TheoryData<int, bool> DepthsWithAndWithoutAStore()
+    {
+        var rows = new TheoryData<int, bool>();
+        foreach (var levels in new[] { 65, 100, 110, 116, 254, 512 })
+        {
+            rows.Add(levels, false);
+            rows.Add(levels, true);
+        }
+        return rows;
+    }
+
+    [Theory]
+    [MemberData(nameof(DepthsWithAndWithoutAStore))]
+    public async Task AnAnswerNestedUpToTheBoundIsReadWithOrWithoutAStore(int levels, bool withStore)
+    {
+        var store = withStore ? new RecordingStore() : null;
+        _stub.Answer(200, AnswerOfArrays(levels));
+        var r = await ClientWith(store).GetAsync("k");
+
+        Assert.True(r.Found);
+        Assert.Equal(Arrays(levels - 1), r.Value!.Value.GetRawText());
+        if (store is not null)
+        {
+            Assert.Equal(0, store.Reads);
+            Assert.Equal(0, store.Marks);
+        }
+    }
+
+    [Fact]
+    public async Task AnAnswerOfObjectsNestedToTheBoundIsRead()
+    {
+        var body = Objects(512);
+        _stub.Answer(200, body);
+        var answer = await Client().CallAsync("memory.list");
+        Assert.Equal(body, answer.GetRawText());
+    }
+
+    [Fact]
+    public async Task EveryCallReadsAnAnswerNestedToTheBound()
+    {
+        var deep = Arrays(511);
+        _stub.Answer(
+            200,
+            """{"found":true,"tombstoned":true,"version":7,"memory_id":"m-1","results":[],"coverage":{},"deep":""" + deep + "}");
+        var client = Client();
+
+        var set = await client.SetAsync("k", "v");
+        Assert.Equal("m-1", set.MemoryId);
+        var got = await client.GetAsync("k");
+        Assert.True(got.Found);
+        var past = await client.GetAsync("k", new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero), null);
+        Assert.Equal(7L, past.Version);
+        var searched = await client.SearchAsync("q", 5);
+        Assert.Empty(searched.Hits);
+        var deleted = await client.DeleteAsync("k");
+        Assert.True(deleted.Tombstoned);
+        var called = await client.CallAsync("memory.list");
+        Assert.Equal(7L, called.GetProperty("version").GetInt64());
+
+        Assert.All(
+            new[] { set.Raw, got.Raw, past.Raw, searched.Raw, deleted.Raw, called },
+            raw => Assert.Equal(deep, raw.GetProperty("deep").GetRawText()));
+        Assert.Equal(6, _stub.Seen.Count);
+    }
+
+    [Fact]
+    public async Task AnErrorNestedUpToTheBoundKeepsItsCode()
+    {
+        var at = Arrays(510);
+        _stub.Answer(422, """{"detail":{"code":"VALIDATION_FAILED","message":"m","category":"input","at":""" + at + "}}");
+        var e = await Assert.ThrowsAsync<LoomException>(() => Client().GetAsync("k"));
+
+        Assert.Equal("VALIDATION_FAILED", e.Code);
+        Assert.Equal("m", e.Message);
+        Assert.Equal(at, e.Detail.GetProperty("at").GetRawText());
+    }
+
+    [Theory]
+    [InlineData("arrays")]
+    [InlineData("objects")]
+    public async Task AnAnswerNestedPastTheBoundIsWhatItWas(string shape)
+    {
+        var body = shape == "arrays" ? AnswerOfArrays(513) : Objects(513);
+
+        _stub.Answer(200, body);
+        var refused = await Assert.ThrowsAsync<LoomException>(() => Client().GetAsync("k"));
+        Assert.Equal("BAD_RESPONSE", refused.Code);
+        Assert.Equal("internal", refused.Category);
+        Assert.False(refused.Retryable);
+
+        _stub.Answer(422, body);
+        var failed = await Assert.ThrowsAsync<LoomException>(() => Client().GetAsync("k"));
+        Assert.Equal("", failed.Code);
+        Assert.Equal("input", failed.Category);
+        Assert.Equal(body[..200], failed.Message);
+
+        foreach (var status in new[] { 200, 422 })
+        {
+            var store = new RecordingStore();
+            _stub.Answer(status, body);
+            await Assert.ThrowsAsync<SessionProtectionUnavailableException>(() => ClientWith(store).GetAsync("k"));
+            Assert.Equal(SessionProtectionState.Protected, store.State);
+        }
+    }
+
+    // A read that needed stack in proportion to the answer's depth would end the test process here.
+    [Fact]
+    public async Task TheDeepestAnswerIsReadOnASmallStack()
+    {
+        const string shallow = """{"found":true,"value":[]}""";
+        (string Shape, string Body)[] answers =
+        [
+            // The control: a read that fails here says the stack is too small for a call of any depth.
+            ("shallow", shallow),
+            ("arrays", AnswerOfArrays(512)),
+            ("objects", Objects(512)),
+            // A lookup by name passes the first key of every level.
+            ("objects under a second key", Objects(512, """{"a":0,"b":""")),
+        ];
+        var store = new RecordingStore();
+        (string Name, LoomClient Client)[] clients = [("no store", ClientWith(null)), ("store", ClientWith(store))];
+
+        // Each client's first calls are made here: loading and compiling the path takes stack once.
+        _stub.Answer(200, shallow);
+        foreach (var (_, client) in clients)
+        {
+            Assert.True((await client.GetAsync("k")).Found);
+            Assert.True((await client.CallAsync("memory.list")).GetProperty("found").GetBoolean());
+        }
+
+        var outcomes = new List<string>();
+        var thread = new Thread(
+            () =>
+            {
+                // An exception that left this thread would end the process as a stack overflow does,
+                // so every outcome is kept and asserted after the join.
+                foreach (var (shape, body) in answers)
+                {
+                    _stub.Answer(200, body);
+                    foreach (var (name, client) in clients)
+                    {
+                        outcomes.Add($"{name}, GetAsync, {shape}: " + Outcome(() => client.GetAsync("k"), r => r.Raw, body));
+                        outcomes.Add($"{name}, CallAsync, {shape}: " + Outcome(() => client.CallAsync("memory.list"), r => r, body));
+                    }
+                }
+            },
+            256 * 1024);
+        thread.Start();
+        thread.Join();
+
+        var unread = outcomes.Where(row => !row.EndsWith(": read", StringComparison.Ordinal)).ToList();
+        if (unread.Count > 0)
+        {
+            Assert.Fail(string.Join("\n", unread));
+        }
+        Assert.Equal(answers.Length * clients.Length * 2, outcomes.Count);
+        Assert.Equal(0, store.Marks);
+    }
+
+    // One call made on the calling thread, as a word: "read" when its task was complete when the
+    // call returned and the answer is `body`. Nothing is thrown.
+    private static string Outcome<T>(Func<Task<T>> call, Func<T, JsonElement> raw, string body)
+    {
+        try
+        {
+            var task = call();
+            if (!task.IsCompleted)
+            {
+                return "not complete when the call returned";
+            }
+            return raw(task.GetAwaiter().GetResult()).GetRawText() == body ? "read" : "another answer";
+        }
+        catch (Exception e)
+        {
+            return e is LoomException failed ? $"{e.GetType().Name} {failed.Code}" : e.GetType().Name;
+        }
+    }
+
     [Fact(Timeout = 10_000)]
     public async Task ATimeoutIsARetryableDependencyError()
     {
