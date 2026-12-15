@@ -173,6 +173,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # A session that read a draft must not publish it: a decision on a skill is an
         # administrator's, made outside the chat.
         "skill.decide",
+        # A person decides which names are one entity, from where a wrong join shows; an
+        # agent reads the decisions with entity.history and tells the user.
+        "entity.decide",
         # A regression suite holds the answers an agent is graded against: an agent on
         # its developer's admin token must not pull them into its context.
         "knowledge.suites.publish",

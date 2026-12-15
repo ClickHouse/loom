@@ -133,6 +133,8 @@ module ClickHouse
         "decision.outcome" => OpSpec.new("decision.outcome", "decision", "outcome", false, false, "writer", "experimental", %w[org namespace memory_key realized_outcome success agent].freeze, %w[org namespace memory_key realized_outcome].freeze),
         "decision.precedents" => OpSpec.new("decision.precedents", "decision", "precedents", true, true, "viewer", "experimental", %w[org namespace agent query category top_k with_outcome_only namespaces].freeze, %w[org namespace query].freeze),
         "decision.record" => OpSpec.new("decision.record", "decision", "record", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id category scenario reasoning outcome alternatives confidence stage decision_maker caused_by influenced_by depends_on tags valid_at files source_class source_resource_id answered_via].freeze, %w[org namespace agent category scenario reasoning outcome].freeze),
+        "entity.decide" => OpSpec.new("entity.decide", "entity", "decide", true, false, "admin", "experimental", %w[org namespace decision entity other keep decision_id reason dry_run allow_identifier_mismatch allow_unknown].freeze, %w[org namespace decision].freeze),
+        "entity.history" => OpSpec.new("entity.history", "entity", "history", true, true, "viewer", "experimental", %w[org namespace entity prefix decided_by gate_reason exclude_restored exclude_decided include_revoked only limit cursor].freeze, %w[org namespace].freeze),
         "erasure.export" => OpSpec.new("erasure.export", "erasure", "export", true, false, "admin", "stable", %w[org scope_type scope_value requester include_tombstoned section_limit].freeze, %w[org scope_type scope_value requester].freeze),
         "erasure.list" => OpSpec.new("erasure.list", "erasure", "list", true, true, "viewer", "experimental", %w[org limit status cursor].freeze, %w[org].freeze),
         "erasure.request" => OpSpec.new("erasure.request", "erasure", "request", true, false, "writer", "stable", %w[org scope_type scope_value requester urgency purge external].freeze, %w[org scope_type scope_value requester].freeze),
@@ -408,6 +410,10 @@ module ClickHouse
         "ops.projection_failures.retry" => OpSpec.new("ops.projection_failures.retry", "ops", "projection_failures_retry", true, false, "org_admin", "experimental", %w[org namespace projection limit].freeze, %w[org].freeze),
         "org.create" => OpSpec.new("org.create", "org", "create", true, false, "platform_admin", "experimental", %w[name display_name].freeze, %w[name].freeze),
         "org.delete" => OpSpec.new("org.delete", "org", "delete", true, false, "platform_admin", "experimental", %w[name immediate reason].freeze, %w[name].freeze),
+        "org.domain.add" => OpSpec.new("org.domain.add", "org", "domain_add", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
+        "org.domain.list" => OpSpec.new("org.domain.list", "org", "domain_list", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
+        "org.domain.remove" => OpSpec.new("org.domain.remove", "org", "domain_remove", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
+        "org.domain.verify" => OpSpec.new("org.domain.verify", "org", "domain_verify", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
         "org.get" => OpSpec.new("org.get", "org", "get", true, false, "platform_admin", "experimental", %w[name].freeze, %w[name].freeze),
         "org.issuers.delete" => OpSpec.new("org.issuers.delete", "org", "issuers_delete", true, false, "org_admin", "experimental", %w[org issuer].freeze, %w[org issuer].freeze),
         "org.issuers.get" => OpSpec.new("org.issuers.get", "org", "issuers_get", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
@@ -1395,6 +1401,23 @@ module ClickHouse
         # Required: org, namespace, agent, category, scenario, reasoning, outcome.
         def record(body = nil, request_options: nil, **fields)
           call_op("decision.record", body, fields, request_options)
+        end
+      end
+
+      # The `entity.*` operations.
+      class EntityOps < OpGroup
+        # `entity.decide` (admin, Idempotency-Key, experimental).
+        # Record that two names are the same entity, that they are not, or that a name is
+        # Required: org, namespace, decision.
+        def decide(body = nil, request_options: nil, **fields)
+          call_op("entity.decide", body, fields, request_options)
+        end
+
+        # `entity.history` (viewer, read-only, experimental).
+        # A name's cluster, the decisions people made and the automatic joins: by name
+        # Required: org, namespace.
+        def history(body = nil, request_options: nil, **fields)
+          call_op("entity.history", body, fields, request_options)
         end
       end
 
@@ -3294,6 +3317,34 @@ module ClickHouse
           call_op("org.delete", body, fields, request_options)
         end
 
+        # `org.domain.add` (org_admin, Idempotency-Key, experimental).
+        # Answer the DNS TXT record that proves the org holds a mail domain; nothing is
+        # Required: org, domain.
+        def domain_add(body = nil, request_options: nil, **fields)
+          call_op("org.domain.add", body, fields, request_options)
+        end
+
+        # `org.domain.list` (org_admin, Idempotency-Key, experimental).
+        # List the mail domains the org verified, each with when it was verified.
+        # Required: org.
+        def domain_list(body = nil, request_options: nil, **fields)
+          call_op("org.domain.list", body, fields, request_options)
+        end
+
+        # `org.domain.remove` (org_admin, Idempotency-Key, experimental).
+        # Release a mail domain the org verified: new sign-ins at it stop joining the org, and
+        # Required: org, domain.
+        def domain_remove(body = nil, request_options: nil, **fields)
+          call_op("org.domain.remove", body, fields, request_options)
+        end
+
+        # `org.domain.verify` (org_admin, Idempotency-Key, experimental).
+        # Record that the org holds a mail domain once DNS serves the TXT record org.domain.add
+        # Required: org, domain.
+        def domain_verify(body = nil, request_options: nil, **fields)
+          call_op("org.domain.verify", body, fields, request_options)
+        end
+
         # `org.get` (platform_admin, Idempotency-Key, experimental).
         # Required: name.
         def get(body = nil, request_options: nil, **fields)
@@ -4099,6 +4150,7 @@ module ClickHouse
         "cost" => CostOps,
         "curator" => CuratorOps,
         "decision" => DecisionOps,
+        "entity" => EntityOps,
         "erasure" => ErasureOps,
         "extraction_policy" => ExtractionPolicyOps,
         "facts" => FactsOps,
@@ -4196,6 +4248,10 @@ module ClickHouse
 
         def decision
           op_group("decision")
+        end
+
+        def entity
+          op_group("entity")
         end
 
         def erasure

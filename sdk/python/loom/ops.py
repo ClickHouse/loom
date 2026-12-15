@@ -164,6 +164,8 @@ OpName = Literal[
     "decision.outcome",
     "decision.precedents",
     "decision.record",
+    "entity.decide",
+    "entity.history",
     "erasure.export",
     "erasure.list",
     "erasure.request",
@@ -439,6 +441,10 @@ OpName = Literal[
     "ops.projection_failures.retry",
     "org.create",
     "org.delete",
+    "org.domain.add",
+    "org.domain.list",
+    "org.domain.remove",
+    "org.domain.verify",
     "org.get",
     "org.issuers.delete",
     "org.issuers.get",
@@ -676,6 +682,8 @@ OP_NAMES: tuple[str, ...] = (
     "decision.outcome",
     "decision.precedents",
     "decision.record",
+    "entity.decide",
+    "entity.history",
     "erasure.export",
     "erasure.list",
     "erasure.request",
@@ -951,6 +959,10 @@ OP_NAMES: tuple[str, ...] = (
     "ops.projection_failures.retry",
     "org.create",
     "org.delete",
+    "org.domain.add",
+    "org.domain.list",
+    "org.domain.remove",
+    "org.domain.verify",
     "org.get",
     "org.issuers.delete",
     "org.issuers.get",
@@ -2509,6 +2521,30 @@ OPS: dict[str, OpSpec] = {
         1500,
         True,
         False,
+    ),
+    "entity.decide": OpSpec(
+        "entity.decide",
+        "EntityDecideInput",
+        "EntityDecideBody",
+        "EntityDecideOutput",
+        True,
+        "admin",
+        "experimental",
+        300,
+        False,
+        False,
+    ),
+    "entity.history": OpSpec(
+        "entity.history",
+        "EntityHistoryInput",
+        "EntityHistoryBody",
+        "EntityHistoryOutput",
+        True,
+        "viewer",
+        "experimental",
+        150,
+        False,
+        True,
     ),
     "erasure.export": OpSpec(
         "erasure.export",
@@ -5814,6 +5850,54 @@ OPS: dict[str, OpSpec] = {
         "platform_admin",
         "experimental",
         300,
+        True,
+        False,
+    ),
+    "org.domain.add": OpSpec(
+        "org.domain.add",
+        "OrgDomainAddInput",
+        "OrgDomainAddBody",
+        "OrgDomainAddOutput",
+        True,
+        "org_admin",
+        "experimental",
+        50,
+        False,
+        False,
+    ),
+    "org.domain.list": OpSpec(
+        "org.domain.list",
+        "OrgDomainListInput",
+        "OrgDomainListBody",
+        "OrgDomainListOutput",
+        True,
+        "org_admin",
+        "experimental",
+        400,
+        False,
+        False,
+    ),
+    "org.domain.remove": OpSpec(
+        "org.domain.remove",
+        "OrgDomainRemoveInput",
+        "OrgDomainRemoveBody",
+        "OrgDomainRemoveOutput",
+        True,
+        "org_admin",
+        "experimental",
+        400,
+        True,
+        False,
+    ),
+    "org.domain.verify": OpSpec(
+        "org.domain.verify",
+        "OrgDomainVerifyInput",
+        "OrgDomainVerifyBody",
+        "OrgDomainVerifyOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1500,
         True,
         False,
     ),
@@ -13528,6 +13612,230 @@ class SettledRow(TypedDict, total=False):
     agent: Required[str]
     user_id: Required[str]
     session_id: Required[str]
+
+
+class EntityDecideInput(TypedDict, total=False):
+    "Record that two names are the same entity, that they are not, or that a name is"
+
+    org: Required[str]
+    namespace: Required[str]
+    decision: Required[Literal["same", "different", "not_entity", "revoke"]]
+    entity: NotRequired[str]
+    other: NotRequired[str]
+    keep: NotRequired[Optional[str]]
+    decision_id: NotRequired[Optional[str]]
+    reason: NotRequired[str]
+    dry_run: NotRequired[bool]
+    allow_identifier_mismatch: NotRequired[bool]
+    allow_unknown: NotRequired[bool]
+
+
+class EntityDecideBody(TypedDict, total=False):
+    "Record that two names are the same entity, that they are not, or that a name is"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    decision: Required[Literal["same", "different", "not_entity", "revoke"]]
+    entity: NotRequired[str]
+    other: NotRequired[str]
+    keep: NotRequired[Optional[str]]
+    decision_id: NotRequired[Optional[str]]
+    reason: NotRequired[str]
+    dry_run: NotRequired[bool]
+    allow_identifier_mismatch: NotRequired[bool]
+    allow_unknown: NotRequired[bool]
+
+
+class EntityDecideOutput(TypedDict, total=False):
+    dry_run: Required[bool]
+    decision_id: NotRequired[Optional[str]]
+    applied: NotRequired[bool]
+    next: NotRequired[str]
+    known: NotRequired[dict[str, bool]]
+    decision: NotRequired[Optional["DecisionView"]]
+    cluster_before: NotRequired[Optional["ClusterView"]]
+    cluster_after: NotRequired[Optional["ClusterView"]]
+    facts_by_name: NotRequired[Optional[dict[str, "FactCounts"]]]
+    facts_no_longer_current: NotRequired[list["NoLongerCurrent"]]
+    facts_no_longer_current_total: NotRequired[Optional[int]]
+    rows_not_separated: NotRequired[Optional[int]]
+    type_conflict: NotRequired[Optional[dict[str, list[str]]]]
+    preview_incomplete: NotRequired[
+        list[
+            Literal[
+                "facts_by_name", "facts_no_longer_current", "rows_not_separated", "type_conflict"
+            ]
+        ]
+    ]
+    warnings: NotRequired[
+        list[Literal["identifier_mismatch", "unknown_name", "type_conflict", "identity_capped"]]
+    ]
+    did_you_mean: NotRequired[dict[str, list[str]]]
+
+
+class DecisionView(TypedDict, total=False):
+    "One person decision, in force or revoked."
+
+    decision_id: Required[str]
+    decision: Required[Literal["same", "different", "not_entity"]]
+    names: Required[list[str]]
+    display_name: NotRequired[Optional[str]]
+    reason: NotRequired[str]
+    actor: Required[str]
+    decided_at: Required[str]  # date-time as ISO-8601 text
+    revoked_by: NotRequired[Optional[str]]
+    revoked_at: NotRequired[Optional[str]]
+    revoke_reason: NotRequired[Optional[str]]
+
+
+class ClusterView(TypedDict, total=False):
+    display_name: Required[str]
+    members: NotRequired[list["ClusterMember"]]
+    members_total: NotRequired[int]
+
+
+class ClusterMember(TypedDict, total=False):
+    name: Required[str]
+    source: NotRequired[Optional[Literal["automatic", "person"]]]
+    strategy_label: NotRequired[Optional[str]]
+    confidence_band: NotRequired[Optional[Literal["high", "medium", "low"]]]
+    confidence: NotRequired[Optional[float]]
+    decision_id: NotRequired[Optional[str]]
+    hidden: NotRequired[Optional["HiddenRef"]]
+    degree: NotRequired[int]
+
+
+class HiddenRef(TypedDict, total=False):
+    "The `not_entity` in force that hides a name."
+
+    decision_id: Required[str]
+    by: Required[str]
+    at: Required[str]  # date-time as ISO-8601 text
+    reason: NotRequired[str]
+
+
+class FactCounts(TypedDict, total=False):
+    triples: NotRequired[int]
+    rows: NotRequired[int]
+
+
+class NoLongerCurrent(TypedDict, total=False):
+    "A value of a single-valued relation the decision makes no longer current."
+
+    subject: Required[str]
+    relation: Required[str]
+    losing_value: Required[str]
+    winning_value: Required[str]
+
+
+class EntityHistoryInput(TypedDict, total=False):
+    "A name's cluster, the decisions people made and the automatic joins: by name"
+
+    org: Required[str]
+    namespace: Required[str]
+    entity: NotRequired[Optional[str]]
+    prefix: NotRequired[Optional[str]]
+    decided_by: NotRequired[Optional[Literal["person", "automatic", "all"]]]
+    gate_reason: NotRequired[
+        Optional[Literal["digit_runs", "file_paths", "urls", "error_names", "identifiers"]]
+    ]
+    exclude_restored: NotRequired[bool]
+    exclude_decided: NotRequired[bool]
+    include_revoked: NotRequired[bool]
+    only: NotRequired[
+        Optional[Literal["decisions", "automatic_joins", "upgrade_separated", "matches"]]
+    ]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class EntityHistoryBody(TypedDict, total=False):
+    "A name's cluster, the decisions people made and the automatic joins: by name"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    entity: NotRequired[Optional[str]]
+    prefix: NotRequired[Optional[str]]
+    decided_by: NotRequired[Optional[Literal["person", "automatic", "all"]]]
+    gate_reason: NotRequired[
+        Optional[Literal["digit_runs", "file_paths", "urls", "error_names", "identifiers"]]
+    ]
+    exclude_restored: NotRequired[bool]
+    exclude_decided: NotRequired[bool]
+    include_revoked: NotRequired[bool]
+    only: NotRequired[
+        Optional[Literal["decisions", "automatic_joins", "upgrade_separated", "matches"]]
+    ]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class EntityHistoryOutput(TypedDict, total=False):
+    entity: NotRequired[Optional["EntityView"]]
+    matches: NotRequired[Optional[list["NameMatch"]]]
+    decisions: NotRequired[list["DecisionView"]]
+    automatic_joins: NotRequired[Optional[list["AutomaticJoin"]]]
+    automatic_joins_capped: NotRequired[bool]
+    upgrade_separated: NotRequired[Optional[list["UpgradeSeparated"]]]
+    upgrade_separated_counts: NotRequired[Optional[dict[str, int]]]
+    next_cursor: NotRequired[Optional[str]]
+
+
+class EntityView(TypedDict, total=False):
+    name: Required[str]
+    display_name: Required[str]
+    known: NotRequired[Optional[bool]]
+    hidden: NotRequired[Optional["HiddenRef"]]
+    entity_type: NotRequired[str]
+    degree: NotRequired[int]
+    members: NotRequired[Optional[list["ClusterMember"]]]
+    members_total: NotRequired[Optional[int]]
+
+
+class NameMatch(TypedDict, total=False):
+    name: Required[str]
+    display_name: Required[str]
+    degree: NotRequired[int]
+    hidden: NotRequired[bool]
+    members: NotRequired[Optional[list["NameMember"]]]
+    members_total: NotRequired[Optional[int]]
+
+
+class NameMember(TypedDict, total=False):
+    name: Required[str]
+    hidden: NotRequired[bool]
+
+
+class AutomaticJoin(TypedDict, total=False):
+    mention: Required[str]
+    canonical: Required[str]
+    strategy: Required[str]
+    strategy_label: Required[str]
+    confidence: Required[float]
+    confidence_band: Required[Literal["high", "medium", "low"]]
+    created_at: NotRequired[Optional[str]]
+    person_decision: NotRequired[Optional["PersonDecisionRef"]]
+
+
+class PersonDecisionRef(TypedDict, total=False):
+    "A person decision a listing names beside what it shapes."
+
+    decision_id: Required[str]
+    decision: Required[Literal["same", "different", "not_entity"]]
+    actor: Required[str]
+    decided_at: Required[str]  # date-time as ISO-8601 text
+
+
+class UpgradeSeparated(TypedDict, total=False):
+    "A join the upgrade's one-time pass separated because the identifier gate refuses"
+
+    decision_id: Required[str]
+    mention: Required[str]
+    former_canonical: Required[str]
+    gate_reason: Required[str]
+    separated_at: Required[str]  # date-time as ISO-8601 text
+    joinable: Required[bool]
+    restored: NotRequired[Optional["PersonDecisionRef"]]
 
 
 class ErasureExportInput(TypedDict, total=False):
@@ -28025,6 +28333,89 @@ class Org(TypedDict, total=False):
     suspended_at: NotRequired[Optional[str]]
     deleting_at: NotRequired[Optional[str]]
     deleted_at: NotRequired[Optional[str]]
+
+
+class OrgDomainAddInput(TypedDict, total=False):
+    "Answer the DNS TXT record that proves the org holds a mail domain; nothing is"
+
+    org: Required[str]
+    domain: Required[str]
+
+
+class OrgDomainAddBody(TypedDict, total=False):
+    "Answer the DNS TXT record that proves the org holds a mail domain; nothing is"
+
+    org: NotRequired[str]
+    domain: Required[str]
+
+
+class OrgDomainAddOutput(TypedDict, total=False):
+    org: Required[str]
+    domain: Required[str]
+    txt_name: Required[str]
+    txt_value: Required[str]
+
+
+class OrgDomainListInput(TypedDict, total=False):
+    "List the mail domains the org verified, each with when it was verified."
+
+    org: Required[str]
+
+
+class OrgDomainListBody(TypedDict, total=False):
+    "List the mail domains the org verified, each with when it was verified."
+
+    org: NotRequired[str]
+
+
+class OrgDomainListOutput(TypedDict, total=False):
+    org: Required[str]
+    domains: Required[list["OrgDomain"]]
+
+
+class OrgDomain(TypedDict, total=False):
+    domain: Required[str]
+    verified_at: Required[str]
+
+
+class OrgDomainRemoveInput(TypedDict, total=False):
+    "Release a mail domain the org verified: new sign-ins at it stop joining the org, and"
+
+    org: Required[str]
+    domain: Required[str]
+
+
+class OrgDomainRemoveBody(TypedDict, total=False):
+    "Release a mail domain the org verified: new sign-ins at it stop joining the org, and"
+
+    org: NotRequired[str]
+    domain: Required[str]
+
+
+class OrgDomainRemoveOutput(TypedDict, total=False):
+    org: Required[str]
+    domain: Required[str]
+    removed: Required[bool]
+
+
+class OrgDomainVerifyInput(TypedDict, total=False):
+    "Record that the org holds a mail domain once DNS serves the TXT record org.domain.add"
+
+    org: Required[str]
+    domain: Required[str]
+
+
+class OrgDomainVerifyBody(TypedDict, total=False):
+    "Record that the org holds a mail domain once DNS serves the TXT record org.domain.add"
+
+    org: NotRequired[str]
+    domain: Required[str]
+
+
+class OrgDomainVerifyOutput(TypedDict, total=False):
+    org: Required[str]
+    domain: Required[str]
+    verified_at: Required[str]
 
 
 class OrgGetInput(TypedDict, total=False):

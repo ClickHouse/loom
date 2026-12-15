@@ -5762,6 +5762,78 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::OrgIssuersDeleteOutput>, crate::CallFailure> {
         self.call("org.issuers.delete", &request, options).await
     }
+    /// Call `org.domain.add`.
+    pub async fn org_domain_add(
+        &self,
+        request: crate::OrgDomainAddInput,
+    ) -> Result<crate::OrgDomainAddOutput, crate::Error> {
+        self.org_domain_add_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.domain.add` with per-request options and metadata.
+    pub async fn org_domain_add_with_options(
+        &self,
+        request: crate::OrgDomainAddInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgDomainAddOutput>, crate::CallFailure> {
+        self.call("org.domain.add", &request, options).await
+    }
+    /// Call `org.domain.verify`.
+    pub async fn org_domain_verify(
+        &self,
+        request: crate::OrgDomainVerifyInput,
+    ) -> Result<crate::OrgDomainVerifyOutput, crate::Error> {
+        self.org_domain_verify_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.domain.verify` with per-request options and metadata.
+    pub async fn org_domain_verify_with_options(
+        &self,
+        request: crate::OrgDomainVerifyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgDomainVerifyOutput>, crate::CallFailure> {
+        self.call("org.domain.verify", &request, options).await
+    }
+    /// Call `org.domain.list`.
+    pub async fn org_domain_list(
+        &self,
+        request: crate::OrgDomainListInput,
+    ) -> Result<crate::OrgDomainListOutput, crate::Error> {
+        self.org_domain_list_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.domain.list` with per-request options and metadata.
+    pub async fn org_domain_list_with_options(
+        &self,
+        request: crate::OrgDomainListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgDomainListOutput>, crate::CallFailure> {
+        self.call("org.domain.list", &request, options).await
+    }
+    /// Call `org.domain.remove`.
+    pub async fn org_domain_remove(
+        &self,
+        request: crate::OrgDomainRemoveInput,
+    ) -> Result<crate::OrgDomainRemoveOutput, crate::Error> {
+        self.org_domain_remove_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.domain.remove` with per-request options and metadata.
+    pub async fn org_domain_remove_with_options(
+        &self,
+        request: crate::OrgDomainRemoveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgDomainRemoveOutput>, crate::CallFailure> {
+        self.call("org.domain.remove", &request, options).await
+    }
     /// Call `facts.list`.
     pub async fn facts_list(
         &self,
@@ -9291,5 +9363,41 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::UserCorrectionsUndeclineOutput>, crate::CallFailure> {
         self.call("memory.user_corrections.undecline", &request, options)
             .await
+    }
+    /// Call `entity.decide`.
+    pub async fn entity_decide(
+        &self,
+        request: crate::EntityDecideInput,
+    ) -> Result<crate::EntityDecideOutput, crate::Error> {
+        self.entity_decide_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `entity.decide` with per-request options and metadata.
+    pub async fn entity_decide_with_options(
+        &self,
+        request: crate::EntityDecideInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::EntityDecideOutput>, crate::CallFailure> {
+        self.call("entity.decide", &request, options).await
+    }
+    /// Call `entity.history`.
+    pub async fn entity_history(
+        &self,
+        request: crate::EntityHistoryInput,
+    ) -> Result<crate::EntityHistoryOutput, crate::Error> {
+        self.entity_history_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `entity.history` with per-request options and metadata.
+    pub async fn entity_history_with_options(
+        &self,
+        request: crate::EntityHistoryInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::EntityHistoryOutput>, crate::CallFailure> {
+        self.call("entity.history", &request, options).await
     }
 }

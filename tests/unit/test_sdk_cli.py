@@ -9,6 +9,7 @@ import asyncio
 import dataclasses
 import io
 import json
+import shlex
 from typing import Any
 
 import httpx
@@ -16,6 +17,8 @@ import pytest
 from loom import Agent, cli, cli_output, ops
 from loom.cli_fields import ANY_OP_KEYS, FieldError, FieldForm, build_body, forms, with_flags
 from loom.errors import AuthInsufficient
+
+from tests.unit.cli_commands import parsed, session_of
 
 
 @pytest.fixture(autouse=True)
@@ -1156,3 +1159,92 @@ def test_list_falls_back_to_the_installed_table_with_one_line(
     assert any(line.split() == ["grants.approve", "admin"] for line in lines), lines[:5]
     assert "not in this SDK" not in printed.out
     assert printed.err == _unlisted(why) and len(wire.seen) == 1
+
+
+_SHOW = ["loom", "tasks", "show", "t-1", "--namespace", "team"]
+
+
+def _run(**given: str) -> argparse.Namespace:
+    """The arguments of a run given these session options and no other."""
+    return argparse.Namespace(**{"org": None, "server": None, "profile": None, **given})
+
+
+def test_a_printed_command_parses_back_to_the_words_given() -> None:
+    """Fails when a word holding a space, a single quote, `$` or a backtick reaches the
+    next run as other words than the ones printed."""
+    words = ["loom", "docs", "confirm", "knowledge:docs/it's here.md"]
+    words += ["--section", "Roll `back` for $5", "--seen", "abc1234", "--note", "still true"]
+    session = cli_output.session_words(_run(org="acme", server="https://loom.example"))
+    for line in (
+        cli_output.shell_command(words, session),
+        cli_output.printed_command(words, session),
+    ):
+        assert shlex.split(line) == [*words, "--org", "acme", "--server", "https://loom.example"]
+        assert session_of(line) == ("acme", "https://loom.example", None)
+        assert parsed(line).section == "Roll `back` for $5"
+    assert cli_output.session_tail(session) == " --org acme --server https://loom.example"
+
+
+def test_a_session_value_that_begins_with_a_dash_is_one_word() -> None:
+    """Fails when `--org -x` is printed as two words: the parser reads `-x` as an option
+    and refuses the printed command."""
+    session = cli_output.session_words(_run(org="-x"))
+    assert session == ["--org=-x"]
+    assert cli_output.option("--agent", "-a") == ["--agent=-a"]
+    assert cli_output.option("--agent", "a") == ["--agent", "a"]
+    line = cli_output.printed_command(_SHOW, session)
+    assert line == "loom tasks show t-1 --namespace team --org=-x"
+    assert session_of(line) == ("-x", None, None)
+    assert cli_output.session_tail(session) == " --org=-x"
+
+
+def test_session_words_repeat_only_the_options_given() -> None:
+    """Fails when a run given no session option prints one, when an option given is left
+    out or printed out of order, or when `org=` does not stand in place of the run's
+    own."""
+    assert cli_output.session_words(_run()) == []
+    assert cli_output.session_words(argparse.Namespace()) == []
+    assert cli_output.session_tail([]) == ""
+    assert cli_output.session_words(_run(org="acme")) == ["--org", "acme"]
+    assert cli_output.session_words(_run(server="https://l.example")) == [
+        "--server",
+        "https://l.example",
+    ]
+    assert cli_output.session_words(_run(profile="work")) == ["--profile", "work"]
+    every = _run(profile="my work", server="https://l.example", org="acme")
+    words = ["--org", "acme", "--server", "https://l.example", "--profile", "my work"]
+    assert cli_output.session_words(every) == words
+    assert (
+        cli_output.session_tail(words)
+        == " --org acme --server https://l.example --profile 'my work'"
+    )
+    line = cli_output.printed_command(_SHOW, words)
+    assert session_of(line) == ("acme", "https://l.example", "my work")
+    assert cli_output.session_words(every, org="other")[:2] == ["--org", "other"]
+    assert cli_output.session_words(_run(), org="other") == ["--org", "other"]
+
+
+def test_shell_command_keeps_a_line_feed_and_printed_command_escapes_it() -> None:
+    """Fails when the exact text loses a line feed of a caller's word, or when the
+    terminal line prints one: a stored key could then start a second line."""
+    words = ["loom", "skill", "reject", "team/x", "--revision", "2", "--note", "one\ntwo\x1b[2J"]
+    exact = cli_output.shell_command(words, [])
+    assert exact == "loom skill reject team/x --revision 2 --note 'one\ntwo\x1b[2J'"
+    assert shlex.split(exact) == words
+    shown = cli_output.printed_command(words, [])
+    assert shown == "loom skill reject team/x --revision 2 --note 'one\\ntwo\\x1b[2J'"
+    assert "\n" not in shown and shown.isprintable()
+    assert cli_output.session_tail(["--profile", "a\nb"]) == " --profile 'a\\nb'"
+
+
+def test_the_words_after_the_options_stay_after_them() -> None:
+    """Fails when a key that begins with `-` is printed before the session options: the
+    parser reads it as an option, and after `--` every later word is a key."""
+    words = ["loom", "stewardship", "show", "--kind", "memory", "--namespace", "team"]
+    session = cli_output.session_words(_run(org="acme", profile="work"))
+    line = cli_output.printed_command(words, session, ["--", "-key"])
+    assert line == (
+        "loom stewardship show --kind memory --namespace team --org acme --profile work -- -key"
+    )
+    assert shlex.split(line)[-2:] == ["--", "-key"]
+    assert cli_output.shell_command(words, session, ["--", "-key"]) == line
