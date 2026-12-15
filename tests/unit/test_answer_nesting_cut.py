@@ -11,10 +11,10 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Union, get_args, get_origin
 
 import pytest
-from pydantic import BaseModel, field_serializer
+from pydantic import BaseModel, ConfigDict, field_serializer
 from typing_extensions import is_typeddict
 
-from server.core.nesting import MAX_NESTING
+from server.core.nesting import ANSWER_CUT, ANSWER_WRAP, MAX_NESTING
 from server.observability import degradations
 from server.operations.registry import ALL_OPERATIONS
 from server.transport import arg_check
@@ -22,7 +22,7 @@ from tests.unit.nesting_transports import IDENT, arrays, depth_of, mixed, object
 
 _REAL = {op.name: op for op in ALL_OPERATIONS}
 _NOTE = "answer: nesting_cut"
-_CUT_AT = MAX_NESTING + arg_check._ANSWER_WRAP
+_CUT_AT = ANSWER_CUT
 
 # An op per answer shape, with the fields that lead to a free-form one: on the answer,
 # in a list of rows, in a nested model, and the deepest place any answer holds one.
@@ -422,4 +422,19 @@ def test_every_answer_holds_its_free_form_fields_within_the_wrap_and_in_what_a_c
         deepest = max([deepest, *found])
         unwalked += [(op.name, annotation) for annotation in held]
     assert unwalked == []
-    assert 1 <= deepest <= arg_check._ANSWER_WRAP - 3
+    assert 1 <= deepest <= ANSWER_WRAP - 3
+
+
+class _Open(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    value: Any = None
+
+
+def test_the_walk_of_an_answer_names_a_model_that_allows_extra_fields() -> None:
+    """Fails when the walk passes such a model: its extra fields are held outside its
+    instance dict, where a cut does not descend."""
+    found: list[int] = []
+    unwalked: list[Any] = []
+    _levels_above_free_form(_Open, 0, frozenset(), found, unwalked)
+    assert unwalked == [_Open] and found == [1]

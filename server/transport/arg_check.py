@@ -41,8 +41,7 @@ from pydantic import BaseModel, TypeAdapter
 
 from server.core.errors import ValidationError
 from server.core.hashing import valid_unicode
-from server.core.nesting import ANSWER_CUT, MAX_NESTING, cut_copy, nests_past
-from server.core.nesting import ANSWER_WRAP as _ANSWER_WRAP
+from server.core.nesting import ANSWER_CUT, ANSWER_WRAP, MAX_NESTING, cut_copy, nests_past
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
 
 
@@ -352,13 +351,13 @@ _NESTING_CUT = "answer: nesting_cut"
 
 def _json_dump(result: Any) -> Any:
     """`result` in JSON mode, by the encoder the route itself uses, dumped inside
-    `_ANSWER_WRAP` arrays: an answer the route's own encode would refuse for its depth
+    `ANSWER_WRAP` arrays: an answer the route's own encode would refuse for its depth
     is refused here."""
     wrapped = result
-    for _ in range(_ANSWER_WRAP):
+    for _ in range(ANSWER_WRAP):
         wrapped = [wrapped]
     body = _ANY.dump_python(wrapped, mode="json")
-    for _ in range(_ANSWER_WRAP):
+    for _ in range(ANSWER_WRAP):
         body = body[0]
     return body
 

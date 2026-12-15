@@ -375,6 +375,19 @@ async def _set_expiry(
     return expires_at
 
 
+def nested_value_refusal() -> HTTPException:
+    """The 422 of a write whose value nests past `MAX_NESTING`, and of one that would keep
+    the string a read served in place of such a value (`rows.serves_unread_text`). An
+    HTTPException because `handle_memory_set` counts any other exception as a failure of
+    the store."""
+    return HTTPException(
+        status_code=422,
+        detail=ValidationError(
+            f"the value to store nests arrays and objects more than {MAX_NESTING} deep"
+        ).to_detail(),
+    )
+
+
 async def _set_prepare_value(w: _SetWrite) -> None:
     """Phase 4 of memory.set: serialize the value and gate it before any write.
 
@@ -387,17 +400,10 @@ async def _set_prepare_value(w: _SetWrite) -> None:
 
     input, existing, expires_at, restated = w.input, w.existing, w.expires_at, w.restated
 
-    # Every write of a memory value passes here, a handler's that builds its value around
-    # an argument too, so no stored value nests past what a restore accepts. An
-    # HTTPException, as the refusals below: `handle_memory_set` counts any other exception
-    # as a failure of the store.
+    # Every `memory.set` passes here, one a handler builds around an argument too, so none
+    # stores a value nested past what a restore accepts.
     if nests_past(input.value, MAX_NESTING):
-        raise HTTPException(
-            status_code=422,
-            detail=ValidationError(
-                f"the value to store nests arrays and objects more than {MAX_NESTING} deep"
-            ).to_detail(),
-        )
+        raise nested_value_refusal()
     serialized_value = json.dumps(input.value)
     new_sha = _content_sha256(input.value)
 

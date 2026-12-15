@@ -138,6 +138,63 @@ def test_a_read_serves_a_text_nested_past_the_parser_as_the_text() -> None:
     assert served_row_value({"value": key, "value_json": rendered}) == rendered
 
 
+def _served_as_text() -> list[MemoryRow]:
+    """Heads whose text the parser cannot read: arrays, read as the text, and the object
+    of one dotted key, read as the column's rendering."""
+    key = json.dumps({".".join("a" for _ in range(20_000)): 1})
+    return [
+        _selected("[" * 20_000 + "]" * 20_000),
+        _projected(key, '{"a":' * 20_000 + "1" + "}" * 20_000),
+    ]
+
+
+def test_a_head_served_as_a_string_its_stored_text_does_not_hold_is_told_apart() -> None:
+    """Fails when a head whose text the parser cannot read is taken for one that holds a
+    string, or when a head that holds a string, one that holds an object or one read
+    without its text is taken for such a head."""
+    for head in _served_as_text():
+        assert isinstance(head.value, str) and rows.serves_unread_text(head)
+    for text in ('"a string"', "no JSON", json.dumps("[" * 20_000), '"{\\"a\\": 1}"', "[1]"):
+        assert not rows.serves_unread_text(_selected(text)), text[:20]
+    assert not rows.serves_unread_text(_projected('{"a.b": 1}', '{"a":{"b":1}}'))
+    preview = rows._hydrate(_ch_row(value="[" * 2_000, value_truncated=1))
+    assert preview.value_text == "" and not rows.serves_unread_text(preview)
+
+
+def test_an_update_or_a_move_that_keeps_the_value_refuses_a_string_the_row_does_not_hold() -> None:
+    """Fails when an update or a move that sends no value stores the string a read served
+    in place of the row's value: each answers the 422 of a write. One that sends its own
+    value, or keeps a string the row holds, is not refused."""
+    from fastapi import HTTPException
+
+    from server.memory.api.models_crud import MemoryUpdateInput
+    from server.memory.api.models_move import MemoryMoveInput
+    from server.memory.app import move, update
+
+    where = {"org": "test", "namespace": "ops-alerts"}
+    tagged = MemoryUpdateInput(**where, memory_key="alert_3f9c", tags=["t"])
+    moved = MemoryMoveInput(**where, agent="sre", from_key="alert_3f9c", to_key="renamed")
+    for head in _served_as_text():
+        for carry in (
+            lambda head=head: update._revised_fields(tagged, head),
+            lambda head=head: move._destination_input(moved, head),
+        ):
+            with pytest.raises(HTTPException) as refused:
+                carry()
+            assert refused.value.status_code == 422
+            assert refused.value.detail == {
+                "code": "VALIDATION_FAILED",
+                "message": "the value to store nests arrays and objects more than 100 deep",
+            }
+        sent = tagged.model_copy(update={"value": "a new value"})
+        assert update._revised_fields(sent, head)[0] == "a new value"
+        renamed = moved.model_copy(update={"value": "a new value"})
+        assert move._destination_input(renamed, head).value == "a new value"
+    held = _selected(json.dumps("[" * 20_000))
+    assert update._revised_fields(tagged, held)[0] == "[" * 20_000
+    assert move._destination_input(moved, held).value == "[" * 20_000
+
+
 def test_a_decoded_json_column_nested_past_the_encoder_is_read_as_the_text() -> None:
     """Fails when a row whose JSON column the client decoded raises where the column
     nests deeper than the encoder writes: the row serves its stored text, a column with

@@ -943,6 +943,19 @@ def read_memory_value(raw: Any) -> Any:
         return raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else raw
 
 
+def serves_unread_text(row: MemoryRow) -> bool:
+    """Whether a read gave `row.value` a string that its stored text does not hold: the
+    text, or the JSON column's rendering of it, nested deeper than the parser read
+    (`read_memory_value`). A write that kept `row.value` would store that string in place
+    of the value. False for a row read without its text."""
+    if not (isinstance(row.value, str) and row.value_text):
+        return False
+    try:
+        return not isinstance(parse_memory_value(row.value_text), str)
+    except RecursionError:
+        return True
+
+
 def created_month(row: Mapping[str, Any]) -> str:
     """The partition of a loom.memory or loom.memory_embeddings row,
     `toYYYYMM(created_at)`, for splitting an insert by partition (`partition_blocks`)."""

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from typing import Any
@@ -130,6 +131,19 @@ def _rendered(parts: int, part: str = "a") -> Any:
     for _ in range(parts):
         value = {part: value}
     return value
+
+
+def _stored(ch_client: Any, caller: _Caller, key: str) -> tuple[Any, ...]:
+    """The newest row of `key` as the store holds it: its value text, JSON column,
+    content hash, tags and version."""
+    found = ch_client.query(
+        "SELECT value, toString(value_json), toString(content_sha256), tags, version "
+        "FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND memory_key = {key:String}",
+        parameters={"org": caller.org, "ns": caller.namespace, "key": key},
+    )
+    (row,) = found.result_rows
+    return tuple(row)
 
 
 def _rows(ch_client: Any, org: str, namespace: str) -> int:
@@ -306,8 +320,7 @@ async def _restored(caller: _Caller, suffix: str) -> str:
 
 async def test_each_dot_of_an_object_key_is_a_level_of_a_value(caller: _Caller) -> None:
     """Fails when a key is not counted: a value whose key has 101 parts is refused on both
-    transports, and one of 100 parts is written, read back, moved, and restored from its
-    snapshot, on each read the value the store holds for it and no note."""
+    transports and stores nothing."""
     past = {**caller.ident, "memory_key": "past", "value": _dotted(101)}
     refused = await caller.post("memory.set", past)
     assert refused.status_code == 422, refused.text[:300]
@@ -323,9 +336,16 @@ async def test_each_dot_of_an_object_key_is_a_level_of_a_value(caller: _Caller) 
     assert over_mcp["structuredContent"]["field"] == "value"
     assert (await caller.ok("memory.get", {**caller.ident, "memory_key": "past"}))["found"] is False
 
-    # ClickHouse serves the object as its JSON column holds it, one object per part.
-    under_postgres = (await caller.health()).get("storage_authority") == "postgres"
-    held = _dotted(100) if under_postgres else _rendered(100)
+
+async def test_a_value_whose_key_has_as_many_parts_as_the_bound_is_stored_moved_and_restored(
+    caller: _Caller,
+) -> None:
+    """Fails when a value whose key has 100 parts is not written on either transport,
+    read back, moved, or restored from its snapshot: each read serves the object as the
+    JSON column holds it, one object per part, and no note."""
+    if (await caller.health()).get("storage_authority") == "postgres":
+        pytest.skip("ClickHouse serves the object as its JSON column holds it under its authority")
+    held, held_mcp = _rendered(100), _rendered(100, "mcp")
     await caller.ok("memory.set", {**caller.ident, "memory_key": "at", "value": _dotted(100)})
     # Another key's parts, so the write is no restatement of the first.
     written = await caller.tool(
@@ -334,7 +354,6 @@ async def test_each_dot_of_an_object_key_is_a_level_of_a_value(caller: _Caller) 
     assert written["isError"] is False and written["structuredContent"]["noop"] is False
     read = await caller.ok("memory.get", {**caller.ident, "memory_key": "at"})
     assert read["value"] == held and "degraded" not in read
-    held_mcp = _dotted(100, "mcp") if under_postgres else _rendered(100, "mcp")
     read = await caller.ok("memory.get", {**caller.ident, "memory_key": "at-mcp"})
     assert read["value"] == held_mcp and "degraded" not in read
 
@@ -357,17 +376,18 @@ async def test_each_dot_of_an_object_key_is_a_level_of_a_value(caller: _Caller) 
 # Stored texts no write stores: nested deeper than the parser reads, as arrays and as
 # the object of one dotted key, and a key whose parts, alone or with the arrays it
 # holds, are more than the JSON column parses inside one another. The arrays are as
-# many as a write accepts: a client that reads the column decodes their type by name.
+# many as a write accepts under a key: a client that reads the column decodes their type
+# by name.
 _STORED_DEEPER = {
     "arrays-20000": _text(20_000),
     "key-of-10000-parts": json.dumps(_dotted(10_000)),
     "key-of-1500-parts": json.dumps(_dotted(1_500)),
-    "key-of-950-parts-holding-100-arrays": json.dumps(
-        {".".join("a" for _ in range(950)): _arrays(100)}
+    "key-of-950-parts-holding-99-arrays": json.dumps(
+        {".".join("a" for _ in range(950)): _arrays(99)}
     ),
 }
 # The shapes the parser reads: an answer serves them cut, with the note.
-_SERVED_CUT = {"key-of-1500-parts", "key-of-950-parts-holding-100-arrays"}
+_SERVED_CUT = {"key-of-1500-parts", "key-of-950-parts-holding-99-arrays"}
 
 
 @pytest.mark.parametrize("shape", sorted(_STORED_DEEPER))
@@ -375,8 +395,9 @@ async def test_a_row_stored_deeper_than_the_parser_reads_is_served_and_deleted(
     caller: _Caller, ch_client: Any, shape: str
 ) -> None:
     """Fails when a read of such a row does not answer, cut with the note or with the
-    text; when the value an MCP read keeps is not the one HTTP serves; when a write or a
-    move stores what a read kept; or when the row cannot be deleted."""
+    text; when the value an MCP read keeps is not the one HTTP serves; when a write, an
+    update that sends no value or a move stores what a read served, or changes the
+    row; or when the row cannot be deleted."""
     if (await caller.health()).get("storage_authority") == "postgres":
         pytest.skip("the row is planted in ClickHouse, which serves it under that authority")
     scope, text = dict(caller.ident), _STORED_DEEPER[shape]
@@ -416,19 +437,30 @@ async def test_a_row_stored_deeper_than_the_parser_reads_is_served_and_deleted(
     ):
         await caller.ok(op, body)
 
+    planted = _stored(ch_client, caller, "deep")
+    assert planted[0] == text and planted[2] == hashlib.sha256(text.encode()).hexdigest()
     if shape in _SERVED_CUT:
-        # What a read kept is refused when it is written back, and a move, which
-        # writes the served value at its new key, is refused too.
+        # What a read kept is refused when it is written back.
         back = {**scope, "memory_key": "deep", "value": over_mcp["structuredContent"]["value"]}
         assert (await caller.post("memory.set", back)).status_code == 422
         assert (await caller.tool("loom_memory_set", back))["isError"] is True
-        moved = await caller.post("memory.move", {**scope, "from_key": "deep", "to_key": "moved"})
-        assert moved.status_code == 422, moved.text[:300]
-        assert moved.json()["detail"]["message"] == (
+        refusals = []
+    else:
+        # The string served is not the stored value, so an update that sends no value,
+        # which would store the string over it, is refused.
+        tagged = {**scope, "memory_key": "deep", "tags": ["tagged"]}
+        refusals = [await caller.post("memory.update", tagged)]
+    # A move, which writes the served value at its new key, is refused too.
+    refusals.append(
+        await caller.post("memory.move", {**scope, "from_key": "deep", "to_key": "moved"})
+    )
+    for refused in refusals:
+        assert refused.status_code == 422, refused.text[:300]
+        assert refused.json()["detail"]["message"] == (
             "the value to store nests arrays and objects more than 100 deep"
         )
-        absent = await caller.ok("memory.get", {**scope, "memory_key": "moved"})
-        assert absent["found"] is False
+    assert (await caller.ok("memory.get", {**scope, "memory_key": "moved"}))["found"] is False
+    assert _stored(ch_client, caller, "deep") == planted
 
     deleted = await caller.ok("memory.delete", {**scope, "memory_key": "deep"})
     assert deleted["found"] is True and deleted["tombstoned"] is True
