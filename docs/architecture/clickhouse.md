@@ -415,6 +415,16 @@ After the identity prefix, a sort key serves the table's dominant read:
 | `entity_edges`      | `(org, namespace, entity_a, entity_b)`                                             | Neighbours of an entity.                                                                            |
 | `task_events`       | `(org, inbox, seq)`                                                                | An inbox's events in order.                                                                         |
 
+A read of `memory` by a memory id or a key name alone narrows the sort key only to the
+namespace, so `FINAL` merges every head of the namespace. The `graph_relink` worker reads
+the heads of a page of rows in two steps (`heads_sql` in `server/memory/store/sql.py`), in
+its own reads and in the write path's judgement it calls on a page with candidates: the sort
+keys of the stored versions that match, without `FINAL`, then the heads of those keys under
+`FINAL` with the keys in `PREWHERE`, so the merge covers only their granules. A key's head
+can carry another id than an older version of that key, so a condition on ids is tested
+again after `FINAL`. A write keeps one `FINAL` read (`final_sql`) for its own few rows: two
+steps measured slower for them in a small namespace, the chain read included.
+
 Sort and partition keys are `CREATE`-only. A migration that changes one declares
 `-- loom: rebuild-if-empty <table>` above the full `CREATE TABLE`. The runner swaps an
 empty table for its twin and refuses a table with rows, naming
@@ -2297,6 +2307,18 @@ bundle and older versions.
   masked rows in it. `tests/unit/test_clickhouse_mutation_inventory.py` fails on a
   `DELETE FROM` that names such a table, in the statement or through a constant of its
   module; it does not see a table that a caller passes in or another module names.
+
+- **The one-time identity pass** (`entity_redecide`) deletes the link rows of
+  `loom.entity_edge_rows` and `loom.entity_triple_rows` that hold an endpoint it
+  re-derived under another name, after it inserted the re-derived links of that value
+  (`server/memory/store/entity_repair.py`). The same full mutation as a pair-link drop,
+  for the same projection, waited for on every replica: the pass saves its cursor only
+  once every statement returns. Each names its rows by `cityHash64` of (org, namespace,
+  memory id, content hash, endpoint), batched across namespaces up to one bound
+  parameter, at most one batch per table per pass, each statement bounded by the
+  smaller of `LOOM_CH_TIMEOUT_DDL_S` and half the pass. A pass that finds an unfinished
+  mutation on either table waits and names a failing one's reason in its outcome; it
+  never kills one.
 
 - **The `entity_communities` pass** removes a namespace's rows of
   `loom.entity_communities` with a lightweight `DELETE FROM` when its tested read finds

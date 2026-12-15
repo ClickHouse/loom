@@ -112,6 +112,7 @@ server/code/app/review_brief.py::_mark_found_nothing::1                         
 server/code/app/review_brief.py::_payload_for::1                                       cache_fallback
 server/code/app/risk.py::RiskPrefetch._run::1                                          full_answer_fallback
 server/code/app/risk.py::RiskPrefetch.start::1                                         full_answer_fallback
+server/code/app/run_links.py::resolve_pending::1                                       logged_only_nonanswer  # the PR history worker's link step: the links stay pending and the error is the pass's
 server/code/app/search/definitions.py::_literal_leg::timeout::1                        answer  # the bound names nothing, as the leg's design says; the run counts it (`literal_read_cut`) and no cache keeps what it built (`degradations.unkeepable`)
 server/code/app/search/handler.py::_embedding_model_name::1                            full_answer_fallback
 server/code/app/search/rerank.py::_cause_stage::timeout::1                             deadline  # cut at what the search's deadline left; partial_reason names the cause
@@ -374,6 +375,7 @@ server/memory/app/embedder_calibration.py::get_namespace_calibration_stored_key:
 server/memory/app/embedder_calibration.py::publish_calibration::1                      write
 server/memory/app/embedder_calibration.py::refresh_shared::1                           logged_only_nonanswer
 server/memory/app/entity_communities.py::_compute_namespace::1                         logged_only_nonanswer
+server/memory/app/entity_redecide.py::_Pass._erasing::1                                logged_only_nonanswer  # an unread erasure ledger fences the page: the pass ends and waits
 server/memory/app/entity_resolution.py::_in_window::1                                  write
 server/memory/app/entity_resolution.py::resolve_entities_for_write::1                  write
 server/memory/app/event_coverage_gaps.py::refresh::1                                   logged_only_nonanswer  # the registry refresh timer's coverage-gap snapshot keeps its last reading

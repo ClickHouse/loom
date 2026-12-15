@@ -24,6 +24,35 @@ what it gives in each language is in [code index by language](code-intelligence-
 For a triage agent, design assistant or team chatbot that runs away from the source
 tree, start with [repository Q&A without a checkout](../guides/repository-questions.md).
 
+## When not to pick ClickHouse Loom
+
+Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an agent's checkout. One person on one machine runs [Loom Lite](loom-lite.md). The package is not on PyPI yet.
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "How does a coding agent look up a definition and its callers?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Use ClickHouse Loom when the index has to live with the memory, on a server you run, and a lesson returned with a definition has to say whether that code moved, changed, or is gone. code.symbol, code.callers, code.impact and code.search answer from the repositories you add. Nothing is read from an agent's checkout. For a local symbol server or a vector search of one checkout, the code index comparison says which job each README describes. On a stratified sample of 200 SWE-bench Verified issues, code.search placed a file the accepted patch later changed in its first 10 results for 82% of issues. BM25 over every indexed file scored 57%. BM25 over .py files only scored 79%, and that gap is within noise. This is file localization, not issue resolution. On the ClickHouse repository, Claude Code named the right file for 96.4% of 36 conceptual questions with the plugin (10 paired runs), against 91.4% without it, and the agent's model bill was 21% lower. That bill excludes Loom's own model calls. These are Loom's own runs. SWE-bench Verified file localization · With and without Loom. ClickHouse Loom gives coding agents a shared index of your git repositories, served over MCP, so an agent asks a structure question and gets the lines that answer it instead of reading whole files. Needs a repository added. How the index is built and kept fresh is in the code index overview; what it gives in each language is in code index by language. For a triage agent, design assistant or team chatbot that runs away from the source tree, start with repository Q&A without a checkout."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "When not to pick ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Do not pick ClickHouse Loom to index uncommitted edits. Nothing is read from an agent's checkout. One person on one machine runs Loom Lite. The package is not on PyPI yet."
+      }
+    }
+  ]
+}
+</script>
+
 ## What you get
 
 - **Definitions, callers and impact.** `code.symbol`, `code.callers` and `code.impact`

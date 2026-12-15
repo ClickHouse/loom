@@ -1,26 +1,38 @@
 """What the knowledge plane lists in a namespace's worklist: the open problem reports
 and the regression suites whose draft cases wait, to its admins, the corrections that
-stopped or whose change plan waits for review, to its writers, and the document sections
-that may be stale, to every reader."""
+stopped or whose change plan waits for review and the agents' document drafts waiting for
+a person, to its writers, and the document sections that may be stale, to every reader,
+each with the open drafts of its document to a writer."""
 
 from __future__ import annotations
 
+import asyncio
+from dataclasses import replace
 from typing import Any
 
 from server.core.ch import own_write_reads
-from server.knowledge.app import copy_freshness, suite_stores
+from server.core.error_summary import error_summary
+from server.knowledge.app import copy_freshness, drafts, suite_stores
 from server.knowledge.app.report_counts import open_report_counts
 from server.knowledge.domain.correction_plan import PARTLY_APPLIED
+from server.knowledge.domain.drafts import OpenRow
 from server.knowledge.domain.marks import section_address
 from server.knowledge.domain.reports import OPEN_STATES
 from server.knowledge.domain.sections import SectionLookup, from_record
 from server.knowledge.store import corrections as corrections_store
-from server.knowledge.store import document_marks, document_parses
+from server.knowledge.store import document_drafts, document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import reports as reports_store
 from server.memory.app.provenance import acting_actor
 from server.memory.domain.provenance import is_pipeline_actor
-from server.memory.domain.worklist import LISTING_ROLES, STALE_SECTION, Caller, Entry
+from server.memory.domain.worklist import (
+    DOCUMENT_DRAFT,
+    LISTING_ROLES,
+    STALE_SECTION,
+    Caller,
+    Entry,
+)
+from server.observability import degradations
 
 
 def _target(row: dict[str, Any], known: set[str]) -> tuple[str, str]:
@@ -221,3 +233,61 @@ async def stale_sections(
 def _section_label(lookup: SectionLookup | None, row: dict[str, Any]) -> str:
     address = section_address(str(row["section_key"]), row["section_path"], lookup)
     return address[:LABEL_CHARS] if address else WHOLE_DOCUMENT
+
+
+async def document_drafts_waiting(
+    org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]]:
+    """The namespace's agent drafts waiting for a person (effective-open): the whole
+    count, and at most `limit` of them, the oldest first. Every writer is answered the
+    same. An entry holds the document's address, the draft's id and the revision it
+    builds on; no author, note or text. A draft at a withheld copy is neither counted nor
+    listed, as no read serves it: both statements leave it out."""
+    held = await copy_freshness.withheld(org, [namespace])
+    rows: list[OpenRow] = []
+    if limit == 0:
+        counted = await drafts.waiting_counts(org, [namespace], held=held)
+    else:
+        counted, rows = await asyncio.gather(
+            drafts.waiting_counts(org, [namespace], held=held),
+            document_drafts.open_rows(org, [namespace], limit=limit, exclude=held.sql),
+        )
+    total = counted[namespace][0]
+    entries = [
+        Entry(
+            kind=DOCUMENT_DRAFT,
+            target_kind="document",
+            target_key=r.source_uri,
+            agent="-",
+            ref=r.draft_id,  # the draft knowledge.draft_decide takes
+            revision=r.base_revision,
+            state="open",
+            label=r.source_uri[:LABEL_CHARS],
+            waiting_since=r.created_at,
+        )
+        for r in rows
+    ]
+    return total, False, entries
+
+
+async def with_open_drafts(
+    org: str, namespace: str, entries: list[Entry], caller: Caller
+) -> list[Entry]:
+    """`entries` with the open drafts of each stale section's document, for a caller
+    who writes the namespace (`entries` unchanged for another). A failed read leaves them
+    out, noted; it never fails the worklist."""
+    stale = [e for e in entries if e.kind == STALE_SECTION]
+    if not stale or LISTING_ROLES.index(caller.role) < LISTING_ROLES.index("writer"):
+        return entries
+    docs = sorted({(namespace, e.target_key) for e in stale})
+    try:
+        found = await drafts.open_drafts_for(org, docs, writer_namespaces={namespace})
+    except Exception as e:  # noqa: BLE001 — the open drafts must not sink the worklist
+        degradations.partial("namespace.worklist", "open_drafts_unread", error_summary(e))
+        return entries
+    return [
+        replace(e, open_drafts=tuple(found.get((namespace, e.target_key), ())))
+        if e.kind == STALE_SECTION
+        else e
+        for e in entries
+    ]

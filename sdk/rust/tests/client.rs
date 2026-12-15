@@ -934,6 +934,21 @@ async fn client_raises_when_coverage_missing() {
         other => panic!("{other}"),
     }
 
+    // The same answer with half of a surrogate pair in its value is read for its
+    // coverage block, as the decode of the answer reads it.
+    let unpaired = r#"{"found": true, "value": "x \ud800 y", "ignored_args": ["known_as_of"]}"#;
+    let server = Server::new(vec![response(200, unpaired, "")]);
+    let failure = server
+        .client()
+        .call::<Value>("memory.get", &asked, CallOptions::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(failure.error, Error::PastTimeNotAnswered { .. }),
+        "{}",
+        failure.error
+    );
+
     let answer =
         json!({"found": false, "verdict": "no_recorded_assertion", "coverage": {"complete": true}});
     let server = Server::new(vec![response(200, &answer, "")]);

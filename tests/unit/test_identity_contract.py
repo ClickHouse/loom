@@ -16,11 +16,13 @@ ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / "server"
 HELPER = "server.memory.app.identity"
 
-# The modules whose statements name the map: its store, the erasure steps and census,
-# the insights table list and the partition layout.
+# The modules whose statements name the map: its store, the one-time pass's repair
+# (which reads every stored join version), the erasure steps and census, the insights
+# table list and the partition layout.
 MAP_STATEMENTS = frozenset(
     {
         "server/memory/store/entity_identity.py",
+        "server/memory/store/entity_repair.py",
         "server/erasure/app/saga_steps.py",
         "server/erasure/store/census.py",
         "server/erasure/store/stamped.py",

@@ -15,6 +15,7 @@ from server.memory.domain import graph_relink as plan
 from server.memory.domain import triples_follow_rows as tfr
 from server.memory.domain.graph_relink import Candidate
 from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL, GRAPH_HOLDER_SQL
+from server.memory.store.sql import ROW_KEY, heads_sql
 
 
 @dataclass(frozen=True)
@@ -80,7 +81,7 @@ async def namespaces_from(
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
 
 
-def _past(columns: Sequence[str]) -> str:
+def past_sql(columns: Sequence[str]) -> str:
     """`columns` past `{after_0}`, `{after_1}`, ... in the tables' order, spelled as
     `a > x OR (a = x AND (...))` so the read starts at that place in the sort key."""
     cond = ""
@@ -90,29 +91,8 @@ def _past(columns: Sequence[str]) -> str:
     return cond
 
 
-# `loom.memory`'s sort key after (org, namespace).
-_ROW_KEY = "agent, user_id, session_id, memory_key"
 # What the legs read of a head.
 _HEAD = "memory_id, memory_key, agent, user_id, session_id, content_sha256"
-
-
-def _heads_sql(columns: str, found: str, kept: str) -> str:
-    """A read of `columns` of heads in two steps. The first reads, without FINAL, the
-    sort keys of the stored versions that match `found`. The second reads the heads of
-    those keys under FINAL, which merges only their granules, and keeps those that
-    match `kept` (every one when it is empty). Read by an id or a key name alone, FINAL
-    merges every head of the namespace. A key's head can carry another id than an
-    older version of that key, so a condition on ids in `found` is repeated in
-    `kept`."""
-    where = f"\n            WHERE {kept}" if kept else ""
-    return f"""
-            SELECT {columns}
-            FROM loom.memory FINAL
-            PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND ({_ROW_KEY}) IN (
-                  SELECT {_ROW_KEY} FROM loom.memory
-                  WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                    AND {found}){where}"""
 
 
 # Of the triples {among} selects, those stored only as facet edges. No row is linked
@@ -136,7 +116,7 @@ def _unlinked_sql(tables: LinkTables, keys_where: str, heads_where: str) -> str:
     fact = ", ".join(tables.fact)
     key = f"{fact}, memory_key"
     facts = ", ".join(f"k.{col}" for col in tables.fact)
-    heads = _heads_sql(_HEAD, "memory_key IN (SELECT memory_key FROM keys)", heads_where)
+    heads = heads_sql(_HEAD, "memory_key IN (SELECT memory_key FROM keys)", heads_where)
     facet = ""
     if tables is TRIPLES:
         among = f"SELECT {fact} FROM keys"
@@ -212,7 +192,7 @@ async def unlinked_page(
     inside = placed and bool(after[-1])
     if placed:
         params.update({f"after_{i}": value for i, value in enumerate(after[:-1])})
-        keys_where = f"AND ({_past(columns)})"
+        keys_where = f"AND ({past_sql(columns)})"
     if inside:
         # The rest of one key link's rows.
         same = " AND ".join(f"{col} = {{after_{i}:String}}" for i, col in enumerate(columns))
@@ -249,7 +229,7 @@ async def unlinked_of_rows(
     ids = "memory_id IN {rows:Array(UUID)}"
     found = await ch.query_all(
         f"""
-        WITH heads AS ({_heads_sql(_HEAD, ids, ids)}
+        WITH heads AS ({heads_sql(_HEAD, ids, ids)}
         )
         SELECT toString(h.memory_id) AS id, toString(h.agent) AS agent,
                h.user_id AS user_id, h.session_id AS session_id,
@@ -305,7 +285,7 @@ async def rows_linking_another_value(
               AND memory_id IN (SELECT memory_id FROM page)"""
         facet = f"AND ({facts}) NOT IN ({_FACET_ONLY_SQL.format(among=among)})"
     found = f"memory_id IN (SELECT memory_id FROM page) {written}"
-    heads = _heads_sql(_HEAD, found, f"{found} AND {GRAPH_HOLDER_SQL}")
+    heads = heads_sql(_HEAD, found, f"{found} AND {GRAPH_HOLDER_SQL}")
     rows = await ch.query_all(
         f"""
         WITH page AS (
@@ -369,7 +349,7 @@ async def retired_page(
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
     where = written = ""
     if len(after) == len(columns):
-        where = f"AND ({_past(columns)})"
+        where = f"AND ({past_sql(columns)})"
         params.update({f"after_{i}": value for i, value in enumerate(after)})
     if since is not None:
         # A retirement carries `updated_at` forward. A duplicate's stamps `invalid_at`,
@@ -384,11 +364,11 @@ async def retired_page(
           {written}"""
     keys = await ch.query_all(
         f"""
-        SELECT DISTINCT {_ROW_KEY}
+        SELECT DISTINCT {ROW_KEY}
         FROM loom.memory
         WHERE org = {{org:String}} AND namespace = {{ns:String}} {where}
           AND {retired}
-        ORDER BY {_ROW_KEY}
+        ORDER BY {ROW_KEY}
         LIMIT {{limit:UInt32}}
         SETTINGS select_sequential_consistency = 1
         """,
@@ -402,9 +382,9 @@ async def retired_page(
         SELECT toString(memory_id) AS id, superseded_by
         FROM loom.memory FINAL
         PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND ({_ROW_KEY}) IN {{keys:Array(Tuple(String, String, String, String))}}
+          AND ({ROW_KEY}) IN {{keys:Array(Tuple(String, String, String, String))}}
         WHERE {retired}
-        ORDER BY {_ROW_KEY}
+        ORDER BY {ROW_KEY}
         SETTINGS select_sequential_consistency = 1
         """,
         params={**params, "keys": page},
@@ -442,7 +422,7 @@ async def values_of(
     """The stored value and entities of each of the rows `rows` (ids) that may hold
     graph facts, by id."""
     ids = "memory_id IN {rows:Array(UUID)}"
-    heads = _heads_sql(
+    heads = heads_sql(
         "toString(memory_id) AS id, value, entities", ids, f"{ids} AND {GRAPH_HOLDER_SQL}"
     )
     found = await ch.query_all(
@@ -541,7 +521,7 @@ def _key_links_sql(tables: LinkTables, past: str) -> str:
     `owed` reads each link's newest copy: a test over every stored copy would pass over
     a link written again without a key while an older copy has one, and the merge
     would then remove the key. `heads` finds a row by id as a read by id does
-    (`_heads_sql`). A link whose row is gone, or is stored under another user, joins
+    (`heads_sql`). A link whose row is gone, or is stored under another user, joins
     nothing and is left. An id two keys hold takes the key of a row that holds the
     link's value now, else of a holder, else the least key.
 
@@ -556,7 +536,7 @@ def _key_links_sql(tables: LinkTables, past: str) -> str:
         holder = EDGE_HOLDER_SQL
         named = "AND (h.sensitivity != 'high' OR hasAll(h.entities, [l.entity_a, l.entity_b]))"
     owed = "memory_id IN (SELECT memory_id FROM owed)"
-    heads = _heads_sql(
+    heads = heads_sql(
         "memory_id, user_id, agent, session_id, memory_key, content_sha256, sensitivity,"
         f" entities, ({holder}) AS holds",
         owed,

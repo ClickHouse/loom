@@ -21,6 +21,7 @@ from server.memory.domain import triples_follow_rows as tfr
 from server.memory.domain.temporal_sql import (
     GRAPH_HOLDER_SQL,
 )
+from server.memory.store.sql import final_sql, heads_sql
 
 log = logging.getLogger(__name__)
 
@@ -52,21 +53,25 @@ _CHAIN_HOPS = 8
 REPAIR_CHAIN_HOPS = 1024
 
 
+# What a follow reads of each row along a chain.
+_CHAIN_ROW = f"""toString(memory_id) AS id, memory_key, value, agent, user_id, session_id,
+                   toString(content_sha256) AS content_sha256, valid_at, updated_at,
+                   status, superseded_by, tombstoned_at, {GRAPH_HOLDER_SQL} AS holds_facts"""
+
+
 async def _rows_along_chains(
-    input: Any, ids: list[str], *, ch: Any, hops: int = _CHAIN_HOPS
+    input: Any, ids: list[str], *, ch: Any, hops: int = _CHAIN_HOPS, two_step: bool = False
 ) -> dict[str, dict[str, Any]]:
     """The rows `ids` name, and those their `superseded_by` chains lead to, by id. An
-    id no row answers (erased) maps to `{}`: it states nothing."""
+    id no row answers (erased) maps to `{}`: it states nothing. `two_step` reads the
+    rows in two steps by sort key (`heads_sql`), as the relink pass does; a write reads
+    them in one."""
+    ided = "memory_id IN {ids:Array(UUID)}"
+    read = heads_sql(_CHAIN_ROW, ided, ided) if two_step else final_sql(_CHAIN_ROW, ided)
     by_id: dict[str, dict[str, Any]] = {}
     for _ in range(hops + 1):
         rows = await ch.query_all(
-            f"""
-            SELECT toString(memory_id) AS id, memory_key, value, agent, user_id, session_id,
-                   toString(content_sha256) AS content_sha256, valid_at, updated_at,
-                   status, superseded_by, tombstoned_at, {GRAPH_HOLDER_SQL} AS holds_facts
-            FROM loom.memory FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND memory_id IN {{ids:Array(UUID)}}
+            f"""{read}
             SETTINGS select_sequential_consistency = 1, apply_mutations_on_fly = 1
             """,
             params={"org": input.org, "ns": input.namespace, "ids": ids},
@@ -166,12 +171,14 @@ async def kept_links(
 ) -> list[tfr.RowLink]:
     """The links `follow_row_supersessions` writes for the triples the winners of
     `pairs` keep (`FollowPlan.links`), planned and merged as it plans and merges them,
-    for a caller that writes links and closes nothing."""
+    for a caller that writes links and closes nothing: the relink pass, which reads the
+    rows in two steps by sort key."""
     canonical_pairs = [(_canonical_id(lo), _canonical_id(wi)) for lo, wi in pairs]
     followed = [(lo, wi) for lo, wi in canonical_pairs if lo and wi]
     plans: list[tfr.FollowPlan] = []
     for i in range(0, len(followed), _FOLLOW_CHUNK):
-        plan, _unread = await _plan_chunk(input, followed[i : i + _FOLLOW_CHUNK], ch=ch, hops=hops)
+        chunk = followed[i : i + _FOLLOW_CHUNK]
+        plan, _unread = await _plan_chunk(input, chunk, ch=ch, hops=hops, two_step=True)
         plans.append(plan)
     return tfr.merge_plans(plans).links
 
@@ -186,14 +193,19 @@ class _Held(NamedTuple):
 
 
 async def _plan_chunk(
-    input: Any, pairs: list[tuple[str, str]], *, ch: Any, hops: int = _CHAIN_HOPS
+    input: Any,
+    pairs: list[tuple[str, str]],
+    *,
+    ch: Any,
+    hops: int = _CHAIN_HOPS,
+    two_step: bool = False,
 ) -> tuple[tfr.FollowPlan, list[tuple[str, str]]]:
     """The `FollowPlan` for `pairs`, and the pairs whose chain could not be read to
     its end: one SELECT per chain link for the rows, one for the rows' links, one
     for the candidate open triples (bounded to the namespace and to the triples
     the rows link or whose subject and object both occur in the pair texts)."""
     ids = sorted({i for pair in pairs for i in pair})
-    by_id = await _rows_along_chains(input, ids, ch=ch, hops=hops)
+    by_id = await _rows_along_chains(input, ids, ch=ch, hops=hops, two_step=two_step)
     held: list[_Held] = []
     unread: list[tuple[str, str]] = []
     for loser_id, winner_id in pairs:

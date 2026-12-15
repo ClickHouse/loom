@@ -63,6 +63,7 @@ import {
   useSharedCollections,
   withTwinNames,
 } from "../lib/collectionPlaces";
+import { docsText } from "../lib/docsText";
 
 const RESTRICTED_DOCS =
   "https://github.com/ClickHouse/loom/blob/main/docs/guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted";
@@ -113,7 +114,7 @@ const CREDENTIAL_OPTIONS = [
   {
     value: "personal",
     label: "My coding agent (acts as you)",
-    hint: "For your own Claude Code or Codex, on any machine. Its sessions count as yours, as when you sign in.",
+    hint: docsText("ui.review.tokens_hint"),
   },
   { value: "standard", label: "Standard token", hint: "For a script, a CI job or a shared bot: it writes as itself." },
   {

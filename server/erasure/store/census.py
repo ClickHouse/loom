@@ -34,6 +34,7 @@ from server.erasure.store.predicates import (
     DECISION_PERSON,
     DOCUMENT_PERSON,
     DRAFT_PERSON,
+    EDGE_NS_EQ,
     HOOK_CALLER_UP_TO,
     LABEL_ACTOR,
     MISS_ASKER,
@@ -51,6 +52,7 @@ from server.erasure.store.predicates import (
     USER_CHUNKS,
     USER_COMMUNITY_ROWS,
     USER_CONFLICT_RECORD_IDS,
+    USER_DOC_EDGES,
     USER_GRAPH_KEYS,
     USER_LIVE_SEARCH_NAMESPACES,
     USER_MEMORY_KEYS,
@@ -608,6 +610,16 @@ _CENSUS: tuple[Substrate, ...] = (
         "run_ledger.delete",
         session_step="run_ledger.delete",
     ),
+    # The commits and pull requests a run produced: in the user scope those of the runs
+    # filed under the user id or whose person the user is, recorded up to the second the
+    # erasure was recorded in.
+    Substrate(
+        "loom.code_run_links",
+        RUN_ROW_CALLER_UP_TO,
+        "run_ledger.delete",
+        "run_ledger.delete",
+        session_step="run_ledger.delete",
+    ),
     Substrate("loom.operator_edges", None, "curation.tombstone", None),
     Substrate("loom.conflict_allowlist", None, "curation.tombstone", None),
     Substrate("loom.memory_categories", None, "curation.tombstone", None),
@@ -649,6 +661,18 @@ _CENSUS: tuple[Substrate, ...] = (
         "documents.tombstone",
     ),
     Substrate("loom.document_blobs", None, "documents.tombstone", None),
+    # Lineage edges of mined decisions: quotes are document text. Every row of the scope
+    # counts. In the user scope the edges holding text of the user's documents count:
+    # every edge is the extractor's (`user_id` '-'), so the user is found by
+    # `doc_user_id` or through the documents; the scrub step stamps them
+    # `cause = 'erasure'` with no text, and leaves the decision rows as they are.
+    Substrate(
+        "loom.decision_sources",
+        user_pred=USER_DOC_EDGES,
+        ns_step="decision_sources.delete",
+        user_step="decision_sources.scrub",
+        ns_pred=EDGE_NS_EQ,
+    ),
     # What Loom derives from a document's text: its sections, frontmatter properties and
     # anchor warnings, and one row per anchor with the declaration as written. A user's
     # keys go whole, so every version counts.
@@ -866,6 +890,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # A namespace's document rules: a repository id, switches and the setters' names; no
     # document text. Deleted with the namespace; a user erasure blanks the user's names.
     "living_documents.delete": ("loom.document_rules",),
+    # A matter name and admin subjects; a hold released before its namespace's erasure is
+    # scrubbed to its number and its older versions deleted; an active hold outlives the
+    # erasure by design, is marked erased_at and is written scrubbed when it is released.
+    "legal_holds.release_erased": ("loom.legal_holds",),
     # The org's other cache: its cached query vectors (never their text), deleted
     # org-wide beside the replay bodies at both scopes but not counted, since any
     # search in the org refills them between the step and the census.

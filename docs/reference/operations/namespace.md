@@ -761,6 +761,7 @@ List what waits for a person's decision in one namespace, by kind.
 | `limit` | `int` | `10` | At most this many items or entries of each listed kind. |
 | `kinds` | `list[str] \| None` | `None` | The kinds whose items or entries are listed, by name: every kind when omitted, none for an empty list. |
 | `upstream_key` | `str \| None` | `None` | With `kinds` set to `["upstream_changed"]` only, lists the entries of the rows resting on this upstream key, each with the whole count of the key's notes. |
+| `count_only` | `bool` | `False` | Count the kinds `kinds` names (every kind when omitted) and list none, as a badge asks: the answer leaves out every other kind, and reads no item, entry or served read (`served_total` 0). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

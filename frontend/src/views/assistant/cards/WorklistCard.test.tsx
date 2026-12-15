@@ -1224,6 +1224,36 @@ describe("Assistant: the worklist card", () => {
     expect(await axeViolations(card)).toEqual([]);
   });
 
+  // Fails if a document draft opens anywhere but its review over its document in the Library.
+  it("opens a document draft in the Library's review", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("document_draft", 1, { settle_op: "knowledge.draft_decide", listing_role: "writer" }),
+      ],
+      entries: [
+        entry({
+          kind: "document_draft",
+          target_kind: "document",
+          target_key: "runbooks/deploy.md",
+          agent: "-",
+          ref: "d1",
+          revision: 4,
+          state: "open",
+          label: "runbooks/deploy.md",
+        }),
+      ],
+    });
+    const [row] = rowsOf(card, "Document drafts");
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Review the draft of runbooks/deploy.md in the Library" }),
+    );
+    expect(navigate).toHaveBeenLastCalledWith("knowledge", { query: { doc: "runbooks/deploy.md", draft: "d1" } });
+  });
+
   // Fails when the row leaves out the revision an admin decides, or words a draft as
   // anything but the Skills page does.
   it("names a skill draft by its skill and revision", async () => {

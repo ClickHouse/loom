@@ -942,15 +942,17 @@ kind the open [problem reports](../architecture/knowledge-reports.md)
 ([below](#reports-in-the-worklist)), the `curator_draft` kind the answers the curator
 drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
 `skill_draft` kind the skill drafts that wait for an admin
-([below](#skill-drafts-in-the-worklist)), the `suite_draft` kind the regression suites
-whose draft cases wait for an admin ([below](#suite-drafts-in-the-worklist)), and the
-`correction` kind the
+([below](#skill-drafts-in-the-worklist)), the `document_draft` kind the agents' document
+drafts that wait for a person ([below](#document-drafts-in-the-worklist)), the
+`suite_draft` kind the regression suites whose draft cases wait for an admin
+([below](#suite-drafts-in-the-worklist)), and the `correction` kind the
 [corrections](../architecture/corrections.md) that stopped or whose change plan waits
 for review ([below](#corrections-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 changed evidence, changed upstreams, stale document sections, reports, stale
 verifications, reviews,
-proposals, drafted answers, skill drafts, suite drafts, then corrections, so
+proposals, drafted answers, skill drafts, document drafts, suite drafts, then
+corrections, so
 what is served wrong comes first, then what waits unserved. The
 conflict and proposal totals are the two counts of the Review queue badge. A kind carries
 its whole count (`total`), `truncated` when it holds more than `limit` lists (10 per kind
@@ -966,9 +968,12 @@ dashboard, the Ask AI panel's starter "What waits for a decision here?" shows th
 as its [Worklist card](dashboard.md#ask-ai).
 
 `kinds` chooses which kinds are listed: omitted, the rows of every kind; an empty list,
-none; otherwise the kinds it names (at most 20 names). Every kind is counted either way,
-so `kinds: []` answers the totals alone. A name the server does not know is skipped and
-returned in `unknown_kinds`.
+none; otherwise the kinds it names (at most 20 names). Without `count_only`, every kind
+is counted either way, so `kinds: []` answers the totals alone. A name the server does
+not know is skipped and returned in `unknown_kinds`. `count_only: true` counts only the
+kinds `kinds` names and lists none, as a badge asks: the answer leaves out every other
+kind, and no item, entry or served read is read (`served_total` 0). The Review queue
+badge counts document drafts this way.
 
 Memory rows are in `items`. A waiting thing that is not a memory row is in `entries`: an
 entry names its kind, what it points at (`target_kind`, `target_key`, `agent`), the id
@@ -984,8 +989,8 @@ read failed is named there with `cause: unavailable` and the error's `code`, the
 response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
-`skill_draft` and `correction`, which are listed to a writer, and `report`,
-`curator_draft` and `suite_draft`, which are listed to an admin.
+`skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
+`report`, `curator_draft` and `suite_draft`, which are listed to an admin.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit
 and read scope (two under the Postgres memory authority, where a call that waited for
@@ -1138,18 +1143,21 @@ it is deleted, or when an admin dismisses the corrections with
 The `evidence_changed` kind lists the served facts of the namespace whose source document
 changed or is gone. The rule that finds them is the one
 [the curator](../architecture/curator.md) lists its stale facts with: the worklist reads
-that rule's answer and compares nothing itself. The rule judges two kinds of fact. A fact
-graded `cited` is listed when a shared document it cites holds another title or text than
-the fact cited, or was deleted. A definition taken from a shared document (its
+that rule's answer and compares nothing itself. The rule judges three kinds of fact. A
+fact graded `cited` is listed when a shared document it cites holds another title or text
+than the fact cited, or was deleted. A definition taken from a shared document (its
 `source_resource_id` is the document's address) is listed when the document was written
-or deleted after the definition was. A fact filed under one user or one session is not
+or deleted after the definition was. A decision mined from a document is listed when its
+[lineage edge](../architecture/decision-lineage.md) is `kept`: the document was gone and
+the decision stays, frozen. A fact filed under one user or one session is not
 judged by the rule, so it is never listed, and neither is a fact that cites the revision
 its document still serves.
 
 Each one is an item, as under every kind of memory rows, ordered by its key's served
 reads. Its `state` says what happened to the document: `source_changed` (the document
 holds another title or text than the fact cited or, for a definition, was written after
-it) or `source_gone` (the namespace holds no live document at that address). An item
+it) or `source_gone` (the namespace holds no live document at that address or, for a
+mined decision, its document is gone). An item
 names no document: no address, title, revision or hash. A fact that is also conflicted is
 one item under each of the two kinds, and `state` is on this kind's item alone.
 
@@ -1243,7 +1251,12 @@ names no commit, author, path or name of the code; `knowledge.get` serves those 
 caller who reads the repository. A copy of a source that is withheld is neither listed
 nor counted. The count stops at 1,000 and is then `capped`. A writer settles a section
 by fixing the text where it is owned, or by confirming the mark with
-`knowledge.update_metadata` after reading the change.
+`knowledge.update_metadata` after reading the change. To a writer of the namespace, an
+entry also carries `open_drafts`: the document's drafts that wait for review, each with
+the sections publishing it clears, which the writer leaves to the draft
+([reviewing drafts](./living-documents.md#reviewing-drafts)). It is null to a viewer and
+when the drafts could not be read, which the answer's `degraded` names as
+`open_drafts_unread`.
 
 #### Reports in the worklist
 
@@ -1323,6 +1336,24 @@ A draft leaves the kind when an admin publishes or rejects it (`settle_op: skill
 `settle_role: admin`) or the skill is deleted. A save over a published or a rejected
 revision is a new draft, listed with its own save time. The draft of an archived skill is
 listed like any other.
+
+#### Document drafts in the worklist
+
+The `document_draft` kind lists the agents' drafts of the namespace's documents that wait
+for a person ([agent drafts](./living-documents.md#reviewing-drafts)): open drafts that
+no later publish outdated. It is listed to a writer of the namespace
+(`listing_role: writer`), the role that publishes a draft; a viewer gets the kind in
+`not_listed` with `cause: role`. Each one is an entry: `target_kind` is `document`,
+`target_key` and `label` the document's address, `ref` the draft's id, which
+`knowledge.draft_decide` takes, `revision` the revision the draft builds on, `state`
+`open`, `agent` `-` and `waiting_since` when the draft was made. The entries are ordered
+by that time, oldest first. An entry carries no author, change note or text, which
+`knowledge.get` with `draft_id` serves. A draft of a copy of a source that is withheld
+is neither listed nor counted. `total` is exact.
+
+A draft leaves the kind when a person publishes or rejects it (`settle_op:
+knowledge.draft_decide`, `settle_role: writer`), or when a publish of the document
+outdates it.
 
 #### Suite drafts in the worklist
 

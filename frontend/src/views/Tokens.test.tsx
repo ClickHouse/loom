@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../tes
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CodeRepoSummary, MyNamespaceEntry, TokenEntry, TokenCreated, WhoAmI } from "../api";
+import { docsText } from "../lib/docsText";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { invalidateShared } from "../lib/sharedReads";
@@ -1153,6 +1154,8 @@ describe("the token form", () => {
     expect(types.map((r) => r.getAttribute("aria-checked"))).toEqual(["false", "false", "false", "false"]);
     expect(screen.getByText("Pick what this token is for.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+    // The option says its writes are an agent's for document review (FR-46, FR-47).
+    expect(screen.getByText(docsText("ui.review.tokens_hint"))).toBeInTheDocument();
     await userEvent.click(screen.getByRole("radio", { name: "My coding agent (acts as you)" }));
     expect(screen.queryByText("Pick what this token is for.")).toBeNull();
     // A "My coding agent" token keeps both reach choices and sends no capture origin.

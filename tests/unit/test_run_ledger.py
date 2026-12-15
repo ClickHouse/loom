@@ -21,7 +21,15 @@ from pydantic import ValidationError
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import NotFoundError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
-from server.tasks.api.models_run import RunBeginInput, RunCompleteInput, RunGetInput, RunListInput
+from server.tasks.api.models_run import (
+    RunBeginInput,
+    RunCode,
+    RunCommit,
+    RunCompleteInput,
+    RunGetInput,
+    RunListInput,
+    RunPending,
+)
 from server.tasks.store import runs as runs_store
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
@@ -103,9 +111,14 @@ def env(monkeypatch):
     async def no_decisions(*_: Any, **__: Any) -> dict[str, Any]:
         return {}
 
+    async def no_code(*_: Any, **__: Any) -> RunCode:
+        return RunCode()
+
     monkeypatch.setattr(memory_repo, "record_usage_event", record)
-    # run.get's decisions come from the memory plane's own client.
+    # run.get's decisions come from the memory plane's own client, its commits from the
+    # code plane's.
     monkeypatch.setattr(run_progress, "decisions_for_runs", no_decisions)
+    monkeypatch.setattr(run_progress.run_links, "for_run", no_code)
     monkeypatch.setattr(h, "_now", lambda: datetime(2026, 9, 11, 12, 0, 42, 500000))
     with patch.object(h, "get_client", return_value=fake):
         yield fake, events, h
@@ -1171,6 +1184,44 @@ def test_intents_that_could_not_be_read_never_read_as_expired(env, monkeypatch, 
     out = _get_with(env, _run_row(started_at=started), cost=0.0)
     assert out.intents == [] and out.intents_expired is False
     assert noted == [("run_get", f"{unread}_failed")]
+
+
+def test_get_answers_the_runs_commits_from_the_repository_its_state_names(env, monkeypatch) -> None:
+    from server.tasks.app import run_progress
+
+    asked: list[tuple[str, ...]] = []
+
+    async def for_run(org: str, ns: str, run_id: str, repo_id: str) -> RunCode:
+        asked.append((org, ns, run_id, repo_id))
+        return RunCode(
+            commits=[RunCommit(sha="a" * 40, repo_id="abc1234567", state="pending")],
+            pending=[RunPending(sha="a" * 40, repo_id="abc1234567", cause="not_merged")],
+        )
+
+    async def state(ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any]:
+        return {"actor": "human:ana@x.io", "repo_id": "abc1234567"}
+
+    monkeypatch.setattr(run_progress.run_links, "for_run", for_run)
+    monkeypatch.setattr(run_progress.state_store, "fetch_state", state)
+    out = _get_with(env, _run_row(), cost=0.0)
+    assert asked == [("o", "n", "r1", "abc1234567")]
+    assert [c.sha for c in out.code.commits] == ["a" * 40]
+    assert out.code.pending[0].cause == "not_merged"
+
+
+def test_a_failed_code_read_answers_empty_and_says_so(env, monkeypatch) -> None:
+    from server.observability import degradations
+    from server.tasks.app import run_progress
+
+    async def failing(*_: Any, **__: Any) -> RunCode:
+        raise RuntimeError("links unreadable")
+
+    monkeypatch.setattr(run_progress.run_links, "for_run", failing)
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda p, e, r="": noted.append((p, e)))
+    out = _get_with(env, _run_row(), cost=0.0)
+    assert out.found and out.code == RunCode()
+    assert noted == [("run_get", "code_failed")]
 
 
 def test_get_missing_run(env) -> None:

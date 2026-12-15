@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { publishSiteDiscovery } from "./site-discovery.mjs";
+import { englishSectionRoutes, routesMissingFromSitemap } from "./sitemap-sections.mjs";
 
 const output = new URL("../.vercel/output/", import.meta.url);
 const docs = new URL("../", import.meta.url);
@@ -60,12 +61,20 @@ const aliasRedirects = [...publicPages].map(([path, destination]) => ({
   status: 308,
   headers: { Location: path },
 }));
-const translationRedirects = publishSiteDiscovery(new URL("static/", output), {
+const staticRoot = new URL("static/", output);
+const translationRedirects = publishSiteDiscovery(staticRoot, {
   root: [...publicPages.keys()],
   aliases: [...publicPages.values()],
   homeLocales,
   productDates,
 });
+const sectionRoutes = englishSectionRoutes(fileURLToPath(docs));
+for (const name of ["docs/sitemap.xml", "sitemap.xml"]) {
+  const missing = routesMissingFromSitemap(readFileSync(new URL(name, staticRoot), "utf8"), sectionRoutes);
+  if (missing.length > 0) {
+    throw new Error(`${name} is missing English docs pages, or their lastmod: ${missing.join(", ")}`);
+  }
+}
 const publicPaths = new Set(siteRoutes.map(({ src }) => src));
 config.routes = [
   ...agentIndexRedirects,
@@ -78,7 +87,6 @@ config.routes = [
 config.crons = [...(config.crons ?? []), { path: snapshotPath, schedule: "30 2 * * *" }];
 copyFileSync(new URL("../llms-install.md", docs), new URL("static/docs/llms-install.md", output));
 
-const staticRoot = new URL("static/", output);
 const staticNames = readdirSync(staticRoot, { recursive: true }).map(String);
 const fullLlms = staticNames.filter((name) => name.endsWith("llms-full.txt"));
 const indexLlms = staticNames.filter((name) => /(^|\/)llms\.txt$/.test(name));

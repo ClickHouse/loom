@@ -671,6 +671,27 @@ test("personal token notice adds record_sessions and shows again", (t) => {
   assert.equal(run({ notices: plain, systemMessage: true }).notice, "");
 });
 
+const RULES_NOTE =
+  "This session's Loom token writes as a person (dana@example.com): document protection and " +
+  "Agent drafts in team do not hold its writes. Use a coding-agent token (Settings › Tokens) so they apply.";
+
+test("document rules note: a person's token is told once where review would not hold its writes", (t) => {
+  const notices = (body) => namespaceNotices(namespaceStateFrom(body), { namespace: "team" });
+  const owner = { found: true, own: true, document_rules_note: RULES_NOTE };
+  const [notice] = notices(owner);
+  assert.deepEqual(notice, { priority: 2, key: "document-rules", once: true, text: `Loom: ${RULES_NOTE}` });
+  const run = composer(dirs(t));
+  assert.equal(run({ notices: [notice], systemMessage: true }).notice, `Loom: ${RULES_NOTE}`);
+  assert.equal(run({ notices: [notice], systemMessage: true }).notice, "");
+  // No sentence served (an agent's token, no rules, an older server): no notice.
+  for (const body of [
+    { found: true, own: true, document_rules_note: "" },
+    { found: true, own: true },
+  ]) {
+    assert.deepEqual(notices(body), [], JSON.stringify(body));
+  }
+});
+
 const SHARED_RECORDING = {
   found: true,
   conversation_logging_enabled: true,
@@ -774,6 +795,7 @@ test("no notice without own: an older server answers neither ownership field", (
     ownWithPersonalToken: false,
     setAt: 0,
     neverSet: false,
+    documentRulesNote: "",
   });
   for (const recordSessions of [false, true]) {
     for (const on of [false, true]) {

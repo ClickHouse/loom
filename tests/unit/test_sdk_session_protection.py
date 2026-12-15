@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 import httpx
+import loom.transport
 import pytest
 from loom.agent import Agent
 from loom.datapack import Datapack
@@ -446,18 +447,119 @@ async def test_nonobject_error_is_refused_before_error_conversion(
         await transport.close()
 
 
+def test_a_text_block_with_an_unpaired_surrogate_is_read(family: SessionProtection) -> None:
+    """Half of a surrogate pair is a character of a text block like any other: a block
+    that holds one and no object is plain text, and the capsule stays clean."""
+    answer = {"content": [{"type": "text", "text": "x \ud800"}]}
+    assert family.observe(answer) is answer
+    assert not family.protected
+
+
 @pytest.mark.asyncio
-async def test_bound_json_route_is_decoded_once(family: SessionProtection) -> None:
+async def test_an_error_body_led_by_a_byte_order_mark_is_withheld(
+    family: SessionProtection,
+) -> None:
+    """An error answer is checked as any other: one whose bytes start with a byte order
+    mark is withheld before it becomes an error, and the capsule is protected."""
+    transport = Transport("http://inert.invalid", session_protection=family, pacing=False)
+    transport._client._transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            500,
+            content=b'\xef\xbb\xbf{"detail":{"code":"INTERNAL_ERROR","message":"example"}}',
+            headers={"content-type": "application/json"},
+        )
+    )
+    try:
+        with pytest.raises(SessionProtectionUnavailable):
+            await transport.post("/v1/code.repos", {})
+        assert family.protected
+    finally:
+        await transport.close()
+
+
+def _bound(family: SessionProtection, content: bytes) -> Transport:
+    transport = Transport("http://inert.invalid", session_protection=family, pacing=False)
+    transport._client._transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200, content=content, headers={"content-type": "application/json"}
+        )
+    )
+    return transport
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content",
+    [b'{"note": "private', b'{"note": "private \xff"}'],
+    ids=["not-json", "not-utf8"],
+)
+async def test_the_refusal_of_a_body_that_failed_to_decode_carries_no_parser_error(
+    family: SessionProtection, content: bytes
+) -> None:
+    """A parser's error holds the text or the bytes it was given. The refusal for a body
+    that failed to decode has no cause and no context, and the capsule is protected."""
+    transport = _bound(family, content)
+    try:
+        with pytest.raises(SessionProtectionUnavailable) as refused:
+            await transport.post("/v1/knowledge.get", {})
+        assert refused.value.__context__ is None and refused.value.__cause__ is None
+        assert family.protected
+    finally:
+        await transport.close()
+
+
+@pytest.mark.asyncio
+async def test_objects_nested_512_deep_are_read_and_513_withheld(tmp_path: Path) -> None:
+    """The depth bound counts objects as it counts arrays: 512 objects inside one another
+    are read with a clean capsule, and 513 are withheld with the capsule protected."""
+
+    def objects(levels: int) -> bytes:
+        return b'{"a":' * (levels - 1) + b"{}" + b"}" * (levels - 1)
+
+    read = SessionProtection.create(base=tmp_path / "read")
+    transport = _bound(read, objects(512))
+    try:
+        assert "a" in await transport.post("/v1/knowledge.get", {})
+        assert not read.protected
+    finally:
+        await transport.close()
+    deeper = SessionProtection.create(base=tmp_path / "deeper")
+    transport = _bound(deeper, objects(513))
+    try:
+        with pytest.raises(SessionProtectionUnavailable):
+            await transport.post("/v1/knowledge.get", {})
+        assert deeper.protected
+    finally:
+        await transport.close()
+
+
+@pytest.mark.asyncio
+async def test_a_key_written_twice_is_read_by_its_last_value(family: SessionProtection) -> None:
+    """The depth is counted in the decoded answer, where a key written twice holds its
+    last value: a first value nested past the bound does not withhold the answer."""
+    transport = _bound(family, b'{"a":' + b"[" * 512 + b"]" * 512 + b',"a":0}')
+    try:
+        assert await transport.post("/v1/knowledge.get", {}) == {"a": 0}
+        assert not family.protected
+    finally:
+        await transport.close()
+
+
+@pytest.mark.asyncio
+async def test_bound_json_route_is_decoded_once(
+    family: SessionProtection, monkeypatch: pytest.MonkeyPatch
+) -> None:
     decoded = []
+    decode_answer = loom.transport.decode_answer
 
-    class Response(httpx.Response):
-        def json(self, **kwargs):
-            decoded.append(1)
-            return super().json(**kwargs)
+    def counted(raw: bytes | str) -> object:
+        decoded.append(1)
+        return decode_answer(raw)
 
+    monkeypatch.setattr(loom.transport, "decode_answer", counted)
     transport = Transport("http://inert.invalid", session_protection=family)
     transport._client._transport = httpx.MockTransport(
-        lambda request: Response(200, json={"found": False})
+        lambda request: httpx.Response(200, json={"found": False})
     )
     try:
         assert await transport.request_json("GET", "/v1/example") == {"found": False}

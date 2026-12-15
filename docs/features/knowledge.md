@@ -1914,10 +1914,21 @@ the `crawl` credential mode it also refuses `false` named alone (`BAD_CONFIG`): 
 switch changes nothing there, and an update of such a source registers it again.
 
 Nobody has to confirm a row: an unpinned extracted row is served as it is, and a later
-write of the document revises or retires the extractor's own rows. A pinned or attested
-row, or one with a recorded outcome, is never rewritten: it is tagged `source-changed`
-and counted `flagged_pinned`, and `loom decisions extract` without `--apply` prints the
-body a maintainer may record instead.
+write of the document revises or retires the extractor's own rows. A frozen row (pinned,
+attested, edited since it was mined, restored by a person, or with a recorded outcome:
+[the frozen rule](../architecture/decision-lineage.md#the-frozen-rule)) is never
+rewritten: it is tagged `source-changed` and counted `flagged_pinned`, and
+`loom decisions extract` without `--apply` prints the body a maintainer may record
+instead.
+
+Each mined decision records the document it was mined from in a lineage edge: the
+section, the quotes that ground it and the document's revision
+([decision lineage](../architecture/decision-lineage.md)). A mining turn reads the rows it
+mined from a document through those edges, and the `decision_cascade` worker writes the
+edge of a decision that has none, such as one an older build mined. A frozen decision
+that worker finds with its document gone gets a `kept` edge and reads "source gone":
+`use_guidance` answers `freshness.source: missing` for it, and `curator.status` and the
+worklist's `evidence_changed` kind list it `source_gone`.
 
 The model calls bill the source's namespace (operation `worker.knowledge_source_sync`
 in `loom.agent_events`). Before each document the pass reads the namespace's spend: one
@@ -1970,7 +1981,7 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `pending_extract`        | Documents whose stored revision is not yet mined for decisions, as of the last pass.                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `last_extracted_at`      | When the last mining turn ended.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `extracted`              | Documents that turn mined, each with or without a decision.                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `flagged_pinned`         | Decision rows it tagged `source-changed` rather than rewriting them: pinned, attested, or with a recorded outcome.                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `flagged_pinned`         | Decision rows it tagged `source-changed` rather than rewriting them: frozen (pinned, attested, edited, restored) or with a recorded outcome.                                                                                                                                                                                                                                                                                                                                                                                   |
 | `unextracted`            | Documents it gave up on: three failed tries, or too large for a pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `extract_error`          | Why an extraction failed in the last mining turn (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), or why documents wait (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `held:<code>`, `pass_bound`).                                                                                                                                                                                                                                                                          |
 
@@ -4430,6 +4441,36 @@ document that moved the first time answers `not_found`. Under the Postgres autho
 the two writes is its own commit. The ordering and what a cut-off move leaves are in
 [failure and recovery](../architecture/failure-and-recovery.md#knowledge-move).
 
+### Documents under legal hold
+
+A namespace admin can keep documents from being deleted or moved while a matter is open
+([legal holds](./memory/retention-and-erasure.md#legal-holds)). While a hold covers a
+document:
+
+- `knowledge.delete`, `knowledge.bulk_delete`, `knowledge.move` and
+  `knowledge.source.exclude` answer 423 `LEGAL_HOLD`. A bulk delete or a move with any
+  held document writes nothing, and `detail.held` names every held address of the call,
+  so the caller can leave them out and send the rest again.
+- `knowledge.add`, `knowledge.upsert`, `knowledge.bulk_add`,
+  `knowledge.update_metadata` and `knowledge.ingest` answer 423 when they would drop the
+  document's `source:<name>` tag, which the hold covers it by. Keep the tag in the write.
+  An ingest job whose publish would drop it fails with `error_code` `legal_hold`. A
+  `knowledge.move` whose copy would replace a held deleted document at the same address
+  in the destination without that document's `source:<name>` tags answers 423 too, and
+  its message names the deleted document and the destination, as `detail.namespace` does.
+- A sync leaves a held document that is gone from its source as it is, and a removed
+  source's retirement skips held documents.
+- An interrupted `knowledge.restore` of a held document stays restored.
+
+When the holds can't be read, these calls answer 503 `HOLDS_UNREADABLE` and change
+nothing. A namespace admin's refusal names the holds; anyone else's says a namespace admin
+preserves the document.
+
+A move checks again under each document's claims. A hold placed while it runs, or holds
+it can't read then, refuses that document alone: the call answers 423 or 503 for it, its
+words count what moved, and every other document it moved stays moved, named in
+`detail.moved`.
+
 ## Collection document counts
 
 The Library's collection tree shows how many live documents each collection holds
@@ -4509,6 +4550,7 @@ last change, an upload's for 7 days after it expires. A failed job names why in
 | `too_large`             | the original is over the extractor's `max_bytes`, or it cut more chunks than `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS`                         |
 | `revision_conflict`     | the live revision is not `expected_revision`, or a later write of the source landed after this ingest began to publish                  |
 | `checks_required`       | a [required regression suite](regression-suites.md#a-document) holds the text; `error_message` names the hash to record results for     |
+| `legal_hold`            | the publish would drop a `source:<name>` tag of a [held document](#documents-under-legal-hold); keep the tag                            |
 | `original_gone`         | the upload's bytes are no longer stored                                                                                                 |
 | `retries_exhausted`     | the extractor, a provider or a store failed `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` times (`retrying` before)                              |
 | `invalid_artifact`      | the extractor answered with an artifact that breaks the contract                                                                        |

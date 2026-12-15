@@ -476,12 +476,12 @@ async def _gc_run(
 def _cmd_erasure_re_verify(args: argparse.Namespace) -> int:
     """Re-verify the sagas the ledger holds as `failed`, or with `--completed-since`
     instead the `completed` ones verified since then: the orphan row links, the event
-    refs, the rows of the history of shared copies and the parse records, anchors and
-    marks of documents a rollout left (rules 14, 158, 202, 247 and 253 of
-    docs/architecture/rolling-upgrades.md) and the read receipts that landed after their
-    census (docs/architecture/read-receipts.md). With `--purge`, the completed sagas an
-    older build may have tombstoned: the rows each one's scope holds stamped at or before
-    its census (rule 249).
+    refs, the rows of the history of shared copies, the parse records, anchors and
+    marks of documents and the lineage edges of mined decisions a rollout left (rules
+    14, 158, 202, 247, 253 and 296 of docs/architecture/rolling-upgrades.md) and the read
+    receipts that landed after their census (docs/architecture/read-receipts.md). With
+    `--purge`, the completed sagas an older build may have tombstoned: the rows each one's
+    scope holds stamped at or before its census (rule 249).
 
     Read-only by default: for every such saga, print the last step-named
     reason and a fresh residue census over its scope. `--resume` re-runs each
@@ -581,14 +581,14 @@ async def _spellings_or_none(
 
 async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool) -> int:
     """A completed saga gets no second run: everything in its scope may have been written
-    after it finished. Four things are counted (and with `resume`, deleted): the row links
+    after it finished. Five things are counted (and with `resume`, deleted): the row links
     an older build's erasure did not know, whose memory has no live row and no row written
-    since the census, the read receipts that landed after the census, and the rows of the
+    since the census, the read receipts that landed after the census, the rows of the
     history of shared copies and the parse records, anchors, marks and drafts of documents
-    written before the census, and for a user the documents that name them as their
-    publisher, protector or hidden-passage reviewer since before it (`PERSON_COLUMNS`),
-    which an older build's erasure did not know either. 1 while any are left or a user
-    saga's directory cannot be read, else 0."""
+    written before the census, the lineage edges written before it, and for a user the
+    documents that name them as their publisher, protector or hidden-passage reviewer
+    since before it (`PERSON_COLUMNS`), which an older build's erasure did not know either.
+    1 while any are left or a user saga's directory cannot be read, else 0."""
     from server.erasure.app.saga_steps import erased_scope
     from server.erasure.store import mutations as erasure_mutations
 
@@ -624,7 +624,8 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
                 ch, row, scope_type, scope, spellings, cut, resume=resume
             )
             people = await _document_people_left(ch, row, scope_type, spellings, cut, resume=resume)
-    return 1 if links or receipts or history or living or drafts or people else 0
+            lineage = await _decision_sources_left(ch, row, scope_type, scope, cut, resume=resume)
+    return 1 if links or receipts or history or living or drafts or people or lineage else 0
 
 
 async def _living_documents_left(
@@ -677,6 +678,50 @@ async def _living_documents_left(
         f"    parse records, anchors, marks and links before the census: deleted {deleted};"
         f" left {left}"
     )
+    return left
+
+
+async def _decision_sources_left(
+    ch: Any,
+    row: Mapping[str, Any],
+    scope_type: str,
+    scope: str | Sequence[str],
+    cut: datetime,
+    *,
+    resume: bool,
+) -> int:
+    """The lineage edges in the saga's scope written before its census, which an erasure
+    run by a build with no step for the table leaves: counted, and with `resume` deleted
+    or stamped by the saga's own step, bounded to those versions, so an edge written
+    since keeps its own. A user's are found by the uploader the edges record, since that
+    build deleted the documents. How many are left."""
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import steps_lineage
+
+    org = str(row["org"])
+
+    async def count() -> int:
+        return await steps_lineage.count_before(org, scope_type, scope, verified_at=cut, ch=ch)
+
+    found = await count()
+    if not found or not resume:
+        print(f"    decision lineage edges before the census: {found}")
+        return found
+    if scope_type == "namespace":
+        with (
+            erasure_mutations.saga_scope(str(row["id"])),
+            erasure_mutations.step_scope("decision_sources.delete"),
+        ):
+            deleted = await steps_lineage.delete_edges_by_namespace(org, scope, before=cut, ch=ch)
+            deleted += await steps_lineage.scrub_cross_edges(org, scope, before=cut, ch=ch)
+    else:
+        with (
+            erasure_mutations.saga_scope(str(row["id"])),
+            erasure_mutations.step_scope("decision_sources.scrub"),
+        ):
+            deleted = await steps_lineage.scrub_user_edges(org, str(scope), before=cut, ch=ch)
+    left = await count()
+    print(f"    decision lineage edges before the census: deleted {deleted}; left {left}")
     return left
 
 

@@ -920,7 +920,9 @@ the documents a draft of `namespace.tune` names leave it out. `knowledge.reads` 
 address as it reports those at an address that holds nothing. `namespace.worklist` lists
 an open report about a withheld copy with no address, as for a document the namespace no
 longer holds
-([reports in the worklist](../features/namespaces-and-sharing.md#reports-in-the-worklist)).
+([reports in the worklist](../features/namespaces-and-sharing.md#reports-in-the-worklist)),
+and neither lists nor counts its stale sections or the agents' drafts of it; the weekly
+reminder and `namespace.list_mine`'s review counts leave those drafts out too.
 The rows are not changed,
 so the copies are served again once a turn ends without an error, with no upload and no
 embedding: by the next request on the process that took the worker's commit, and within

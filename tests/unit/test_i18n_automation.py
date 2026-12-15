@@ -239,6 +239,8 @@ def test_paid_runner_remains_main_only_with_finite_cumulative_default() -> None:
     update = workflow["jobs"]["update"]
     assert update["env"]["LOOM_I18N_BATCH_LANGUAGES"] == "${{ inputs.languages }}"
     assert "github.ref == 'refs/heads/main'" in update["if"]
+    # Unset runner labels skip the updater, as they skip the finalizer.
+    assert "vars.LOOM_I18N_RUNNER != ''" in update["if"]
     assert update["environment"] == "i18n"
     assert update["needs"] == "finalize"
     assert "!cancelled()" in update["if"]

@@ -1,53 +1,6 @@
 import { useMemo } from "react";
-
-interface DiffLine {
-  kind: "same" | "add" | "del";
-  text: string;
-}
-
-function diffLines(a: string, b: string): DiffLine[] {
-  const aLines = (a || "").split("\n");
-  const bLines = (b || "").split("\n");
-
-  // Classic Myers-style DP over line arrays. For small values (<200 lines)
-  // this is fast enough; for larger we'd want a proper Myers diff.
-  const m = aLines.length;
-  const n = bLines.length;
-
-  // LCS table
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
-  for (let i = m - 1; i >= 0; i--) {
-    for (let j = n - 1; j >= 0; j--) {
-      if (aLines[i] === bLines[j]) dp[i][j] = dp[i + 1][j + 1] + 1;
-      else dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
-    }
-  }
-
-  // Walk back to construct diff
-  const out: DiffLine[] = [];
-  let i = 0,
-    j = 0;
-  while (i < m && j < n) {
-    if (aLines[i] === bLines[j]) {
-      out.push({ kind: "same", text: aLines[i] });
-      i++;
-      j++;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      out.push({ kind: "del", text: aLines[i] });
-      i++;
-    } else {
-      out.push({ kind: "add", text: bLines[j] });
-      j++;
-    }
-  }
-  while (i < m) {
-    out.push({ kind: "del", text: aLines[i++] });
-  }
-  while (j < n) {
-    out.push({ kind: "add", text: bLines[j++] });
-  }
-  return out;
-}
+import { lineDiff } from "../lib/lineDiff";
+import { RevealedText } from "./docs/RevealedText";
 
 interface DiffViewProps {
   prev: string;
@@ -60,11 +13,18 @@ interface DiffViewProps {
 }
 
 export function DiffView({ prev, next, prevLabel, nextLabel, tall = false }: DiffViewProps) {
-  // The table is quadratic in the lines: a pair is diffed once, not on every render.
-  const lines = useMemo(() => (prev === next ? [] : diffLines(prev, next)), [prev, next]);
+  // A pair is diffed once, not on every render.
+  const lines = useMemo(() => (prev === next ? [] : lineDiff(prev, next)), [prev, next]);
   if (prev === next) {
     return (
       <div className="text-sm text-text-muted italic px-2 py-3">No textual difference between these versions.</div>
+    );
+  }
+  if (lines === null) {
+    return (
+      <div className="text-sm text-text-muted italic px-2 py-3">
+        Too many changes to show a diff; compare the two sides.
+      </div>
     );
   }
   const drawn = lines.map((l, idx) => {
@@ -74,7 +34,7 @@ export function DiffView({ prev, next, prevLabel, nextLabel, tall = false }: Dif
     return (
       <div key={idx} className={cls}>
         <span className="select-none text-text-muted pr-2">{marker}</span>
-        {l.text || " "}
+        {l.text ? <RevealedText text={l.text} /> : " "}
       </div>
     );
   });

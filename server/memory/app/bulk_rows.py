@@ -45,7 +45,7 @@ from server.memory.domain.memory_types import is_definition, is_embedded
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.sensitive_retention import sensitive_retention
 from server.memory.store.pg_memory import policy_part
-from server.memory.store.rows import next_version, version_over
+from server.memory.store.rows import MemoryRow, next_version, version_over
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -172,7 +172,7 @@ class _BulkWriteState:
     # per-entry skip, and every written version row carries them forward.
     existing_carried: dict[str, dict[str, Any]] = field(default_factory=dict)
     # The live rows themselves, from the same read: a revision carries them forward.
-    existing_rows: dict[str, Any] = field(default_factory=dict)
+    existing_rows: dict[str, MemoryRow] = field(default_factory=dict)
     # Under Postgres, each other key's deleted head: a write goes above it too.
     deleted_heads: dict[str, Any] = field(default_factory=dict)
     # Under the Postgres authority: the scope generations the verdicts are reached at.

@@ -143,6 +143,10 @@ def test_the_static_table_set_matches_the_schema() -> None:
     for kept in ("loom.code_search_trace", "loom.code_search_outcome", "loom.code_hook_events"):
         assert kept in retire.KEEP_TABLES
         assert census[kept].ns_step == census[kept].user_step == "code_search_trace.delete"
+    # run links carry the run's namespace and are the run ledger's step in every scope
+    links = census["loom.code_run_links"]
+    assert "loom.code_run_links" in retire.KEEP_TABLES
+    assert links.ns_step == links.user_step == links.session_step == "run_ledger.delete"
     # the content tables are the lightweight-delete ones; none of the rest is
     assert censused <= erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
     assert (

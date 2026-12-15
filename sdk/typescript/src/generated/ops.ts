@@ -6376,6 +6376,29 @@ export interface DraftOut {
   created_at: string; // date-time
   updated_at: string; // date-time
   content?: string | null;
+  review?: DraftReviewOut | null;
+}
+
+export interface DraftReviewOut {
+  clears_marks?: MarkRef[];
+  after_draft_marks?: MarkRef[];
+  outdates?: OpenDraftOut[];
+  synced_from?: string;
+  live_revision?: number;
+  published_author?: string;
+  published_author_kind?: "person" | "agent" | "worker" | "";
+  published_at?: string | null;
+}
+
+export interface OpenDraftOut {
+  draft_id: string;
+  author: string;
+  author_kind: "person" | "agent";
+  age_s: number;
+  clears_marks?: string[];
+  change_note?: string;
+  base_revision?: number;
+  bytes_delta?: number;
 }
 
 export interface KnowledgeDraftDecideOutput {
@@ -6533,6 +6556,8 @@ export interface KnowledgeGetOutput {
   hidden_omitted?: number;
   hidden_note?: string;
   hidden_passages?: HiddenPassageOut[];
+  on_hold?: boolean | null;
+  hold_ids?: string[] | null;
 }
 
 export interface KnowledgeGrepInput {
@@ -6793,6 +6818,8 @@ export interface DocumentRevision {
   recorded_at: string; // date-time
   retired_at?: string | null;
   passages: number;
+  change_note?: string;
+  published_by?: string;
 }
 
 export interface DerivedIntoOut {
@@ -7076,6 +7103,148 @@ export interface KnowledgeInspectOutput {
   skipped?: string[];
 }
 
+export interface KnowledgeLegalHoldGetInput {
+  org: string;
+  namespace: string;
+  hold_id: string;
+  documents?: boolean;
+  limit?: number;
+  cursor?: string | null;
+}
+
+export interface Hold {
+  hold_id: string;
+  namespace: string;
+  state: "active" | "released";
+  reason: string;
+  targets: HoldTargetOut[];
+  placed_by: string;
+  placed_at: string | null;
+  updated_by?: string;
+  updated_at?: string | null;
+  released_by?: string;
+  released_at?: string | null;
+  coverage: TargetCoverage[];
+  documents: number;
+}
+
+export interface HoldTargetOut {
+  kind: "source" | "document";
+  value: string;
+  source_state?: "live" | "retired" | null;
+  title?: string | null;
+}
+
+export interface TargetCoverage {
+  target: string;
+  documents: number;
+}
+
+export interface HeldDocument {
+  source_uri: string;
+  title: string;
+  item_time?: string | null;
+  target: string;
+  deferred_cause?: string | null;
+}
+
+export interface KnowledgeLegalHoldGetOutput {
+  hold: Hold;
+  documents?: HeldDocument[];
+  next_cursor?: string | null;
+}
+
+export interface KnowledgeLegalHoldListInput {
+  org: string;
+  namespace: string;
+  namespaces?: string[];
+  include_released?: boolean;
+  limit?: number;
+  cursor?: string | null;
+}
+
+export interface KnowledgeLegalHoldListOutput {
+  holds: Hold[];
+  next_cursor?: string | null;
+  partial?: boolean;
+  placement: "open" | "not_in_release" | "rolling_out";
+}
+
+export interface HoldTargetInput {
+  kind: "source" | "document";
+  value: string;
+}
+
+export interface KnowledgeLegalHoldPlaceInput {
+  org: string;
+  namespace: string;
+  reason: string;
+  targets: HoldTargetInput[];
+  dry_run?: boolean;
+}
+
+export interface KnowledgeLegalHoldPlaceOutput {
+  hold: Hold;
+  placed: boolean;
+}
+
+export interface KnowledgeLegalHoldReleaseInput {
+  org: string;
+  namespace: string;
+  hold_id: string;
+  dry_run?: boolean;
+  confirm?: string;
+  preview_sha256?: string;
+}
+
+export interface WouldRun {
+  deferred_deletions?: Record<string, number>;
+  decisions_deleted?: number;
+  decisions_retired?: number;
+  decisions_kept?: number;
+  erasures?: WouldRunErasure[];
+  still_held?: StillHeld[];
+  truncated?: boolean;
+  documents_let_go?: number;
+  let_go_kept?: StillHeld[];
+  preview_sha256?: string;
+}
+
+export interface WouldRunErasure {
+  erasure_id: string;
+  reference: string;
+  documents: number;
+}
+
+export interface StillHeld {
+  hold_id: string;
+  documents: number;
+}
+
+export interface KnowledgeLegalHoldReleaseOutput {
+  released: boolean;
+  would_run: WouldRun;
+  hold: Hold;
+}
+
+export interface KnowledgeLegalHoldUpdateInput {
+  org: string;
+  namespace: string;
+  hold_id: string;
+  add_targets?: HoldTargetInput[];
+  remove_targets?: HoldTargetInput[];
+  reason?: string | null;
+  dry_run?: boolean;
+  confirm?: string;
+  preview_sha256?: string;
+}
+
+export interface KnowledgeLegalHoldUpdateOutput {
+  hold: Hold;
+  would_run: WouldRun;
+  changed: boolean;
+}
+
 export interface KnowledgeListInput {
   org: string;
   namespace: string;
@@ -7131,11 +7300,14 @@ export interface KnowledgeListEntry {
   tracks_code_in?: string[];
   steward?: string | null;
   responsible?: string | null;
+  open_drafts?: OpenDraftOut[] | null;
   hidden_checked?: boolean | null;
   holds_hidden_text?: boolean;
   hidden_new_since_review?: boolean;
   hidden_reviewed_by?: string;
   replaced_by?: ReplacedByOut | null;
+  on_hold?: boolean | null;
+  hold_ids?: string[] | null;
 }
 
 export interface DirectoryPrefix {
@@ -8115,6 +8287,8 @@ export interface KnowledgeSourceDocument {
   source_revision?: string;
   ingested_at?: string;
   document_id?: string;
+  on_hold?: boolean | null;
+  hold_ids?: string[] | null;
 }
 
 export interface KnowledgeSourceWorker {
@@ -8181,6 +8355,9 @@ export interface KnowledgeSourceInspectOutput {
   channels?: KnowledgeSourceChannel[];
   backfill_days?: number | null;
   notice?: string;
+  on_hold?: boolean | null;
+  hold_ids?: string[] | null;
+  documents_on_hold?: number | null;
 }
 
 export interface KnowledgeSourceListInput {
@@ -8218,6 +8395,9 @@ export interface KnowledgeSourceEntry {
   channels?: KnowledgeSourceChannel[];
   backfill_days?: number | null;
   notice?: string;
+  on_hold?: boolean | null;
+  hold_ids?: string[] | null;
+  documents_on_hold?: number | null;
 }
 
 export interface KnowledgeSourceCopyCounts {
@@ -11495,6 +11675,16 @@ export interface UserCorrectionWeek {
   per_session?: number | null;
 }
 
+export interface MemoryHealthIdentity {
+  pass_state: "pending" | "swept" | "not_needed";
+  healed?: number | null;
+  variant_groups?: number | null;
+  repaired_rows?: number | null;
+  not_rederived?: number | null;
+  residue_rows?: number | null;
+  swept_at?: string | null;
+}
+
 export interface MemoryHealthOutput {
   live: number;
   recalled_ever: number;
@@ -11511,6 +11701,7 @@ export interface MemoryHealthOutput {
   conflicted?: number | null;
   store_writes?: MemoryHealthStoreWrites | null;
   user_corrections?: UserCorrectionRate | null;
+  identity?: MemoryHealthIdentity | null;
 }
 
 export interface MemoryHistoryInput {
@@ -14697,6 +14888,7 @@ export interface NamespaceWorklistInput {
   limit?: number;
   kinds?: string[] | null;
   upstream_key?: string | null;
+  count_only?: boolean;
 }
 
 export interface WorklistKind {
@@ -14758,6 +14950,7 @@ export interface WorklistEntry {
   upstream?: UpstreamChange | null;
   upstream_changed_rows?: number | null;
   upstream_dependents_flagged?: number | null;
+  open_drafts?: OpenDraftOut[] | null;
 }
 
 export interface WorklistNotListed {
@@ -16066,6 +16259,13 @@ export interface CheckIn {
   subagent?: string;
 }
 
+export interface CommitIn {
+  sha: string;
+  branch?: string;
+  subject?: string;
+  committed_at?: string | null;
+}
+
 export interface RunCompleteInput {
   org: string;
   namespace: string;
@@ -16087,6 +16287,8 @@ export interface RunCompleteInput {
   retain?: "" | "keep" | "demote" | "expire";
   summary?: RunSummary | null;
   checks?: CheckIn[];
+  commits?: CommitIn[];
+  pr_number?: number | null;
 }
 
 export interface RunCompleteOutput {
@@ -16107,6 +16309,7 @@ export interface RunCompleteOutput {
   demoted?: number;
   expiring?: number;
   checks_recorded?: number;
+  commits_recorded?: number;
 }
 
 export interface RunGetInput {
@@ -16197,6 +16400,40 @@ export interface IntentView {
   last_seen: string;
 }
 
+export interface RunCode {
+  commits?: RunCommit[];
+  prs?: RunPr[];
+  pending?: RunPending[];
+}
+
+export interface RunCommit {
+  sha: string;
+  repo_id: string;
+  branch?: string;
+  subject?: string;
+  committed_at?: string;
+  pr_number?: number;
+  state: "pending" | "linked" | "direct";
+  source?: string;
+  merged?: boolean;
+  merged_at?: string;
+}
+
+export interface RunPr {
+  repo_id: string;
+  pr_number: number;
+  source?: string;
+  merged?: boolean;
+  merged_at?: string;
+  merge_sha?: string;
+}
+
+export interface RunPending {
+  sha: string;
+  repo_id: string;
+  cause: "pr_history_off" | "repo_not_indexed" | "not_merged";
+}
+
 export interface RunGetOutput {
   found: boolean;
   run?: RunRow | null;
@@ -16218,6 +16455,7 @@ export interface RunGetOutput {
   check_runs?: CheckRowView[];
   intents?: IntentView[];
   intents_expired?: boolean;
+  code?: RunCode;
 }
 
 export interface RunGradeInput {
@@ -16338,12 +16576,15 @@ export interface RunProgressInput {
   base_commit?: string | null;
   task_id?: string | null;
   checks?: CheckIn[];
+  commits?: CommitIn[];
+  pr_number?: number | null;
 }
 
 export interface RunProgressOutput {
   run_id: string;
   state_recorded?: boolean;
   checks_recorded?: number;
+  commits_recorded?: number;
   live_signal_at?: string;
   skipped?: string[];
 }
@@ -17122,6 +17363,7 @@ export interface StewardshipItem {
   last_review?: StewardshipReview | null;
   rewritten_since_review?: boolean;
   open_marks?: number | null;
+  open_drafts?: number | null;
 }
 
 export interface StewardshipReview {
@@ -18309,6 +18551,11 @@ export type OpName =
   | "knowledge.ingest_cancel"
   | "knowledge.ingest_status"
   | "knowledge.inspect"
+  | "knowledge.legal_hold.get"
+  | "knowledge.legal_hold.list"
+  | "knowledge.legal_hold.place"
+  | "knowledge.legal_hold.release"
+  | "knowledge.legal_hold.update"
   | "knowledge.list"
   | "knowledge.move"
   | "knowledge.outline"
@@ -18828,6 +19075,11 @@ export interface OpMap {
   "knowledge.ingest_cancel": { input: KnowledgeIngestCancelInput; output: KnowledgeIngestCancelOutput };
   "knowledge.ingest_status": { input: KnowledgeIngestStatusInput; output: KnowledgeIngestStatusOutput };
   "knowledge.inspect": { input: KnowledgeInspectInput; output: KnowledgeInspectOutput };
+  "knowledge.legal_hold.get": { input: KnowledgeLegalHoldGetInput; output: KnowledgeLegalHoldGetOutput };
+  "knowledge.legal_hold.list": { input: KnowledgeLegalHoldListInput; output: KnowledgeLegalHoldListOutput };
+  "knowledge.legal_hold.place": { input: KnowledgeLegalHoldPlaceInput; output: KnowledgeLegalHoldPlaceOutput };
+  "knowledge.legal_hold.release": { input: KnowledgeLegalHoldReleaseInput; output: KnowledgeLegalHoldReleaseOutput };
+  "knowledge.legal_hold.update": { input: KnowledgeLegalHoldUpdateInput; output: KnowledgeLegalHoldUpdateOutput };
   "knowledge.list": { input: KnowledgeListInput; output: KnowledgeListOutput };
   "knowledge.move": { input: KnowledgeMoveInput; output: KnowledgeMoveOutput };
   "knowledge.outline": { input: KnowledgeOutlineInput; output: KnowledgeOutlineOutput };
@@ -19347,6 +19599,11 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
   { name: "knowledge.ingest_status", group: "knowledge", method: "ingestStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
   { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true, appliedFields: {"check_texts": "", "document_budget_bytes": "", "finding": "", "sample_cursor": "", "section_budget_bytes": ""} },
+  { name: "knowledge.legal_hold.get", group: "knowledge", method: "legalHoldGet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false },
+  { name: "knowledge.legal_hold.list", group: "knowledge", method: "legalHoldList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
+  { name: "knowledge.legal_hold.place", group: "knowledge", method: "legalHoldPlace", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
+  { name: "knowledge.legal_hold.release", group: "knowledge", method: "legalHoldRelease", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
+  { name: "knowledge.legal_hold.update", group: "knowledge", method: "legalHoldUpdate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"delimiter": "", "exclude_replaced": "", "has_open_draft": "", "hidden_not_checked": "", "holds_hidden_text": "", "mine": "", "my_drafts": "", "property_equals": "", "protected": "", "repo": "", "stale": ""} },
   { name: "knowledge.move", group: "knowledge", method: "move", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.outline", group: "knowledge", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"include_hidden": ""} },
