@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.core import leases, pg, pg_profile
+from server.core import ch_writes, leases, pg, pg_profile
 from server.memory.app import pg_delivery, pg_lanes
 from server.memory.store import pg_memory, pg_publish
 from server.settings import settings
@@ -60,7 +60,7 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Leases:
     async def standbys() -> tuple[str, int]:
         return "FIRST 1 (standby)", 1
 
-    async def lane_pass(*, outage: bool = False) -> pg_delivery.LanePass:
+    async def lane_pass(*, outage: bool = False, lane: int = 0) -> pg_delivery.LanePass:
         return pg_delivery.LanePass()
 
     monkeypatch.setattr(leases, "take", rows.take)
@@ -104,7 +104,7 @@ async def test_a_held_lane_passes_and_a_lane_given_back_stops(
 ) -> None:
     passes: list[bool] = []
 
-    async def lane_pass(*, outage: bool = False) -> pg_delivery.LanePass:
+    async def lane_pass(*, outage: bool = False, lane: int = 0) -> pg_delivery.LanePass:
         passes.append(outage)
         return pg_delivery.LanePass()
 
@@ -134,7 +134,7 @@ async def test_a_lane_with_no_flush_interval_still_pauses_between_passes(
     `MIN_PAUSE_S` between passes rather than claiming back to back."""
     passes: list[bool] = []
 
-    async def lane_pass(*, outage: bool = False) -> pg_delivery.LanePass:
+    async def lane_pass(*, outage: bool = False, lane: int = 0) -> pg_delivery.LanePass:
         passes.append(outage)
         return pg_delivery.LanePass()
 
@@ -163,7 +163,7 @@ async def test_a_lane_with_no_flush_interval_still_pauses_between_passes(
 async def test_a_pass_that_lands_nothing_and_gets_no_answer_starts_the_outage_mode(
     monkeypatch: pytest.MonkeyPatch, done: pg_delivery.LanePass, outage: bool, after: bool
 ) -> None:
-    async def lane_pass(*, outage: bool = False) -> pg_delivery.LanePass:
+    async def lane_pass(*, outage: bool = False, lane: int = 0) -> pg_delivery.LanePass:
         return done
 
     monkeypatch.setattr(pg_delivery, "lane_pass", lane_pass)
@@ -171,7 +171,7 @@ async def test_a_pass_that_lands_nothing_and_gets_no_answer_starts_the_outage_mo
 
 
 async def test_a_failed_pass_keeps_the_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def lane_pass(*, outage: bool = False) -> pg_delivery.LanePass:
+    async def lane_pass(*, outage: bool = False, lane: int = 0) -> pg_delivery.LanePass:
         raise pg.PostgresUnavailableError("failover")
 
     monkeypatch.setattr(pg_delivery, "lane_pass", lane_pass)
@@ -277,7 +277,7 @@ async def test_a_process_keeps_at_most_four_sends_alone_in_flight(
 
 
 def test_a_send_goes_in_blocks_of_at_most_100_partitions() -> None:
-    month = pg_publish.partition_of("toYYYYMM(created_at)")
+    month = ch_writes.partition_of("toYYYYMM(created_at)")
     assert month is not None
     rows = [
         {"created_at": datetime(2000 + i // 12, i % 12 + 1, 1), "org": f"o{i}"} for i in range(150)
@@ -289,7 +289,7 @@ def test_a_send_goes_in_blocks_of_at_most_100_partitions() -> None:
     same = [{"created_at": f"2026-12-{d:02d}T00:00:00", "org": f"o{d}"} for d in range(1, 29)]
     assert pg_publish.blocks(same, month) == [same]
     # A key over columns: each value its own partition; no key: one insert.
-    by_org = pg_publish.partition_of("cityHash64(org, namespace) % 16")
+    by_org = ch_writes.partition_of("cityHash64(org, namespace) % 16")
     assert by_org is not None and len(pg_publish.blocks(rows, by_org)) == 2
-    assert pg_publish.partition_of("tuple()") is None
+    assert ch_writes.partition_of("tuple()") is None
     assert pg_publish.blocks(rows, None) == [rows]

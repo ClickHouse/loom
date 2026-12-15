@@ -229,7 +229,14 @@ def test_the_backlog_gauges_export_this_process_s_fresh_readings_only(
             gauges[name] = callbacks[0]
 
     # `register` sets the module's instruments: put them back after.
-    for name in ("_search_wait", "_projection_lag", "_inserts", "_insert_rows"):
+    for name in (
+        "_search_wait",
+        "_projection_lag",
+        "_inserts",
+        "_insert_rows",
+        "_confirm",
+        "_confirm_budget",
+    ):
         monkeypatch.setattr(pg_pipeline, name, None)
     clock = ManualClock(t=1000.0)
     monkeypatch.setattr(pg_pipeline, "time", clock)
@@ -242,6 +249,18 @@ def test_the_backlog_gauges_export_this_process_s_fresh_readings_only(
     assert [len(gauges[n](None)) for n in names] == [2, 1, 1]
     clock.advance(121)
     assert [len(gauges[n](None)) for n in names] == [0, 0, 0]
+    # Each lane's last sweep of the unconfirmed markers, under the same rule: the markers
+    # its shares held, and the oldest of them.
+    monkeypatch.setattr(pg_pipeline, "_unconfirmed", {})
+    markers = ("loom.pg.unconfirmed_markers", "loom.pg.unconfirmed_oldest_age_s")
+    assert [len(gauges[n](None)) for n in markers] == [0, 0]
+    pg_pipeline.set_unconfirmed(0, 0, None)
+    assert [[o.value for o in gauges[n](None)] for n in markers] == [[0], []]
+    pg_pipeline.set_unconfirmed(1, 3, 2.5)
+    pg_pipeline.set_unconfirmed(2, 4, 7.0)
+    assert [[o.value for o in gauges[n](None)] for n in markers] == [[7], [7.0]]
+    clock.advance(121)
+    assert [len(gauges[n](None)) for n in markers] == [0, 0]
 
 
 def test_a_backlog_read_that_fails_is_logged_and_not_raised(

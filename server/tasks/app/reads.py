@@ -93,7 +93,9 @@ async def handle_task_list(input: TaskListInput) -> TaskListOutput:
             d["task_id"] = str(d.get("task_id", ""))
             out.append(d)
         else:
-            out.append(_payload(r).model_dump(mode="json"))
+            # As it is: the transport makes the JSON-mode dump of the answer, and cuts a
+            # brief or an outcome its encoder cannot write.
+            out.append(_payload(r).model_dump())
     return TaskListOutput(tasks=out, truncated=truncated)
 
 

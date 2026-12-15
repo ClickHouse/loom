@@ -158,6 +158,18 @@ type BlacklistSweepInput = wire.BlacklistSweepInput
 // BlacklistSweepOutput is the response from blacklist.sweep.
 type BlacklistSweepOutput = wire.BlacklistSweepOutput
 
+// BranchDiffDefinition is a model used by Loom operations.
+type BranchDiffDefinition = wire.BranchDiffDefinition
+
+// BranchDiffDivergence is a model used by Loom operations.
+type BranchDiffDivergence = wire.BranchDiffDivergence
+
+// BranchDiffOverlap is a model used by Loom operations.
+type BranchDiffOverlap = wire.BranchDiffOverlap
+
+// BranchDiffSide is a model used by Loom operations.
+type BranchDiffSide = wire.BranchDiffSide
+
 // BriefCheckout is a model used by Loom operations.
 type BriefCheckout = wire.BriefCheckout
 
@@ -355,6 +367,12 @@ type CodeBlameRangeInput = wire.CodeBlameRangeInput
 
 // CodeBlameRangeOutput is the response from code.blame_range.
 type CodeBlameRangeOutput = wire.CodeBlameRangeOutput
+
+// CodeBranchDiffInput is the request to code.branch.diff.
+type CodeBranchDiffInput = wire.CodeBranchDiffInput
+
+// CodeBranchDiffOutput is the response from code.branch.diff.
+type CodeBranchDiffOutput = wire.CodeBranchDiffOutput
 
 // CodeCalibrateInput is the request to code.calibrate.
 type CodeCalibrateInput = wire.CodeCalibrateInput
@@ -956,6 +974,9 @@ type ConsolidationsListOutput = wire.ConsolidationsListOutput
 // ContextBlock is a model used by Loom operations.
 type ContextBlock = wire.ContextBlock
 
+// ContextDiscussion is a model used by Loom operations.
+type ContextDiscussion = wire.ContextDiscussion
+
 // ContextFetchInput is the request to context.fetch.
 type ContextFetchInput = wire.ContextFetchInput
 
@@ -1405,6 +1426,9 @@ type DirectoryPrefix = wire.DirectoryPrefix
 
 // DiscussionDocument is a model used by Loom operations.
 type DiscussionDocument = wire.DiscussionDocument
+
+// DiscussionHit is a model used by Loom operations.
+type DiscussionHit = wire.DiscussionHit
 
 // DiscussionParticipant is a model used by Loom operations.
 type DiscussionParticipant = wire.DiscussionParticipant
@@ -1906,6 +1930,9 @@ type InstructionsSyncInput = wire.InstructionsSyncInput
 
 // InstructionsSyncOutput is a model used by Loom operations.
 type InstructionsSyncOutput = wire.InstructionsSyncOutput
+
+// IntentSummary is a model used by Loom operations.
+type IntentSummary = wire.IntentSummary
 
 // IntentView is a model used by Loom operations.
 type IntentView = wire.IntentView
@@ -4316,6 +4343,9 @@ type RepoGroup = wire.RepoGroup
 // RepoPrecision is a model used by Loom operations.
 type RepoPrecision = wire.RepoPrecision
 
+// RepoRead is a model used by Loom operations.
+type RepoRead = wire.RepoRead
+
 // ReportCoverage is a model used by Loom operations.
 type ReportCoverage = wire.ReportCoverage
 
@@ -5255,6 +5285,9 @@ type VectorSearchStatusInput = wire.VectorSearchStatusInput
 // VectorSearchStatusOutput is a model used by Loom operations.
 type VectorSearchStatusOutput = wire.VectorSearchStatusOutput
 
+// VisibleTo is a model used by Loom operations.
+type VisibleTo = wire.VisibleTo
+
 // WebhookDeliveriesInput is the request to webhook.deliveries.
 type WebhookDeliveriesInput = wire.WebhookDeliveriesInput
 
@@ -5905,6 +5938,23 @@ func (s CodeService) BlameRange(ctx context.Context, in CodeBlameRangeInput) (*C
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[CodeBlameRangeOutput](s.client, ctx, "code.blame_range", in)
+}
+
+// BranchDiff calls code.branch.diff.
+// Use WithInput to supply additional request fields.
+func (s CodeService) BranchDiff(ctx context.Context, against string, opts ...Option[CodeBranchDiffInput]) (*CodeBranchDiffOutput, error) {
+	in := applyOptions(opts)
+	in.Against = against
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeBranchDiffOutput](s.client, ctx, "code.branch.diff", in)
 }
 
 // Calibrate calls code.calibrate.
@@ -12805,6 +12855,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.backport_gaps":                     {idempotent: true, readOnly: true},
 	"code.bisect_candidates":                 {idempotent: true, readOnly: true},
 	"code.blame_range":                       {idempotent: true, readOnly: true},
+	"code.branch.diff":                       {idempotent: true, readOnly: true},
 	"code.calibrate":                         {idempotent: false, readOnly: false},
 	"code.callees":                           {idempotent: true, readOnly: true},
 	"code.callers":                           {idempotent: true, readOnly: true},

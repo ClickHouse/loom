@@ -336,6 +336,10 @@
               "body",
               "options"
             ],
+            "branch_diff": [
+              "body",
+              "options"
+            ],
             "calibrate": [
               "body",
               "options"
@@ -3525,6 +3529,7 @@
           "match",
           "contains",
           "include_hidden",
+          "include_turns",
           "extra"
         ],
         "search_page": [
@@ -3541,6 +3546,7 @@
           "match",
           "contains",
           "include_hidden",
+          "include_turns",
           "extra"
         ],
         "synthesize": [
@@ -3550,7 +3556,8 @@
           "window_chars",
           "max_answer_chars",
           "max_windows",
-          "user_id"
+          "user_id",
+          "include_turns"
         ],
         "upload": [
           "data",
@@ -4440,7 +4447,9 @@
           "pr_number",
           "closed_within_seconds",
           "stuck_idle_seconds",
-          "limit"
+          "limit",
+          "my_repos",
+          "with_intents"
         ],
         "begin": [
           "goal",

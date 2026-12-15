@@ -2239,12 +2239,15 @@ async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _discussion_turn_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The turn-map reads by key: the maps of several revisions with their turns and with
-    the header columns only (`knowledge.get` without include_turns), then whether any
-    version of a map is stored at one key (`knowledge.move`'s whole-copy branch)."""
+    the header columns only (`knowledge.get` without include_turns), a search page's 50
+    cited revisions across namespaces, then whether any version of a map is stored at one
+    key (`knowledge.move`'s whole-copy branch)."""
     from server.knowledge.store import discussion_turns as store
 
     keys = [(NS, "doc://a", 3), (NS, "doc://b", 1)]
     await store.turn_maps_many(ORG, keys, ch=ch)
+    page = [(f"{NS}-{i % 3}", f"doc://{i}", i + 1) for i in range(50)]
+    await store.turn_maps_many(ORG, page, ch=ch)
     await store.turn_maps_many(ORG, keys, with_turns=False, ch=ch)
     await store.has_turn_map(ORG, NS, "doc://a", 3, ch=ch)
 

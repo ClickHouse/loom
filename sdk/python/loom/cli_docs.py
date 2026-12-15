@@ -259,6 +259,7 @@ CLI_TEXT: Mapping[str, str] = {
         "live_sources is not read here: loom call knowledge.search prints the live section"
     ),
     "cli.search.where_revision": "revision {n}",
+    "cli.search.speakers_more": "{names} and {n} more",
     "cli.search.where_from": "from {name}",
     "cli.search.where_recorded": "recorded {at}",
     "cli.search.where_key": "key {path}",

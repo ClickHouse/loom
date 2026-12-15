@@ -65,8 +65,14 @@ six-character escape. A knowledge document is chunked on its headings and search
 section. Store the document in [knowledge](../knowledge.md) and one short claim in memory.
 
 **Size limits.** No fixed value cap. The request body is capped by `LOOM_MAX_REQUEST_BYTES`
-(32 MiB, 413 `PAYLOAD_TOO_LARGE`). A caller may set `char_limit` on a row (422
-`CHAR_LIMIT_EXCEEDED`); it persists for later writes and is not offered to MCP clients.
+(32 MiB, 413 `PAYLOAD_TOO_LARGE`). A `value` argument nests at most 100 arrays and objects
+inside one another; a deeper one is refused with 422 `VALIDATION_FAILED` naming the argument
+([nesting](../../reference/http-api.md#request)). The bound counts from the argument, so a
+value inside the `entries` of `memory.bulk_set` or `memory.append_batch` nests at most 98,
+and each dot in an object's key counts as a level, since the store holds a dotted key as a
+path.
+A caller may set `char_limit` on a row (422 `CHAR_LIMIT_EXCEEDED`); it persists for later
+writes and is not offered to MCP clients.
 
 **Memory types.** `memory_type` (default `semantic`) decides whether a row is embedded and
 searched. `episodic` and `profile` rows are not embedded and never appear in
