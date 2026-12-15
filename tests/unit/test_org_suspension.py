@@ -313,7 +313,7 @@ async def test_a_held_refusal_is_dropped_when_it_no_longer_fits(
         clock.advance(exp - time.time() + 1)
         monkeypatch.setattr(time, "time", lambda: exp + 1)
     else:  # the org_delete job erases the org's grant rows while the org is deleting
-        cell_states["acme"] = "deleting"
+        cell_states["acme"] = org_names.DELETING
         session["store"].refresh.clear()
     # The full path answers: the grant read finds no token this client may refresh.
     with pytest.raises(oauth.OAuthError) as refused:
