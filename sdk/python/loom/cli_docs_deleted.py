@@ -20,7 +20,14 @@ from loom.cli_docs import (
     refuse_not_applied,
 )
 from loom.cli_holds import cause_words
-from loom.cli_output import notes, option, print_note_lines, printed_command, session_words
+from loom.cli_output import (
+    notes,
+    option,
+    print_note_lines,
+    printed_command,
+    session_words,
+    typed_command,
+)
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -80,9 +87,10 @@ async def run_deleted(args: argparse.Namespace, agent: Agent) -> int:
             for text in row_lines(row, namespace=agent.namespace, session=session):
                 print(line(text))
         if cursor := answer.get("next_cursor"):
-            more = ["loom", "docs", "deleted", *([args.prefix] if args.prefix else [])]
-            more += [*option("--cursor", str(cursor)), *option("--namespace", agent.namespace)]
-            command = printed_command(more, session)
+            # The prefix as typed: its escape would reach the next run as another prefix.
+            typed = ["loom", "docs", "deleted", *([args.prefix] if args.prefix else [])]
+            served = [*option("--cursor", str(cursor)), *option("--namespace", agent.namespace)]
+            command = typed_command(typed, (), [*served, *session])
             print(line(CLI_TEXT["cli.deleted.more"].format(command=command)))
     print_note_lines(notes(answer))
     return EXIT_OK if rows else EXIT_NEGATIVE
@@ -116,7 +124,9 @@ def row_lines(row: Mapping[str, Any], *, namespace: str, session: Sequence[str])
     out = [f"{head}  {words}{_decisions(row)}"]
     if reason in _NOTES:
         out.append(CLI_TEXT[_NOTES[reason]].format(source=source))
-    command = ["loom", "call", "knowledge.restore", f"source_uri={uri}", *listed]
+    # JSON, as `remove` above, where the printer would escape a character of the address.
+    field = f"source_uri={uri}" if uri.isprintable() else "source_uri:=" + json.dumps(uri)
+    command = ["loom", "call", "knowledge.restore", field, *listed]
     out.append(CLI_TEXT["cli.deleted.restore"].format(command=printed_command(command, session)))
     return out
 

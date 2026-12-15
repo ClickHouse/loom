@@ -262,17 +262,32 @@ def test_a_character_that_is_not_printable_is_printed_as_its_escape(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a tab or an escape character of a stored address, source name or cursor
-    is printed as sent: a copied command then holds a terminal's control sequence."""
+    is printed as sent: a copied command then holds a terminal's control sequence. Fails
+    too when the restore command, run as printed, names another address than the stored
+    one."""
     printed = _commands(
         wired, capsys, address="drive://a\tb\x1b[2J.md", source="dr\x1bive", cursor="n\x1b1"
     )
-    # `remove` is JSON, which writes both characters in its own form.
+    # The address is sent as JSON, which writes both characters in its own form.
     assert printed == [
-        "loom call knowledge.restore 'source_uri=drive://a\\tb\\x1b[2J.md' --namespace team",
+        "loom call knowledge.restore 'source_uri:=\"drive://a\\tb\\u001b[2J.md\"' --namespace team",
         "loom call knowledge.source.exclude 'name=dr\\x1bive' "
         "'remove:=[\"drive://a\\tb\\u001b[2J.md\"]' --namespace team",
         "loom docs deleted drive:// --cursor 'n\\x1b1' --namespace team",
     ]
+    assert parsed(printed[0]).body == {"source_uri": "drive://a\tb\x1b[2J.md"}
+
+
+def test_the_next_page_line_names_the_prefix_as_typed(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a character of the typed prefix that is not printable is printed as its
+    escape: a shell passes the escape as its own characters, so the next page lists under
+    another prefix."""
+    prefix = "drive://Q3\xa0plans/"
+    _, code, lines, _ = _deleted(wired, capsys, _page(_row(), cursor="c2"), args=(prefix,))
+    assert code == 0
+    assert parsed(lines[-1].removeprefix("more: ")).prefix == prefix
 
 
 def test_a_cursor_that_starts_with_a_dash_is_not_read_as_an_option(
