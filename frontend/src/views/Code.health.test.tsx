@@ -217,6 +217,34 @@ describe("HealthTab: spend", () => {
   });
 });
 
+describe("HealthTab: compiler-tier cards", () => {
+  it("dates the JVM tier by when the fast tier reached its commit, another tier by its advance", async () => {
+    const tier = { commit: "abc123def456", lag: 0, updated_at: "2026-09-18 20:54:08", note: "", workers: [] };
+    sharedIndexStatus.mockResolvedValueOnce({
+      ...ST,
+      compiler_tiers: [
+        { ...tier, producer: "clang", tool: "scip-clang", label: "C++", watermark_key: "scip_commit", primary: true },
+        {
+          ...tier,
+          producer: "jvm",
+          tool: "scip-java",
+          label: "Java / Scala",
+          watermark_key: "scip_commit_jvm",
+          primary: false,
+        },
+      ],
+    } as unknown as typeof ST);
+    // Only the cards matter here; the other reads fail, which the tab states and moves past.
+    codeCoverage.mockRejectedValue(new Error("boom"));
+    codeIndexErrors.mockRejectedValue(new Error("boom"));
+    render(<HealthTab id={{ org: "dev", namespace: "code-app" }} repo={REPO} />);
+    const card = async (title: string) =>
+      within((await screen.findByText(title)).closest(".rounded-xl") as HTMLElement);
+    expect((await card("Compiler tier · Java / Scala (scip-java) · also indexed")).getByText(/· as of /)).toBeVisible();
+    expect((await card("Compiler tier · C++ (scip-clang)")).getByText(/· advanced /)).toBeVisible();
+  });
+});
+
 describe("HealthTab: a failed poll", () => {
   it("keeps the last status on screen and says it could not refresh", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });

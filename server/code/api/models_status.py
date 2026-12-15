@@ -104,6 +104,8 @@ class CodeCompilerTier(BaseModel):
     watermark_key: str  # the code_index_state key the producer advances
     commit: str = ""
     lag: int = -1
+    # When the watermark advanced; for jvm, when the fast tier reached `commit` (the time the
+    # harness's upload names, so a file the fast tier rewrote since reads as stale)
     updated_at: str = ""
     primary: bool = False
     workers: list[str] = Field(default_factory=list)

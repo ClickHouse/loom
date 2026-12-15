@@ -2027,6 +2027,7 @@ function StageCard({
   lag,
   freshness,
   updatedAt,
+  updatedLabel = "advanced",
   workers,
   note,
   tone,
@@ -2037,6 +2038,7 @@ function StageCard({
   lag: number;
   freshness?: { text: string; tone: Fresh["tone"] };
   updatedAt?: string;
+  updatedLabel?: string;
   workers: Array<[string, CodeIndexStatus["workers"][string] | undefined]>;
   note?: string;
   tone?: Fresh["tone"];
@@ -2052,7 +2054,7 @@ function StageCard({
       </div>
       <div className="mt-2 text-xs text-text-muted">
         watermark <Mono className="text-text">{watermarkText(watermark) || "—"}</Mono>
-        {updatedAt && <> · advanced {listTime(updatedAt)}</>}
+        {updatedAt && ` · ${updatedLabel} ${listTime(updatedAt)}`}
       </div>
       {note && <div className={`mt-1 text-xs ${tone === "warn" ? "text-warn" : "text-text-muted"}`}>{note}</div>}
       {workers.length > 0 && (
@@ -2342,6 +2344,7 @@ export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
               watermark={c.watermark}
               lag={c.lag}
               updatedAt={c.updatedAt}
+              updatedLabel={c.updatedLabel}
               workers={c.workers.map((name) => [name, W[name]] as [string, CodeWorkerStatus | undefined])}
               note={c.note}
             />
