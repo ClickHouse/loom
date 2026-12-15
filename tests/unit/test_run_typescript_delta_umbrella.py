@@ -961,6 +961,27 @@ def test_a_change_to_a_config_a_member_extends_converts_every_member(
     assert convert_args[convert_args.index("--base") + 1] == base
 
 
+def test_a_change_to_the_config_read_past_a_link_loop_converts_every_member(
+    tmp_path: Path,
+) -> None:
+    """A member extends `../../config/base`, a link to itself, which TypeScript passes over
+    to read `config/base.json`. A window that edits only that file converts every member."""
+    repo = _repo(tmp_path)
+    (repo / "packages/app/tsconfig.json").write_text(
+        json.dumps({"extends": "../../config/base", "include": ["src"]})
+    )
+    (repo / "config").mkdir()
+    (repo / "config/base").symlink_to("base")
+    (repo / "config/base.json").write_text('{"compilerOptions": {"moduleResolution": "node"}}')
+    base = _commit(repo, "base config")
+    (repo / "config/base.json").write_text('{"compilerOptions": {"moduleResolution": "bundler"}}')
+    head = _commit(repo, "resolve as a bundler")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
+    assert (tmp_path / "delta.json").is_file()
+    assert "--changed-files" not in _convert_args(log)
+
+
 def test_a_non_config_change_of_one_project_writes_no_delta(tmp_path: Path) -> None:
     repo = _root_repo(tmp_path)
     base = _git(repo, "rev-parse", "HEAD")

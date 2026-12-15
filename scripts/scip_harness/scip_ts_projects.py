@@ -875,7 +875,9 @@ def _reported_names(path: Path, checkout: Path, root: Path) -> set[str]:
                 target = Path(os.path.normpath(link.parent / os.readlink(link)))
                 todo.append(target / current.relative_to(link))
                 break
-    if (resolved := path.resolve()).is_relative_to(root):
+    # Not `Path.resolve`: before Python 3.13 it raises on a link loop, a name TypeScript
+    # tries and passes over for the next.
+    if (resolved := Path(os.path.realpath(path))).is_relative_to(root):
         names.add(resolved.relative_to(root).as_posix())
     return names
 
