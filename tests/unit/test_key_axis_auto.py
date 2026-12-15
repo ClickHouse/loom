@@ -3,6 +3,9 @@ namespace from key reuse; the request still wins; the probe is cached."""
 
 from __future__ import annotations
 
+import asyncio
+import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -155,3 +158,59 @@ async def test_the_reuse_probe_leaves_import_keys_out() -> None:
     ((sql, params),) = seen
     assert "AND NOT match(memory_key, {import_key:String})" in sql
     assert params["import_key"] == "^import:[0-9a-f]{24}$"
+
+
+class _Gated(_CH):
+    """Answers each probe once `release` is set."""
+
+    def __init__(self, share: float) -> None:
+        super().__init__(share)
+        self.release = asyncio.Event()
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        self.calls += 1
+        await self.release.wait()
+        return [{"reused_share": self.share}]
+
+
+def _settings() -> SimpleNamespace:
+    return SimpleNamespace(
+        memory_search_key_axis="auto",
+        memory_search_key_axis_auto_reuse_share=0.08,
+        memory_search_key_axis_auto_ttl_seconds=600,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_stale_share_decides_at_once_while_one_probe_refreshes_it() -> None:
+    """Past the TTL a search is not held for the probe: the cached share decides, and one
+    background probe replaces it however many searches read the stale share meanwhile."""
+    s, ch = _settings(), _Gated(0.5)
+    ms._KEY_AXIS_AUTO.put(("clickhouse", "ns"), (time.monotonic() - 601, 0.03, ""))
+    for _ in range(3):
+        decided = await asyncio.wait_for(
+            key_axis_auto("clickhouse", "ns", ch=ch, settings_obj=s), 1
+        )
+        assert decided is False
+    await asyncio.sleep(0)
+    assert ch.calls == 1
+    ch.release.set()
+    await asyncio.gather(*ms._PROBES.values())
+    assert ms.key_axis_auto_cached("clickhouse", "ns", s) == (True, 0.5)
+    assert await key_axis_auto("clickhouse", "ns", ch=ch, settings_obj=s) is True
+    assert ch.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_cold_misses_wait_on_one_probe() -> None:
+    s, ch = _settings(), _Gated(0.5)
+    searches = [
+        asyncio.create_task(key_axis_auto("clickhouse", "cold", ch=ch, settings_obj=s))
+        for _ in range(3)
+    ]
+    await asyncio.sleep(0.01)
+    ch.release.set()
+    assert await asyncio.gather(*searches) == [True, True, True]
+    assert ch.calls == 1
