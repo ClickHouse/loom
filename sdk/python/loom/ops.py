@@ -30301,7 +30301,15 @@ class RepoRead(TypedDict, total=False):
     repo_id: Required[str]
     audience: NotRequired[Literal["maintainer", "reader", "none"]]
     cause: NotRequired[
-        Literal["", "scope_off", "registry_unread", "not_maintainer", "no_access", "task_filter"]
+        Literal[
+            "",
+            "scope_off",
+            "registry_unread",
+            "not_maintainer",
+            "no_access",
+            "task_filter",
+            "pr_filter",
+        ]
     ]
 
 

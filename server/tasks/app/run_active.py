@@ -11,12 +11,14 @@ for each repository the caller maintains (or reads, under
 `LOOM_RUN_PRESENCE_SCOPE=readers`); each is tiered as soon as it is read
 (`run_visibility`), and of one the caller does not read only its presence facts are kept.
 The two reads run side by side unless `my_repos` takes the repositories from the first; a
-call with `pr_number` reads no presence. Sliced reads follow, side by side: `agent_runs`
-gives each run's status (the truth for open or closed, which a build that predates live
-state writes alone), start, goal and working directory, a run shown as presence read
-apart with no free text (`PRESENCE_HEAD_COLUMNS`), and `run_checks` the check summaries
-that the state and the row show. With `with_intents`, the listed runs' intents and
-overlaps (`run_board`). No statement reads `loom.agent_events`.
+call with `pr_number` or `task_id` reads no presence and asks no grant for it. The scope
+is read once per call, so its tiers and its `presence_scope` agree. Sliced reads follow,
+side by side: `agent_runs` gives each run's status (the truth for open or closed, which a
+build that predates live state writes alone), start, goal and working directory, a run
+shown as presence read apart with no free text (`PRESENCE_HEAD_COLUMNS`), and
+`run_checks` the check summaries that the state and the row show. With `with_intents`,
+the listed runs' intents and overlaps (`run_board`). No statement reads
+`loom.agent_events`.
 """
 
 from __future__ import annotations
@@ -24,9 +26,9 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 from pydantic import TypeAdapter
 
@@ -102,16 +104,22 @@ class _Plan:
     pr_repo: RepoRef = NO_REPO
 
 
-@dataclass(slots=True)
-class _Presence:
-    """The runs of other namespaces read by repository, each with its tier, the
-    repositories asked for with the caller's audience on each, and whether the read was
-    cut."""
+class _Found(NamedTuple):
+    """The runs of other namespaces a presence read keeps, each with its tier, and
+    whether the read was cut."""
 
-    rows: list[RunStateRow] = field(default_factory=list)
-    tiers: dict[Pair, Tier] = field(default_factory=dict)
-    read: list[RepoRead] = field(default_factory=list)
-    truncated: bool = False
+    rows: list[RunStateRow]
+    tiers: dict[Pair, Tier]
+    truncated: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _Presence:
+    """The repositories asked for, with the caller's audience on each and why their
+    presence was not read, and what the presence read found."""
+
+    read: list[RepoRead]
+    found: _Found
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,19 +140,21 @@ class _Listed:
 
 async def handle_run_active(input: RunActiveInput) -> RunActiveOutput:
     now = naive_utc_now_ms()
+    scope = settings.run_presence_scope
     plan = await _plan(input)
     runs: list[dict[str, Any]] = []
     truncated = False
     if plan.matches_none:
-        presence = await _presence(input, plan, [], read=False)
+        presence = await _presence(input, plan, [], scope, read=False)
     else:
-        rows, truncated, presence = await _candidates(input, plan)
-        tiers = dict.fromkeys(map(_pair, rows), Tier.FULL) | presence.tiers
-        rows = [*rows, *presence.rows]
+        rows, truncated, presence = await _candidates(input, plan, scope)
+        found = presence.found
+        tiers = dict.fromkeys(map(_pair, rows), Tier.FULL) | found.tiers
+        rows = [*rows, *found.rows]
         heads, checks = await _reads(input, rows, tiers)
         listed, cut = _build(input, plan, rows, heads, checks, tiers, now)
-        runs, board_cut = await _views(input, plan, listed)
-        truncated = truncated or cut or presence.truncated or board_cut
+        runs, board_cut = await _views(input, plan, listed, scope)
+        truncated = truncated or cut or found.truncated or board_cut
     for tier, states in _tally(runs).items():
         metrics.record_run_active_rows(states, tier=tier)
     return RunActiveOutput(
@@ -152,7 +162,7 @@ async def handle_run_active(input: RunActiveInput) -> RunActiveOutput:
         truncated=truncated,
         namespaces_read=plan.namespaces,
         repos_read=presence.read,
-        presence_scope=settings.run_presence_scope,
+        presence_scope=scope,
         generated_at=iso_utc_ms(now),
     )
 
@@ -260,24 +270,25 @@ def _passes_filters(row: RunStateRow, input: RunActiveInput, plan: _Plan) -> boo
 
 
 async def _candidates(
-    input: RunActiveInput, plan: _Plan
+    input: RunActiveInput, plan: _Plan, scope: PresenceScope
 ) -> tuple[list[RunStateRow], bool, _Presence]:
     """The namespaces' rows, whether more matched than one call reads, and the presence
     read. The presence read needs the rows only for `my_repos`, and a call with
-    `pr_number` lists the runs linked to it alone, so reads none; without either the
-    namespace read runs beside it as a task, while the presence read runs in the request's own
-    context, which keeps the grant verdicts and the budget shape it notes."""
+    `pr_number` reads none; otherwise the namespace read runs beside it as a task, while
+    the presence read runs in the request's own context, which keeps the grant verdicts
+    and the budget shape it notes."""
     if input.my_repos or input.pr_number:
         rows, truncated = await _rows(input, plan)
-        presence = await _presence(input, plan, rows, read=not input.pr_number)
-        return rows, truncated, presence
+        return rows, truncated, await _presence(input, plan, rows, scope, read=True)
     namespace_read = asyncio.create_task(_rows(input, plan))
     try:
-        presence = await _presence(input, plan, [], read=True)
+        presence = await _presence(input, plan, [], scope, read=True)
         rows, truncated = await namespace_read
     finally:
-        if not namespace_read.done():
-            namespace_read.cancel()
+        # A presence read that failed leaves the namespace read running: stop it, and
+        # take whatever it ended with so no failure of it goes unretrieved.
+        namespace_read.cancel()
+        await asyncio.gather(namespace_read, return_exceptions=True)
     return rows, truncated, presence
 
 
@@ -300,37 +311,40 @@ def _asked(plan: _Plan, rows: Sequence[RunStateRow], my_repos: bool) -> dict[str
 
 
 async def _presence(
-    input: RunActiveInput, plan: _Plan, rows: Sequence[RunStateRow], *, read: bool
+    input: RunActiveInput,
+    plan: _Plan,
+    rows: Sequence[RunStateRow],
+    scope: PresenceScope,
+    *,
+    read: bool,
 ) -> _Presence:
     """The repositories the call asks for presence in (`repos`, `my_repos`) with the
     caller's audience on each and, with `read`, the active runs of other namespaces in
     those the caller maintains, or reads under scope `readers`, each with its tier. None
-    under scope `off` (no grant is asked), nor for a call that filters by task, a fact
-    presence does not show. Without `read` the call's filters match no run, so none of
-    another namespace either."""
+    under scope `off`, nor for a call that filters by pull request or task, facts
+    presence does not show; none of these asks a grant. Without `read` the call's filters
+    match no run, so none of another namespace either."""
     asked = _asked(plan, rows, input.my_repos)
-    unnamed = [(sent, ref) for sent, ref in plan.refs if not ref.repo_id]
-    scope = settings.run_presence_scope
-    reach = await run_visibility.audiences(input.org, asked) if scope != "off" else {}
-    causes = {rid: _cause(reach.get(rid, NO_REACH), scope, input.task_id) for rid in asked}
-    out = _Presence(
-        read=[
-            _repo_read(name, rid, reach.get(rid, NO_REACH), causes[rid])
-            for rid, name in asked.items()
-        ]
-    )
+    unnamed = [sent for sent, ref in plan.refs if not ref.repo_id]
+    unread = _call_cause(input, scope)
+    reach = {} if unread else await run_visibility.audiences(input.org, asked)
+    causes = {rid: unread or _cause(reach.get(rid, NO_REACH), scope) for rid in asked}
     kept = sorted(rid for rid, cause in causes.items() if not cause)
+    found = _Found([], {}, False)
     if read and kept:
-        await _read_presence(input, plan, kept, out)
-    out.read += [_repo_read(sent, "", NO_REACH, "no_access") for sent, _ in unnamed]
-    return out
+        found = await _read_presence(input, plan, kept, scope)
+    listed = [
+        _repo_read(name, rid, reach.get(rid, NO_REACH), causes[rid]) for rid, name in asked.items()
+    ]
+    listed += [_repo_read(sent, "", NO_REACH, "no_access") for sent in unnamed]
+    return _Presence(read=listed, found=found)
 
 
 async def _read_presence(
-    input: RunActiveInput, plan: _Plan, repo_ids: list[str], out: _Presence
-) -> None:
-    """Read the runs of other namespaces in `repo_ids` into `out`, each tiered at once:
-    a run at no listed tier is dropped there, and one shown as presence keeps its
+    input: RunActiveInput, plan: _Plan, repo_ids: list[str], scope: PresenceScope
+) -> _Found:
+    """The runs of other namespaces in `repo_ids`, each tiered at once under `scope`: a
+    run at no listed tier is dropped there, and one shown as presence keeps its
     `PRESENCE_STATE_COLUMNS` alone, so no free text of it is held past this point. The
     request is priced as shape `presence`."""
     note_budget_shape("presence")
@@ -342,15 +356,18 @@ async def _read_presence(
         clients=input.clients,
         actors=plan.actors,
     )
-    out.truncated = len(found) > state_store.PRESENCE_ROWS
-    found = found[: state_store.PRESENCE_ROWS]
-    tiers = await run_visibility.tiers(input.org, map(run_visibility.tier_input, found))
-    out.rows = [
+    kept = found[: state_store.PRESENCE_ROWS]
+    tiers = await run_visibility.tiers(input.org, map(run_visibility.tier_input, kept), scope=scope)
+    rows = [
         row if tiers[_pair(row)] is Tier.FULL else _presence_facts(row)
-        for row in found
+        for row in kept
         if tiers[_pair(row)] in _LISTED
     ]
-    out.tiers = {_pair(row): tiers[_pair(row)] for row in out.rows}
+    return _Found(
+        rows=rows,
+        tiers={_pair(row): tiers[_pair(row)] for row in rows},
+        truncated=len(found) > state_store.PRESENCE_ROWS,
+    )
 
 
 def _presence_facts(row: Mapping[str, Any]) -> RunStateRow:
@@ -358,14 +375,23 @@ def _presence_facts(row: Mapping[str, Any]) -> RunStateRow:
     return cast("RunStateRow", {k: row[k] for k in state_store.PRESENCE_STATE_COLUMNS if k in row})
 
 
-def _cause(reach: RepoReach, scope: PresenceScope, task_id: str) -> PresenceCause:
-    """Why a repository's presence is not read for the caller; "" when it is."""
+def _call_cause(input: RunActiveInput, scope: PresenceScope) -> PresenceCause:
+    """Why the call reads no repository's presence, whatever the caller's audience; ""
+    when it may read some."""
     if scope == "off":
         return "scope_off"
+    if input.pr_number:
+        return "pr_filter"
+    return "task_filter" if input.task_id else ""
+
+
+def _cause(reach: RepoReach, scope: PresenceScope) -> PresenceCause:
+    """Why a repository's presence is not read for the caller's audience on it; "" when
+    it is."""
     if reach.unread:
         return "registry_unread"
     if reach.audience == "maintainer" or (reach.audience == "reader" and scope == "readers"):
-        return "task_filter" if task_id else ""
+        return ""
     return "not_maintainer" if reach.audience == "reader" else "no_access"
 
 
@@ -465,7 +491,7 @@ def _in_window(facts: StateFacts, now: datetime, window_s: int) -> bool:
 
 
 async def _views(
-    input: RunActiveInput, plan: _Plan, listed: Sequence[_Listed]
+    input: RunActiveInput, plan: _Plan, listed: Sequence[_Listed], scope: PresenceScope
 ) -> tuple[list[dict[str, Any]], bool]:
     """The `ActiveRun` of each run the cut keeps, projected to its tier, and whether the
     intents read was cut: with `with_intents` each carries its intents, and the caller's
@@ -475,25 +501,34 @@ async def _views(
     if input.with_intents and listed:
         intents, cut = await run_board.board_intents(
             input.org,
-            {_pair(run.stored): (run.stored, run.tier) for run in listed},
+            {
+                _pair(run.stored): run_board.BoardRun(run.stored, run.tier, run.facts.started_at)
+                for run in listed
+            },
             namespaces=plan.namespaces,
             own=plan.own,
+            scope=scope,
         )
     views = [
-        project_active(_view(input, run, intents.get(_pair(run.stored))), run.tier, own=run.own)
+        project_active(
+            _view(input, run, intents.get(_pair(run.stored)), scope), run.tier, own=run.own
+        )
         for run in listed
     ]
     return [view for view in views if view is not None], cut
 
 
-def _view(input: RunActiveInput, run: _Listed, intents: dict[str, Any] | None) -> dict[str, Any]:
+def _view(
+    input: RunActiveInput, run: _Listed, intents: dict[str, Any] | None, scope: PresenceScope
+) -> dict[str, Any]:
     """The whole `ActiveRun` of a run listed, before its tier's projection: its identity
     and live state, its goal, its state, its checks, whether it is the caller's own, its
-    intents when asked for, on the caller's own runs its working directory and who sees
-    it, and, with `pr_number`, the pull request it is linked to. A run with no live-state
-    row takes its identity from its run row."""
+    intents when asked for, on the caller's own runs shown in full its working directory
+    and who sees it under `scope`, and, with `pr_number`, the pull request it is linked
+    to. A run with no live-state row takes its identity from its run row."""
     stored, head, facts = run.stored, run.head, run.facts
     closed = facts.status in CLOSED_STATUSES
+    whole_own = run.own and run.tier is Tier.FULL
     return {
         "run_id": stored["run_id"],
         "namespace": stored["namespace"],
@@ -520,9 +555,11 @@ def _view(input: RunActiveInput, run: _Listed, intents: dict[str, Any] | None) -
         "presence_only": False,
         "intents": intents,
         "own": run.own,
-        "cwd": (head.get("cwd") or None) if run.own else None,
-        "visible_to": run_visibility.visible_for(input.org, str(stored["namespace"]), stored)
-        if run.own
+        "cwd": (head.get("cwd") or None) if whole_own else None,
+        "visible_to": run_visibility.visible_for(
+            input.org, str(stored["namespace"]), stored, scope=scope
+        )
+        if whole_own
         else None,
         "pr_numbers": [input.pr_number] if input.pr_number else None,
     }

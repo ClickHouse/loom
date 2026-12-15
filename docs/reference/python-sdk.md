@@ -407,7 +407,10 @@ What an agent framework holds between turns:
   of the agent's namespace and of the `namespaces` named, each with its `state`,
   `reason` and checks, the caller's own first; `mine`, `repos`, `actors`, `clients`,
   `task_id` and `closed_within_seconds` narrow it, and each is sent only when set
-  ([active runs](../features/runs.md#active-runs)).
+  ([active runs](../features/runs.md#active-runs)). `my_repos=True` adds the presence of
+  other namespaces' runs in the repositories of the caller's own runs, which `repos`
+  adds for the ones it names ([who sees a run](../features/runs.md#who-sees-a-run)), and
+  `with_intents=True` each run's files and overlaps.
 - `q = await scope.ask(question, options, recommended=...)` asks a person on the scope's
   run (`question.ask`) and returns a `Question`; `await q.wait(timeout_s=None)` polls,
   each poll sending the question's `inbox`, until the question is answered, settled by a

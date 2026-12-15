@@ -8,7 +8,10 @@ answer each through `tiers`, `seen_overlaps` and the projections of
 The audience is decided per repository with `row_reach` on its trunk code namespace,
 never with `code_reach`, which checks every code namespace the caller reads. Both are
 decided once per request (the request's work bag holds the verdicts) and never cached
-across requests, so a grant change is seen by the next request.
+across requests, so a grant change is seen by the next request. A verdict that could not
+be verified counts as no, and is named in `degraded`
+(`identity: run_visibility_unverified`). The presence scope is passed in, read once by
+the request, so every tier of one answer is decided under one scope.
 """
 
 from __future__ import annotations
@@ -28,12 +31,12 @@ from server.core.datetimes import iso_utc_ms
 from server.identity.app.namespace_classification import is_restricted_cached
 from server.observability import degradations
 from server.operations.base import Role
-from server.settings import settings
 from server.tasks.domain.intents import OVERLAPS, OverlapPair, their_paths
 from server.tasks.domain.run_states import known_presence
 from server.tasks.domain.run_visibility import (
     HIDDEN_RUN,
     Audience,
+    PresenceScope,
     Tier,
     project_overlaps,
     rank_seen,
@@ -46,6 +49,8 @@ type Pair = tuple[str, str]
 # Grant checks in flight at once, as `code_reach` bounds its own: a presence read can
 # name a namespace for each person of a large org.
 _CHECKS_AT_ONCE = 32  # not a setting: a bound on one request's grant checks at once
+# What `degraded` says when a grant check could not be verified.
+_UNVERIFIED = "run_visibility_unverified"
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,28 +147,33 @@ async def audiences(org: str, repo_ids: Collection[str]) -> dict[str, RepoReach]
 
 
 async def _reach(org: str, repo: Repository | None) -> RepoReach:
+    """The caller's reach on `repo`; a check that could not be verified is noted."""
     if repo is None:
         return NO_REACH
-    if await row_reach(org, repo.code_namespace, Role.ADMIN) is True:
+    admin = await row_reach(org, repo.code_namespace, Role.ADMIN)
+    if admin is True:
         return RepoReach("maintainer", repo.name)
-    if await row_reach(org, repo.code_namespace, Role.VIEWER) is True:
-        return RepoReach("reader", repo.name)
-    return NO_REACH
+    viewer = await row_reach(org, repo.code_namespace, Role.VIEWER)
+    if admin is None or viewer is None:
+        degradations.partial("identity", _UNVERIFIED)
+    return RepoReach("reader", repo.name) if viewer is True else NO_REACH
 
 
-async def tiers(org: str, items: Iterable[TierInput]) -> dict[Pair, Tier]:
-    """Each run's tier for the caller (`tier_of`): whether it reads the run's namespace
-    (`row_reach` once per namespace; a verdict that could not be verified counts as no),
-    and, only for a run it does not read that chose presence while the scope is not
-    `off`, whether the run's namespace may be restricted (`may_be_restricted`, once per
-    namespace; a classification that cannot be read says it may) and, for a run of one
-    that is not, the caller's audience on the run's repository."""
+async def tiers(org: str, items: Iterable[TierInput], *, scope: PresenceScope) -> dict[Pair, Tier]:
+    """Each run's tier for the caller under `scope` (`tier_of`): whether it reads the
+    run's namespace (`row_reach` once per namespace; a verdict that could not be verified
+    counts as no and is noted), and, only for a run it does not read that chose presence
+    while the scope is not `off`, whether the run's namespace may be restricted
+    (`may_be_restricted`, once per namespace; a classification that cannot be read says
+    it may) and, for a run of one that is not, the caller's audience on the run's
+    repository."""
     runs = list(items)
     memo = _memo(org)
     todo = sorted({i.namespace for i in runs} - memo.readable.keys())
     verdicts = await _each(todo, lambda ns: row_reach(org, ns, Role.VIEWER))
+    if None in verdicts:
+        degradations.partial("identity", _UNVERIFIED)
     memo.readable.update((ns, v is True) for ns, v in zip(todo, verdicts, strict=True))
-    scope = settings.run_presence_scope
     shown = [
         i for i in runs if scope != "off" and i.presence == "on" and not memo.readable[i.namespace]
     ]
@@ -235,9 +245,11 @@ def _overlap_other(
     return other if summary is None else other | {"summary": summary}
 
 
-def visible_for(org: str, namespace: str, state: Mapping[str, Any]) -> list[dict[str, str]]:
+def visible_for(
+    org: str, namespace: str, state: Mapping[str, Any], *, scope: PresenceScope
+) -> list[dict[str, str]]:
     """Who sees the caller's own run of `namespace` (`visible_to`), from its live state
-    `state` ({} for none): while the run chose presence, the scope is not `off` and the
+    `state` ({} for none): while the run chose presence, `scope` is not `off` and the
     namespace is not restricted, its repository's maintainers or readers, the repository
     named as the run reported it (by its id when the run gave no name). The namespace's
     classification is the one the request's gate read (`is_restricted_cached`, no I/O),
@@ -248,7 +260,7 @@ def visible_for(org: str, namespace: str, state: Mapping[str, Any]) -> list[dict
     return visible_to(
         namespace,
         known_presence(state.get("presence")),
-        settings.run_presence_scope,
+        scope,
         str(state.get("repo_name") or state.get("repo_id") or ""),
         restricted=is_restricted_cached(org, namespace),
     )

@@ -16,10 +16,9 @@ from server.code.domain.index.repos import RegistryUnread
 from server.core import request_work
 from server.observability import degradations
 from server.operations.base import Role
-from server.settings import settings
 from server.tasks.app import run_visibility
 from server.tasks.app.run_visibility import TierInput
-from server.tasks.domain.run_visibility import Tier
+from server.tasks.domain.run_visibility import PresenceScope, Tier
 
 REPO, OTHER_REPO = "0123456789", "abcdefabcd"
 CODE_NS = "code-acme-api"
@@ -63,7 +62,6 @@ def grants(monkeypatch: pytest.MonkeyPatch) -> _Grants:
     monkeypatch.setattr(run_visibility, "may_be_restricted", held.may_be_restricted)
     monkeypatch.setattr(run_visibility, "is_restricted_cached", held.cached)
     monkeypatch.setattr(run_visibility, "repositories_by_id", held.registry)
-    monkeypatch.setattr(settings, "run_presence_scope", "maintainers")
     return held
 
 
@@ -78,7 +76,8 @@ def _run(ns: str = "other", repo: str = REPO, presence: str = "on", rid: str = "
         (True, True, "maintainer", "acme/api"),
         (False, True, "reader", "acme/api"),
         (False, False, "none", ""),
-        # A verdict that could not be verified counts as no.
+        # A verdict that could not be verified counts as no, and is noted.
+        (None, True, "reader", "acme/api"),
         (None, None, "none", ""),
     ],
 )
@@ -89,6 +88,22 @@ async def test_the_audience_is_the_grant_on_the_repositorys_code_namespace(
     reach = (await run_visibility.audiences("o", [REPO]))[REPO]
     assert (reach.audience, reach.name, reach.unread) == (audience, name, False)
     assert {ns for ns, _ in grants.asked} == {CODE_NS}
+    assert _unverified() == (admin is None)
+
+
+def _unverified() -> bool:
+    return any(d.startswith("identity: run_visibility_unverified") for d in degradations.current())
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_whose_grant_could_not_be_verified_is_not_read_and_is_noted(
+    grants: _Grants,
+) -> None:
+    grants.verdicts = {(CODE_NS, Role.ADMIN): True, ("other", Role.VIEWER): None}
+    assert await run_visibility.tiers("o", [_run()], scope="maintainers") == {
+        ("other", "r1"): Tier.PRESENCE
+    }
+    assert _unverified()
 
 
 @pytest.mark.asyncio
@@ -105,7 +120,9 @@ async def test_an_unread_registry_answers_none_for_every_repository(grants: _Gra
     out = await run_visibility.audiences("o", [REPO])
     assert (out[REPO].audience, out[REPO].unread) == ("none", True)
     assert any(d.startswith("run_presence: registry_unread") for d in degradations.current())
-    assert await run_visibility.tiers("o", [_run()]) == {("other", "r1"): Tier.NONE}
+    assert await run_visibility.tiers("o", [_run()], scope="maintainers") == {
+        ("other", "r1"): Tier.NONE
+    }
 
 
 @pytest.mark.asyncio
@@ -113,8 +130,8 @@ async def test_each_verdict_is_asked_once_per_request(grants: _Grants) -> None:
     grants.verdicts = {(CODE_NS, Role.ADMIN): True}
     request_work.begin()
     runs = [_run(rid="r1"), _run(rid="r2"), _run(ns="third", rid="r3")]
-    first = await run_visibility.tiers("o", runs)
-    again = await run_visibility.tiers("o", runs)
+    first = await run_visibility.tiers("o", runs, scope="maintainers")
+    again = await run_visibility.tiers("o", runs, scope="maintainers")
     assert (
         first
         == again
@@ -125,23 +142,22 @@ async def test_each_verdict_is_asked_once_per_request(grants: _Grants) -> None:
     )
     assert grants.registry_reads == 1
     request_work.begin()
-    await run_visibility.tiers("o", runs[:1])
+    await run_visibility.tiers("o", runs[:1], scope="maintainers")
     assert len(grants.asked) == 5, "a new request asks again"
 
 
 @pytest.mark.asyncio
 async def test_no_audience_is_asked_for_runs_the_caller_reads_or_that_show_nothing(
-    grants: _Grants, monkeypatch: pytest.MonkeyPatch
+    grants: _Grants,
 ) -> None:
     grants.verdicts = {("n", Role.VIEWER): True, (CODE_NS, Role.ADMIN): True}
     runs = [_run(ns="n", rid="mine"), _run(rid="quiet", presence="off")]
-    assert await run_visibility.tiers("o", runs) == {
+    assert await run_visibility.tiers("o", runs, scope="maintainers") == {
         ("n", "mine"): Tier.FULL,
         ("other", "quiet"): Tier.NONE,
     }
     assert grants.registry_reads == 0 and (CODE_NS, Role.ADMIN) not in grants.asked
-    monkeypatch.setattr(settings, "run_presence_scope", "off")
-    assert await run_visibility.tiers("o", [_run()]) == {("other", "r1"): Tier.NONE}
+    assert await run_visibility.tiers("o", [_run()], scope="off") == {("other", "r1"): Tier.NONE}
     assert grants.registry_reads == 0 and grants.classified == []
 
 
@@ -166,7 +182,7 @@ async def test_a_run_of_a_restricted_namespace_is_shown_to_no_one_outside_it(
 
     monkeypatch.setattr(run_visibility, "audiences", spy)
     runs = [_run(ns="vault", rid="v1", repo=OTHER_REPO), _run(rid="open")]
-    assert await run_visibility.tiers("o", runs) == {
+    assert await run_visibility.tiers("o", runs, scope="maintainers") == {
         ("vault", "v1"): Tier.FULL if reads else Tier.NONE,
         ("other", "open"): Tier.PRESENCE,
     }
@@ -193,7 +209,7 @@ async def test_no_more_than_the_bound_of_checks_run_at_once(
 
     monkeypatch.setattr(run_visibility, "row_reach", reach)
     runs = [_run(ns=f"ns{i}", rid=f"r{i}") for i in range(20)]
-    tiers = await run_visibility.tiers("o", runs)
+    tiers = await run_visibility.tiers("o", runs, scope="maintainers")
     assert set(tiers.values()) == {Tier.NONE} and peak == 3
 
 
@@ -222,8 +238,7 @@ async def test_no_more_than_the_bound_of_checks_run_at_once(
 )
 def test_who_sees_the_callers_run(
     grants: _Grants,
-    monkeypatch: pytest.MonkeyPatch,
-    scope: str,
+    scope: PresenceScope,
     state: dict[str, str],
     named: list[dict[str, str]],
 ) -> None:
@@ -231,9 +246,8 @@ def test_who_sees_the_callers_run(
     code index, and the code registry is never asked: the answer tells nothing of
     whether the code index holds the repository. The namespace's classification is the
     one the request's gate read, with no grant asked."""
-    monkeypatch.setattr(settings, "run_presence_scope", scope)
     grants.restricted = {"vault"}
     ns = state.get("namespace", "n")
-    out = run_visibility.visible_for("o", ns, {"presence": "on", **state})
+    out = run_visibility.visible_for("o", ns, {"presence": "on", **state}, scope=scope)
     assert out == [{"kind": "you", "name": ""}, {"kind": "namespace_readers", "name": ns}, *named]
     assert grants.asked == [] and grants.registry_reads == 0 and grants.classified == []

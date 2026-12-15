@@ -1398,10 +1398,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # the named draft does. An unread writer check marks where it alone withholds the
         # draft the caller named.
         ("server/knowledge/app/drafts.py", "get_reads", cond),
-        # The namespaces of the other runs that touch a run's files, which Loom adds on its
-        # own: the intent is recorded either way, and an overlap in one the caller may not
-        # read is left out.
-        ("server/tasks/app/run_intent.py", "_readable", never),
+        # The runs of other namespaces that Loom lists or names on its own (presence rows
+        # and overlaps), and the caller's audience on their repositories: an unverified
+        # verdict shows nothing of a run and refuses nothing, and is named in `degraded`
+        # (`identity: run_visibility_unverified`).
+        ("server/tasks/app/run_visibility.py", "_reach", never),
+        ("server/tasks/app/run_visibility.py", "tiers", never),
         # The SQL users whose grant covers a namespace are listed either way; this picks
         # whether their names are shown.
         ("server/insights/app/sql_access.py", "handle_insights_sql_access", never),

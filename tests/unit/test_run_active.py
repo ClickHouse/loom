@@ -634,6 +634,33 @@ async def test_a_pull_request_no_readable_run_is_linked_to_answers_empty(
 
 
 @pytest.mark.asyncio
+async def test_a_pull_request_reads_no_presence_and_asks_no_grant_for_it(
+    monkeypatch: pytest.MonkeyPatch, grants: _Grants
+) -> None:
+    """`repos_read` names the pull request's repository with `pr_filter`, though the
+    caller maintains it, and no grant on it is asked. The intents of a linked run with no
+    live state are counted from its run row's start, not from the epoch."""
+    grants.admin = {CODE_NS}
+    gone = _state("gone")
+    _linked(monkeypatch, [_link(gone)])
+    ch = _install(
+        monkeypatch,
+        [],
+        heads=[_head(gone)],
+        presence=[_theirs()],
+        first=[("uniqExact(path) AS n", _counts)],
+    )
+    out = await _active(repos=["acme/api"], pr_number=PR, with_intents=True)
+    assert [r.run_id for r in out.runs] == ["gone"]
+    assert [r.model_dump() for r in out.repos_read] == [
+        {"repo": "acme/api", "repo_id": REPO_ID, "audience": "none", "cause": "pr_filter"}
+    ]
+    assert not ch.statements("presence = 'on'") and grants.asked == []
+    (counted,) = ch.statements("uniqExact(path) AS n")
+    assert counted.params["since"] == NOW - timedelta(hours=2)
+
+
+@pytest.mark.asyncio
 async def test_a_repository_that_names_no_id_reads_no_link(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -853,16 +880,19 @@ async def test_a_call_by_task_or_one_that_matches_nothing_reads_no_presence(
     monkeypatch: pytest.MonkeyPatch, grants: _Grants
 ) -> None:
     """Presence never shows a run's task, so a call filtered by one reads none and says
-    so (`task_filter`), after any cause that leaves the presence unread whatever the
-    filters; a call that can match no run still answers its repositories."""
+    so (`task_filter`) whatever the caller's audience, which it does not ask; a call that
+    can match no run still answers its repositories."""
     grants.admin = {CODE_NS}
     ch = _install(monkeypatch, [], presence=[_theirs()])
     out = await _active(repos=["acme/api"], task_id="T-1")
     assert out.runs == [] and not ch.statements("presence = 'on'")
-    assert [(r.audience, r.cause) for r in out.repos_read] == [("maintainer", "task_filter")]
-    grants.admin = set()
+    assert [(r.repo, r.audience, r.cause) for r in out.repos_read] == [
+        ("acme/api", "none", "task_filter")
+    ]
+    assert all(ns != CODE_NS for ns, _ in grants.asked), "no audience is asked"
+    monkeypatch.setattr(settings, "run_presence_scope", "off")
     out = await _active(repos=["acme/api"], task_id="T-1")
-    assert [r.cause for r in out.repos_read] == ["not_maintainer"]
+    assert [r.cause for r in out.repos_read] == ["scope_off"]
     out = await _active(repos=["nope/x"])
     assert [(r.repo, r.repo_id, r.cause) for r in out.repos_read] == [("nope/x", "", "no_access")]
 

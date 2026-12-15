@@ -30,6 +30,7 @@ from server.memory.app.provenance import label_actor
 from server.memory.domain.provenance import source_class_for
 from server.observability import degradations, metrics
 from server.observability.run_context import set_ledger_run
+from server.settings import settings
 from server.tasks.api.models_run import Overlap, RunIntentInput, RunIntentOutput, TrunkChange
 from server.tasks.app import repo_ref, run_text, run_visibility
 from server.tasks.app.run import _parse_metadata
@@ -361,7 +362,9 @@ async def _overlaps(
         if p.other in states and not _quiet_twin(states[p.other], person, branch, started)
     ]
     tiers = await run_visibility.tiers(
-        org, (run_visibility.tier_input(states[o]) for o in {p.other for p in kept})
+        org,
+        (run_visibility.tier_input(states[o]) for o in {p.other for p in kept}),
+        scope=settings.run_presence_scope,
     )
     # The people of the runs an overlap names: which of them is the caller.
     named = {str(states[o].get("actor") or "") for o, t in tiers.items() if t in _NAMED}

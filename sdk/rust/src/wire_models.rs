@@ -80749,6 +80749,8 @@ pub enum RepoReadCause {
     NoAccess,
     #[serde(rename = "task_filter")]
     TaskFilter,
+    #[serde(rename = "pr_filter")]
+    PrFilter,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -2274,11 +2274,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "run.active": (
         "WHAT: The active runs (coding sessions and SDK runs) of `namespace` and the "
-        "`namespaces` you name, each with its state (working, waiting_on_person, stuck "
-        "or unknown), the reason and since when, repository, branch, last activity and "
-        "checks; your own runs first. Filter by states, mine, actors, clients, repos or "
-        "task_id; closed_within_seconds adds runs closed since. One entry in repos plus "
-        "pr_number lists the runs linked to that pull request.\n"
+        "`namespaces` you name, plus, in the repositories of repos or my_repos, those "
+        "of other namespaces that show presence. Each has its state (working, "
+        "waiting_on_person, stuck or unknown), the reason and since when, repository, "
+        "branch, last activity and checks; your own runs first. A run of another "
+        "namespace you cannot read is listed only in a repository you maintain (by "
+        "default), with presence fields alone and presence_only true. with_intents adds "
+        "each run's files and its overlaps with other live runs. Filter by states, mine, "
+        "actors, clients, repos or task_id; closed_within_seconds adds runs closed since. "
+        "One entry in repos plus pr_number lists the runs linked to that pull request.\n"
         "WHEN: You orchestrate runs and poll which wait on a person or are stuck.\n"
         "WHEN NOT: A coding session does not need it. One run in full — run.get."
     ),

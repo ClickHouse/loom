@@ -1226,7 +1226,7 @@ class ActiveRun(BaseModel):
 
 # Why a repository's presence was not read for the caller (`RepoRead.cause`).
 PresenceCause = Literal[
-    "", "scope_off", "registry_unread", "not_maintainer", "no_access", "task_filter"
+    "", "scope_off", "registry_unread", "not_maintainer", "no_access", "task_filter", "pr_filter"
 ]
 
 
@@ -1236,14 +1236,16 @@ class RepoRead(BaseModel):
     # Its 10-hex id; "" for a reference that names none.
     repo_id: str
     # `maintainer` (admin on its code namespace), `reader` (you read its code index) or
-    # `none`.
+    # `none`; `none` also when no grant was asked (`scope_off`, `task_filter`,
+    # `pr_filter`).
     audience: Audience = "none"
     # Why no presence was read: "" (it was: the runs of other namespaces there that the
     # call's filters keep are listed); `scope_off` (`LOOM_RUN_PRESENCE_SCOPE` is off);
     # `registry_unread` (the code registry could not be read); `not_maintainer` (you read
     # its code index, and the scope shows presence to maintainers only); `no_access` (you
     # cannot read its code index, or the code index does not hold it); `task_filter`
-    # (the call filters by `task_id`, which presence does not show).
+    # (the call filters by `task_id`, which presence does not show); `pr_filter` (the
+    # call names `pr_number`, which lists the runs linked to that pull request alone).
     cause: PresenceCause = ""
 
 

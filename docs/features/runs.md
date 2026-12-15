@@ -494,7 +494,8 @@ The answer also carries `namespaces_read` (the namespace and each named one read
 `repos_read`, `presence_scope` (`LOOM_RUN_PRESENCE_SCOPE` as the call read it) and
 `generated_at`. `repos_read` lists each repository presence was asked for, with your
 `audience` on it (`maintainer`, `reader` or `none`) and the `cause` when no presence was
-read:
+read. A cause that holds for the whole call (`scope_off`, `task_filter`, `pr_filter`)
+asks no grant, so its `audience` is `none`:
 
 | `cause`           | When                                                                                                      |
 | ----------------- | --------------------------------------------------------------------------------------------------------- |
@@ -504,6 +505,7 @@ read:
 | `no_access`       | you cannot read the repository's code index, or the code index does not hold it                           |
 | `registry_unread` | the code registry could not be read, so no repository's presence was read                                 |
 | `task_filter`     | the call filters by `task_id`, which presence does not show, so no run of another namespace is listed     |
+| `pr_filter`       | the call names `pr_number`, which lists the runs linked to that pull request alone                        |
 
 The Python SDK calls it as `agent.run.active(...)`; a server that predates the op
 answers 404, and the SDK raises `NotAppliedError` when a server that predates presence
@@ -526,7 +528,7 @@ runs = await agent.run.active(
   whichever `namespaces` names; `namespaces_read` still lists the namespace and the named
   ones read. A run in a namespace the caller cannot read is left out and not counted, so
   an empty list says nothing about it. No presence of another namespace's run is read:
-  `repos_read` still names the repository and your audience on it.
+  `repos_read` names the repository with the cause `pr_filter`.
 - **Closed runs.** The runs are filtered as any `run.active` call is: active runs only by
   default, and with `closed_within_seconds` those closed in up to 30 days, which needs no
   `task_id` here. `states`, `mine`, `actors`, `clients` and `task_id` keep the runs that
@@ -725,8 +727,9 @@ the scope: a restricted namespace answers anyone who cannot read it as a name th
 not exist. The scope applies when an answer is read, to every run begun with presence
 on, so a change applies to the next call. A maintainer is decided per repository from
 the grant on its trunk code namespace, once per request. A check that cannot be
-verified, or a code registry that cannot be read, shows nothing: `run.active` names the
-registry under `degraded` (`run_presence: registry_unread`) and in `repos_read`.
+verified, or a code registry that cannot be read, shows nothing: the answer names the
+check under `degraded` (`identity: run_visibility_unverified`), and `run.active` names
+the registry there (`run_presence: registry_unread`) and in `repos_read`.
 
 Your own runs carry `visible_to` in `run.active` and `run.get`: `you`, the readers of
 the namespace (`namespace_readers`), and, while the run shows its presence, the scope is

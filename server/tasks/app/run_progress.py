@@ -897,7 +897,13 @@ async def _live(ch: Any, run: RunLedgerRow, checks: Awaitable[RunChecks]) -> _Li
         RunCaller(org).owns(str(stored.get("actor") or "")),
         _optional("intents", _intents(ch, run, repo_id), None),
     )
-    visible = _VISIBLE.validate_python(run_visibility.visible_for(org, ns, stored)) if own else None
+    visible = (
+        _VISIBLE.validate_python(
+            run_visibility.visible_for(org, ns, stored, scope=settings.run_presence_scope)
+        )
+        if own
+        else None
+    )
     return _view(run, stored, (await checks).summaries), own, intents, visible
 
 

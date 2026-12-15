@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `run.active`
 
-WHAT: The active runs (coding sessions and SDK runs) of `namespace` and the `namespaces` you name, each with its state (working, waiting_on_person, stuck or unknown), the reason and since when…
+WHAT: The active runs (coding sessions and SDK runs) of `namespace` and the `namespaces` you name, plus, in the repositories of repos or my_repos, those of other namespaces that show presence.
 
 `POST /v1/run.active` · MCP `loom_run_active` · role `viewer` · read · not listed under the MCP `all` toolset
 

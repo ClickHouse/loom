@@ -378,7 +378,6 @@ async def test_a_prs_runs_bind_a_blamed_files_prs_and_shas_in_one_field() -> Non
 
 
 @pytest.mark.asyncio
-@pytest.mark.asyncio
 async def test_the_presence_read_binds_each_list_in_one_field() -> None:
     """run.active's widest presence read: 10 named repositories and the `MY_REPOS` of the
     caller's own runs, the call's 21 namespaces, 20 actors and 10 clients, each at its

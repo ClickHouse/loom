@@ -163,8 +163,9 @@ def classify(mine: Mine, theirs: Iterable[IntentHit]) -> list[OverlapPair]:
       `radius`/`called_by`, once per such symbol.
 
     Each overlap comes once, at the most recently seen of the rows that make it; the rows
-    of one symbol of a run are one `same_symbol`, at its file when one of them has one. A
-    radius row against the caller's radius is never an overlap."""
+    of one symbol of a run are one `same_symbol`, at its file when one of them has one,
+    and at the first file by name of rows that tie, so the answer does not depend on the
+    order of `theirs`. A radius row against the caller's radius is never an overlap."""
     own = mine.paths | mine.def_paths
     out: list[tuple[tuple[object, ...], OverlapPair]] = []
     for hit in theirs:
@@ -184,10 +185,17 @@ def classify(mine: Mine, theirs: Iterable[IntentHit]) -> list[OverlapPair]:
     closest: dict[tuple[object, ...], OverlapPair] = {}
     for key, pair in out:
         held = closest.get(key)
-        # A row with a file before one with none: only a symbol's key holds both.
-        if held is None or (bool(pair.their_path), pair.seen) > (bool(held.their_path), held.seen):
+        if held is None or _closer(pair, held):
             closest[key] = pair
     return list(closest.values())
+
+
+def _closer(pair: OverlapPair, held: OverlapPair) -> bool:
+    """Whether `pair` is answered for its overlap rather than `held`: a row with a file
+    before one with none (only a symbol's key holds both), then the most recently seen,
+    then the first file by name."""
+    new, old = (bool(pair.their_path), pair.seen), (bool(held.their_path), held.seen)
+    return new > old or (new == old and pair.their_path < held.their_path)
 
 
 def _pair(

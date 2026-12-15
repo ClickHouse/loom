@@ -443,15 +443,17 @@ request is priced as shape `presence` (`OP_SHAPE_BUDGETS_P99_MS`). Each row is t
 soon as it is read, one shown as presence keeps only its `PRESENCE_STATE_COLUMNS`, and
 its run row is read with `PRESENCE_HEAD_COLUMNS`, which hold no goal, summary,
 requirement or directory. A call with `pr_number` reads none, since it lists only the
-runs linked to that pull request. A call filtered by `task_id` reads none either:
-presence never shows a run's task, and `repos_read` says `task_filter`. `repos_read`
-answers each repository asked for, with the caller's audience and why no presence was
-read.
+runs linked to that pull request, and `repos_read` says `pr_filter`. A call filtered by
+`task_id` reads none either: presence never shows a run's task, and `repos_read` says
+`task_filter`. Neither, nor scope `off`, asks a grant. `repos_read` answers each
+repository asked for, with the caller's audience and why no presence was read. The scope
+is read once per call, so the tiers, the causes and `presence_scope` of one answer agree.
 
 With `with_intents`, the runs the cut keeps carry their intents (`board_intents` in
 `server/tasks/app/run_board.py`). `path_counts` counts each listed run's files in its
-own repository and keeps ten, each run bound with its repository, a slice at a time.
-While a listed run is active, two `contested` statements
+own repository and keeps ten, each run bound with its repository, a slice at a time,
+from the oldest listed run's start on: its live state's start, or its run row's for a
+run with no live state. While a listed run is active, two `contested` statements
 (`server/tasks/store/run_intents.py`), run concurrently, return the files and the
 symbols of the listed runs' repositories that two live runs or more hold
 (`HAVING uniqExact(namespace, run_id) >= 2`), each with every live run's row on it, at
@@ -464,9 +466,11 @@ than a bound list, and reads no intent row older than the oldest live run's star
 the day partitions before it are skipped. A board that polls therefore reads the keys
 that are shared, never every intent of every run. Each listed run's rows on those keys
 are classified against the other runs' (`shared_pairs` in
-`server/tasks/domain/intents.py`, by `run.intent`'s rules), ranked, and projected to the
-other run's tier, at most 20 a run, with no other run's summary. The request is priced
-as shape `intents` whenever it reads intents, with or without presence.
+`server/tasks/domain/intents.py`, by `run.intent`'s rules; of two rows that make one
+overlap and tie, the one at the first file by name, so every replica answers the same),
+ranked, and projected to the other run's tier, at most 20 a run, with no other run's
+summary. The request is priced as shape `intents` whenever it reads intents, with or
+without presence.
 
 The board's cost grows with the active runs and with how far back the oldest live run
 began. Over 20,000 runs of 20 namespaces in 10 repositories, each repository holding a
@@ -1055,7 +1059,7 @@ disclosure uses, and a test holds its keys equal to the allow-lists, so a new pr
 field fails until the disclosure names it.
 
 It fails closed. A `row_reach` verdict that could not be verified counts as no, for the
-namespace and for the audience. A run of a restricted namespace is NONE to whoever does
+namespace and for the audience, and is noted as `identity: run_visibility_unverified`. A run of a restricted namespace is NONE to whoever does
 not read it, as a restricted namespace answers such a caller as a name that does not
 exist, and one whose classification cannot be read counts as restricted. A registry that
 cannot be read answers `none` for every repository, so no presence and no hidden

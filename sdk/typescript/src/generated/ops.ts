@@ -16429,7 +16429,7 @@ export interface RepoRead {
   repo: string;
   repo_id: string;
   audience?: "maintainer" | "reader" | "none";
-  cause?: "" | "scope_off" | "registry_unread" | "not_maintainer" | "no_access" | "task_filter";
+  cause?: "" | "scope_off" | "registry_unread" | "not_maintainer" | "no_access" | "task_filter" | "pr_filter";
 }
 
 export interface RunActiveOutput {
