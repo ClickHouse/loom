@@ -846,8 +846,8 @@ class _KnowledgeEntryRefusal(BaseModel):
     # required regression suite holds, `LOCKED` for new text on a repository's document
     # or an agent's write that a protected document refuses, `AUTH_INSUFFICIENT`
     # (`review_required`) for an agent's entry Agent drafts would hold that sends
-    # `derived_from` or `replaces`, `DRAFT_LIMIT` past the drafts limits, `OVERLOADED`
-    # when the review settings changed meanwhile.
+    # `replaces: []` or names one over a document no write numbered, `DRAFT_LIMIT` past
+    # the drafts limits, `OVERLOADED` when the review settings changed meanwhile.
     code: str
     # That error's `reason`; '' when it has none.
     reason: str = ""

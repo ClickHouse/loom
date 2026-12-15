@@ -3,6 +3,7 @@
 // re-exported by `api.ts`: only the Library and the Review queue read it.
 import { post } from "../api";
 import type { Identity } from "../api";
+import type { ReplacedByOut } from "./knowledge";
 import { parseChTime } from "../lib/chTime";
 import { isCollectionName } from "../lib/namespace";
 
@@ -36,6 +37,8 @@ export interface OpenDraft {
 export interface DraftReview {
   clears_marks: MarkRef[];
   after_draft_marks: MarkRef[];
+  /** The documents publishing marks replaced; absent from an older server. */
+  replaces?: ReplacedByOut[];
   outdates: OpenDraft[];
   synced_from: string;
   live_revision: number;
@@ -63,6 +66,9 @@ export interface Draft {
   decided_channel?: string;
   decided_at?: string | null;
   published_revision?: number;
+  /** The documents its write named to replace; with `base_revision` 0, the draft is a new
+   *  document. Absent from an older server. */
+  replaces?: string[];
   bytes?: number;
   created_at: string;
   updated_at: string;
@@ -134,27 +140,57 @@ export interface DocumentWithDrafts {
   source_uri: string;
   title: string;
   open_drafts: OpenDraft[];
+  /** For a new document held as drafts, which no document row lists yet: what they
+   *  replace. */
+  replaces?: string[];
 }
 
+const docKey = (d: { namespace: string; source_uri: string }) => `${d.namespace}\n${d.source_uri}`;
+
 /** The documents of `id`'s namespace with an open draft (writers of it only), with their
- *  open drafts, at most 200 documents. */
+ *  open drafts, at most 200 documents; then the new documents held as drafts, which only
+ *  the answer's `drafts` names: such a draft is open while no document is at its address. */
 export async function listDocumentDrafts(
   id: Pick<Identity, "org" | "namespace">,
   signal?: AbortSignal,
 ): Promise<DocumentWithDrafts[]> {
   const r = await post<{
     rows?: { namespace?: string; source_uri: string; title?: string; open_drafts?: OpenDraft[] | null }[];
+    drafts?: Draft[] | null;
   }>(
     "/v1/knowledge.list",
     { org: id.org, namespace: id.namespace, has_open_draft: true, limit: 200, fields: ["source_uri", "title"] },
     signal,
   );
-  return (r.rows ?? []).map((row) => ({
+  const docs: DocumentWithDrafts[] = (r.rows ?? []).map((row) => ({
     namespace: row.namespace || id.namespace,
     source_uri: row.source_uri,
     title: row.title ?? "",
     open_drafts: row.open_drafts ?? [],
   }));
+  const created = new Map<string, DocumentWithDrafts>();
+  for (const d of r.drafts ?? []) {
+    if (d.state !== "open" || d.base_revision !== 0 || !d.replaces?.length) continue;
+    const doc = created.get(docKey(d)) ?? {
+      namespace: d.namespace,
+      source_uri: d.source_uri,
+      title: d.title,
+      open_drafts: [],
+      replaces: d.replaces,
+    };
+    doc.open_drafts.push({
+      draft_id: d.draft_id,
+      author: d.author,
+      author_kind: d.author_kind,
+      age_s: (Date.now() - (parseChTime(d.created_at)?.getTime() ?? Date.now())) / 1000,
+      clears_marks: [],
+      change_note: d.change_note,
+      base_revision: 0,
+      bytes_delta: d.bytes,
+    });
+    created.set(docKey(d), doc);
+  }
+  return [...docs, ...created.values()];
 }
 
 /** An author as a person reads it: the account without its kind prefixes (an end user's

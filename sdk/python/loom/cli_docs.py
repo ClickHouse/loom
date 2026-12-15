@@ -189,6 +189,10 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.review.draft_row": (
         '[{n}] {uri}  {id} by {author}, {age}, base revision {base}, {size}: "{note}"'
     ),
+    "cli.review.draft_row_new": (
+        "[{n}] {uri}  {id} by {author}, {age}, a new document replacing {replaces}, {size}: "
+        '"{note}"'
+    ),
     "cli.review.none": "no document draft waits for review",
     "cli.review.decided_header": "Outdated or decided in the last 30 days:",
     "cli.review.decided_row": "{id} {uri}: {state}{by}{note}",
@@ -209,7 +213,12 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.review.change_note": "Change note: {note}",
     "cli.review.authors": "{draft} against {published}",
     "cli.review.base": "Builds on revision {base}; written {age} ago",
+    "cli.review.base_new": "A new document; written {age} ago",
     "cli.review.state": "This draft is {state}: {note}",
+    "cli.review.creates": "Publishing creates {uri}",
+    "cli.review.replaces": "Publishing marks replaced:",
+    "cli.review.replaced": "  {name}",
+    "cli.review.replaced_unreadable": "  a document you cannot read",
     "cli.review.clears": "Publishing clears:",
     "cli.review.after_draft": "Opened after this draft; publishing does not address it:",
     "cli.review.mark": "  {section}",

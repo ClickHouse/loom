@@ -6267,6 +6267,7 @@ type DraftOut struct {
 	DecidedChannel    *string                  `json:"decided_channel,omitempty"`
 	DecidedAt         Optional[string]         `json:"decided_at,omitempty"`
 	PublishedRevision *int64                   `json:"published_revision,omitempty"`
+	Replaces          *[]string                `json:"replaces,omitempty"`
 	Bytes             *int64                   `json:"bytes,omitempty"`
 	CreatedAt         string                   `json:"created_at"`
 	UpdatedAt         string                   `json:"updated_at"`
@@ -6278,6 +6279,7 @@ type DraftOut struct {
 type DraftReviewOut struct {
 	ClearsMarks         *[]MarkRef       `json:"clears_marks,omitempty"`
 	AfterDraftMarks     *[]MarkRef       `json:"after_draft_marks,omitempty"`
+	Replaces            *[]ReplacedByOut `json:"replaces,omitempty"`
 	Outdates            *[]OpenDraftOut  `json:"outdates,omitempty"`
 	SyncedFrom          *string          `json:"synced_from,omitempty"`
 	LiveRevision        *int64           `json:"live_revision,omitempty"`

@@ -164,13 +164,14 @@ async def run_drafts(args: argparse.Namespace, agent: Agent) -> int:
         )
         if not args.json:
             say(
-                "cli.review.draft_row",
+                "cli.review.draft_row_new" if creates(d) else "cli.review.draft_row",
                 n=n,
                 uri=d["source_uri"],
                 id=d["draft_id"][:ID_CHARS],
                 author=actor_label(d["author"], d.get("author_kind", "")),
                 age=age(d["created_at"]),
                 base=d.get("base_revision", 0),
+                replaces=", ".join(d.get("replaces") or []),
                 size=_size(deltas.get(d["draft_id"]), d.get("bytes", 0)),
                 note=_invisible.escape(d.get("change_note") or ""),
             )
@@ -199,6 +200,11 @@ async def run_drafts(args: argparse.Namespace, agent: Agent) -> int:
             )
         print_notes(answer)
     return EXIT_OK
+
+
+def creates(draft: Mapping[str, Any]) -> bool:
+    """Whether the draft is a new document: base revision 0 with documents it replaces."""
+    return not draft.get("base_revision") and bool(draft.get("replaces"))
 
 
 def _size(delta: int | None, size: int) -> str:
@@ -340,8 +346,10 @@ class _DraftRead:
         revision = review.get("live_revision") or answer.get("revision") or 0
         by = review.get("published_author") or ""
         kind = review.get("published_author_kind") or ""
-        self.published_label = f"revision {revision}" + (
-            f" ({actor_label(by, kind)})" if by else ""
+        self.published_label = (
+            f"revision {revision}" + (f" ({actor_label(by, kind)})" if by else "")
+            if answer.get("found")
+            else "no published document"
         )
 
     def stat(self) -> tuple[int, int]:
@@ -364,7 +372,8 @@ class _DraftRead:
         if d.get("change_note"):
             say_text(args, "cli.review.change_note", note=_invisible.escape(d["change_note"]))
         say_text(args, "cli.review.authors", draft=self.draft_label, published=self.published_label)
-        say_text(args, "cli.review.base", base=d.get("base_revision", 0), age=age(d["created_at"]))
+        base_key = "cli.review.base_new" if creates(d) else "cli.review.base"
+        say_text(args, base_key, base=d.get("base_revision", 0), age=age(d["created_at"]))
         if self.state == "open":
             self._publishing(args)
         else:
@@ -373,9 +382,21 @@ class _DraftRead:
             print_text(args, warning)
 
     def _publishing(self, args: argparse.Namespace) -> None:
-        """The marks publishing clears and those it leaves, the drafts it outdates and the
-        source whose next sync replaces it."""
+        """The document publishing creates and those it marks replaced, the marks it
+        clears and those it leaves, the drafts it outdates and the source whose next sync
+        replaces it."""
         review = self.review or {}
+        if creates(self.draft):
+            say_text(args, "cli.review.creates", uri=self.source_uri)
+        if replaced := review.get("replaces") or []:
+            say_text(args, "cli.review.replaces")
+            for r in replaced:
+                if not r.get("readable"):
+                    say_text(args, "cli.review.replaced_unreadable")
+                    continue
+                ns, uri = r.get("namespace") or self.namespace, r.get("source_uri") or ""
+                name = uri if ns == self.namespace else f"{KNOWLEDGE_ADDRESS}{ns}/{uri}"
+                say_text(args, "cli.review.replaced", name=name)
         for key, marks in (
             ("cli.review.clears", review.get("clears_marks") or []),
             ("cli.review.after_draft", review.get("after_draft_marks") or []),

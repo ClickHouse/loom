@@ -6618,6 +6618,7 @@ export interface DraftOut {
   decided_channel?: string;
   decided_at?: string | null;
   published_revision?: number;
+  replaces?: string[];
   bytes?: number;
   created_at: string; // date-time
   updated_at: string; // date-time
@@ -6628,6 +6629,7 @@ export interface DraftOut {
 export interface DraftReviewOut {
   clears_marks?: MarkRef[];
   after_draft_marks?: MarkRef[];
+  replaces?: ReplacedByOut[];
   outdates?: OpenDraftOut[];
   synced_from?: string;
   live_revision?: number;

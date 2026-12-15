@@ -419,8 +419,9 @@ class KnowledgeClient:
         draft_id: str | None = None,
     ) -> dict[str, Any] | None:
         """Fetch a single document by source_uri. Returns None when missing, unless a
-        live document replaces the address (a rename): then the answer, with
-        `found: False` and `replaced_by` naming that document as you may know of it.
+        live document replaces the address (a rename) or you hold a draft there (a new
+        document held for review): then the answer, with `found: False` and
+        `replaced_by` naming that document as you may know of it, or `your_draft`.
 
         `lines=(start, end)` returns only those lines of the text (from 1, both
         included, at most 2,000) in `content`, and how many lines the text holds in
@@ -450,7 +451,8 @@ class KnowledgeClient:
         answer's `draft`. `draft_id` (36 characters, from the answer's `your_draft` or
         `drafts`, or from `list`) returns that draft with its text to a writer of the
         namespace or its author; an id that names no draft you may read answers
-        `draft: None`. A deleted document's draft comes in an answer with `found: False`.
+        `draft: None`. A draft of a deleted or a new document comes in an answer with
+        `found: False`.
         A read with `known_as_of` or `revision` serves no draft. Raises `NotAppliedError`
         when the server that answered knows neither field."""
         payload = self._scope()
@@ -476,7 +478,8 @@ class KnowledgeClient:
             payload["draft_id"] = draft_id
         result = await self._agent.transport.post("/v1/knowledge.get", payload)
         at_a_time = known_as_of is not None or revision is not None
-        answers = at_a_time or result.get("replaced_by") or result.get("draft")
+        held = result.get("draft") or result.get("your_draft")
+        answers = at_a_time or result.get("replaced_by") or held
         if not result.get("found") and not answers:
             return None
         return result

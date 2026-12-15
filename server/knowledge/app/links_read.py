@@ -145,7 +145,7 @@ def _served(edge: LinkRow, readable: set[Address], titles: Mapping[Address, str]
     )
 
 
-async def _titles(org: str, targets: Sequence[Address]) -> dict[Address, str]:
+async def titles(org: str, targets: Sequence[Address]) -> dict[Address, str]:
     """The live documents among `targets`, each with its title, a read per form field's
     worth."""
     rows = [
@@ -170,7 +170,7 @@ async def serve(org: str, links: PageLinks) -> ServedLinks:
         live: dict[Address, str] = {}
     else:
         readable = await link_targets.readable(org, targets | replacers)
-        live = await _titles(org, sorted(readable | replacers))
+        live = await titles(org, sorted(readable | replacers))
     derived = {k: _of_kind(rows, "derived_from") for k, rows in links.declared.items()}
     by_edge = {e["edge_id"]: _served(e, readable, live) for rows in derived.values() for e in rows}
     sources = {
@@ -354,20 +354,20 @@ async def _dependants(org: str, edges: Sequence[LinkRow]) -> list[tuple[Key, Der
     edge names."""
     pages = {(e["namespace"], e["source_uri"]) for e in edges}
     readable = await link_targets.readable(org, pages) if pages else set()
-    titles = await _titles(org, sorted(readable)) if readable else {}
+    live = await titles(org, sorted(readable)) if readable else {}
     return [
         (
             (e["target_namespace"], e["target_uri"]),
             DerivedIntoOut(
                 namespace=e["namespace"],
                 source_uri=e["source_uri"],
-                title=titles[(e["namespace"], e["source_uri"])],
+                title=live[(e["namespace"], e["source_uri"])],
                 revision=int(e["target_revision"]),
                 state=cast(Literal["live", "revised", "deleted"], e["state"]),
             ),
         )
         for e in edges
-        if (e["namespace"], e["source_uri"]) in titles
+        if (e["namespace"], e["source_uri"]) in live
     ]
 
 

@@ -249,6 +249,45 @@ def test_diff_finds_the_document_from_the_stale_listing_or_asks_for_uri(
     assert (code, err) == (2, "loom docs diff: name the document with --uri\n")
 
 
+def test_a_new_documents_draft_says_what_it_creates_and_replaces(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a draft at an address no document holds reads as an edit of revision 0:
+    its listing line, the diff's header and the review lines must say it creates the
+    document and name what publishing marks replaced, one the reader cannot read too."""
+    new = "runbooks/deploy-v2.md"
+    held = _draft(source_uri=new, base_revision=0, replaces=[URI, "knowledge:ops/old.md"])
+    review = _review() | {
+        "clears_marks": [],
+        "after_draft_marks": [],
+        "outdates": [],
+        "live_revision": 0,
+        "published_author": "",
+        "replaces": [
+            {"readable": True, "namespace": "team", "source_uri": URI, "title": "Deploy"},
+            {"readable": True, "namespace": "ops", "source_uri": "old.md", "title": ""},
+            {"readable": False},
+        ],
+    }
+    read = {"found": False, "draft": held | {"content": "# Deploy v2\n", "review": review}}
+    wired(ScriptedServer(knowledge_list=[page(drafts=[held])], knowledge_get=[read]))
+    code, out, _ = docs(capsys, "drafts", "--namespace", "team")
+    assert code == 0
+    assert out.splitlines()[0].endswith(
+        f", a new document replacing {URI}, knowledge:ops/old.md, 40 bytes: "
+        '"waits for the health check⟨U+200B⟩"'
+    )
+    code, out, _ = docs(capsys, "diff", "--row", "1")
+    assert code == 0
+    assert "A new document; written " in out
+    assert f"Publishing creates {new}\n" in out
+    assert (
+        f"Publishing marks replaced:\n  {URI}\n  knowledge:ops/old.md\n"
+        "  a document you cannot read\n"
+    ) in out
+    assert "--- no published document\n+++ draft 3f2a9c1e (ci-bot (agent))\n" in out
+
+
 def test_older_server_exits_2(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

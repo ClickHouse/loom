@@ -142,7 +142,8 @@ class DraftOut(BaseModel):
     author: str
     author_kind: Literal["person", "agent"]
     session_id: str
-    # The revision the draft builds on; 0 for a document no write numbered.
+    # The revision the draft builds on; 0 for a document no write numbered, or for a new
+    # document that replaces others (`replaces`).
     base_revision: int
     # Send as approved_sha256 to publish it, or as expected_draft_sha256 to build on it.
     content_sha256: str
@@ -157,6 +158,9 @@ class DraftOut(BaseModel):
     decided_at: datetime | None = None
     # The revision publishing the draft made; 0 until then.
     published_revision: int = 0
+    # The documents the draft's write named to replace, as written; at a new address
+    # (`base_revision` 0) also those its text's frontmatter replaces.
+    replaces: list[str] = Field(default_factory=list)
     # The size of the draft's text in bytes.
     bytes: int = 0
     created_at: datetime
@@ -495,6 +499,9 @@ class DraftReviewOut(BaseModel):
     # The open marks the draft does not address, opened or given an anchor after it was
     # written: publishing leaves them open.
     after_draft_marks: list[MarkRef] = Field(default_factory=list)
+    # The documents publishing marks replaced, those the draft's `replaces` and its
+    # text's frontmatter name.
+    replaces: list[ReplacedByOut] = Field(default_factory=list)
     # The other open drafts of the document publishing this one outdates.
     outdates: list[OpenDraftOut] = Field(default_factory=list)
     # The source the document syncs from, whose next sync replaces a published edit; ""

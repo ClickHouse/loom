@@ -20,7 +20,7 @@ import { ListState } from "../../components/ui/ListState";
 import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
-import { docsCount, docsText } from "../../lib/docsText";
+import { docsCount, docsText, linkedName } from "../../lib/docsText";
 import { fmtInt } from "../../lib/format";
 import { countAdded } from "../../lib/invisibleChars";
 import { isOpAbsent } from "../../lib/opAbsent";
@@ -49,6 +49,9 @@ function decisionLine(d: Draft, live: number): string {
   return d.note ? docsText("ui.review.decision_note", { decision, note: d.note }) : decision;
 }
 
+/** Whether a draft is a new document: base revision 0 with documents it replaces. */
+const createsDocument = (d: Draft) => d.base_revision === 0 && (d.replaces?.length ?? 0) > 0;
+
 /** A run of an agent's text with each character that renders as nothing as its chip. */
 const revealed = (text: string) => <RevealedText text={text} />;
 
@@ -67,14 +70,29 @@ function Side({ heading, text }: { heading: string; text: string }) {
   );
 }
 
-/** The review's lines for publishing: the marks it clears, those it leaves, the drafts it
- *  outdates and the source that syncs the document. */
-function Consequences({ draft }: { draft: Draft }) {
+/** The review's lines for publishing: the document it creates and those it marks
+ *  replaced, the marks it clears, those it leaves, the drafts it outdates and the source
+ *  that syncs the document. */
+function Consequences({ draft, namespace }: { draft: Draft; namespace: string }) {
   const review = draft.review;
   if (!review) return null;
   const others = review.outdates.map((o) => authorLabel(o.author, o.author_kind)).join(", ");
+  const replaced = review.replaces ?? [];
   return (
     <div className="flex flex-col gap-2 text-sm">
+      {createsDocument(draft) && <p className="m-0">{docsText("ui.review.creates", { uri: draft.source_uri })}</p>}
+      {replaced.length > 0 && (
+        <div>
+          <h3 className="m-0 text-xs font-semibold text-text-muted">{docsText("ui.review.replaces")}</h3>
+          <ul className="m-0 pl-5">
+            {replaced.map((r, i) => (
+              <li key={r.readable ? `${r.namespace ?? ""}\n${r.source_uri ?? ""}` : `unreadable-${i}`}>
+                {r.readable ? linkedName(r, namespace) : docsText("ui.review.replaces_unreadable")}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {review.clears_marks.length > 0 && (
         <div>
           <h3 className="m-0 text-xs font-semibold text-text-muted">{docsText("ui.review.clears")}</h3>
@@ -219,7 +237,7 @@ export function DraftReview({
         </section>
       )}
       <p className="m-0 text-xs text-text-muted">
-        {docsText("ui.review.byline", {
+        {docsText(createsDocument(draft) ? "ui.review.byline_new" : "ui.review.byline", {
           author: authorLabel(draft.author, draft.author_kind),
           age: ageSince(draft.created_at),
           base: String(draft.base_revision),
@@ -250,7 +268,7 @@ export function DraftReview({
           <Side heading={publishedHeading} text={read.published} />
         </div>
       )}
-      {draft.state === "open" && <Consequences draft={draft} />}
+      {draft.state === "open" && <Consequences draft={draft} namespace={namespace} />}
       {hold && <SuiteHoldNotice hold={hold} scope={scope} admin={false} retry="save" />}
       {refusal != null && !hold && (
         <Alert

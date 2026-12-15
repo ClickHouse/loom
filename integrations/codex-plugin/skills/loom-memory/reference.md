@@ -94,8 +94,7 @@ Send `change_note` with every document write: what it changes and why, in up to
 waits for a person and readers still get the live revision. Tell the user, and
 build your next edit of that document on your draft: `expected_draft_sha256`
 set to the answer's `content_sha256`. Never publish, reject or work around a
-draft yourself. A held edit carries text only: one that sends `derived_from`,
-`replaces` or an original is refused there with a 403.
+draft yourself.
 
 ## A page built from other documents
 

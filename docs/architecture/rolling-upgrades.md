@@ -5925,6 +5925,20 @@ full stop covers it.
      written, so N-1's erasure misses nothing and a rollback leaves nothing behind. The
      mixed-version gate does not check this rule.
 
+308. **Drafts that carry links** (`loom.document_drafts` `replaces` and `derived_from`;
+     no migration): nothing is gated. N holds as drafts that carry their links an
+     agent's write judged `draft` that sends `derived_from` or `replaces`, an unchanged
+     one that sends them, and a new document whose `replaces`, or frontmatter `replaces`
+     or `supersedes`, names a live document; N-1 refuses each with 403 `review_required`
+     but the frontmatter one, which it does not judge and publishes. N-1 reads N's drafts
+     as N does: it derives a base-0 draft with stored `replaces` as open while nothing is
+     live at its address. N-1 serves no `replaces` in `DraftOut` or `DraftReviewOut`, and
+     its `knowledge.draft_decide` publishes such a draft without its links: the text of
+     an edit or a new document lands and the links do not, and a draft of the live text
+     answers 409 `draft_live`. Publish the drafts that carry links once every replica runs
+     N, or re-send their links after a publish through N-1. A rollback leaves them stored,
+     so list them before rolling back ([upgrades](../operations/upgrades.md)).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

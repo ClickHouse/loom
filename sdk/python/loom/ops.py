@@ -16770,6 +16770,7 @@ class DraftOut(TypedDict, total=False):
     decided_channel: NotRequired[str]
     decided_at: NotRequired[Optional[str]]
     published_revision: NotRequired[int]
+    replaces: NotRequired[list[str]]
     bytes: NotRequired[int]
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: Required[str]  # date-time as ISO-8601 text
@@ -16782,6 +16783,7 @@ class DraftReviewOut(TypedDict, total=False):
 
     clears_marks: NotRequired[list["MarkRef"]]
     after_draft_marks: NotRequired[list["MarkRef"]]
+    replaces: NotRequired[list["ReplacedByOut"]]
     outdates: NotRequired[list["OpenDraftOut"]]
     synced_from: NotRequired[str]
     live_revision: NotRequired[int]

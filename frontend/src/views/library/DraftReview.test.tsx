@@ -116,6 +116,46 @@ describe("DraftReview", () => {
     expect(screen.getByText(/Synced from wiki; the next sync overwrites a published edit/)).toBeInTheDocument();
   });
 
+  // Fails if a draft of a new document does not say so, or what publishing it creates and
+  // marks replaced is not listed, a document the reader cannot read by its name.
+  it("says what a new document's draft creates and replaces", async () => {
+    vi.mocked(draftsApi.getDraft).mockResolvedValue({
+      ...read(
+        draft({
+          source_uri: "docs/runbook-v2.md",
+          base_revision: 0,
+          replaces: ["docs/runbook.md", "knowledge:ops/old.md"],
+          review: review({
+            live_revision: 0,
+            published_author: "",
+            published_author_kind: "",
+            published_at: null,
+            replaces: [{ readable: true, namespace: "team", source_uri: URI, title: "Runbook" }, { readable: false }],
+          }),
+        }),
+        "",
+      ),
+      found: false,
+      revision: 0,
+    });
+    const { container } = view();
+    expect(await screen.findByText(/Draft by ci-bot \(agent\), 2 h ago, of a new document/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Not published" })).toBeInTheDocument();
+    expect(screen.getByText("Publishing creates docs/runbook-v2.md")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Publishing marks replaced" })).toBeInTheDocument();
+    expect(screen.getByText("Runbook")).toBeInTheDocument();
+    expect(screen.getByText("A document you can't read")).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails if an edit's draft that also sends replaces is read as a new document.
+  it("reads an edit that sends replaces as building on its revision", async () => {
+    vi.mocked(draftsApi.getDraft).mockResolvedValue(read(draft({ replaces: ["docs/old.md"] })));
+    view();
+    expect(await screen.findByText(/builds on revision 4/)).toBeInTheDocument();
+    expect(screen.queryByText(/Publishing creates/)).not.toBeInTheDocument();
+  });
+
   // Fails if a character that renders as nothing is drawn raw or as plain text in the draft
   // or its change note, its chip has no accessible name, or the banner is missing.
   it("writes characters that do not display as escapes and counts those the draft adds", async () => {

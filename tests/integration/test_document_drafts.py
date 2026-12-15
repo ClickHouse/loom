@@ -3,6 +3,8 @@ agent's text write to a published document is held as a draft that readers never
 author builds on it by its hash; a person publishes it (written as its author, recorded as
 published by the person) or rejects it with a note; a newer revision outdates it; an
 agent's other changes need a person; and the drafts are listed, expired and erased whole.
+A draft keeps the write's `derived_from` and `replaces`, and an agent's new document that
+replaces a live one is a draft at its new address; their publish applies the links.
 
 Departure from FR-51 (D-42): an agent's ingest over a published document answers 403
 `review_required` instead of a draft; `test_an_agents_other_changes_need_a_person` holds
@@ -11,6 +13,7 @@ the delete half of that rule, and the ingest half is a unit case."""
 from __future__ import annotations
 
 import dataclasses
+import json
 import sys
 import uuid
 from collections.abc import Iterator
@@ -38,11 +41,18 @@ TEXT = "# Deploy\n\nRun the migration, then roll the replicas.\n"
 
 @contextmanager
 def acting(
-    subject: str, namespace: str, *, http: bool = True, creator: str = "", viewer: bool = False
+    subject: str,
+    namespace: str,
+    *,
+    http: bool = True,
+    creator: str = "",
+    viewer: bool = False,
+    also: tuple[str, ...] = (),
 ) -> Iterator[None]:
-    """In-process calls in this block act as `subject`'s writer token on `namespace` (a
-    viewer's with `viewer`): a person's, or a service account's for an agent (`creator`:
-    the person a delegated one was created by); over HTTP unless `http` is off."""
+    """In-process calls in this block act as `subject`'s writer token on `namespace` and
+    `also` (a viewer's with `viewer`): a person's, or a service account's for an agent
+    (`creator`: the person a delegated one was created by); over HTTP unless `http` is
+    off."""
     from server.auth.context import current_auth, set_current_auth
     from server.auth.jwt import AuthInfo
     from server.observability import invocation
@@ -53,7 +63,7 @@ def acting(
         AuthInfo(
             subject=subject,
             org=ORG,
-            namespaces=(namespace,),
+            namespaces=(namespace, *also),
             roles=(Role.VIEWER if viewer else Role.WRITER,),
             is_service_account=subject not in (PERSON, END_USER),
             creator=creator,
@@ -111,6 +121,7 @@ async def _write(
     note: str = "",
     draft: str | None = None,
     session: str = "",
+    **links: Any,
 ) -> Any:
     from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
     from server.knowledge.app.writes import handle_knowledge_upsert
@@ -126,6 +137,7 @@ async def _write(
             change_note=note,
             expected_draft_sha256=draft,
             session_id=session,
+            **links,
         )
     )
 
@@ -139,13 +151,13 @@ async def _get(ns: str, uri: str = URI, **fields: Any) -> Any:
     )
 
 
-async def _decide(ns: str, draft_id: str, decision: str, **fields: Any) -> Any:
+async def _decide(ns: str, draft_id: str, decision: str, uri: str = URI, **fields: Any) -> Any:
     from server.knowledge.api.models_drafts import KnowledgeDraftDecideInput
     from server.knowledge.app.drafts import handle_knowledge_draft_decide
 
     return await handle_knowledge_draft_decide(
         KnowledgeDraftDecideInput(
-            org=ORG, namespace=ns, source_uri=URI, draft_id=draft_id, decision=decision, **fields
+            org=ORG, namespace=ns, source_uri=uri, draft_id=draft_id, decision=decision, **fields
         )
     )
 
@@ -242,6 +254,7 @@ async def test_a_stored_draft_reads_back_every_field(ns: str) -> None:
     # A writer naming the draft also reads what publishing it does.
     review = dumped.pop("review")
     assert (review["clears_marks"], review["after_draft_marks"], review["outdates"]) == ([], [], [])
+    assert review["replaces"] == []
     assert (review["synced_from"], review["live_revision"]) == ("", 1)
     assert dumped == {
         "draft_id": row.draft_id,
@@ -260,6 +273,7 @@ async def test_a_stored_draft_reads_back_every_field(ns: str) -> None:
         "decided_channel": "",
         "decided_at": None,
         "published_revision": 0,
+        "replaces": [],
         "bytes": row.bytes,
         "created_at": row.created_at,
         "updated_at": row.updated_at,
@@ -307,6 +321,181 @@ async def test_drafts_are_inert(ns: str) -> None:
     assert chunks and all(token not in c.text for c in chunks)
     assert (viewed.content, viewed.draft, viewed.drafts) == (TEXT, None, None)
     assert whole.draft is not None and token in (whole.draft.content or "")
+
+
+NEW = "runbooks/deploy-v2.md"
+
+
+async def test_replaces_draft_at_a_new_address(ns: str) -> None:
+    """AC 43, FR-51: an agent's new document whose `replaces` names a live one is held as
+    a draft at the new address with base revision 0: readers find nothing there and the
+    old document still unreplaced, the review names what publishing marks replaced, and
+    the publish creates the document and its link."""
+    with acting(AGENT, ns, http=False):
+        held = await _write(ns, NEW, "# Deploy v2\n", replaces=[URI])
+    assert held.outcome == "draft", held.note
+    assert held.note.endswith(f"Publishing creates {NEW} and marks {URI} replaced.")
+    with acting(PERSON, ns):
+        waiting = await _get(ns, NEW, draft_id=held.draft_id)
+        old = await _get(ns)
+    draft = waiting.draft
+    assert waiting.found is False and draft is not None and draft.review is not None
+    assert (draft.base_revision, draft.replaces, draft.state) == (0, [URI], "open")
+    assert [(r.readable, r.source_uri, r.title) for r in draft.review.replaces] == [
+        (True, URI, "Deploy")
+    ]
+    assert old.replaced_by is None
+    with acting(PERSON, ns):
+        out = await _decide(
+            ns, held.draft_id, "publish", uri=NEW, approved_sha256=held.content_sha256
+        )
+        new = await _get(ns, NEW)
+        old = await _get(ns)
+    assert (out.outcome, out.revision, out.draft.published_revision) == ("published", 1, 1)
+    assert (new.found, new.revision, new.published_by) == (True, 1, f"human:{PERSON}")
+    assert old.replaced_by is not None and old.replaced_by.source_uri == NEW
+
+
+async def test_a_frontmatter_supersedes_naming_a_live_document_is_held(ns: str) -> None:
+    """A declaration in the text cannot bypass review: an agent's new document whose
+    frontmatter `supersedes` names a live one is held at its new address, storing what it
+    replaces, and its publish links it as the frontmatter declares."""
+    text = f"---\nsupersedes: {URI}\n---\n# Deploy v2\n"
+    with acting(AGENT, ns, http=False):
+        held = await _write(ns, NEW, text)
+    assert held.outcome == "draft", held.note
+    with acting(PERSON, ns):
+        waiting = await _get(ns, NEW, draft_id=held.draft_id)
+        assert waiting.draft is not None and waiting.draft.replaces == [URI]
+        await _decide(ns, held.draft_id, "publish", uri=NEW, approved_sha256=held.content_sha256)
+        new = await _get(ns, NEW)
+        old = await _get(ns)
+    assert new.replaces is not None
+    assert [(r.source_uri, r.declared_by) for r in new.replaces] == [(URI, "frontmatter")]
+    assert old.replaced_by is not None and old.replaced_by.source_uri == NEW
+
+
+async def test_an_agents_edit_with_derived_from_is_held_and_its_publish_applies_the_links(
+    ns: str,
+) -> None:
+    """FR-51: an agent's edit that sends `derived_from` keeps it on its draft, and the
+    document names no source until a person publishes it, which links it."""
+    from server.knowledge.store import document_drafts
+
+    with acting(PERSON, ns):
+        await _write(ns, "sources/spec.md", "# Spec\n")
+    built = [{"source_uri": "sources/spec.md", "revision": 1}]
+    held = await _agent_draft(ns, TEXT + "\nFrom the spec.\n", derived_from=built)
+    row = await document_drafts.get(ORG, ns, URI, held.draft_id)
+    assert row is not None and json.loads(row.derived_from) == [
+        {"namespace": None, "revision": 1, "source_uri": "sources/spec.md"}
+    ]
+    with acting(PERSON, ns):
+        before = await _get(ns)
+        out = await _decide(ns, held.draft_id, "publish", approved_sha256=held.content_sha256)
+        after = await _get(ns)
+    assert before.derived_from == []
+    assert (out.revision, after.revision) == (2, 2)
+    assert [d.source_uri for d in after.derived_from or ()] == ["sources/spec.md"]
+
+
+async def test_an_unchanged_write_that_would_rebuild_its_links_is_held(ns: str) -> None:
+    """An agent's write of the text the document holds that names other sources would only
+    rebuild its links: it is held as a draft of the live text with them, and its publish
+    applies them with no new revision."""
+    with acting(PERSON, ns):
+        for uri in ("sources/a.md", "sources/b.md"):
+            await _write(ns, uri, f"# {uri}\n")
+        first = [{"source_uri": "sources/a.md", "revision": 1}]
+        await _write(ns, URI, TEXT, revision=1, derived_from=first)
+    both = [*first, {"source_uri": "sources/b.md", "revision": 1}]
+    with acting(AGENT, ns, http=False):
+        held = await _write(ns, URI, TEXT, revision=2, derived_from=both)
+    assert held.outcome == "draft", held.note
+    with acting(PERSON, ns):
+        out = await _decide(ns, held.draft_id, "publish", approved_sha256=held.content_sha256)
+        live = await _get(ns)
+    assert (out.outcome, out.revision, out.draft.published_revision) == ("published", 2, 2)
+    assert live.revision == 2
+    assert sorted(d.source_uri for d in live.derived_from or ()) == [
+        "sources/a.md",
+        "sources/b.md",
+    ]
+
+
+async def test_a_draft_whose_replaced_document_was_deleted_stays_open(ns: str) -> None:
+    """D-38: the publish resolves the draft's `replaces` again under the person's request:
+    a document it replaces deleted since answers 422 `replaces_unknown`, nothing is
+    published and the draft stays open."""
+    from server.core.errors import ValidationError
+    from server.knowledge.api.models_knowledge import KnowledgeDeleteInput
+    from server.knowledge.app.writes import handle_knowledge_delete
+
+    other = f"{ns}-old"
+    with acting(PERSON, other):
+        await _write(other, "old.md", "# Old\n")
+    with acting(AGENT, ns, http=False, also=(other,)):
+        held = await _write(ns, NEW, "# Deploy v2\n", replaces=[f"knowledge:{other}/old.md"])
+    assert held.outcome == "draft", held.note
+    with acting(PERSON, ns, also=(other,)):
+        await handle_knowledge_delete(
+            KnowledgeDeleteInput(org=ORG, namespace=other, source_uri="old.md")
+        )
+        with pytest.raises(ValidationError) as unknown:
+            await _decide(
+                ns, held.draft_id, "publish", uri=NEW, approved_sha256=held.content_sha256
+            )
+        waiting = await _get(ns, NEW, draft_id=held.draft_id)
+    assert unknown.value.extra["reason"] == "replaces_unknown"
+    assert waiting.found is False and waiting.draft is not None
+    assert waiting.draft.state == "open"
+
+
+async def test_a_batch_holds_each_entry_with_its_links(ns: str) -> None:
+    """The bulk path holds what a single write holds: a new document whose `replaces` or
+    frontmatter names a live one at its new address, an edit with its `derived_from`, and
+    an unchanged entry that would rebuild its links; their publishes apply the links."""
+    from server.knowledge.app.writes import handle_knowledge_bulk_add
+    from server.knowledge.store import document_drafts
+
+    with acting(PERSON, ns):
+        for uri in ("runbooks/old.md", "sources/spec.md"):
+            await _write(ns, uri, f"# {uri}\n")
+    built = [{"source_uri": "sources/spec.md", "revision": 1}]
+    entries = [
+        {"source_uri": NEW, "content": "# Deploy v2\n", "title": "v2", "replaces": [URI]},
+        {
+            "source_uri": "runbooks/fm.md",
+            "content": "---\nsupersedes: runbooks/old.md\n---\n# Fm\n",
+            "title": "Fm",
+        },
+        {
+            "source_uri": URI,
+            "content": TEXT + "\nFrom the spec.\n",
+            "title": "Deploy",
+            "derived_from": built,
+        },
+    ]
+    with acting(AGENT, ns, http=False):
+        out = await handle_knowledge_bulk_add(_bulk(ns, entries))
+    by_uri = {o.source_uri: o for o in out.outcomes}
+    assert {u: o.outcome for u, o in by_uri.items()} == dict.fromkeys(
+        (NEW, "runbooks/fm.md", URI), "draft"
+    )
+    rows = {u: await document_drafts.get(ORG, ns, u, o.draft_id) for u, o in by_uri.items()}
+    stored = {u: (r.base_revision, r.replaces, bool(r.derived_from)) for u, r in rows.items() if r}
+    assert stored == {
+        NEW: (0, (URI,), False),
+        "runbooks/fm.md": (0, ("runbooks/old.md",), False),
+        URI: (1, (), True),
+    }
+    with acting(PERSON, ns):
+        for uri, o in by_uri.items():
+            await _decide(ns, o.draft_id, "publish", uri=uri, approved_sha256=o.content_sha256)
+        old, fm_old, edited = await _get(ns), await _get(ns, "runbooks/old.md"), await _get(ns, URI)
+    assert old.replaced_by is not None and old.replaced_by.source_uri == NEW
+    assert fm_old.replaced_by is not None and fm_old.replaced_by.source_uri == "runbooks/fm.md"
+    assert [d.source_uri for d in edited.derived_from or ()] == ["sources/spec.md"]
 
 
 async def test_another_session_of_the_author_builds_on_the_draft_it_reads(ns: str) -> None:
@@ -719,6 +908,37 @@ async def test_drafts_expire_and_are_erased_whole(ns: str, ch_client: Any) -> No
     assert _versions(ch_client, again.draft_id) == 1
     deleted = await steps_living_documents.delete_drafts_by_user(ORG, [AGENT])
     assert deleted >= 1 and _versions(ch_client, again.draft_id) == 0
+
+
+def _links_held(ch_client: Any, ns: str) -> int:
+    """The namespace's draft versions that store a write's links."""
+    return int(
+        ch_client.query(
+            "SELECT count() FROM loom.document_drafts WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND (notEmpty(replaces) OR derived_from != '')",
+            parameters={"org": ORG, "ns": ns},
+        ).result_rows[0][0]
+    )
+
+
+async def test_erasure_deletes_the_stored_links_with_the_draft_rows(
+    ns: str, ch_client: Any
+) -> None:
+    """`document_drafts.delete`: the links a draft stores go with its rows, by a user
+    erasure of its author and by the erasure of its namespace."""
+    from server.erasure.store import steps_living_documents
+
+    with acting(PERSON, ns):
+        await _write(ns, "sources/spec.md", "# Spec\n")
+    built = [{"source_uri": "sources/spec.md", "revision": 1}]
+    edit = await _agent_draft(ns, TEXT + "\nFrom the spec.\n", derived_from=built)
+    with acting(OTHER, ns, http=False):
+        new = await _write(ns, NEW, "# Deploy v2\n", replaces=[URI])
+    assert (new.outcome, _links_held(ch_client, ns)) == ("draft", 2)
+    assert await steps_living_documents.delete_drafts_by_user(ORG, [AGENT]) >= 1
+    assert (_versions(ch_client, edit.draft_id), _links_held(ch_client, ns)) == (0, 1)
+    assert await steps_living_documents.delete_drafts_by_namespace(ORG, ns) >= 1
+    assert (_versions(ch_client, new.draft_id), _links_held(ch_client, ns)) == (0, 0)
 
 
 async def test_an_overtaken_open_draft_expires_30_days_after_the_revision(

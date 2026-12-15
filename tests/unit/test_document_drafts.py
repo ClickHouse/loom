@@ -66,15 +66,22 @@ def _row(**over: Any) -> DraftRow:
         (_row(), Live(True, 3), "open"),
         (_row(), Live(True, 4), "outdated"),
         (_row(), Live(False, 3), "outdated"),
+        # a new document replacing others: open while nothing is live at its address
         (_row(base_revision=0, replaces=("old.md",)), Live(False, 0), "open"),
+        (_row(base_revision=0, replaces=("old.md",)), Live(False, 4), "open"),
+        (_row(base_revision=0, replaces=("old.md",)), Live(True, 0), "outdated"),
         (_row(base_revision=0, replaces=("old.md",)), Live(True, 1), "outdated"),
+        # a document no write numbered: open while it is live at revision 0
         (_row(base_revision=0), Live(True, 0), "open"),
+        (_row(base_revision=0), Live(False, 0), "outdated"),
         (_row(base_revision=0), Live(True, 1), "outdated"),
         (_row(state="rejected"), Live(True, 3), "rejected"),
         (_row(state="published"), Live(True, 4), "published"),
     ],
 )
-def test_a_drafts_state_comes_from_the_live_head(row: DraftRow, live: Live, state: str) -> None:
+def test_effective_state_cases(row: DraftRow, live: Live, state: str) -> None:
+    """A draft's state comes from the live head; a base-0 draft that replaces others (a new
+    address) and one that does not (a document no write numbered) hold apart."""
     assert drafts.effective_state(row, live) == state
 
 
@@ -134,7 +141,7 @@ def test_the_last_decision_is_the_authors_newest_ended_draft_within_the_keep() -
 
 
 def test_a_retry_of_the_same_proposal_is_recognised() -> None:
-    row = _row(tags=("x",), change_note="why")
+    row = _row(tags=("x",), change_note="why", replaces=("old.md",), derived_from="[]")
     same = {
         "content_sha256": "a" * 64,
         "title": "A",
@@ -142,10 +149,55 @@ def test_a_retry_of_the_same_proposal_is_recognised() -> None:
         "tags": ["x"],
         "metadata": "{}",
         "change_note": "why",
+        "replaces": ["old.md"],
+        "derived_from": "[]",
     }
     assert drafts.same_proposal(row, **same)
     assert not drafts.same_proposal(row, **(same | {"change_note": "other"}))
     assert not drafts.same_proposal(row, **(same | {"content_sha256": "b" * 64}))
+    assert not drafts.same_proposal(row, **(same | {"replaces": []}))
+    assert not drafts.same_proposal(row, **(same | {"derived_from": ""}))
+
+
+@pytest.mark.parametrize(
+    ("sent", "live", "holds"),
+    [
+        (None, Live(True, 3), True),
+        (["old.md"], Live(True, 3), True),
+        (["old.md"], Live(False, 0), True),
+        ([], Live(True, 3), False),
+        (["old.md"], Live(True, 0), False),
+    ],
+)
+def test_a_draft_holds_the_replaces_its_row_can_tell_apart(
+    sent: list[str] | None, live: Live, holds: bool
+) -> None:
+    """A stored list cannot tell `[]` (end the field's links) from none sent, and an entry
+    on a draft of a document no write numbered would read as a new address's."""
+    assert drafts.holds_replaces(sent, live) is holds
+
+
+def test_a_draft_stores_what_it_replaces_and_its_publish_sends_it_again() -> None:
+    """A draft stores the `replaces` sent and, at a new address, the frontmatter's too, so
+    that it reads as a new document replacing others; its publish sends the field's
+    entries, leaving the frontmatter's to the parse."""
+    new, live = Live(False, 0), Live(True, 3)
+    assert drafts.stored_replaces(["a.md"], ["b.md", "a.md"], new) == ("a.md", "b.md")
+    assert drafts.stored_replaces(None, ["b.md"], new) == ("b.md",)
+    assert drafts.stored_replaces(["a.md"], ["b.md"], live) == ("a.md",)
+    assert drafts.stored_replaces(None, ["b.md"], live) == ()
+    created = _row(base_revision=0, replaces=("a.md", "b.md"))
+    assert drafts.publish_replaces(created, {"b.md"}) == ["a.md"]
+    assert drafts.publish_replaces(created, {"a.md", "b.md"}) is None
+    assert drafts.publish_replaces(_row(replaces=("b.md",)), {"b.md"}) == ["b.md"]
+    assert drafts.publish_replaces(_row(), set()) is None
+
+
+def test_a_new_documents_publish_lands_at_any_revision() -> None:
+    """A deleted document at the new address numbered it: its publish lands past 1."""
+    assert drafts.lands_at(_row(), 4) and not drafts.lands_at(_row(), 5)
+    assert drafts.lands_at(_row(base_revision=0, replaces=("old.md",)), 7)
+    assert not drafts.lands_at(_row(base_revision=0), 7)
 
 
 def test_the_limits_count_the_authors_and_the_namespaces_waiting_drafts() -> None:
@@ -209,7 +261,7 @@ def test_a_new_document_replacing_a_live_one_is_judged_a_draft_under_agent_draft
 ) -> None:
     """FR-51: replacing a live document hides it from readers, so an agent's new document
     whose `replaces` names one is judged a draft like an edit of it, which the write
-    route then refuses 403 `review_required`: a draft holds no links."""
+    route holds at the new address with base revision 0."""
     rules = dataclasses.replace(DRAFTS_ON, document_review=policy)
     verdict = dr.decide(
         "knowledge.upsert",
@@ -224,19 +276,28 @@ def test_a_new_document_replacing_a_live_one_is_judged_a_draft_under_agent_draft
 
 
 @pytest.mark.parametrize(
-    ("sent", "answer"),
+    ("sent", "live_revision", "answer"),
     [
-        ({}, "draft"),
-        ({"original_bytes_b64": "aGk="}, "review_required"),
-        ({"derived_from": []}, "review_required"),
-        ({"replaces": ["old.md"]}, "review_required"),
+        ({}, None, "draft"),
+        ({"derived_from": []}, None, "draft"),
+        ({"replaces": ["old.md"]}, None, "draft"),
+        ({"replaces": ["old.md"]}, 4, "draft"),
+        ({"original_bytes_b64": "aGk="}, None, "review_required"),
+        ({"replaces": []}, 4, "review_required"),
+        ({"replaces": ["old.md"]}, 0, "review_required"),
     ],
 )
-async def test_a_write_held_as_a_draft_carries_text_only(
-    monkeypatch: pytest.MonkeyPatch, sent: dict[str, Any], answer: str
+async def test_a_write_held_as_a_draft_keeps_its_links(
+    monkeypatch: pytest.MonkeyPatch,
+    sent: dict[str, Any],
+    live_revision: int | None,
+    answer: str,
 ) -> None:
-    """A draft row holds text: an agent's write judged a draft that sends an original or a
-    link field is refused 403 `review_required` rather than held without them."""
+    """A draft row stores the `derived_from` and `replaces` a write sends. An agent's
+    write judged a draft that sends an original, `replaces: []` (which a stored list
+    cannot tell from none sent) or a `replaces` over a document no write numbered (which
+    would read as a new address's) is refused 403 `review_required` rather than held
+    without it."""
     from server.core.errors import AuthInsufficientError
     from server.knowledge.api.models_knowledge import KnowledgeAddInput
     from server.knowledge.app import document_rules, writes
@@ -248,22 +309,25 @@ async def test_a_write_held_as_a_draft_carries_text_only(
     monkeypatch.setattr(document_rules, "judge", judged)
     body = KnowledgeAddInput(org="acme", namespace="docs", source_uri="a.md", content="x", **sent)
     links = LinkPlan(replaces=()) if "replaces" in sent or "derived_from" in sent else None
+    head = None
+    if live_revision is not None:
+        head = _head("a.md").model_copy(update={"revision": live_revision})
     stamp = {"actor": AGENT}
     if answer == "draft":
-        assert await writes._verdict("knowledge.add", body, stamp, None, None, links) == "draft"
+        assert await writes._verdict("knowledge.add", body, stamp, head, None, links) == "draft"
         return
     with pytest.raises(AuthInsufficientError) as refused:
-        await writes._verdict("knowledge.add", body, stamp, None, None, links)
+        await writes._verdict("knowledge.add", body, stamp, head, None, links)
     assert refused.value.extra["reason"] == "review_required"
 
 
-async def test_a_batch_refuses_each_entry_whose_links_a_draft_cannot_hold(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Under Agent drafts an agent's bulk_add judges each entry over its head: a new
-    document whose `replaces` names a live one and an edit that sends `derived_from` are
-    judged drafts, which hold no links, so each is refused 403 `review_required` alone,
-    and the plain edit beside them is held as a draft. Nothing is embedded or published."""
+async def test_a_batch_holds_each_entry_with_its_links(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under Agent drafts an agent's bulk_add judges each entry over its head, with the
+    documents its frontmatter replaces: a new document whose `replaces` (or frontmatter
+    `supersedes`) names a live one is held at its new address with base revision 0, an
+    edit that sends `derived_from` keeps it on its draft, an unchanged entry that would
+    rebuild its links is held with the live text, and an entry that sends `replaces: []`
+    is refused 403 `review_required` alone. Nothing is embedded or published."""
     from unittest.mock import AsyncMock
 
     from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput
@@ -275,14 +339,27 @@ async def test_a_batch_refuses_each_entry_whose_links_a_draft_cannot_hold(
     from tests.unit.test_bulk_add_replace import _Store
 
     world = _Store(monkeypatch)
-    world.documents = {uri: _head(uri) for uri in ("a.md", "built.md", "old.md", "src.md")}
+    uris = ("a.md", "built.md", "kept.md", "ended.md", "old.md", "old2.md", "src.md")
+    world.documents = {uri: _head(uri) for uri in uris}
+    # holds what kept.md sends: `derived_from` stores the text as `derived`
+    world.documents["kept.md"] = _head("kept.md").model_copy(update={"source_class": "derived"})
     live = TargetHead(4, "f" * 64, "-", False)
+    sources = (ResolvedSource(0, "ns", "src.md", 2, 4, live),)
     plans = {
         "new.md": LinkPlan(replaces=(ResolvedTarget(0, "ns", "old.md", 1, live, "old.md"),)),
-        "built.md": LinkPlan(derived_from=(ResolvedSource(0, "ns", "src.md", 2, 4, live),)),
+        "built.md": LinkPlan(derived_from=sources),
+        "kept.md": LinkPlan(derived_from=sources),
+        "ended.md": LinkPlan(replaces=()),
     }
     resolved = AsyncMock(side_effect=lambda _o, _n, sent: [plans.get(e.source_uri) for e in sent])
     monkeypatch.setattr(link_targets, "resolve_many", resolved)
+
+    async def declared(_org: str, docs: list[link_targets.Declared]) -> dict[Any, Any]:
+        named = {d.key: d.links for d in docs if d.links}
+        assert named == {("ns", "fm.md"): (("supersedes", "old2.md"),)}
+        return {("ns", "fm.md"): [ResolvedTarget(0, "ns", "old2.md", 3, live, "old2.md")]}
+
+    monkeypatch.setattr(link_targets, "_declared_targets", declared)
     monkeypatch.setattr(document_rules, "review_actor", lambda: AGENT)
     read = AsyncMock(side_effect=lambda _o, namespaces: dict.fromkeys(namespaces, DRAFTS_ON))
     monkeypatch.setattr(document_rules, "rules_for_many", read)
@@ -295,27 +372,42 @@ async def test_a_batch_refuses_each_entry_whose_links_a_draft_cannot_hold(
     monkeypatch.setattr(store, "insert", insert)
     monkeypatch.setattr(app, "_dry_run", AsyncMock(return_value=app._DryRun()))
     monkeypatch.setattr(app, "_token_creator", AsyncMock(return_value=""))
+    effects = AsyncMock(return_value=[])
+    monkeypatch.setattr(writes.document_effects, "after_publish_many", effects)
+    built = [{"source_uri": "src.md", "revision": 4}]
     entries = [
         {"source_uri": "new.md", "content": "# New\n", "title": "New", "replaces": ["old.md"]},
-        {
-            "source_uri": "built.md",
-            "content": "# Built\n\nEdited.\n",
-            "title": "Built",
-            "derived_from": [{"source_uri": "src.md", "revision": 4}],
-        },
+        {"source_uri": "fm.md", "content": "---\nsupersedes: old2.md\n---\n# Fm\n"},
+        {"source_uri": "built.md", "content": "# A\n\nEdited.\n", "derived_from": built},
+        {"source_uri": "kept.md", "content": "# A\n", "title": "A", "derived_from": built},
+        {"source_uri": "ended.md", "content": "# A\n\nEdited.\n", "replaces": []},
         {"source_uri": "a.md", "content": "# A\n\nEdited.\n", "title": "A"},
     ]
     body = KnowledgeBulkAddInput(org="o", namespace="ns", entries=entries)
     out = await writes.handle_knowledge_bulk_add(body)
-    answers = [(o.outcome, o.refused.reason if o.refused else "") for o in out.outcomes]
-    assert answers == [
-        ("refused", "review_required"),
-        ("refused", "review_required"),
-        ("draft", ""),
-    ]
+    answers = {
+        o.source_uri: (o.outcome, o.refused.reason if o.refused else "") for o in out.outcomes
+    }
+    assert answers == {
+        "new.md": ("draft", ""),
+        "fm.md": ("draft", ""),
+        "built.md": ("draft", ""),
+        "kept.md": ("draft", ""),
+        "ended.md": ("refused", "review_required"),
+        "a.md": ("draft", ""),
+    }
     assert (world.embedder.texts, world.document_inserts) == ([], 0)
+    effects.assert_awaited_once_with([])  # kept.md's links were not rebuilt
     ((written,), _) = insert.await_args
-    assert [(r.source_uri, r.state) for r in written] == [("a.md", "open")]
+    stored = {r.source_uri: (r.base_revision, r.replaces, r.derived_from) for r in written}
+    sent = '[{"namespace": null, "revision": 4, "source_uri": "src.md"}]'
+    assert stored == {
+        "new.md": (0, ("old.md",), ""),
+        "fm.md": (0, ("old2.md",), ""),
+        "built.md": (4, (), sent),
+        "kept.md": (4, (), sent),
+        "a.md": (4, (), ""),
+    }
 
 
 def test_a_person_and_a_namespace_without_the_policy_publish() -> None:
