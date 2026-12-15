@@ -59,10 +59,11 @@ across packages, monorepos included.
 ## Rust and Java
 
 Rust gets calls, `use` imports and trait implementations; Java gets calls, imports as
-include edges (Java, Kotlin and Scala files) and SQL in Java strings. Both have the fast
-tier only: a call bound in the same file has confidence 1.0, through the enclosing class
-0.8 and by a repository-wide name match 0.6, a call it cannot bind is declined rather than
-guessed, and `code.impact` adds mapped tests and co-change partners at file level.
+include edges (Java, Kotlin and Scala files) and SQL in Java strings. Rust has the fast
+tier only; Java's compiler tier is an uploaded `scip-java` run. In the fast tier, a call
+bound in the same file has confidence 1.0, through the enclosing class 0.8 and by a
+repository-wide name match 0.6, a call it cannot bind is declined rather than guessed, and
+`code.impact` adds mapped tests and co-change partners at file level.
 
 ## C# and PHP
 

@@ -394,8 +394,8 @@ def wanted_paths(from_path: str, specs: list[str]) -> list[str]:
 
 
 def resolve_imports(from_path: str, specs: list[str], present: set[str]) -> list[str]:
-    """One indexed file per import (`jvm_imports.resolve_imports`); a class of a library
-    resolves to nothing."""
+    """The indexed files the imports name (`jvm_imports.resolve_imports`): per specifier,
+    the first candidate `present` holds; a class of a library resolves to nothing."""
     return jvm_imports.resolve_imports(from_path, specs, present, LANG_KOTLIN)
 
 
