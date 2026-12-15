@@ -42,7 +42,7 @@ def plain(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.setattr(set_commit.pg, "enabled", lambda: False)
     monkeypatch.setattr(set_commit, "insert_memory_versions", insert)
-    monkeypatch.setattr(set_commit, "_lift_above_deletes", AsyncMock())
+    monkeypatch.setattr(set_commit, "_lift_before_insert", AsyncMock())
     monkeypatch.setattr(set_commit, "_lift_after_insert", AsyncMock(return_value=7))
     monkeypatch.setattr(set_commit, "_announce_set", AsyncMock())
     monkeypatch.setattr(set_commit, "fence_high", AsyncMock())

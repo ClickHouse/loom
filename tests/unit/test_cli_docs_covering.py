@@ -20,6 +20,7 @@ import httpx
 import pytest
 from loom.cli_docs_covering import CHANGED_CALLS, CHANGED_FILES_MAX
 
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.docs_cli import BASE_URL, Reply, ScriptedServer, Wire, checkout, docs, wiring
 
 OP = "knowledge.covering"
@@ -487,3 +488,52 @@ def test_changed_stops_at_an_unknown_repository(
         {"files": [{"path": "src/a.ts", "answer": unknown()}], "left_out": 0},
     )
     assert len(server.sent(OP)) == 1
+
+
+def test_a_path_prints_the_notes_after_its_sections_and_json_prints_none(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One path: fails when the sections of an answer that names a field the server did
+    not apply and a part it could not read are printed without those two lines on
+    standard error, when the line of an unknown repository drops them, when they change
+    standard output, or when `--json`, which prints the answer, prints a note."""
+    covering(wired, answer(row("[t.md] T")), {**answer(row("[t.md] T")), **NOTED})
+    code, plain, err = docs(capsys, "covering", FILE, "--repo", "widgets")
+    assert (code, err) == (0, "") and "[t.md] T" in plain
+    assert docs(capsys, "covering", FILE, "--repo", "widgets") == (0, plain, NOTES)
+    covering(wired, {**unknown(), **NOTED}, {**answer(), **NOTED})
+    note = unknown()["checked"]["note"]
+    assert docs(capsys, "covering", FILE, "--repo", "nope/widgets") == (2, f"{note}\n", NOTES)
+    code, out, err = docs(capsys, "covering", FILE, "--repo", "widgets", "--json")
+    assert (code, err) == (0, "") and json.loads(out) == {**answer(), **NOTED}
+
+
+def test_changed_prints_the_notes_of_every_answer_once(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`--changed` over files whose answers name the same part: each line once, after
+    the last line. Under `--json` the object holds each answer, so no note is printed.
+    An unknown repository ends the run at its note, and the answer's notes follow it.
+    Fails when a line is repeated for each file, when the notes change standard output,
+    or when the exit for an unknown repository drops them."""
+    root = tmp_path / "widgets"
+    changed_checkout(root)
+    monkeypatch.chdir(root)
+    plain = {"src/a.ts": answer(row("[a.md] A")), "src/b.ts": answer(), FILE: answer()}
+    noted = {
+        "src/a.ts": {**plain["src/a.ts"], **NOTED},
+        "src/b.ts": {**answer(), "degraded": ["zz_part", "zz_other"]},
+        FILE: answer(),
+    }
+    wired(ByPath(plain))
+    code, text, err = docs(capsys, "covering", "--changed")
+    assert (code, err) == (0, "") and text.endswith("2 changed files have no covering section\n")
+    wired(ByPath(noted))
+    assert docs(capsys, "covering", "--changed") == (0, text, NOTES + "degraded: zz_other\n")
+    wired(ByPath(noted))
+    code, out, err = docs(capsys, "covering", "--changed", "--json")
+    assert (code, err) == (0, "")
+    assert {f["path"]: f["answer"] for f in json.loads(out)["files"]} == noted
+    wired(InFlight({**unknown(), **NOTED}))
+    note = unknown()["checked"]["note"]
+    assert docs(capsys, "covering", "--changed") == (2, f"{note}\n", NOTES)

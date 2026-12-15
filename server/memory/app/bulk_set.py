@@ -90,7 +90,7 @@ from server.memory.app.reused_vectors import ReusedVectors
 from server.memory.app.set_commit import set_next, set_peers
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import reconcile_row_facts, write_derived_facts
-from server.memory.app.write_fence import lift_above_deletes, lift_after_insert
+from server.memory.app.write_fence import lift_after_insert, lift_before_insert
 from server.memory.domain import fact_scope, memory_stage, review_policy, standing
 from server.memory.domain.conflicts import (
     APPEND_ONLY_POLICY,
@@ -367,28 +367,22 @@ async def _keepers_on_the_authority(
     ]
 
 
-async def _bulk_resolve_entities(ch: Any, input: MemoryBulkSetInput) -> dict[str, str]:
-    """Phase 3: surface -> canonical entity for every entity and relation end
-    the batch names, in one namespace-local resolution. Empty on failure."""
-    entity_resolution: dict[str, str] = {}
-    try:
-        from server.memory.app.entity_resolution import resolve_entities_for_write
+async def _bulk_resolve_entities(
+    ch: Any, edges: MemoryBulkSetInput, triples: MemoryBulkSetInput
+) -> None:
+    """The map leg: map the names the landed entries' edges (`edges`) and relation ends
+    (`triples`) store that the alias map has never seen, in one namespace-local
+    resolution, as a point write maps them beside its edges. An entry the batch refused
+    or skipped maps nothing. The rows store the names as written: the map only keeps
+    reads current."""
+    from server.memory.app.entity_resolution import resolve_entities_for_write
 
-        entity_surfaces: list[str] = []
-        for entry in input.entries:
-            entity_surfaces.extend(str(e) for e in (entry.entities or []) if e)
-            for rel in list(entry.relations or []):
-                if isinstance(rel, (list, tuple)) and len(rel) == 3:
-                    entity_surfaces.extend([str(rel[0]), str(rel[2])])
-        entity_resolution = await resolve_entities_for_write(
-            ch,
-            org=input.org,
-            namespace=input.namespace,
-            entity_texts=entity_surfaces,
-        )
-    except Exception as e:  # noqa: BLE001 — surface forms stay unresolved
-        log.warning("entity canonical resolution failed (non-fatal): %s", e)
-    return entity_resolution
+    names = [str(e) for entry in edges.entries for e in (entry.entities or []) if e]
+    for entry in triples.entries:
+        for rel in list(entry.relations or []):
+            if isinstance(rel, (list, tuple)) and len(rel) == 3:
+                names.extend([str(rel[0]), str(rel[2])])
+    await resolve_entities_for_write(edges.org, edges.namespace, names, ch=ch)
 
 
 def _bulk_log_skips(state: _BulkWriteState) -> None:
@@ -729,8 +723,13 @@ async def _bulk_insert(ch: Any, state: _BulkWriteState) -> None:
     if not state.strict_append and state.memory_rows and not pg.enabled():
         # Under Postgres the commit orders the batch after a delete (`write_fence`).
         first = state.memory_rows[0]
-        lifted = await lift_above_deletes(
-            first["org"], first["namespace"], state.memory_rows, state.embedding_rows, ch=ch
+        lifted = await lift_before_insert(
+            first["org"],
+            first["namespace"],
+            state.memory_rows,
+            state.embedding_rows,
+            read=state.existing_rows,
+            ch=ch,
         )
         for res in state.results:
             res.version = lifted.get((res.memory_key, res.version), res.version)
@@ -797,10 +796,16 @@ async def _land_batch(
     try:
         await _insert_batch(state, ch, on_send=mark_sent, on_inserted=mark_inserted)
         if state.memory_rows:
-            # A memory.delete_version that landed after the fence read: the rows go above it.
+            # A memory.delete_version, or a copy of the live row a key's rows replace,
+            # that landed after the fence read: the rows go above it.
             first = state.memory_rows[0]
             lifted = await lift_after_insert(
-                first["org"], first["namespace"], state.memory_rows, state.embedding_rows, ch=ch
+                first["org"],
+                first["namespace"],
+                state.memory_rows,
+                state.embedding_rows,
+                read=state.existing_rows,
+                ch=ch,
             )
             if lifted:
                 for res in state.results:
@@ -1323,7 +1328,6 @@ async def _bulk_run_projections(
     state: _BulkWriteState,
     plan: BulkVerdictPlan,
     embedder: Any,
-    entity_resolution: dict[str, str],
     entity_embeddings: dict[str, list[float]],
 ) -> None:
     """Phase 13: the post-insert legs — settle verdicts, the audit row and the
@@ -1370,7 +1374,6 @@ async def _bulk_run_projections(
                 p_results,
                 embedder,
                 ch=ch,
-                entity_map=entity_resolution,
                 entity_embeddings=entity_embeddings,
             ),
         ),
@@ -1379,19 +1382,20 @@ async def _bulk_run_projections(
         # edge of a high row is not replayed.
         _projection(
             "entity_edges",
-            lambda: write_entity_edges(e_input, e_results, ch=ch, entity_map=entity_resolution),
+            lambda: write_entity_edges(e_input, e_results, ch=ch),
         ),
         _projection(
             "entity_triples",
-            lambda: write_entity_triples(p_input, p_results, ch=ch, entity_map=entity_resolution),
+            lambda: write_entity_triples(p_input, p_results, ch=ch),
         ),
         _projection(
             "derived_facts",
-            lambda: write_derived_facts(p_input, p_results, ch=ch, entity_map=entity_resolution),
+            lambda: write_derived_facts(p_input, p_results, ch=ch),
         ),
+        lambda: _bulk_resolve_entities(ch, e_input, p_input),
     ]
     if state.entity_types:
-        _legs.append(lambda: _write_types(ch, p_input, p_results, state, entity_resolution))
+        _legs.append(lambda: _write_types(ch, p_input, p_results, state))
     await asyncio.gather(*(leg() for leg in _legs))
     # A revised value drops the walks remembered before it, as memory.set does.
     for row in state.memory_rows:
@@ -1411,9 +1415,7 @@ async def _bulk_run_projections(
             for r in state.memory_rows
             if r.get("sensitivity") == "high"
         }
-        await _close_overtaken_edges(
-            e_input, e_results, set(revised), high=high, entity_map=entity_resolution, ch=ch
-        )
+        await _close_overtaken_edges(e_input, e_results, set(revised), high=high, ch=ch)
         await reconcile_row_facts(p_input, revised, reopen=False, op="memory.bulk_set", ch=ch)
 
 
@@ -1422,16 +1424,13 @@ async def _write_types(
     input: MemoryBulkSetInput,
     results: list[Any],
     state: _BulkWriteState,
-    entity_resolution: dict[str, str],
 ) -> None:
     """The entity types leg, on the triples leg's input: a type is read from a row's
     text, so a 'high' row gets none; a row made 'high' later keeps its type rows, which
     the read skips as it skips the row's triples. No replay record: a failure loses that
     write's votes only, and an entity keeps its type while another live row gives it."""
     try:
-        await write_entity_types(
-            input, results, state.entity_types, ch=ch, entity_map=entity_resolution
-        )
+        await write_entity_types(input, results, state.entity_types, ch=ch)
     except Exception as e:  # noqa: BLE001 — a type only labels an entity; the write stands
         degradations.partial("memory.bulk_set", "entity_types_dropped", e)
         log.warning("entity_types write failed (non-fatal): %s", e)
@@ -1443,7 +1442,6 @@ async def _close_overtaken_edges(
     revised: set[str],
     *,
     high: set[tuple[str, str]],
-    entity_map: dict[str, str],
     ch: Any,
 ) -> None:
     """The revised rows' edges end with their value if another write revised it
@@ -1454,7 +1452,7 @@ async def _close_overtaken_edges(
     (memory_id, content_sha256) versions of high rows) are recorded without content."""
     paired: dict[tuple[str, str, str], list[str]] = {}
     for entry, res in zip(input.entries, results, strict=True):
-        nodes = edge_nodes(entry, entity_map)
+        nodes = edge_nodes(entry)
         if res.memory_id in revised and len(nodes) >= 2:
             paired[(res.memory_id, res.memory_key, value_sha256(entry))] = nodes
     if not paired:
@@ -1758,10 +1756,7 @@ async def _bulk_phases(
     identity_dupes = {} if strict_append else await _bulk_identity_dupes(ch, input, keepers)
 
     _bulk_clock.mark("existing_lookup")
-    entity_resolution = {} if strict_append else await _bulk_resolve_entities(ch, input)
-
-    _bulk_clock.mark("entity_resolution")
-    await _bulk_build_rows(input, state, identity_dupes, entity_resolution)
+    await _bulk_build_rows(input, state, identity_dupes)
     if state.pending:
         # Before the calls it pays for: a vector the coded table cannot take fails the batch.
         await codes_state.refuse_width("memory_embeddings", embedder.dim)
@@ -1770,7 +1765,7 @@ async def _bulk_phases(
     # The live values the batch revises ride its embed request, for the restate probe.
     retired = [] if dry_run else restates.bulk_retired_texts(state)
     emb_idx_of, value_vectors, entity_embeddings = await _bulk_embed_rows(
-        input, state, embedder, entity_resolution, _bulk_clock, retired=retired
+        input, state, embedder, _bulk_clock, retired=retired
     )
 
     # Under Postgres, the peers of every row the captured watermark counts as published,
@@ -1804,7 +1799,6 @@ async def _bulk_phases(
             state,
             plan,
             embedder,
-            entity_resolution,
             entity_embeddings,
             _intra_pairs,
             _bulk_clock,
@@ -1855,7 +1849,6 @@ async def _bulk_follow_ups(
     state: _BulkWriteState,
     plan: BulkVerdictPlan,
     embedder: Any,
-    entity_resolution: dict[str, str],
     entity_embeddings: dict[str, list[float]],
     intra_pairs: list[tuple[str, str]],
     clock: StageClock,
@@ -1873,9 +1866,7 @@ async def _bulk_follow_ups(
         # or linked, and the triple plane has no retirement to follow.
         last_value_updates_linked.set(0)
         _bulk_record_write_metrics(state)
-        await _bulk_run_projections(
-            ch, input, state, plan, embedder, entity_resolution, entity_embeddings
-        )
+        await _bulk_run_projections(ch, input, state, plan, embedder, entity_embeddings)
         clock.mark("projections")
         return
     await _record_intra_batch_retirements(input, state, intra_pairs)
@@ -1890,9 +1881,7 @@ async def _bulk_follow_ups(
 
     _bulk_record_write_metrics(state)
 
-    await _bulk_run_projections(
-        ch, input, state, plan, embedder, entity_resolution, entity_embeddings
-    )
+    await _bulk_run_projections(ch, input, state, plan, embedder, entity_embeddings)
     clock.mark("projections")
     await _bulk_follow_row_supersessions(
         ch,

@@ -22,6 +22,7 @@ Entity communities are off by default (`LOOM_ENTITY_COMMUNITIES_ENABLED`).
 | `loom.entity_type_rows`                                                  | The accepted type an extraction gave an entity in one row ([entity types](#entity-types)).                                              |
 | `loom.entity_degree`                                                     | Each entity's total co-occurrence degree (`SummingMergeTree`); the hub rules read it.                                                   |
 | `loom.entity_canonical_map`                                              | Mention text → canonical entity.                                                                                                        |
+| `loom.entity_name_keys`                                                  | The blocking keys of each name the map holds, by which a new name's candidates are read.                                                |
 | `loom.entity_communities`                                                | Community id per entity, per level.                                                                                                     |
 | `loom.entity_vectors`, `loom.entity_summaries`                           | Embeddings read by the entity legs of search.                                                                                           |
 | `loom.derived_facts`                                                     | Numeric facts with unit and date, for computed answers in search.                                                                       |
@@ -62,13 +63,19 @@ edges of the entities its writer declared, never its text.
    or markup right after the colon (`Error: the build failed`, ``error:`Timeouts` ``) makes it prose. Pronouns,
    interjections, light verbs and two-character tokens are dropped, and so is text longer than 256 characters as written
    or once normalised (NFKC turns `ﬁ` into `fi`), on write and in an `entity_filter`; a point write refuses such a fact
-   subject or object instead. Within a namespace, a new mention spelled almost like a known entity (`Billing_Service`,
-   `billing service`) joins it when one candidate clearly wins (`loom.entity_canonical_map`). An identifier (a path,
+   subject or object instead. Rows store each name as written, in this canonical form. Within a namespace, a name the
+   alias map (`loom.entity_canonical_map`) has never seen is mapped once: it joins a stored name spelled almost like it
+   (`Billing_Service`, `billing service`) when one candidate clearly wins, or maps to itself. Its candidates are the
+   stored names that share a blocking key with it (`loom.entity_name_keys`): the same compact form or identifier, the
+   same file under a longer root or cut short, the same first or last five characters at a length within two of its
+   own. Spellings one write brings that are all new and differ only in case, `-`, `_` or spaces map to one of them.
+   The namespace's size and the order its names arrived in change no decision. A name with a map row keeps it, so
+   a write never re-points another name, and a new name a person decision names maps to itself. An identifier (a path,
    URL, version, commit or error name) joins only another spelling of itself (`a/server/x.py`, `server/x.py:469` and
    `server/x.py`; never `x.py` and `x.pyi`), and names whose numbers differ stay apart (`shard-12` and `shard-13`,
    `windows 10` and `windows 1.0`, `ghcr.io/acme/api:16` and `ghcr.io/acme/api:15`). A `.js` name without a slash
-   (`node.js`) and a date (`2024/01/05`) are names, not identifiers. A stored mapping that breaks that rule is split the
-   next time a write names the mention; the rows already written keep the entity they were stored with.
+   (`node.js`) and a date (`2024/01/05`) are names, not identifiers. A stored mapping that breaks that rule joins
+   nothing for a read.
 2. **Edges.** Every pair of a memory's entities becomes one observation row, at most 100 pairs per memory.
 3. **Triples.** An extracted fact's relations become triples, at most 8 per memory. Verbs are normalised to
    `lower_snake`. `namespace.register_ontology` (admin) registers preferred entity types, verbs and attributes with a
@@ -554,6 +561,40 @@ since a retry would rerun the whole walk and the walk's clean passes would reset
 every walk makes one partial pass a walk: the streak never reaches three, so the worker is not DEGRADED and
 `LoomWorkerFailing` does not fire for it; the failure shows on that pass's status row and in the log.
 
+### The one-time identity pass
+
+Graph links an older build wrote can hold the name a join gave them rather than the name their memory's text names.
+The `entity_redecide` worker runs once over every namespace, after every replica runs the build that keys names
+(`loom.entity_name_keys`), in three steps across the deployment:
+
+1. **Keys.** Every stored name gets its blocking keys, so the resolver finds it as a candidate.
+2. **Repair.** A graph link whose endpoint a join gave it is written again under the name its own memory's text names.
+   The names a namespace's stored joins connect, older versions included, form a group; an endpoint whose text does not
+   name it and names exactly one other name of its group is re-derived to that name, with its aggregate and type rows,
+   and the old link row is deleted. The text is matched as `entity.decide` matches it when it counts the rows a decision
+   cannot separate. Each aggregate row stands as the old name's row did for that memory: its validity, the close that
+   ended it and when it was seen, so a value a later value superseded stays superseded under its new name, and for a
+   triple its confidence and adapter, so `facts.expire_by_adapter` still removes it with its extractor's other triples.
+   A value stated again after that close (an Undo, a restore, or the settle that gives a single-valued relation back the
+   value a live row holds) stays current under its new name: the marker row that stated it again goes to the new name
+   too. A link stays as stored, counted as not re-derived, when its text names no single other name of its group for an
+   endpoint, when both its ends would become one name, or when no stored version holds its memory's value. A link whose
+   ends would become one name is still deleted when another link of the same memory re-derives one of its endpoints: the
+   delete takes every row of that memory holding the endpoint, and the memory keeps the other link's replacement.
+3. **Sweep.** Chains in the alias map become one hop, a cycle ends at its smallest name, and a join the identifier
+   gate refuses becomes a self row with an `upgrade_separated` entry naming the pair, which a person can undo with
+   `same`. Then names whose own row is a self row and that share a compact form (`github actions`, `github-actions`)
+   join the one with the largest star, unless a person decision names a name of one of their stars or the gate refuses
+   two of them, or a member of a smaller one against the largest.
+
+Reads answer the same before and after the flatten; only the variant joins change what they serve. The pass waits
+while an erasure may reach the namespace in hand, while a link-table mutation is unfinished and, in the repair, until
+the `graph_relink` worker has keyed the namespace's links. An org that is suspended or deleting, or whose registry row
+changed while the pass walked, is stepped past and caught up once it takes work again. A namespace the pass has swept
+is never visited again, also by a walk that starts over once its cursor expires with the worker's status rows.
+`memory.health` reports the pass in `identity`: `pending`, `swept` or `not_needed`, with the namespace's counts once it
+has swept it.
+
 ## Settings
 
 | Setting                                      | Section                                                                                                                      |
@@ -607,6 +648,12 @@ every walk makes one partial pass a walk: the streak never reaches three, so the
   ([consistency boundaries](../architecture/failure-and-recovery.md#consistency-boundaries)). An erasure of a user
   retires that user's rows with no insert and runs no settle: a relation whose current value only the erased user
   stated reads empty until the next write that touches it.
+- **The one-time pass leaves some old counts.** Rows search still serves whose entities hold a joined name their
+  text does not name are counted (`residue_rows`) and not rewritten. A join reversed before the pass whose version a
+  merge removed leaves no trace, so its links are neither repaired nor counted. The old name's aggregate rows, type
+  votes and vectors stay: its co-occurrence and degree still count the moved links, and are not served once their
+  link rows are gone. A repair page read again, by a pass that follows one stopped before its delete or by a second
+  runner, adds its re-derived links' co-occurrence again; no fact is lost or served under a wrong name.
 - **Validity is valid time.** `as_of` reads when a fact held, not when Loom learned it.
 - **The graph keeps no history.** `as_of` filters the graph as it is projected today: the interval is read at
   `as_of`, and which rows stand behind a pair is read now. An answer to a

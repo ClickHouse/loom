@@ -22,17 +22,19 @@ MAX_ACCOUNTS = 20
 # A key without an entry is shown in the brief and causes nothing: `proposals_pending`
 # has none, since a queue in daily use always holds some. The oldest pending proposal
 # causes a post once it has waited the days a review is due in, and the oldest open mark
-# of a document section once it has alarmed that long. One critical audit
-# finding, one validation error, or finding counts that stopped being stored cause one,
-# and so does one schema check that failed or went out of date. One source with withheld
-# copies causes one: its copies are deleted days later, inside the reminder's week. The
-# time of that deletion has no entry and alone causes nothing.
+# of a document section once it has alarmed that long. One document draft waiting for
+# a person, one critical audit finding, one validation error, or finding counts that
+# stopped being stored cause one, and so does one schema check that failed or went out
+# of date. One source with withheld copies causes one: its copies are deleted days
+# later, inside the reminder's week. The time of that deletion has no entry and alone
+# causes nothing.
 # not a setting: a posted brief keeps the counts it was posted with, whatever the values
 TRIGGERS: dict[str, int] = {
     "proposals_oldest_days": 14,
     "stale_sections_oldest_days": 14,
     "reports_open": 1,
     "drafts_pending": 1,
+    "document_drafts_pending": 1,
     "audit_critical": 1,
     "validate_errors": 1,
     "findings_not_stored": 1,
@@ -45,6 +47,7 @@ WAITING_WORDS: dict[str, tuple[str, str]] = {
     "proposals_pending": ("pending proposal", "pending proposals"),
     "reports_open": ("open report", "open reports"),
     "drafts_pending": ("draft to review", "drafts to review"),
+    "document_drafts_pending": ("document draft to review", "document drafts to review"),
     # every open mark, moved code and labelled body changes too: not all are stale
     "stale_sections": ("document section to recheck", "document sections to recheck"),
     "audit_critical": ("critical audit finding", "critical audit findings"),
@@ -60,7 +63,12 @@ WAITING_FLAGS: dict[str, str] = {"findings_not_stored": "daily findings are no l
 # the clause; neither has a clause of its own.
 OLDEST_PROPOSAL = "proposals_oldest_days"
 OLDEST_STALE = "stale_sections_oldest_days"
-OLDEST: dict[str, str] = {"proposals_pending": OLDEST_PROPOSAL, "stale_sections": OLDEST_STALE}
+OLDEST_DOCUMENT_DRAFT = "document_drafts_oldest_days"
+OLDEST: dict[str, str] = {
+    "proposals_pending": OLDEST_PROPOSAL,
+    "stale_sections": OLDEST_STALE,
+    "document_drafts_pending": OLDEST_DOCUMENT_DRAFT,
+}
 # The sources clause: the number of assigned sources whose copies are withheld, and the
 # earliest time one of them is deleted, in epoch seconds, which the clause states in
 # brackets as a UTC date and which has no clause of its own.

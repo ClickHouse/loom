@@ -25,6 +25,9 @@ from server.code.store.index.edges import EDGE_READ_IDS_MAX
 # The edges whose sites read a definition by name.
 _USE_EDGES = ["calls", "uses_type", "reads", "writes", "fixture_use"]
 _INCLUDES_PER_READ = 50_000  # include rows of one batch of files
+# A file's own import resolves at 1.0; the ingest's forward through a TypeScript barrel it
+# imports (`lang_typescript_imports.BARREL_CONFIDENCE`) names no specifier the file writes.
+_DIRECT_INCLUDE = 1.0
 _OVERRIDES = 200  # override edges each way
 
 
@@ -182,7 +185,13 @@ def _members(
 
 
 async def _include_reads(
-    repo: CodeRepo, org: str, ns: str, paths: Collection[str], *, direction: str
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    paths: Collection[str],
+    *,
+    direction: str,
+    min_confidence: float = 0.0,
 ) -> list[list[dict[str, Any]]]:
     """The include edges out of `paths` ("callees") or into them ("callers"), one read of
     at most _INCLUDES_PER_READ rows per batch of files; an edge's path is its importer's."""
@@ -196,6 +205,7 @@ async def _include_reads(
                 direction=direction,
                 edge_kinds=["includes"],
                 limit=_INCLUDES_PER_READ,
+                min_confidence=min_confidence,
             )
             for batch in itertools.batched(ids, EDGE_READ_IDS_MAX)
         )
@@ -205,9 +215,13 @@ async def _include_reads(
 async def includes(
     repo: CodeRepo, org: str, ns: str, paths: Collection[str]
 ) -> dict[str, frozenset[str]]:
-    """path -> the files its imports resolve to, by the index's include edges."""
+    """path -> the files its imports resolve to, by the index's direct include edges: a
+    barrel's forwards are left out, so no specifier resolves to one (`modules`)."""
     out: dict[str, set[str]] = {}
-    for rows in await _include_reads(repo, org, ns, paths, direction="callees"):
+    reads = await _include_reads(
+        repo, org, ns, paths, direction="callees", min_confidence=_DIRECT_INCLUDE
+    )
+    for rows in reads:
         for r in rows:
             out.setdefault(str(r["path"]), set()).add(str(r["to_qualified_name"]))
     return {path: frozenset(found) for path, found in out.items()}

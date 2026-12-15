@@ -1,17 +1,26 @@
-// A skill's Fetches tab: what the request ledger holds of the skill, in the server's own
-// sentences, one row a revision that was fetched and, for an administrator of the
-// namespace, who fetched it. A fetch is an answered read of the skill's text: the tab
-// says "fetched", and nothing about what a session did with it.
+// A skill's Fetches tab: what the request ledger holds of the skill over the window
+// picked, in the server's own sentences, one row a revision that was fetched and, for an
+// administrator of the namespace, who fetched it. A fetch is an answered read of the
+// skill's text: the tab says "fetched", and nothing about what a session did with it.
 import { lazy, Suspense, useId, useState } from "react";
-import { skillUsage, type SkillFetchSubject, type SkillUsageResponse } from "../../api";
+import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
+import {
+  SKILL_USAGE_DEFAULT_DAYS,
+  SKILL_USAGE_WINDOWS,
+  skillUsage,
+  type SkillFetchSubject,
+  type SkillUsageResponse,
+} from "../../api";
 import { ListTime, Loading, SectionHeading } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
+import { TIME_WINDOW, windowLabel } from "../../lib/skillWords";
 import { useIdentity } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
 
-// Loaded with the tab's answer: the section reads only once it is unfolded.
+// Mounted beside the counts whatever their read's state, so a change of window does not
+// read its runs again: the section reads no window, and only once it is unfolded.
 const ServedRevisionsSection = lazy(() =>
   import("../../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisionsSection })),
 );
@@ -28,30 +37,44 @@ const OVER: Record<string, string> = {
   http: "over HTTP (the command, an SDK or a job)",
 };
 
-/** `usage` is the read the skill's page made when it opened, null while it is in flight. */
+const WINDOWS = SKILL_USAGE_WINDOWS.map((days) => ({ value: String(days), label: windowLabel(days) }));
+
+/** `usage` is the page's read of the skill's usage over `days`, null while it is in
+ *  flight. `onDays` gets the window pressed. The window's control stays in view while the
+ *  read is in flight and when it failed, so the option pressed keeps the focus; the counts
+ *  of one window are never drawn under another. */
 export function FetchesTab({
   namespace,
   name,
   usage,
+  days,
+  onDays,
   onRetry,
 }: {
   namespace: string;
   name: string;
   usage: UsageRead | null;
+  days: number;
+  onDays: (days: number) => void;
   onRetry: () => void;
 }) {
-  if (usage === null) return <Loading label="Loading fetches" />;
-  if (usage.answer === null) {
-    return isOpAbsent(usage.error) ? (
-      <p className="m-0 text-sm text-text-muted">Fetch counts are not available on this deployment yet.</p>
-    ) : (
-      <ListState kind="error" things="fetches" error={usage.error} onRetry={onRetry} />
-    );
-  }
-  const skill = (usage.answer.skills ?? []).find((s) => s.name === name) ?? null;
+  if (usage !== null && usage.answer === null && isOpAbsent(usage.error))
+    return <p className="m-0 text-sm text-text-muted">Fetch counts are not available on this deployment yet.</p>;
+  const answer = usage?.answer ?? null;
+  const skill = (answer?.skills ?? []).find((s) => s.name === name) ?? null;
   const fetches = skill?.fetches ?? [];
   return (
     <div className="space-y-3 text-sm">
+      <ButtonGroup
+        aria-label={TIME_WINDOW}
+        options={WINDOWS}
+        selected={String(days)}
+        onClick={(value) => onDays(SKILL_USAGE_WINDOWS.find((w) => String(w) === value) ?? SKILL_USAGE_DEFAULT_DAYS)}
+      />
+      {usage === null && <Loading label="Loading fetches" />}
+      {usage !== null && answer === null && (
+        <ListState kind="error" things="fetches" error={usage.error} onRetry={onRetry} />
+      )}
       {skill && <p className="m-0 wrap-anywhere">{skill.statement}</p>}
       {fetches.length > 0 && (
         <div className="rounded-lg border border-border overflow-x-auto">
@@ -88,8 +111,8 @@ export function FetchesTab({
           not counted as a fetch.
         </p>
       )}
-      <p className="m-0 text-xs text-text-muted wrap-anywhere">{usage.answer.statement}</p>
-      {skill && <WhoFetched namespace={namespace} name={name} />}
+      {answer && <p className="m-0 text-xs text-text-muted wrap-anywhere">{answer.statement}</p>}
+      {skill && <WhoFetched namespace={namespace} name={name} days={days} />}
       {/* The runs that read each revision and their grades, from the read record. */}
       <Suspense fallback={null}>
         <ServedRevisionsSection key={`${namespace}/${name}`} namespace={namespace} kind="skill" itemKey={name} />
@@ -105,28 +128,28 @@ interface SubjectsRead {
   error: unknown;
 }
 
-/** Who fetched each revision. The request is an administrator's: nobody else's page makes
- *  it, and the server refuses it to anyone else. */
-function WhoFetched({ namespace, name }: { namespace: string; name: string }) {
+/** Who fetched each revision over `days`. The request is an administrator's: nobody else's
+ *  page makes it, and the server refuses it to anyone else. */
+function WhoFetched({ namespace, name, days }: { namespace: string; name: string; days: number }) {
   const identity = useIdentity();
   const heading = useId();
   // `by_subject` takes the role a decision takes: admin on the namespace.
   const administers = useOpReason("skill.decide", namespace) === null;
   const [reads, setReads] = useState(0);
   const [read, setRead] = useState<SubjectsRead | null>(null);
-  const key = `${identity.org}/${namespace}/${name}/${reads}`;
+  const key = `${identity.org}/${namespace}/${name}/${days}/${reads}`;
   useAbortableEffect(
     async (signal, live) => {
       if (!administers) return;
       try {
-        const answer = await skillUsage({ org: identity.org, namespace }, { name, bySubject: true, signal });
+        const answer = await skillUsage({ org: identity.org, namespace }, { name, days, bySubject: true, signal });
         const subjects = (answer.skills ?? []).find((s) => s.name === name)?.subjects ?? [];
         if (live()) setRead({ key, subjects, error: null });
       } catch (e) {
         if (live()) setRead({ key, subjects: [], error: e });
       }
     },
-    [administers, identity.org, namespace, name, reads],
+    [administers, identity.org, namespace, name, days, reads],
   );
   if (!administers) return null;
   const now = read?.key === key ? read : null;

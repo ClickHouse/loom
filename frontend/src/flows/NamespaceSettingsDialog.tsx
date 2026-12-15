@@ -8,10 +8,12 @@ import {
   getNamespace,
   reregisterNamespace,
   deleteNamespace,
+  type DocumentRulesOut,
   type NamespaceInfo,
   type NamespaceRegisterFields,
   type RegisterResult,
 } from "../api";
+import { type PrefixEdit, prefixesAfter } from "../api/documentRules";
 import { useStore } from "../lib/state";
 import { isNamespaceAdmin } from "../lib/role";
 import { canUpdateNamespace, restrictedMisses, restrictedReason } from "../lib/namespaceUpdate";
@@ -30,6 +32,7 @@ import { NamespaceBudgetAlerts, type BudgetAlertsHandle } from "./NamespaceBudge
 import { NamespaceCuratorControl } from "./NamespaceCuratorControl";
 import { NamespaceExtractionRules } from "./NamespaceExtractionRules";
 import { NamespacePolicyControls, type PolicyControlsHandle, type ReviewPolicy } from "./NamespacePolicyControls";
+import { AgentDraftsControl, ProtectedPrefixesControl } from "./DocumentRulesControls";
 import { NamespaceVectorSearchControl } from "./NamespaceVectorSearchControl";
 import { SqlAccessLine } from "./SqlAccessLine";
 import { NamespaceAnchorSettings } from "../components/docs/NamespaceAnchorSettings";
@@ -205,6 +208,41 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
     if (keyRef.current === savedKey) setLoaded({ key: savedKey, info: next });
     return refused;
   };
+
+  // A document rule's own save, as the review rule's: the refusal's words for the control,
+  // and the row read again either way. `change` builds the fields from the row read just
+  // before, which the call re-registers: a prefix list replaces the stored one, and one built
+  // on the dialog's copy would drop a prefix another admin set since. Null sends nothing.
+  const saveDocumentRules = async (
+    change: (held: DocumentRulesOut | null) => Partial<NamespaceRegisterFields> | null,
+  ): Promise<string | null> => {
+    if (!ns) return null;
+    const savedKey = key;
+    setSaving(true);
+    let refused: string | null = null;
+    try {
+      const stored = await getNamespace({ org, namespace });
+      const patch = stored && change(stored.document_rules ?? null);
+      if (stored && patch) {
+        const r = await reregisterNamespace({ org, namespace }, stored, patch);
+        // A server a release behind names the document rule fields among those it ignored.
+        if (notApplied(r, Object.keys(patch)).length) refused = docsText("ui.review.rules_unknown");
+        else toast("Settings saved", "ok");
+      }
+    } catch (e) {
+      refused = e instanceof ApiError && e.serverMessage ? asSentence(e.serverMessage) : humanizeError(e);
+    }
+    const next = await getNamespace({ org, namespace }).catch(() => ns);
+    setSaving(false);
+    if (keyRef.current === savedKey) setLoaded({ key: savedKey, info: next });
+    return refused;
+  };
+
+  const editPrefixes = (edit: PrefixEdit) =>
+    saveDocumentRules((held) => {
+      const next = prefixesAfter(held, edit);
+      return next ? { protected_prefixes: next } : null;
+    });
 
   // Blur (and Enter, which blurs) commits a finite non-negative cap that differs from the
   // stored one; anything else — empty, partial, negative — reverts without a request.
@@ -503,9 +541,11 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                   </p>
                 </div>
 
+                {/* Siblings take distinct keys: once a slot above them is empty React matches
+                    them by key, and two alike leave a stale copy behind. */}
                 <NamespacePolicyControls
                   ref={policyRef}
-                  key={`${key}:${open}`}
+                  key={`policy:${key}:${open}`}
                   namespace={ns}
                   locked={locked}
                   lockedReason={canManage ? null : lockedReason}
@@ -516,7 +556,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                 {/* The server takes a mode on a memory namespace only. */}
                 {(ns.kind ?? "memory") === "memory" && (
                   <NamespaceCuratorControl
-                    key={`${key}:${open}`}
+                    key={`curator:${key}:${open}`}
                     org={org}
                     namespace={ns}
                     locked={locked}
@@ -527,19 +567,44 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                 {/* Read-only, and only for a caller the dialog judges able to manage the
                 namespace: anyone else would send a read the server refuses. */}
                 {(ns.kind ?? "memory") === "memory" && canManage && (
-                  <NamespaceExtractionRules key={`${key}:${open}`} org={org} namespace={namespace} />
+                  <NamespaceExtractionRules key={`extraction:${key}:${open}`} org={org} namespace={namespace} />
                 )}
 
                 {/* Builds and removes the index with its own calls, never through `save`. */}
-                <NamespaceVectorSearchControl key={`${key}:${open}`} org={org} namespace={namespace} />
+                <NamespaceVectorSearchControl key={`vector:${key}:${open}`} org={org} namespace={namespace} />
 
+                {/* The Documents section, read from namespace.get: Agent drafts and the
+                protected prefixes, then the anchor rules. A server a release behind serves
+                no document rules and the section stays out. */}
                 <NamespaceAnchorSettings
                   org={org}
                   rules={ns.document_rules}
                   locked={locked}
                   lockedReason={canManage ? null : lockedReason}
                   save={register}
-                />
+                >
+                  {ns.document_rules && (
+                    <div className="space-y-3" data-testid="ns-documents">
+                      {ns.document_rules_note && (
+                        <p className="m-0 text-xs text-text-muted">{ns.document_rules_note}</p>
+                      )}
+                      <AgentDraftsControl
+                        idPrefix="ns-documents"
+                        stored={ns.document_rules.document_review === "off" ? "off" : "agent_drafts"}
+                        locked={locked}
+                        lockedReason={canManage ? null : lockedReason}
+                        save={(value) => saveDocumentRules(() => ({ document_review: value }))}
+                      />
+                      <ProtectedPrefixesControl
+                        idPrefix="ns-documents"
+                        stored={ns.document_rules.protected_prefixes}
+                        locked={locked}
+                        lockedReason={canManage ? null : lockedReason}
+                        save={editPrefixes}
+                      />
+                    </div>
+                  )}
+                </NamespaceAnchorSettings>
               </>
             )}
 

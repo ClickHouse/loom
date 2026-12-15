@@ -6,6 +6,7 @@
 use std::{
     future::Future,
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll},
     time::Duration,
 };
@@ -19,6 +20,7 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use crate::{
+    session_protection::{decode_answer, SessionProtection, Unchecked},
     AssistantCitation, AssistantMessage, AssistantMessageRole, CallFailure, CallMetadata,
     CallOptions, CallResult, Client, Error, RouteRequest,
 };
@@ -85,7 +87,8 @@ pub enum AssistantEvent {
     Text(String),
     Answer(AssistantAnswer),
     /// The server has marked this generation private to a protected session.
-    /// This reports privacy status; it does not configure session protection.
+    /// A client with a session protection store has marked the store before this
+    /// event is yielded.
     Mirrored,
 }
 
@@ -264,20 +267,29 @@ impl Assistant<'_> {
             .get(CONTENT_TYPE)
             .and_then(|header| header.to_str().ok())
             .unwrap_or("");
-        if response.status().as_u16() != 200
-            || !content_type
+        let event_stream = response.status().as_u16() == 200
+            && content_type
                 .split(';')
                 .next()
                 .unwrap_or("")
                 .trim()
-                .eq_ignore_ascii_case("text/event-stream")
-        {
-            return Err(failure(
-                Error::Stream(AssistantStreamError::Protocol),
-                &metadata,
-            ));
+                .eq_ignore_ascii_case("text/event-stream");
+        if !event_stream {
+            // The answer is dropped unread, so a client with a store cannot check it.
+            drop(response);
+            let error = match self.client.unobserved().await {
+                Some(error) => error,
+                None => Error::Stream(AssistantStreamError::Protocol),
+            };
+            return Err(failure(error, &metadata));
         }
-        let mut stream = AssistantStream::new(response, metadata, options, deadline);
+        let mut stream = AssistantStream::new(
+            response,
+            metadata,
+            options,
+            deadline,
+            self.client.protection.clone(),
+        );
         stream.run_permit = permit;
         Ok(stream)
     }
@@ -320,6 +332,81 @@ struct Reading {
     metadata: CallMetadata,
     max_text: usize,
     finished: bool,
+    protection: Option<Arc<SessionProtection>>,
+    /// Armed until the stream ends where nothing of the answer is left unchecked.
+    unchecked: Unchecked,
+}
+
+/// What a client with a store reads of the body before the decoder frames it. The
+/// decoder reads a byte that is not UTF-8 as U+FFFD and ends without an error when the
+/// body stops inside an event; neither may pass as checked.
+#[derive(Default)]
+struct Scan {
+    /// The first bytes of a character the last chunk ended inside.
+    partial: Vec<u8>,
+    /// The last three bytes read: the whole body while it is shorter.
+    tail: Vec<u8>,
+}
+
+impl Scan {
+    /// Whether the body is UTF-8 up to the end of `chunk`.
+    fn read(&mut self, chunk: &[u8]) -> bool {
+        let joined;
+        let text = if self.partial.is_empty() {
+            chunk
+        } else {
+            joined = [&self.partial[..], chunk].concat();
+            self.partial.clear();
+            &joined[..]
+        };
+        if let Err(error) = std::str::from_utf8(text) {
+            if error.error_len().is_some() {
+                return false;
+            }
+            self.partial.extend_from_slice(&text[error.valid_up_to()..]);
+        }
+        self.tail
+            .extend_from_slice(&chunk[chunk.len().saturating_sub(3)..]);
+        let surplus = self.tail.len().saturating_sub(3);
+        self.tail.drain(..surplus);
+        true
+    }
+}
+
+/// Whether a body whose last bytes are `tail` ends between events: at its start or
+/// after a blank line, whichever of LF, CRLF and CR ends its lines. `tail` is the
+/// whole body while that is shorter than three bytes.
+fn ends_between_events(tail: &[u8]) -> bool {
+    let before = match tail {
+        [] => return true,
+        [before @ .., b'\r', b'\n'] | [before @ .., b'\n' | b'\r'] => before,
+        _ => return false,
+    };
+    matches!(before.last(), None | Some(b'\n' | b'\r'))
+}
+
+/// The body of a protected stream, read by [`Scan`] on its way to the decoder. A byte
+/// that is not UTF-8 and an end inside an event are failures of the body.
+fn scanned(bytes: ByteStream) -> ByteStream {
+    Box::pin(stream::unfold(
+        (bytes, Scan::default(), false),
+        |(mut bytes, mut scan, ended)| async move {
+            if ended {
+                return None;
+            }
+            let item = match bytes.next().await {
+                Some(Ok(chunk)) => match scan.read(&chunk) {
+                    true => Ok(chunk),
+                    false => Err(AssistantStreamError::Protocol),
+                },
+                Some(Err(error)) => return Some((Err(error), (bytes, scan, false))),
+                None if ends_between_events(&scan.tail) => return None,
+                None => Err(AssistantStreamError::Incomplete),
+            };
+            let ended = item.is_err();
+            Some((item.map_err(Error::Stream), (bytes, scan, ended)))
+        },
+    ))
 }
 
 fn failure(error: Error, metadata: &CallMetadata) -> CallFailure {
@@ -335,6 +422,11 @@ fn failure(error: Error, metadata: &CallMetadata) -> CallFailure {
 /// without waiting for HTTP EOF. Earlier Text events remain partial on failure.
 /// Cancelling a pending next preserves parser state and the in-progress read.
 /// Drop closes the body; no background reads run.
+///
+/// On a client with a session protection store, a stream that is dropped or passes
+/// its total deadline before its end, or that the client stops at an event it
+/// checked (the text limit, an event of a known kind it cannot read), marks the
+/// store: the rest of the answer was not checked.
 pub struct AssistantStream {
     inner: Option<Output>,
     run_permit: Option<crate::run::RunPermit>,
@@ -349,6 +441,7 @@ impl AssistantStream {
         metadata: CallMetadata,
         options: AssistantOptions,
         deadline: Option<Instant>,
+        protection: Option<Arc<SessionProtection>>,
     ) -> Self {
         let read_timeout = options.read_timeout;
         let limit = options.max_stream_bytes;
@@ -369,7 +462,7 @@ impl AssistantStream {
                 Some((result, (response, received)))
             },
         ));
-        Self::from_bytes(bytes, metadata, options, deadline)
+        Self::from_bytes(bytes, metadata, options, deadline, protection)
     }
 
     fn from_bytes(
@@ -377,18 +470,24 @@ impl AssistantStream {
         metadata: CallMetadata,
         options: AssistantOptions,
         deadline: Option<Instant>,
+        protection: Option<Arc<SessionProtection>>,
     ) -> Self {
         let limit = options.max_stream_bytes;
         let mut events = sse_core::SseStream::with_decoder(sse_core::SseDecoder::with_limit(
             std::num::NonZeroUsize::new(limit).expect("validated stream limit"),
         ));
-        events.attach(bytes);
+        events.attach(match &protection {
+            Some(_) => scanned(bytes),
+            None => bytes,
+        });
         let reading = Reading {
             events,
             answer: AssistantAnswer::default(),
             metadata: metadata.clone(),
             max_text: options.max_text_bytes,
             finished: false,
+            unchecked: Unchecked::armed(protection.as_ref()),
+            protection,
         };
         let output = stream::unfold(reading, |mut reading| async move {
             if reading.finished {
@@ -397,24 +496,56 @@ impl AssistantStream {
             loop {
                 let result = match reading.events.next().await {
                     Some(Ok(sse_core::SseEvent::Message(event))) => {
-                        if event.data.is_empty() {
-                            continue;
+                        // With a store, no event reaches the caller before it is
+                        // checked, and an event with empty data cannot be checked.
+                        let observed = match &reading.protection {
+                            Some(protection) => protection.observe_event(&event.data).await,
+                            None => Ok(()),
+                        };
+                        match observed {
+                            Ok(()) if event.data.is_empty() => continue,
+                            Ok(()) => reading.fold(&event.data),
+                            Err(error) => {
+                                reading.unchecked.disarm();
+                                Err(error)
+                            }
                         }
-                        reading.fold(&event.data)
                     }
                     Some(Ok(_)) => continue,
-                    Some(Err(sse_core::SseStreamError::Inner(error))) => Err(error),
-                    Some(Err(_)) => Err(Error::Stream(AssistantStreamError::Protocol)),
+                    // The body failed while it was read.
+                    Some(Err(failed)) => {
+                        let error = match failed {
+                            sse_core::SseStreamError::Inner(error) => error,
+                            _ => Error::Stream(AssistantStreamError::Protocol),
+                        };
+                        Err(reading.withheld(error).await)
+                    }
                     None => Err(Error::Stream(AssistantStreamError::Incomplete)),
                 };
                 match result {
                     Ok(None) => continue,
                     Ok(Some(event)) => {
                         reading.finished = matches!(event, AssistantEvent::Answer(_));
+                        if reading.finished {
+                            reading.unchecked.disarm();
+                        }
                         return Some((Ok(event), reading));
                     }
                     Err(error) => {
                         reading.finished = true;
+                        // The server's stream ended here, or this event's mark is
+                        // stored. Any other failure leaves bytes of the answer
+                        // unread, and dropping the reader marks the store for them.
+                        if matches!(
+                            error,
+                            Error::Api(_)
+                                | Error::Stream(
+                                    AssistantStreamError::Incomplete
+                                        | AssistantStreamError::LateMirrored
+                                )
+                        ) {
+                            reading.unchecked.disarm();
+                        }
                         let error = failure(error, &reading.metadata);
                         return Some((Err(error), reading));
                     }
@@ -494,6 +625,19 @@ impl Stream for AssistantStream {
 }
 
 impl Reading {
+    /// The error for a body that failed while it was read. With a store the answer
+    /// is refused and the store marked before the error is returned, as for a body
+    /// that fails after its head on every other path.
+    async fn withheld(&mut self, error: Error) -> Error {
+        match &self.protection {
+            Some(protection) => {
+                self.unchecked.disarm();
+                protection.refuse().await
+            }
+            None => error,
+        }
+    }
+
     fn fold(&mut self, data: &str) -> Result<Option<AssistantEvent>, Error> {
         let protocol = || Error::Stream(AssistantStreamError::Protocol);
         if data == "[DONE]" {
@@ -504,7 +648,7 @@ impl Reading {
                 &mut self.answer,
             ))));
         }
-        let value: Value = serde_json::from_str(data).map_err(|_| protocol())?;
+        let value: Value = decode_answer(data.as_bytes()).map_err(|_| protocol())?;
         if !value.is_object() {
             return Err(protocol());
         }
@@ -630,6 +774,55 @@ impl Reading {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_body_ends_between_events_after_a_blank_line_of_any_line_end() {
+        for (body, between) in [
+            (&b""[..], true),
+            (b"\n", true),
+            (b"\r", true),
+            (b"\r\n", true),
+            (b"data: x\n\n", true),
+            (b"data: x\r\n\r\n", true),
+            (b"data: x\r\r", true),
+            (b"data: x\n\r", true),
+            (b"data: x\r\n\n", true),
+            (b"data: x\n\r\n", true),
+            (b": comment\n\n", true),
+            (b"data: x", false),
+            (b"data: x\n", false),
+            (b"data: x\r", false),
+            (b"data: x\r\n", false),
+            (b"data: x\n\ndata: y", false),
+            (b"data: x\n\nd", false),
+            (b"\xef\xbb\xbf", false),
+        ] {
+            // One chunk, and one byte at a time: the answer is the body's, not the read's.
+            for step in [body.len().max(1), 1] {
+                let mut scan = Scan::default();
+                for chunk in body.chunks(step) {
+                    assert!(scan.read(chunk), "{body:?}");
+                }
+                assert_eq!(ends_between_events(&scan.tail), between, "{body:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_character_split_across_reads_is_utf8_and_a_stray_byte_is_not() {
+        let text = "data: 世界\n\n".as_bytes();
+        for split in 1..text.len() {
+            let mut scan = Scan::default();
+            assert!(scan.read(&text[..split]), "{split}");
+            assert!(scan.read(&text[split..]), "{split}");
+            assert!(scan.partial.is_empty(), "{split}");
+        }
+        for stray in [&b"data: \xff\n\n"[..], b"data: \xe4\xb8\n\n", b"\x80"] {
+            let mut scan = Scan::default();
+            assert!(!stray.chunks(1).all(|chunk| scan.read(chunk)), "{stray:?}");
+            assert!(!Scan::default().read(stray), "{stray:?}");
+        }
+    }
+
     #[tokio::test]
     async fn cancelling_after_decoder_consumes_partial_json_or_utf8_preserves_bytes() {
         let data = "data: {\"object\":\"chat.completion.chunk\",\"id\":\"run\",\"choices\":[{\"delta\":{\"content\":\"世界\"}}]}\n\n";
@@ -640,6 +833,7 @@ mod tests {
                 bytes,
                 CallMetadata::new("request-1", 1),
                 AssistantOptions::default(),
+                None,
                 None,
             );
             sender

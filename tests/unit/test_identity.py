@@ -299,6 +299,10 @@ async def test_an_unread_far_side_hides_nothing() -> None:
     with degradations.scoped() as notes:
         assert await identity_app.hidden_among(identity, ["misc"], op="t", ch=ch) == set()
     assert [str(n) for n in notes] == ["t: identity_unavailable (RuntimeError)"]
+    # `entity.decide`'s preview reads it strictly: the count is then named incomplete.
+    with degradations.scoped() as notes, pytest.raises(identity_app.IdentityUnavailable):
+        await identity_app.hidden_among(identity, ["misc"], op="t", ch=ch, strict=True)
+    assert list(notes) == []
 
 
 async def test_a_cut_gather_still_reads_whether_its_last_names_are_hidden(

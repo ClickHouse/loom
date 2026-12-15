@@ -127,11 +127,12 @@ With a store, the client reads every answer before it returns it:
   withheld, with `Loom::SessionProtectionUnavailable`, when the store does not then read
   `:protected`.
 - An answer the client cannot check is withheld the same way, marks the store and is not
-  resent: a body that is not one JSON object, an empty body with a status other than 204
-  or 304, a mark that is not a Boolean, an answer cut off after its head, one nested
-  deeper than 100 levels, and one past the limits of the check (10,000 nodes, 4 MiB of
-  text blocks). The store stays marked afterwards, so a session-content call the
-  application sends on its own stays refused for that conversation.
+  resent: a body that is not one JSON object, a body that is not UTF-8 or starts with a
+  byte order mark, an empty body with a status other than 204 or 304, a mark that is not
+  a Boolean, an answer cut off after its head, one whose arrays and objects nest more
+  than 512 deep, and one past the limits of the check (10,000 nodes, 4 MiB of text
+  blocks). The store stays marked afterwards, so a session-content call the application
+  sends on its own stays refused for that conversation.
 - A call the application sends on its own, from a callback, a background job or a hook,
   passes `request_options: { automatic_capture: true }` (or `automatic_capture: true` to
   `client.call`). For an operation of `Loom::Generated::SESSION_CONTENT_OPS`, or one this
@@ -140,6 +141,11 @@ With a store, the client reads every answer before it returns it:
   with no store; nothing is sent. Calls without the option go on.
 
 The two classes are not `Loom::Error` and carry no text of an answer.
+
+With or without a store, the client reads an answer whose arrays and objects nest up to
+512 deep, and reads an escape for half of a surrogate pair as U+FFFD. The depth is
+bounded while the answer is parsed, so every value of a key written twice counts. A
+number of any length is read, and an integer keeps every digit.
 
 ## Calls
 
@@ -208,15 +214,28 @@ A page's rows are its `rows`, else its `results`. Reading stops when a page has 
 
 The typed memory calls of the first version of the gem remain:
 
-| Call                                                     | Answers                                                            |
-| -------------------------------------------------------- | ------------------------------------------------------------------ |
-| `set(key, value, memory_type: nil, tags: nil)`           | `memory_id`, `version`, `content_sha256`, `status`, `noop`         |
-| `get(key)`                                               | `found`, `memory_id`, `value`, `memory_type`, `version`, `tags`    |
-| `search(query, top_k: nil, memory_type: nil, tags: nil)` | `results`: hits with `memory_key`, `content_excerpt`, `similarity` |
-| `delete(key)`                                            | `found`, `tombstoned`, `version`                                   |
+| Call                                                     | Answers                                                                                               |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `set(key, value, memory_type: nil, tags: nil)`           | `memory_id`, `version`, `content_sha256`, `status`, `noop`                                            |
+| `get(key)`                                               | `found`, `memory_id`, `value`, `memory_type`, `version`, `tags`                                       |
+| `search(query, top_k: nil, memory_type: nil, tags: nil)` | `results`: hits with `memory_key`, `content_excerpt`, `similarity`; `degraded`: one note per fallback |
+| `delete(key)`                                            | `found`, `tombstoned`, `version`                                                                      |
 
 `value` is plain text or any Hash, Array or scalar. A missing key is not an error: `get`
 answers with `found` false.
+
+The shorthands take only the keywords shown. Every other field goes through the group
+method, the past-time fields (`known_as_of`, `as_of`, `as_of_basis`, `stated_dates_only`,
+`version`) and the review fields (`reviewed_only`, `include_proposed`, `proposed`,
+`citations`) among them. The group method returns the answer as a Hash:
+
+```ruby
+out = client.memory.search(query: "deploy window", known_as_of: "2030-01-01T09:00:00Z", reviewed_only: true)
+out["results"]
+out["degraded"]
+```
+
+`client.call("memory.search", { ... })` sends the same fields by name.
 
 ## Retries
 

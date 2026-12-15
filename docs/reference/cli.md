@@ -51,7 +51,22 @@ Commands fall into two kinds:
     that server answers 401. A stored session that cannot give a token ends the command
     (exit 1): no saved token stands in for it. The session is read through the Python SDK
     (`pip install clickhouse-loom`); without it these commands resolve in the hooks' order
-    and refuse `--profile`.
+    and refuse `--profile`. `memory-search` and the `knowledge source`,
+    `knowledge vector-search`, `knowledge schema-checks` and `knowledge query-history`
+    commands print after their text, on standard error,
+    `not applied by the server: <field>, ...` for a field the server served the call without
+    and one `degraded: <entry>` line for each part the answer is missing; with `--json` the
+    answer printed holds both, and `knowledge source search --json`, which prints the `live`
+    section alone, prints the lines too. `ingest-transcript`, `import-native-memory`,
+    `export-okf`, `import-okf` and `reextract`, and `import-recall` and `import-brain` with
+    `--base-url`, send many calls and print counts, so each prints, on standard error
+    after its own output, one line for each distinct note its answers carried and the
+    number of calls that carried it,
+    `not applied by the server: <field>, ... (in <n> calls)` or
+    `degraded: <entry> (in <n> calls)`, the highest number of calls first and then by text,
+    at most 20 lines and then `and <n> more distinct notes not shown`;
+    `dry run: nothing was written; re-run with --apply to write`, where a dry run ends with
+    it, follows them.
 
   For an agent (`LOOM_CLIENT_ID` with a workload token) they use only `--token` or
   `LOOM_API_KEY`, never a saved token or a `loom login` session, and refuse (exit 2) without
@@ -74,6 +89,21 @@ any operation or route with that session (`--run-id` labels an op call with a
 id on stderr as `request-id: <id>` and leaves stdout as it is), and `loom token create|list|revoke`
 makes, lists and revokes your own tokens for CI and agents. See
 [use Loom without the dashboard](../guides/without-the-dashboard.md).
+
+Identity decisions have no verb of their own: `loom call` reaches
+[`entity.decide`](operations/entity.md#entitydecide) and
+[`entity.history`](operations/entity.md#entityhistory). A decision is previewed first: the
+dry run, the default, takes no reason and writes nothing; the commit sends the reason and
+`dry_run:=false`. Every example names `--namespace`, since without it `loom call` uses the
+token's first namespace, and sends a value that is not text as JSON with `:=`.
+
+```bash
+loom call entity.decide --namespace NS decision=same entity=billing-svc other=payments-ledger keep=other
+loom call entity.decide --namespace NS decision=same entity=billing-svc other=payments-ledger \
+  keep=other reason="the service was renamed" dry_run:=false
+loom call entity.decide --namespace NS decision=revoke decision_id=ID reason="joined by mistake" dry_run:=false
+loom call entity.history --namespace NS entity=billing-svc decided_by=person
+```
 
 ## Conventions
 
@@ -362,6 +392,8 @@ python scripts/codegen/docs_reference.py
 | `loom signing-key list` | List the keys. |  |
 | `loom provider-lock` | The provider configuration lock. |  |
 | `loom provider-lock clear` | Free the provider configuration lock of a holder whose process stopped (refused while it renews, heartbeats or has a query running). | `--holder` |
+| `loom deliveries` | Memory deliveries in Postgres mode. |  |
+| `loom deliveries release` | Make parked deliveries due again with their attempts at 0, once what refused them is fixed. | `--org`, `--namespace`, `--apply`, `--dry-run` |
 | `loom export-analytics` | Write one UTC day of usage and a namespace snapshot to S3 as Parquet, names hashed under LOOM_ANALYTICS_EXPORT_NAME_KEY. | `--bucket`, `--prefix`, `--day`, `--role-arn`, `--region`, `--expected-bucket-owner` |
 | `loom sql-access` | Make, rescope or drop a ClickHouse user that reads a tenant's memory, conversations, request ledger and runs through the sql_v1_* views. |  |
 | `loom sql-access grant` | Make the user read exactly this scope through the views named, creating it (and printing its password once) when there is none. | `--user`, `--org`, `--namespaces`, `--all`, `--views`, `--rotate` |
@@ -475,6 +507,7 @@ python scripts/codegen/docs_reference.py
 | `loom corrections` | List a namespace's corrections, read one, cancel an open one, and accept or reject a change plan (`loom corrections --help`). |  |
 | `loom reports` | List a namespace's reports on memories and documents, read, file and settle one (`loom reports --help`; `loom report` prints a bug report about Loom itself). |  |
 | `loom worklist` | Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`). |  |
+| `loom holds` | Place, change, list, read and release a namespace's legal holds, with what each covers and what a release lets run (`loom holds --help`). |  |
 | `loom memory` | Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash; make a memory kept for one session, branch or… |  |
 | `loom namespace` | List the namespaces you reach, show and set a namespace's settings, list and apply its tune drafts, and take a namespace up (`loom namespace --help`). |  |
 | `loom instructions` | Render one instruction file into the files other coding agents read, and check the copies for drift (`loom instructions --help`). |  |

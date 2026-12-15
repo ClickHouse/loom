@@ -33,13 +33,17 @@ from server.knowledge.api.models_anchors import (
     ConfirmResultOut,
     DerivedFromIn,
     DerivedFromOut,
+    DraftOut,
+    LastDecisionOut,
     LinkWarningOut,
     MarkOut,
     MarkRef,
+    OpenDraftOut,
     PartOut,
     ReplacedByOut,
     ReplacesOut,
 )
+from server.knowledge.api.models_legal_holds import omit_none
 from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
     MAX_DATASETS,
@@ -51,6 +55,7 @@ from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.document_links import DERIVED_FROM_MAX, REPLACES_MAX
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
+from server.knowledge.domain.drafts import NOTE_CHARS_MAX
 from server.knowledge.domain.frontmatter import (
     PROPERTY_FILTERS_MAX,
     PROPERTY_KEY_CHARS_MAX,
@@ -61,6 +66,7 @@ from server.knowledge.domain.text_owner import TextOwner
 from server.knowledge.domain.write_outcome import (
     REVISION_MAX,
     BulkOutcome,
+    ChangeOutcome,
     DocumentCurrent,
     Outcome,
 )
@@ -68,7 +74,7 @@ from server.memory.api.models_crud import CodeLink
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
-from server.operations.read_projection import ProjectedRow
+from server.operations.read_projection import ProjectedRow, project
 
 # ============================================================
 # Models
@@ -153,6 +159,15 @@ class KnowledgeAddInput(BaseModel):
     # the list the field declared; omitting it keeps it.
     replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_MAX)
 
+    # Agent drafts
+
+    # What this write changes and why, up to 500 characters; kept on the revision (or the
+    # draft) and shown to reviewers.
+    change_note: str = Field(default="", max_length=NOTE_CHARS_MAX)
+    # Under Agent drafts: the content_sha256 of your open draft of this document, which
+    # this write then replaces.
+    expected_draft_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+
 
 # ---- Safe concurrent writes (FR-25..FR-28) ----
 
@@ -160,10 +175,12 @@ class KnowledgeAddInput(BaseModel):
 class _DocumentWriteAnswer(BaseModel):
     # What the call did: `published` (a new revision is live), `unchanged` (the live
     # document already held what was sent; nothing was stored), `conflict` (the document
-    # changed since the read the call names, such as its `expected_revision`; nothing was
-    # stored, see `current`), `deleted`, or `updated` (knowledge.update_metadata stored a
-    # change). Null from a server that does not report it, as `revision` and `written`
-    # are.
+    # changed since the read the call names, such as its `expected_revision`, or the write
+    # did not build on your draft; nothing was stored, see `current`), `deleted`,
+    # `updated` (knowledge.update_metadata stored a change), or, for an add or upsert,
+    # `draft` (under Agent drafts the write is held for a person's review; readers keep
+    # the live revision). Null from a server that does not report it, as `revision` and
+    # `written` are.
     outcome: Outcome | None = None
     # The live revision after the call; 0 when no document is live.
     revision: int | None = None
@@ -186,11 +203,30 @@ class _DocumentWriteAnswer(BaseModel):
     marks_open: list[MarkRef] = Field(default_factory=list)
 
 
+class _DocumentChangeAnswer(_DocumentWriteAnswer):
+    # What the call did: `published` (a new revision is live), `unchanged` (the live
+    # document already held what was sent; nothing was stored), `conflict` (the document
+    # changed since the read the call names, such as its `expected_revision`; nothing was
+    # stored, see `current`), `deleted`, or `updated` (knowledge.update_metadata stored a
+    # change). Null from a server that does not report it, as `revision` and `written`
+    # are.
+    outcome: ChangeOutcome | None = None
+
+
 class _TextWriteAnswer(_DocumentWriteAnswer):
     # One sentence for the agent: when the call stored nothing because of a conflict, why
     # and what to do; when it stored the text with anchors it could not track, how many
-    # and the first; '' otherwise.
+    # and the first; when it was held as a draft, what to tell the user; '' otherwise.
     note: str = ""
+    # With `draft`: the draft that holds this write; with a conflict over your open draft,
+    # that draft. '' otherwise.
+    draft_id: str = ""
+    # That draft's content_sha256: send it as expected_draft_sha256 on your next write of
+    # this document.
+    content_sha256: str = ""
+    # Under Agent drafts: what became of your last draft of this document within 30 days
+    # (published, rejected with the person's note, or outdated); null for none.
+    last_decision: LastDecisionOut | None = None
 
 
 class KnowledgeAddOutput(_TextWriteAnswer):
@@ -681,6 +717,10 @@ class _KnowledgeBulkEntry(BaseModel):
     derived_from: list[DerivedFromIn] | None = Field(default=None, max_length=DERIVED_FROM_MAX)
     # As `knowledge.add`'s, for this entry.
     replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_MAX)
+    # As `knowledge.add`'s: what this entry changes and why.
+    change_note: str = Field(default="", max_length=NOTE_CHARS_MAX)
+    # As `knowledge.add`'s: the content_sha256 of your open draft of this document.
+    expected_draft_sha256: str | None = Field(default=None, min_length=64, max_length=64)
 
 
 class KnowledgeBulkAddInput(BaseModel):
@@ -724,12 +764,15 @@ class _KnowledgeBulkEntryResult(BaseModel):
 class _KnowledgeEntryRefusal(BaseModel):
     # The error code the entry would have answered alone: `CHECKS_REQUIRED` for a text a
     # required regression suite holds, `LOCKED` for new text on a repository's document
-    # or an agent's write that a protected document refuses.
+    # or an agent's write that a protected document refuses, `AUTH_INSUFFICIENT`
+    # (`review_required`) for an agent's entry Agent drafts would hold that sends
+    # `derived_from` or `replaces`, `DRAFT_LIMIT` past the drafts limits, `OVERLOADED`
+    # when the review settings changed meanwhile.
     code: str
     # That error's `reason`; '' when it has none.
     reason: str = ""
-    # That error's `refused_action`: `bulk_add` for the entry's own protected document,
-    # `replaces` for a protected one its `replaces` names; '' when it has none.
+    # That error's `refused_action`: `bulk_add` for the entry's own document, `replaces`
+    # for a protected one its `replaces` names; '' when it has none.
     refused_action: str = ""
     # With `refused_action` `replaces`: that entry of `replaces`, as sent.
     declared: str = ""
@@ -750,6 +793,9 @@ class _KnowledgeBulkEntryOutcome(BaseModel):
     current: DocumentCurrent | None = None
     # With `refused`: why.
     refused: _KnowledgeEntryRefusal | None = None
+    # As knowledge.add's: the draft that holds this entry, and its content_sha256.
+    draft_id: str = ""
+    content_sha256: str = ""
     # Anchors the written entry could not track; the entry is stored either way.
     anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
     # Frontmatter values of the written entry not served as properties, each `key: why`;
@@ -851,6 +897,13 @@ class KnowledgeGetInput(BaseModel):
     # Also return the passages the original hid, each listed in hidden_passages. A
     # person's token over HTTP only; refused to agents and over MCP.
     include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+
+    # Agent drafts
+
+    # `mine`: also serve your open draft of this document with its text.
+    draft: Literal["mine"] | None = None
+    # A writer reads this draft of the document with its text.
+    draft_id: str | None = Field(default=None, min_length=36, max_length=36)
 
 
 class HiddenPassageOut(BaseModel):
@@ -1098,7 +1151,8 @@ class KnowledgeGetOutput(BaseModel):
         if self.history_coverage is None:
             for name in _PAST_TIME_GET_FIELDS:
                 data.pop(name, None)
-        return data
+        # The hold fields ride only on an answer to a namespace admin.
+        return omit_none(data, ("on_hold", "hold_ids"))
 
     # False when no document matched; every other field except `source_uri` and
     # `replaced_by` is then None (and, on a read with `known_as_of` or `revision`,
@@ -1177,6 +1231,23 @@ class KnowledgeGetOutput(BaseModel):
     protected_at: datetime | None = None
     # The protected prefix of its namespace that covers it; null when none does.
     protected_prefix: str | None = None
+    # What the live revision's write changes and why, as its writer sent it.
+    change_note: str | None = None
+    # The person who published the live revision from an agent's draft ('' for a direct
+    # write).
+    published_by: str | None = None
+    # Your draft of the document: your newest open one from any session, whose
+    # content_sha256 your next write sends as expected_draft_sha256, else the last one
+    # decided within 30 days; without its text. It, `draft` and `drafts` are also served
+    # with `found: false`, for the drafts of a deleted document.
+    your_draft: DraftOut | None = None
+    # With its text: the draft `draft_id` names (a writer of the namespace or its author),
+    # or with `draft: "mine"` the open one `your_draft` names; null for a draft you may
+    # not read.
+    draft: DraftOut | None = None
+    # For a writer of the namespace: every draft of the document from the last 30 days,
+    # open first, then the newest, without their text; null for a viewer.
+    drafts: list[DraftOut] | None = None
     # With `known_as_of` or `revision`: `exact` when the answer is the document's current
     # row, unchanged since the time asked; `identified` when it is an earlier ingestion's
     # passages, with today's title, description, tags and metadata; else ''.
@@ -1214,6 +1285,12 @@ class KnowledgeGetOutput(BaseModel):
     # The ranges of the stored text the read left out, for the marks' heading lines; not
     # served.
     _hidden_cuts: tuple[tuple[int, int], ...] = PrivateAttr(default=())
+
+    # Legal holds, answered to a namespace admin only
+    # Whether a legal hold preserves the document: it can't be deleted or moved.
+    on_hold: bool | None = None
+    # The holds that preserve it ("H-7"), lowest first.
+    hold_ids: list[str] | None = None
 
 
 class KnowledgeListInput(BaseModel):
@@ -1284,6 +1361,15 @@ class KnowledgeListInput(BaseModel):
     # `steward`, `responsible`) unless null or an empty list. The Library page names the
     # eleven fields its rows render and drops the 24 kB of content_preview.
     fields: list[str] | None = None
+    # Only documents with an open draft (writers of their namespace only); `drafts` then
+    # lists every author's drafts of the last 30 days.
+    has_open_draft: bool = False
+    # Only documents you hold a draft of from the last 30 days; `drafts` then lists your
+    # drafts (open, outdated, published or rejected) with their notes.
+    my_drafts: bool = False
+    # Only protected documents: protected one by one, or under a protected prefix. Agents:
+    # these are the documents you must not write; tell the user what should change.
+    protected: bool = False
 
     # Living documents
 
@@ -1358,6 +1444,9 @@ class _KnowledgeListEntry(ProjectedRow):
     # degradation notes).
     steward: str | None = None
     responsible: str | None = None
+    # To a writer of the namespace: the document's open drafts waiting for a person,
+    # oldest first, each with the sections publishing it clears; null to another reader.
+    open_drafts: list[OpenDraftOut] | None = None
     # Hidden text
     # Whether the latest extraction checked the text for passages the original hid; null
     # for text no extraction checks (written to Loom, mirrored Markdown).
@@ -1371,6 +1460,14 @@ class _KnowledgeListEntry(ProjectedRow):
     # The live document that replaces this one, as you may know of it; null when none
     # does.
     replaced_by: ReplacedByOut | None = None
+    # Whether a legal hold preserves the document, and which ("H-7"); namespace admins
+    # only.
+    on_hold: bool | None = None
+    hold_ids: list[str] | None = None
+
+    @model_serializer(mode="wrap")
+    def _project(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return project(omit_none(handler(self), ("on_hold", "hold_ids")), self._projection)
 
 
 class DirectoryPrefix(BaseModel):
@@ -1399,6 +1496,9 @@ class KnowledgeListOutput(BaseModel):
     # `stale_since` page can hold fewer rows than `limit` while a cursor follows: a
     # marked document with no live row is left out.
     next_cursor: str | None = None
+    # With `has_open_draft` or `my_drafts`: the drafts of the listed namespaces and
+    # `uri_prefix`, open first, then the newest, at most 200; empty otherwise.
+    drafts: list[DraftOut] = Field(default_factory=list)
 
     # Living documents
 
@@ -1433,7 +1533,7 @@ class KnowledgeDeleteInput(BaseModel):
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
 
 
-class KnowledgeDeleteOutput(_DocumentWriteAnswer):
+class KnowledgeDeleteOutput(_DocumentChangeAnswer):
     # True when a live document was tombstoned, or leftover chunks of a deleted or never
     # committed source were retired.
     deleted: bool
@@ -1588,7 +1688,7 @@ class KnowledgeUpdateMetadataInput(BaseModel):
     protected: bool | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
 
 
-class KnowledgeUpdateMetadataOutput(_DocumentWriteAnswer):
+class KnowledgeUpdateMetadataOutput(_DocumentChangeAnswer):
     # True when the title, description, tags, automatic-anchor switch, content-check
     # switch, the documents it replaces, the hidden passages served or protection changed;
     # a reindex's rewrite shows in chunks_reindexed.
@@ -1633,7 +1733,9 @@ class KnowledgeBulkDeleteInput(BaseModel):
     that stamped an older version stored while the delete ran (for one with no document
     row, only those older than the orphan age; for one already deleted, only those up
     to its tombstone), 0 for one written again while the delete ran. A write that
-    stamped a later version keeps its own chunks.
+    stamped a later version keeps its own chunks. A document under legal hold refuses
+    the whole call (423 `LEGAL_HOLD`, `detail.held` naming every held address); nothing
+    is deleted.
     """
 
     org: str

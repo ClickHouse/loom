@@ -1,5 +1,5 @@
 // Archive a skill: a confirmation that shows who stops being served it and says what
-// serving it again takes, then the decision.
+// serving it again takes, then the decision, with the note typed.
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { decideSkill, type SkillState } from "../../api";
@@ -9,9 +9,11 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { humanizeError } from "../../lib/errorWords";
 import { useMounted } from "../../lib/hooks";
+import { NOTE_ON_ARCHIVE } from "../../lib/skillWords";
 import { useIdentity } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
 import { inline } from "../assistant/AnswerText";
+import { checkNote, NoteField } from "./NoteField";
 import { ReachPanel } from "./ReachPanel";
 
 /** The skill an archive names. */
@@ -42,14 +44,21 @@ export function ArchiveSkillDialog({
   const { namespace, name } = target;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  // Why the skill is archived: kept when the server refuses, to send again.
+  const [note, setNote] = useState("");
+  const noted = checkNote(note);
   const mounted = useMounted();
 
   const send = async () => {
-    if (busy) return;
+    if (busy || noted.reason) return;
     setBusy(true);
     setError(null);
     try {
-      await decideSkill({ org, namespace }, name, { decision: "archive" });
+      await decideSkill(
+        { org, namespace },
+        name,
+        noted.note ? { decision: "archive", note: noted.note } : { decision: "archive" },
+      );
       toast(`Archived ${name}: no revision of it is served`, "ok");
       if (mounted.current) onClose(true);
     } catch (e) {
@@ -79,15 +88,18 @@ export function ArchiveSkillDialog({
           Publishing it again needs a human administrator other than the contributors of its latest revision.
         </p>
         <ReachPanel namespace={namespace} />
+        <NoteField id="skill-archive-note" value={note} onChange={setNote} helper={NOTE_ON_ARCHIVE} busy={busy} />
         {error !== null && <Alert role="alert" state="danger" text={<span>{inline(humanizeError(error))}</span>} />}
       </div>
       <ModalFooter>
         <Button type="secondary" htmlType="button" disabled={busy} onClick={() => onClose(false)}>
           Cancel
         </Button>
-        <BusyButton type="danger" htmlType="button" busy={busy} onClick={() => void send()}>
-          Archive
-        </BusyButton>
+        <Unavailable reason={noted.reason}>
+          <BusyButton type="danger" htmlType="button" busy={busy} onClick={() => void send()}>
+            Archive
+          </BusyButton>
+        </Unavailable>
       </ModalFooter>
     </Modal>
   );

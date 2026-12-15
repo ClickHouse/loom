@@ -102,6 +102,19 @@ pub struct CallMetadata {
     pub attempts: u64,
     pub hint: Option<String>,
     pub hint_code: Option<String>,
+    /// The answer's `degraded` entries, `provider: effect (kind)` each. Empty when nothing degraded.
+    pub degraded: Vec<String>,
+    /// The request fields this server served the call without. Empty when it applied them all.
+    pub ignored_args: Vec<String>,
+}
+
+/// The two notes the transport adds to an op's answer; every other key is skipped.
+#[derive(Default, serde::Deserialize)]
+struct Notes {
+    #[serde(default)]
+    degraded: Vec<String>,
+    #[serde(default)]
+    ignored_args: Vec<String>,
 }
 
 impl CallMetadata {
@@ -116,6 +129,8 @@ impl CallMetadata {
             attempts,
             hint: None,
             hint_code: None,
+            degraded: Vec::new(),
+            ignored_args: Vec::new(),
         }
     }
 
@@ -130,6 +145,14 @@ impl CallMetadata {
         self.rate_limit = rate_limit(headers);
         self.hint = text(headers, "x-loom-hint");
         self.hint_code = text(headers, "x-loom-hint-code");
+    }
+
+    /// Reads both notes from a decoded answer's body. A body that holds neither
+    /// list of strings leaves both empty: the typed decode decides the call.
+    pub(crate) fn record_notes(&mut self, body: &[u8]) {
+        let notes: Notes = serde_json::from_slice(body).unwrap_or_default();
+        self.degraded = notes.degraded;
+        self.ignored_args = notes.ignored_args;
     }
 }
 
@@ -147,7 +170,9 @@ pub struct CallResult<T> {
 #[non_exhaustive]
 pub struct CallFailure {
     pub error: Error,
-    /// None for validation or encoding failures before dispatch.
+    /// None for validation or encoding failures before dispatch, and for an
+    /// automatic call that session protection refused before any attempt was sent.
+    /// A refused resend carries the metadata of the attempt sent before it.
     pub metadata: Option<Box<CallMetadata>>,
 }
 
@@ -245,6 +270,59 @@ mod tests {
             ("app;dur=bad", None),
         ] {
             assert_eq!(app_duration_ms(raw), expected, "{raw}");
+        }
+    }
+
+    #[test]
+    fn record_notes_reads_both_lists_and_tolerates_any_body() {
+        let mut metadata = CallMetadata::new("sent", 1);
+        assert!(metadata.degraded.is_empty() && metadata.ignored_args.is_empty());
+        let notes = |metadata: &mut CallMetadata, body: &str| {
+            metadata.record_notes(body.as_bytes());
+            (metadata.degraded.clone(), metadata.ignored_args.clone())
+        };
+        let text = |items: &[&str]| -> Vec<String> {
+            items.iter().map(|item| (*item).to_owned()).collect()
+        };
+        assert_eq!(
+            notes(
+                &mut metadata,
+                r#"{"results":[],"degraded":["rerank: input_order_kept (ReadTimeout)"],"ignored_args":["future_field"]}"#,
+            ),
+            (
+                text(&["rerank: input_order_kept (ReadTimeout)"]),
+                text(&["future_field"])
+            )
+        );
+        assert_eq!(
+            notes(&mut metadata, r#"{"degraded":["a: b (c)"],"org":"acme"}"#),
+            (text(&["a: b (c)"]), text(&[]))
+        );
+        assert_eq!(
+            notes(
+                &mut metadata,
+                r#"{"ignored_args":["x","y"],"nested":{"degraded":["inner"]}}"#
+            ),
+            (text(&[]), text(&["x", "y"]))
+        );
+        for body in [
+            r#"{"org":"acme"}"#,
+            "{}",
+            "[]",
+            "null",
+            r#""text""#,
+            "7",
+            "not json",
+            "",
+            r#"{"degraded":"x"}"#,
+            r#"{"ignored_args":[1]}"#,
+            r#"{"degraded":["kept"],"ignored_args":[1]}"#,
+            r#"{"degraded":null}"#,
+            r#"{"degraded":["a"],"degraded":["b"]}"#,
+        ] {
+            // Each unreadable body follows a noted one: the lists are replaced, never kept.
+            notes(&mut metadata, r#"{"degraded":["d"],"ignored_args":["i"]}"#);
+            assert_eq!(notes(&mut metadata, body), (text(&[]), text(&[])), "{body}");
         }
     }
 }

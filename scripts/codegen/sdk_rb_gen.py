@@ -173,6 +173,9 @@ def build_ops() -> str:
         "  module Loom",
         "    # Every served operation: its spec in OPS, and one method per op on the class",
         "    # of its group (`client.memory.set(...)` is `memory.set`).",
+        "    # A method's comment names the op's role, `read-only` when the registry declares that",
+        "    # a call changes nothing a reader could observe, `Idempotency-Key` when the client",
+        "    # sends one that the server deduplicates on, and a maturity other than stable.",
         "    module Generated",
         "      # The declared spec of every served op, by name; the HTTP path is /v1/<name>.",
         "      OPS = {",
@@ -232,7 +235,10 @@ def build_ops() -> str:
 def _group_class(group: str, ops: list[tuple[str, OpFacts, list[str], str]]) -> list[str]:
     out = [f"      # The `{group}.*` operations.", f"      class {pascal(group)}Ops < OpGroup"]
     for i, (method, facts, required, summary) in enumerate(ops):
-        traits = [facts.role, "read-only" if facts.read_only else "writes"]
+        # Only what the registry declares: an op above the viewer floor has no read flag.
+        traits = [facts.role]
+        if facts.read_only:
+            traits.append("read-only")
         if facts.idempotent and not facts.read_only:
             traits.append("Idempotency-Key")
         if facts.maturity != "stable":

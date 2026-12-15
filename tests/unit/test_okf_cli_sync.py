@@ -20,6 +20,7 @@ from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_lint
 from server.memory.domain.edge_relations import canonical_edge
 from server.memory.domain.graph_quality import canonical_entities
+from tests.unit.cli_notes import NOTED, okf_client_over, run_notes_of
 
 _NOW = datetime(2026, 9, 1, tzinfo=UTC)
 _CLOCK = datetime(2026, 9, 1, 12)  # what the expiry tests pin `_now` to
@@ -1095,3 +1096,21 @@ def test_a_namespace_whose_last_exportable_row_turned_high_is_not_pruned(
     assert _run(tmp_path / "2" / "b", "--prune") == 2
     assert "the bundle has no concepts" in capsys.readouterr().err
     assert ("okf-sync", "-", "a") in loom.rows
+
+
+def test_an_import_ends_with_the_notes_of_its_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an import whose answers name a field the server did not apply and a part
+    it could not read ends with its counts alone, counts a call twice or not at all (each
+    answer the server gave is one call), or when the notes change standard output or the
+    exit code."""
+    edge = {"from_key": "a", "to_key": "b", "relation": "supports", "author": "x"}
+    root = _bundle(tmp_path / "b", [_entry("a"), _entry("b")], edges=[edge])
+    printed = []
+    for keys in ({}, NOTED):
+        answered = okf_client_over(monkeypatch, _FakeLoom(), keys)
+        assert _run(root, "--server-url", "http://loom") == 0
+        printed.append(capsys.readouterr())
+    assert printed[0].err == "" and printed[1].out == printed[0].out
+    assert len(answered) >= 2 and printed[1].err == run_notes_of(answered)

@@ -3,6 +3,7 @@
 // still import from `api.ts`.
 import { LONG_CALL_MS, getResponse, post, postFile } from "../api";
 import type { Coverage, Identity, KnowledgeInspection, RequestOpts } from "../api";
+import type { Draft, OpenDraft } from "./documentDrafts";
 import { ApiError } from "../lib/errors";
 import type { Locator } from "../lib/locator";
 
@@ -21,6 +22,10 @@ export interface KnowledgeEntry {
   ingested_at: string;
   chunk_count: number;
   superseded: boolean;
+  /** Whether an active legal hold preserves the document, with the holds that do: answered
+   *  to a namespace admin alone. */
+  on_hold?: boolean;
+  hold_ids?: string[];
   /** True when the original uploaded file was preserved and is
    *  downloadable. False for plain-text uploads. */
   has_blob?: boolean;
@@ -58,6 +63,16 @@ export interface KnowledgeEntry {
   replaced_by?: ReplacedByOut | null;
   /** The frontmatter properties; null while this revision is not parsed yet. */
   properties?: Record<string, string> | null;
+  /** On a protected document only, named in `fields` or not: who protected it one by one
+   *  and when, and the prefix of its place that covers it (null for none, "" for every
+   *  document there). */
+  protected?: boolean | null;
+  protected_by?: string | null;
+  protected_at?: string | null;
+  protected_prefix?: string | null;
+  /** For a writer of its namespace, the agents' drafts of the document that wait for
+   *  review, without their text; absent when none waits or the caller does not write there. */
+  open_drafts?: OpenDraft[] | null;
 }
 
 export interface KnowledgeListResponse {
@@ -303,7 +318,17 @@ export interface DocumentAnchors {
   automatic?: { allowed: boolean; off_by?: string; excluded_by?: string } | null;
 }
 
-/** A namespace's rules for its documents' anchors (`namespace.get`'s `document_rules`). */
+/** A prefix under which only a person changes a document; "" covers every document. */
+export interface ProtectedPrefix {
+  prefix: string;
+  set_by: string;
+  set_at: string | null;
+}
+
+export type DocumentReview = "off" | "agent_drafts";
+
+/** A place's rules for its documents (`namespace.get`'s `document_rules`); mirrors
+ *  `server/knowledge/api/models_anchors.py::DocumentRulesOut`. */
 export interface DocumentRulesOut {
   namespace: string;
   /** The repository id its documents describe when they name none; "" for none. */
@@ -313,6 +338,13 @@ export interface DocumentRulesOut {
   /** The repository as the administrator wrote it (a URL as host/owner/name). */
   document_repo_ref?: string;
   document_auto_anchors: boolean;
+  protected_prefixes: ProtectedPrefix[];
+  /** Whether agents' text writes to published documents are held as drafts for a person. */
+  document_review: DocumentReview;
+  review_set_by?: string;
+  review_set_at?: string | null;
+  updated_by?: string;
+  updated_at?: string | null;
 }
 
 /** One UTC day of a repository's open code marks. */
@@ -363,6 +395,10 @@ export async function listKnowledge(
     propertyEquals?: Record<string, string>;
     /** Leave out the documents a live document replaces. */
     excludeReplaced?: boolean;
+    /** Only protected documents: one by one, or under a protected prefix. */
+    protected?: boolean;
+    /** Only documents with an agent's draft waiting for review (writers of their place). */
+    has_open_draft?: boolean;
   } & RequestOpts = {},
 ): Promise<KnowledgeListResponse> {
   const body: Record<string, unknown> = {
@@ -392,6 +428,8 @@ export async function listKnowledge(
     ...(opts.holdsHiddenText ? { holds_hidden_text: true } : {}),
     ...(opts.propertyEquals && Object.keys(opts.propertyEquals).length ? { property_equals: opts.propertyEquals } : {}),
     ...(opts.excludeReplaced ? { exclude_replaced: true } : {}),
+    ...(opts.protected ? { protected: true } : {}),
+    ...(opts.has_open_draft ? { has_open_draft: true } : {}),
   };
   if (opts.cursor) body["cursor"] = opts.cursor;
   return post<KnowledgeListResponse>("/v1/knowledge.list", body, opts.signal);
@@ -666,6 +704,9 @@ export interface KnowledgeDocument {
   properties?: Record<string, string> | null;
   /** With `include_hidden`: each passage the original hid, with its offsets in `content`. */
   hidden_passages?: HiddenPassage[];
+  /** To a writer of its namespace, every author's drafts of the document from the last 30
+   *  days, open first, without their text; null to another reader. */
+  drafts?: Draft[] | null;
 }
 
 /** A passage of a document's text that its original file hid. */

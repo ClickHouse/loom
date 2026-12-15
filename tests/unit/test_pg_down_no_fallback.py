@@ -228,6 +228,11 @@ EXEMPT: dict[str, str] = {
             "knowledge.dedup_resolve",
             "knowledge.gaps.draft",
             "knowledge.gaps.list",
+            "knowledge.legal_hold.get",
+            "knowledge.legal_hold.list",
+            "knowledge.legal_hold.place",
+            "knowledge.legal_hold.release",
+            "knowledge.legal_hold.update",
             "knowledge.query_history.list",
             "knowledge.query_history.remove",
             "knowledge.reads",
@@ -342,6 +347,7 @@ EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "knowledge.draft_decide",
             "knowledge.source.worker_accounts",
             "knowledge.source.worker_approve",
             "knowledge.source.worker_assign",

@@ -1,6 +1,7 @@
 import type { CodeRepoSummary } from "../api";
 import { creatorJoins, joinState, joinsThroughCreator, type JoinState } from "./joinActions";
 import {
+  feedUnfilled,
   freshnessOf,
   heldRole,
   namespaceState,
@@ -187,6 +188,8 @@ export interface RecordFacet {
   sources: TrackerSource[];
   /** The first source that carries counts, else null. */
   freshness: TrackerFreshness | null;
+  /** That source holds nothing and no feed run was reported (`feedUnfilled`). */
+  unfilled: boolean;
   /** Every source lacks a credential: nothing can be read yet. */
   unconfigured: boolean;
   restricted: boolean;
@@ -230,10 +233,12 @@ export function buildRecordFacet(
   const sources: TrackerSource[] = [];
   for (const e of entries) if (!sources.includes(e.source)) sources.push(e.source);
   const configured = sources.filter((s) => s.configured && s.breaker.state !== "unconfigured");
+  const counted = sources.find((s) => freshnessOf(s) !== null);
   return {
     namespaces,
     sources,
-    freshness: sources.map(freshnessOf).find((f) => f !== null) ?? null,
+    freshness: counted ? freshnessOf(counted) : null,
+    unfilled: counted !== undefined && feedUnfilled(counted),
     unconfigured: sources.length > 0 && configured.length === 0,
     restricted: namespaces.length > 0 && namespaces.every((n) => n.scope === "private"),
     joined: namespaces.filter((n) => n.state === "member"),
@@ -405,14 +410,13 @@ export function retireAllMessage(repo: string, branches: readonly RetiredBranch[
  *  token and the page can retire, under the name the first of them is written with, which
  *  is the call's anchor. The server matches the repository's name exactly; a card groups
  *  names case-blind. */
-export function retireAllTargets<
-  T extends { repo: string; my_role?: string; unreadable_reason?: string | null },
->(branches: readonly T[], selfService = true): T[] {
+export function retireAllTargets<T extends { repo: string; my_role?: string; unreadable_reason?: string | null }>(
+  branches: readonly T[],
+  selfService = true,
+): T[] {
   // With `self_service` off `code.repos` lists only configured branches, which the server
   // refuses to retire (REPO_FROM_CONFIG). A branch this token does not name is refused too.
-  const mine = selfService
-    ? branches.filter((b) => b.my_role === "admin" && !maintainsOutOfScope(b))
-    : [];
+  const mine = selfService ? branches.filter((b) => b.my_role === "admin" && !maintainsOutOfScope(b)) : [];
   const anchor = mine[0];
   return anchor ? mine.filter((b) => b.repo === anchor.repo) : [];
 }

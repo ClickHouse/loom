@@ -77,6 +77,24 @@ def test_builder_carries_an_existing_row_and_recomputes_the_hash() -> None:
     assert renamed["content_sha256"] == _content_sha256("New\nbody text")
 
 
+def test_new_text_resets_the_revision_columns_and_a_rewrite_of_the_same_text_keeps_them() -> None:
+    """A revision's change note and publisher describe its text: a version of other text
+    stores none unless it names its own, and a metadata-only rewrite keeps them."""
+    doc = _doc(change_note="adds the wait", published_by="human:dana")
+    kept = documents_repo.build_document_row(doc, version=2, tags=["moved"])
+    assert (kept["change_note"], kept["published_by"]) == ("adds the wait", "human:dana")
+    rewritten = documents_repo.build_document_row(doc, version=3, content="new text")
+    assert (rewritten["change_note"], rewritten["published_by"]) == ("", "")
+    named = documents_repo.build_document_row(
+        doc, version=4, content="new text", change_note="why", published_by="human:ed"
+    )
+    assert (named["change_note"], named["published_by"]) == ("why", "human:ed")
+    over = documents_repo.build_document_row(
+        prior=doc, org="o", namespace="n", source_uri="doc-a", content="body text", version=5
+    )
+    assert (over["change_note"], over["published_by"]) == ("", "")
+
+
 def test_builder_refuses_unknown_and_hash_fields() -> None:
     with pytest.raises(ValueError):
         documents_repo.build_document_row(_doc(), version=2, bogus=1)

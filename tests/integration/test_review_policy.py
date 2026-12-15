@@ -129,7 +129,13 @@ class _Space:
         )
 
     def get(self, key: str, **more: Any) -> dict[str, Any]:
-        return self.call("memory.get", {"agent": AGENT, "memory_key": key, **more}, "alice")
+        """The read of `key`, without the `upstream_unavailable` note a slow upstream
+        adds: two reads compare by what they served, and by any other note."""
+        got = self.call("memory.get", {"agent": AGENT, "memory_key": key, **more}, "alice")
+        notes = [n for n in got.pop("degraded", []) if ": upstream_unavailable" not in n]
+        if notes:
+            got["degraded"] = notes
+        return got
 
     def unserved(self, key: str, **more: Any) -> None:
         """Fails when `key` is served: a read of the key answers a row that is not a

@@ -355,6 +355,21 @@ describe("the record facet", () => {
       ]).freshness,
     ).toMatchObject({ issues: 22583 });
   });
+  it("is unfilled when the source whose counts it shows holds nothing and reported no feed run", () => {
+    const empty = { issues: 0, prs: 0, last_refresh_at: "" };
+    const unread = source({ name: "dry", freshness: {}, feed: null });
+    const nothing = source({ name: "new", freshness: empty, feed: null });
+    const facet = (...sources: TrackerSource[]) =>
+      buildRecordFacet(sources.map((s, i) => ({ ns: ns({ namespace: `tracker-${i}` }), source: s })));
+    expect(facet(nothing)).toMatchObject({ unfilled: true, freshness: empty });
+    // The counts shown are the first counted source's, and so is the warning.
+    expect(facet(unread, nothing)).toMatchObject({ unfilled: true, freshness: empty });
+    expect(facet(source({ feed: null }), nothing)).toMatchObject({ unfilled: false, freshness: { issues: 22583 } });
+    // No source carries counts: nothing is known.
+    expect(facet(unread)).toMatchObject({ unfilled: false, freshness: null });
+    // A server that sends no report.
+    expect(facet(source({ freshness: empty }))).toMatchObject({ unfilled: false });
+  });
 });
 
 describe("maintaining out of scope (`unreadable_reason`)", () => {

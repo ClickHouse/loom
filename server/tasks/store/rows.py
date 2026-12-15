@@ -293,3 +293,54 @@ class RunStateRow(TypedDict, total=False):
     started_at: datetime
     updated_at: datetime
     version: int
+
+
+class RunCheckRow(TypedDict):
+    """One ``loom.run_checks`` version (``RUN_CHECK_COLUMNS``): the run's identity tuple,
+    the writer's ``actor`` and the check it reported."""
+
+    org: str
+    namespace: str
+    agent: str
+    user_id: str
+    session_id: str
+    run_id: str
+    check_id: str
+    actor: str
+    source_class: str
+    name: str
+    command: str
+    result: str
+    summary: str
+    requirement: str
+    source: str
+    subagent: str
+    ran_at: datetime
+    duration_ms: int
+    recorded_at: datetime
+    version: int
+
+
+class RunIntentRow(TypedDict):
+    """One ``loom.run_intents`` row as a write inserts it (``RUN_INTENT_COLUMNS``): every
+    column, since the table merges rows of one key by the column's function and a missing
+    one would read as its default."""
+
+    org: str
+    repo_id: str
+    path: str
+    symbol: str
+    namespace: str
+    run_id: str
+    source: str
+    kind: str
+    agent: str
+    user_id: str
+    session_id: str
+    actor: str
+    source_class: str
+    branch: str
+    summary: str
+    subagent: str
+    first_seen: datetime
+    last_seen: datetime

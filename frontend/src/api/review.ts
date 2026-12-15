@@ -474,6 +474,10 @@ export interface ProposalDecision {
   /** The row decided or judged, which for a key with no pending proposal is the key's
    *  newest row; "" when the key named none, and absent from a server a release behind. */
   memory_id?: string;
+  /** The accepted row's citations as the server checked them after the decision; null for
+   *  a rejection, a key left undecided and a row that cites nothing, and absent from a
+   *  server a release behind. */
+  citation_check?: ProposalCitationCheck | null;
 }
 
 /** How many proposals the Review queue asks for, from one end of the queue. */

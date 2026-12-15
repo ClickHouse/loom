@@ -37,7 +37,8 @@ from server.identity.app.namespace_classification import RESTRICTED, config_clas
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.grants import GrantRole, GrantState
 from server.observability import degradations
-from server.operations.base import grant_rank
+from server.observability.budget_shape import note_budget_shape
+from server.operations.base import Role, grant_rank
 
 
 async def handle_namespace_join(
@@ -879,7 +880,42 @@ async def handle_namespace_list_mine(
 
         # Inside the block: `taken_up` asks each inherited namespace's repository entry.
         await _say_in_sessions(ch, input.org, out_rows)
+        if input.include_review_counts:
+            await _say_review_counts(input.org, out_rows)
         return NamespaceListMineOutput(rows=out_rows)
+
+
+async def _say_review_counts(org: str, rows: list[_MineEntry]) -> None:
+    """Sets `open_document_drafts` and `open_marks` on each active row whose namespace the
+    gate admits the caller to at writer, the role that publishes a draft: one grouped read
+    of each count. A viewer row is asked too: a writer grant on an ancestor collection or
+    a group's grant may reach it. Every other row keeps None, as each row does when a read
+    fails, noted."""
+    from server.auth.authz import CachedGate
+    from server.auth.context import current_auth
+    from server.auth.directory import repositories_read_once
+    from server.knowledge.app import drafts
+
+    note_budget_shape("review_counts")
+    active = [r for r in rows if r.status == "active"]
+    try:
+        auth = current_auth()
+        if auth is None:  # no sign-in: the grant rows' roles decide
+            publishing = [r for r in active if r.role in ("writer", "admin")]
+        else:
+            gate = CachedGate(auth, org)
+            # one registry read answers a platform admin's checks of the rows no grant covers
+            with repositories_read_once([r.namespace for r in active]):
+                publishing = [r for r in active if await gate.admits(r.namespace, Role.WRITER)]
+        counts = await drafts.review_counts(org, [r.namespace for r in publishing])
+    except Exception as e:  # noqa: BLE001 — the list answers without the counts
+        logging.getLogger(__name__).warning(
+            "namespace.list_mine: review counts unread (%s); none served", e
+        )
+        degradations.partial("namespace.list_mine", "review_counts_unread", e)
+        return
+    for r in publishing:
+        r.open_document_drafts, r.open_marks = counts[r.namespace]
 
 
 async def _say_in_sessions(ch: Any, org: str, rows: list[_MineEntry]) -> None:

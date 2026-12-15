@@ -325,6 +325,17 @@ def test_every_worker_has_a_description_and_it_is_the_generators_sentence() -> N
     assert 0 < cut < len(_ROWS)
 
 
+def test_a_description_cut_inside_a_code_span_ends_before_the_span() -> None:
+    """Fails when the registry's cut at 200 characters keeps half a code span, whose
+    backtick the workers reference pairs with the next one on the page, or when the
+    registry cuts such a docstring by another rule than the documentation generator's."""
+    from scripts.codegen.page_summary import first_sentence
+
+    lead = "Sweeps " + "row " * 44 + "under"
+    doc = lead + " (`reason: too_many_rows`) and stops"
+    assert registry._first_sentence(doc) == first_sentence(doc) == lead + "…"
+
+
 def test_two_rows_of_one_module_have_their_own_descriptions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

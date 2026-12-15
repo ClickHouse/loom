@@ -8,6 +8,7 @@ import { toast, toastErrorLine } from "../components/Toast";
 import { ApiError, writeWarning } from "./errors";
 import { humanizeError } from "./errorWords";
 import { EXCLUSION_REFUSALS, excludedToast, letInToast, NOTHING_CHANGED, NOTHING_EXCLUDED } from "./knowledgeSources";
+import { holdErrorCopy, openHoldAction } from "./legalHolds";
 import { isOpAbsentNotMissing } from "./opAbsent";
 
 /** Excluding a document, or letting an excluded one back in. */
@@ -56,7 +57,10 @@ export async function sendExclusion(
     toast(action === "exclude" ? excludedToast(doc.title) : letInToast(source, doc.title), "ok");
     return true;
   } catch (e) {
-    toastErrorLine(exclusionErrorWords(e, source, action), e);
+    // An excluded copy is deleted: one under legal hold refuses the call, which writes nothing.
+    const held = holdErrorCopy(e, "edit");
+    if (held) toast(held.text, "error", { action: openHoldAction(held, id.namespace) });
+    else toastErrorLine(exclusionErrorWords(e, source, action), e);
     return false;
   }
 }

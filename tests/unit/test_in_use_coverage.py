@@ -30,6 +30,10 @@ EXEMPT: dict[str, str] = {
     "loom.analysis_canary": "the analysis probe's one row, at org '' and namespace '', a scope no tenant uses",
     "loom.instance_transfers": "a platform admin's transfer ledger, keyed by id; its namespaces name what an export copies",
     "loom.document_rules": "the name's document rules (a repository id and a switch); no content, and the namespace erasure deletes them",
+    "loom.legal_holds": (
+        "a matter and its targets, no document text; the namespace erasure scrubs a "
+        "released hold to its number, and this build places no hold, so none is active"
+    ),
     # derived
     "loom.chunk_supersessions": _DERIVED,
     "loom.chunk_vector_state": (

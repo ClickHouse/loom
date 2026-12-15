@@ -41,9 +41,12 @@ active again holds writes from before its suspension that no window since holds.
 deleting or deleted org is never active again. A pass that finds the cell gate shut
 stops where it is, so the sweep passes no active org.
 
-A page's own reads take their heads under FINAL in two steps: the sort keys of its
-rows, then the heads of those keys, so the merge covers only their granules
-(`store.graph_relink._heads_sql`).
+A page reads its heads under FINAL in two steps: the sort keys of its rows, then the
+heads of those keys, so the merge covers only their granules (`store.sql.heads_sql`).
+Its own reads do, and so does the write path's judgement it calls on a page with
+candidates (`two_step`). A write runs that judgement with one FINAL read
+(`store.sql.final_sql`): two steps measured slower for its few rows in a small namespace,
+the chain read included.
 
 The judgement is the write path's, read where the write path reads it. A fact of a row
 that was erased gets no link: the candidates are read from the rows as they are."""
@@ -395,7 +398,7 @@ async def _link_carried(ch: Any, at: Cursor, progress: Progress, page: int) -> s
         # What each row carries from a value it was revised from, then what a row
         # linked at no value holds by its key's link since it came back to life.
         held = await _triples_held_by_key(ch, at, read.candidates)
-        carried = await triple_projections.link_carried_facts(scope, ids, ch=ch)
+        carried = await triple_projections.link_carried_facts(scope, ids, ch=ch, two_step=True)
         links = plan.held_triple_links(read.candidates, held)
         await triple_projections.link_rows(scope, links, ch=ch)
         progress.found += carried + len(links)

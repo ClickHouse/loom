@@ -179,6 +179,10 @@ class _NoRows:
         return self.totals
 
 
+async def _no_identity(org: str, namespace: str) -> None:
+    return None
+
+
 async def _health(
     monkeypatch,
     *,
@@ -193,6 +197,7 @@ async def _health(
 
     ch = _NoRows(totals, fails)
     monkeypatch.setattr(health, "get_client", lambda: ch)
+    monkeypatch.setattr(health, "_identity", _no_identity)
     monkeypatch.setattr("server.memory.store.store_writes._default_client", lambda: ch)
     token = request_repo.set_request_repo(repo)
     try:

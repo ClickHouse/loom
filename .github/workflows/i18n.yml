@@ -99,7 +99,8 @@ jobs:
 
   finalize:
     name: merge validated translations
-    if: github.ref == 'refs/heads/main' && github.event_name == 'schedule'
+    # Gated like update: with translations off, every run skips all its jobs and leaves the queue at once.
+    if: github.ref == 'refs/heads/main' && github.event_name == 'schedule' && vars.LOOM_I18N_RUNNER != ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

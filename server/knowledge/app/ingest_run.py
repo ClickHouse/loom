@@ -57,10 +57,13 @@ from server.core.ch import sequential_reads
 from server.core.error_summary import error_summary
 from server.core.errors import (
     BACKEND_NOT_NOW,
+    AuthInsufficientError,
     BackendUnavailableError,
     ChecksRequiredError,
     DocumentLockedError,
     EmbedTimeoutError,
+    HoldsUnreadableError,
+    LegalHoldError,
     QuotaExceededError,
     ValidationError,
 )
@@ -76,6 +79,7 @@ from server.knowledge.app import (
     document_rules,
     hidden_reads,
     ingest_jobs,
+    legal_holds,
     source_claims,
 )
 from server.knowledge.app.document_effects import WriteContext
@@ -131,7 +135,13 @@ _RETRY_MAX_S = 3600  # not a setting: a longer outage is the attempts' to ride o
 # A Postgres error at the document's commit that may have committed it
 # (`outcome_unknown`) stops the run as an uncertain insert does, and the next one
 # settles it; one that committed nothing (a lock timeout under an erasure) retries.
-_TRANSIENT = (*BACKEND_NOT_NOW, EmbedTimeoutError, ExtractorUnavailable, PostgresUnavailableError)
+_TRANSIENT = (
+    *BACKEND_NOT_NOW,
+    EmbedTimeoutError,
+    ExtractorUnavailable,
+    PostgresUnavailableError,
+    HoldsUnreadableError,
+)
 
 
 class JobFailed(Exception):
@@ -451,21 +461,27 @@ async def _still_to_publish(
 async def _judge(job: dict[str, Any], prior: DocumentRow | None) -> None:
     """JobFailed with the refusal's reason and sentence when the review refuses this
     publish over the source's newest row `prior` (`document_rules.judge`: the source is a
-    repository's document, whose text is edited in its file, or the job's agent publishes
-    over a protected document or under a protected prefix)."""
+    repository's document, whose text is edited in its file, the job's agent publishes
+    over a protected document or under a protected prefix, or over a published document
+    under Agent drafts, which holds text edits only); JobFailed `legal_hold` when the
+    publish drops a `source:*` tag of a held document, worded for any reader of the job's
+    status, who may not read the holds."""
+    org, ns, uri, tags = job["org"], job["namespace"], job["source_uri"], list(job["tags"])
     try:
         await document_rules.judge(
             "knowledge.ingest",
-            org=job["org"],
-            namespace=job["namespace"],
-            uri=job["source_uri"],
+            org=org,
+            namespace=ns,
+            uri=uri,
             actor=str(job["actor"]),
             prior=prior,
-            write_tags=list(job["tags"]),
+            write_tags=tags,
         )
-    except DocumentLockedError as refused:
+        await legal_holds.assert_tags_kept(org, ns, {uri: (prior, tags)}, caller_is_admin=False)
+    except (DocumentLockedError, AuthInsufficientError, LegalHoldError) as refused:
         # Loom's own refusal: its reason code and sentence, never an outside error's text
-        raise JobFailed(refused.extra["reason"], refused.message) from refused
+        code = "legal_hold" if isinstance(refused, LegalHoldError) else refused.extra["reason"]
+        raise JobFailed(code, refused.message) from refused
 
 
 async def _check_under_claim(

@@ -44,7 +44,8 @@ class Server:
     policy's switch), `retention_days`, `own`, `owner_email`,
     `fail_policy`, `grants` (rows) or None to refuse grants.list, `runs` (namespace ->
     session id -> runs), `run_list_answers` (scripted `(status, headers)` before the
-    real answer), `run_list_refused` (namespaces answering 403), `ignored_args`,
+    real answer), `run_list_refused` (namespaces answering 403), `ignored_args` and
+    `degraded` (what every turn write's answer carries under those keys),
     `deleted` (msg ids answered deleted), `removed` (msg ids whose turn was removed and
     left its tombstone, as `remove_batch` leaves them: answered deleted, and left out of
     a memory.set_from_messages that declares a class, which answers without a queue id
@@ -58,7 +59,8 @@ class Server:
     answers it, and memory.set_from_messages ignores it), `queue_failures` (that many
     extraction calls answer 503), `unreadable` (thread ids whose conversation.get answers
     500). `rows` holds the stored turns by (thread, msg id), each with its agent;
-    conversation.get and conversation.list read them."""
+    conversation.get and conversation.list read them. `answered` holds each answer given
+    (not a refusal), with its op."""
 
     def __init__(
         self,
@@ -93,6 +95,7 @@ class Server:
         self.run_list_answers: list[tuple[int, dict[str, str]]] = []
         self.run_list_refused: set[str] = set()
         self.ignored_args: list[str] = []
+        self.degraded: list[str] = []
         self.deleted: set[str] = set()
         self.removed: set[str] = set()
         self.not_indexed: dict[str, str] = {}
@@ -107,6 +110,7 @@ class Server:
         self.rows: dict[tuple[str, str], dict[str, Any]] = {}
         self.calls: list[dict[str, Any]] = []
         self.requests: list[tuple[str, dict[str, Any]]] = []
+        self.answered: list[tuple[str, dict[str, Any]]] = []
         self.headers: list[dict[str, str]] = []
 
     def posted(self, op: str) -> list[dict[str, Any]]:
@@ -121,7 +125,9 @@ class Server:
         handler = getattr(self, "_" + op.replace(".", "_"), None)
         if handler is None:
             raise AssertionError(f"unexpected URL {url}")
-        return handler(url, body)
+        answer: Resp = handler(url, body)
+        self.answered.append((op, json.loads(answer.read())))
+        return answer
 
     def _ops_capabilities(self, url: str, body: dict[str, Any]) -> Resp:
         names = list(self.ops) + (["conversation.import"] if self.advertise_import_op else [])
@@ -183,6 +189,8 @@ class Server:
                 io.BytesIO(b'{"detail": {"code": "EMBEDDING_KEY_CONFLICT", "message": "x"}}'),
             )
         answer: dict[str, Any] = {"msg_id": body["msg_id"], "ignored_args": self.ignored_args}
+        if self.degraded:
+            answer["degraded"] = self.degraded
         if not self.logging_on:
             return Resp({**answer, "stored": False, "reason": "logging_disabled"})
         if body["msg_id"] in self.deleted | self.removed:

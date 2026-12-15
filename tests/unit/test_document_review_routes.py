@@ -22,9 +22,18 @@ ROUTED = [op for r in dr.ROUTES for op in r.ops]
 _OPS = {op.name: op for op in ALL_OPERATIONS}
 
 
+# Ops outside knowledge.* that change what document review holds.
+_REVIEW_OPS = frozenset({"collection.document_rules_set"})
+
+
 def test_every_knowledge_write_op_is_classified_once() -> None:
-    writing = {n for n, op in _OPS.items() if n.startswith("knowledge.") and not op.read_only}
-    classified = {op for op in ROUTED if op.startswith("knowledge.")} | set(dr.NO_DOCUMENT_CHANGE)
+    writing = {
+        n
+        for n, op in _OPS.items()
+        if (n.startswith("knowledge.") or n in _REVIEW_OPS) and not op.read_only
+    }
+    classified = {op for op in ROUTED if op.startswith("knowledge.") or op in _REVIEW_OPS}
+    classified |= set(dr.NO_DOCUMENT_CHANGE)
     assert sorted(writing - classified) == [], (
         "name each in document_review.ROUTES with what it answers on a repository's "
         "document, or in NO_DOCUMENT_CHANGE with why it changes no document"

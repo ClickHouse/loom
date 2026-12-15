@@ -264,10 +264,7 @@ async def _write_rows(derived: list[dict[str, Any]], **entry_over) -> list[dict[
     if entry_over:
         inp.entries[0] = inp.entries[0].model_copy(update=entry_over)
     ch = _InsertCH()
-    # entity_map={} keeps it CH-free (no resolve_entities_for_write round-trip)
-    await write_derived_facts(
-        inp, [_BulkSetResult(memory_key="k1", version=0)], ch=ch, entity_map={}
-    )
+    await write_derived_facts(inp, [_BulkSetResult(memory_key="k1", version=0)], ch=ch)
     if not ch.inserts:
         return []
     table, rows, _ = ch.inserts[0]
@@ -325,9 +322,7 @@ async def test_write_empty_derived_inserts_nothing() -> None:
 
     inp = _input_with_derived([])
     ch = _InsertCH()
-    await write_derived_facts(
-        inp, [_BulkSetResult(memory_key="k1", version=0)], ch=ch, entity_map={}
-    )
+    await write_derived_facts(inp, [_BulkSetResult(memory_key="k1", version=0)], ch=ch)
     assert ch.inserts == []
 
 

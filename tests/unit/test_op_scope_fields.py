@@ -78,12 +78,17 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("knowledge.covering", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("decision.precedents", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("run.reliance", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
+    # an unreadable name is left out of the read, never refused
+    ("run.active", "namespaces"): "server.knowledge.app.readable.readable_subset",
     ("run.revision_runs", "run_namespaces"): "server.knowledge.app.readable.readable_namespaces",
     (
         "run.compare_revisions",
         "run_namespaces",
     ): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.move", "to_namespace"): "server.knowledge.app.move.handle_knowledge_move",
+    # each named namespace passes row_reach at admin; `["*"]` needs an org admin and
+    # reads only what its org-wide view may (`_org_wide_scope`)
+    ("knowledge.legal_hold.list", "namespaces"): "server.knowledge.app.legal_holds._named_scope",
     ("memory.for_file", "extra_namespaces"): "server.memory.app.for_file._readable_extras",
     ("memory.cross_promote", "from_namespace"): _PROMOTE,
     ("memory.cross_promote", "to_namespace"): _PROMOTE,

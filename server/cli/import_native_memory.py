@@ -32,6 +32,7 @@ from server.cli._client import (
     jwt_claims,
     loom_config,
     refused_for_agent,
+    run_notes,
 )
 from server.cli._ingest_http import ledger_reader
 from server.cli._ingest_off_record import LedgerMark, OffView, ledger_scope, off_view
@@ -135,6 +136,8 @@ class OpCaller:
                 break
             time.sleep(wait_s(out))
             status, out = post()
+        if status == 200:
+            _client.count_notes(out)
         return status, out
 
 
@@ -1063,6 +1066,7 @@ def run_undo(t: _Target, call: OpCaller, batch: str, *, apply: bool) -> int:
 # ---- the command -------------------------------------------------------------------------
 
 
+@run_notes()
 def cmd_import_native_memory(args: argparse.Namespace) -> int:
     status = StatusLine()
     try:

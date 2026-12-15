@@ -2,15 +2,35 @@
 
 require_relative "test_helper"
 
-# The walk over a decoded answer gives the outcome every Loom client gives: the vectors
+# Each vector gives the outcome every Loom client gives: the walk over a vector's decoded
+# envelope, and a client with a clean store over the bytes of a vector's body. The vectors
 # are the file the other clients read.
-class SessionProtectionVectorsTest < Minitest::Test
+class SessionProtectionVectorsTest < LoomTest
   VECTORS = File.expand_path("../../testdata/session_protection_vectors.json", __dir__)
   FILE_KEYS = %w[description vectors].freeze
-  VECTOR_KEYS = %w[name envelope expect fill].freeze
+  VECTOR_KEYS = %w[name envelope body expect fill].freeze
   FILL_KEYS = %w[key count value text_repeat].freeze
   REPEAT_KEYS = %w[unit count].freeze
   OUTCOMES = %w[mirrored clean refused].freeze
+
+  # An application's store, in memory, that counts its marks.
+  class Store
+    attr_reader :state, :marks
+
+    def initialize
+      @state = :clean
+      @marks = 0
+    end
+
+    def read
+      @state
+    end
+
+    def mark
+      @marks += 1
+      @state = :protected
+    end
+  end
 
   def known!(object, keys, where)
     assert_kind_of Hash, object, where
@@ -50,6 +70,58 @@ class SessionProtectionVectorsTest < Minitest::Test
     $VERBOSE = verbose
   end
 
+  # The bytes of the vector's answer: a string is its UTF-8 bytes, an integer from 0 to
+  # 255 is one byte, and an object is its unit's UTF-8 bytes count times.
+  def body_of(vector)
+    parts = vector.fetch("body")
+    assert_kind_of Array, parts, vector["name"]
+    refute_empty parts, vector["name"]
+    parts.each_with_object(String.new) do |part, bytes|
+      case part
+      when String then bytes << part.b
+      when Integer
+        assert_includes 0..255, part, "#{vector["name"]}: a part of the body that is not one byte"
+        bytes << part.chr
+      else
+        assert_kind_of Hash, part, "#{vector["name"]}: a part of the body"
+        assert_equal REPEAT_KEYS.sort, part.keys.sort, "#{vector["name"]}: a part of the body"
+        unit, count = part.values_at("unit", "count")
+        assert_kind_of String, unit, vector["name"]
+        refute_empty unit, vector["name"]
+        assert_kind_of Integer, count, vector["name"]
+        assert_predicate count, :positive?, vector["name"]
+        bytes << (unit.b * count)
+      end
+    end
+  end
+
+  # The outcome of one call that is answered the bytes, on a client with a clean store.
+  def body_outcome_of(bytes)
+    store = Store.new
+    @server.respond(200, bytes, { "Content-Type" => "application/json" })
+    error = begin
+      client(session_protection: store).memory.get(memory_key: "k")
+      nil
+    rescue StandardError => e
+      e
+    end
+    marked = store.marks == 1 && store.state == :protected
+    return "clean" if error.nil? && store.marks.zero? && store.state == :clean
+    return "mirrored" if error.nil? && marked
+    return "refused" if error.instance_of?(ClickHouse::Loom::SessionProtectionUnavailable) && error.cause.nil? && marked
+
+    "#{error.class.name} with #{store.marks} marks and the store #{store.state}"
+  end
+
+  # A vector holds an envelope, with its fills, or the parts of a body, never both.
+  def outcome_for(vector)
+    assert vector.key?("envelope") ^ vector.key?("body"), "#{vector["name"]} holds neither or both of envelope and body"
+    return outcome_of(envelope_of(vector)) unless vector.key?("body")
+
+    refute vector.key?("fill"), "#{vector["name"]} holds a fill beside a body"
+    body_outcome_of(body_of(vector))
+  end
+
   def test_each_vector_gives_its_outcome
     file = JSON.parse(File.read(VECTORS, encoding: "UTF-8"))
     known!(file, FILE_KEYS, "the vector file")
@@ -61,11 +133,12 @@ class SessionProtectionVectorsTest < Minitest::Test
     end
     assert_equal names.uniq, names, "a vector name is repeated"
 
-    differing = vectors.reject do |vector|
+    differing = vectors.filter_map do |vector|
       assert_includes OUTCOMES, vector.fetch("expect"), vector["name"]
-      outcome_of(envelope_of(vector)) == vector["expect"]
+      outcome = outcome_for(vector)
+      "#{vector["name"]}: #{outcome}, want #{vector["expect"]}" unless outcome == vector["expect"]
     end
 
-    assert_empty differing.map { |vector| vector["name"] }
+    assert_empty differing
   end
 end

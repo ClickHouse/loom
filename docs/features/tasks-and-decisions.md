@@ -236,7 +236,8 @@ A crash between the read and the save replays events, so `reconcile` must tolera
 
 The Python SDK exposes them as `agent.tasks`. Over MCP, `?toolset=tasks` lists the ones a working agent uses:
 `task.pull`, `task.create`, `task.complete`, `task.fail`, `task.wont_do`, `task.defer`, `task.heartbeat`,
-`task.updates`, `task.list`, `task.get`, `inbox.list`.
+`task.updates`, `task.list`, `task.get`, `inbox.list`, and `run.active`, the state of the runs an orchestrator
+started ([active runs](runs.md#active-runs)).
 
 The dashboard's **Tasks** page lists every inbox of the namespace, with tiles for what needs a person, rows grouped by
 next step, Accept / Won't do inline, and a panel per task (`task.update` with `if_match_version`). A writer moves a
@@ -308,7 +309,8 @@ A `loom decisions extract` run keeps the stage of a row the document still state
 document](#extract-decisions-from-a-document), **Stage**), so a proposal later marked accepted keeps its rows proposed.
 Mark such a decision decided by sending the body a `--dry-run` reports for it (it carries the extractor's identity, so
 it replaces the row) with `stage: "decided"`, record its outcome with `decision.outcome`, or delete the document's
-extracted rows that are not pinned or attested and extract it again, which reads every row's stage afresh.
+extracted rows that are not frozen ([the frozen rule](../architecture/decision-lineage.md#the-frozen-rule)) and
+extract it again, which reads every row's stage afresh.
 
 - **Checks**: the blacklist reads every stored field in full; the sensitivity and the attribute labels read the stored
   category, scenario, outcome, reasoning, alternatives and realized outcome (not `decision_maker` or `run_id`, which
@@ -587,8 +589,8 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   a plan, future work, a follow-up, or no answer) is recorded with `stage: "proposed"`, because a proposal served as a
   choice made misleads an agent more than a choice served as a proposal. A stored decision the text still states keeps
   its stage, and the run's note names the stage the document reads as when it differs, except for a row whose outcome is
-  recorded, which reads as decided whatever the document says. A pinned or attested row is never re-recorded by a run,
-  so its stage changes only by hand.
+  recorded, which reads as decided whatever the document says. A frozen row (**Reconcile**, below) is never
+  re-recorded by a run, so its stage changes only by hand.
 - **Write**: through `decision.record` as agent `loom-decisions` (user and session `-`), the reasons joined with
   `; ` as the reasoning (the outcome itself for a decision with none, which the statement reads as no stated reason),
   each rejected option as `<option> — rejected: <reason>` or the option alone, confidence 0.5,
@@ -631,27 +633,35 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
 
 - **Reconcile**: the document says otherwise when the support check finds the key's stored decision no longer
   stated; the model's wording alone is no change. A decision still stated is recorded again only for its row fields,
-  in its stored words. A row is frozen against re-extraction when it is pinned or attested in its current form
-  (`memory.verify`). A decision the document still states keeps its stored words even when a revision adds a reason
-  or a rejected option to it: the check asks whether the text still says what the row says, not whether it says more.
-  By the row the key's active record belongs to:
-  - **The extractor's own, not pinned or attested, from this document**: still stated with the same `files`,
+  in its stored words. A row is frozen against re-extraction when it is pinned, attested in its current form
+  (`memory.verify`), edited since it was extracted (the first version holding its current content was written by
+  another actor than the extractor's), or restored by a person after its document was removed; a row whose author
+  cannot be read is left as it is too ([the frozen rule](../architecture/decision-lineage.md#the-frozen-rule)). A
+  decision the document still states keeps its stored words even when a revision adds a reason or a rejected option to
+  it: the check asks whether the text still says what the row says, not whether it says more. A row is this
+  document's when its lineage edge on the document names it (**Citing the document**, below). By the row the key's
+  active record belongs to:
+  - **The extractor's own, not frozen, from this document**: still stated with the same `files`,
     `source_resource_id`, `constraint` tag and `repo:` tag: no write. No longer stated: recorded again as the text now
     reads (the record is superseded, history keeps it); still stated with other row fields (a file that resolves once
     the code is indexed, a renamed heading, a first run with `--repo`): recorded again in its stored words.
   - **No verdict** (a stored row past the known-decision cap, one a reply left out or answered with neither true nor
-    false, or one whose check was lost): a pinned, attested or acted-on row is left as it is; any other is recorded
-    again when the run gives its key, as the text now reads when the words differ, or in its stored words and stage
-    when only its files, source or tags changed.
-  - **The extractor's own, pinned or attested, citing this document**: no longer stated: no write; the full
-    `decision.record` body is printed with the row's agent, user and session, and the row is tagged `source-changed`
-    unless it already carries the tag. To accept the body, a maintainer unpins a pinned row with `memory.unpin`
-    (`decision.record` on a pinned writer row answers 409 `PINNED_CONFLICT`) and sends it; an attested row takes the
-    body, and its attestation then reads stale until `memory.verify` binds it again.
+    false, or one whose check was lost): a frozen
+    ([the frozen rule](../architecture/decision-lineage.md#the-frozen-rule)) or acted-on row is left as it is; any
+    other is recorded again when the run gives its key, as the text now reads when the words differ, or in its stored
+    words and stage when only its files, source or tags changed.
+  - **The extractor's own, frozen, from this document**: no longer stated: no write; the full `decision.record` body
+    is printed with the row's agent, user and session and a note naming why the row is frozen, and the row is tagged
+    `source-changed` unless it already carries the tag. To accept the body, a maintainer unpins a pinned row with
+    `memory.unpin` (`decision.record` on a pinned writer row answers 409 `PINNED_CONFLICT`) and sends it; an attested
+    row takes the body, and its attestation then reads stale until `memory.verify` binds it again; an edited or
+    restored row takes the body as it is.
   - **Another writer's row, or a row from another document**: neither revised nor tagged; its body is printed. The
     support check reads only the extractor's own rows.
   - **Its outcome recorded** (`decision.outcome`): never recorded again, since `decision.record` would rebuild it
-    without the outcome; one no longer stated is tagged `source-changed`, as a pinned or attested row is.
+    without the outcome; one no longer stated is tagged `source-changed`, as a pinned or attested row is, and its note
+    says the outcome would be lost. Recording the outcome rewrote the row's text, so its author is the one who recorded
+    it: such a row reads by its outcome here, not as edited, unless it is pinned or attested.
   - **A restatement**: a candidate the support check names as restating a stored decision it does not find gone is
     not written (`restates <key>, not found gone`) when its key is new or is the key of a stored decision not found
     stated: the stored row and its stage stand, and the row under the candidate's key is retired when found gone and
@@ -673,19 +683,29 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
 - **Races**: `decision.record` takes no precondition, so a `decision.outcome` that lands between the run's read and
   its re-record is replaced with the rest of the record; the tag write's precondition covers the value, not a
   tags-only change in the gap.
-- **Retire**: a `loom-decisions` row, not pinned or attested, citing the document, that is no longer stated (above) is
-  deleted with `memory.delete_version`, which also retires its record; a pinned or attested one, or one whose outcome
-  `decision.outcome` recorded, is tagged `source-changed` instead. One whose decision this run recorded under another
+- **Retire**: a `loom-decisions` row of this document, not frozen, that is no longer stated (above) is deleted with
+  `memory.delete_version`, which also retires its record, and its lineage edge goes with it; a frozen one, or one whose
+  outcome `decision.outcome` recorded, is tagged `source-changed` instead. One whose decision this run recorded under another
   key in its place is reported as replaced by that key. A row still stated stays, whether or not the run emitted it
   again, and so does a row with no verdict (one past the known-decision cap, or one a check left out or lost). The
   verdict reads the extractor's own record: a key whose active record another identity wrote is left alone. A
   decision whose statement spans two windows of a long document can read as no longer stated in each.
-- **Citing the document**: a row cites it when its `source_resource_id` starts
-  `knowledge:<document namespace>/<source_uri>#`, the namespace that holds the document (not where the row is), so a
-  heading holding `#` (`C# bindings`) is no obstacle, unless a document `<source_uri>#<part>` it also starts with was
-  ever ingested in that namespace: `doc#v2#Intro` cites `doc#v2` once that document exists.
+- **Citing the document**: each row the run writes, revises or finds unchanged gets a lineage edge on the document,
+  with the section, the quotes that ground it and the document's revision
+  ([decision lineage](../architecture/decision-lineage.md)), and the run reads the extractor's rows of a document
+  through those edges, pairing an edge with a row only when the edge names the row's `memory_id`. A failed edge write,
+  or one that found the stored edge changed since the run read it, is reported apart from the refusals and leaves the
+  row written: it does not change the exit code, and the sync does not mine the document again for it. A row in the namespace the rows go to that cites the document with no edge of
+  its own (one an older build mined, or one whose edge write failed) gets the edge the `decision_cascade` worker would
+  write before the run reads its rows, so the run revises or retires it as its own; a dry run, which writes no edge,
+  stops with an error where that edge would be written. Such a row in another namespace a run may write them to gets
+  no edge from the run, which refuses as for a row there with its edge (**Rows from an earlier run**). That edge names
+  the document the row's `source_resource_id` cites,
+  `knowledge:<document namespace>/<source_uri>#<section>`, the namespace that holds the document (not where the row
+  is), so a heading holding `#` (`C# bindings`) is no obstacle, unless a document `<source_uri>#<part>` it also starts
+  with was ever ingested in that namespace: `doc#v2#Intro` cites `doc#v2` once that document exists.
 - **Clearing `source-changed`**: when the run emits a candidate under a tagged row's key and the support check finds
-  the row stated again, the run drops the tag, pinned or not, as long as the row cites this document. The retire step
+  the row stated again, the run drops the tag, pinned or not, as long as the row is this document's. The retire step
   never drops it.
   By hand, a maintainer drops it with `memory.update_by_id` on the row's `memory_id` with `tags` less
   `source-changed`, or re-records the decision (after `memory.unpin`) or deletes it.
@@ -706,15 +726,16 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   unread. A run whose every window's model call failed or came back unreadable, or answered nothing and failed when read
   again, reads nothing and retires nothing. The command exits 1 when it could not run on the document (no document, no
   chunks, no usable model, a refusal under **Repository** above, the extractor's own rows unreadable before any model
-  call, no window read), 2 when a write, or a read it needed, was refused or failed (a dry run's reads count too, and
-  so does a window or a support check the model could not answer readably while others were read), else 0; a race
-  does not change the exit code.
+  call, or in a dry run without their lineage edge yet, no window read), 2 when a write, or a read it needed, was
+  refused or failed (a dry run's reads count too, and so does a window or a support check the model could not answer
+  readably while others were read), else 0; a race or an unwritten lineage edge does not change the exit code.
 
-The quotes ground the claims and are not stored: the record keeps the decision in the model's words and cites the
-document's section. An extracted row is served as it is; nobody needs to review it. Pinning is optional: to freeze a
-row against re-extraction, read its identity with `memory.get` and call `memory.pin` under it, or attest its current
-value with `memory.verify`; a later run whose document no longer says it then tags the row `source-changed` instead of
-revising or deleting it. Before an edit,
+The quotes ground the claims: the record keeps the decision in the model's words and cites the document's section,
+and the row's lineage edge keeps the quotes ([decision lineage](../architecture/decision-lineage.md)). An extracted
+row is served as it is; nobody needs to review it. Pinning is optional: to freeze a row against re-extraction, read
+its identity with `memory.get` and call `memory.pin` under it, or attest its current value with `memory.verify`; a
+later run whose document no longer says it then tags the row `source-changed` instead of revising or deleting it.
+Before an edit,
 `memory.for_file` marks a pinned extracted row `(pinned)` and one tagged `source-changed` `(source changed)`, as it does
 every decision row ([Decisions](#decisions)). Extracted into a repository's trunk code namespace, the rows also reach
 `loom_search` from a checkout of the repository, as every decision recorded there does

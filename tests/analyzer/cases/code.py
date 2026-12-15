@@ -449,6 +449,17 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     # the one row an open brief takes its title from
     await repo.open_pr_numbers(ORG, NS, limit=100)
     await repo.open_pr_heads(ORG, NS, limit=100)
+    # The run-link resolver's ledger reads: the PRs whose head is a pending commit, the
+    # merged PRs of the pending commits' branches, and the merge facts of the PRs a rule
+    # may name with the merge commits among the trunk's pending shas
+    await repo.prs_by_head_sha(ORG, NS, ["a" * 40, "b" * 40])
+    await repo.prs_by_head_refs(ORG, NS, ["feat/x", "fix/y"], datetime(2026, 1, 1))
+    await repo.pr_merges(ORG, NS, prs=[1, 2], shas=["a" * 40])
+    # A pass whose pending commits no rule names a PR for, as direct pushes: the trunk's
+    # shas alone
+    await repo.pr_merges(ORG, NS, prs=[], shas=["a" * 40])
+    # run.get's and a run report's merge facts, by PR number alone
+    await repo.pr_merges(ORG, NS, prs=[1, 2], shas=[])
     await repo.open_prs_for_head_fill(ORG, NS, limit=10)
     await repo.pr_heads_by_number(ORG, NS, [1, 2])
     await repo.gh_pr_head(ORG, NS, 1)
@@ -632,6 +643,25 @@ async def _bundle(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _run_links(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`loom.code_run_links`: the link set `record` builds on, a run's links as run.get
+    lists them (in its repository, and across them for a run whose live state is gone),
+    the runs of PRs and of direct pushes, the markers the resolver and the trailer step
+    read, and the resolver's pending scan from the start and after its cursor."""
+    from server.code.store import run_links
+
+    repo_id = "abc1234567"
+    await run_links.link_set(ch, ORG, repo_id, NS, "r1", ["a" * 40], pending=True)
+    await run_links.for_run(ch, ORG, NS, "r1", repo_id)
+    await run_links.for_run(ch, ORG, NS, "r1", "")
+    await run_links.for_prs(ch, ORG, repo_id, [1, 2])
+    await run_links.direct_for_shas(ch, ORG, repo_id, ["a" * 40])
+    await run_links.markers_for_runs(ch, ORG, repo_id, [(NS, "r1"), ("team", "r2")])
+    await run_links.markers_for_prs(ch, ORG, repo_id, [1, 2])
+    await run_links.pending(ch, ORG, repo_id, None)
+    await run_links.pending(ch, ORG, repo_id, (datetime(2026, 1, 1, tzinfo=UTC), NS, "r1", "a"))
+
+
 def cases() -> list[Case]:
     return [
         Case("code_context.repo_directory", "server.code.app.context", _repo_directory, {}),
@@ -657,6 +687,7 @@ def cases() -> list[Case]:
             },
         ),
         Case("code_repo.prs", MODULE, _prs, {"variant": (False, True), "before": (False, True)}),
+        Case("code_run_links.reads", "server.code.store.run_links", _run_links, {}),
         Case("code_repo.point_readers", MODULE, _point_readers, {"variant": (False, True)}),
         Case("code_repo.diagram", MODULE, _diagram, {"prefix": ("", "src/")}),
         Case("code_repo.cross_repo", MODULE, _cross_repo, {}),

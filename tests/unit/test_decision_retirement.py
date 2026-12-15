@@ -99,11 +99,24 @@ def _set_into(ch: KeptCH, monkeypatch: pytest.MonkeyPatch, before: Any = None) -
             tags=list(inp.tags),
         )
         await ch.insert("loom.memory", [row])
-        return SimpleNamespace(version=row["version"])
+        return SimpleNamespace(version=row["version"], noop=False)
 
     monkeypatch.setattr("server.memory.app.write.handle_memory_set", _set)
     return seen
 
+
+# The optional fields decision.record stores as null when the call states none, the
+# server-set provenance fields among them (it always fills decision_maker).
+_UNSTATED = (
+    "realized_outcome",
+    "success",
+    "alternatives",
+    "confidence",
+    "run_id",
+    "answered_via",
+    "addressed_to",
+    "question_id",
+)
 
 # The record `_write_decision_rows` seeds under _KEY: the four required fields.
 _SEEDED = {
@@ -672,7 +685,7 @@ async def test_a_new_writers_decision_keeps_nothing_of_the_earlier_writers(
         "reasoning": "Rollback is 2 minutes; the fix is untested.",
         "outcome": "hotfix",
         "decision_maker": "maintainer",
-        **dict.fromkeys(("alternatives", "confidence", "realized_outcome", "success", "run_id")),
+        **dict.fromkeys(_UNSTATED),
     }
     states = await local.query_all(
         "SELECT field_name, value_state FROM loom.memory_record_fields FINAL "
@@ -680,7 +693,7 @@ async def test_a_new_writers_decision_keeps_nothing_of_the_earlier_writers(
         {"rid": restated.record_id},
     )
     by_field = {r["field_name"]: r["value_state"] for r in states}
-    for field in ("realized_outcome", "success", "alternatives", "confidence", "run_id"):
+    for field in _UNSTATED:
         assert by_field[field] == "absent", field
 
     # The changed scalar is still recorded as a conflict between the two records.
@@ -988,8 +1001,12 @@ async def test_an_outcome_keeps_nothing_of_another_active_record(
         {"key": _KEY},
     )
     (record,) = [json.loads(r["record_json"]) for r in rows]
-    absent = ("alternatives", "confidence", "decision_maker", "run_id", "success")
-    assert record == {**_SEEDED, "realized_outcome": "ok", **dict.fromkeys(absent)}
+    assert record == {
+        **_SEEDED,
+        **dict.fromkeys(_UNSTATED),
+        "decision_maker": None,
+        "realized_outcome": "ok",
+    }
 
 
 @pytest.mark.asyncio
@@ -1062,14 +1079,14 @@ async def test_a_delete_the_write_fence_catches_answers_not_found(
     from server.core.errors import NotFoundError
     from server.memory.api.models_decision import DecisionOutcomeInput
     from server.memory.app import decision as h
-    from server.memory.app.write_fence import lift_above_deletes
+    from server.memory.app.write_fence import lift_before_insert
 
     version = await _write_decision_rows(local, "claude")
 
     async def _fenced(inp: Any) -> Any:
         await _delete("claude")
         row = _memory_row(inp.agent, inp.memory_type, version + 1)
-        await lift_above_deletes("o", "n", [row], [], conditional=True, ch=local)
+        await lift_before_insert("o", "n", [row], [], conditional=True, ch=local)
         raise AssertionError("the fence let the write through")
 
     monkeypatch.setattr("server.memory.app.write.handle_memory_set", _fenced)

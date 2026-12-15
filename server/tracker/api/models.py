@@ -595,6 +595,8 @@ class TrackerSourceListInput(BaseModel):
 
 class TrackerSourceListOutput(BaseModel):
     # [{name, origin: config|registry, host, port, database, configured,
+    #   feed: {provider, last_run_at, ok, error}|None (the last feed run; None when none
+    #         was reported),
     #   contract: {ok: bool|None, summary, checked_at, optional_present[], features{}},
     #   breaker: {state, consecutive_failures},
     #   freshness: {issues, prs, last_refresh_at} (a standard namespace's view; {} when

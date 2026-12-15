@@ -88,12 +88,15 @@ import {
 } from "../../lib/upstream";
 import { useRestingOn } from "../../lib/useRestingOn";
 import { PageContainer } from "../../layout/PageContainer";
+import { docsText } from "../../lib/docsText";
 
 // The Stewardship tab's code loads when the tab first opens: in the page's chunk its words
 // and its client would be one more file the boot chunk names for every page load.
 const StewardshipPanel = lazy(() => import("./Stewardship").then((m) => ({ default: m.StewardshipPanel })));
 // The Skills tab's code loads the same way, with the Skills page's client it lists through.
 const SkillDraftsPanel = lazy(() => import("./SkillDrafts").then((m) => ({ default: m.SkillDraftsPanel })));
+// The Document drafts tab's code loads the same way, with its client.
+const DocumentDraftsPanel = lazy(() => import("./DocumentDrafts").then((m) => ({ default: m.DocumentDraftsPanel })));
 // The Schema checks tab's code loads the same way, with the list's client.
 const SchemaChecksPanel = lazy(() => import("./SchemaChecks").then((m) => ({ default: m.SchemaChecksPanel })));
 // The Reports tab's code loads the same way, with its client and the report dialog.
@@ -117,6 +120,9 @@ const UpstreamChangesPanel = lazy(() =>
  *   - Proposals:   facts on trial, accepted or rejected by hand
  *   - Skills:      the skill drafts that wait, each opened on its skill's page, where it is
  *                  decided (admin only; every other role sees what it needs)
+ *   - Document drafts: agents' edits of the namespace's documents held under Agent drafts,
+ *                  each opened in the Library, where it is published or rejected (a
+ *                  writer's read; every other role sees what it needs)
  *   - Duplicates:  the dedup worker's pairs, memories and documents, and the repairs
  *                  (admin only; every other role sees what it needs)
  *   - Definitions: the names whose definitions differ (a viewer's read), then the shared
@@ -147,6 +153,7 @@ type QueueTab =
   | "exceptions"
   | "proposals"
   | "skills"
+  | "document_drafts"
   | "duplicates"
   | "definitions"
   | "stewardship"
@@ -163,6 +170,7 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   exceptions: "Exceptions",
   proposals: "Proposals",
   skills: "Skills",
+  document_drafts: docsText("ui.review.tab"),
   duplicates: "Duplicates",
   definitions: "Definitions",
   stewardship: "Stewardship",
@@ -313,6 +321,7 @@ export function ReviewQueue() {
     exceptions: hasExceptions,
     proposals: true,
     skills: true,
+    document_drafts: true,
     duplicates: true,
     definitions: true,
     stewardship: true,
@@ -330,6 +339,7 @@ export function ReviewQueue() {
     exceptions: probedExceptions === null,
     proposals: false,
     skills: false,
+    document_drafts: false,
     duplicates: false,
     definitions: false,
     stewardship: false,
@@ -507,6 +517,9 @@ export function ReviewQueue() {
           <TabTrigger value="skills" icon="puzzle-piece">
             {QUEUE_TABS.skills}
           </TabTrigger>
+          <TabTrigger value="document_drafts" icon="document">
+            {QUEUE_TABS.document_drafts}
+          </TabTrigger>
           <TabTrigger value="duplicates" icon="copy">
             {QUEUE_TABS.duplicates}
           </TabTrigger>
@@ -581,6 +594,14 @@ export function ReviewQueue() {
               what it needs. It reads each time the tab opens. */}
           <Suspense fallback={<TableSkeleton label="Loading skill drafts" />}>
             <SkillDraftsPanel key={scopeKey} />
+          </Suspense>
+        </Tabs.Content>
+        <Tabs.Content value="document_drafts">
+          {/* Keyed by namespace: another namespace's drafts are a new panel. Shown to every
+              role: the panel reads for a writer, and tells any other what it needs. It reads
+              each time the tab opens. */}
+          <Suspense fallback={<TableSkeleton label="Loading document drafts" />}>
+            <DocumentDraftsPanel key={scopeKey} />
           </Suspense>
         </Tabs.Content>
         <Tabs.Content value="duplicates">

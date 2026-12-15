@@ -1017,7 +1017,11 @@ namespace the caller cannot read (`judge_scope_change`) answers 403 `person_only
 one text for every cause, naming no namespace, prefix, person or date. A refusal text
 never names a tool a person uses to get past it; it tells the agent to tell the user.
 Every protection change and prefix change is an audit row (`knowledge.protection`,
-`knowledge.protected_prefixes`) with the actor and the client channel.
+`knowledge.protected_prefixes`) with the actor and the client channel. A collection's
+rules (`collection.document_rules_set`) are the same person's act, for an administrator
+of the collection, and add one `collection.document_rules` row naming each field it
+changed; the rules a new child collection copies are audited as set ones, with
+`copied_from`.
 
 What this does not stop: an agent that runs commands in a shell holding a person's
 `loom login` session acts as that person. `loom call` sends a person's act, or a
@@ -1387,6 +1391,17 @@ sign-in. The shared host's org chooser under `oidc_jit_org_mode=personal` works 
 offer does: its list stays on the server, the browser holds a `SameSite=Strict` binding, and
 a post naming an org it did not list, a second post or a post without the binding is
 refused.
+
+**A domain join needs both the domain and the provider's authority over it.** Under
+`oidc_jit_org_mode=personal` a first sign-in at a mail domain an org verified joins that org
+([cells](cells.md#platform-sign-in)). The org proves the domain by a DNS TXT record whose
+value is an HMAC of the org and the domain under the root secret, so another org cannot
+reuse it, and one org holds a domain. A verified email alone is not enough: a provider can
+verify a consumer account made under a work address, and that account outlives its owner's
+job. So by default (`oidc_domain_authority=hd`) the ID token's `hd` claim must also name the
+email's domain, which only the domain's own administration sets. The joined account gets its
+own namespace and no grant on the org's others. Public mail domains are never claimed or
+joined.
 
 **The dashboard's hand-off is bound to its tab.** The sign-in gate starts SSO as
 `/oauth/sso?n=<nonce>`, with a random nonce it keeps in that tab's session storage. The

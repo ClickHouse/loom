@@ -109,7 +109,7 @@ async def _stated(
     row, write, results = await _row_and_write(
         ch, org, session, value, [triple, *also] if extracted else [], **extra
     )
-    await write_entity_triples(write, results, ch=ch, entity_map={})
+    await write_entity_triples(write, results, ch=ch)
     return row
 
 
@@ -620,7 +620,7 @@ async def _failed_repair(
     with monkeypatch.context() as patched:
         patched.setattr(projections, step, fails or _fails)
         with pytest.raises(TriplesRepairFailed) as raised:
-            await projections.write_entity_triples(write, results, ch=ch, entity_map={})
+            await projections.write_entity_triples(write, results, ch=ch)
     payload = bulk_projection_payload(write, results, error=raised.value)
     failure = ProjectionFailureRow(
         failure_id=str(uuid.uuid4()),
@@ -932,7 +932,7 @@ async def _mentions(ch: Any, org: str, row: dict[str, Any], *entities: str) -> N
         entries=[{"memory_key": key, "value": json.loads(row["value"]), "entities": entities}],
     )
     result = _BulkSetResult(memory_key=key, version=row["version"], memory_id=str(row["memory_id"]))
-    await write_entity_edges(write, [result], ch=ch, entity_map={}, wait_visible=True)
+    await write_entity_edges(write, [result], ch=ch, wait_visible=True)
 
 
 async def _walks_to(org: str, entity: str, *, seed: str = "alice") -> bool:

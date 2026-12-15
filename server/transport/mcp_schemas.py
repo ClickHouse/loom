@@ -351,11 +351,17 @@ def _first_sentence(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     cut = text[:limit]
+    kept = cut.rstrip() + "…"
     for sep in (". ", "; ", " — ", ", "):
         i = cut.rfind(sep)
         if i >= limit // 2:
-            return cut[: i + (1 if sep == ". " else 0)].rstrip()
-    return cut.rstrip() + "…"
+            kept = cut[: i + (1 if sep == ". " else 0)].rstrip()
+            break
+    if kept.count("`") % 2 and not text.count("`") % 2:
+        # The cut falls inside a code span, and half a span names half an identifier:
+        # end before the span and the bracket around it.
+        kept = kept[: kept.rfind("`")].rstrip(",;:—-/([ ") + "…"
+    return kept
 
 
 def _one_sentence(text: str, limit: int) -> str:

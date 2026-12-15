@@ -448,6 +448,24 @@ async def event_namespaces_page(
     return [str(r["namespace"]) for r in rows]
 
 
+async def namespace_open_counts(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """namespace -> its open marks a person can act on (no tombstone, not of returned
+    parts alone), for those of `namespaces` that hold one: one grouped read over
+    prefixes of the open table's key."""
+    wanted = sorted(set(namespaces))
+    if not wanted:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, count() AS marks FROM {OPEN} FINAL WHERE org = {{org:String}}"
+        " AND namespace IN {nss:Array(String)} AND tombstoned_at IS NULL"
+        " AND returned_only = 0 GROUP BY namespace LIMIT {n:UInt32}",
+        {"org": org, "nss": wanted, "n": len(wanted)},
+    )
+    return {str(r["namespace"]): int(r["marks"]) for r in rows}
+
+
 async def open_key_pages(
     org: str, repo_id: str, *, ch: _CHClient | None = None
 ) -> AsyncIterator[list[tuple[str, str]]]:
