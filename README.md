@@ -1,12 +1,17 @@
 <h1 align="center">ClickHouse Loom</h1>
 
 <p align="center">
-  Coding agents forget. The notes you leave them go stale.<br>
+  Coding agents stay right as the code changes, and the session costs less.<br>
   ClickHouse Loom keeps a lesson linked to the function it describes, and flags that lesson when the code changes.
 </p>
 
 <p align="center">
-  <img src="./docs/assets/readme/dashboard.gif" width="100%" alt="Dashboard: lessons in a namespace, one flagged because its function changed, a code search for that function, then a document passage with its revision">
+  In paired Claude Code runs on the ClickHouse codebase, sessions with Loom scored higher and cost about 20% less.
+  <a href="#measured-results">Measured results</a>
+</p>
+
+<p align="center">
+  <img src="./docs/assets/readme/dashboard.gif" width="100%" alt="Dashboard: a saved lesson flagged because its function changed, a search for that function, then a cited document">
 </p>
 
 <p align="center">
@@ -18,9 +23,9 @@
 
 Memory, a code index and documents, on one server you run. The personal install is localhost, with no login. A team runs the same server with accounts.
 
-A `CLAUDE.md` line can still say a function returns the url unchanged after that function has started stripping it. The file stays as written. Loom flags the lesson that names the function, and names the commit.
+A `CLAUDE.md` line can still describe a function after that function has changed. The file stays as written. The lesson that names the function is flagged, and the commit is named.
 
-## Try it
+## Try it <a id="get-started"></a>
 
 With Docker installed:
 
@@ -28,7 +33,7 @@ With Docker installed:
 curl -fsSL https://github.com/ClickHouse/loom/releases/latest/download/install.sh -o loom-install.sh && sh loom-install.sh && rm loom-install.sh
 ```
 
-The dashboard is [http://localhost:7777/](http://localhost:7777/). On that machine, connect an agent. The plugins need no token.
+The dashboard is [http://localhost:7777/](http://localhost:7777/). Run the command again to upgrade in place. On that machine, connect an agent. The plugins need no token.
 
 ```bash
 # Claude Code
@@ -50,49 +55,49 @@ Cursor: [plugin](https://cursor.com/marketplace/clickhouse/clickhouse-loom) and 
 
 Nothing to install: [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/ClickHouse/loom?quickstart=1)
 
+A team starts in [multi-user mode](./docs/getting-started/quickstart.md#start-in-multi-user-mode) and keeps the server on TLS. [Deployment](./docs/operations/deployment.md#identity-modes)
+
+The image boots with a small local embedding model and a stand-in model that writes no summaries. Point both at a provider under **Settings → Models & keys**. [Models and keys](./docs/getting-started/models-and-keys.md)
+
 A package without Docker is not on PyPI yet. [Loom Lite](./docs/use-cases/loom-lite.md)
 
-## Use cases
+## Use cases <a id="what-loom-is-for"></a>
 
-### The agent forgets between sessions
+**The agent forgets between sessions.** Solo or a team. A lesson saved in one session is there in the next. Claude Code and Codex load it when a session starts. [Connect an agent](./docs/getting-started/connect-a-coding-agent.md#how-do-i-give-claude-code-shared-memory)
 
-**Solo or a team.** A lesson saved in one session is there in the next. Claude Code and Codex load it when a session starts. Cursor reads the same lessons and does not load them on its own. [Connect an agent](./docs/getting-started/connect-a-coding-agent.md#how-do-i-give-claude-code-shared-memory)
+**The notes in `CLAUDE.md` and `AGENTS.md` go stale.** The file stays as written when the function changes. Loom flags the lesson and names the commit, and can propose lines for a person to review. [Instruction files](./docs/features/memory/repo-instructions.md)
 
-### The notes in `CLAUDE.md` and `AGENTS.md` go stale
+**Every session re-explains the codebase.** Solo or a team. Search finds the function, the file and the callers from the indexed commit. [Index a repository](./docs/getting-started/quickstart.md#optional-index-a-repository-on-the-released-stack)
 
-The file is not rechecked when the function changes. A lesson that names the function is flagged, and the commit is named. Loom does not rewrite the file. It can propose lines; a person reviews them. Claude Code and Codex can apply the edit. A GitHub Actions workflow opens a pull request and leaves the file until someone merges it. [Instruction files](./docs/features/memory/repo-instructions.md)
+**Several agents do not share what they learned.** Solo: localhost, no login, and the agents on that machine share it. Team: accounts and a token per person. [Multi-user mode](./docs/getting-started/quickstart.md#start-in-multi-user-mode)
 
-### Every session re-explains the codebase
+**The agent greps the whole repository.** Search the index instead of reading every file. The numbers are in [Measured results](#measured-results). [Code index](./docs/use-cases/code-intelligence.md)
 
-**Solo or a team.** Search the index for the function, the file and the callers, from the commit that was indexed. Nothing is read from an uncommitted checkout, and an uncommitted edit does not flag a lesson. [Index a repository](./docs/getting-started/quickstart.md#optional-index-a-repository-on-the-released-stack)
+**The answer is in an internal document.** Search returns the passage and the document it came from. [Document search](./docs/use-cases/document-search.md)
 
-### Several agents do not share what they learned
+## Limits
 
-**Solo:** one localhost server, no login, and the agents on that machine share it. **Team:** accounts, a namespace and a token per person. [Multi-user mode](./docs/getting-started/quickstart.md#start-in-multi-user-mode) · [a token per person](./docs/getting-started/connect-a-coding-agent.md#share-a-team-namespace-with-separate-credentials)
-
-### The agent greps the whole repository
-
-Search the index instead of reading every file. The measured gap is in [Measured results](#measured-results). [Code index](./docs/use-cases/code-intelligence.md)
-
-### The answer is in an internal document
-
-Search returns the passage, the document and the revision it was read from. A document grouped with a repository is not the link that flags a lesson when a function changes. [Document search](./docs/use-cases/document-search.md)
+- Cursor reads the same lessons and does not load them when a session starts.
+- An edit that is not committed does not flag a lesson, and nothing is read from an uncommitted checkout.
+- A document kept beside a repository is not the link that flags a lesson.
+- Loom does not rewrite `CLAUDE.md` or `AGENTS.md`. A person reviews proposed lines. Claude Code and Codex can apply them, and a [GitHub Actions workflow](./docs/features/memory/repo-instructions.md#from-github-actions) opens a pull request.
+- A loop that corrects a wrong lesson is still rolling out. [Roadmap](https://github.com/ClickHouse/loom/issues/1232)
+- Loom is not an agent framework, and offering a tool does not make the model call it. [When it does not fit](./docs/getting-started/overview.md#when-it-does-not-fit)
 
 ## Why Loom
 
-|                           | Instruction file          | A memory layer                           | Search the repo                  | Loom                                  |
-| ------------------------- | ------------------------- | ---------------------------------------- | -------------------------------- | ------------------------------------- |
-| When the function changes | The file stays as written | Not described as following that function | Finds the file. Stores no lesson | Flags the lesson and names the commit |
-| Code index                | No                        | Not described                            | The search                       | Definitions and callers               |
-| Several agents            | Whoever has the file      | When that tool documents a shared store  | Whoever has the checkout         | One server you run                    |
+|                           | A markdown file           | Grep                             | Loom                                  |
+| ------------------------- | ------------------------- | -------------------------------- | ------------------------------------- |
+| When the function changes | The file stays as written | Finds the file. Stores no lesson | Flags the lesson and names the commit |
+| Several agents            | Whoever has the file      | Whoever has the checkout         | One server you run                    |
 
 Named tools, each fact from that tool's own docs: [compare memory tools for coding agents](./docs/guides/compare-coding-agent-memory.md).
 
-## How it works
+## How it works <a id="what-happens-when-code-moves"></a>
 
 1. **Index the repository.** Definitions, callers and the commit they came from.
-2. **Save a lesson on the function.** The next session gets it back, flagged when that function has changed.
-3. **Search documents beside the code.** A hit cites the document and the revision.
+2. **Save a lesson on the function.** After that commit is indexed, the lesson follows a move and is flagged when the function changes. Whitespace and comments do not flag it. [How linking works](./docs/concepts/memory.md#memories-linked-to-code)
+3. **Search documents beside the code.** A hit names the document it came from.
 
 ```mermaid
 flowchart LR
@@ -105,17 +110,7 @@ flowchart LR
   docs --> ch
 ```
 
-A loop that corrects a wrong lesson is still rolling out. [Roadmap](https://github.com/ClickHouse/loom/issues/1232)
-
-## What happens when code moves
-
-After the commit is indexed, a lesson follows a move and is flagged when the function's text changes. Whitespace and comments do not flag it. Uncommitted edits do not either. [How linking works](./docs/concepts/memory.md#memories-linked-to-code)
-
-## What Loom is for
-
-Lessons linked to code, a code index, and documents, for one person or a team. Loom is not an agent framework, and offering a tool does not make the model call it. [When it does not fit](./docs/getting-started/overview.md#when-it-does-not-fit) · [use cases](./docs/use-cases/index.md)
-
-## Measured results
+## Measured results <a id="benchmark-details"></a>
 
 | Evaluation                     | With Loom | Without Loom | Efficiency gain                    | Scope                              |
 | ------------------------------ | --------- | ------------ | ---------------------------------- | ---------------------------------- |
@@ -129,25 +124,17 @@ The memory row compares retrieved memories with full conversation history using 
 
 **Separately, Loom's `memory.ask` configuration scored 96.6% answer accuracy on all 500 LongMemEval-S questions.** This is a product evaluation with its own configured answer models, not the fixed-reader comparison above.
 
-On SWE-bench Verified, code search hit@10 is 82% on 200 issues. That number is file localization, not issue resolution. BM25 over every indexed file is 57%. BM25 over `.py` files only is 79%, and the paired gap is not distinguishable. [SWE-bench Verified file localization](./docs/benchmarks/results.md#swe-bench-verified-file-localization)
+On SWE-bench Verified, 200 issues, this is file localization, not issue resolution. Issues with a changed file in the first 10: code search **82%**, BM25 over every indexed file **57%**, and **76.5%** in the first 5. BM25 over `.py` files only is 79%, and that paired gap is not distinguishable. [SWE-bench Verified file localization](./docs/benchmarks/results.md#swe-bench-verified-file-localization)
 
-[Protocols and artifacts](./docs/benchmarks/results.md) · [benchmark details](#benchmark-details)
-
-## Benchmark details
-
-Issues with a changed file in the first 10, on 200 SWE-bench Verified issues: **82%** against **57%** for BM25 over every indexed file, and **76.5%** in the first 5. The other evaluations, including the ones where the gap is small, are in the [results ledger](./docs/benchmarks/results.md).
-
-## Get started
-
-The command in [Try it](#try-it) is the personal install: no login, localhost only. Run it again to upgrade in place. A team starts in [multi-user mode](./docs/getting-started/quickstart.md#start-in-multi-user-mode) and keeps the server on TLS. [Deployment](./docs/operations/deployment.md#identity-modes)
-
-The image boots with a small local embedding model and a stand-in LLM that writes no summaries. Point both at a provider under **Settings → Models & keys**. [Models and keys](./docs/getting-started/models-and-keys.md)
+[Protocols and artifacts](./docs/benchmarks/results.md)
 
 ## Integrations
 
 [Claude Code](./docs/features/integrations/claude-code.md) · [Codex](./docs/features/integrations/codex.md) · [Cursor](./docs/features/integrations/cursor.md) · [Gemini CLI](./docs/features/integrations/gemini-cli.md) · [VS Code](./docs/features/integrations/vscode.md) · [other MCP clients](./docs/features/integrations/mcp-clients.md) · [Python](./docs/reference/python-sdk.md) · [TypeScript](./docs/reference/typescript-sdk.md) · [Rust](./docs/reference/rust-sdk.md) · [Go](./sdk/go/README.md) · [.NET](./sdk/dotnet/README.md)
 
-[Documentation](https://loom.clickhouse.com/docs) · [contributing](./CONTRIBUTING.md) · [security](./SECURITY.md) · [Apache-2.0](./LICENSE)
+[Documentation](https://loom.clickhouse.com/docs) · [contributing](./CONTRIBUTING.md) · [issues](https://github.com/ClickHouse/loom/issues) · [security](./SECURITY.md) · [Apache-2.0](./LICENSE)
+
+If Loom is useful on your machine, a [star](https://github.com/ClickHouse/loom/stargazers) helps other people find it.
 
 <p align="center">
   <!-- languages -->
@@ -155,4 +142,4 @@ The image boots with a small local embedding model and a stand-in LLM that write
   <!-- /languages -->
 </p>
 
-The dashboard capture is [`docs/assets/readme/scripts/record-dashboard.mjs`](./docs/assets/readme/scripts/record-dashboard.mjs), recorded against a server built from this repository. The terminal captures and their tapes are beside it.
+The dashboard capture is [`docs/assets/readme/scripts/record-dashboard.mjs`](./docs/assets/readme/scripts/record-dashboard.mjs), recorded against a server built from this repository.
