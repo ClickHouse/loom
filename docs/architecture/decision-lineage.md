@@ -366,13 +366,13 @@ restores as any deleted one.
 (`key_states`). It is the system's view, read over the whole namespace, and is never
 served as it is.
 
-| Field          | Meaning                                                                                                                                                                                                                                |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Ordinal        | The distinct record ids `loom.memory_record_versions` holds at the key. Each `decision.record` and each `decision.outcome` writes one, a re-record of the same text included.                                                          |
-| Claims digest  | 32 hex of a sha256 over the current record's scenario, outcome and reasoning and its alternatives in sorted order, each NFKC-normalized with every whitespace run one space and case kept (`server/memory/domain/decision_digest.py`). |
-| Outcome digest | The same over the realized outcome and `success`.                                                                                                                                                                                      |
-| Live           | A decision row at the key is standing and neither ended nor expired. Under the Postgres memory authority a head the history does not hold yet counts as live, and the state says it lags.                                              |
-| Departure      | With no row live, how the last live row left: `superseded` (with the successor's key when it is a decision), `retired` or `expired`.                                                                                                   |
+| Field          | Meaning                                                                                                                                                                                                                                       |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ordinal        | The distinct record ids `loom.memory_record_versions` holds at the key. Each `decision.record` and each `decision.outcome` writes one, a re-record of the same text included.                                                                 |
+| Claims digest  | 32 hex of a sha256 over the current record's scenario, outcome and reasoning and its alternatives in sorted order, each NFKC-normalized with every whitespace run one space and case kept (`server/memory/domain/decision_digest.py`).        |
+| Outcome digest | The same over the realized outcome and `success`.                                                                                                                                                                                             |
+| Live           | A decision row at the key is standing and neither ended nor expired; the shell an `anonymize` expiry leaves is not live. Under the Postgres memory authority a head the history does not hold yet counts as live, and the state says it lags. |
+| Departure      | With no row live, how the last live row left: `superseded` (with the successor's key when it is a decision), `retired` or `expired`.                                                                                                          |
 
 Stage, tags, a pin, a verification, the confidence, the decision maker, the run and
 whitespace are outside both digests, so a change to them changes neither. The current

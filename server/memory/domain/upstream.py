@@ -512,8 +512,9 @@ def merge_change_reads(
     smallest such point among the cut statements: an entry past it is dropped and read
     again from there (`frontier`), and no change only one statement sees is skipped. A
     key in several statements takes its latest version at or before the frontier. The
-    merged list keeps its oldest `limit` entries (at least one); when more are dropped,
-    the frontier moves back to the last one kept."""
+    merged list keeps its oldest `limit` entries, `limit` at least 1 (a caller answers a
+    limit of 0 itself); when more are dropped, the frontier moves back to the last one
+    kept."""
     cuts = [(rows[-1][1], rows[-1][0]) for rows, cut in reads if cut and rows]
     frontier = min(cuts, default=None)
     newest: dict[str, int] = {}

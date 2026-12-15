@@ -7,7 +7,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Any, Final, NamedTuple
+from typing import Any, NamedTuple
 
 from server.core import pg
 from server.core.ch import late_send, start_guard, write_limit_s
@@ -15,6 +15,7 @@ from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.decision_schema import PROPOSED_TAG, SCHEMA_NAME
+from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_SHA
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store.sql import _SEQUENTIAL
 
@@ -178,20 +179,24 @@ GROUP BY memory_key"""
 # The decision rows of the keys inside a read scope, deleted ones included: who may know
 # of each key, who wrote each row's newest version, and whether the row is live now as
 # the upstream rule reads one (`server.memory.domain.upstream.alive`: standing, its stated
-# end not passed, its expiry not passed unless the expiry demotes it).
+# end not passed, its expiry not passed unless the expiry demotes it, and not the shell an
+# `anonymize` expiry leaves, which keeps its status and clears its expiry).
 _DECISION_ROWS_IN_SCOPE = f"""
 SELECT memory_key, user_id, session_id, actor, version,
   tombstoned_at IS NULL AND {served_status_sql()}
     AND (valid_to IS NULL OR valid_to > now())
-    AND (expires_at IS NULL OR expires_at > now() OR on_expire = 'demote') AS live
+    AND (expires_at IS NULL OR expires_at > now() OR on_expire = 'demote')
+    AND NOT (toStringCutToZero(content_sha256) = {{anon_sha:String}}
+             AND startsWith(redaction_reason, {{anon_reason:String}})) AS live
 FROM loom.memory FINAL
 WHERE org = {{org:String}}
   AND namespace = {{ns:String}}
   AND memory_key IN {{keys:Array(String)}}
   AND memory_type = {{schema:String}}/*scope*/"""
 
-# The namespaces holding an active record at one key: a bare key's namespace hint. The
-# org prefix of the sort key, then the `record_memory_bloom` index on the key.
+# The namespaces holding an active record at one key: the candidates of a bare key's
+# namespace hint. The org prefix of the sort key, then the `record_memory_bloom` index on
+# the key.
 _NAMESPACES_HOLDING = """
 SELECT DISTINCT namespace
 FROM loom.memory_records FINAL
@@ -202,8 +207,6 @@ WHERE org = {org:String}
   AND tombstoned_at IS NULL
 ORDER BY namespace
 LIMIT {lim:UInt32}"""
-
-NAMESPACES_HOLDING_MAX: Final = 50  # not a setting: the candidates a namespace hint checks
 
 
 class ActiveRecord(NamedTuple):
@@ -262,7 +265,7 @@ class ScopedRow(NamedTuple):
     session_id: str
     actor: str  # the writer of the row's newest version
     version: int  # that version
-    live: bool  # standing and neither ended nor expired now
+    live: bool  # alive now, as the upstream rule reads a row (`upstream.alive`)
 
 
 async def supersede_active_record(
@@ -539,7 +542,14 @@ async def decision_rows_in_scope(
     """key -> each decision row at it inside `scope`, deleted ones included, the keys
     bound a slice at a time. A withdrawn or superseded decision stays known to whoever
     could read its row; an erased one is gone. A key with no row in scope is absent."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "schema": SCHEMA_NAME, "keys": keys}
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "schema": SCHEMA_NAME,
+        "keys": keys,
+        "anon_sha": ANONYMIZED_SHA,
+        "anon_reason": ANONYMIZED_REASON,
+    }
     sql = _DECISION_ROWS_IN_SCOPE.replace("/*scope*/", scope_and(scope, params))
     out: dict[str, list[ScopedRow]] = {}
     for r in await query_all_sliced(ch or _default_client(), sql, params, "keys"):
@@ -555,11 +565,13 @@ async def decision_rows_in_scope(
     return out
 
 
-async def namespaces_holding(org: str, key: str, *, ch: _CHClient | None = None) -> list[str]:
-    """The namespaces of `org` with an active decision record at `key`, at most
-    `NAMESPACES_HOLDING_MAX`, in name order."""
+async def namespaces_holding(
+    org: str, key: str, *, limit: int, ch: _CHClient | None = None
+) -> list[str]:
+    """The namespaces of `org` with an active decision record at `key`, at most `limit`,
+    in name order."""
     rows = await (ch or _default_client()).query_all(
         _NAMESPACES_HOLDING,
-        params={"org": org, "schema": SCHEMA_NAME, "key": key, "lim": NAMESPACES_HOLDING_MAX},
+        params={"org": org, "schema": SCHEMA_NAME, "key": key, "lim": limit},
     )
     return [str(r["namespace"]) for r in rows]

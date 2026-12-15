@@ -18,7 +18,6 @@ their history are read from ClickHouse under both authorities.
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -26,7 +25,7 @@ from datetime import datetime
 from typing import Final, Literal, NamedTuple, cast
 
 from server.auth.authz import row_in_scope
-from server.core.background import bounded_gather
+from server.core.background import bounded_gather, gather_or_cancel
 from server.core.datetimes import as_aware_utc, to_naive_utc, utc_now
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.identity.app.request_scope import request_scope
@@ -76,11 +75,13 @@ class KeyState:
     outcome: str  # 32 hex outcome digest of the current record; '' with none
     success: bool | None  # the current record's `success`
     team_live: bool  # a live row has user_id '-'
-    # The newest live row's user_id; with none live, the user_id of the key's newest row,
-    # live or not; '' when the key holds no row.
+    # The user_id of the newest live row, a lagging Postgres head included; with none live,
+    # that of the key's newest row, live or not; '' when the key holds no row.
     last_user_id: str
     departure: Departure | None  # not live: how the last live row left; None otherwise
-    changed_at: datetime | None  # departure time, else the current record's created_at; naive UTC
+    # The departure time, else the current record's created_at, else the last record's;
+    # naive UTC.
+    changed_at: datetime | None
     successor_key: str  # superseded: the successor row's key in the same namespace; ''
     lagging: bool  # Postgres: a head ClickHouse's history does not hold yet
     fingerprint: str  # 16 hex over the versions this state was computed from
@@ -155,10 +156,13 @@ async def _read(
     if not wanted:
         return {}
     at = as_aware_utc(now) if now is not None else utc_now()
-    read, history, active = await asyncio.gather(
-        upstream.read_keys(org, namespace, wanted, scope=scope),
-        records.decision_record_history(org, namespace, wanted),
-        records.active_decision_records(org, namespace, wanted),
+    read, history, active = cast(
+        tuple[upstream.KeysRead, dict[str, RecordHistory], list[DecisionRecord]],
+        await gather_or_cancel(
+            upstream.read_keys(org, namespace, wanted, scope=scope),
+            records.decision_record_history(org, namespace, wanted),
+            records.active_decision_records(org, namespace, wanted),
+        ),
     )
     # Grouped once: a scan of the whole read per key would cost the square of the keys.
     lagging: dict[str, set[KeyId]] = {}
@@ -185,7 +189,7 @@ async def _read(
             current.get(k),
             left[k],
             successor=succ.get(via.get(k, ""), ""),
-            lagging=bool(lagging.get(k)),
+            lagging=[(v, i[1]) for i, v in heads.get(k, []) if i in lagging.get(k, ())],
             fingerprint=_fingerprint(read.versions.get(k, []), heads.get(k, []), history.get(k)),
             now=at,
         )
@@ -228,19 +232,15 @@ def _state(
     left: Change | None,
     *,
     successor: str,
-    lagging: bool,
+    lagging: Sequence[tuple[int, str]],
     fingerprint: str,
     now: datetime,
 ) -> KeyState:
+    """`lagging` holds the (version, user_id) of each Postgres head of the key the history
+    does not hold yet."""
     newest = [vs[-1] for vs in rows.values()]
-    live_row = max((v for v in newest if alive(v, now)), key=lambda v: v.version, default=None)
-    latest = max(newest, key=lambda v: v.version, default=None)
-    if live_row is not None:
-        last_user = live_row.user_id
-    elif live:  # only a Postgres head the history lacks
-        last_user = min(live)[1]
-    else:
-        last_user = latest.user_id if latest is not None else ""
+    live_users = [(v.version, v.user_id) for v in newest if alive(v, now)] + [*lagging]
+    latest = max(((v.version, v.user_id) for v in newest), default=(0, ""))
     raw = current.record_json if current else (history.newest_json if history else "")
     rec = svc.parse_record_json(raw) if raw else None
     success = rec.get("success") if rec is not None else None
@@ -258,11 +258,11 @@ def _state(
         outcome=outcome_digest(rec) if rec is not None else "",
         success=success if isinstance(success, bool) else None,
         team_live=any(i[1] == "-" for i in live),
-        last_user_id=last_user,
+        last_user_id=max(live_users, default=latest)[1],
         departure=cast(Departure, left.kind) if left is not None else None,
         changed_at=to_naive_utc(changed_at),
         successor_key=successor if is_decision_key(successor) else "",
-        lagging=lagging,
+        lagging=bool(lagging),
         fingerprint=fingerprint,
     )
 
@@ -299,7 +299,7 @@ async def reader_view(
     if reader is None:
         return dict.fromkeys(wanted, _UNREADABLE)
     found: dict[Ref, ReaderView] = {}
-    for part in await asyncio.gather(
+    for part in await gather_or_cancel(
         *(_namespace_view(org, ns, keys, reader) for ns, keys in _by_namespace(wanted).items())
     ):
         found.update(part)
@@ -311,10 +311,13 @@ async def _namespace_view(
 ) -> dict[Ref, ReaderView]:
     if not await row_in_scope(org, namespace, Role.VIEWER):
         return {}
-    rows, active, history = await asyncio.gather(
-        records.decision_rows_in_scope(org, namespace, keys, scope=scope),
-        records.active_decision_records(org, namespace, keys),
-        records.decision_record_history(org, namespace, keys),
+    rows, active, history = cast(
+        tuple[dict[str, list[ScopedRow]], list[DecisionRecord], dict[str, RecordHistory]],
+        await gather_or_cancel(
+            records.decision_rows_in_scope(org, namespace, keys, scope=scope),
+            records.active_decision_records(org, namespace, keys),
+            records.decision_record_history(org, namespace, keys),
+        ),
     )
     current = _current(active)
     return {
@@ -395,7 +398,9 @@ async def resolve_refs(
         return await _resolve_in(org, ns, keys, writer)
 
     found: dict[Ref, Resolution] = {}
-    for part in await asyncio.gather(*(judged(ns, ks) for ns, ks in _by_namespace(wanted).items())):
+    for part in await gather_or_cancel(
+        *(judged(ns, ks) for ns, ks in _by_namespace(wanted).items())
+    ):
         found.update(part)
     out = {r: found.get(r, _UNKNOWN) for r in wanted}
     hinted = [r for r in wanted if r in bare and out[r].code == "unknown"]
@@ -458,7 +463,9 @@ async def namespace_hints(
         return dict.fromkeys(wanted, ())
 
     async def hint(key: str) -> tuple[str, ...]:
-        holders = [ns for ns in await records.namespaces_holding(org, key) if ns != home_ns]
+        # One more than the candidates checked: `home_ns` may be among them.
+        held = await records.namespaces_holding(org, key, limit=_HINT_CANDIDATES + 1)
+        holders = [ns for ns in held if ns != home_ns]
         found: list[str] = []
         for ns in holders[:_HINT_CANDIDATES]:
             if not await may_read_ns(ns):

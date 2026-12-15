@@ -4,9 +4,12 @@ decision keys, against a live ClickHouse (`server.memory.app.decision_targets`).
 The ordinal moves once per decision.record or decision.outcome write; the claims digest
 moves with the claims and the outcome digest with the recorded outcome; a tag edit, a pin
 and a verification move neither. conflicts.resolve reads as a supersede naming its
-successor. `changed_since` answers the decision keys whose rows or records changed, oldest
-first, cut on one frontier that a batch of one version cannot trap; `lapsed_since` the keys
-whose live rows lapse in a window, with no write at the lapse.
+successor. A decision row in a read scope is live as the upstream rule reads it, so a
+namespace hint names only a namespace holding a live decision, and a reader sees a
+decision whose row and record lie in its scope. `changed_since` answers the decision keys
+whose rows or records changed, oldest first, cut on one frontier that a batch of one
+version cannot trap; `lapsed_since` the keys whose live rows lapse in a window, with no
+write at the lapse.
 
 Handlers run in-process; skips without LOOM_CH_HOST.
 """
@@ -45,7 +48,7 @@ async def _record(org: str, scenario: str, outcome: str = "Blue-green", **kw: An
     out = await handle_decision_record(
         DecisionRecordInput(
             org=org,
-            namespace=NS,
+            namespace=kw.pop("namespace", NS),
             agent=kw.pop("agent", AGENT),
             category="deploy",
             scenario=scenario,
@@ -58,14 +61,14 @@ async def _record(org: str, scenario: str, outcome: str = "Blue-green", **kw: An
     return out.memory_key
 
 
-async def _row(org: str, key: str, user_id: str = "-") -> dict[str, Any]:
+async def _row(org: str, key: str, user_id: str = "-", namespace: str = NS) -> dict[str, Any]:
     from server.core.ch import get_client
 
     row = await get_client().query_one(
-        "SELECT toString(memory_id) AS id, value, tags, memory_type FROM loom.memory FINAL"
+        "SELECT toString(memory_id) AS id, value, tags, memory_type, actor FROM loom.memory FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}"
         " AND user_id = {uid:String}",
-        params={"org": org, "ns": NS, "key": key, "uid": user_id},
+        params={"org": org, "ns": namespace, "key": key, "uid": user_id},
     )
     assert row is not None, key
     return row
@@ -77,13 +80,26 @@ async def _state(org: str, key: str) -> Any:
     return (await key_states(org, NS, [key]))[key]
 
 
-async def _set_columns(org: str, key: str, **columns: Any) -> None:
+async def _set_columns(org: str, key: str, *, namespace: str = NS, **columns: Any) -> None:
     """A new version of the key's row with `columns` set, as a write carrying every other
     column forward does."""
     from server.memory.store import lifecycle
 
-    row = await _row(org, key)
-    assert await lifecycle.write_versions_by_ids(org, [row["id"]], lambda _: columns, namespace=NS)
+    row = await _row(org, key, namespace=namespace)
+    assert await lifecycle.write_versions_by_ids(
+        org, [row["id"]], lambda _: columns, namespace=namespace
+    )
+
+
+async def _anonymize(org: str, key: str, namespace: str = NS) -> None:
+    """The expiry sweep turns the key's row into its anonymized shell."""
+    from server.memory.app import expiry
+
+    await _set_columns(
+        org, key, namespace=namespace, expires_at=_second(-60), on_expire="anonymize"
+    )
+    swept = await expiry.run_pass(expiry.ExpiryConfig(org_filter=org, namespace_filter=namespace))
+    assert swept.anonymized == 1
 
 
 async def test_ordinal_moves_per_record_and_digests_follow_claims(org: str) -> None:
@@ -271,6 +287,96 @@ def _second(minutes: int) -> datetime:
     """A lapse time, to the second, `minutes` from now."""
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     return now + timedelta(minutes=minutes)
+
+
+async def test_a_scoped_row_is_live_as_the_upstream_rule_reads_it(org: str) -> None:
+    from server.core.datetimes import utc_now
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.api.models_crud import MemoryDeleteInput
+    from server.memory.app import upstream
+    from server.memory.app.handlers import handle_memory_delete
+    from server.memory.domain.upstream import alive
+    from server.memory.store import records
+
+    tag = uuid.uuid4().hex[:6]
+    names = ("live", "ended", "expired", "demoted", "deleted", "anonymized")
+    keys = {name: await _record(org, f"How the {name} rollout runs {tag}") for name in names}
+    # The sweep runs first, while no other row's expiry has passed: the expired row stays
+    # unswept, its expiry passed with no write.
+    await _anonymize(org, keys["anonymized"])
+    await _set_columns(org, keys["ended"], valid_to=_second(-60))
+    await _set_columns(org, keys["expired"], expires_at=_second(-60))
+    await _set_columns(org, keys["demoted"], expires_at=_second(-60), on_expire="demote")
+    await handle_memory_delete(
+        MemoryDeleteInput(org=org, namespace=NS, agent=AGENT, memory_key=keys["deleted"])
+    )
+    wanted = list(keys.values())
+    scoped = await records.decision_rows_in_scope(org, NS, wanted, scope=WHOLE_NAMESPACE)
+    read = await upstream.read_keys(org, NS, wanted, scope=WHOLE_NAMESPACE)
+    now = utc_now()
+    live: dict[str, bool] = {}
+    for name, key in keys.items():
+        (row,) = scoped[key]
+        (versions,) = upstream.key_rows(read, key).values()
+        assert row.live == alive(versions[-1], now), name
+        live[name] = row.live
+    assert live == {
+        "live": True,
+        "ended": False,
+        "expired": False,
+        "demoted": True,
+        "deleted": False,
+        "anonymized": False,
+    }
+
+
+async def test_namespace_hints_name_only_a_namespace_holding_a_live_decision(org: str) -> None:
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.app.decision_targets import namespace_hints
+    from server.memory.store import records
+
+    scenario = f"Which region serves writes {uuid.uuid4().hex[:6]}"
+    key = await _record(org, scenario)
+    for ns in ("hint-anonymized", "hint-expired", "hint-live"):
+        assert await _record(org, scenario, namespace=ns) == key
+    await _set_columns(org, key, namespace="hint-expired", expires_at=_second(-60))
+    await _anonymize(org, key, namespace="hint-anonymized")
+    # Each namespace still holds the decision's active record.
+    assert await records.namespaces_holding(org, key, limit=10) == [
+        NS,
+        "hint-anonymized",
+        "hint-expired",
+        "hint-live",
+    ]
+    assert await records.namespaces_holding(org, key, limit=2) == [NS, "hint-anonymized"]
+
+    async def reads(ns: str) -> bool:
+        return True
+
+    found = await namespace_hints(org, [key], home_ns=NS, may_read_ns=reads, scope=WHOLE_NAMESPACE)
+    assert found == {key: ("hint-live",)}
+
+
+async def test_reader_view_reads_a_decision_inside_the_readers_own_scope(org: str) -> None:
+    from server.identity.domain.read_scope import ReadFilters
+    from server.memory.app.decision_targets import ReaderView, reader_view
+
+    tag = uuid.uuid4().hex[:6]
+    mine = await _record(org, f"Which cache A builds with {tag}", user_id="A")
+    team = await _record(org, f"Which cache the team builds with {tag}")
+    refs = [(NS, mine), (NS, team)]
+    own_a = ReadFilters(scope="own_user", user_id="A", session_id=None)
+    seen = await reader_view(org, refs, scope=own_a)
+    row = await _row(org, mine, user_id="A")
+    assert (seen[(NS, mine)].readable, seen[(NS, mine)].scenario) == (
+        True,
+        f"Which cache A builds with {tag}",
+    )
+    assert (seen[(NS, mine)].stage, seen[(NS, mine)].writer) == ("decided", row["actor"])
+    # A team row lies outside a user's own scope, and A's row outside B's.
+    assert seen[(NS, team)] == ReaderView(False)
+    own_b = ReadFilters(scope="own_user", user_id="B", session_id=None)
+    assert await reader_view(org, refs, scope=own_b) == dict.fromkeys(refs, ReaderView(False))
 
 
 async def test_lapses_since_reads_a_passed_valid_to_with_no_write(org: str) -> None:

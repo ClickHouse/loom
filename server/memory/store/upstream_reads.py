@@ -306,7 +306,9 @@ _DECISION_RECORD_CHANGES_SQL = """
         LIMIT {limit:UInt32}
         """
 
-_LIVE_ROW = f"tombstoned_at IS NULL AND {served_status_sql(include_duplicates=True)}"
+# A row standing as the upstream rule reads one (`upstream.standing`): a duplicate is not,
+# so its lapse changes no key's state.
+_LIVE_ROW = f"tombstoned_at IS NULL AND {served_status_sql()}"
 
 # The decision keys of a namespace whose live rows lapse (expiry, stated end or
 # invalidation) after the cursor ({at}, {after}) and before {until}: each key once, at its

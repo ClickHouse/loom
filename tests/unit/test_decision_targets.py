@@ -26,6 +26,7 @@ NS = "team"
 D = "decision:" + "a" * 16
 D2 = "decision:" + "b" * 16
 D3 = "decision:" + "c" * 16
+D4 = "decision:" + "d" * 16
 PAYLOAD = {
     "category": "deploy",
     "scenario": "How releases roll out",
@@ -112,8 +113,8 @@ class Store:
                 out[k] = mine
         return out
 
-    async def namespaces_holding(self, org: str, key: str, **_: Any) -> list[str]:
-        return list(self.holders.get(key, []))
+    async def namespaces_holding(self, org: str, key: str, *, limit: int, **_: Any) -> list[str]:
+        return self.holders.get(key, [])[:limit]
 
     async def row_in_scope(self, org: str, namespace: str, *_: Any, **__: Any) -> bool:
         return namespace in self.viewer
@@ -184,6 +185,17 @@ async def test_a_postgres_head_counts_live_and_lagging(store: Store) -> None:
     found = await state()
     assert (found.exists, found.live, found.lagging) == (True, True, True)
     assert (found.last_user_id, found.team_live, found.departure) == ("u1", False, None)
+
+
+async def test_the_newest_lagging_head_names_the_last_user(store: Store) -> None:
+    # Two heads the history lacks: u2's is the newer, whatever the identities' order.
+    store.heads[NS] = {("a", "u1", "-", D): ("m1", 50), ("a", "u2", "-", D): ("m2", 90)}
+    assert (await state()).last_user_id == "u2"
+    # A head newer than the newest live row the history holds names its own user.
+    store.versions[NS] = [ver(D, "m3", 0, user="u3")]
+    store.heads[NS] = {("a", "u4", "-", D): ("m4", ver(D, "m3", 5).version)}
+    found = await state()
+    assert (found.live, found.lagging, found.last_user_id) == (True, True, "u4")
 
 
 async def test_team_row_and_last_user(store: Store) -> None:
@@ -302,6 +314,24 @@ async def test_reader_view_names_the_newest_writer_in_scope(store: Store) -> Non
     assert narrowed[(NS, D3)].writer == "human:carl"
 
 
+async def test_reader_view_names_the_newest_version_among_the_rows_in_scope(
+    store: Store,
+) -> None:
+    # The newest version is neither the first row nor the last one listed.
+    store.rows[NS] = {
+        D4: [
+            ScopedRow("-", "-", "human:alice", 2, True),
+            ScopedRow("B", "-", "human:carl", 7, True),
+            ScopedRow("A", "-", "human:bob", 5, True),
+        ]
+    }
+    store.active[NS] = [record(D4, PAYLOAD, user="A")]
+    whole = await dt.reader_view("o", [(NS, D4)], scope=WHOLE_NAMESPACE)
+    assert whole[(NS, D4)].writer == "human:carl"
+    own = await dt.reader_view("o", [(NS, D4)], scope=OWN_A)
+    assert own[(NS, D4)].writer == "human:bob"
+
+
 async def test_reader_view_withholds_text_whose_writer_is_out_of_scope(store: Store) -> None:
     store.rows[NS] = {D: [ScopedRow("A", "-", "human:a", 1, True)]}
     done = PAYLOAD | {"realized_outcome": "Shipped", "success": False}
@@ -381,12 +411,40 @@ async def test_resolve_refs_judges_the_writers_rows_inside_its_scope(store: Stor
     found = await dt.resolve_refs(
         "o", [(NS, D), (NS, D2), (NS, D3)], home_ns=NS, may_read_ns=reads, scope=OWN_A
     )
-    # B's live row is outside A's scope: A's own row at D left.
-    assert found[(NS, D)].code == "not_live"
+    # B's live row is outside A's scope: A's own row at D left. The key stays live, so its
+    # state has no departure and names no successor.
+    assert (found[(NS, D)].code, found[(NS, D)].successor) == ("not_live", "")
     assert found[(NS, D2)] == dt.Resolution("unknown")
     # A head the history does not hold yet is live for its writer.
     assert found[(NS, D3)].code == "linkable"
     assert found[(NS, D3)].state is not None and found[(NS, D3)].state.lagging
+
+
+async def test_resolve_refs_names_a_successor_only_inside_the_writers_scope(
+    store: Store,
+) -> None:
+    store.versions[NS] = [
+        ver(D, "mA", 0, user="A"),
+        ver(D, "mA", 5, user="A", status="superseded", superseded_by="mT"),
+        ver(D2, "mT", 5),
+    ]
+    store.ids = {"mT": D2}
+
+    async def reads(ns: str) -> bool:
+        return True
+
+    async def resolved(scope: ReadFilters) -> dt.Resolution:
+        found = await dt.resolve_refs("o", [(NS, D)], home_ns=NS, may_read_ns=reads, scope=scope)
+        return found[(NS, D)]
+
+    # The successor is a team row, outside A's scope.
+    withheld = await resolved(OWN_A)
+    assert (withheld.code, withheld.successor) == ("not_live", "")
+    assert withheld.state is not None and withheld.state.successor_key == D2
+    assert (await resolved(WHOLE_NAMESPACE)).successor == f"{NS}/{D2}"
+    # Once A holds a row of the successor, A is shown it too.
+    store.rows[NS] = {D2: [ScopedRow("A", "-", "human:a", 6, True)]}
+    assert (await resolved(OWN_A)).successor == f"{NS}/{D2}"
 
 
 async def test_unknown_bare_key_names_three_readable_namespaces(store: Store) -> None:
@@ -402,6 +460,20 @@ async def test_unknown_bare_key_names_three_readable_namespaces(store: Store) ->
     )
     assert found[(NS, D)] == dt.Resolution("unknown", elsewhere=("n2", "n3", "n4"))
     assert found[(NS, D2)] == dt.Resolution("unknown")
+
+
+async def test_a_hint_checks_its_candidates_past_the_home_namespace(store: Store) -> None:
+    held = [f"n{i:02}" for i in range(dt._HINT_CANDIDATES + 5)]
+    store.holders[D] = [NS, *held]
+    store.rows = {ns: {D: [ScopedRow("-", "-", "human:ann", 1, ns == held[-1])]} for ns in held}
+    store.rows[held[dt._HINT_CANDIDATES - 1]] = {D: [ScopedRow("-", "-", "human:ann", 1, True)]}
+
+    async def reads(ns: str) -> bool:
+        return True
+
+    found = await dt.namespace_hints("o", [D], home_ns=NS, may_read_ns=reads)
+    # The last candidate checked holds a live row; a holder past the candidates is never read.
+    assert found == {D: (held[dt._HINT_CANDIDATES - 1],)}
 
 
 async def test_namespace_hints_alone(store: Store) -> None:
