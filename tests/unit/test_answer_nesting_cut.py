@@ -4,6 +4,7 @@ and the handler's result is not changed. Any other answer is the dump it always 
 
 from __future__ import annotations
 
+import json
 import types
 import typing
 from typing import Annotated, Any, Union, get_args, get_origin
@@ -128,15 +129,17 @@ def test_an_answer_holding_a_value_too_deep_to_encode_is_served_cut(
 def test_an_answer_the_encoder_writes_is_its_dump_with_no_note(
     env: dict[str, Any], real: str
 ) -> None:
-    """Fails when an answer the encoder writes is cut, noted or dumped another way."""
+    """Fails when an answer the encoder writes is cut, noted or dumped another way: the
+    encoded text is compared, which holds the order of the keys and each number's type."""
     for value in ({"a": [1, {"b": "text"}]}, mixed(200)):
         answer = env["held"][real] = _answer(real, value)
         dumped = answer.model_dump(mode="json")
         degradations.begin()
-        assert arg_check.served(answer) == (answer, dumped)
+        served_answer, served_dump = arg_check.served(answer)
+        assert served_answer is answer and json.dumps(served_dump) == json.dumps(dumped)
         assert degradations.current() == []
         over_http = env["wired"].post(env["ops"][real], IDENT)
-        assert over_http.status_code == 200 and over_http.json() == dumped
+        assert over_http.status_code == 200 and json.dumps(over_http.json()) == json.dumps(dumped)
 
 
 @pytest.mark.parametrize("real", ["memory.get", "run.reliance"])
