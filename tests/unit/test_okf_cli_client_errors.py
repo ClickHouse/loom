@@ -12,7 +12,9 @@ from typing import Any
 import httpx
 import pytest
 
+from server.cli import _client as cli_client
 from server.cli import okf
+from tests.unit.cli_notes import DEGRADED_NOTE, IGNORED_NOTE, NOTED, in_calls
 from tests.unit.login_session import empty_home, refreshes, sign_in
 
 
@@ -60,6 +62,31 @@ async def test_a_json_object_comes_back() -> None:
         await c.close()
 
 
+async def test_a_200_answer_is_counted_into_the_run_and_a_refusal_is_not(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when the client of `export-okf` and `import-okf` does not count the notes of
+    an answered call into the open run, or counts a refusal's body: two 200 answers and
+    one 422 that carry the same keys are two calls."""
+    answers = iter(
+        [
+            httpx.Response(200, json={"status": "ok", **NOTED}),
+            httpx.Response(422, json={"detail": {"code": "VALIDATION_FAILED"}, **NOTED}),
+            httpx.Response(200, json=NOTED),
+        ]
+    )
+    c = _client(lambda req: next(answers))
+    try:
+        with cli_client.run_notes():
+            assert await c.post("memory.set", {}) == {"status": "ok", **NOTED}
+            with pytest.raises(RuntimeError):
+                await c.post("memory.set", {})
+            assert await c.post("memory.list", {}) == NOTED
+    finally:
+        await c.close()
+    assert capsys.readouterr().err == in_calls(DEGRADED_NOTE, 2) + in_calls(IGNORED_NOTE, 2)
+
+
 async def test_a_suite_refusal_is_counted_and_names_the_hash(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -87,7 +114,7 @@ async def test_a_suite_refusal_is_counted_and_names_the_hash(
         payload = {"memory_key": memory_key, "session_id": "-", "memory_type": "semantic"}
         return concept, {**payload, "tags": []}
 
-    args = argparse.Namespace(dry_run=False, verify=False, namespace="n", no_links=True)
+    args = argparse.Namespace(dry_run=False, verify=False, namespace="n", org="o", no_links=True)
     args.prune = False
     c = _client(_handler)
     try:
@@ -103,7 +130,7 @@ async def test_a_suite_refusal_is_counted_and_names_the_hash(
     assert f"content hash {sha} " in line
     # The capped line alone would not have carried it.
     assert sha not in str(refusal.message)[:200]
-    okf._print_import_summary(n, args, "o", 2, 0, 0, prune_skipped=False, waiting=[])
+    okf._print_import_summary(n, args, 2, 0, 0, prune_skipped=False, waiting=[])
     assert "1 failed (1 refused by a required suite)" in capsys.readouterr().out
 
 
@@ -144,18 +171,18 @@ async def test_a_write_over_an_accepted_fact_is_counted_apart(
         finally:
             await c.close()
 
-    args = argparse.Namespace(dry_run=False, verify=False, namespace="n", no_links=True)
+    args = argparse.Namespace(dry_run=False, verify=False, namespace="n", org="o", no_links=True)
     args.prune = False
     n = await _imported("fact", "coffee")
     assert (n["failed"], n["over_fact"], n["written"]) == (1, 1, 1)
     err = capsys.readouterr().err
     assert err == f"  ✗ ops/fact.md: memory.set → HTTP 409 KEY_HOLDS_FACT: {message}\n"
-    okf._print_import_summary(n, args, "o", 2, 0, 0, prune_skipped=False, waiting=[])
+    okf._print_import_summary(n, args, 2, 0, 0, prune_skipped=False, waiting=[])
     assert ", 1 failed (1 over an accepted fact) (" in capsys.readouterr().out
 
     n = await _imported("held", "fact", "coffee")
     assert (n["failed"], n["checks_required"], n["over_fact"], n["written"]) == (2, 1, 1, 1)
-    okf._print_import_summary(n, args, "o", 3, 0, 0, prune_skipped=False, waiting=[])
+    okf._print_import_summary(n, args, 3, 0, 0, prune_skipped=False, waiting=[])
     out = capsys.readouterr().out
     assert ", 2 failed (1 refused by a required suite, 1 over an accepted fact) (" in out
 

@@ -14,6 +14,7 @@ import pytest
 from server.cli import knowledge_source as cli
 from server.knowledge.api.ops_worker_setup import knowledge_source_worker_preview
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
+from tests.unit.cli_notes import NOTED, NOTES
 
 WORKER = "6f1c9a52-3d0e-4c1b-9a7e-2b8f4d5e6a10"
 DIGEST = "ab" * 32
@@ -494,3 +495,125 @@ def test_a_source_list_answer_without_a_status_still_exits_0(
     posted.answer = {"sources": []}
     assert _run(["list", *COMMON]) == 0
     assert json.loads(capsys.readouterr().out) == {"sources": []}
+
+
+ACCOUNT = [*PROFILE, "--connection-id", CONNECTION]
+PERSON = {
+    "worker_id": WORKER,
+    "profile_digest": DIGEST,
+    "authorization": "person",
+    "account_linked": False,
+    "connect_url": "/connect/wiki",
+}
+# Each command that words its answer, with an `ok` answer of its op.
+WORDED: list[tuple[list[str], dict[str, Any]]] = [
+    (["worker-resources", *COMMON, *ACCOUNT], {"items": [{"id": "doc-1", "title": "One"}]}),
+    (["worker-capabilities", *COMMON, *ACCOUNT], {"listing": "yes", "search": "no"}),
+    (["worker-disconnect", *COMMON, *PROFILE], {"credential": "deleted", "copies": "kept"}),
+    (["worker-connect", *COMMON], {"profiles": [PERSON]}),
+    (["live", *COMMON, "--name", "wiki", "--resource", "doc-1"], {"document": {"text": "body"}}),
+]
+WORDED_IDS = ["resources", "capabilities", "disconnect", "connect", "live"]
+
+
+def _twice(
+    posted: Server,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    answer: dict[str, Any],
+    code: int = 0,
+    made: Path | None = None,
+) -> tuple[Any, Any]:
+    """What `argv` prints for `answer` and for `answer` with the two keys of a note; the
+    file the first run made is removed before the second."""
+    posted.answer = answer
+    assert _run(argv) == code
+    plain = capsys.readouterr()
+    if made is not None:
+        made.unlink()
+    posted.answer = answer | NOTED
+    assert _run(argv) == code
+    return plain, capsys.readouterr()
+
+
+@pytest.mark.parametrize(("argv", "answer"), WORDED, ids=WORDED_IDS)
+def test_a_worker_command_that_words_its_answer_ends_with_the_notes(
+    posted: Server, capsys: pytest.CaptureFixture[str], argv: list[str], answer: dict[str, Any]
+) -> None:
+    """Fails when a worker command or a live read that prints its answer in words drops
+    the field the server did not apply or the part the answer is missing, prints either
+    ahead of its own lines, or prints another standard output for an answer with them."""
+    plain, noted = _twice(posted, capsys, argv, {"status": "ok", **answer})
+    assert plain.out and (noted.out, noted.err) == (plain.out, plain.err + NOTES)
+
+
+def test_a_disconnect_with_a_word_it_does_not_know_still_ends_with_the_notes(
+    posted: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the one line a disconnect prints for a `credential` word it does not
+    know, the answer as JSON, is taken for the `--json` form and the notes are dropped."""
+    posted.answer = {"status": "ok", "credential": "moved"} | NOTED
+    assert _run(["worker-disconnect", *COMMON, *PROFILE]) == 0
+    printed = capsys.readouterr()
+    assert printed.out == json.dumps(posted.answer, sort_keys=True) + "\n"
+    assert printed.err == NOTES
+
+
+def test_a_saved_preview_ends_with_the_notes(
+    tmp_path: Path, posted: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `worker-preview --save`, which prints a summary and keeps the answer in
+    its file, drops the notes after the summary or after the status of a preview that
+    was not saved."""
+    save = tmp_path / "saved.json"
+    argv = [*_source_argv("worker-preview", _selection(tmp_path)), "--save", str(save)]
+    plain, noted = _twice(posted, capsys, argv, PREVIEWED, made=save)
+    assert plain.out.splitlines()[-1] == f"saved: {save}"
+    assert (noted.out, noted.err) == (plain.out, NOTES)
+    # The file holds the answer whole, both keys included.
+    assert json.loads(save.read_text(encoding="utf-8")) == PREVIEWED | NOTED
+    save.unlink()
+    plain, noted = _twice(posted, capsys, argv, {"status": "stale"}, code=1)
+    assert plain.out == noted.out == "status: stale\n" and not save.exists()
+    assert noted.err == NOTES + "knowledge.source.worker_preview → stale\n"
+
+
+@pytest.mark.parametrize("command", ["worker-resources", "worker-capabilities", "live"])
+def test_the_json_form_of_a_worker_command_prints_the_answer_and_no_note(
+    posted: Server, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    """Fails when `--json`, whose standard output is the answer with both keys in it,
+    prints them as lines too."""
+    argv, answer = next(row for row in WORDED if row[0][0] == command)
+    posted.answer = {"status": "ok", **answer} | NOTED
+    assert _run([*argv, "--json"]) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == posted.answer and printed.err == ""
+
+
+def test_the_notes_come_before_the_line_of_a_status_that_is_not_ok(
+    posted: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a refusal answered as a 200 loses its notes, prints them after its
+    status line, or exits 0."""
+    for argv, _answer in WORDED:
+        posted.answer = {"status": "denied"} | NOTED
+        assert _run(argv) == 1
+        printed = capsys.readouterr()
+        op = "worker_accounts" if argv[0] == "worker-connect" else argv[0].replace("-", "_")
+        assert printed.err == NOTES + f"knowledge.source.{op} → denied\n", argv
+
+
+def test_a_preview_and_a_registration_print_the_answer_and_no_note(
+    tmp_path: Path, posted: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `worker-preview` without `--save` or `worker-register`, whose standard
+    output is the answer itself, also prints its two keys as lines."""
+    selection = _selection(tmp_path)
+    register = [*_source_argv("worker-register", selection), "--preview-file", _previewed(tmp_path)]
+    for argv in (_source_argv("worker-preview", selection), register):
+        posted.answer = PREVIEWED | NOTED | {"mirrored": True}
+        assert _run(argv) == 0
+        printed = capsys.readouterr()
+        assert json.loads(printed.out) == posted.answer
+        assert printed.err == "This answer holds text from a private source.\n"

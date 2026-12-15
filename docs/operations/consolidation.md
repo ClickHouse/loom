@@ -254,9 +254,9 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   their writer, and its identity decisions who made and who revoked each, under the
   mapped subject, and no one where the map drops it. Per-type settings, policies, the
   guide and identity decisions land with a created namespace only, from the bundle that
-  brings its content. The alias map, which the export leaves behind, is built again from
-  the names each written batch of memories carries, as their writes built it; the
-  one-time upgrade pass's entries do not move. Its grants land before its memories, so each write of
+  brings its content. The alias map and its blocking keys, which the export leaves
+  behind, are built again from the names each written batch of memories carries, as
+  their writes built them; the one-time upgrade pass's entries do not move. Its grants land before its memories, so each write of
   memories reads the namespace's keys again just before it: a key someone writes there
   while the run goes on stays theirs.
 - **Merged namespaces.** `merge` writes into an existing namespace through

@@ -144,11 +144,16 @@ async def test_a_review_revoked_while_searches_run_is_never_served_after_it(
     calls: list[tuple[float, set[str]]] = []  # when each call began, and the keys it served
 
     async def walk() -> None:
-        """One search and every later page of it."""
+        """One search and every later page of it. The tail is parked by an async insert,
+        so a page read inside the flush window answers `page_expired` and is read again."""
         page = ""
         for _ in range(len(keys)):
-            began = loop.time()
-            out = await space.search(top_k=2, paging=True, **({"page": page} if page else {}))
+            for _ in range(50):
+                began = loop.time()
+                out = await space.search(top_k=2, paging=True, **({"page": page} if page else {}))
+                if not page or out.get("abstain_code") != "page_expired":
+                    break
+                await asyncio.sleep(0.1)
             calls.append((began, {h["memory_key"] for h in out["results"]}))
             page = out.get("next_page") or ""
             if not page:

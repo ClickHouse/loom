@@ -117,7 +117,7 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 | `unchecked` | `int` | Entries past bulk_conflict_check_max_entries, written without a check. |
 | `retyped` | `list[str]` | Entries declared procedural whose value is not a procedure body, stored as semantic tagged retyped_from:procedural. |
 | `identity_duplicates` | `dict[str, str]` | Entries not written because a live row in the same identity already carries the same content: entry key -> the keeper's key. |
-| `stage_ms` | `dict[str, float]` | Wall time per phase of the write (existing_lookup, entity_resolution, prepare, embed, verdicts, insert, value_updates, projections, total) — Diagnostic; readers tolerate unknown keys. |
+| `stage_ms` | `dict[str, float]` | Wall time per phase of the write (existing_lookup, prepare, embed, verdicts, insert, value_updates, projections, total) — Diagnostic; readers tolerate unknown keys. |
 
 ## `memory.apply`
 
@@ -483,7 +483,7 @@ Insert many memory entries in one batched CH insert.
 | `unchecked` | `int` | Entries past bulk_conflict_check_max_entries, written without a check. |
 | `retyped` | `list[str]` | Entries declared procedural whose value is not a procedure body, stored as semantic tagged retyped_from:procedural. |
 | `identity_duplicates` | `dict[str, str]` | Entries not written because a live row in the same identity already carries the same content: entry key -> the keeper's key. |
-| `stage_ms` | `dict[str, float]` | Wall time per phase of the write (existing_lookup, entity_resolution, prepare, embed, verdicts, insert, value_updates, projections, total) — Diagnostic; readers tolerate unknown keys. |
+| `stage_ms` | `dict[str, float]` | Wall time per phase of the write (existing_lookup, prepare, embed, verdicts, insert, value_updates, projections, total) — Diagnostic; readers tolerate unknown keys. |
 
 ## `memory.changes`
 
@@ -1337,6 +1337,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `conflicted` | `int \| None` | Live conflicted rows in the caller's read scope, restatements of a replaced value included: the count the session primer's conflicts line and the Review queue badge read, cached per read scope for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. |
 | `store_writes` | `MemoryHealthStoreWrites \| None` | Where the coding agents saved, over the sessions closed in the last `silent_after_days` days (from 00:00 UTC): null with no counted session, with `events_only`, or when the totals could not be read. |
 | `user_corrections` | `UserCorrectionRate \| None` | The weekly user-correction rate over `correction_weeks`. |
+| `identity` | `MemoryHealthIdentity \| None` | The one-time identity pass in this namespace. |
 
 ## `memory.history`
 

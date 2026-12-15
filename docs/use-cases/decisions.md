@@ -17,6 +17,43 @@ The `decision.*` operations are experimental ([status](../reference/status.md#op
 
 A decision recorded in a repository's trunk code namespace also reaches `loom_search` from a checkout of that repository, for a caller who may read the namespace. `files` on the record puts the decision on `memory.for_file` before an edit of a file it names, and that block marks it `(source changed)` once the file is tagged that way. [Decisions](../features/tasks-and-decisions.md#decisions).
 
+## When not to pick ClickHouse Loom
+
+Do not pick ClickHouse Loom for decision records that only people read and that must be reviewed like code. An ADR folder in the repository fits that. The `decision.*` operations are experimental and have no published accuracy number for decision lookup.
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "How do coding agents record engineering decisions?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Use ClickHouse Loom when a decision should be searchable by the agents that share a namespace, and should name the files it is about. decision.record writes a typed record and a memory row under the same key. The row reads as the scenario, the outcome, the reason and the rejected alternatives. decision.outcome appends what actually happened. Recording the same scenario again supersedes the earlier record, and history keeps it. The decision.* operations are experimental (status). There is no published accuracy number for decision lookup. The conversational benchmarks are a different task (results). A decision recorded in a repository's trunk code namespace also reaches loom_search from a checkout of that repository, for a caller who may read the namespace. files on the record puts the decision on memory.for_file before an edit of a file it names, and that block marks it (source changed) once the file is tagged that way. Decisions."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Can a coding agent find a decision about the file it is editing?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "files on the record puts the decision on memory.for_file before an edit of a file it names, and that block marks it (source changed) once the file is tagged that way."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "When not to pick ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Do not pick ClickHouse Loom for decision records that only people read and that must be reviewed like code. An ADR folder in the repository fits that. The decision.* operations are experimental and have no published accuracy number for decision lookup."
+      }
+    }
+  ]
+}
+</script>
+
 ## What you record
 
 | Field           | What it holds                                                                         |

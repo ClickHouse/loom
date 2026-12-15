@@ -3399,10 +3399,7 @@ export function AccessTab({
   // The branches a "Retire every branch" retires: this one and the others the caller
   // maintains through this token, each one the page can retire.
   const retirable = siblings.filter(
-    (b) =>
-      selfService &&
-      !maintainsOutOfScope(b) &&
-      (b.namespace === id.namespace || b.my_role === "admin"),
+    (b) => selfService && !maintainsOutOfScope(b) && (b.namespace === id.namespace || b.my_role === "admin"),
   );
   // A configured index where the page manages no repository is the deployment's alone.
   const retiresThis = !!repoRow && selfService;

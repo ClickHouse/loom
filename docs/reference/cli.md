@@ -51,7 +51,22 @@ Commands fall into two kinds:
     that server answers 401. A stored session that cannot give a token ends the command
     (exit 1): no saved token stands in for it. The session is read through the Python SDK
     (`pip install clickhouse-loom`); without it these commands resolve in the hooks' order
-    and refuse `--profile`.
+    and refuse `--profile`. `memory-search` and the `knowledge source`,
+    `knowledge vector-search`, `knowledge schema-checks` and `knowledge query-history`
+    commands print after their text, on standard error,
+    `not applied by the server: <field>, ...` for a field the server served the call without
+    and one `degraded: <entry>` line for each part the answer is missing; with `--json` the
+    answer printed holds both, and `knowledge source search --json`, which prints the `live`
+    section alone, prints the lines too. `ingest-transcript`, `import-native-memory`,
+    `export-okf`, `import-okf` and `reextract`, and `import-recall` and `import-brain` with
+    `--base-url`, send many calls and print counts, so each prints, on standard error
+    after its own output, one line for each distinct note its answers carried and the
+    number of calls that carried it,
+    `not applied by the server: <field>, ... (in <n> calls)` or
+    `degraded: <entry> (in <n> calls)`, the highest number of calls first and then by text,
+    at most 20 lines and then `and <n> more distinct notes not shown`;
+    `dry run: nothing was written; re-run with --apply to write`, where a dry run ends with
+    it, follows them.
 
   For an agent (`LOOM_CLIENT_ID` with a workload token) they use only `--token` or
   `LOOM_API_KEY`, never a saved token or a `loom login` session, and refuse (exit 2) without
@@ -74,6 +89,21 @@ any operation or route with that session (`--run-id` labels an op call with a
 id on stderr as `request-id: <id>` and leaves stdout as it is), and `loom token create|list|revoke`
 makes, lists and revokes your own tokens for CI and agents. See
 [use Loom without the dashboard](../guides/without-the-dashboard.md).
+
+Identity decisions have no verb of their own: `loom call` reaches
+[`entity.decide`](operations/entity.md#entitydecide) and
+[`entity.history`](operations/entity.md#entityhistory). A decision is previewed first: the
+dry run, the default, takes no reason and writes nothing; the commit sends the reason and
+`dry_run:=false`. Every example names `--namespace`, since without it `loom call` uses the
+token's first namespace, and sends a value that is not text as JSON with `:=`.
+
+```bash
+loom call entity.decide --namespace NS decision=same entity=billing-svc other=payments-ledger keep=other
+loom call entity.decide --namespace NS decision=same entity=billing-svc other=payments-ledger \
+  keep=other reason="the service was renamed" dry_run:=false
+loom call entity.decide --namespace NS decision=revoke decision_id=ID reason="joined by mistake" dry_run:=false
+loom call entity.history --namespace NS entity=billing-svc decided_by=person
+```
 
 ## Conventions
 
@@ -301,10 +331,10 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge source check` | Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written (knowledge.source.check). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
 | `loom knowledge source add` | Register a source from links or items, probed with the credential before anything is stored; a source added with a credential file is read by every reader of the namespace (knowledge.source.add). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--kind`, `--link`, `--item-json`, `--include`, `--credential-file`, `--dry-run`, `--no-mining`, `--backfill-days`, `--members-notified` |
 | `loom knowledge source update` | Add and remove a source's items, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; or pause or resume a worker source… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--link`, `--item-json`, `--include`, `--remove-link`, `--remove-item-json`, `--mining`, `--no-mining`, `--pause`, `--resume`, `--members-notified` |
-| `loom knowledge source sync-now` | Record a request to sync a source and print when its turn starts; nothing is fetched on the request (knowledge.source.sync_now). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--full`, `--accept-absent` |
+| `loom knowledge source sync-now` | Record a request to sync a source and print when its sync pass starts; nothing is fetched on the request (knowledge.source.sync_now). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--full`, `--accept-absent` |
 | `loom knowledge source assign` | Assign a source to a worker subject, or change that assignment; every reader of the namespace reads the copies (knowledge.source.worker_assign, experimental). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--worker-subject`, `--reader`, `--ref`, `--generation`, `--profile-digest`, `--selection`, `--item`, `--changed-since`, `--max-documents`, `--paused`, `--dry-run` |
 | `loom knowledge source remove` | Retire a source: its row goes inactive and its credential is cleared. | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--confirm`, `--delete-documents` |
-| `loom knowledge source exclude` | Keep documents of this source out of search: each copy is retired, and the source's turns store the document no more. --id is a document's address, its source_uri as `loom knowledge source inspect`… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--id`, `--remove` |
+| `loom knowledge source exclude` | Keep documents of this source out of search: each copy is retired, and the source's sync passes store the document no more. --id is a document's address, its source_uri as… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--id`, `--remove` |
 | `loom knowledge source push` | Read, start, confirm and end the change notifications a source's provider sends; the source keeps polling beside them. |  |
 | `loom knowledge source push status` | Print a source's notification setup: its status, its callback address, its generation, its channels' expiry and the last notification that started a sync (knowledge.source.push_status). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json`, `--reveal-challenge` |
 | `loom knowledge source push enable` | Start a new notification setup for a gdrive, notion or linear source and print its status, the address to give the provider and the next step (knowledge.source.push_configure). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
@@ -362,6 +392,8 @@ python scripts/codegen/docs_reference.py
 | `loom signing-key list` | List the keys. |  |
 | `loom provider-lock` | The provider configuration lock. |  |
 | `loom provider-lock clear` | Free the provider configuration lock of a holder whose process stopped (refused while it renews, heartbeats or has a query running). | `--holder` |
+| `loom deliveries` | Memory deliveries in Postgres mode. |  |
+| `loom deliveries release` | Make parked deliveries due again with their attempts at 0, once what refused them is fixed. | `--org`, `--namespace`, `--apply`, `--dry-run` |
 | `loom export-analytics` | Write one UTC day of usage and a namespace snapshot to S3 as Parquet, names hashed under LOOM_ANALYTICS_EXPORT_NAME_KEY. | `--bucket`, `--prefix`, `--day`, `--role-arn`, `--region`, `--expected-bucket-owner` |
 | `loom sql-access` | Make, rescope or drop a ClickHouse user that reads a tenant's memory, conversations, request ledger and runs through the sql_v1_* views. |  |
 | `loom sql-access grant` | Make the user read exactly this scope through the views named, creating it (and printing its password once) when there is none. | `--user`, `--org`, `--namespaces`, `--all`, `--views`, `--rotate` |
@@ -475,6 +507,7 @@ python scripts/codegen/docs_reference.py
 | `loom corrections` | List a namespace's corrections, read one, cancel an open one, and accept or reject a change plan (`loom corrections --help`). |  |
 | `loom reports` | List a namespace's reports on memories and documents, read, file and settle one (`loom reports --help`; `loom report` prints a bug report about Loom itself). |  |
 | `loom worklist` | Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`). |  |
+| `loom holds` | Place, change, list, read and release a namespace's legal holds, with what each covers and what a release lets run (`loom holds --help`). |  |
 | `loom memory` | Preview one change over a set of memories and apply a plan file; preview the merges of an agent's near-duplicates and merge the clusters named by hash; make a memory kept for one session, branch or… |  |
 | `loom namespace` | List the namespaces you reach, show and set a namespace's settings, list and apply its tune drafts, and take a namespace up (`loom namespace --help`). |  |
 | `loom instructions` | Render one instruction file into the files other coding agents read, and check the copies for drift (`loom instructions --help`). |  |

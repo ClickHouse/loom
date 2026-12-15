@@ -550,11 +550,10 @@ async def deleted(cell_name: str, presented: str, name: str) -> dict[str, Any]:
     """The calling cell's post that it erased org `name`, placed on it: in one transaction
     under the name lock and the cell row's lock, a `deleting` row becomes `deleted`, loses
     its display name, request hash and owner claim, frees its slot of the cell's placement
-    limit (`placed`) and loses its rows of the email-to-org index, with an `org_deleted`
-    audit row. A row already deleted
-    answers as it is and changes no count, so a resend or a re-run's post is harmless; any
-    other state answers 409 `PRECONDITION_FAILED`. The placement stays, so the name is
-    retired."""
+    limit (`placed`) and loses its rows of the email-to-org index and its verified mail
+    domains, with an `org_deleted` audit row. A row already deleted answers as it is and
+    changes no count, so a resend or a re-run's post is harmless; any other state answers
+    409 `PRECONDITION_FAILED`. The placement stays, so the name is retired."""
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [name])
         await calling_cell(conn, cell_name, presented, lock=True)
@@ -580,8 +579,10 @@ async def deleted(cell_name: str, presented: str, name: str) -> dict[str, Any]:
         await conn.execute(
             "UPDATE loom_router.cells SET placed = placed - 1 WHERE cell = $1", cell_name
         )
-        # Nothing of the org's people stays in the email-to-org index.
+        # Nothing of the org's people stays in the email-to-org index, and its domains are
+        # free for another org to verify.
         await conn.execute("DELETE FROM loom_router.identity_orgs WHERE org = $1", name)
+        await conn.execute("DELETE FROM loom_router.org_domains WHERE org = $1", name)
         await _audit(conn, f"cell:{cell_name}", "org_deleted", {"org": name})
         return answer(await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name))
 

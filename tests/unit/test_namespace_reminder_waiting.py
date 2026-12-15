@@ -26,6 +26,7 @@ from server.core.errors import OverloadedError
 from server.knowledge.api.models_schema_checks import SchemaCheckListInput
 from server.knowledge.app import copy_freshness, marks_read, schema_checks
 from server.knowledge.app.report_counts import OpenReportCounts
+from server.knowledge.domain.drafts import OpenCounts
 from server.knowledge.store.sources import AssignedStamp
 from server.memory.app import finding_counts
 from server.memory.app import reminders as app
@@ -59,6 +60,7 @@ ZEROS = {
     "schema_checks_failing": 0,
     "stale_sections": 0,
     "stale_sections_oldest_days": 0,
+    "document_drafts_pending": 0,
 }
 # What a draft row holds beside its status: none of it may reach a task.
 TERM, DRAFT_KEY = "net revenue retention", "definition/net-revenue-retention"
@@ -94,6 +96,8 @@ class Counted:
     sources: dict[str, list[tuple[str, timedelta]]] = field(default_factory=dict)
     # The open marks of a namespace's documents: (count, the oldest alarm, None for none).
     stale: dict[str, tuple[int, datetime | None]] = field(default_factory=dict)
+    # The agents' document drafts waiting in a namespace: (count, the oldest's time).
+    document_drafts: dict[str, tuple[int, datetime]] = field(default_factory=dict)
 
     def _read(self, read: str, org: str, namespace: str) -> None:
         assert org == ORG
@@ -136,6 +140,14 @@ class Counted:
     async def open_summary(self, org: str, namespace: str) -> tuple[int, datetime | None]:
         self._read("stale", org, namespace)
         return self.stale.get(namespace, (0, None))
+
+    async def drafts_waiting(
+        self, org: str, namespaces: list[str], **_: Any
+    ) -> dict[str, OpenCounts]:
+        (namespace,) = namespaces
+        self._read("document_drafts", org, namespace)
+        held = self.document_drafts.get(namespace)
+        return {namespace: OpenCounts(held[0], 0, held[1])} if held else {}
 
     async def deployment_on(self, org: str = "", namespace: str = "") -> bool:
         return self.worker_on
@@ -210,6 +222,7 @@ def counted(land: Field, monkeypatch: pytest.MonkeyPatch) -> Iterator[Counted]: 
     monkeypatch.setattr(app, "open_report_counts", held.open_report_counts)
     monkeypatch.setattr(app.learnings, "quality_by_namespace", held.quality_by_namespace)
     monkeypatch.setattr(marks_read.document_marks, "open_summary", held.open_summary)
+    monkeypatch.setattr(app.draft_reads.store, "open_counts", held.drafts_waiting)
     monkeypatch.setattr(finding_counts.curator_gates, "deployment_on", held.deployment_on)
     monkeypatch.setattr(finding_counts.curator_gates, "mode_on", held.mode_on)
     monkeypatch.setattr(finding_counts.store, "stored_days", held.stored_days)
@@ -353,6 +366,7 @@ async def test_a_restricted_namespace_reads_the_counts_after_the_audit_row(
     assert reads[:2] == ["audit:vault", "attention:vault"]
     assert sorted(reads[2:]) == [
         "checks:vault",
+        "document_drafts:vault",
         "drafts:vault",
         "proposals:vault",
         "reports:vault",
@@ -403,7 +417,7 @@ def test_the_objective_names_each_count_above_zero() -> None:
     assert rules.objective("team", {"due": 1}, 0, today) == (
         "Waiting in team: 1 due soon, 2 pending proposals, 1 draft to review."
     )
-    counted = set(ZEROS) | {"audit_critical", "validate_errors"}
+    counted = set(ZEROS) | {"audit_critical", "validate_errors", "document_drafts_oldest_days"}
     assert set(rules.WAITING_WORDS) | set(rules.OLDEST.values()) == counted
 
 
@@ -554,7 +568,7 @@ async def test_the_counts_equal_the_reports_own_summary_numbers(counted: Counted
     validate = validate_answer(counts={"orphan_vectors": 2, "divergent_status": 3, "aged": 0})
     assert (audit.criticals, validate.errors) == (2, 5)
     counted.worker_on = True
-    counted.findings["team"] = _folded(finding_counts.fold(audit, validate, None))
+    counted.findings["team"] = _folded(finding_counts.fold(audit, validate, None, None))
     found = await app.waiting(ORG, "team", NOW)
     assert found["audit_critical"] == audit.criticals
     assert found["validate_errors"] == validate.errors
@@ -833,6 +847,30 @@ async def test_stale_sections_counted_with_oldest_days(counted: Counted) -> None
         "stale_sections_oldest_days": 5,
     }
     assert await app.waiting(ORG, "quiet", NOW) == {**ZEROS, "stale_sections": 2}
+
+
+async def test_document_drafts_pending_posts_with_the_oldest_age(counted: Counted) -> None:
+    """Fails when the agents' document drafts waiting for a person are not counted, one
+    alone does not post, their oldest's whole days are read off another clock than the
+    pass's, or the objective does not word them with that age."""
+    counted.document_drafts["team"] = (2, NOW - timedelta(days=3, hours=23))
+    counted.document_drafts["fresh"] = (1, NOW - timedelta(hours=5))
+    waiting = await app.waiting(ORG, "team", NOW)
+    assert waiting == {
+        **ZEROS,
+        "document_drafts_pending": 2,
+        "document_drafts_oldest_days": 3,
+    }
+    assert rules.anything_waits({}, 0, waiting)
+    assert rules.objective("team", {}, 0, waiting) == (
+        "Waiting in team: 2 document drafts to review (oldest 3 days)."
+    )
+    # Under a day old: no age key, and the count alone posts.
+    fresh = await app.waiting(ORG, "fresh", NOW)
+    assert fresh == {**ZEROS, "document_drafts_pending": 1}
+    assert rules.anything_waits({}, 0, fresh)
+    assert rules.objective("team", {}, 0, fresh) == ("Waiting in team: 1 document draft to review.")
+    assert await app.waiting(ORG, "quiet", NOW) == ZEROS
 
 
 async def test_oldest_mark_of_14_days_triggers(counted: Counted) -> None:

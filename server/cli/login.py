@@ -38,6 +38,8 @@ SDK_COMMANDS = {
     "one (`loom reports --help`; `loom report` prints a bug report about Loom itself).",
     "worklist": "Print what waits for a person's decision in a namespace, by kind, and one "
     "kind's rows (`loom worklist --help`).",
+    "holds": "Place, change, list, read and release a namespace's legal holds, with what each "
+    "covers and what a release lets run (`loom holds --help`).",
     "memory": "Preview one change over a set of memories and apply a plan file; preview the "
     "merges of an agent's near-duplicates and merge the clusters named by hash; make a "
     "memory kept for one session, branch or person apply everywhere; list, dismiss and "

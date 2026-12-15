@@ -74,7 +74,7 @@ def world(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(slack_sources, "utc_now", lambda: T0)
     now = [T0 + timedelta(days=1)]
     monkeypatch.setattr(source_sync_slack, "utc_now", lambda: now[0])
-    monkeypatch.setattr(slack_sources, "_CONFIG_LOST", set())
+    slack_sources._CONFIG_LOST.clear()  # each test logs a lost config once
     fleet: dict[str, Any] = {"ready": True, "asked": []}
 
     async def _fleet_at(ch: Any, migration: int) -> bool:

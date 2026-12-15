@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // SessionProtectionState is the state a SessionProtectionStore reads.
@@ -61,10 +62,13 @@ func WithAutomaticCapture(ctx context.Context) context.Context {
 	return context.WithValue(ctx, automaticCaptureContextKey{}, true)
 }
 
-// The limits of one answer's walk: the nodes visited and the bytes of text blocks read.
+// The limits of one answer's walk: the nodes visited, the bytes of text blocks read,
+// and the arrays and objects one answer or text block object may hold inside one
+// another.
 const (
 	sessionWalkNodes     = 10000
 	sessionWalkTextBytes = 4 << 20
+	sessionWalkDepth     = 512
 )
 
 // sessionWalkPadding is what a text block may carry around the object it holds: Unicode
@@ -132,8 +136,9 @@ func (c *clientTransport) automaticAllowed(ctx context.Context, op string) error
 
 // observe checks one answer for the mirrored mark before any of its bytes reach the
 // caller. A marked answer is released only after the store confirms the protected
-// state. An answer that cannot be checked (a read failure, a body that is not one JSON
-// object, a mark that is not a Boolean) marks the store and is withheld.
+// state. An answer that cannot be checked (a read failure, a body that is not UTF-8,
+// is not one JSON object or nests more than sessionWalkDepth arrays and objects inside
+// one another, a mark that is not a Boolean) marks the store and is withheld.
 func (c *clientTransport) observe(op string, raw []byte, readErr error, status int) error {
 	if c.protection == nil {
 		return nil
@@ -169,8 +174,12 @@ func (c *clientTransport) observe(op string, raw []byte, readErr error, status i
 }
 
 // decodeJSON decodes exactly one JSON value. Numbers stay text, so one of any size
-// decodes; anything after the value is an error.
+// decodes; bytes that are not UTF-8, anything after the value, and a value that nests
+// more than sessionWalkDepth arrays and objects inside one another are errors.
 func decodeJSON(raw []byte) (any, error) {
+	if !utf8.Valid(raw) {
+		return nil, errors.New("not UTF-8")
+	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	var value any
@@ -179,6 +188,28 @@ func decodeJSON(raw []byte) (any, error) {
 	}
 	if _, err := decoder.Token(); err != io.EOF {
 		return nil, errors.New("more than one JSON value")
+	}
+	// The nodes of one level, replaced by their children: no recursion over the value.
+	level := []any{value}
+	for depth := 0; depth < sessionWalkDepth && len(level) > 0; depth++ {
+		var next []any
+		for _, node := range level {
+			switch container := node.(type) {
+			case map[string]any:
+				for _, child := range container {
+					next = append(next, child)
+				}
+			case []any:
+				next = append(next, container...)
+			}
+		}
+		level = next
+	}
+	for _, node := range level {
+		switch node.(type) {
+		case map[string]any, []any:
+			return nil, errors.New("nested too deep")
+		}
 	}
 	return value, nil
 }

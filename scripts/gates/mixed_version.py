@@ -60,6 +60,9 @@ Then it writes from each build and reads from the other, and checks:
 - a request field only the newer build knows (`live_sources` on
   `knowledge.search`) is answered by a build that knows it and named in
   `ignored_args` by one that does not, and neither refuses the request;
+- a `knowledge.search` with `glossary` is answered with a `glossary` block by a
+  build that knows the field and named in `ignored_args` by one that does not, and
+  neither refuses the request;
 - a lexical `knowledge.search` with `order: "recent"` over one document is
   answered with that document as one unscored hit by a build that knows the
   field and named in `ignored_args` by one that does not, and neither refuses
@@ -536,6 +539,7 @@ class Scenario:
             self.verdict_survives(a, b)
         self.unknown_column_survives(ids)
         self.live_selection_across()
+        self.glossary_across()
         self.search_by_date_across()
         self.search_cursor_across()
         self.guarded_writes_across()
@@ -1370,6 +1374,30 @@ class Scenario:
                 f"{label} answers a live selection or names it in ignored_args",
             )
 
+    def glossary_across(self) -> None:
+        """A `knowledge.search` with `glossary`: a build that knows the field answers a
+        `glossary` block saying what it did, a build that does not names both fields in
+        `ignored_args`. Neither refuses, and neither stays silent."""
+        body = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "query": "mixed-version glossary",
+            "glossary": True,
+            "glossary_namespaces": [self.ident["namespace"]],
+        }
+        for label in self.builds:
+            try:
+                out = self.call(label, "knowledge.search", body)
+            except AssertionError as e:
+                print(f"  {e}")
+                out = {}
+            answered = bool((out.get("glossary") or {}).get("status"))
+            ignored = {"glossary", "glossary_namespaces"} <= set(out.get("ignored_args") or [])
+            self.check(
+                answered or ignored,
+                f"{label} answers a glossary block or names both glossary fields in ignored_args",
+            )
+
     def search_by_date_across(self) -> None:
         """A lexical `knowledge.search` with `order: "recent"` over one document N wrote:
         a build that knows the field answers the document as one unscored hit, a build
@@ -1529,7 +1557,7 @@ class Scenario:
         N's `decision.record` and `decision.outcome` add the optional provenance fields to
         that schema, never a second schema of the name, and N-1 records into it after
         them. What N reads of its decision after N-1 records an outcome on it is printed,
-        not checked: a base build that knows the fields keeps them (rule 286)."""
+        not checked: a base build that knows the fields keeps them (rule 287)."""
         scope = {"org": self.org, "namespace": "mixed-decisions"}
         token = mint(self.org, scope["namespace"])
         decision = {

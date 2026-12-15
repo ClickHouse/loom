@@ -37,7 +37,6 @@ from server.memory.app.projection_errors import (
     LANDED_ENTRIES,
     LANDED_RESULTS,
     TRIPLES_ARRIVED_AT,
-    TRIPLES_ENTITY_MAP,
     TRIPLES_INSERTED_AT,
     TRIPLES_REPAIR,
     TRIPLES_REPAIRS,
@@ -944,15 +943,6 @@ def _recorded_repairs(payload: dict[str, Any]) -> list[IntervalRepair]:
     ]
 
 
-def _recorded_entity_map(payload: dict[str, Any]) -> dict[str, str] | None:
-    """What the failed write resolved its names to. None for a failure recorded
-    before the payload carried it: the replay resolves the names again."""
-    names = payload.get(TRIPLES_ENTITY_MAP)
-    if not isinstance(names, dict):
-        return None
-    return {str(k): str(v) for k, v in names.items()}
-
-
 @asynccontextmanager
 async def _recording_restated_repair(
     failure: ProjectionFailureRow, *, ch: Any
@@ -1310,7 +1300,6 @@ async def _replay_triples(
             arrived_at=parse_iso_dt(failure.payload.get(TRIPLES_ARRIVED_AT) or ""),
             inserted_at=parse_iso_dt(failure.payload.get(TRIPLES_INSERTED_AT) or ""),
             repaired=_recorded_repairs(failure.payload),
-            entity_map=_recorded_entity_map(failure.payload),
         )
     except TriplesRepairFailed as e:
         # The closes this replay made ride the failure, for the next to finish.

@@ -13,6 +13,8 @@
   loom docs enable --repo widgets
   loom docs recheck-hidden --namespace team --apply
   loom docs check --changed
+  loom docs drafts
+  loom docs publish --row 1
 
 Every command acts in `--namespace` (default: the first namespace of your token, as
 `loom call` reads it). `--repo` names a repository by its code namespace, owner/name,
@@ -21,6 +23,10 @@ host/owner/name, remote URL or id. A document is its source_uri, its
 repository; with neither `--namespace` nor `--repo`, a file of the current checkout is
 that repository's document when the checkout's origin is a repository this server
 indexes.
+
+What the server did not apply or could not read is printed on standard error after the
+output; with `--json`, only when standard output does not hold the answer, which carries
+both.
 
 Exit 0 when the command did what was asked, 1 for a negative answer (nothing to print, no
 passage, a declined prompt, a section not confirmed), 2 when it could not run: a usage
@@ -37,7 +43,6 @@ import hashlib
 import json
 import posixpath
 import re
-import shlex
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, TextIO
@@ -171,17 +176,81 @@ CLI_TEXT: Mapping[str, str] = {
     ),
     "cli.confirm_prompt": "{location} is {why}; confirm it as you? [y/N] ",
     "cli.confirm_why.protected": "protected",
+    "cli.confirm_why.agent_drafts": "under Agent drafts",
     "cli.confirm_commit_list": (
         "{n} sections where {c} {what}; each is confirmed with its own seen commit:"
     ),
     "cli.confirm_commit_what.moved": "moved the code",
     "cli.confirm_commit_what.body": "changed only bodies",
     "cli.confirm_commit_what.returned": "changed code that is now back as the text describes it",
+    "cli.stale_draft": "draft waiting ({author}, {age}): {cmd}",
+    "cli.diff_needs_uri": "loom docs {cmd}: name the document with --uri",
+    # The review of agents' document drafts and the rules that hold them.
+    "cli.review.draft_row": (
+        '[{n}] {uri}  {id} by {author}, {age}, base revision {base}, {size}: "{note}"'
+    ),
+    "cli.review.none": "no document draft waits for review",
+    "cli.review.decided_header": "Outdated or decided in the last 30 days:",
+    "cli.review.decided_row": "{id} {uri}: {state}{by}{note}",
+    "cli.review.usage": "loom docs {cmd}: name a draft id or --row <n>",
+    "cli.review.row_missing": (
+        "loom docs {cmd}: no row {n} in a drafts listing from this server and org; run loom "
+        "docs drafts first"
+    ),
+    "cli.review.no_draft": (
+        "loom docs {cmd}: {id}: no such draft of {address}, or you cannot read it"
+    ),
+    "cli.review.id_ambiguous": (
+        "loom docs {cmd}: {id} starts more than one draft id of {address}; give the whole id"
+    ),
+    "cli.review.not_open": (
+        "loom docs {cmd}: draft {id} is {state}; only an open draft is published"
+    ),
+    "cli.review.change_note": "Change note: {note}",
+    "cli.review.authors": "{draft} against {published}",
+    "cli.review.base": "Builds on revision {base}; written {age} ago",
+    "cli.review.state": "This draft is {state}: {note}",
+    "cli.review.clears": "Publishing clears:",
+    "cli.review.after_draft": "Opened after this draft; publishing does not address it:",
+    "cli.review.mark": "  {section}",
+    "cli.review.outdates": "Publishing outdates the open drafts {drafts}",
+    "cli.review.synced": "{source} syncs this document: its next sync replaces what you publish",
+    "cli.review.stat": "{plus} added, {minus} removed",
+    "cli.review.publish_prompt": "Publish draft {id} of {uri} as revision {revision}? [y/N] ",
+    "cli.review.reject_prompt": "Reject draft {id} of {uri}? [y/N] ",
+    "cli.review.published": "published draft {id} of {uri} as revision {revision}",
+    "cli.review.rejected": "rejected draft {id} of {uri}",
+    "cli.review.protect_usage": "loom docs {cmd}: name a document or --prefix <prefix>, not both",
+    "cli.review.namespace_unknown": "loom docs {cmd}: {namespace}: no such namespace or collection",
+    "cli.review.prefix_what": "every document of {namespace} under '{prefix}', now and later",
+    "cli.review.protect_prompt": "Protect {what}? [y/N] ",
+    "cli.review.unprotect_prompt": "Remove the protection of {what}? [y/N] ",
+    "cli.review.protected": "protected {what}",
+    "cli.review.unprotected": "removed the protection of {what}",
+    "cli.review.prefix_unchanged": "{what}: already protected",
+    "cli.review.prefix_absent": "{what}: no such protected prefix",
+    "cli.review.children_without": "collections inside {namespace} without this rule: {names}",
+    "cli.review.policy": "{namespace}: document review is {policy}{by}",
+    "cli.review.policy_unchanged": "{namespace}: document review is already {policy}",
+    "cli.review.policy_change": "setting document review of {namespace} to {policy}: {what}",
+    "cli.review.policy_what.agent_drafts": (
+        "an agent's text edit of a published document waits as a draft a person publishes or "
+        "rejects, and its other changes to one are refused"
+    ),
+    "cli.review.policy_what.off": (
+        "agents' edits of published documents are published; drafts already waiting stay decidable"
+    ),
+    "cli.review.policy_apply": "nothing was changed; to set it, run {cmd}",
+    "cli.review.policy_prompt": "Set document review of {namespace} to {policy}? [y/N] ",
+    "cli.review.policy_done": "{namespace}: document review is now {policy}",
     "cli.files.ls_stopped": "loom docs ls: stopped after {n} entries; list a deeper prefix",
     "cli.files.replaced": "loom docs cat: {address}: replaced by {replacer}: read that one instead",
     "cli.files.replaced_unreadable": (
         "loom docs cat: {address}: replaced by a document you cannot read"
     ),
+    "cli.files.turns_alone": "loom docs cat: --turns takes no --lines or -n",
+    "cli.files.no_turns": "loom docs cat: {address}: no turns (time_precision: {precision})",
+    "cli.files.not_discussion": "loom docs cat: {address}: not a meeting or chat document",
     "cli.files.grep_stopped": (
         "loom docs grep: stopped after {n} lines; narrow the pattern or the prefix, or raise "
         "--limit"
@@ -358,6 +427,7 @@ def add_parser(sub: Any) -> None:
         cli_docs_files,
         cli_docs_hidden,
         cli_docs_marks,
+        cli_docs_review,
         cli_docs_search,
     )
 
@@ -392,6 +462,7 @@ def add_parser(sub: Any) -> None:
     cli_docs_check.add_check_parser(actions, common)
     _add_enable_parser(actions, common)
     cli_docs_hidden.add_parser(actions, common)
+    cli_docs_review.add_parsers(actions, common)
 
 
 def add_command(
@@ -497,6 +568,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         cli_docs_files,
         cli_docs_hidden,
         cli_docs_marks,
+        cli_docs_review,
         cli_docs_search,
     )
 
@@ -511,6 +583,13 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         "check": (cli_docs_check.run_check, "checked"),
         "enable": (run_enable, "changed"),
         "recheck-hidden": (cli_docs_hidden.run_recheck, "changed"),
+        "drafts": (cli_docs_review.run_drafts, "listed"),
+        "diff": (cli_docs_review.run_diff, "printed"),
+        "publish": (cli_docs_review.run_publish, "changed"),
+        "reject": (cli_docs_review.run_reject, "changed"),
+        "protect": (cli_docs_review.run_protect, "changed"),
+        "unprotect": (cli_docs_review.run_unprotect, "changed"),
+        "review-policy": (cli_docs_review.run_review_policy, "changed"),
     }
     runner, done = commands[args.action]
 
@@ -571,7 +650,13 @@ def text_out(args: argparse.Namespace) -> TextIO:
 
 def say_text(args: argparse.Namespace, key: str, /, **fields: object) -> None:
     """`CLI_TEXT[key]` filled with `fields`, on `text_out(args)`."""
-    print(line(CLI_TEXT[key].format_map(fields)), file=text_out(args))
+    print_text(args, CLI_TEXT[key].format_map(fields))
+
+
+def print_text(args: argparse.Namespace, text: object) -> None:
+    """`text` on `text_out(args)`, escaped by `line` as that stream needs."""
+    out = text_out(args)
+    print(line(text, out=out), file=out)
 
 
 def fail(cmd: str, err: LoomError) -> int:
@@ -620,12 +705,6 @@ def need_terminal(cmd: str) -> int:
     """Refuse what only a person at a terminal may do; exit 2."""
     warn("cli.no_terminal", cmd=f"loom docs {cmd}")
     return EXIT_FAILED
-
-
-def command_line(argv: Sequence[str]) -> str:
-    """`argv` as one line a POSIX shell splits back into the same words: a heading or an
-    address holding a backtick, `$`, a quote or a space reaches the command as written."""
-    return shlex.join(argv)
 
 
 async def repositories(agent: Agent, ref: str) -> list[dict[str, Any]]:
@@ -755,6 +834,9 @@ def _repo_document_uri(rid: str, path: str) -> str:
 async def run_enable(args: argparse.Namespace, agent: Agent) -> int:
     """Turn on a repository's Markdown files as documents, after a person at a terminal
     read what that does and answered yes."""
+    # Imported here: it imports this module.
+    from loom.cli_output import print_notes, session_words, shell_command
+
     row = await repository(agent, args.repo, cmd="enable")
     repo, docs = row["namespace"], row.get("documents") or {}
     if "enable_effects" not in docs:
@@ -765,11 +847,11 @@ async def run_enable(args: argparse.Namespace, agent: Agent) -> int:
         return EXIT_OK
     _address_id(row, cmd="enable")  # ends it before the prompt: the server would refuse
     if not docs.get("can_enable"):
-        ask = command_line(["loom", "docs", "enable", "--repo", repo])
+        ask = shell_command(["loom", "docs", "enable", "--repo", repo], session_words(args))
         warn("cli.enable_not_admin", repo=repo, cmd=ask)
         return EXIT_FAILED
     paths = args.paths or stored
-    print(line(docs["enable_effects"]), file=text_out(args))
+    print_text(args, docs["enable_effects"])
     say_text(args, "cli.enable_paths", paths=", ".join(paths))
     if not on_terminal():
         return need_terminal("enable")
@@ -790,6 +872,7 @@ async def run_enable(args: argparse.Namespace, agent: Agent) -> int:
         print(json.dumps(answer, indent=2, default=str))
     else:
         say("cli.enable_done", repo=repo)
+        print_notes(answer)
     return EXIT_OK
 
 
@@ -799,11 +882,11 @@ def address(namespace: str, source_uri: str, *, qualified: bool) -> str:
     return f"{KNOWLEDGE_ADDRESS}{namespace}/{source_uri}" if qualified else source_uri
 
 
-def line(text: object, *, keep: str = "\t") -> str:
-    """`text` for standard output: as stored when the output is piped, so tools read it
-    exactly; on a terminal every character that is not printable, but those in `keep`, is
-    shown escaped, so stored control sequences never reach the terminal."""
-    return _escaped(text, keep) if sys.stdout.isatty() else str(text)
+def line(text: object, *, keep: str = "\t", out: TextIO | None = None) -> str:
+    """`text` for `out` (standard output by default): as stored when it is piped, so tools
+    read it exactly; on a terminal every character that is not printable, but those in
+    `keep`, is shown escaped, so stored control sequences never reach the terminal."""
+    return _escaped(text, keep) if (out or sys.stdout).isatty() else str(text)
 
 
 def _escaped(text: object, keep: str = "") -> str:

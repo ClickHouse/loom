@@ -7,6 +7,8 @@ from __future__ import annotations
 from datetime import datetime
 
 from server.core.errors import (
+    GlossaryNeedsLexicalError,
+    GlossaryOrderRecentError,
     OrderRecentNeedsAWordError,
     OrderRecentNeedsLexicalError,
     OrderRecentNoRerankError,
@@ -45,6 +47,24 @@ def check_recent(
         )
 
 
+def check_glossary(*, search_mode: str, order: str) -> None:
+    """Refuse `glossary` where it cannot add a passage, each message naming the fix
+    first: its pass is lexical, and its passages go after the ordinary hits, which a
+    page in date order has no place for."""
+    if search_mode == "semantic":
+        raise GlossaryNeedsLexicalError(
+            'Set search_mode to "hybrid" or "lexical", or leave out glossary. The '
+            "glossary adds passages from a lexical pass, which a semantic search does "
+            "not run."
+        )
+    if order == "recent":
+        raise GlossaryOrderRecentError(
+            'Set order to "relevance", or leave out glossary. The glossary places its '
+            "passages after the ordinary hits, and a search ordered by date would no "
+            "longer be in date order."
+        )
+
+
 def newest_first(
     dated_at: datetime | None, namespace: str, source_uri: str, doc_version: int
 ) -> tuple[datetime, str, str, int]:
@@ -66,4 +86,11 @@ def copy_position(
     return newest_first(dated_at, namespace, source_uri, LAST_VERSION)
 
 
-__all__ = ["LAST_VERSION", "UNSCORED_SOURCE", "check_recent", "copy_position", "newest_first"]
+__all__ = [
+    "LAST_VERSION",
+    "UNSCORED_SOURCE",
+    "check_glossary",
+    "check_recent",
+    "copy_position",
+    "newest_first",
+]

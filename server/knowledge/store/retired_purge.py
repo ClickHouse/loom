@@ -2,7 +2,7 @@
 the keyset walk over `loom.chunk_supersessions`, which of a batch's documents may lose
 their retired versions, the deletes of their chunks, their postings and their retirement
 rows, whether a namespace holds a posting, and the read that ends a pass while a mutation
-of one of those tables is unfinished.
+of one of those tables, or of the turn maps the pass deletes, is unfinished.
 
 The walk names no org: it is the worker's own, over every namespace, a page at a time
 in the table's sort order. Every other statement binds the org and the namespace of
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
+from typing import NamedTuple
 
 from server.core.ch_names import split_table
 from server.core.repo_base import _CHClient
@@ -41,7 +42,7 @@ LIMIT {batch:UInt32}
 # stamped before `written_before`. A document of another class, one with no row, one
 # deleted inside the window and one written since are not returned.
 _PURGEABLE = """
-SELECT source_uri
+SELECT source_uri, revision, superseded_at IS NOT NULL AS deleted
 FROM loom.documents FINAL
 WHERE org = {org:String} AND namespace = {namespace:String}
   AND source_uri IN {uris:Array(String)}
@@ -59,7 +60,7 @@ _OF_VERSIONS = (
 # leave only after no replica serves the version's chunks.
 _DELETE_SETTINGS = {"lightweight_deletes_sync": 2}
 
-PURGED_TABLES = ("loom.chunks", "loom.chunk_supersessions")
+PURGED_TABLES = ("loom.chunks", "loom.chunk_supersessions", "loom.discussion_turns")
 # The postings of loom.chunks. Its last delete of a list of versions is not waited for
 # (`chunk_terms.delete_versions`), so a pass counts its mutations until it has sent
 # that delete: later, an unfinished one may be its own.
@@ -87,6 +88,15 @@ async def retired_before(
     )
 
 
+class Purgeable(NamedTuple):
+    """A document whose retired versions may go, as the row that admitted it reads: the
+    revision its text was last written as, and whether it was deleted (then before the
+    restore window, so that revision is served no more either)."""
+
+    revision: int
+    deleted: bool
+
+
 async def purgeable_documents(
     ch: _CHClient,
     org: str,
@@ -95,10 +105,11 @@ async def purgeable_documents(
     *,
     deleted_before: datetime,
     written_before: int,
-) -> set[str]:
+) -> dict[str, Purgeable]:
     """Which of these addresses hold an imported document that is live, or was deleted
     before `deleted_before`, in a row stamped before `written_before` (a document
-    version, epoch nanoseconds). `uris` fits one bound parameter (`ch_params.chunks`)."""
+    version, epoch nanoseconds), each with its row's revision. `uris` fits one bound
+    parameter (`ch_params.chunks`)."""
     rows = await ch.query_all(
         _PURGEABLE,
         params={
@@ -109,7 +120,7 @@ async def purgeable_documents(
             "written_before": written_before,
         },
     )
-    return {str(r["source_uri"]) for r in rows}
+    return {str(r["source_uri"]): Purgeable(int(r["revision"]), bool(r["deleted"])) for r in rows}
 
 
 async def delete_chunks(
@@ -157,9 +168,10 @@ async def delete_supersessions(
 
 
 async def unfinished_mutations(ch: _CHClient, *, postings: bool = True) -> int:
-    """How many mutations of `loom.chunks` and `loom.chunk_supersessions`, and with
-    `postings` of `loom.chunk_terms`, are unfinished: an erasure's, a reclaim's, the
-    postings fill's, or a delete of this purge that a replica has yet to apply."""
+    """How many mutations of `loom.chunks`, `loom.chunk_supersessions` and
+    `loom.discussion_turns`, and with `postings` of `loom.chunk_terms`, are unfinished:
+    an erasure's, a reclaim's, the postings fill's, or a delete of this purge that a
+    replica has yet to apply."""
     tables = (*PURGED_TABLES, POSTINGS_TABLE) if postings else PURGED_TABLES
     db = split_table(PURGED_TABLES[0])[0]
     row = await ch.query_one(_UNFINISHED, {"db": db, "tables": [split_table(t)[1] for t in tables]})

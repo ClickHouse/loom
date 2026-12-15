@@ -44,6 +44,19 @@ export function relativeTime(time: string | null | undefined): string {
   return fmt("date").format(d);
 }
 
+/** A day as "Sep 20" (in the reader's locale's order), or "Sep 20, 2025" in another year. */
+function calendarDay(d: Date): string {
+  return d.getFullYear() === new Date().getFullYear()
+    ? fmt("month-day", { month: "short", day: "numeric" }).format(d)
+    : fmt("month-day-year", { month: "short", day: "numeric", year: "numeric" }).format(d);
+}
+
+/** A time's day as `calendarDay` writes it; "" for no time or one that does not parse. */
+export function shortDay(time: string | null | undefined): string {
+  const d = parseChTime(time);
+  return d ? calendarDay(d) : "";
+}
+
 export function dayLabel(time: string): string {
   const d = parseChTime(time);
   if (!d) return "Unknown";
@@ -52,10 +65,7 @@ export function dayLabel(time: string): string {
   const yesterday = new Date(today.getTime() - 86400000);
   const dDate = new Date(d.getTime());
   dDate.setHours(0, 0, 0, 0);
-  const date =
-    dDate.getFullYear() === today.getFullYear()
-      ? fmt("month-day", { month: "short", day: "numeric" }).format(dDate)
-      : fmt("month-day-year", { month: "short", day: "numeric", year: "numeric" }).format(dDate);
+  const date = calendarDay(dDate);
   if (dDate.getTime() === today.getTime()) return `Today · ${date}`;
   if (dDate.getTime() === yesterday.getTime()) return `Yesterday · ${date}`;
   return date;
@@ -96,9 +106,7 @@ export function listTime(time: string | null | undefined): string {
   if (s > 0 && s < 3600) return `${Math.floor(s / 60)}m ago`;
   if (s > 0 && s < 86400) return `${Math.floor(s / 3600)}h ago`;
   if (s > 0 && s < 7 * 86400) return `${Math.floor(s / 86400)}d ago`;
-  return d.getFullYear() === new Date().getFullYear()
-    ? fmt("month-day", { month: "short", day: "numeric" }).format(d)
-    : fmt("month-day-year", { month: "short", day: "numeric", year: "numeric" }).format(d);
+  return calendarDay(d);
 }
 
 /** A UTC calendar day ("YYYY-MM-DD") written as a list row's date: "Sep 20", or

@@ -21,14 +21,24 @@ incident records join in through a linked [tracker](../tracker/overview.md).
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Reading order of a review brief | The repository in the code index, and a brief Loom can serve (stored, or built on the read from the PR ledger or the mirror). The steps' conventions need the PR's files and diff: a merged PR's row in the PR ledger (`LOOM_CODE_PR_HISTORY_ENABLED`) and its merge commit in the repository's git mirror on the host that answers (the read starts no clone), an open PR's head in that mirror, or the files and diff the caller posts | The brief keeps its stored order, and a server that does not order it names `order` in `ignored_args`. Without the PR's files or diff, no step has conventions and `reading_causes` names `conventions_unknown:<n>` |
 
+The runs linked to a pull request ([runs linked to a PR](#runs-linked-to-a-pr)) come from
+clients that report commits or a pull request number to `run.progress` or `run.complete`,
+such as a CI job or an SDK run, and from a `Loom-Run:` trailer in a merged pull request's
+body or in the commit that landed it
+([the Loom-Run trailer](../runs.md#the-loom-run-trailer)). No coding plugin reports
+commits or a pull request ([client coverage](../runs.md#client-coverage)). A run is
+listed only to a reader of its namespace, and only where the code namespace read has its
+repository configured.
+
 ## The PR plane
 
-| Table                     | Holds                                                                                                              | Filled by                                                                                   |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
-| `loom.code_pr_history`    | one row per merged PR of the namespace's branch: number, title, author, labels, files, linked issues, merge commit | the `code_pr_history` worker, back to `LOOM_CODE_PR_BACKFILL_MONTHS` (GitHub: with a token) |
-| `loom.code_pr_reviews`    | inline review comments of merged PRs                                                                               | the same worker (`LOOM_CODE_PR_REVIEWS_ENABLED`, default on; needs a token)                 |
-| `loom.code_gh_items`      | issues and PRs in any state, open PRs with the files their head touches                                            | the same worker (`LOOM_CODE_GH_ITEMS_ENABLED`, default on; skipped anonymously)             |
-| `loom.code_backport_gaps` | the nightly set-wide backport report                                                                               | the `code_backport_gaps` worker                                                             |
+| Table                     | Holds                                                                                                              | Filled by                                                                                                                                                                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.code_pr_history`    | one row per merged PR of the namespace's branch: number, title, author, labels, files, linked issues, merge commit | the `code_pr_history` worker, back to `LOOM_CODE_PR_BACKFILL_MONTHS` (GitHub: with a token)                                                                                                                                      |
+| `loom.code_pr_reviews`    | inline review comments of merged PRs                                                                               | the same worker (`LOOM_CODE_PR_REVIEWS_ENABLED`, default on; needs a token)                                                                                                                                                      |
+| `loom.code_gh_items`      | issues and PRs in any state, open PRs with the files their head touches                                            | the same worker (`LOOM_CODE_GH_ITEMS_ENABLED`, default on; skipped anonymously)                                                                                                                                                  |
+| `loom.code_backport_gaps` | the nightly set-wide backport report                                                                               | the `code_backport_gaps` worker                                                                                                                                                                                                  |
+| `loom.code_run_links`     | the commits runs made and the pull requests they resolved to, one row a commit                                     | `run.progress` and `run.complete`; the `code_pr_history` worker resolves pending commits to merged PRs and records the runs a PR's `Loom-Run:` trailer names ([commits and pull requests](../runs.md#commits-and-pull-requests)) |
 
 The worker uses `LOOM_CODE_GITHUB_TOKEN` or the entry's `github_token`, else GitHub's
 anonymous rate limit. A release-branch namespace holds the PRs merged into that branch,
@@ -171,6 +181,7 @@ no merged-date search, so the branch is matched on each PR's `base.ref` and
 | Which merged PRs last touched these lines, between release A and B?         | `code.blame_range`                                                                       |
 | What did reviewers check on this merged PR? What do they usually check?     | `code.review_brief`, `code.conventions`                                                  |
 | In what order do I read this PR's changed functions, and what governs each? | `code.review_brief` with `order: "reading"` ([reading order](#reading-order))            |
+| Which runs made this PR, and what did they decide and check?                | `code.review_brief` `runs`, `code.history` ([runs linked to a PR](#runs-linked-to-a-pr)) |
 | Before I open a PR: does one like it already exist?                         | `code.pr_check`                                                                          |
 | Which merged PRs could have introduced this bug?                            | `code.bisect_candidates`                                                                 |
 | Which release branches still carry the bug a fix removed?                   | `code.backport_gap` (one fix), `code.backport_gaps` (every labelled fix)                 |
@@ -185,7 +196,11 @@ Arguments are in the [operations reference](../../reference/operations.md#code).
 `reviews_per_pr` (default 3, `0` = none) human review comments on that file. For a symbol
 or a path, `limit` (default 5, at most 50) and `offset` (at most 10,000) page back through
 the PRs of its files (every file that defines a name), newest first; a `numbers` lookup
-answers in one page of up to `limit` PRs and refuses `offset`.
+answers in one page of up to `limit` PRs and refuses `offset`. Each row lists `runs`, up
+to five runs linked to its PR in namespaces you read, ordered by start: each run's
+`run_id`, `namespace`, `pr_number`, `agent`, `client`, `started_by`, `started_at`,
+`outcome`, `presence_only`, `link_source` and the first 200 characters of its `goal`
+([runs linked to a PR](#runs-linked-to-a-pr)).
 `code.symbol_history` narrows this to one function's regression history: the PRs that
 touched its span, their linked issues and reverts, and the review comments inside it. A PR
 names the function (`named_prs`, and `named_fix_prs` for a fix) when the tracker record's
@@ -940,6 +955,51 @@ once, on its first step.
 | `step_refs_cut:<n>`        | the token budget left no room for `n` of the steps' decisions and conventions, which went from the last steps first                                                                                                                                               |
 | `steps_cut:<n>`            | the token budget left no room for the last `n` steps, even with no decisions or conventions                                                                                                                                                                       |
 
+### Runs linked to a PR
+
+A run is linked to a pull request when it names the pull request (`pr_number` on
+[`run.progress`](../../reference/operations/run.md#runprogress) or `run.complete`), when
+the PR history resolves one of its commits to it, or when the pull request's body names
+it in a `Loom-Run:` trailer; `link_source` says which
+([commits and pull requests](../runs.md#commits-and-pull-requests)). Two code reads list
+those runs, each only the runs in namespaces you read: a run in any other namespace is
+left out of the list and of every count.
+
+- `code.history` lists up to five runs on each row, as the
+  [history section](#history-of-a-symbol-a-path-or-a-line-range) says: what each run was,
+  not what it found. The runs of a page come from one read of the links and one of the
+  runs.
+- `code.review_brief` lists in `runs` up to ten runs linked to the briefed pull request,
+  merged or `open: true` alike: an open pull request's runs are linked by the number a run
+  named or by its head commit. Each run adds `summary` (`done`, `dropped`),
+  `requirements` (each `id`, `text` and `covered`: a check that names the requirement
+  passed and no later check of that check's name failed), `checks` (one entry a check
+  name: `name`, its newest result `latest`, `streak`, `failures`, `last_ran_at` and the
+  requirement ids it named) and up to ten `decisions`, the newest recorded under the run.
+- The brief's `rationale` section adds `run_rows`: those decisions as
+  `{memory_key, namespace, kind, line, via: "run", run_id}`, `line` as
+  `<scenario> -> <outcome>` (at most 300 characters), in the order of `runs` and each
+  run's newest first. A key the section's served `rows` cite in the trunk code namespace,
+  or an earlier run row in the same namespace, is left out, and the list stops at
+  `LOOM_CODE_REVIEW_BRIEF_RATIONALE_ROWS`: a decision a `token_budget` trimmed from
+  `rows` is cited here when one of the runs recorded it. A decision a run recorded names
+  no file, so `rows`, which are read by the PR's files, never hold it: `run_rows` is how
+  it reaches the brief. The section's `verdict`, and the brief's, read `rows` alone: no run row is
+  checked against the diff. A tier or `sections` without `rationale` serves no
+  `run_rows`, and the reading order's steps carry path rows only.
+- Neither `runs` nor `run_rows` counts in `tokens_used`, and a `token_budget` cuts
+  neither.
+- The runs are read beside the rationale and the reading order, so a brief's read waits
+  for no extra step. A read that finds no brief (`source: missing`) lists no runs.
+
+A token narrowed below the namespace (`own_user`, `own_session`) gets `runs: []` on every
+history row and brief, and no `run_rows`, with no read of the links: a run's goal and
+decisions are not filtered by user. A namespace with no repository configured lists none
+either. A failed read, and a read before the server has loaded the repository registry,
+serves the rows and the brief without runs and names `runs_unread` in `degraded`; a
+failed read of the checks or the decisions leaves that part out of each run and names
+`code_runs: checks_unread` or `code_runs: decisions_unread`.
+
 ### Scoring the regression record against confirmed bugs
 
 A client can measure whether a brief's `history` section predicts the bugs it confirmed:
@@ -1197,9 +1257,11 @@ tracker-only parts as missing.
 One row an action, one column a surface. A cell that names no way to take the action says
 why.
 
-| Action                            | Op and fields                               | MCP                                     | Python SDK                     | TypeScript SDK                 | CLI                                                                             | Dashboard                                        | Claude Code plugin                            | Codex plugin                                  |
-| --------------------------------- | ------------------------------------------- | --------------------------------------- | ------------------------------ | ------------------------------ | ------------------------------------------------------------------------------- | ------------------------------------------------ | --------------------------------------------- | --------------------------------------------- |
-| Read a review brief in call order | `code.review_brief` with `order: "reading"` | `loom_op` with `op="code.review_brief"` | `CodeClient.review_brief(...)` | `client.code.reviewBrief(...)` | `loom call code.review_brief pr_number=<n> order=reading --namespace <code-ns>` | None: the dashboard does not open review briefs. | None: the plugin does not read review briefs. | None: the plugin does not read review briefs. |
+| Action                                              | Op and fields                                                                                      | MCP                                                                          | Python SDK                     | TypeScript SDK                 | CLI                                                                             | Dashboard                                                | Claude Code plugin                                                                    | Codex plugin                                                                          |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ------------------------------ | ------------------------------ | ------------------------------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Read a review brief in call order                   | `code.review_brief` with `order: "reading"`                                                        | `loom_op` with `op="code.review_brief"`                                      | `CodeClient.review_brief(...)` | `client.code.reviewBrief(...)` | `loom call code.review_brief pr_number=<n> order=reading --namespace <code-ns>` | None: the dashboard does not open review briefs.         | None: the plugin does not read review briefs.                                         | None: the plugin does not read review briefs.                                         |
+| List the runs linked to merged pull requests        | `code.history` (`runs` on each row), `code.review_brief` (`runs`, and `run_rows` in its rationale) | `loom_code_history` on the `all` toolset; `loom_op` with `op="code.history"` | `CodeClient.history(...)`      | `client.code.history(...)`     | `loom call code.history path=<path> --namespace <code-ns>`                      | None: the dashboard does not list a pull request's runs. | No hook reads it; the agent calls it through `loom_op`, as the `loom-code` skill says | No hook reads it; the agent calls it through `loom_op`, as the `loom-code` skill says |
+| Review an open pull request with its runs' evidence | `code.review_brief` with `open: true` (`runs` with `checks` and `requirements`)                    | `loom_op` with `op="code.review_brief"`                                      | `CodeClient.review_brief(...)` | `client.code.reviewBrief(...)` | `loom call code.review_brief pr_number=<n> open=true --namespace <code-ns>`     | None: the dashboard does not open review briefs.         | None: the plugin does not read review briefs.                                         | None: the plugin does not read review briefs.                                         |
 
 ## Limits and failure modes
 

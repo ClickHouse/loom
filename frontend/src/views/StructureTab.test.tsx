@@ -5,6 +5,8 @@ import * as api from "../api/structure";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
+import { NO_STATED_DATE, RECORDED } from "../lib/pastTimeWords";
+import { must } from "../test/must";
 import { StructureTab } from "./StructureTab";
 
 const listMine = vi.hoisted(() => vi.fn());
@@ -557,6 +559,9 @@ describe("StructureTab", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Records" }));
     const table = await screen.findByRole("table", { name: "Records of invoice" });
     expect(within(table).queryByRole("columnheader", { name: "Since then" })).toBeNull();
+    // With no time chosen there is no Recorded column, and no mark.
+    expect(within(table).queryByRole("columnheader", { name: RECORDED })).toBeNull();
+    expect(within(table).queryByText(NO_STATED_DATE)).toBeNull();
     expect(vi.mocked(api.queryRecords).mock.lastCall?.[2]).toMatchObject({ known_as_of: null, as_of: null });
 
     vi.mocked(api.queryRecords).mockResolvedValueOnce({
@@ -591,6 +596,59 @@ describe("StructureTab", () => {
     fireEvent.click(screen.getByRole("button", { name: "Today" }));
     await waitFor(() => expect(new URLSearchParams(window.location.search).get("known_as_of")).toBeNull());
     await waitFor(() => expect(screen.queryByText("changed since")).toBeNull());
+  });
+
+  // Fails if a record of then does not say when its version was recorded, or if a record
+  // whose period is counted from its first write reads like one that states its date.
+  it("with a time chosen the records show when each was recorded, and mark one with no stated date", async () => {
+    signIn("viewer");
+    window.history.replaceState(null, "", `/?known_as_of=${THEN}&as_of=2029-12-31`);
+    const row = (key: string, recordedAt: string, basis: string) => ({
+      record_id: `r-${key}`,
+      memory_key: key,
+      record: { number: key },
+      status: "active",
+      valid_at: null,
+      valid_to: null,
+      recorded_at: recordedAt,
+      since: "current",
+      valid_basis: basis,
+    });
+    vi.mocked(api.queryRecords).mockResolvedValueOnce({
+      truncated: false,
+      coverage: COVERAGE,
+      rows: [
+        row("inv-stated", "2029-12-30T10:00:00Z", "stated"),
+        row("inv-counted", "2029-12-29T10:00:00Z", "first_write"),
+      ],
+    });
+    render(<StructureTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Records" }));
+    const table = await screen.findByRole("table", { name: "Records of invoice" });
+    // Key, Recorded, Since then, then the schema's fields.
+    expect(
+      within(table)
+        .getAllByRole("columnheader")
+        .map((header) => header.textContent),
+    ).toEqual(["Key", RECORDED, "Since then", "number"]);
+    const rowOf = (key: string) => must(within(table).getByText(key, { selector: ".font-mono" }).closest("tr"), key);
+    const counted = rowOf("inv-counted");
+    const stated = rowOf("inv-stated");
+    for (const [line, at] of [
+      [counted, "2029-12-29T10:00:00Z"],
+      [stated, "2029-12-30T10:00:00Z"],
+    ] as const) {
+      expect(must(line.querySelector("time"), "the recorded time")).toHaveAttribute(
+        "datetime",
+        new Date(at).toISOString(),
+      );
+    }
+    expect(within(counted).getByText(NO_STATED_DATE)).toBeInTheDocument();
+    expect(within(stated).queryByText(NO_STATED_DATE)).toBeNull();
+    // On a phone's card the key and the recorded time each take a whole line.
+    const cells = counted.querySelectorAll("td");
+    for (const cell of [cells[0], cells[1]]) expect(cell.className).toContain("basis-full");
+    expect(cells[2].className).not.toContain("basis-full");
   });
 
   // Fails if today's records, answered by a server that did not read the time, are shown

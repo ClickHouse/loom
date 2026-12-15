@@ -1,5 +1,5 @@
 import type { BadgeState } from "@clickhouse/click-ui/Badge";
-import { absoluteTime } from "./format";
+import { absoluteTime, displayAgent, fmtInt } from "./format";
 
 // The words every surface that shows what was recorded at another time shares: the
 // control, a key read at a time, and what a run was served.
@@ -137,3 +137,49 @@ export const AMEND_STALE =
   "This memory changed while you edited. Read the new value, then amend again. Nothing was saved.";
 export const AMEND_OP_ABSENT =
   "This server is a release behind and cannot correct a past period yet. Try again after the upgrade. Nothing was saved.";
+
+// The Definitions tab at a record time: the list is of then and takes no edit.
+
+/** Above the list while a record time is chosen; `time` is the text in the address. */
+export const definitionsAtLine = (time: string) => `Definitions as recorded at ${time}. Editing is off.`;
+
+/** Why an edit control is off while the page shows the past. */
+export const RETURN_TO_TODAY = "Return to today to edit.";
+
+/** Under the heading of the differing names, which are read at no time. */
+export const TODAYS_NAMES = "Today's names and definitions, not those of the time asked.";
+
+export const NO_DEFINITIONS_THEN = "No definition was shared in this namespace at that time.";
+
+// The Records table at a time.
+
+/** The column that says when the version of each record was recorded. */
+export const RECORDED = "Recorded";
+
+/** The mark of a record that states no date: its period is counted from its first write. */
+export const NO_STATED_DATE = "no stated date";
+
+// The change list's filters, its count and its empty sentence.
+
+export const UNTIL = "Until";
+export const AGENT = "Agent";
+export const EVERY_AGENT = "Every agent";
+
+/** Beside Load more: the rows listed, of the changed keys the read may list. */
+export const showingLine = (n: number, total: number) => `Showing ${fmtInt(n)} of ${fmtInt(total)}`;
+
+/** The change list with no row, naming what narrowed the read: one agent, the kinds
+ *  pressed, and an end to the period. */
+export function noChangeLine({
+  agent,
+  kinds,
+  bounded,
+}: {
+  agent: string | null;
+  kinds: boolean;
+  bounded: boolean;
+}): string {
+  const whose = agent ? ` of ${displayAgent(agent)}` : "";
+  const how = kinds ? " in one of the chosen ways" : "";
+  return `No key${whose} changed${how} in this namespace${bounded ? " in that period." : " after that time."}`;
+}

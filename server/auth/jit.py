@@ -1,6 +1,7 @@
 """Just-in-time accounts for OIDC sign-in: a verified email with no account
 in `oidc_jit_org` gets a personal namespace, and an existing one is never
-rebuilt (that would hand back its data and an admin grant). An org's own sign-in
+rebuilt (that would hand back its data and an admin grant). A name holding
+state with no account is passed over for the same reason. An org's own sign-in
 connection provisions in its own org, for the domains it lists, and tags the account
 `sso_links.ORG_SSO_TAG`; the deployment's IdP provisions in no org with a serving
 connection. A sign-in on an org host names its org (`platform_org`): under
@@ -10,9 +11,10 @@ Under `oidc_jit_org_mode=personal` the deployment's IdP provisions only in the o
 names (`platform_org`), never in oidc_jit_org, and only on an admission: the email owns the
 org (the router's email-to-org index answers `check`), a personal org in which no account
 was ever made, so its loom.namespaces holds no row, active or not; the owner's new account
-also gets the org's admin row. An invitation admits too: a live grant of the org stored
-under the email. A refused email's row of the index is removed: it only sent the sign-in to
-the wrong org."""
+also gets the org's admin row. The org verified the email's domain, and the IdP is trusted
+for that domain (`identity_index.joins_by_domain`, on the ID token's `hd`). An invitation
+admits too: a live grant of the org stored under the email. A refused email's row of the
+index is removed: it only sent the sign-in to the wrong org."""
 
 from __future__ import annotations
 
@@ -22,10 +24,10 @@ import itertools
 import logging
 import secrets
 import time
-from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from server.auth import login
+from server.auth.directory import directory
 from server.core import leases, write_deadline
 from server.core.ch import get_client
 from server.core.naming import SSO_NAMESPACE_PREFIX
@@ -131,7 +133,7 @@ def account_name(ident: str) -> str:
 
 
 async def jit_provision_for_email(
-    email: str, *, connection: Connection | None = None, platform_org: str = ""
+    email: str, *, connection: Connection | None = None, platform_org: str = "", hd: str = ""
 ) -> login.Identity | None:
     """Just-in-time provisioning for OIDC: when enabled, a verified email with
     no loom account gets a personal namespace auto-created (in oidc_jit_org, or in the
@@ -143,8 +145,8 @@ async def jit_provision_for_email(
     active account there does not resolve (the cross-org guard), or when no
     free name is found, or when an org host's sign-in names an org (`platform_org`) other
     than oidc_jit_org. Under `oidc_jit_org_mode=personal`: in `platform_org` alone, and
-    only on an admission (the module docstring), except an org's own connection, which
-    provisions in its org for anyone it admits.
+    only on an admission (the module docstring; `hd` is the verified ID token's claim),
+    except an org's own connection, which provisions in its org for anyone it admits.
     """
     from server.auth import identity_index, org_connections
     from server.auth.self_signup import CLAIM_TTL_S, email_claim
@@ -194,6 +196,7 @@ async def jit_provision_for_email(
                 tags=tags,
                 connection_org=connection_org,
                 platform_org=platform_org,
+                hd=hd,
             )
     except login.SignInUnavailable:
         raise
@@ -231,7 +234,14 @@ async def finish_unfinished_account(email: str, *, org: str = "", platform_org: 
 
 
 async def _provision_jit(
-    org: str, ident: str, base: str, *, tags: list[str], connection_org: str, platform_org: str
+    org: str,
+    ident: str,
+    base: str,
+    *,
+    tags: list[str],
+    connection_org: str,
+    platform_org: str,
+    hd: str,
 ) -> login.Identity | None:
     """`jit_provision_for_email` past its gates, under the email's claim. `connection_org`
     is the org of the connection signing in; '' for the deployment's IdP. `platform_org`:
@@ -251,7 +261,7 @@ async def _provision_jit(
     # An org's own connection already admitted the email. Personal-mode admission is for
     # the deployment IdP, whose index only routes: it must not refuse that connection.
     if identity_index.personal() and not connection_org:
-        admission = await _admission(org, ident)
+        admission = await _admission(org, ident, hd)
     else:
         admission = "member"
     if not admission:
@@ -300,21 +310,28 @@ async def _provision_jit(
     return await _resolve_as_written(ident, connection_org, platform_org)
 
 
-async def _admission(org: str, ident: str) -> str:
+async def _admission(org: str, ident: str, hd: str) -> str:
     """What lets `ident` have a new account in `org` under `personal`: `owner` (it owns the
     org, a personal org whose loom.namespaces holds no row, so a released or deleted account
-    leaves no owner admission), `grant` (a live grant of the org is stored under it, in any
-    case, as aliases match) or '' (nothing). A member or an invited row of the router's
-    index alone never admits: the cell's own rows decide."""
+    leaves no owner admission), `domain` (the org verified its domain, and the IdP is
+    trusted for it on `hd`, the ID token's claim), `grant` (a live grant of the org is
+    stored under it, in any case, as aliases match) or '' (nothing). A member or an invited
+    row of the router's index alone never admits: the cell's own rows decide."""
     from server.auth import identity_index
     from server.core.ch import own_write_reads
     from server.core.grant_sql import LIVE_GRANT
 
     with own_write_reads():
-        # The local read first: an org past its first account needs no router round trip.
+        # The local read first: an org past its first account, for an email no domain
+        # admits, needs no router round trip.
         first = not await identity_index.holds_registry_rows(org)
-        if first and await identity_index.owner_admitted(ident, org):
-            return "owner"
+        by_domain = identity_index.joins_by_domain(ident, hd)
+        if first or by_domain:
+            known = await identity_index.admissions(ident, org)
+            if first and "owner" in known:
+                return "owner"
+            if by_domain and "domain" in known:
+                return "domain"
         granted = await get_client().query_one(
             "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
             f"AND lower(subject) = {{ident:String}} AND {LIVE_GRANT} LIMIT 1",
@@ -343,32 +360,32 @@ async def refuses_new_account(org: str, ident: str, accounts: list[dict[str, Any
     return False
 
 
-async def free_name(
-    org: str,
-    ident: str,
-    base: str,
-    *,
-    held: Callable[[str], Awaitable[bool]] | None = None,
-    admin: bool = False,
-) -> tuple[Name, str]:
+async def free_name(org: str, ident: str, base: str, *, admin: bool = False) -> tuple[Name, str]:
     """The first name free for a new account: `base`, `base-2` and on, then
     random suffixes, so taking every predictable name cannot lock the person
     out. A taken name is never rebuilt: that would hand back its data and an
-    admin grant. Nor is a name holding a live org admin row taken: its account
-    would sign in as that org's admin. With `admin` the new account becomes the
-    org's admin anyway (a personal org's owner), so such a row is no obstacle,
-    and a retry takes the name and row its failed write left. With `held`, a
-    name with no registry row that `held` answers True for is passed too."""
+    admin grant. Nor is a name with no registry row taken when a live org admin
+    row names it (its account would sign in as that org's admin) or it holds
+    state (`holds_state`) its account would inherit. With `admin` the new account
+    becomes the org's admin anyway (a personal org's owner), so an admin row is
+    no obstacle, and a retry takes the name and row its failed write left."""
     predictable = [base, *(f"{base}-{n}" for n in range(2, _JIT_SUFFIX_TRIES + 2))]
     random_names = (f"{base}-{secrets.token_hex(4)}" for _ in range(_JIT_RANDOM_TRIES))
     for ns in itertools.chain(predictable, random_names):
         row = await registry_row(org, ns)
         if row is None:
-            if (admin or not await admin_row_live(org, ns)) and not (held and await held(ns)):
+            if (admin or not await admin_row_live(org, ns)) and not await holds_state(org, ns):
                 return Name.FREE, ns
         elif is_their_account(row, ident):
             return Name.THEIRS, ns
     return Name.NONE_FREE, ""
+
+
+async def holds_state(org: str, namespace: str) -> bool:
+    """Whether `namespace`, which has no registry row, holds state a new account under it
+    would inherit: data, a live grant on it, a webhook, an open erasure and the like
+    (`NamespaceDirectory.in_use`). Raises when that cannot be read."""
+    return await directory().in_use(org, namespace)
 
 
 def is_their_account(row: dict[str, Any] | None, ident: str) -> bool:

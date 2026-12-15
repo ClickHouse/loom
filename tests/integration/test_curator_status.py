@@ -441,7 +441,9 @@ async def test_a_harmed_fact_is_flagged_and_its_apply_runs(
         # Nothing is under stewardship here and no reminder inbox is named.
         "stewardship: nothing waits",
         "reminders: off",
-        f"`loom curator status --namespace {space.ns} --json` prints each write's arguments.",
+        # The command carries the session options this run was given.
+        f"`loom curator status --namespace {space.ns} --json --org {space.org} "
+        f"--server {control_plane_url}` prints each write's arguments.",
         "",
     ]
     assert harmed["content_sha256"] not in printed.out

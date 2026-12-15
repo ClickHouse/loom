@@ -36,6 +36,8 @@ vi.mock("../api", async (importOriginal) => {
     countNewAgents: vi.fn(async () => 0), // The badge asks for a number
   };
 });
+// A writer's badge counts the document drafts that wait: none.
+vi.mock("../api/documentDraftCount", () => ({ countDocumentDrafts: vi.fn(async () => 0) }));
 // The sidebar asks through sharedHasAutoResolved, which calls api/audit.
 vi.mock("../api/audit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/audit")>()),

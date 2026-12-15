@@ -40,7 +40,7 @@ from server.observability import degradations, invocation
 _PLAN_L1: TtlCache[tuple[str, str, str, str], str] = TtlCache(
     900, name="code.commit.rename_plan", maxsize=256, weigh=len, maxweight=32 << 20
 )
-PLAN_CACHE = CommitCache("rename_plan", version=2, l1=_PLAN_L1)
+PLAN_CACHE = CommitCache("rename_plan", version=3, l1=_PLAN_L1)
 _DRIVE = re.compile(r"[A-Za-z]:")
 
 type _Planned = tuple[Plan, str, dict[str, bytes]]  # (plan, route, old contents by blob id)

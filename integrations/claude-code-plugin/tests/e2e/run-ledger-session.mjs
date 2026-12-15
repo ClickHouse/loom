@@ -10,13 +10,14 @@
 //     --org <org> --namespace <ns> --scenario ledger --report <file>
 //
 // LOOM_API_KEY holds the token. Scenario `ledger`: a prompt, a permission
-// prompt, a shell call that ran after it, a reply that ends the turn, the
-// session's end. After each step the session drains and the run's state is
-// read with run.get (straight from the server, so the read is not one of the
-// session's requests). The report is {session_id, run_id, nonce, requests:
-// [{at_ms, path, body}], outputs: {<event>: stdout}, states: {prompt,
-// permission, tool, stop: run.get's state}}; `nonce` is in the reply's first
-// sentence.
+// prompt, a test run that fails after it, the same run failing again and then
+// passing, a reply that ends the turn, the session's end. After each step the
+// session drains and the run is read with run.get (straight from the server,
+// so the read is not one of the session's requests). The report is
+// {session_id, run_id, nonce, requests: [{at_ms, path, body}], outputs:
+// {<event>: stdout}, states: {<step>: run.get's state}, checks: {<step>:
+// run.get's checks and check_runs}}, the steps being prompt, permission, tool,
+// checks, stop and end; `nonce` is in the reply's first sentence.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -186,6 +187,7 @@ async function main() {
     outputs[event] = (outputs[event] || "") + done.map((d) => d.stdout).join("");
   };
   const states = {};
+  const checks = {};
   let runId = "";
   const snapshot = async (step) => {
     await drained(box, rec);
@@ -195,11 +197,33 @@ async function main() {
       headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
       body: JSON.stringify({ org: opts.org, namespace: opts.namespace, run_id: runId }),
     });
-    states[step] = r.ok ? ((await r.json()).state ?? null) : null;
+    const got = r.ok ? await r.json() : {};
+    states[step] = got.state ?? null;
+    checks[step] = { checks: got.checks ?? [], check_runs: got.check_runs ?? [] };
   };
   const shell = cx
     ? { tool: "shell", input: { command: ["bash", "-lc", "python3 -m pytest -q"] } }
     : { tool: "Bash", input: { command: "python3 -m pytest -q", description: "run the tests" } };
+  // One test run: Claude Code runs PostToolUseFailure for a command that
+  // failed, with its output in `error`; Codex runs PostToolUse with the output
+  // text alone, whatever the status.
+  let calls = 0;
+  const testRun = async (output, failed) => {
+    calls += 1;
+    const call = {
+      tool_name: shell.tool,
+      tool_input: shell.input,
+      tool_use_id: `${cx ? "call" : "toolu"}_e2e_${calls}`,
+    };
+    const [event, result] = cx
+      ? ["PostToolUse", { tool_response: output }]
+      : failed
+        ? ["PostToolUseFailure", { error: `Exit code 1\n${output}` }]
+        : ["PostToolUse", { tool_response: { stdout: output, stderr: "", interrupted: false } }];
+    await fire("PreToolUse", call, shell.tool);
+    await fire(event, { ...call, ...result }, shell.tool);
+  };
+  const failing = "..F\n==== 1 failed, 2 passed in 0.03s ====\n";
   const reply = `Fixed f1 for ${nonce}. The tests pass.`;
 
   try {
@@ -210,10 +234,11 @@ async function main() {
     await snapshot("prompt");
     await fire("PermissionRequest", { tool_name: shell.tool, tool_input: shell.input }, shell.tool);
     await snapshot("permission");
-    await fire("PreToolUse", { tool_name: shell.tool, tool_input: shell.input }, shell.tool);
-    const response = cx ? "1 passed in 0.01s" : { stdout: "1 passed in 0.01s\n", stderr: "", interrupted: false };
-    await fire("PostToolUse", { tool_name: shell.tool, tool_input: shell.input, tool_response: response }, shell.tool);
+    await testRun(failing, true);
     await snapshot("tool");
+    await testRun(failing, true);
+    await testRun("...\n==== 3 passed in 0.02s ====\n", false);
+    await snapshot("checks");
     if (!cx) {
       const usage = { input_tokens: 10, output_tokens: 5 };
       row("assistant", {
@@ -227,12 +252,12 @@ async function main() {
     await fire("Stop", { stop_hook_active: false, last_assistant_message: reply });
     await snapshot("stop");
     await fire("SessionEnd", { reason: "exit" });
-    await drained(box, rec);
+    await snapshot("end");
   } finally {
     rec.close();
     fs.writeFileSync(
       opts.report,
-      JSON.stringify({ session_id: sid, run_id: runId, nonce, requests: rec.requests, outputs, states }),
+      JSON.stringify({ session_id: sid, run_id: runId, nonce, requests: rec.requests, outputs, states, checks }),
     );
     fs.rmSync(box.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }

@@ -150,6 +150,35 @@ describe("MarkCallout", () => {
     });
     expect(onConfirmed).toHaveBeenCalled();
   });
+
+  it("offers Review the draft first when an open draft clears the section, and only then", async () => {
+    const draft = (clears: string[]) => ({
+      draft_id: "d-1",
+      author: "process:ci-bot",
+      author_kind: "agent" as const,
+      age_s: 60,
+      clears_marks: clears,
+    });
+    const onReviewDraft = vi.fn();
+    const props = {
+      mark: mark(),
+      id: "c-1",
+      target: TARGET,
+      owner: { kind: "loom" as const },
+      writeReason: null,
+      onReplace: () => {},
+      onConfirmed: () => {},
+      onReload: () => {},
+      onReviewDraft,
+    };
+    const { rerender } = render(<MarkCallout {...props} openDrafts={[draft(["Setup > Other"])]} />);
+    expect(screen.queryByRole("button", { name: "Review the draft" })).toBeNull();
+    rerender(<MarkCallout {...props} openDrafts={[draft(["Setup > Config"])]} />);
+    const buttons = within(screen.getByRole("region", { name: "Setup > Config" })).getAllByRole("button");
+    expect(buttons[0]).toHaveAccessibleName("Review the draft");
+    await userEvent.click(buttons[0]);
+    expect(onReviewDraft).toHaveBeenCalledWith("d-1");
+  });
 });
 
 describe("changeLink and commitLine", () => {

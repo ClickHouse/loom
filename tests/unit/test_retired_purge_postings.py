@@ -228,6 +228,8 @@ async def test_the_statements_are_sent_chunks_then_postings_then_retirement_rows
         "stopped": "",
         "swept": True,
         "tombstones": 0,  # `run_pass` purges old tombstones, after this walk
+        "drafts": 0,  # and expires drafts
+        "turn_maps_purged": 0,
     }
     assert table.retired == keys and result.after == keys[-1]
     # A later pass reads the versions again and sends the three deletes.
@@ -261,7 +263,7 @@ async def test_an_unfinished_postings_mutation_ends_the_pass(
     assert (result.stopped, result.swept, result.after) == ("mutation", False, store.START)
     assert table.sent("DELETE FROM") == []
     [read] = table.sent("FROM system.mutations")
-    assert read["tables"] == ["chunks", "chunk_supersessions", "chunk_terms"]
+    assert read["tables"] == ["chunks", "chunk_supersessions", "discussion_turns", "chunk_terms"]
 
     monkeypatch.setattr(worker, "_BATCH", 2)
     table = _PostingsMutating(_keys(5))
@@ -270,8 +272,8 @@ async def test_an_unfinished_postings_mutation_ends_the_pass(
     assert table.retired == []
     reads = [read["tables"] for read in table.sent("FROM system.mutations")]
     # The postings are counted until the pass's first unwaited delete of them.
-    assert reads[0] == ["chunks", "chunk_supersessions", "chunk_terms"]
-    assert reads[1:] == [["chunks", "chunk_supersessions"]] * 2
+    assert reads[0] == ["chunks", "chunk_supersessions", "discussion_turns", "chunk_terms"]
+    assert reads[1:] == [["chunks", "chunk_supersessions", "discussion_turns"]] * 2
     # A mutation of the chunks still ends a pass at any batch.
     table = _PostingsMutating(_keys(5))
     table.mutations = 1
@@ -307,7 +309,7 @@ async def test_a_pass_with_no_unwaited_postings_delete_counts_their_mutations(
     result = await worker.purge(table, now=NOW, window_s=WINDOW_S)
     assert (result.stopped, result.read, result.deletes) == ("mutation", 2, 1)
     reads = [read["tables"] for read in table.sent("FROM system.mutations")]
-    assert reads == [["chunks", "chunk_supersessions", "chunk_terms"]] * 2
+    assert reads == [["chunks", "chunk_supersessions", "discussion_turns", "chunk_terms"]] * 2
 
 
 async def test_a_namespace_without_postings_is_sent_no_postings_delete() -> None:
@@ -338,5 +340,7 @@ async def test_a_namespace_without_postings_is_purged_as_before(tmp_path: Path) 
         "stopped": "",
         "swept": True,
         "tombstones": 0,  # `run_pass` purges old tombstones, after this walk
+        "drafts": 0,  # and expires drafts
+        "turn_maps_purged": 0,
     }
     assert await _held(ch) == {"chunks": {LIVE}, "postings": set(), "retired": set()}

@@ -27,6 +27,7 @@ from server.identity.app.skill_usage import handle_skill_usage
 from server.observability.consumer import CLI_INSPECT_CONSUMER
 from server.settings import settings
 from tests.unit import skill_store
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.principals import NAMESPACE, ORG, acting_as, principal
 from tests.unit.skill_store import Skills
 
@@ -50,6 +51,8 @@ class _Server:
         self.store = store
         self.caller: AuthInfo = WRITER
         self.serves = True
+        # The keys the answer carries beside its fields.
+        self.noted: dict[str, Any] = {}
         self.calls: list[dict[str, Any]] = []
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -67,7 +70,7 @@ class _Server:
                 answer = await handle_skill_usage(SkillUsageInput(**body))
         except LoomServerError as refused:
             return httpx.Response(refused.status_code, json={"detail": refused.to_detail()})
-        return httpx.Response(200, content=answer.model_dump_json())
+        return httpx.Response(200, json={**json.loads(answer.model_dump_json()), **self.noted})
 
 
 @pytest.fixture
@@ -134,6 +137,24 @@ def test_usage_prints_the_servers_sentences_over_the_numbers(
         "looks 1\n"
     )
     assert [_asked(body) for body in server.calls] == [{"namespace": NAMESPACE, "name": ""}]
+
+
+def test_usage_prints_the_servers_notes_on_standard_error(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the report is printed without what the answer says the server did not
+    apply or could not read, when the notes change the report, or when `--json`, whose
+    answer holds both keys, prints them a second time."""
+    assert _run(NAMESPACE) == 0
+    plain = capsys.readouterr()
+    server.noted = NOTED
+    assert _run(NAMESPACE) == 0
+    printed = capsys.readouterr()
+    assert (printed.out, printed.err) == (plain.out, NOTES)
+    assert _run(NAMESPACE, "--json") == 0
+    printed = capsys.readouterr()
+    answer = json.loads(printed.out)
+    assert printed.err == "" and {name: answer[name] for name in NOTED} == NOTED
 
 
 def test_usage_names_one_skill_and_its_window(

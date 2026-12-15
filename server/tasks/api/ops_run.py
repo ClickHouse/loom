@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from server.operations.base import Operation, Role
 from server.tasks.api.models_run import (
+    RunActiveInput,
+    RunActiveOutput,
     RunBeginInput,
     RunBeginOutput,
     RunCompleteInput,
@@ -12,6 +14,8 @@ from server.tasks.api.models_run import (
     RunGetOutput,
     RunGradeInput,
     RunGradeOutput,
+    RunIntentInput,
+    RunIntentOutput,
     RunListInput,
     RunListOutput,
     RunProgressInput,
@@ -30,6 +34,8 @@ from server.tasks.app.run import (
     handle_run_reliance,
     handle_run_retract_credit,
 )
+from server.tasks.app.run_active import handle_run_active
+from server.tasks.app.run_intent import handle_run_intent
 from server.tasks.app.run_progress import handle_run_progress
 
 run_begin = Operation(
@@ -70,11 +76,37 @@ run_progress = Operation(
     audit=False,
 )
 
+run_intent = Operation(
+    name="run.intent",
+    maturity="experimental",
+    # A declared intent carries the run's one-sentence summary, and paths and symbols
+    # name what a session is working on.
+    session_content=True,
+    input_model=RunIntentInput,
+    output_model=RunIntentOutput,
+    handler=handle_run_intent,
+    # A repeated report merges into its keys (first_seen and last_seen are min and max).
+    idempotent=True,
+    required_role=Role.WRITER,
+    audit=False,
+)
+
 run_get = Operation(
     name="run.get",
     input_model=RunGetInput,
     output_model=RunGetOutput,
     handler=handle_run_get,
+    idempotent=True,
+    required_role=Role.VIEWER,
+    audit=False,
+)
+
+run_active = Operation(
+    name="run.active",
+    maturity="experimental",
+    input_model=RunActiveInput,
+    output_model=RunActiveOutput,
+    handler=handle_run_active,
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
@@ -129,7 +161,9 @@ OPERATIONS: list[Operation] = [
     run_begin,
     run_complete,
     run_progress,
+    run_intent,
     run_get,
+    run_active,
     run_reliance,
     run_list,
     run_grade,

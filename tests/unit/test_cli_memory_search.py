@@ -756,7 +756,8 @@ def test_notes_go_to_standard_error_after_the_text(
 ) -> None:
     """Fails when a field the server did not apply or a degraded entry is not printed,
     is printed among the hits, changes the exit code, differs from the wording the SDK's
-    commands print (`loom.cli_output.notes`), or carries a control character."""
+    commands print (`loom.cli_output.notes`), carries a control character as it was
+    sent, or when an entry that is not text is left out."""
     from loom.cli_output import notes
 
     answer = {
@@ -777,9 +778,11 @@ def test_notes_go_to_standard_error_after_the_text(
     assert "not applied" not in printed.out and "degraded" not in printed.out
     assert printed.out.splitlines()[-1] == "      my note"
 
-    _answering(monkeypatch, {"results": [], "degraded": ["rerank:\x1b[2J kept", 7]})
+    hostile = {"results": [], "degraded": ["rerank:\x1b[2J kept", 7]}
+    _answering(monkeypatch, hostile)
     assert shell._cmd_memory_search(_search_args()) == 0
-    assert capsys.readouterr().err == "degraded: rerank: [2J kept\n"
+    lines = ["degraded: rerank:\\x1b[2J kept", "degraded: 7"]
+    assert capsys.readouterr().err.splitlines() == lines == notes(hostile)
 
 
 def test_explain_prints_why_under_each_hit(

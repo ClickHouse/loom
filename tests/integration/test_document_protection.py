@@ -434,7 +434,7 @@ async def _upload(ns: str, name: str, data: bytes) -> str:
     app = FastAPI()
     upload_routes.attach(app)
     loopback = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
-    async with httpx.AsyncClient(transport=loopback, base_url="http://loom") as c:
+    async with httpx.AsyncClient(transport=loopback, base_url="http://test") as c:
         r = await c.post(
             "/v1/knowledge.upload",
             params={"org": ORG, "namespace": ns, "filename": name},

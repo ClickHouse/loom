@@ -38,6 +38,7 @@ from server.cli._ingest_off_record import (
 from server.cli._ingest_sessions import StatusLine
 from server.cli.client_state import offhold_path, session_record_path
 from server.core.hashing import sha256_text, sha256_value
+from tests.unit.cli_notes import NOTED, run_notes_of
 from tests.unit.login_session import empty_home, sign_in
 from tests.unit.transcript_source_fixtures import clean_client_env, ms, write_session_record
 
@@ -88,8 +89,9 @@ class Loom:
     -> answers before the real one), `busy` (op -> the `retry_after_s` of each 429 it
     answers first), `runs` ((namespace, session) -> run.list runs), `run_list_429`
     (run.list's 429s first), `down` (no answer), `on_run_list` (called per run.list),
-    `high` (keys whose hash memory.list withholds, as for a `high` row). A version put
-    with `pinned=True` is a pinned key."""
+    `high` (keys whose hash memory.list withholds, as for a `high` row), `noted` (keys
+    every 200 answer carries beside its own). A version put with `pinned=True` is a pinned
+    key. `answered` holds each 200 answer given."""
 
     def __init__(self) -> None:
         self.heads: dict[str, list[dict[str, Any]]] = {}
@@ -111,7 +113,9 @@ class Loom:
         self.down = False
         self.on_run_list: Callable[[], None] = lambda: None
         self.high: set[str] = set()
+        self.noted: dict[str, Any] = {}
         self.requests: list[tuple[str, dict[str, Any]]] = []
+        self.answered: list[dict[str, Any]] = []
         self.refused: list[str] = []  # texts a deletion made Loom refuse
         self._lock = threading.Lock()
         self._tick = 0
@@ -176,6 +180,9 @@ class Loom:
                 status, out = answers.pop(0)
             else:
                 status, out = getattr(self, "_" + op.replace(".", "_"))(body)
+            if status == 200:
+                out = {**out, **self.noted}
+                self.answered.append(out)
         if status != 200:
             raise _error(url, status, out)
         return _Resp(out)
@@ -1952,3 +1959,114 @@ def test_import_writes_no_harness_file(env: Env, capsys: pytest.CaptureFixture[s
     assert undo(batch, "--apply") == 0
     assert (_tree(env.home), _tree(env.tmp)) == before
     assert session_record_path("S", home=env.home).exists()
+
+
+# ---- the notes of a run's answers ----------------------------------------------------------
+
+
+def _plain_and_noted(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: Callable[[Loom], int],
+) -> tuple[tuple[int, str, str], tuple[int, str, str], list[dict[str, Any]]]:
+    """`command` against a fresh stand-in, and again against one whose every 200 answer
+    carries `NOTED`'s keys, under one batch id so both print the same standard output:
+    each run's (exit code, standard output, standard error), and the answers the second
+    stand-in gave."""
+    monkeypatch.setattr(inm, "new_batch_id", lambda: "imp_0123456789abcdef")
+    runs = []
+    for keys in ({}, NOTED):
+        loom = Loom()
+        loom.noted = keys
+        monkeypatch.setattr(urllib.request, "urlopen", loom.urlopen)
+        rc = command(loom)
+        printed = capsys.readouterr()
+        runs.append((rc, printed.out, printed.err))
+    return runs[0], runs[1], loom.answered
+
+
+@pytest.mark.parametrize("mode", ["apply", "dry run"])
+def test_an_import_ends_with_the_notes_of_its_answers(
+    env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], mode: str
+) -> None:
+    """Fails when an import, or its dry run, whose answers name a field the server did
+    not apply and a part it could not read prints its listing and names neither; when a
+    call a pool thread sent is not counted (five notes over four threads: every answer
+    the stand-in gave is one call); or when the notes change standard output or the exit
+    code."""
+    for stem in "abcde":
+        note(env.folder, f"{stem}.md", f"note {stem}")
+    flags = ("--apply",) if mode == "apply" else ()
+    plain, noted, answers = _plain_and_noted(monkeypatch, capsys, lambda loom: imp(env, *flags))
+    assert plain[0] == 0 and plain[2] == ""
+    assert noted[:2] == plain[:2]
+    assert len(answers) >= 5 and all("degraded" in answer for answer in answers)
+    assert noted[2] == run_notes_of(answers)
+
+
+def test_an_interrupted_apply_ends_with_its_undo_then_the_notes(
+    env: Env, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an apply stopped by Ctrl-C drops the notes of the calls answered before
+    it, prints them ahead of the undo line, or no longer raises."""
+    note(env.folder, "a.md", "one")
+    note(env.folder, "b.md", "two")
+    env.loom.noted = NOTED
+    fake = env.loom.urlopen
+
+    def urlopen(req: Any, timeout: float = 0) -> Any:
+        body = json.loads(req.data or b"{}")
+        if body.get("memory_key") == env.key("b") and "dry_run" not in body:
+            raise KeyboardInterrupt
+        return fake(req, timeout)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    with pytest.raises(KeyboardInterrupt):
+        imp(env, "--apply")
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    err = captured.err.splitlines(keepends=True)
+    assert err[-3].startswith("Undo this import: loom import-native-memory ")
+    assert "".join(err[-2:]) == run_notes_of(env.loom.answered)
+
+
+def test_an_undo_ends_with_the_notes_of_its_answers(
+    env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--undo` ends with its counts alone while the answers of its reads and
+    deletes name a field the server did not apply and a part it could not read, or when
+    the notes change standard output or the exit code."""
+    note(env.folder, "a.md", "one")
+    note(env.folder, "b.md", "two")
+
+    def undo_an_import(loom: Loom) -> int:
+        keys, loom.noted = loom.noted, {}
+        assert imp(env, "--apply") == 0
+        batch = batch_of(out_of(capsys))
+        loom.noted = keys
+        loom.answered.clear()
+        return undo(batch, "--apply")
+
+    plain, noted, answers = _plain_and_noted(monkeypatch, capsys, undo_an_import)
+    assert plain[0] == 0 and plain[2] == ""
+    assert noted[:2] == plain[:2]
+    assert noted[2] == run_notes_of(answers)
+
+
+def test_a_call_answered_429_then_200_counts_once(
+    env: Env, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a call that was refused with a 429, waited out and sent again counts
+    twice, or its refusal counts at all: the run's calls are the 200 answers given."""
+    note(env.folder, "a.md", "one")
+    probe = (200, {"dry_run": True, "conflict_verdict": "new"})
+    busy = (429, {"code": "RATE_LIMITED", "retry_after_s": 3})
+
+    def busy_once(loom: Loom) -> int:
+        loom.scripted[("memory.set", env.key("a"))] = [probe, busy, (200, {"status": "active"})]
+        return imp(env, "--apply")
+
+    plain, noted, answers = _plain_and_noted(monkeypatch, capsys, busy_once)
+    assert plain[0] == 0 and env.slept == [3.0, 3.0]
+    assert noted[:2] == plain[:2]
+    assert noted[2] == plain[2] + run_notes_of(answers)

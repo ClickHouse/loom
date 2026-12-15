@@ -144,7 +144,7 @@ async def test_contradictory_edge_repair_closes_old_pair_only() -> None:
 
 
 @pytest.mark.asyncio
-async def test_entity_edges_use_namespace_canonical_resolution() -> None:
+async def test_entity_edges_store_names_as_written() -> None:
     ch = StubCH()
     bulk = MemoryBulkSetInput(
         org="clickhouse",
@@ -163,12 +163,11 @@ async def test_entity_edges_use_namespace_canonical_resolution() -> None:
         bulk,
         [type("Result", (), {"memory_key": "northwind_private", "memory_id": ""})()],
         ch=ch,
-        entity_map={"northwind ai": "northwindai"},
     )
 
     edge_rows = ch.insert_calls[0][1]
     assert edge_rows[0]["entity_a"] == "clickgap"
-    assert edge_rows[0]["entity_b"] == "northwindai"
+    assert edge_rows[0]["entity_b"] == "northwind ai"
 
 
 def test_single_valued_gate_matches_stored_lemma_forms() -> None:
@@ -1077,7 +1076,7 @@ async def _stored_batch(
     write = MemoryBulkSetInput(org="o", namespace="n", agent="a", entries=entries)
     results = [_BulkSetResult(memory_key=e.memory_key, version=1, memory_id="") for e in entries]
     ch = StubCH()
-    await proj.write_entity_triples(write, results, ch=ch, entity_map={})
+    await proj.write_entity_triples(write, results, ch=ch)
     (rows,) = [r for t, r, _ in ch.insert_calls if t == "loom.entity_triples"]
     return [{**r, "valid_to": None} for r in rows]
 
@@ -1223,7 +1222,7 @@ async def test_one_sentence_stating_a_past_and_a_current_value_keeps_the_current
     write = MemoryBulkSetInput(org="o", namespace="n", agent="a", entries=entries)
     results = [_BulkSetResult(memory_key=e.memory_key, version=1, memory_id="") for e in entries]
     ch = StubCH()
-    await proj.write_entity_triples(write, results, ch=ch, entity_map={})
+    await proj.write_entity_triples(write, results, ch=ch)
     (rows,) = [r for t, r, _ in ch.insert_calls if t == "loom.entity_triples"]
     assert _current([{**r, "valid_to": None} for r in rows]) == {"globex"}
 

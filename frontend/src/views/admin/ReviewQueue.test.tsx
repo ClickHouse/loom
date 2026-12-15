@@ -116,8 +116,12 @@ vi.mock("../../api/definitions", () => ({
   allowBoth: vi.fn(),
   confirmDisagreement: vi.fn(),
 }));
-// The Curator tab's read, which no other tab makes.
-vi.mock("../../api/curator", () => ({ curatorStatus: vi.fn(async () => ({})) }));
+// The Curator tab's read, which no other tab makes, beside how many findings it asks for:
+// the module's own constant, and nothing else of it.
+vi.mock("../../api/curator", async (importOriginal) => ({
+  CURATOR_FINDINGS_MAX: (await importOriginal<typeof import("../../api/curator")>()).CURATOR_FINDINGS_MAX,
+  curatorStatus: vi.fn(async () => ({})),
+}));
 const confirmAction = vi.hoisted(() => vi.fn(async () => true));
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction }));
 // A proposal's review reads its suite checks: no suite covers the key.

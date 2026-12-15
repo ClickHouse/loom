@@ -12,7 +12,7 @@ import dataclasses
 import json
 import re
 from collections.abc import AsyncIterator, Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -108,6 +108,8 @@ class _World:
         self.requests: list[httpx.Request] = []
         self.audits: list[dict[str, Any]] = []
         self.upserts: list[Any] = []
+        # The turn map each write handed the upsert, by address.
+        self.turn_maps: dict[str, Any] = {}
         self.fail_listing: int = 0
         # Formats an extractor is configured for, and those its service declares.
         self.routes: set[str] = {"pdf", "pptx", "docx"}
@@ -301,8 +303,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     monkeypatch.setattr(documents, "get_one", _get_one)
 
-    async def _upsert(inp: Any, permissions: Any = access_list.UNREAD, **_: Any) -> Any:
+    async def _upsert(inp: Any, permissions: Any = access_list.UNREAD, **kw: Any) -> Any:
         w.upserts.append((inp, pipeline_actor_var.get()))
+        w.turn_maps[inp.source_uri] = kw.get("turn_map")
         w.docs[inp.source_uri] = {
             "actor": pipeline_actor_var.get(),
             "tags": list(inp.tags),
@@ -3669,6 +3672,48 @@ def test_drive_fetch_classifies_timed_transcripts_without_rewriting_the_export(
     assert not world.requests and not world.upserts and not world.audits
 
 
+MEET_EXPORT = (
+    "## **Planning**\n\n# **Attendees**\n\nSpeaker A, Speaker B\n\n"
+    "# **Transcript**\n\n### 00:05:00\n\nSpeaker A: Keep the proposal.\n\n"
+    "### 01:05:00\n\nSpeaker B: Check the revised figures.\n\n"
+    "### Meeting ended after 01:06:00 👋\n\n"
+    "*This editable transcript was computer generated and might contain errors. "
+    "People can also change the text after it was created.*\n"
+)
+
+
+def test_a_meet_export_is_written_with_its_marker_turns_and_other_docs_without(
+    world: _World,
+) -> None:
+    world.files = [
+        _file("meet1", DOCS, "2026-01-01T00:00:00.000Z"),
+        _file("doc1", DOCS, "2026-01-02T00:00:00.000Z"),
+    ]
+    world.file_answers["meet1"] = httpx.Response(200, text=MEET_EXPORT)
+    asyncio.run(source_sync.run_sync())
+    by_uri = {inp.source_uri: inp for inp, _ in world.upserts}
+    meet = by_uri["https://docs.example.com/document/d/meet1/edit"]
+    assert meet.content == MEET_EXPORT  # written as exported
+    assert meet.metadata["ingested_format"] == "transcript"
+    assert meet.metadata["text_sha256"]
+    assert meet.title == "meet1 title"
+    tm = world.turn_maps[meet.source_uri]
+    assert (tm.time_precision, tm.topic) == ("marker", "Planning")
+    assert [(t.speaker, t.offset_start_ms) for t in tm.turns] == [
+        ("Speaker A", 300_000),
+        ("Speaker B", 3_900_000),
+    ]
+    assert tm.item_time == datetime(2026, 1, 1, tzinfo=UTC)
+    assert world.turn_maps["https://docs.example.com/document/d/doc1/edit"] is None
+
+
+def test_a_meet_export_whose_turns_cannot_be_placed_reads_section() -> None:
+    f = _file("meet1", DOCS, "2026-01-01T00:00:00.000Z")
+    item = source_sync._meet_export(f, "u", MEET_EXPORT.replace("\n", "\r\n"), {"text_sha256": "x"})
+    assert (item.turn_map.time_precision, item.turn_map.turns) == ("section", ())
+    assert item.metadata == {"text_sha256": "x"} and item.meta.item_type == "meeting_transcript"
+
+
 def _request_worker(world: _World, monkeypatch: pytest.MonkeyPatch) -> Callable[[], Any]:
     """The request worker's pass over `world`, with no turn lease held elsewhere and no
     erasure open."""
@@ -4030,6 +4075,11 @@ def test_the_pass_counts_the_held_files_the_status_counts(
     assert result.checks_held == 3
 
 
+# A sync kind's document writes: `write_item` writes a meeting or chat item through
+# `write_document`.
+_WRITES = ("write_document", "write_item")
+
+
 def test_every_sync_kind_holds_a_checks_refusal() -> None:
     """Fails when a sync kind writes a document where a `CHECKS_REQUIRED` refusal would
     leave its `try` unhandled: the turn would fail on a file an administrator must
@@ -4038,6 +4088,7 @@ def test_every_sync_kind_holds_a_checks_refusal() -> None:
 
     app = Path(source_sync.__file__).parent
     writers: dict[str, int] = {}
+    covered: dict[str, int] = {}  # the calls inside those `try` blocks
     for path in sorted(app.glob("source_sync*.py")):
         tree = ast.parse(path.read_text())
         for attempt in (n for n in ast.walk(tree) if isinstance(n, ast.Try)):
@@ -4047,8 +4098,8 @@ def test_every_sync_kind_holds_a_checks_refusal() -> None:
                 for c in ast.walk(statement)
                 if isinstance(c, ast.Call)
                 and (
-                    (isinstance(c.func, ast.Attribute) and c.func.attr == "write_document")
-                    or (isinstance(c.func, ast.Name) and c.func.id == "write_document")
+                    (isinstance(c.func, ast.Attribute) and c.func.attr in _WRITES)
+                    or (isinstance(c.func, ast.Name) and c.func.id in _WRITES)
                 )
             ]
             if not calls:
@@ -4062,6 +4113,7 @@ def test_every_sync_kind_holds_a_checks_refusal() -> None:
             }
             assert "ChecksRequiredError" in caught, f"{path.name}:{attempt.lineno}"
             writers[path.name] = writers.get(path.name, 0) + 1
+            covered[path.name] = covered.get(path.name, 0) + len(calls)
     assert writers == {
         "source_sync.py": 1,
         "source_sync_linear.py": 1,
@@ -4069,18 +4121,18 @@ def test_every_sync_kind_holds_a_checks_refusal() -> None:
         "source_sync_recording.py": 1,
         "source_sync_worker.py": 1,
     }
-    # Every call of `write_document` sits in one of those `try` blocks.
+    # Every call of `write_document` or `write_item` sits in one of those `try` blocks.
     for path in sorted(app.glob("source_sync*.py")):
         named = sum(
             1
             for n in ast.walk(ast.parse(path.read_text()))
             if isinstance(n, ast.Call)
             and (
-                (isinstance(n.func, ast.Attribute) and n.func.attr == "write_document")
-                or (isinstance(n.func, ast.Name) and n.func.id == "write_document")
+                (isinstance(n.func, ast.Attribute) and n.func.attr in _WRITES)
+                or (isinstance(n.func, ast.Name) and n.func.id in _WRITES)
             )
         )
-        assert named == writers.get(path.name, 0), path.name
+        assert named == covered.get(path.name, 0), path.name
 
 
 def test_a_released_file_the_turn_cannot_write_makes_one_full_listing(

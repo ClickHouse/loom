@@ -1,6 +1,7 @@
 """A run's repository reference resolved against the code registry: an `owner/name` or a
 code namespace the registry knows gets its id, and a known id gets the registry's name,
-only for a repository the caller may read."""
+only for a repository the caller may read. And a repository's code namespace, only for a
+caller who reads it."""
 
 from __future__ import annotations
 
@@ -35,3 +36,16 @@ async def resolve(org: str, ref: str) -> RepoRef:
     if found is None or not await readable_repo_namespace(org, found.code_namespace):
         return parsed
     return RepoRef(found.repo_id, found.name)
+
+
+async def readable_code_namespace(org: str, repo_id: str, *, noted_as: str) -> str:
+    """The trunk code namespace of repository `repo_id` when the registry indexes it and
+    the caller may read it; "" otherwise, the same answer for both, so it never confirms
+    that a repository the caller cannot read is indexed. An unread registry answers ""
+    (closed) and is noted under `noted_as`."""
+    try:
+        repo = repositories_by_id(org).get(repo_id)
+    except RegistryUnread as e:
+        degradations.partial(noted_as, "registry_unread", e)
+        return ""
+    return await readable_repo_namespace(org, repo.code_namespace) if repo else ""

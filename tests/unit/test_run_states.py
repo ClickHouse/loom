@@ -1,10 +1,12 @@
 """A run's state label, computed at read time from its live-state facts, its checks and
-what it waits on; how a report is merged into the stored row; and who may report."""
+what it waits on; how a report is merged into the stored row; who may report; and a run's
+checks as their summaries read them, as requirement coverage counts them and as a report
+stores them."""
 
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -14,11 +16,16 @@ from server.tasks.domain.run_states import (
     CheckSummary,
     StateFacts,
     Waits,
+    check_ran_at,
+    check_summaries,
+    coverage,
+    derived_check_id,
     lifecycle_version,
     merge_progress,
     signal_gap,
     state_of,
     state_writer_ok,
+    touched,
 )
 
 NOW = datetime(2030, 1, 1, 12, 0, 0)
@@ -354,3 +361,131 @@ def test_two_reports_read_from_a_row_with_no_signal_tie() -> None:
 )
 def test_state_writer_ok(caller: str, run_actor: str, spellings: list[str], ok: bool) -> None:
     assert state_writer_ok(caller, run_actor, spellings) is ok
+
+
+_EPOCH = datetime(1970, 1, 1)
+
+
+def _ms(at: datetime) -> int:
+    return int((at - _EPOCH).total_seconds() * 1000)
+
+
+def _summary_row(**over: Any) -> dict[str, Any]:
+    """A row of the summaries read: pytest failing twice in a row since two minutes ago."""
+    return {
+        "namespace": "n",
+        "run_id": "r1",
+        "name": "pytest",
+        "last_ran_at": NOW - timedelta(minutes=1),
+        "failures": 3,
+        "last_fail": NOW - timedelta(minutes=1),
+        "reqs": ["R2", "R1"],
+        "req_pass": (["R1"], [_ms(NOW - timedelta(minutes=5))]),
+        "latest_result": "fail",
+        "first_other": 3,
+        "streak_n": 2,
+        "first_ok": 3,
+        "failing_n": 2,
+        "failing_since_ms": _ms(NOW - timedelta(minutes=2)),
+        **over,
+    }
+
+
+def test_check_summaries_map_each_row_to_its_run() -> None:
+    other = _summary_row(namespace="m", name="ruff", latest_result="pass", failing_n=0)
+    out = check_summaries([_summary_row(), other])
+    (pytest_,) = out[("n", "r1")]
+    assert pytest_ == CheckSummary(
+        name="pytest",
+        latest="fail",
+        streak=2,
+        failing_streak=2,
+        failing_since=NOW - timedelta(minutes=2),
+        failures=3,
+        last_ran_at=NOW - timedelta(minutes=1),
+        requirements=("R1", "R2"),
+        last_failed_at=NOW - timedelta(minutes=1),
+        passed={"R1": NOW - timedelta(minutes=5)},
+    )
+    assert [c.name for c in out[("m", "r1")]] == ["ruff"]
+
+
+def test_a_time_no_row_holds_reads_as_none() -> None:
+    """`maxIf` over no failure answers the epoch, and a name that is not failing answers
+    0 milliseconds."""
+    (summary,) = check_summaries(
+        [_summary_row(last_fail=_EPOCH, failing_n=0, failing_since_ms=0, failures=0)]
+    )[("n", "r1")]
+    assert summary.last_failed_at is None and summary.failing_since is None
+
+
+def _covering(name: str, *, passed: dict[str, int], failed: int | None) -> CheckSummary:
+    """A check name whose newest passes naming each requirement were `passed` minutes ago,
+    and whose newest failure was `failed` minutes ago (None: never)."""
+    return CheckSummary(
+        name=name,
+        latest="pass",
+        streak=1,
+        failing_streak=0,
+        failing_since=None,
+        failures=0 if failed is None else 1,
+        last_ran_at=NOW,
+        last_failed_at=None if failed is None else NOW - timedelta(minutes=failed),
+        passed={rid: NOW - timedelta(minutes=m) for rid, m in passed.items()},
+    )
+
+
+def test_a_pass_followed_by_a_failure_of_the_same_name_does_not_cover() -> None:
+    checks = [_covering("pytest", passed={"R1": 5}, failed=2)]
+    assert coverage(["R1"], checks) == {"R1": False}
+
+
+def test_a_pass_after_a_failure_covers() -> None:
+    checks = [_covering("pytest", passed={"R1": 2}, failed=5)]
+    assert coverage(["R1", "R2"], checks) == {"R1": True, "R2": False}
+
+
+def test_a_failure_of_another_name_leaves_a_requirement_covered() -> None:
+    checks = [
+        _covering("pytest", passed={"R1": 5}, failed=None),
+        _covering("ruff", passed={}, failed=1),
+    ]
+    assert coverage(["R1"], checks) == {"R1": True}
+
+
+def test_no_requirements_have_no_coverage() -> None:
+    assert coverage([], [_covering("pytest", passed={"R1": 1}, failed=None)]) == {}
+
+
+@pytest.mark.parametrize(
+    ("ran_at", "stored"),
+    [
+        (None, NOW),
+        (NOW - timedelta(days=2), NOW - timedelta(days=2)),
+        (NOW - timedelta(days=31), NOW),
+        (NOW + timedelta(minutes=4), NOW + timedelta(minutes=4)),
+        (NOW + timedelta(minutes=6), NOW),
+        (datetime(2030, 1, 1, 13, 0, tzinfo=UTC), NOW),
+        (
+            datetime(2030, 1, 1, 11, 0, 0, 123456, tzinfo=UTC),
+            datetime(2030, 1, 1, 11, 0, 0, 123000),
+        ),
+    ],
+)
+def test_check_ran_at_keeps_a_recent_time_and_clamps_the_rest(
+    ran_at: datetime | None, stored: datetime
+) -> None:
+    assert check_ran_at(ran_at, NOW) == stored
+
+
+def test_a_derived_check_id_is_the_same_for_a_replay_and_differs_by_time() -> None:
+    one = derived_check_id("r1", "pytest", "pytest -q", NOW)
+    assert one == derived_check_id("r1", "pytest", "pytest -q", NOW) and len(one) == 32
+    assert one != derived_check_id("r1", "pytest", "pytest -q", NOW + timedelta(milliseconds=1))
+    assert one != derived_check_id("r2", "pytest", "pytest -q", NOW)
+
+
+def test_touched_moves_the_activity_and_the_version_only() -> None:
+    stored = {"version": 41, "doing": "x", "live_signal_at": START, "last_activity_at": START}
+    row = touched(stored, NOW)
+    assert row == {**stored, "version": 42, "last_activity_at": NOW, "updated_at": NOW}

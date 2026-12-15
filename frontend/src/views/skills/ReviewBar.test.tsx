@@ -624,6 +624,53 @@ describe("The decision bar", () => {
     }
   });
 
+  // Fails if the Decision section says nothing of the names the build holds that a session
+  // on MCP cannot call, counts an unknown name (it has its own line) or an answer that
+  // says nothing of MCP, words one as many, or keeps a person from publishing.
+  it("counts the operations MCP does not serve above Publish", async () => {
+    const op = (name: string, mcp?: string, known = true): SkillOperation => ({
+      name,
+      kind: "op",
+      known,
+      path: "",
+      line: 0,
+      ...(mcp === undefined ? {} : { required_role: known ? "ADMIN" : "", mcp, toolsets: [] }),
+    });
+    const served = op("memory.search", "tool");
+    reads(() => ({ ...DRAFT, operations: [served, op("admin/token.mint", "none"), op("erasure.run", "none")] }));
+    const { container, unmount } = render(<Skills />);
+    const decision = await bar();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    const sentence = within(decision).getByText("2 named operations are not served over MCP. See the Checks tab.");
+    const publish = publishButton(decision) as HTMLElement;
+    expect(sentence.compareDocumentPosition(publish) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(await axeViolations(container)).toEqual([]);
+    await userEvent.click(publish);
+    await waitFor(() => expect(vi.mocked(decideSkill)).toHaveBeenCalledTimes(1));
+    unmount();
+
+    reads(() => ({ ...DRAFT, operations: [served, op("admin/token.mint", "none")] }));
+    const one = render(<Skills />);
+    expect(
+      await within(await bar()).findByText("1 named operation is not served over MCP. See the Checks tab."),
+    ).toBeInTheDocument();
+    one.unmount();
+
+    // Every name served, a name the build does not hold, and an answer without the field.
+    for (const operations of [
+      [served, op("memory.health", "loom_op")],
+      [op("tracker.no_such", "", false)],
+      [op("memory.search")],
+    ]) {
+      reads(() => ({ ...DRAFT, operations }));
+      const none = render(<Skills />);
+      const drawn = await bar();
+      await waitFor(() => expect(live(publishButton(drawn))).toBe(true));
+      expect(within(drawn).queryByText(/not served over MCP/)).toBeNull();
+      none.unmount();
+    }
+  });
+
   // Fails if a publish whose answer names an operation the server does not serve says
   // only that it published, or if one whose answer names none says more than that.
   it.each<{ answered: string; operations?: SkillOperation[]; said: string }>([

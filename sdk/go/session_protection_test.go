@@ -457,6 +457,15 @@ func TestANumberOfAnySizeIsNotARefusal(t *testing.T) {
 	}
 }
 
+// The depth is counted in the decoded answer, where a key written twice holds its last
+// value: a first value nested past the bound does not withhold the answer.
+func TestAKeyWrittenTwiceIsReadByItsLastValue(t *testing.T) {
+	raw := []byte(`{"a":` + strings.Repeat("[", 512) + strings.Repeat("]", 512) + `,"a":0}`)
+	if got := observedOutcome(t, raw); got != "clean" {
+		t.Errorf("a first value nested past the bound: %s, want clean", got)
+	}
+}
+
 func protectedStore() *protectionStore { return &protectionStore{state: SessionProtected} }
 
 func TestAutomaticSessionContentCallIsRefusedWhileProtected(t *testing.T) {

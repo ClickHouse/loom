@@ -18,8 +18,10 @@ from server.cli._client import (
     connect,
     error_line,
     jwt_claims,
+    print_notes,
     refused_for_agent,
     renewed,
+    run_notes,
 )
 from server.cli._ingest_http import check_op
 from server.cli._ingest_sessions import (
@@ -161,7 +163,8 @@ def _print_text(
     args: argparse.Namespace,
 ) -> None:
     """The text form. Standard output: the line of an abstaining answer, the hits, then
-    the namespaces the search did not read. Standard error: the notes."""
+    the namespaces the search did not read. Standard error, after them: the fields the
+    server did not apply and what the answer is missing (`print_notes`)."""
     if data.get("abstain") is True:
         reason = _one_line(data.get("abstain_reason"))[:200]
         nearest = ": the hits below are the nearest memories, not matches." if results else "."
@@ -178,8 +181,7 @@ def _print_text(
         print(f"  and {len(skipped) - _SKIPPED_NAMED} more")
     if skipped:
         print("  Pass a namespace above as --namespace to search it.")
-    for note in _notes(data):
-        print(note, file=sys.stderr)
+    print_notes(data)
 
 
 def _strings(data: dict[str, Any], name: str) -> list[str]:
@@ -187,24 +189,6 @@ def _strings(data: dict[str, Any], name: str) -> list[str]:
     and a value that is not a list reads as empty."""
     value = data.get(name)
     return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
-
-
-def _notes(data: dict[str, Any]) -> list[str]:
-    """The lines about an answer that go to standard error: the fields the server did
-    not apply, each with the field it guessed, then one line for each `degraded` entry.
-    The wording is `loom.cli_output.notes`, written here because this package runs
-    without the SDK."""
-    lines = []
-    if ignored := _strings(data, "ignored_args"):
-        guesses = data.get("did_you_mean")
-        guesses = guesses if isinstance(guesses, dict) else {}
-        shown = [
-            _one_line(name)
-            + (f" (did you mean {_one_line(guesses[name])}?)" if guesses.get(name) else "")
-            for name in ignored
-        ]
-        lines.append(f"not applied by the server: {', '.join(shown)}")
-    return [*lines, *(f"degraded: {_one_line(entry)}" for entry in _strings(data, "degraded"))]
 
 
 def _left_out(data: dict[str, Any]) -> dict[str, Any]:
@@ -667,6 +651,7 @@ def _ingest_file(args: argparse.Namespace) -> int:
     return finish_import(target, tally, done, use_import=False)
 
 
+@run_notes()
 def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
     """Import chat history into Loom's conversation record.
 

@@ -611,12 +611,81 @@ export function unquotedText(command) {
   return quote ? null : out;
 }
 
+/** The words of `part` as written, its quotes kept. */
+const rawWords = (part) => splitOutsideQuotes(part, [" ", "\t"]).filter(Boolean);
+
+/** A word as the shell joins its quoted and bare pieces. */
+const joinedWord = (word) => word.replace(/'([^']*)'|"([^"]*)"/g, "$1$2");
+
 /** The words of `part`, one simple command or one stage of a pipeline: a word
  *  is what the shell joins of its quoted and bare pieces. */
-export const shellWords = (part) =>
-  splitOutsideQuotes(part, [" ", "\t"])
-    .filter(Boolean)
-    .map((word) => word.replace(/'([^']*)'|"([^"]*)"/g, "$1$2"));
+export const shellWords = (part) => rawWords(part).map(joinedWord);
+
+// A variable assignment before a program sets its environment (`CI=1 jest`).
+const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+// What only starts the program named after it, by its words.
+const STARTERS = new Set(["time", "npx", "bunx"]);
+const LAUNCHERS = new Set(["pnpm exec", "uv run", "poetry run"]);
+// A redirect's word: a descriptor (`2`) or `&` maybe, then `<` or `>`
+// (`2>&1`, `>log`, `&>out`). One that is its operator alone (`>`, `2>>`,
+// `&>`, `<<`) takes the next word as its file.
+const REDIRECT_RE = /^(?:\d+|&)?[<>]/;
+const BARE_REDIRECT_RE = /^(?:\d+|&)?(?:[<>]{1,3}|[<>]&|>\||<<-)$/;
+
+/** The words of `part` (`shellWords`) without its redirects and their
+ *  files: a quoted `">"` is an argument. */
+function unredirectedWords(part) {
+  const words = rawWords(part);
+  const kept = [];
+  for (let i = 0; i < words.length; i += 1) {
+    if (!REDIRECT_RE.test(words[i])) kept.push(joinedWord(words[i]));
+    else if (BARE_REDIRECT_RE.test(words[i])) i += 1;
+  }
+  return kept;
+}
+
+/** The words of one command part from its program on: redirects
+ *  (`2>&1`, `> log`), variable assignments and what only starts the program
+ *  (`time`, `npx`, `uv run`, …) left out. A starter followed by an option of
+ *  its own is the program (`uv run --with rich pytest`). */
+export function programWords(part) {
+  let words = unredirectedWords(String(part).trim());
+  for (;;) {
+    if (ASSIGNMENT_RE.test(words[0] || "")) {
+      words = words.slice(1);
+      continue;
+    }
+    const n = STARTERS.has(words[0]) ? 1 : LAUNCHERS.has(`${words[0]} ${words[1]}`) ? 2 : 0;
+    if (!n || !words[n] || words[n].startsWith("-")) return words;
+    words = words.slice(n);
+  }
+}
+
+/** `command` as the shell reads it: a backslash at a line's end joins the
+ *  next line. */
+export const joinedLines = (command) => command.replace(/\\\n/g, " ");
+
+/** The list parts of `command` as the shell reads it (`joinedLines`),
+ *  trimmed, each with the separator that joins it to the part before (""
+ *  for the first): an empty part (`cd pkg &&` at a line's end) is dropped,
+ *  its separator kept for the next one. The last part's exit status is the
+ *  command's. */
+export function listParts(command) {
+  const text = joinedLines(String(command || ""));
+  const parts = [];
+  let at = 0;
+  let sep = "";
+  for (const piece of splitOutsideQuotes(text, LIST_SEPARATORS)) {
+    at += piece.length;
+    // The separator the piece was cut at; no separator starts another.
+    const next = LIST_SEPARATORS.find((s) => text.startsWith(s, at)) ?? "";
+    at += next.length;
+    if (!piece.trim()) continue;
+    parts.push({ part: piece.trim(), sep });
+    sep = next;
+  }
+  return parts;
+}
 
 /**
  * True when `command` reads as one that wrote no file: every part of it,

@@ -399,8 +399,7 @@ a wait may pass its bound by): the stub would fail the call before the server's 
 out. `compare` refuses two runs of one authority or of two builds, and exits 1 when the two
 authorities served a different list for any request. The ask's recency rerank is off: it
 ranks rows by the second each was written, which differs from run to run. The bounds are the
-catalog defaults; the knowledge read's query embed has none, so its row holds it to the
-search's:
+catalog defaults:
 
 | Call                                        | Bound             | Op          | The answer                                                              |
 | ------------------------------------------- | ----------------- | ----------- | ----------------------------------------------------------------------- |
@@ -418,26 +417,23 @@ search's:
 | Embedder, failing or stalled                | 20 s a try, three | set         | 5xx of category `dependency`, and no row                                |
 
 The every-LLM-call row fails when any call other than HyDE's is stalled too: the waits would
-add up past the budget. Under `memory.ask`, the knowledge read embeds the question first and
-the memory search's two tries both wait on that one call, so `ask_query_embed` allows that
-call 5 s. Sent with its `observation_date`, a question with a date word ("yesterday") is
-embedded by the memory search with the date resolved, so only the knowledge read waits on
-the stalled call, and `ask_knowledge_embed` allows each of its tries 2.5 s. The synthesis
+add up past the budget. Under `memory.ask`, the knowledge read embeds the question too, each
+try held to the search's bound. Sent with its `observation_date`, a question with a date
+word ("yesterday") is embedded by the memory search with the date resolved, so only the
+knowledge read waits on the stalled call (`ask_knowledge_embed`). The synthesis
 call has no bound below the LLM client's request timeout, so the harness fails it at once
 instead of stalling it. The judge runs only while the search's wall budget affords its
 round: on a host slow enough to spend that budget, its row reports the call as never
 reached.
 
-Four rows fail on the server as it is, on two known gaps. A provider failure on a set or on
+Three rows fail on the server as it is, on one known gap. A provider failure on a set or on
 an ask's synthesis reaches the transport as an unhandled exception and answers 500
 `INTERNAL_ERROR`, which is also the answer to a crash, so the three refused rows fail until
-the server names the failure as its dependency's. The knowledge read's query embed has no
-bound of its own and waits the embedding client's 20 s a try over three tries, so
-`ask_knowledge_embed` fails until that embed is bounded like the search's. Each of these
-rows names its gap and the problem the gap leaves, and reports `gap` instead of `FAIL` while
-that problem is the only one it has, so `run` exits 0 while every other row holds. Any other
-problem on a gap row fails the run, and so does a gap row that holds: the change that closes
-the gap drops the row's `gap` and this paragraph's account of it.
+the server names the failure as its dependency's. Each of these rows names its gap and the
+problem the gap leaves, and reports `gap` instead of `FAIL` while that problem is the only
+one it has, so `run` exits 0 while every other row holds. Any other problem on a gap row
+fails the run, and so does a gap row that holds: the change that closes the gap drops the
+row's `gap` and this paragraph's account of it.
 
 ### Sweeps and A/B
 

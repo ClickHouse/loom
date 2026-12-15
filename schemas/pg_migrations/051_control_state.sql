@@ -7,10 +7,9 @@
 -- never a clock; `gen` is the document's incarnation, a random hex set at create and carried
 -- unchanged by every compare-and-set; `by` is a nonce of the write that made the value. The
 -- ClickHouse authority keeps the same documents in the KeeperMap table of the same name
--- (ClickHouse migration 239); the table knows no feature.
+-- (ClickHouse migration 248); the table knows no feature.
 --
--- Numbered one above the highest on origin/main (046_jobs.sql): a branch whose journal ends
--- earlier has a gap until main is merged in.
+-- Numbered one above the highest on origin/main (050_memory_deliveries_silent_sends.sql).
 CREATE TABLE IF NOT EXISTS loom.control_state (
     key text COLLATE "C" PRIMARY KEY,
     rev bigint NOT NULL DEFAULT 1,

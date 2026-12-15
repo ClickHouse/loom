@@ -137,6 +137,12 @@ def document_ref(key: str) -> str:
     return f"document:{key}"
 
 
+def cited_document_ref(namespace: str, key: str) -> str:
+    """Where a fact points whose source document is in another namespace than the one
+    read: the document in the form a citation names it."""
+    return f"knowledge:{namespace}/{key}"
+
+
 def citation_state(doc_sha256: str, head_sha256: str | None) -> str:
     """What a stored citation reads as against the cited document's live head: '' when
     the document holds the title and text that were cited, `SOURCE_GONE` when it has no

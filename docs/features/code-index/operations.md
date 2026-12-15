@@ -964,8 +964,9 @@ where to investigate; it does not establish that an API remains compatible.
 
 `code.rename_plan` answers a rename of one definition as a diff `git apply` takes. The
 plan is read from the indexed commit (`as_of`); nothing is written to the repository,
-the mirror or the index. Python is planned; a definition in any other language answers
-`unavailable` with `language_unsupported`.
+the mirror or the index. Python (`.py`, `.pyi`), TypeScript (`.ts`, `.mts`, `.cts`,
+`.tsx`) and JavaScript (`.js`, `.mjs`, `.cjs`, `.jsx`) are planned; a definition in any
+other language answers `unavailable` with `language_unsupported`.
 
 Name the definition by `name` (a qualified name, `path:symbol`, or `path:line` of the
 definition's own line) or by `symbol_id`, and give `new_name`. `changed_paths` lists the
@@ -980,7 +981,7 @@ The reply holds, in this order: `verdict`, `epistemic`, `causes`, `next_steps`, 
 
 | `verdict`            | Meaning                                                                                                                                                                      |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `complete`           | every reference to the definition in the code at `as_of` is in the diff; `epistemic` is `exact`                                                                              |
+| `complete`           | every reference to the definition in the code at `as_of` is in the diff; `epistemic` is `exact`; a TypeScript or JavaScript plan never answers it                            |
 | `review_unresolved`  | apply the diff, then fix each `unresolved` site                                                                                                                              |
 | `capped`             | the rename is too large for one plan (files, edits, candidate files, bytes or unresolved sites)                                                                              |
 | `invalid_identifier` | `new_name` is not a name the definition can take; the cause says why                                                                                                         |
@@ -991,13 +992,43 @@ The reply holds, in this order: `verdict`, `epistemic`, `causes`, `next_steps`, 
 Each `unresolved` entry is `path:line:text` with a cause, and `next_steps` gives one step
 per cause. The causes say why a site is not in the diff: a receiver whose type the index
 does not know (`dynamic_dispatch`), a lookup by a string (`name_in_string`), a string
-annotation, an import whose module is not an indexed file, a star import, a weak or
-ambiguous binding, another class of the hierarchy that defines the member
-(`override_family`), a base class outside the index (`external_base`), or a file the plan
-could not edit as a whole: changed locally, not yet read by the index at `as_of`, not
-parsed cleanly or in time, outside the index, not UTF-8 or too large. A file with one such
-site keeps none of its edits, and its other sites are listed as `file_not_edited`: a
-partly renamed file neither parses nor resolves.
+annotation, an import whose module is not an indexed file, a star import, a CommonJS
+export or require, or a dynamic import (`commonjs_module`), a weak or ambiguous binding,
+another class of the hierarchy that defines the member (`override_family`), a base class
+outside the index (`external_base`), or a file the plan could not edit as a whole:
+changed locally, not yet read by the index at `as_of`, not parsed cleanly or in time,
+outside the index, not UTF-8 or too large. A file with one such site keeps none of its
+edits, and its other sites are listed as `file_not_edited`: a partly renamed file neither
+parses nor resolves. A component file (`.vue`, `.svelte`, `.astro`, `.mdx`) that names
+the definition is listed as an unresolved site and never edited.
+
+In TypeScript and JavaScript, a name the plan cannot prove is another binding is a site
+too:
+
+- a free name;
+- a member read through a value whose type the plan does not read, or through a
+  namespace import of another repository module;
+- a property an object literal names, or `{ name }` in an assignment's pattern;
+- a read inside an enum's body of a name that a body of that enum declares, or inside a
+  namespace's body of a name that any namespace's body in the file declares: TypeScript
+  merges those bodies, a namespace's under any spelling of its path (`namespace A.B`,
+  `namespace A { namespace B }`);
+- an import of the name from the definition's file when that module does not export the
+  definition under it (no `export` names it, or `export default` does);
+- a name in a declaration file or JavaScript file beside the definition's file that does
+  not declare the definition;
+- any name in a file with a `declare module "name"` or `declare global` block, whose
+  declarations merge into bindings outside the file.
+
+A JSX tag that starts with a lowercase letter (`<title>`) or contains `-` (`<my-title>`),
+and a namespaced JSX name (`<svg:title>`, `xlink:href`), is a string that JSX passes to
+`createElement`, so it is a mention. Any other tag reads its variable, so a new name that
+starts with a lowercase letter is a `shadowing` conflict at each JSX tag of the
+definition (`<Card />` would become `<card />`, an element).
+
+Scope rules bind a TypeScript or JavaScript plan, not a type checker, so it is never
+`complete`: its causes hold `scope_only`. After applying it, run the project's type check
+and tests.
 
 Pages hold whole files. Pass `next_offset` as `offset` for the next page; every page
 applies alone, and `plan_id` is the same on each page of one plan. Apply the whole plan

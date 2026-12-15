@@ -536,6 +536,10 @@ SELECT name, renewed_at + make_interval(secs => ttl_s) < now() AS stale,
        ttl_s
 FROM loom.leases WHERE name = ANY($1::text[])
 """
+ROW_LIVE_COUNT = (
+    "SELECT count(*) FROM loom.leases "
+    "WHERE starts_with(name, $1) AND renewed_at + make_interval(secs => ttl_s) >= now()"
+)
 ROW_SWEEP = (
     "DELETE FROM loom.leases "
     "WHERE renewed_at + make_interval(secs => ttl_s) < now() - interval '1 hour'"
@@ -627,6 +631,11 @@ class RowLease(Lease):
 
     async def _delete_wave(self, names: list[str]) -> None:
         await pg.execute(ROW_RELEASE_WAVE, names, self.nonce)
+
+
+async def live_rows(prefix: str) -> int:
+    """How many lease rows whose name starts with `prefix` are live (Postgres mode)."""
+    return int(await pg.fetchval(ROW_LIVE_COUNT, prefix))
 
 
 async def forget_rows_after_restore() -> None:
