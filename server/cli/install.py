@@ -677,8 +677,9 @@ def _add_install_flags(p_install: argparse.ArgumentParser) -> None:
         default=None,
         help="Keep full session transcripts in a namespace that is yours alone "
         "(record_sessions). claude-code: set in the plugin's option and its settings env; "
-        "codex: set in ~/.loom/config.json; cursor, named with --client and without "
-        "--no-hook: installs the transcript capture hook. "
+        "codex: set in ~/.loom/config.json; cursor: installs the transcript capture hook "
+        "when this run installs Cursor's code hook (named with --client, or chosen with "
+        "--hook or a yes on auto-detect). "
         "Unset, Codex and Cursor ask on a terminal and Claude Code asks at `claude plugin "
         "install`.",
     )

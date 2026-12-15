@@ -74,7 +74,8 @@ with the hook's, so it needs Node 18 and a passing self-test too: when the hook 
 the command changes nothing in `~/.cursor/hooks.json`, capture included. A rerun keeps an
 installed capture without asking; `--no-record-sessions` takes it out and says so. With
 `codex` in the same command, one question covers both clients and shows what the answer
-means for each. Without `--client cursor`, or with `--no-hook`, `--record-sessions` and
+means for each. When the run installs no Cursor code hook (`--no-hook`, or auto-detect
+without `--hook` and without a yes to the hook question), `--record-sessions` and
 `--no-record-sessions` leave `~/.cursor/hooks.json` alone: when capture is not installed,
 the first prints the command that installs it, and when it is, the second says it stays
 on and prints the command that takes it out.

@@ -179,7 +179,7 @@ entry. Capture is installed with the
 `~/.cursor/hooks.json`, so it needs what the hook needs: macOS or Linux, Node 18 or newer
 on `PATH` and a passing self-test. When the code hook fails, the command changes nothing
 in `~/.cursor/hooks.json`, capture included, and exits 1; the steps by hand below need
-neither. A first install with a token that names several namespaces adds no capture; a
+no Node and no self-test. A first install with a token that names several namespaces adds no capture; a
 rerun with such a token keeps the installed capture as it is. Step 5 below is still yours.
 `loom install --client cursor --no-record-sessions` takes the entry and the wrapper out.
 `loom install --remove --client cursor` takes them out too, and also removes the MCP entry

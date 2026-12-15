@@ -764,6 +764,16 @@ def test_cursor_capture_is_kept_on_a_rerun_and_goes_with_no_record_sessions(
     )
 
 
+def test_hook_and_record_sessions_on_auto_detect_install_cursor_capture_with_its_hook(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (home / ".cursor").mkdir()
+    assert _install("--hook", "--record-sessions") == 0
+    written = json.loads((home / ".cursor" / "hooks.json").read_text())
+    assert written["hooks"]["sessionEnd"] == _cursor_session_end(home, capture=True)
+    assert "cursor: transcript capture installs with" not in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     "argv", [[], ["--client", "cursor", "--no-hook"]], ids=["auto-detect", "no-hook"]
 )
