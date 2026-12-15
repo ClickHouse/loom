@@ -888,10 +888,31 @@ def _versioned_package(tmp_path: Path, spec: str, manifest: dict[str, Any]) -> N
             "alt.json",
             "base.json",
         ),
+        # a star that stands for nothing stays in the target as written
+        (
+            "@org/config/base",
+            {"typesVersions": {"*": {"base*": ["alt/x*.json"]}}},
+            "alt/x*.json",
+            "alt/x.json",
+        ),
+        # a field naming the package's directory maps "", which no key names
+        (
+            "@org/config",
+            {"tsconfig": ".", "typesVersions": {"*": {".": ["dot.json"]}}},
+            "tsconfig.json",
+            "dot.json",
+        ),
+        (
+            "@org/config",
+            {"tsconfig": ".", "typesVersions": {"*": {"": ["empty.json"]}}},
+            "tsconfig.json",
+            "empty.json",
+        ),
     ],
     ids=["subpath", "longest-pattern", "added-json", "beside-a-js-target", "no-key"]
     + ["package-tsconfig", "package-field", "directory-tsconfig", "target-directory"]
-    + ["pattern-without-an-ending", "false-exports"],
+    + ["pattern-without-an-ending", "false-exports", "empty-star"]
+    + ["directory-field", "directory-field-empty-key"],
 )
 def test_a_package_extends_counts_the_config_its_types_versions_maps_it_to(
     tmp_path: Path, spec: str, manifest: dict[str, Any], read: str, unread: str
@@ -1046,17 +1067,21 @@ def test_a_package_entry_reads_the_json_config_typescript_finds_for_it(
         ("./own", "own.json", "own"),
         # with no `.json` file beside it, the field with `.json` added
         ("./own.ts", "own.ts.json", "own.ts"),
+        # a field ending in `/` names a directory: only its tsconfig.json
+        ("./cfg/", "cfg/tsconfig.json", "cfg.json"),
+        ("./own.ts/", "own.ts/tsconfig.json", "own.json"),
     ],
-    ids=["ts", "js", "declaration", "no-ending", "added-json"],
+    ids=["ts", "js", "declaration", "no-ending", "added-json", "directory", "ts-directory"],
 )
 def test_a_package_tsconfig_field_reads_the_json_config_typescript_finds_for_it(
     tmp_path: Path, field: str, read: str, unread: str
 ) -> None:
     """TypeScript 5.9.3 (`tsc --showConfig`) reads the file a package's `tsconfig` field
     names as it reads a package entry: the `.json` file beside one ending in `.js`, `.ts`
-    or `.d.ts`, then the field with `.json` added, never the field's own file. A window
-    that edits only the file it reads rebuilds every member, and one that edits the
-    field's own file rebuilds none."""
+    or `.d.ts`, then the field with `.json` added, never the own file of a field that does
+    not end in `.json`, and only the tsconfig.json in a field that ends in `/`. A window
+    that edits only the file it reads rebuilds every member, and one that edits a file it
+    does not read rebuilds none."""
     _versioned_package(tmp_path, "@org/config", {"tsconfig": field})
     for name in (read, unread, "tsconfig.json"):
         _write(tmp_path, f"packages/config/{name}", "{}")
