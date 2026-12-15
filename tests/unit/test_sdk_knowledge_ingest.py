@@ -240,15 +240,18 @@ async def test_ingest_file_uploads_ingests_and_waits(
     assert [r.url.params["filename"] for r in uploads] == ["runbook.md", "runbook.md"]
 
 
-async def test_ingest_file_titles_a_transcript_by_its_name_less_the_transcript_extension(
+async def test_ingest_file_leaves_a_json_transcripts_title_to_the_file_unless_given_one(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     doc = tmp_path / "pricing.transcript.json"
-    doc.write_bytes(b'{"turns": []}')
+    doc.write_bytes(b'{"title": "Pricing review", "turns": []}')
     server = _Server(monkeypatch)
     async with _agent() as a:
         await a.knowledge.ingest_file(doc, wait=False)
-    assert server.body("knowledge.ingest")["title"] == "pricing"
+        await a.knowledge.ingest_file(doc, wait=False, title="Q4 pricing")
+    ingests = [r for r in server.requests if r.url.path == "/v1/knowledge.ingest"]
+    # An ingest that names no title has the server take the file's own.
+    assert [json.loads(r.content)["title"] for r in ingests] == ["", "Q4 pricing"]
 
 
 def test_the_sync_agent_ingests_a_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -183,10 +183,11 @@ def test_a_local_file_is_uploaded_as_its_bytes_and_ingested(
 
 @pytest.mark.parametrize(
     ("name", "title"),
-    [("pricing.transcript.json", "pricing"), ("call.vtt", "call"), ("a.json", "a")],
+    # A JSON transcript is left to the server, which takes the file's own title.
+    [("Pricing.Transcript.JSON", ""), ("call.vtt", "call"), ("a.json", "a")],
 )
 def test_a_file_is_titled_by_its_name_less_its_extension(name: str, title: str) -> None:
-    assert loom_ingest._name_less_extension(name) == title
+    assert loom_ingest._default_title(name) == title
 
 
 def test_the_document_flags_reach_the_ingest(

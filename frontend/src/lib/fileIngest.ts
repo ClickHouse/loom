@@ -43,10 +43,11 @@ function extensionOf(name: string): string {
   return name.includes(".") ? (name.split(".").pop() ?? "").toLowerCase() : "";
 }
 
-/** A document's title from its file's name: the name without its extension. */
+/** A document's title from its file's name: the name without its extension; "" for a
+ *  `.transcript.json` file, which the server titles by the file's own `title`, else by its
+ *  name. */
 export function titleFromName(name: string): string {
-  const ext = extensionOf(name);
-  return ext === TRANSCRIPT_JSON ? name.slice(0, -(ext.length + 1)) : name.replace(/\.[^.]+$/, "");
+  return extensionOf(name) === TRANSCRIPT_JSON ? "" : name.replace(/\.[^.]+$/, "");
 }
 
 /** The tags typed in a document form's tags field: comma-separated, blanks dropped. */

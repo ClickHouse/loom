@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import sys
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -126,10 +127,15 @@ def _text(value: object, path: str, *, limit: int | None = None, required: bool 
 
 
 def _number(value: object) -> float | None:
-    """`value` as a finite number; None for anything else (a bool included)."""
+    """`value` as a finite number; None for anything else (a bool, or an integer past a
+    float's range, included)."""
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    return float(value) if math.isfinite(value) else None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _seconds(value: object, path: str) -> float:
@@ -220,6 +226,9 @@ def parse_transcript_json(data: bytes) -> TranscriptUpload:
         raise _invalid("file", "UTF-8 text is required") from e
     except json.JSONDecodeError as e:
         raise _invalid("file", f"not JSON ({e.msg}, line {e.lineno} column {e.colno})") from e
+    except ValueError as e:  # an integer of more digits than Python converts
+        limit = sys.get_int_max_str_digits()
+        raise _invalid("file", f"a number of more than {limit:,} digits is not read") from e
     except RecursionError as e:
         raise _invalid("file", "a JSON object nested this deep is not read") from e
     if not isinstance(doc, dict):

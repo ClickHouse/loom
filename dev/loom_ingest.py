@@ -78,7 +78,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     p.add_argument("--org", help="Org. Default: derived from JWT claim 'org'")
     p.add_argument("--namespace", help="Namespace. Default: first claim 'namespaces' entry")
-    p.add_argument("--title", help="Document title (default: the file name less its extension)")
+    p.add_argument(
+        "--title",
+        help="Document title (default: the file name less its extension; a .transcript.json "
+        "file's own title, else its name)",
+    )
     p.add_argument("--tags", default="", help="Comma-separated tag list (default: none)")
     p.add_argument("--source-uri", help="Source identifier (default: file://<absolute-path>)")
     p.add_argument(
@@ -275,20 +279,18 @@ def _plan(args: argparse.Namespace) -> list[str]:
     return [str(path)]
 
 
-def _name_less_extension(name: str) -> str:
-    """A file's name less its extension, `.transcript.json` (a transcript upload's) read
-    as one: `pricing.transcript.json` is `pricing`."""
-    suffix = ".transcript.json"
-    if name.lower().endswith(suffix) and len(name) > len(suffix):
-        return name[: -len(suffix)]
-    return Path(name).stem
+def _default_title(name: str) -> str:
+    """The title a file is given when --title gives none: its name less the extension;
+    '' for a `.transcript.json` file, which the server titles by the file's own `title`,
+    else by its name."""
+    return "" if name.casefold().endswith(".transcript.json") else Path(name).stem
 
 
 def _ingest_args(args: argparse.Namespace, file: _File) -> dict[str, Any]:
     """`knowledge.ingest`'s fields for one file, past its upload_id."""
     return {
         "source_uri": args.source_uri or file.source_uri,
-        "title": args.title or _name_less_extension(file.filename),
+        "title": args.title or _default_title(file.filename),
         "tags": [t.strip() for t in args.tags.split(",") if t.strip()],
         "metadata": {"ingested_from": file.source_uri},
         "allow_partial": args.allow_partial,

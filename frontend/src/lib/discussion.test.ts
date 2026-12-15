@@ -90,7 +90,7 @@ describe("low-confidence spans", () => {
   it("names the recording file of a meeting recorded in several, and no time where it is unknown", () => {
     const later = turn({ char_start: 2, char_end: 30, recording_file: 2, offset_start_ms: 3_000 });
     expect(lowConfidenceLine(text, [rusk, eighteen], [later], { recording_files: 2 })).toBe(
-      "Low confidence: Rusk (0.42) at 0:05 in recording 2 of 2, eighteen (0.31) at 0:03 in recording 2 of 2. Check the recording.",
+      "Low confidence: Rusk (0.42) at 0:05 into recording 2 of 2, eighteen (0.31) at 0:03 into recording 2 of 2. Check the recording.",
     );
     expect(lowConfidenceLine(text, [rusk], [], { recording_files: 2 })).toBe(
       "Low confidence: Rusk (0.42). Check the recording.",

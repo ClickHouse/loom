@@ -154,6 +154,10 @@ def test_milliseconds_sent_as_seconds_are_refused_naming_the_field() -> None:
         (_file(_turn(start=10, end=5)), "turns[0].end"),
         (_file(_turn(start="10")), "turns[0].start"),
         (_file(_turn(confidence=1.5)), "turns[0].confidence"),
+        # An integer past a float's range, and one longer than Python converts.
+        (_file(_turn(start=10**400)), "turns[0].start"),
+        (_file(_turn(confidence=10**400)), "turns[0].confidence"),
+        (b'{"turns": [{"start": ' + b"1" * 5_000 + b"}]}", "file"),
         (_file(_turn(words=[{"text": "We", "confidence": -0.1}])), "turns[0].words[0].confidence"),
         (_file(_turn(text=None)), "turns[0].text"),
         (_file(participants=[{"name": " "}]), "participants[0].name"),

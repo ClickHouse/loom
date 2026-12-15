@@ -1197,25 +1197,32 @@ def _conversation_lines(
     return []
 
 
-def _discussion_labels(h: dict[str, Any]) -> str:
-    """The bracket labels of a knowledge hit of a meeting or chat: ` date=`, the UTC day
-    its first cited turn was said (`said_day`), which `at=` is read on, then
-    `evidence_labels` without a `link=` to the source link `document_part` already
-    prints; '' for any other hit."""
-    if not (said := h.get("discussion")):
+def _discussion(h: dict[str, Any]) -> DiscussionHit | None:
+    """The meeting or chat a knowledge hit cites; None for any other hit."""
+    said = h.get("discussion")
+    return DiscussionHit.model_validate(said) if said else None
+
+
+def _discussion_labels(h: dict[str, Any], d: DiscussionHit | None) -> str:
+    """The bracket labels of a knowledge hit of a meeting or chat (`d`, its
+    `_discussion`): ` date=`, the UTC day its first cited turn was said (`said_day`),
+    which `at=` is read on, then `evidence_labels` without a `link=` to the source link
+    `document_part` already prints; '' for any other hit."""
+    if d is None:
         return ""
-    d = DiscussionHit.model_validate(said)
     day = said_day(d)[:10]
     labels = evidence_labels(d, printed_link=str(h.get("source_link") or ""))
     return f" date={day}{labels}" if day else labels
 
 
-def _knowledge_hit_lines(h: dict[str, Any], labels: str, *, show_body: bool) -> list[str]:
+def _knowledge_hit_lines(
+    h: dict[str, Any], d: DiscussionHit | None, labels: str, *, show_body: bool
+) -> list[str]:
     """One knowledge hit of `loom_search`'s text: its line, then the label of a passage
     the original hid, the age of an imported copy and, under a shown body, a transcript's
-    low-confidence words, read from the whole `content` its spans count in. `labels`
-    follow the address in the bracket: who speaks in a meeting's or chat's hit, when and
-    where (`_discussion_labels`)."""
+    low-confidence words, read from the whole `content` its spans count in. `d` is the
+    meeting or chat it cites (`_discussion`); `labels` follow the address in the bracket:
+    who speaks in it, when and where (`_discussion_labels`)."""
     uri = h.get("source_uri") or "-"
     excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
     guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
@@ -1231,11 +1238,8 @@ def _knowledge_hit_lines(h: dict[str, Any], labels: str, *, show_body: bool) -> 
         # An imported copy (an assigned source's upload or an MCP worker copy):
         # how old its text may be, and the id that reads the current document.
         lines.append(f"    {imported_line(synced, _now())}")
-    said = h.get("discussion")
-    if show_body and said and said.get("low_confidence_spans"):
-        d = DiscussionHit.model_validate(said)
-        if unsure := low_confidence_line(d, str(h.get("content") or "")):
-            lines.append(f"    {unsure}")
+    if show_body and d is not None and (unsure := low_confidence_line(d, h.get("content") or "")):
+        lines.append(f"    {unsure}")
     return lines
 
 
@@ -1296,15 +1300,16 @@ def search_answer(
     if know_hits:
         lines.append("\n" + HITS_HEADER)
         shown_hits = know_hits[:top_k]
-        labels = [_discussion_labels(h) for h in shown_hits]
+        cited = [_discussion(h) for h in shown_hits]
+        labels = [_discussion_labels(h, d) for h, d in zip(shown_hits, cited, strict=True)]
         # The labels a meeting's or chat's hit prints are explained once, under the header.
         if legend := served_label.legend(labels):
             lines.append(legend)
         # A knowledge hit carries its whole chunk as `content`; bodies="none" keeps the
         # line to its source, as the structured result drops the chunk.
         show_body = arguments.get("bodies") != "none"
-        for h, hit_labels in zip(shown_hits, labels, strict=True):
-            lines.extend(_knowledge_hit_lines(h, hit_labels, show_body=show_body))
+        for h, d, hit_labels in zip(shown_hits, cited, labels, strict=True):
+            lines.extend(_knowledge_hit_lines(h, d, hit_labels, show_body=show_body))
         once = mark_notes.once_per_reply(know_hits[:top_k])
         if indexed_said:  # said once per reply: the memory section printed it
             once = once.replace(code_change.INDEXED + ".", "").strip()

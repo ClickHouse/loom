@@ -5844,7 +5844,12 @@ full stop covers it.
      format: an N-1 worker stores the file as text, an N worker converts it by its name.
      A published transcript's job waiting to write its map again (`turn_map_retrying`)
      that an N-1 worker takes ends `ready` without the map, so its document reads
-     `section`. N-1 omits a turn's `asr_confidence`, which a client reads as none.
+     `section`, while a document row still names the job. N reads the published revision
+     from the job row, but N-1 reads it only from that document row: once a later write
+     of the source has landed and a merge has folded the row into it, N-1 runs the job
+     again. One N queued then fails `unsupported_format`, and a `.vtt` job N-1 queued
+     stores the file as text over the later write. N-1 omits a turn's `asr_confidence`,
+     which a client reads as none.
 
 302. **Linked runs on history and briefs come from N only** (`code.history`,
      `code.review_brief`, no migration): N-1 answers `code.history` rows with no `runs`

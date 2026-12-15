@@ -181,8 +181,10 @@ write that stored the row:
   row's effects. A map that did not land is written by the job's next step from the
   original converted again, at `section` precision when the conversion no longer gives
   the stored text; a transient failure puts the job back to wait (`turn_map_retrying`,
-  one attempt spent), and past its attempts the job ends with no map. Uploads have no
-  backfill, so this retry is their only one.
+  one attempt spent), and past its attempts the job ends with no map. The waiting job
+  keeps the revision it published on its own row, so a later write of the source in the
+  meantime is never written over: the job ends with no map and publishes nothing again.
+  Uploads have no backfill, so this retry is their only one.
 
 A map write that fails never fails the stored document: it is counted `deferred` on
 `loom.knowledge.turn_map.writes` and logged, and the document reads `section` until it is

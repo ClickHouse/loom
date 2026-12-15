@@ -240,12 +240,13 @@ describe("knowledge.ingestFile", () => {
     expect(ingest).not.toHaveProperty("filename");
   });
 
-  it("titles a transcript upload by its name less .transcript.json", async () => {
+  it("leaves a JSON transcript's title to the file's own, unless the caller gives one", async () => {
     const { loom, body } = server();
     const input = { ...scope, data: new Uint8Array([1]), source_uri: "repo://p", wait: false } as const;
     await loom.knowledge.ingestFile({ ...input, filename: "calls/Pricing.Transcript.JSON" });
-    await loom.knowledge.ingestFile({ ...input, filename: ".transcript.json" });
-    expect(body("knowledge.ingest").map((b) => b.title)).toEqual(["Pricing", ".transcript"]);
+    await loom.knowledge.ingestFile({ ...input, filename: "pricing.transcript.json", title: "Q4 pricing" });
+    await loom.knowledge.ingestFile({ ...input, filename: "calls/standup.vtt" });
+    expect(body("knowledge.ingest").map((b) => b.title)).toEqual(["", "Q4 pricing", "standup"]);
   });
 
   it("types its answer by wait: the status, the job, or either when wait is not a literal", () => {

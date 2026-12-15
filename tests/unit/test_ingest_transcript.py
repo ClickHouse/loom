@@ -22,7 +22,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeIngestCancelInput,
     KnowledgeIngestStatusInput,
 )
-from server.knowledge.app import document_effects, extractors, ingest, ingest_run
+from server.knowledge.app import document_effects, extractors, ingest, ingest_jobs, ingest_run
 from server.knowledge.domain import transcript_upload
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.extract.artifact import Artifact
@@ -269,6 +269,56 @@ def test_a_published_job_waiting_for_its_map_reads_as_served_and_cannot_be_cance
     assert (out.state, out.cancelled) == ("pending", False)
     assert world.cancels == []
     assert _run(world, job_id) == "ready"
+
+
+def test_a_cancel_that_meets_the_job_published_and_waiting_cancels_nothing(
+    world: World,  # noqa: F811
+    maps: Maps,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    maps.fail = 2
+    job_id = _job(world)
+    assert _run(world, job_id) == "pending"
+    waiting = world.job(job_id)
+    assert waiting is not None
+    # Still running at the cancel's first read; published and waiting at its second.
+    reads = iter([{**waiting, "state": "processing", "error_code": ""}, waiting])
+
+    async def get(org: str, ns: str, ingestion_id: str) -> dict[str, Any]:
+        return next(reads)
+
+    monkeypatch.setattr(ingest_jobs, "get", get)
+    cancel = KnowledgeIngestCancelInput(org="o", namespace="ns", ingestion_id=job_id)
+    out = asyncio.run(ingest.handle_knowledge_ingest_cancel(cancel))
+    assert (out.found, out.state, out.cancelled) == (True, "pending", False)
+    # The cancel recorded meanwhile does not take the publish back.
+    assert world.cancels and _run(world, job_id) == "ready"
+
+
+def test_a_waiting_job_whose_document_row_a_later_write_folded_away_publishes_nothing(
+    world: World,  # noqa: F811
+    maps: Maps,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    maps.fail = 2
+    job_id = _job(world)
+    assert _run(world, job_id) == "pending"
+    (published,) = world.documents
+    # A text write of the source (its row names no job) landed while the job waited, and
+    # a merge folded the job's row into it: no document row names the job now.
+    later = {**published, "version": published["version"] + 1, "ingestion_id": ""}
+    later |= {"revision": published["revision"] + 1, "content": "Edited by hand."}
+    world.documents[:] = [later]
+
+    async def rerun(*a: Any, **k: Any) -> str:
+        raise AssertionError("a published job is never run again")
+
+    monkeypatch.setattr(ingest_run, "run", rerun)
+    assert _run(world, job_id) == "ready"
+    job = world.job(job_id)
+    assert job is not None
+    assert (job["revision"], job["error_code"]) == (published["revision"], "")
+    assert world.documents == [later] and world.retired == [] and maps.written == {}
 
 
 def test_past_its_attempts_the_job_ends_ready_without_its_map(

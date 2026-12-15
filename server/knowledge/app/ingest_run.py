@@ -25,20 +25,21 @@ it is:
    claim covers those few statements only, however many chunks and rows the
    source has.
 
-Every slow step runs before anything is published, so a job that fails leaves
-the earlier revision serving. Chunks a publish inserted for a document row it
-never wrote (an error, a cancel, a cancelled pass, a crash) are retired by the
-job's retry, its failure or its next run; the document row names the job that
-wrote it (`ingestion_id`), which is how a run tells its own publish. A job is
-taken under a lease, so two workers never run it at once (under the Postgres
+Every slow step runs before anything is published, so a job that fails leaves the
+earlier revision serving. Chunks a publish inserted for a document row it never
+wrote (an error, a cancel, a cancelled pass, a crash) are retired by the job's
+retry, its failure or its next run; the document row names the job that wrote it
+(`ingestion_id`), which is how a run tells its own publish, and a job put back to
+write a transcript's turn map holds the revision it published on its own row. A job
+is taken under a lease, so two workers never run it at once (under the Postgres
 authority its row's own, `pg_jobs.JobLease`; otherwise a deployment-wide lease on
 its id), and re-read under it, so a cancel (recorded apart from the job's versions,
 `ingest_jobs.request_cancel`) or a finished run is seen. One case is the exception:
 once an erasure deletes a running job's Postgres row, nothing holds the job until
 its run's next renewal or save finds the row gone and stops it, and meanwhile a
 worker may run the copy ClickHouse still holds, under a lease row on its id. A
-transient failure (an extractor, store or provider outage) puts the job back with
-a growing delay until `knowledge_ingest_max_attempts`; anything else, a source the
+transient failure (an extractor, store or provider outage) puts the job back with a
+growing delay until `knowledge_ingest_max_attempts`; anything else, a source the
 extractor refuses included, fails the job with a typed code.
 """
 
@@ -267,7 +268,11 @@ async def _cancelled(job: dict[str, Any]) -> bool:
 async def _own_publish(job: dict[str, Any]) -> int | None:
     """The revision this job published (an earlier run that stopped after its
     document row), whatever has been written to the source since; None when it
-    published nothing."""
+    published nothing. A job waiting to write its turn map saved it on its row with that
+    state (`_map_later`), the row `take_and_run` read under the lease; any other job's
+    is read from a document row that names it."""
+    if ingest_jobs.published_waiting(job):
+        return int(job["revision"])  # a merge may fold its document row into a later write's
     return await documents_repo.revision_by_ingestion(
         job["org"], job["namespace"], job["source_uri"], job["ingestion_id"]
     )
@@ -304,8 +309,9 @@ async def _overtaken(job: dict[str, Any]) -> bool:
     source has landed since (a text write, a metadata edit or a delete).
     Whether the job's row landed before that write cannot be told once a merge
     has folded the row away, so a rerun cannot publish without perhaps putting
-    this job's older file over the later write. A job a retry put back to
-    pending, or one stopped before it published, is not judged."""
+    this job's older file over the later write. A pending job is not judged: one a
+    failure put back never published, and one waiting to write its turn map has its
+    revision on its row (`_own_publish`). Nor is one stopped before it published."""
     # not served: a write's prior row; the write serves no text
     version = int(job["doc_version"])
     if job["state"] != "processing" or job["stage"] != ingestions.PUBLISH or not version:
@@ -402,7 +408,8 @@ async def _map_later(job: dict[str, Any], revision: int, e: Exception, *, counte
     """Put a published transcript's job back to wait for its map's next attempt, after the
     delay `_retry_or_fail` takes, this attempt counted. The revision stays published and
     served (no chunk is retired) and a cancel cannot take it back; the next run reaches
-    `_finish_published` through `_own_publish`."""
+    `_finish_published` with the revision saved here (`_own_publish`), which no merge of
+    a later write's document row hides."""
     spent = _spent(job, counted)
     await _save(
         job,

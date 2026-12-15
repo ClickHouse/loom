@@ -78,7 +78,8 @@ describe("fileVerdict", () => {
     expect(fileVerdict(file("standup.vtt"), FORMATS)).toMatchObject({ format: "transcript", listed: true });
     expect(fileVerdict(file("notes", "text/vtt"), FORMATS)).toMatchObject({ format: "transcript", listed: true });
     expect(fileVerdict(file("data.json"), FORMATS)).toMatchObject({ format: "json", listed: true });
-    expect(titleFromName("standup.transcript.json")).toBe("standup");
+    // The server titles a JSON transcript by the file's own title.
+    expect(titleFromName("standup.transcript.json")).toBe("");
     expect(titleFromName("standup.vtt")).toBe("standup");
     expect(titleFromName("Q3 plan.pdf")).toBe("Q3 plan");
   });

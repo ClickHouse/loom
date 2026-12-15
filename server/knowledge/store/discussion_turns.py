@@ -81,8 +81,9 @@ class TurnRow(TypedDict):
 
 
 def _score(stored: float) -> float:
-    """A confidence as written, from its Float32 column: the shortest decimal that rounds
-    to the same Float32, so 0.42 reads 0.42 rather than 0.41999998688697815."""
+    """A confidence as written, from its Float32 column: rounded to 7 significant digits,
+    a Float32's precision, which gives back a score of up to 7 that a vendor wrote, so
+    0.42 reads 0.42 rather than 0.41999998688697815."""
     return float(f"{stored:.7g}")
 
 

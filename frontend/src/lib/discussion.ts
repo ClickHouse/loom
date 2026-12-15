@@ -187,8 +187,8 @@ export function lowConfidenceTip(s: LowConfidenceSpan): string {
 }
 
 /** Where a span's words are said: its own offset, else the start of the turn that holds it,
- *  in that turn's recording file when the meeting has several; "" when neither is known, or
- *  when the file is unknown in a meeting recorded in several. */
+ *  into that turn's recording file when the meeting has several, as the server words it; ""
+ *  when neither is known, or when the file is unknown in a meeting recorded in several. */
 function spanTime(
   s: LowConfidenceSpan,
   turns: DiscussionTurn[],
@@ -199,7 +199,7 @@ function spanTime(
   const files = discussion.recording_files;
   if (ms === null || (!turn && files > 1)) return "";
   return turn && files > 1 && turn.recording_file >= 1
-    ? `${clockText(ms)} in recording ${turn.recording_file} of ${files}`
+    ? `${clockText(ms)} into recording ${turn.recording_file} of ${files}`
     : clockText(ms);
 }
 

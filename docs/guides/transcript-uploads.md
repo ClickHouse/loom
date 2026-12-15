@@ -26,9 +26,10 @@ Any way of ingesting a file works ([ingesting files](../features/knowledge.md#in
 
 The format is found from the file name (`.vtt`, `.transcript.json`, in any case), else
 the media type `text/vtt`, else `options.format: "transcript"`. The document's title is
-the one the ingest gives. The dashboard and the SDKs' `ingest_file` give the file's name
-less its extension (`standup` for `standup.transcript.json`) unless you set one; an HTTP
-ingest without a title takes the JSON file's `title`, else the file name. A file that breaks the format fails the job with `transcript_invalid`, and
+the one the ingest gives, else the JSON file's `title`, else the file name. The dashboard,
+the ingest CLI and the SDKs' `ingest_file` give a `.vtt` file its name less the extension
+unless you set a title, and give a `.transcript.json` file none, so its own `title` is
+used. A file that breaks the format fails the job with `transcript_invalid`, and
 `error_message` names the field first, for example `turns[3].end: the end is before the
 start`.
 

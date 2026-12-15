@@ -273,9 +273,10 @@ async def handle_knowledge_ingest_cancel(
     input: KnowledgeIngestCancelInput,
 ) -> KnowledgeIngestCancelOutput:
     """A pending job is cancelled at once; a running one stops before it
-    publishes; a finished one stays as it ended. The cancel is recorded apart from
-    the job's versions (`ingest_jobs.request_cancel`), and the job is read again after
-    it is written: still pending then, no worker has started it, and the one that
+    publishes; a finished one, or one that published and waits only to write its turn
+    map, stays as it is. The cancel is recorded apart from the job's versions
+    (`ingest_jobs.request_cancel`), and the job is read again after it is written:
+    still pending then and not published, no worker has started it, and the one that
     takes it reads the cancel first."""
     from server.core.ch import own_write_reads
     from server.knowledge.app.writes import authorship_of
@@ -296,6 +297,8 @@ async def handle_knowledge_ingest_cancel(
         job = await ingest_jobs.get(input.org, input.namespace, job_id)
     if job is None:  # erased meanwhile
         return KnowledgeIngestCancelOutput(found=False)
+    if ingest_jobs.published_waiting(job):  # it published between the two reads
+        return KnowledgeIngestCancelOutput(found=True, state=job["state"], cancelled=False)
     if job["state"] == "pending":
         return KnowledgeIngestCancelOutput(found=True, state="cancelled", cancelled=True)
     if job["state"] == "processing":
