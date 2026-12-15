@@ -135,7 +135,7 @@ async def _run(result: CodeScipApplyResult) -> None:
                 # Dated at the apply, the JVM watermark would read a file the fast tier
                 # rewrote while the build ran as current against the older commit's rows.
                 raise ValidationError(
-                    "a JVM upload names indexed_at: when the fast tier reached its commit"
+                    "a JVM upload without indexed_at (when the fast tier reached its commit)"
                 )
             at = watermark_time(delta.indexed_at)
             stats = await apply_delta(repo, org, ns, delta, tier=tier_for(producer))

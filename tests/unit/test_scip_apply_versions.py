@@ -88,7 +88,7 @@ async def test_a_jvm_batch_without_indexed_at_fails_before_any_row(
     _applying(monkeypatch, applied)
     result = w.CodeScipApplyResult()
     await w._run(result)
-    assert result.batches_failed == 1 and "a JVM upload names indexed_at" in result.errors[0]
+    assert result.batches_failed == 1 and "a JVM upload without indexed_at" in result.errors[0]
     assert applied == [] and repo.states == []
     assert repo.upserts == [("code-jvm", "b1", "failed")]
 
