@@ -4119,6 +4119,12 @@ class RunOps:
         """`run.grade`."""
         return cast("_ops.RunGradeOutput", await self._agent.call("run.grade", body, **options))
 
+    async def intent(
+        self, body: _ops.RunIntentBody | None = None, /, **options: Any
+    ) -> _ops.RunIntentOutput:
+        """`run.intent`."""
+        return cast("_ops.RunIntentOutput", await self._agent.call("run.intent", body, **options))
+
     async def list(
         self, body: _ops.RunListBody | None = None, /, **options: Any
     ) -> _ops.RunListOutput:

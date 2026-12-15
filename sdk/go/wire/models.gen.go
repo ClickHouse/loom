@@ -7683,6 +7683,17 @@ type InstructionsSyncOutput struct {
 	UnwritableNamespaces *[]string          `json:"unwritable_namespaces,omitempty"`
 }
 
+// IntentView is a model used by Loom operations.
+type IntentView struct {
+	RepoID    string  `json:"repo_id"`
+	Path      string  `json:"path"`
+	Symbol    *string `json:"symbol,omitempty"`
+	Source    string  `json:"source"`
+	Kind      string  `json:"kind"`
+	FirstSeen string  `json:"first_seen"`
+	LastSeen  string  `json:"last_seen"`
+}
+
 // InventoryCapability is a model used by Loom operations.
 type InventoryCapability struct {
 	Name    string `json:"name"`
@@ -15705,6 +15716,26 @@ type OutlineSession struct {
 	Rows      *int64  `json:"rows,omitempty"`
 }
 
+// Overlap is a model used by Loom operations.
+type Overlap struct {
+	Kind           string             `json:"kind"`
+	Direction      *string            `json:"direction,omitempty"`
+	Path           *string            `json:"path,omitempty"`
+	Symbol         *string            `json:"symbol,omitempty"`
+	Hidden         *bool              `json:"hidden,omitempty"`
+	PresenceOnly   *bool              `json:"presence_only,omitempty"`
+	RunID          Optional[string]   `json:"run_id,omitempty"`
+	Namespace      Optional[string]   `json:"namespace,omitempty"`
+	Agent          Optional[string]   `json:"agent,omitempty"`
+	Client         Optional[string]   `json:"client,omitempty"`
+	Actor          Optional[string]   `json:"actor,omitempty"`
+	Branch         Optional[string]   `json:"branch,omitempty"`
+	LastActivityAt Optional[string]   `json:"last_activity_at,omitempty"`
+	TheirPaths     Optional[[]string] `json:"their_paths,omitempty"`
+	Summary        Optional[string]   `json:"summary,omitempty"`
+	Own            Optional[bool]     `json:"own,omitempty"`
+}
+
 // OwnerReadsRow is a model used by Loom operations.
 type OwnerReadsRow struct {
 	Namespace    string `json:"namespace"`
@@ -17278,6 +17309,8 @@ type RunGetOutput struct {
 	Own             *bool                  `json:"own,omitempty"`
 	Checks          *[]CheckSummaryView    `json:"checks,omitempty"`
 	CheckRuns       *[]CheckRowView        `json:"check_runs,omitempty"`
+	Intents         *[]IntentView          `json:"intents,omitempty"`
+	IntentsExpired  *bool                  `json:"intents_expired,omitempty"`
 }
 
 // RunGradeInput is the request to run.grade.
@@ -17312,6 +17345,38 @@ type RunGradeProposal struct {
 	Decision  string `json:"decision"`
 	Passes    int64  `json:"passes"`
 	Fails     int64  `json:"fails"`
+}
+
+// RunIntentInput is the request to run.intent.
+type RunIntentInput struct {
+	Org       string    `json:"org"`
+	Namespace string    `json:"namespace"`
+	Agent     *string   `json:"agent,omitempty"`
+	UserID    *string   `json:"user_id,omitempty"`
+	SessionID *string   `json:"session_id,omitempty"`
+	RunID     *string   `json:"run_id,omitempty"`
+	Repo      *string   `json:"repo,omitempty"`
+	Branch    *string   `json:"branch,omitempty"`
+	Paths     *[]string `json:"paths,omitempty"`
+	Symbols   *[]string `json:"symbols,omitempty"`
+	Diff      *string   `json:"diff,omitempty"`
+	Summary   *string   `json:"summary,omitempty"`
+	Source    *string   `json:"source,omitempty"`
+	Subagent  *string   `json:"subagent,omitempty"`
+}
+
+// RunIntentOutput is the response from run.intent.
+type RunIntentOutput struct {
+	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored       *bool              `json:"mirrored,omitempty"`
+	Degraded       *[]string          `json:"degraded,omitempty"`
+	Recorded       *int64             `json:"recorded,omitempty"`
+	RunID          string             `json:"run_id"`
+	Overlaps       *[]Overlap         `json:"overlaps,omitempty"`
+	ChangedOnTrunk *[]TrunkChange     `json:"changed_on_trunk,omitempty"`
+	Cause          *string            `json:"cause,omitempty"`
+	Truncated      *bool              `json:"truncated,omitempty"`
 }
 
 // RunListInput is the request to run.list.
@@ -20054,6 +20119,13 @@ type TraversalNode struct {
 	ValidTo          *string         `json:"valid_to,omitempty"`
 	CommunityID      Optional[int64] `json:"community_id,omitempty"`
 	Path             *[]string       `json:"path,omitempty"`
+}
+
+// TrunkChange is a model used by Loom operations.
+type TrunkChange struct {
+	Path     string  `json:"path"`
+	PrNumber *int64  `json:"pr_number,omitempty"`
+	MergedAt *string `json:"merged_at,omitempty"`
 }
 
 // TuneApply is a model used by Loom operations.

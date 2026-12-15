@@ -1,7 +1,9 @@
 """A run's live state, its checks and its story: `run.progress`, the state rows
 `run.begin` and `run.complete` write, the checks either reports, and what `run.get` shows
 of the run beside its row (its state, its change summary and requirements with their
-coverage, its checks, and the decisions recorded under its id).
+coverage, its checks, its intents, and the decisions recorded under its id). `RunCaller`
+is the one check of the caller against a run's principal: the write gate of
+`run.progress`, `run.begin`'s state write and `run.intent`, and `run.get`'s `own`.
 
 `loom.run_state` holds one row per run begun with run.begin; every write reads the row it
 builds on under `own_write_reads()` and takes an explicit version
@@ -18,7 +20,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, NamedTuple, TypedDict
 
 from pydantic import TypeAdapter, ValidationError
@@ -39,6 +41,7 @@ from server.tasks.api.models_run import (
     CheckIn,
     CheckRowView,
     CheckSummaryView,
+    IntentView,
     RequirementView,
     RunBeginInput,
     RunGetInput,
@@ -51,6 +54,7 @@ from server.tasks.app import repo_ref, run_text
 from server.tasks.app.common import _readable
 from server.tasks.app.run import _iso, _parse_metadata
 from server.tasks.app.run_resolve import refuse_reserved, resolve_run
+from server.tasks.domain.intents import from_code_index
 from server.tasks.domain.run_states import (
     BRANCH_CHARS,
     CHECK_NAME_CHARS,
@@ -81,6 +85,7 @@ from server.tasks.domain.run_text import clean
 from server.tasks.domain.session_runs import is_reserved_run_id
 from server.tasks.store import repo as task_repo
 from server.tasks.store import run_checks as checks_store
+from server.tasks.store import run_intents as intent_store
 from server.tasks.store import run_state as state_store
 from server.tasks.store.rows import RunCheckRow, RunLedgerRow, RunStateRow
 
@@ -126,7 +131,7 @@ async def handle_run_progress(input: RunProgressInput) -> RunProgressOutput:
     # The limit is read with the run, before any write: a report that would take the run
     # past it stores nothing.
     with own_write_reads():
-        run, stored, admitted = await asyncio.gather(
+        resolved, stored, admitted = await asyncio.gather(
             resolve_run(org, ns, run_id),
             state_store.fetch_state(ch, org, ns, run_id),
             admit_checks(ch, org, ns, run_id, list(drafts)),
@@ -134,14 +139,15 @@ async def handle_run_progress(input: RunProgressInput) -> RunProgressOutput:
         )
     # Every read has ended: a run the caller cannot reach answers as missing before a
     # failed state read or a refused check.
-    if isinstance(run, BaseException):
-        raise run
+    if isinstance(resolved, BaseException):
+        raise resolved
     if isinstance(stored, BaseException):
         raise stored
     if isinstance(admitted, BaseException):
         if isinstance(admitted, RunChecksLimitError):
             metrics.record_run_progress(part="check", accepted=False)
         raise admitted
+    run = resolved.row
     out = RunProgressOutput(run_id=run_id)
     if stored is not None:
         out.live_signal_at = _iso(stored.get("live_signal_at"))
@@ -202,25 +208,45 @@ async def _refusal(org: str, status: str, stored: RunStateRow | None) -> str:
         return f"run is {status}"
     if stored is None:
         return ""  # a run begun before live state: the first writer owns it
-    return "" if await _writes_state(org, stored) else "not the run's person"
+    writes = await RunCaller(org).writes(str(stored.get("actor") or ""))
+    return "" if writes else "not the run's person"
 
 
 async def _reports_own_run(org: str, stored: RunStateRow) -> bool:
     """Whether the caller is the principal of the run whose row is `stored`, in any of
     its spellings: a service run's other writers are not."""
-    run_actor = str(stored.get("actor") or "")
-    return run_actor == label_actor() or await _own(org, run_actor)
+    run_actor, caller = str(stored.get("actor") or ""), RunCaller(org)
+    return run_actor == caller.actor or await caller.owns(run_actor)
 
 
-async def _writes_state(org: str, stored: RunStateRow) -> bool:
-    """Whether the caller may set the live state of the run whose row is `stored`
-    (`state_writer_ok`). The caller's spellings are read only when the caller is not the
-    run's principal and that principal is a person."""
-    caller, run_actor = label_actor(), str(stored.get("actor") or "")
-    spellings: list[str] = []
-    if caller != run_actor and run_actor.startswith(HUMAN_PREFIX):
-        spellings = await own_actor_spellings(org)
-    return state_writer_ok(caller, run_actor, spellings)
+class RunCaller:
+    """The caller against a run's principal: whether it may write the run's live state and
+    intents (`state_writer_ok`), and whether the run is its own. The caller's spellings are
+    read at most once, and only for a person's run under a principal other than the
+    caller's."""
+
+    def __init__(self, org: str) -> None:
+        self.org = org
+        self.actor = label_actor()
+        self._spellings: list[str] | None = None
+
+    async def _spellings_for(self, run_actor: str) -> list[str]:
+        if run_actor == self.actor or not run_actor.startswith(HUMAN_PREFIX):
+            return []
+        if self._spellings is None:
+            self._spellings = await own_actor_spellings(self.org)
+        return self._spellings
+
+    async def writes(self, run_actor: str) -> bool:
+        """Whether the caller may write the run whose principal is `run_actor`."""
+        return state_writer_ok(self.actor, run_actor, await self._spellings_for(run_actor))
+
+    async def owns(self, run_actor: str) -> bool:
+        """Whether `run_actor` is one of the caller's spellings; never with no auth, where
+        every caller is `-`."""
+        if not run_actor or run_actor == "-":
+            return False
+        return run_actor == self.actor or run_actor in await self._spellings_for(run_actor)
 
 
 async def _changes(
@@ -427,7 +453,7 @@ async def write_begin_state(
             stored = await state_store.fetch_state(ch, org, input.namespace, run_id)
     prior: Mapping[str, Any] = stored or {}
     off_record = bool(_parse_metadata(row.get("metadata")).get("off_record"))
-    if stored is not None and not await _writes_state(org, stored):
+    if stored is not None and not await RunCaller(org).writes(str(stored.get("actor") or "")):
         # Another writer's begin: the run opens again, and its person's state stays theirs.
         presence = "off" if off_record else known_presence(stored.get("presence"))
         await state_store.insert_state(
@@ -534,18 +560,12 @@ def _closed(stored: RunStateRow, status: str, *, idle: bool) -> dict[str, Any]:
     return closed
 
 
-async def state_view(
-    ch: Any, existing: RunLedgerRow, checks: Awaitable[RunChecks] | None = None
-) -> tuple[RunStateView | None, bool]:
-    """The live state `run.get` shows for the run `existing`, computed with the run's
-    `checks` once they are read, and whether the run is the caller's own. None for a run
-    with no live state (an MCP session's, a curator's); a run with no state row reads
-    from its run row alone."""
-    org, ns, run_id = str(existing["org"]), str(existing["namespace"]), str(existing["run_id"])
-    if is_reserved_run_id(run_id):
-        return None, False
-    stored: RunStateRow = await state_store.fetch_state(ch, org, ns, run_id) or {}
-    summaries = (await checks).summaries if checks is not None else []
+def _view(
+    existing: RunLedgerRow, stored: RunStateRow, summaries: list[CheckSummary]
+) -> RunStateView:
+    """The live state `run.get` shows for the run `existing` from its state row `stored`
+    (`{}` for none: the view then reads from the run row alone), computed with the
+    `summaries` of the run's checks."""
     label, reason, since = state_of(
         state_facts(existing, stored),
         summaries,
@@ -554,8 +574,7 @@ async def state_view(
         idle_s=settings.run_stuck_idle_seconds,
         streak_n=settings.run_stuck_fail_streak,
     )
-    actor = str(stored.get("actor") or "")
-    view = RunStateView(
+    return RunStateView(
         state=label,
         reason=reason,
         state_since=_iso(since),
@@ -574,9 +593,8 @@ async def state_view(
         last_action=str(stored.get("last_action") or ""),
         presence=known_presence(stored.get("presence")),
         client=str(stored.get("client") or existing.get("environment") or ""),
-        actor=actor,
+        actor=str(stored.get("actor") or ""),
     )
-    return view, await _own(org, actor)
 
 
 def state_facts(run: Mapping[str, Any], stored: RunStateRow) -> StateFacts:
@@ -596,20 +614,12 @@ def state_facts(run: Mapping[str, Any], stored: RunStateRow) -> StateFacts:
     )
 
 
-async def _own(org: str, actor: str) -> bool:
-    """Whether the run's principal `actor` is one of the caller's spellings; never with
-    no auth, where every caller is `-`."""
-    if not actor or actor == "-":
-        return False
-    if actor == label_actor():
-        return True
-    return actor.startswith(HUMAN_PREFIX) and actor in await own_actor_spellings(org)
-
-
 # The decisions run.get lists for a run, newest first.
 RUN_DECISIONS = 50
 # The checks run.get lists for a run, newest first.
 RUN_CHECK_ROWS = 200
+# How long an intent is kept after it was last reported: the table's TTL.
+INTENTS_KEPT = timedelta(days=30)
 
 
 class RunChecks(NamedTuple):
@@ -637,6 +647,8 @@ class RunStory(TypedDict):
     own: bool
     checks: list[CheckSummaryView]
     check_runs: list[CheckRowView]
+    intents: list[IntentView]
+    intents_expired: bool
 
 
 def _stored[T](adapter: TypeAdapter[T], stored: object, empty: T) -> T:
@@ -699,21 +711,78 @@ def _check_views(rows: Sequence[Mapping[str, Any]]) -> list[CheckRowView]:
 async def run_story(ch: Any, run: RunLedgerRow, input: RunGetInput) -> RunStory:
     """The summary and requirements the run's row `run` stores, each requirement with its
     coverage, the run's checks, the decisions recorded under its id, its live state
-    (computed with its checks) and whether it is the caller's own. The reads run
-    concurrently, and any that fails answers empty."""
+    (computed with its checks), whether it is the caller's own, and its intents. The
+    reads run concurrently, and any that fails answers empty."""
     async with asyncio.TaskGroup() as tg:
         checks = tg.create_task(_optional("checks", _checks(ch, run), RunChecks([], [])))
         decisions = tg.create_task(_optional("decisions", _decisions(input), []))
-        state = tg.create_task(_optional("state", state_view(ch, run, checks), (None, False)))
+        live = tg.create_task(_optional("state", _live(ch, run, checks), (None, False, None)))
     found = checks.result()
+    state, own, intents = live.result()
     requirements = _stored(_REQUIREMENTS, run.get("requirements"), [])
     covered = coverage((r.id for r in requirements), found.summaries)
+    # Read from the run's row, which outlives its state and its intents: a run begun
+    # longer ago than intents are kept that lists none has lost any it reported. Not
+    # when the read failed, or for a run that records none (None for both).
+    started = to_naive_utc(run.get("started_at"))
+    kept_from = naive_utc_now_ms() - INTENTS_KEPT
+    expired = intents == [] and started is not None and started < kept_from
     return {
         "summary": _stored(_SUMMARY, run.get("summary"), None),
         "requirements": [r.model_copy(update={"covered": covered[r.id]}) for r in requirements],
         "decisions": decisions.result(),
-        "state": state.result()[0],
-        "own": state.result()[1],
+        "state": state,
+        "own": own,
         "checks": _CHECK_SUMMARIES.validate_python(summary_views(found.summaries)),
         "check_runs": _check_views(found.rows),
+        "intents": intents or [],
+        "intents_expired": expired,
     }
+
+
+async def _live(
+    ch: Any, run: RunLedgerRow, checks: Awaitable[RunChecks]
+) -> tuple[RunStateView | None, bool, list[IntentView] | None]:
+    """The live state of the run `run`, computed with its `checks` once they are read,
+    whether it is the caller's own, and its intents, from one read of the state: those in
+    the repository the state names, else (no state, or one with no repository) those in
+    any repository. An MCP session's run and a curator's have no live state and record
+    no intents: None for both. Intents that could not be read are None too."""
+    if is_reserved_run_id(str(run["run_id"])):
+        return None, False, None
+    org, ns, run_id = str(run["org"]), str(run["namespace"]), str(run["run_id"])
+    stored: RunStateRow = await state_store.fetch_state(ch, org, ns, run_id) or {}
+    own, intents = await asyncio.gather(
+        RunCaller(org).owns(str(stored.get("actor") or "")),
+        _optional("intents", _intents(ch, run, str(stored.get("repo_id") or "")), None),
+    )
+    return _view(run, stored, (await checks).summaries), own, intents
+
+
+async def _intents(ch: Any, run: RunLedgerRow, repo_id: str) -> list[IntentView]:
+    """The run's intents in repository `repo_id`, or in every repository for "". A row
+    only a read of the code index writes (`from_code_index`) is listed only to a caller
+    who reads its repository's code namespace, the rule run.intent's overlaps follow:
+    any such row would show that the repository is indexed."""
+    org = str(run["org"])
+    rows = await intent_store.for_run(ch, org, repo_id, str(run["namespace"]), str(run["run_id"]))
+    placed = sorted(
+        {str(r["repo_id"]) for r in rows if from_code_index(str(r["kind"]), str(r["path"]))}
+    )
+    code_nss = await asyncio.gather(
+        *(repo_ref.readable_code_namespace(org, r, noted_as="run_get") for r in placed)
+    )
+    indexed = {r for r, code_ns in zip(placed, code_nss, strict=True) if code_ns}
+    return [
+        IntentView(
+            repo_id=str(r["repo_id"]),
+            path=str(r["path"]),
+            symbol=str(r["symbol"]),
+            source=str(r["source"]),
+            kind=str(r["kind"]),
+            first_seen=_iso(r["seen_first"]),
+            last_seen=_iso(r["seen_last"]),
+        )
+        for r in rows
+        if str(r["repo_id"]) in indexed or not from_code_index(str(r["kind"]), str(r["path"]))
+    ]

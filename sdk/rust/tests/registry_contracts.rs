@@ -11724,6 +11724,42 @@ fn run_progress() {
     );
 }
 #[test]
+fn run_intent() {
+    let value: clickhouse_loom::RunIntentInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::RunIntentOutput =
+        serde_json::from_str("{\"run_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["recorded"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.intent:recorded"
+    );
+    assert_eq!(
+        encoded["overlaps"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "run.intent:overlaps"
+    );
+    assert_eq!(
+        encoded["changed_on_trunk"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "run.intent:changed_on_trunk"
+    );
+    assert_eq!(
+        encoded["cause"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "run.intent:cause"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "run.intent:truncated"
+    );
+}
+#[test]
 fn run_get() {
     let value: clickhouse_loom::RunGetInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"run_id\":\"sample\"}")
@@ -11817,6 +11853,16 @@ fn run_get() {
         encoded["check_runs"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "run.get:check_runs"
+    );
+    assert_eq!(
+        encoded["intents"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "run.get:intents"
+    );
+    assert_eq!(
+        encoded["intents_expired"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "run.get:intents_expired"
     );
 }
 #[test]

@@ -50,10 +50,12 @@ from server.cli._client import (
     NOT_SIGNED_IN,
     add_client_options,
     connect,
+    count_notes,
     error_line,
     jwt_claims,
     refused_for_agent,
     renewed,
+    run_notes,
 )
 from server.cli._proposed import stored_as_proposal, waiting_lines
 from server.core.datetimes import naive_utc_now as _now
@@ -184,6 +186,7 @@ class _Client:
             data = r.json()
         except ValueError as e:
             raise RuntimeError(f"{op} → HTTP 200, not a JSON answer") from e
+        count_notes(data)
         return data if isinstance(data, dict) else {}
 
     async def close(self) -> None:
@@ -580,6 +583,7 @@ def _write_bundle(out_dir: Path, files: dict[str, str]) -> tuple[int, int]:
     return created, updated
 
 
+@run_notes()
 def _cmd_export_okf(args: argparse.Namespace) -> int:
     token = _resolve_token(args)
     org = _resolve_org(args, token)
@@ -1308,6 +1312,7 @@ def _print_import_summary(
     print(", ".join(parts))
 
 
+@run_notes()
 def _cmd_import_okf(args: argparse.Namespace) -> int:
     if args.prune and not args.agent:
         # Prune deletes every import row of its agent that this bundle lacks, so each

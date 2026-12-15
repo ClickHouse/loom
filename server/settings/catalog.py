@@ -6804,6 +6804,10 @@ class TaskSettings(BaseModel):
     # Failing results (fail or error) of one check name in a row, over its 50 newest, that
     # make a run read stuck (reason repeated_failure; 0 = off).
     run_stuck_fail_streak: Annotated[int, LIVE] = Field(default=3, ge=0, le=50)
+    # Advertised in GET /v1/health as run_intent_hook, for a coding plugin to call
+    # run.intent before the first edit of a file only while it is on. No plugin calls
+    # run.intent, and the op answers either way.
+    run_intent_hook_enabled: Annotated[bool, LIVE] = True
 
 
 # ===== Tracker ================================================================
@@ -8006,11 +8010,17 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # one join of the two revisions' run labels to the run rows of the namespaces read.
     "run.compare_revisions": 800,
     "run.complete": 800,
-    # The run row; then its live state, its checks (one grouped read of the run's key
-    # prefix and one of its newest 200 rows), its decisions and the reads of what it
-    # wrote, observed and recalled, concurrent; then its cost.
+    # The run row; then its live state and then its intents (by the run_id bloom index
+    # inside the repository), its checks (one grouped read of the run's key prefix and one
+    # of its newest 200 rows), its decisions and the reads of what it wrote, observed and
+    # recalled, concurrent; then its cost.
     "run.get": 400,
     "run.grade": 800,
+    # Two point reads with sequential consistency (the run row and its live state), one
+    # batched insert, then two concurrent overlap reads with sequential consistency over
+    # the repository's leading key and the live state of the runs holding rows on those
+    # keys; the code-index reads stop at their own 0.38 s deadline.
+    "run.intent": 400,
     "run.list": 200,
     # Two point reads with sequential consistency (the run row and its live state,
     # concurrent; two Keeper transactions each); with checks, one count of the run's check

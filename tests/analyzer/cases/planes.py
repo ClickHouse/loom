@@ -1585,6 +1585,19 @@ async def _run_check_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await run_checks.summaries(ch, ORG, [(NS, "r1"), ("team", "r2")])
 
 
+async def _run_intent_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The intent reads: run.intent's overlap read, its file arm and its unresolved-symbol
+    arm, each with the live-run subquery, and run.get's read of one run's intents, in its
+    repository and in every one."""
+    from server.tasks.store import run_intents
+
+    repo_id, member = "0123456789", "abcdefabcd"
+    files = [(repo_id, "src/a.py"), (member, "svc/use.py")]
+    await run_intents.overlap_hits(ch, ORG, repo_id, files, ["pkg.f"], ns=NS, run_id="r1")
+    await run_intents.for_run(ch, ORG, repo_id, NS, "r1")
+    await run_intents.for_run(ch, ORG, "", NS, "r1")
+
+
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads that leave a curator pass's row out and that no other drive reaches:
     run.list's ungraded page and its count (a filled input takes the first value of
@@ -2829,6 +2842,7 @@ def cases() -> list[Case]:
     out.append(Case("runs.story_reads", "server.tasks.store.runs", _run_story_reads, {}))
     out.append(Case("run_state.reads", "server.tasks.store.run_state", _run_state_reads, {}))
     out.append(Case("run_checks.reads", "server.tasks.store.run_checks", _run_check_reads, {}))
+    out.append(Case("run_intents.reads", "server.tasks.store.run_intents", _run_intent_reads, {}))
     out.append(
         Case(
             "user_corrections.reads",

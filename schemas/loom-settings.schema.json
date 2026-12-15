@@ -7492,6 +7492,11 @@
           "type": "integer",
           "description": "Seconds without a request naming it after which the mcp_session_run_sweep worker closes a run a client opened with `run.begin` and never completed (outcome `none`, its memories kept); 0 never closes one. Longer than `mcp_session_run_idle_seconds`: a closed session run re-opens on its next call, a client's does not."
         },
+        "run_intent_hook_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Advertised in GET /v1/health as run_intent_hook, for a coding plugin to call run.intent before the first edit of a file only while it is on. No plugin calls run.intent, and the op answers either way."
+        },
         "run_stuck_fail_streak": {
           "default": 3,
           "maximum": 50,

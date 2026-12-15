@@ -117,11 +117,17 @@ def _first_sentence(text: str, *, limit: int = 240) -> str:
     t = " ".join((text or "").split())
     if not t:
         return ""
+    kept = (t[:limit].rstrip() + ("…" if len(t) > limit else "")).strip()
     for stop in (". ", "\n"):
         i = t.find(stop)
         if 0 < i < limit:
-            return t[: i + 1].strip()
-    return (t[:limit].rstrip() + ("…" if len(t) > limit else "")).strip()
+            kept = t[: i + 1].strip()
+            break
+    if kept.count("`") % 2 and not t.count("`") % 2:
+        # The cut falls inside a code span, and half a span names half an identifier:
+        # end before the span and the bracket around it.
+        kept = kept[: kept.rfind("`")].rstrip(",;:—-/([ ") + "…"
+    return kept
 
 
 def tier_of(flags: str) -> str:

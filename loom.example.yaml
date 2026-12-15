@@ -6663,6 +6663,11 @@ settings:
   # make a run read stuck (reason repeated_failure; 0 = off). [live]
   # run_stuck_fail_streak: 3
 
+  # Advertised in GET /v1/health as run_intent_hook, for a coding plugin to call
+  # run.intent before the first edit of a file only while it is on. No plugin calls
+  # run.intent, and the op answers either way. [live]
+  # run_intent_hook_enabled: true
+
   # ===== The tracker plane: records, duplicate checks, bisect =====
 
   # --- tracker record, read live ---

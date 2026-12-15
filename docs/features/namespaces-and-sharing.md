@@ -432,8 +432,9 @@ write that failed for another reason is `failed` with the error code. A later ru
 #### Schedule a rule
 
 The rule's owner can let it run with nobody present. In the dashboard the owner turns on
-**Run daily** in the rule's row, reads the preview that opens and confirms with
-**Schedule daily** ([Copy rules](dashboard.md#copy-rules)). From a terminal:
+**Run on a schedule** in the rule's row, reads the preview that opens, sets the interval
+there and confirms with **Save schedule** ([Copy rules](dashboard.md#copy-rules)). From
+a terminal:
 
 ```console
 $ loom copy-rule schedule runbooks --namespace team-support --every 1d --revision 1
@@ -445,7 +446,8 @@ $ loom copy-rule schedule runbooks --namespace team-support --off
   A paused rule keeps its schedule and makes no run until it is enabled.
 - A scheduled run only proposes, as the owner's own run does. An administrator of the
   destination other than the owner accepts or rejects each proposal.
-- The dashboard schedules daily. `--every` and `schedule_hours` take 1 to 720 hours.
+- `--every` and `schedule_hours` take 1 to 720 hours, and the dashboard takes the same
+  range, 1 hour to 30 days.
 - `memory.copy_rule.list`, `loom copy-rule list` and the rule's row in the dashboard show
   the schedule, what the last run did (`last_run`) and when the next is due (`next_due`).
   Every viewer of the destination reads the outcome and the counts. Why a run stopped is
@@ -506,7 +508,7 @@ the namespace deletes it ([Copy rules](dashboard.md#copy-rules)). A writer previ
 from its row: the dialog shows the counts, each listed memory's outcome in words, and who
 reads a proposal before it is decided, which is everyone who can read the destination,
 with a way to see who that is. The rule's owner runs the previewed revision from the same
-dialog, or schedules it with the row's **Run daily** switch. Each row shows the rule's
+dialog, or schedules it with the row's **Run on a schedule** switch. Each row shows the rule's
 schedule, what its last scheduled run did and when the next is due, and **Past runs** lists
 the namespace's previews and runs of the last 90 days. A proposal is decided in the Review
 queue, not on this page.
@@ -524,8 +526,8 @@ One row an action, one column a surface. A cell that names no way to take the ac
 | List rules, with schedule, last run and next due time                             | `memory.copy_rule.list`                                                         | `loom_op` with `op="memory.copy_rule.list"`                                                     | `.copy_rule_list(...)`                   | `.copyRuleList(...)`             | `loom copy-rule list --namespace <ns> [--json]`                                        | The list, and the state lines of each rule                                            |
 | Preview                                                                           | `memory.copy_rule.run` (`dry_run` true, the default)                            | `loom_op` with `op="memory.copy_rule.run"`                                                      | `.copy_rule_run(...)`                    | `.copyRuleRun(...)`              | `loom copy-rule run <rule_id> --namespace <ns>`                                        | **Preview**                                                                           |
 | Run the previewed revision (the owner)                                            | `memory.copy_rule.run` with `dry_run: false` and `revision`                     | `loom_op`, on the owner's own connection                                                        | `.copy_rule_run(...)`                    | `.copyRuleRun(...)`              | `loom copy-rule run <rule_id> --namespace <ns> --apply --revision <n>`                 | The **Propose** button of the preview                                                 |
-| Schedule                                                                          | `memory.copy_rule.set` with `schedule_hours` (1 to 720) and `schedule_revision` | None: a consent is a save.                                                                      | `.copy_rule_set(...)`                    | `.copyRuleSet(...)`              | `loom copy-rule schedule <rule_id> --namespace <ns> --every <n>h\|<n>d --revision <n>` | **Run daily** (24 hours; the API and the CLI set another interval)                    |
-| Turn a schedule off                                                               | `memory.copy_rule.set` with `schedule_hours: 0`                                 | None, as a save.                                                                                | `.copy_rule_set(...)`                    | `.copyRuleSet(...)`              | `loom copy-rule schedule <rule_id> --namespace <ns> --off`                             | **Run daily**, off                                                                    |
+| Schedule                                                                          | `memory.copy_rule.set` with `schedule_hours` (1 to 720) and `schedule_revision` | None: a consent is a save.                                                                      | `.copy_rule_set(...)`                    | `.copyRuleSet(...)`              | `loom copy-rule schedule <rule_id> --namespace <ns> --every <n>h\|<n>d --revision <n>` | **Run on a schedule**, then the interval and **Save schedule**                        |
+| Turn a schedule off                                                               | `memory.copy_rule.set` with `schedule_hours: 0`                                 | None, as a save.                                                                                | `.copy_rule_set(...)`                    | `.copyRuleSet(...)`              | `loom copy-rule schedule <rule_id> --namespace <ns> --off`                             | **Run on a schedule**, off                                                            |
 | Request a run of a scheduled rule (a service account that writes the destination) | `memory.copy_rule.run` with `dry_run: false`; `revision` optional               | `loom_op` with `op="memory.copy_rule.run"`                                                      | `.copy_rule_run(...)`                    | `.copyRuleRun(...)`              | `loom copy-rule run <rule_id> --namespace <ns> --apply`                                | None: a service account does not sign in. **Past runs** lists the run as "Requested". |
 | Pause, resume                                                                     | `memory.copy_rule.set` with `enabled`                                           | None, as a save.                                                                                | `.copy_rule_set(...)`                    | `.copyRuleSet(...)`              | `loom call memory.copy_rule.set` with the stored rule and `enabled`                    | The **Enabled** switch                                                                |
 | Delete                                                                            | `memory.copy_rule.delete`                                                       | None: answers `OP_NOT_ON_MCP`. A person deletes a rule.                                         | `.copy_rule_delete(...)`                 | `.copyRuleDelete(...)`           | `loom call memory.copy_rule.delete`                                                    | **Delete**                                                                            |

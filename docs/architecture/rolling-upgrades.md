@@ -5705,7 +5705,20 @@ full stop covers it.
      `namespace.list_mine` rows `open_document_drafts` and `open_marks`; N-1 serves none
      of them. A rollback leaves the copied rows, which N-1 enforces as rules 285 and 291
      say.
-294. **A recheck time on a memory** (migration `243_memory_recheck.sql`: `recheck_at` and
+294. **Intents are recorded by N only, and the plugins call `run.intent` only when health
+     advertises it** (`loom.run_intents`, migration `243_run_intents.sql`): N-1 serves no
+     `run.intent` and answers it 404, reads no `X-Loom-Run-Id` claim, and answers
+     `run.get` with no `intents`. A coding plugin calls `run.intent` only while
+     `GET /v1/health` answers `run_intent_hook: true` and reads a missing key (an N-1
+     answer) as off, and any client treats a 404 from a call that reached N-1 as no
+     overlap: an intent is advisory, and the next call on N records it again. N-1's
+     erasure has no step for `loom.run_intents`:
+     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes the rows
+     in its scope. A rollback leaves the rows, which N-1 neither reads nor writes and
+     which expire 30 days after a key was last reported. `tests/unit/test_run_intent.py`
+     checks the answer of a run with no live-state row; the mixed-version gate does not
+     check this rule.
+295. **A recheck time on a memory** (migration `244_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -5781,7 +5794,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 294);
+  recheck columns (rule 295);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);

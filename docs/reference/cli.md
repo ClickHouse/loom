@@ -57,7 +57,16 @@ Commands fall into two kinds:
     `not applied by the server: <field>, ...` for a field the server served the call without
     and one `degraded: <entry>` line for each part the answer is missing; with `--json` the
     answer printed holds both, and `knowledge source search --json`, which prints the `live`
-    section alone, prints the lines too.
+    section alone, prints the lines too. `ingest-transcript`, `import-native-memory`,
+    `export-okf`, `import-okf` and `reextract`, and `import-recall` and `import-brain` with
+    `--base-url`, send many calls and print counts, so each prints, on standard error
+    after its own output, one line for each distinct note its answers carried and the
+    number of calls that carried it,
+    `not applied by the server: <field>, ... (in <n> calls)` or
+    `degraded: <entry> (in <n> calls)`, the highest number of calls first and then by text,
+    at most 20 lines and then `and <n> more distinct notes not shown`;
+    `dry run: nothing was written; re-run with --apply to write`, where a dry run ends with
+    it, follows them.
 
   For an agent (`LOOM_CLIENT_ID` with a workload token) they use only `--token` or
   `LOOM_API_KEY`, never a saved token or a `loom login` session, and refuse (exit 2) without

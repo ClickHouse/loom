@@ -368,8 +368,14 @@ What an agent framework holds between turns:
   reports one check the run ran, which counts as the run's activity; `loom.run.check(...)`
   builds the same dict for the `checks` of `bot.run.progress(...)` and
   `bot.run.complete(...)`, with a new `check_id` unless given, so a resent dict is stored
-  once ([checks](../features/runs.md#checks)). In a `SyncAgent` scope, the scope's
-  `progress`, `check`, `note`, `append_note` and `trace` block.
+  once ([checks](../features/runs.md#checks)). The scope's
+  `intent(paths=..., symbols=..., diff=...)` records what the run is changing and answers
+  the other active runs on the same code (`RunClient.intent`, with `source="declared"` by
+  default, where you pass a one-sentence `summary`, or `source="edited"`); unlike
+  `progress`, a failure raises
+  ([intents and overlaps](../features/runs.md#intents-and-overlaps)). In a `SyncAgent`
+  scope, the scope's `progress`, `check`, `intent`, `note`, `append_note` and `trace`
+  block.
   `bot.run.complete(run_id, memories_used=[...], used_versions=[...])` sends the same
   list for a run closed by hand: one entry for each key, 0 for unknown
   ([the version a report names](../features/runs.md#the-version-a-report-names)). A run id that is not a
