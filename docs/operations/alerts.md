@@ -491,19 +491,23 @@ runbook](backup-and-recovery.md#after-a-postgres-failover).
 
 ## LoomJournalPartitionRefused
 
-No memory journal partition has been added for 6 hours: the partitions run less than 42 of
-their 48 hours ahead, falling a second each second. The worker's DDL is refused pass after
-pass by its 100 ms lock timeout, or the worker does not run. It retries every 10 seconds, so
+No memory journal partition has been added for at least 6 hours: the partitions run less
+than 42 of their 48 hours ahead, or no process has read them in the last 6 hours. A
+caught-up journal holds the current hour and the 48 after it, so it runs between 48 and 49
+hours ahead, and with no partition added that falls a second each second: it reads under 42
+hours 6 to 7 hours after the last add. The worker's DDL is refused pass after pass by its
+100 ms lock timeout, its reads fail, or it does not run. It retries every 10 seconds, so
 commits still have hours of partitions.
 
-First step: the `pg_journal_partitions` worker's status in `/v1/admin/workers.status` and
-its `journal partition ... a lock was not taken` warning, which names the partition. Then
-what holds it, and end that transaction: a lock on `loom.memory_journal` or the partition
-(`pg_locks` joined to `pg_stat_activity` on `relation`: a DDL, a manual `VACUUM` or
-`ANALYZE`, an index build, a `LOCK TABLE`), or, when the partition's detach is pending
-(`pg_inherits.inhdetachpending`), the oldest snapshot, which its `DETACH PARTITION ...
-FINALIZE` waits for, held by any long transaction on any table: LoomSnapshotHeld names its
-holder, the session with the oldest `xact_start` in `pg_stat_activity`.
+First step: the `pg_journal_partitions` worker's status in `/v1/admin/workers.status`. With
+no reading, whether a process holds the workers lease and runs the worker, and the errors of
+its passes. Otherwise its `journal partition ... a lock was not taken` warning, which names
+the partition, then what holds it, and end that transaction: a lock on `loom.memory_journal`
+or the partition (`pg_locks` joined to `pg_stat_activity` on `relation`: a DDL, a manual
+`VACUUM` or `ANALYZE`, an index build, a `LOCK TABLE`), or, when the partition's detach is
+pending (`pg_inherits.inhdetachpending`), the oldest snapshot, which its `DETACH PARTITION
+... FINALIZE` waits for, held by any long transaction on any table: LoomSnapshotHeld names
+its holder, the session with the oldest `xact_start` in `pg_stat_activity`.
 
 ## LoomJournalPartitionsShort
 

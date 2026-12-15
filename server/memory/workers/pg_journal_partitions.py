@@ -12,8 +12,10 @@ skips the drops while the first holds them.
 
 Each pass that reads the tables reports, for the gauges, how far ahead the partitions run
 and how long past the horizon the oldest one's hour ended, as its adds left them, also when
-a later step fails. While no partition is added, how far ahead they run falls from 48 hours
-by a second each second: the alert on refused adds reads that, so no timer is kept.
+a later step fails. Caught up, they run between 48 and 49 hours ahead, and while no
+partition is added that falls a second each second: the alert on refused adds reads that, so
+no timer is kept. A pass that cannot read the tables reports nothing, and the same alert
+fires on the missing reading.
 """
 
 from __future__ import annotations

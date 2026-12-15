@@ -424,9 +424,11 @@ journal waits on, where `CREATE TABLE ... PARTITION OF` takes one that every sta
 on the journal queues behind while it waits. A refused partition is tried again at the
 next pass, 10 s later. No foreign key points at the journal, so its DDL locks no other
 table. Each pass reports how far ahead the partitions run and how long past the horizon the
-oldest one's hour ended, as its adds left them, for the alerts; with no partition added the
-first falls from 48 hours by a second each second, which is how the alert on refused adds
-reads them ([monitoring](../operations/monitoring.md#retention-sweeps)).
+oldest one's hour ended, as its adds left them, for the alerts. Caught up, the first reads
+between 48 and 49 hours, and with no partition added it falls a second each second, which is
+how the alert on refused adds reads them; a pass that cannot read the tables reports
+nothing, which the same alert reads as a worker that does not run
+([monitoring](../operations/monitoring.md#retention-sweeps)).
 
 A statement on the journal that does not name `committed_at` plans and locks every
 partition, so the worker also drops each partition whose hour ended an hour or more ago

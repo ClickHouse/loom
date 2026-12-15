@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from server.cli import restore as cli_restore
-from server.core import leases
+from server.core import jobs, leases
 from server.erasure.app import replay
 from server.erasure.app.saga_steps import (
     CH_AUTHORITY_STEPS,
@@ -299,8 +299,9 @@ def test_later_writes_counts_from_the_second_after_an_erasure_completed(
 def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each step's tables, by commit time; a scope Postgres cannot store holds nothing, and
-    no step left to run counts nothing, both without a connection."""
+    """Each step's tables, by when a row was written, a namespace's source worker rows only
+    in a namespace's scope, and the jobs by their enqueue; a scope Postgres cannot store
+    holds nothing, and no step left to run counts nothing, both without a connection."""
     import contextlib
 
     from server.core import pg
@@ -327,13 +328,26 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     assert "user_id = $2" in sql and "loom.memory_revisions" not in sql
     assert "loom.knowledge_heads WHERE org = $1 AND user_id = $2 AND committed_at > $3" in sql
     assert "loom.knowledge_jobs WHERE org = $1 AND user_id = $2 AND created_at > $3" in sql
+    assert "loom.knowledge_datasets WHERE org = $1 AND user_id = $2" in sql
+    assert "mcp_worker" not in sql and "loom.jobs" not in sql
     assert asyncio.run(count("o", "namespace", ["a", "b\x00"], after, set(PG_ONLY_STEPS))) == 2
     sql, args = asked.pop()
     assert args == ("o", ["a"], after) and "namespace = ANY($2::text[])" in sql
     assert "loom.memory_revisions WHERE org = $1 AND namespace" in sql
+    worker_rows = {
+        "loom.mcp_worker_enrollment_challenges": "to_timestamp(issued_at)",
+        "loom.mcp_worker_accounts": "updated_at",
+        "loom.mcp_worker_source_readers": "updated_at",
+    }
+    for table, at in worker_rows.items():
+        assert f"{table} WHERE org = $1 AND namespace = ANY($2::text[]) AND {at} > $3" in sql
+    assert jobs.NAMESPACE_ENQUEUED_AFTER in sql
+    assert asyncio.run(count("o", "user_id", "u1", after, {"pg_cell_jobs.delete"})) == 2
+    sql, args = asked.pop()
+    assert sql == f"SELECT ({jobs.USER_ENQUEUED_AFTER})" and args == ("o", "u1", after)
     assert asyncio.run(count("o", "namespace", ["b\x00"], after, set(PG_ONLY_STEPS))) == 0
     assert asyncio.run(count("o\x00", "user_id", "u1", after, set(PG_ONLY_STEPS))) == 0
-    assert asyncio.run(count("o", "user_id", "u1", after, {"pg_cell_jobs.delete"})) == 0
+    assert asyncio.run(count("o", "user_id", "u1", after, {"idempotency.delete"})) == 0
     assert not asked
 
 

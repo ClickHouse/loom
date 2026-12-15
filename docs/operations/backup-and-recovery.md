@@ -620,7 +620,10 @@ run again and was committed after that erasure completed: running the erasure ag
 delete the write, which no writer asked for. The refusal names each such erasure. Then
 restore Postgres to the restore point from a backup instead ([restoring one
 store](#restoring-one-store)) and run the reconcile on that copy: what was written after the
-point is lost, as after any restore.
+point is lost, as after any restore. A source worker approval keeps no write time, so the
+reconcile sees one given on the promoted node only through the worker's enrolment that
+followed it. An approval no worker has enrolled under yet is deleted by the erasure run
+again: approve the worker again after the reconcile.
 
 ClickHouse may hold rows of answered commits that Postgres lost. The reconcile removes none
 of them, and an erasure still reaches them, since its ClickHouse deletes select by user or

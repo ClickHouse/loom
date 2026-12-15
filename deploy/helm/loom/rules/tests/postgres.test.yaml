@@ -520,8 +520,8 @@ tests:
               severity: high
               job: loom/loom.loom
             exp_annotations:
-              summary: No memory journal partition has been added for 6 hours
-              description: "The partitions run less than 42 of their 48 hours ahead: the partition worker's DDL is refused pass after pass, or the worker does not run."
+              summary: No memory journal partition has been added for at least 6 hours
+              description: "The partitions run less than 42 of their 48 hours ahead, or no process has read them in the last 6 hours: the partition worker's DDL is refused pass after pass, its reads fail, or it does not run."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomjournalpartitionrefused
   - name: no partition added for 5 hours 59 minutes
     interval: 1m
@@ -530,6 +530,60 @@ tests:
         values: 151260x10
     alert_rule_test:
       - eval_time: 10m
+        alertname: LoomJournalPartitionRefused
+        exp_alerts: []
+  - name: the journal readings stop at 30 minutes
+    interval: 1m
+    input_series:
+      - series: loom_process_open_fds_ratio{job="loom/loom.loom",instance="workers-1"}
+        values: 100x420
+      - series: loom_pg_journal_ahead_s_seconds{job="loom/loom.loom",instance="workers-1"}
+        values: 172800x30
+    alert_rule_test:
+      - eval_time: 380m
+        alertname: LoomJournalPartitionRefused
+        exp_alerts: []
+      - eval_time: 400m
+        alertname: LoomJournalPartitionRefused
+        exp_alerts:
+          - exp_labels:
+              severity: high
+              job: loom/loom.loom
+            exp_annotations:
+              summary: No memory journal partition has been added for at least 6 hours
+              description: "The partitions run less than 42 of their 48 hours ahead, or no process has read them in the last 6 hours: the partition worker's DDL is refused pass after pass, its reads fail, or it does not run."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomjournalpartitionrefused
+  - name: the release exports its telemetry but has read no journal partition yet
+    interval: 1m
+    input_series:
+      - series: loom_process_open_fds_ratio{job="loom/loom.loom",instance="web-1"}
+        values: 100x30
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: LoomJournalPartitionRefused
+        exp_alerts: []
+      - eval_time: 22m
+        alertname: LoomJournalPartitionRefused
+        exp_alerts:
+          - exp_labels:
+              severity: high
+              job: loom/loom.loom
+            exp_annotations:
+              summary: No memory journal partition has been added for at least 6 hours
+              description: "The partitions run less than 42 of their 48 hours ahead, or no process has read them in the last 6 hours: the partition worker's DDL is refused pass after pass, its reads fail, or it does not run."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomjournalpartitionrefused
+  - name: the whole release stops exporting for 7 hours
+    interval: 1m
+    input_series:
+      - series: loom_process_open_fds_ratio{job="loom/loom.loom",instance="workers-1"}
+        values: 100x20
+      - series: loom_pg_journal_ahead_s_seconds{job="loom/loom.loom",instance="workers-1"}
+        values: 172800x20
+    alert_rule_test:
+      - eval_time: 300m
+        alertname: LoomJournalPartitionRefused
+        exp_alerts: []
+      - eval_time: 420m
         alertname: LoomJournalPartitionRefused
         exp_alerts: []
   - name: journal partitions 23 hours ahead

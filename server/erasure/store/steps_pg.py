@@ -1185,13 +1185,22 @@ async def pg_residue(
     return out
 
 
-# The tables a writer commits to that the Postgres steps delete from by scope, each with the
-# column its commit time is in.
-_COMMIT_TIMES = (
-    ("loom.memory_revisions", "committed_at"),
-    ("loom.knowledge_heads", "committed_at"),
-    ("loom.knowledge_jobs", "created_at"),
-)
+# The tables of PG_CENSUS a write lands in, each with when a row was last written; the jobs
+# count by their enqueue, as their erasure finds them (`jobs.NAMESPACE_ENQUEUED_AFTER`). The
+# other tables the steps delete from are written with one of these (a memory's head, journal
+# rows and vectors with its revision, a delivery with its head), or lose nothing beside what
+# the erasure deletes (a memory's redaction, a marker of a ClickHouse row a replica may
+# still miss). An approval keeps no write time: the enrolment it lets in counts, the
+# approval alone does not.
+_WRITTEN_AT = {
+    "loom.memory_revisions": "committed_at",
+    "loom.knowledge_heads": "committed_at",
+    "loom.knowledge_jobs": "created_at",
+    "loom.knowledge_datasets": "to_timestamp(version / 1e9)",  # the writer's time_ns
+    "loom.mcp_worker_enrollment_challenges": "to_timestamp(issued_at)",
+    "loom.mcp_worker_accounts": "updated_at",
+    "loom.mcp_worker_source_readers": "updated_at",
+}
 
 
 async def pg_written_after(
@@ -1201,8 +1210,8 @@ async def pg_written_after(
     after: datetime,
     steps: set[str],
 ) -> int:
-    """The memory revisions, knowledge heads and ingestion jobs of a user (`user_id`) or of
-    namespaces (`namespace`) committed after `after` that `steps` delete: what running them
+    """The rows of a user (`user_id`) or of namespaces (`namespace`) written after `after`
+    that `steps` delete (`_WRITTEN_AT`, and the jobs enqueued since): what running them
     again would delete that was written then."""
     arg: Any
     if scope_type == "namespace":
@@ -1212,13 +1221,20 @@ async def pg_written_after(
     else:
         pred, arg = "user_id = $2", scope_value
         held = not pg.unstorable(scope_value)
-    counted = [(t, c) for t, c in _COMMIT_TIMES if PG_CENSUS[f"pg:{t}"] in steps]
+    census = pg_census(scope_type)
+    counted = [
+        f"(SELECT count(*) FROM {table} WHERE org = $1 AND {pred} AND {at} > $3)"
+        for table, at in _WRITTEN_AT.items()
+        if census.get(f"pg:{table}") in steps
+    ]
+    if "pg_cell_jobs.delete" in steps:
+        enqueued = (
+            jobs.NAMESPACE_ENQUEUED_AFTER if scope_type == "namespace" else jobs.USER_ENQUEUED_AFTER
+        )
+        counted.append(f"({enqueued})")
     if pg.unstorable(org) or not held or not counted:
         return 0  # no row holds what Postgres cannot store
-    counts = " + ".join(
-        f"(SELECT count(*) FROM {table} WHERE org = $1 AND {pred} AND {column} > $3)"
-        for table, column in counted
-    )
+    counts = " + ".join(counted)
     # Its own connection, with no statement timeout: it reads every row of the scope, as the
     # steps it stands in for would.
     async with pg.dedicated(session_class="long") as conn:
