@@ -328,9 +328,8 @@ function MemoryList({
   // Re-fetch the current page after a local mutation (bump drives the fetch
   // effect below), instead of reloading a fixed slice that ignores pagination.
   const bumpMemoriesVersion = useStore((s) => s.bumpMemoriesVersion);
-  // The "Out of date" chip, read for every role that reads the list and again after each
-  // memory write. On, the list shows the out-of-date memories in place of the browse.
-  const outOfDate = useOutOfDate(identity, why("memory.health") === null, memoriesVersion);
+  // The "Out of date" chip needs a namespace-wide report, even for one user's list.
+  const outOfDate = useOutOfDate(identity, !narrowedCaller && why("memory.health") === null, memoriesVersion);
   const [outOfDateOn, setOutOfDateOn] = useState(false);
   const outOfDateHealth = outOfDateOn && outOfDate && !outOfDate.view.disabled ? outOfDate.health : null;
   const outOfDateShown = outOfDateHealth !== null;

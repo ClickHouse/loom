@@ -297,6 +297,10 @@ export function Sidebar() {
   // index or a tracker namespace has none, so no role is polled for them there.
   const review = reviewEntry(whoami, roleRead, namespaceHere, roleRead.rows);
   const pollsBadges = review === "counted";
+  // Drafts, agents and health require the whole namespace. The server can scope
+  // conflicts and retirements to a pinned user. The sidebar has no IDs to supply.
+  const wholeNamespace = !whoami?.read_scope;
+  const canCountRows = wholeNamespace || (whoami?.read_scope === "own_user" && whoami.read_user_pinned);
 
   const rail = railGroups(review, badges);
   const visibleAdmin = adminItems(whoami, myNamespaces, namespaceHere, badges);
@@ -315,10 +319,11 @@ export function Sidebar() {
   // answer or nothing — never the previous namespace's numbers — and make its first read
   // ask agents.connected, so no tick carries the old count into the new cache key.
   useEffect(() => {
-    if (!badgeKey) return;
     agentsTick.current = 0;
-    useStore.setState({ adminBadges: readSession<AdminBadges>(badgeKey, BADGE_SESSION_TTL_MS) });
-  }, [badgeKey]);
+    useStore.setState({
+      adminBadges: wholeNamespace && badgeKey ? readSession<AdminBadges>(badgeKey, BADGE_SESSION_TTL_MS) : null,
+    });
+  }, [badgeKey, wholeNamespace]);
   useAfterPaint(() => {
     if (!identity || !pollsBadges) return;
     let cancelled = false;
@@ -327,7 +332,7 @@ export function Sidebar() {
       const next: AdminBadges = { conflicts: null, autoResolved: false, overCap: false, newAgents: 0 };
       // The first read after a decision counts again, where a minute's poll takes what is held.
       const fresh = decisionsCounted.current !== decisions;
-      if (canCall("conflicts.list", roleHere, whoami)) {
+      if (canCountRows && canCall("conflicts.list", roleHere, whoami)) {
         tasks.push(
           // The badge asks for the numbers, not 100 rows with their values (33 MB per tick
           // on a large namespace). The same read counts the pending proposals. A decision drops
@@ -345,7 +350,7 @@ export function Sidebar() {
       }
       // The skill drafts that wait, counted only for a role that decides on them. A read
       // that fails or answers no count leaves the number unknown, which adds nothing.
-      if (canCall("skill.decide", roleHere, whoami)) {
+      if (wholeNamespace && canCall("skill.decide", roleHere, whoami)) {
         tasks.push(
           // Shared with the Review queue page, whose first tab asks for the same number.
           sharedSkillDraftCount({ org: identity.org, namespace: identity.namespace }, fresh)
@@ -359,7 +364,7 @@ export function Sidebar() {
       }
       // The document drafts that wait, counted for a role that publishes them (a writer):
       // the badge alone asks, and each tick counts again.
-      if (canCall("knowledge.draft_decide", roleHere, whoami)) {
+      if (wholeNamespace && canCall("knowledge.draft_decide", roleHere, whoami)) {
         tasks.push(
           countDocumentDrafts({ org: identity.org, namespace: identity.namespace })
             .then((count) => {
@@ -374,7 +379,12 @@ export function Sidebar() {
       // them too, and a viewer has no entry that would show their answers.
       const drawer = roleHere === "admin";
       // The Review queue shows the Auto-resolved tab only to a role that reaches both.
-      if (drawer && canCall("memory.auto_retirements", roleHere, whoami) && canCall("audit.list", roleHere, whoami)) {
+      if (
+        drawer &&
+        canCountRows &&
+        canCall("memory.auto_retirements", roleHere, whoami) &&
+        canCall("audit.list", roleHere, whoami)
+      ) {
         tasks.push(
           // Whether the Auto-resolved tab has a row (`hasAutoResolved` says what it reads).
           // Shared with the Review queue page, which asks the same question.
@@ -402,7 +412,12 @@ export function Sidebar() {
       // for the count (one aggregate, no rows) and only every fifth tick — five minutes —
       // where every other badge keeps the minute. 16,528 row listings in seven days for
       // it.
-      if (drawer && canCall("agents.connected", roleHere, whoami) && agentsTick.current % AGENTS_EVERY_N_TICKS === 0) {
+      if (
+        drawer &&
+        wholeNamespace &&
+        canCall("agents.connected", roleHere, whoami) &&
+        agentsTick.current % AGENTS_EVERY_N_TICKS === 0
+      ) {
         tasks.push(
           // namespace in the body: a scoped token is refused without one
           countNewAgents({ org: identity.org, namespace: identity.namespace, window_hours: 24 })
@@ -419,7 +434,11 @@ export function Sidebar() {
       // Whether upstream notes wait, for every role that reads the queue, on the agents
       // badge's ticks. A count cut at 0, or none, keeps the dot as it was.
       next.upstreamFlagged = useStore.getState().adminBadges?.upstreamFlagged;
-      if (canCall("memory.health", roleHere, whoami) && agentsTick.current % AGENTS_EVERY_N_TICKS === 0) {
+      if (
+        wholeNamespace &&
+        canCall("memory.health", roleHere, whoami) &&
+        agentsTick.current % AGENTS_EVERY_N_TICKS === 0
+      ) {
         tasks.push(
           // Shared with the Review queue page, whose Upstream changes tab asks the same.
           sharedUpstreamProbe({ org: identity.org, namespace: identity.namespace })
@@ -438,7 +457,7 @@ export function Sidebar() {
       // Counted once a count is shown: a read cut off by a re-run or refused leaves the next one fresh.
       if (next.conflicts !== null) decisionsCounted.current = decisions;
       useStore.setState({ adminBadges: next });
-      writeSession(badgeKey, next);
+      if (wholeNamespace) writeSession(badgeKey, next);
     };
     void fetch_();
     // 60 s and only while the tab is visible (hidden tabs read nothing).
@@ -463,7 +482,7 @@ export function Sidebar() {
       clearInterval(id);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [identity, pollsBadges, roleHere, whoami, badgeKey, decisions]);
+  }, [identity, pollsBadges, roleHere, whoami, badgeKey, decisions, wholeNamespace, canCountRows]);
 
   return (
     <aside
