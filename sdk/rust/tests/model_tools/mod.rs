@@ -1,6 +1,8 @@
 use super::*;
 use clickhouse_loom::{tool_definitions, ToolFormat, TOOL_NAMES};
 
+mod run_notes;
+
 fn note_receipt() -> Value {
     json!({"block_key":"scratchpad","version":VERSION,"char_limit":4000,"value_length":400,"fill_ratio":0.1})
 }
@@ -165,6 +167,7 @@ async fn tools_bind_run_writes_but_reads_do_not_filter_to_the_current_run() {
         ),
         response(200, json!({"memory_id":"m","version":1}), ""),
         response(200, json!({"results":[],"embedding_model":"test"}), ""),
+        response(200, run_notes::render_receipt("run note"), ""),
         response(
             200,
             json!({"answer":"fact","memory_keys":["key"],"abstain":false}),
@@ -189,6 +192,11 @@ async fn tools_bind_run_writes_but_reads_do_not_filter_to_the_current_run() {
         let sent = server.request().await;
         assert!(sent.body.get("run_id").is_none());
         assert_eq!(sent.headers["x-loom-run-id"], "tools-run");
+        if name == "loom_recall" {
+            let rendered = server.request().await;
+            assert!(rendered.line.contains("/working_memory.render "));
+            assert_eq!(rendered.body["run_id"], "tools-run");
+        }
     }
     run.complete("fact").await.unwrap();
     assert_eq!(server.request().await.body["memories_used"], json!([]));
@@ -299,6 +307,7 @@ async fn six_verbs_execute_with_application_identity() {
     let replies = [
         json!({"memory_id":"m1", "version":VERSION, "memory_key":"fact", "conflict_verdict":"accepted"}),
         json!({"results":[{"memory_key":"fact", "memory_type":"semantic", "distance":0.01,"content_excerpt":"A fact", "similarity":0.98765}], "embedding_model":"test","abstain":false}),
+        run_notes::render_receipt(""),
         json!({"answer":"A fact", "abstain":false, "memory_keys":["fact"]}),
         offload_receipt("parked log"),
         json!({"found":true,"blob_key":"log","content":"line 2", "next_offset":6, "matched_lines":2}),
@@ -357,6 +366,7 @@ async fn six_verbs_execute_with_application_identity() {
             assert_eq!(sent.body["bodies"], "full");
             assert_eq!(sent.body["explain"], false);
             assert_eq!(sent.body["top_k"], 5);
+            assert_eq!(server.request().await.body["run_id"], "run");
         }
         if name == "loom_remember" {
             assert_eq!(sent.body["agent"], "bot");

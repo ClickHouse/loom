@@ -62,7 +62,8 @@ fn definitions(format: ToolFormat, names: &[&str]) -> Vec<Value> {
 /// Results that cannot fit report insufficiency; recall drops whole hits first.
 /// Receiving an answer does not declare that its citations were used or delivered.
 /// Recall and ask use the configured agent, user and session as reader filters.
-/// Run-bound reads can recall facts from earlier runs.
+/// Run-bound reads can recall facts from earlier runs. Recall also reads the
+/// current run's working notes, separately from session notes.
 ///
 /// ```no_run
 /// use clickhouse_loom::{Client, Error, ToolFormat};
@@ -166,8 +167,12 @@ impl AgentTools {
             "loom_note" => "working_memory.append",
             _ => unreachable!("enabled tool"),
         };
-        let result: Map<String, Value> = self
+        // Keep the run admitted across search and the working-note continuation.
+        let client = self
             .client
+            .admitted_client()
+            .map_err(|failure| failure.error)?;
+        let result: Map<String, Value> = client
             .call(op, &body, CallOptions::default())
             .await
             .map_err(|failure| failure.error)?
@@ -182,7 +187,22 @@ impl AgentTools {
             "loom_note" => validate_response::<crate::WorkingMemoryMutationOutput>(&result)?,
             _ => unreachable!("enabled tool"),
         }
-        let out = model_result(name, &body, result);
+        let mut out = model_result(name, &body, result);
+        if name == "loom_recall"
+            && (client.run_context.is_some()
+                || client.effective_identity()["run_id"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty() && id != "-"))
+        {
+            let notes = client
+                .working_memory_render(
+                    crate::WorkingMemoryRenderInput::new()
+                        .format(crate::WorkingMemoryRenderInputFormat::Markdown),
+                )
+                .await?;
+            out["run_scratchpad"] = json!(notes.rendered);
+            out["run_scratchpad_blocks"] = json!(notes.block_count);
+        }
         Ok(fit_result(out, self.max_result_chars))
     }
 }
