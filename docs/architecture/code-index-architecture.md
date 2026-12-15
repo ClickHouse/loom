@@ -1927,15 +1927,20 @@ and `--remove` deletes only an entry that carries it, since no other writer adds
 Cursor blocks a call whose hook output does not match its schema, so
 `HookClient.allow_verified` (`server/code/domain/clients.py`) gates a client's entries:
 install writes none for a client whose allow output no recorded session has confirmed.
-For Cursor a recorded Grok Build 3.34.14 session did: Cursor ran `Shell`, `Grep` and `Read`
-calls whose `preToolUse` hook printed `CURSOR_ALLOW` (`{}`), and its payloads carried a
-`Grep`'s path as `file_path`. The session did not show a refusal reaching the model or a
-call of a Loom MCP tool, so Cursor's `refusal_verified` and `tool_follow_verified` are
-false. Before it writes `hooks.json`, install runs the installed hook on an allowed
-`Shell` payload with the recorded fields, and writes the file only when the hook exits 0
-printing exactly the bundle's `CURSOR_ALLOW`. Every Cursor payload also carries the
-person's `user_email`, which the adapter never reads, so the hook neither records nor
-sends it.
+For Cursor, recorded Grok Build sessions did: in 3.34.14, Cursor ran `Shell`, `Grep` and
+`Read` calls whose `preToolUse` hook printed `CURSOR_ALLOW` (`{}`), and its payloads
+carried a `Grep`'s path as `file_path`. In 3.34.23, with the Allowlist run mode and a
+command off the allowlist, Cursor still asked the person before it ran a `Shell` call the
+hook let run with `{}`: an allow that names no permission leaves the run mode deciding.
+Neither session showed a refusal reaching the model or a call of a Loom MCP tool, so
+Cursor's `refusal_verified` and `tool_follow_verified` are false. Before it writes the
+hook's entries to `hooks.json`, install runs the installed hook on an allowed `Shell`
+payload with the recorded fields, and writes them only when the hook exits 0 printing
+exactly the bundle's `CURSOR_ALLOW`. When that step fails (no Node 18, or a failed
+self-test), a no to record-sessions still takes a stored transcript capture out of
+`hooks.json`: the entries that name the capture wrapper (`_CAPTURE`) go, the file's other
+entries stay. Every Cursor payload also carries the person's `user_email`, which the
+adapter never reads, so the hook neither records nor sends it.
 
 The repository-root packages (`.cursor-plugin/`, `plugin.json`, `gemini-extension.json`)
 carry no hooks. A root `hooks/hooks.json` would be the default hooks path of a Cursor
@@ -1953,16 +1958,18 @@ no valid output. `tests/unit/test_cursor_plugin.py` keeps a `hooks/` directory a
 - A shell command is refused only where the payload names the directory it runs in.
   Cursor runs a `Shell` command in `tool_input.cwd`, a relative one under the workspace
   root, and one with no `cwd` where the conversation's shell stands, which an earlier
-  `cd` moves: that one is only observed. Copilot CLI's `cwd` is the session's directory,
-  where a `bash` call with no `shellId` starts a new shell; a call that names a `shellId`
-  runs in that earlier shell and is only observed.
+  `cd` moves: that one is only observed. Grok Build 3.34.23 sends an empty `cwd` for a
+  `Shell` call a background subagent runs (Multitask Mode). Copilot CLI's `cwd` is the
+  session's directory, where a `bash` call with no `shellId` starts a new shell; a call
+  that names a `shellId` runs in that earlier shell and is only observed.
 - A call that lacks the field it is judged by (a path, a pattern, a command, Cursor's
   directory) is not judged, and neither is a read of a directory or of a missing path.
 - Cursor's hook reference lists `permission` as the one required `preToolUse` output and
   says output its schema rejects blocks the call. Its allow output is `{}`, which names
   no permission, where `{"permission":"allow"}` would grant one past the user's own
-  rules; in a recorded Grok Build 3.34.14 session Cursor ran `Shell`, `Grep` and `Read`
-  calls with it.
+  rules. In recorded sessions Cursor ran `Shell`, `Grep` and `Read` calls with it (Grok
+  Build 3.34.14), and still asked before a `Shell` command the Allowlist run mode does
+  not allow (Grok Build 3.34.23).
 - Copilot CLI denies a call whose hook exits non-zero, which the entry never does.
 - A call a Copilot CLI program makes (`run_program`) is judged like any other call, since
   no recorded payload shows how Copilot CLI marks one, and a refusal of one reaches the
@@ -2009,8 +2016,9 @@ reach the program, not the model. The payloads in `tests/fixtures/hook-payloads/
 and `tests/fixtures/hook-payloads/gemini/`, and Codex's Loom tool calls
 (`tests/fixtures/hook-payloads/codex/mcp-symbol.json` and `mcp-rename-plan.json`), were
 recorded from the clients' own sessions. Cursor's `Shell`, `Grep` and `Read` payloads
-(`tests/fixtures/hook-payloads/cursor/`) carry the fields a recorded session sent, with the
-tests' own values.
+(`tests/fixtures/hook-payloads/cursor/`) carry the fields recorded sessions sent, with the
+tests' own values; `shell-no-cwd.json` has the shape of a background subagent's `Shell`
+call in Grok Build 3.34.23.
 
 ### Hook events
 

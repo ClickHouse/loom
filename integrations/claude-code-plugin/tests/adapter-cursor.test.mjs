@@ -1,8 +1,9 @@
-// Cursor's (Grok Build's) adapter: payload fixtures with the fields a recorded
-// Grok Build 3.34.14 session sent (the sessionEnd one in Cursor's documented
-// shape) as the policy's calls, each verdict as the exact bytes Cursor reads,
-// and the entry, started as `PreToolUse cursor` and `SessionEnd cursor`,
-// printing Cursor's allow output and exiting 0 whatever fails or hangs.
+// Cursor's (Grok Build's) adapter: payload fixtures with the fields recorded
+// Grok Build sessions sent (3.34.14; shell-no-cwd.json 3.34.23; the sessionEnd
+// one in Cursor's documented shape) as the policy's calls, each verdict as the
+// exact bytes Cursor reads, and the entry, started as `PreToolUse cursor` and
+// `SessionEnd cursor`, printing Cursor's allow output and exiting 0 whatever
+// fails or hangs.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";

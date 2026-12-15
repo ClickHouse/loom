@@ -53,7 +53,7 @@ def test_the_checked_versions():
     assert {c.id: c.checked_versions for c in clients.HOOK_CLIENTS.values()} == {
         "claude-code": (),
         "codex": ("0.177.3",),
-        "cursor": ("3.34.14",),
+        "cursor": ("3.34.14", "3.34.23"),
         "copilot": ("1.0.125",),
         "gemini": ("0.73.0",),
         "opencode": ("2.5.1",),
