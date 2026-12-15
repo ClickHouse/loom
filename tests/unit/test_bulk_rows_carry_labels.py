@@ -348,7 +348,7 @@ async def test_a_reviewed_batch_leaves_a_due_fact_it_restates_unchanged(monkeypa
     )
     state = _BulkWriteState(now_utc=NOW, review=True, fact_keys={"k"})
     await _bulk_existing_lookup(None, inp, state)
-    await _bulk_build_rows(inp, state, {}, {})
+    await _bulk_build_rows(inp, state, {})
     assert state.memory_rows == [] and state.skipped_unchanged == 1
     assert state.skipped_review_required == []
 
