@@ -69,9 +69,9 @@ log = logging.getLogger(__name__)
 LIVE_S = 3600  # not a setting: the liveness window of an overlap
 # The deadlines of the code-index reads, and of both together: the plugins call this op
 # before an edit, inside a hook with its own cap.
-RADIUS_S = 0.25
-TRUNK_S = 0.15
-OPTIONAL_S = 0.38
+RADIUS_S = 0.25  # not a setting: the radius read's deadline inside the hook's cap
+TRUNK_S = 0.15  # not a setting: the trunk read's deadline inside the hook's cap
+OPTIONAL_S = 0.38  # not a setting: both reads' deadline inside the hook's cap
 NOT_YOURS = "only the run's own person writes its intents; pass your own run_id"
 
 
