@@ -144,16 +144,18 @@ groups:
           description: "A failover now can lose acknowledged writes; the HA manager dropped the synchronous requirement."
           runbook_url: __RUNBOOK_URL__#loomsyncstandbysdropped
       - alert: LoomJournalPartitionRefused
-        expr: max(loom_pg_journal_refused_s_seconds{job="__JOB__"}) > 21600
+        expr: max(loom_pg_journal_ahead_s_seconds{job="__JOB__"}) < 151200
+        for: 5m
         labels:
           severity: high
           job: __JOB__
         annotations:
-          summary: "The memory journal's partition DDL has been refused for 6 hours"
-          description: "A long transaction holds a lock the partition worker's DDL waits for; partitions are neither added nor dropped."
+          summary: "No memory journal partition has been added for 6 hours"
+          description: "The partitions run less than 42 of their 48 hours ahead: the partition worker's DDL is refused pass after pass, or the worker does not run."
           runbook_url: __RUNBOOK_URL__#loomjournalpartitionrefused
       - alert: LoomJournalPartitionsShort
         expr: max(loom_pg_journal_ahead_s_seconds{job="__JOB__"}) < 86400
+        for: 5m
         labels:
           severity: high
           job: __JOB__
@@ -163,6 +165,7 @@ groups:
           runbook_url: __RUNBOOK_URL__#loomjournalpartitionsshort
       - alert: LoomJournalPastHorizon
         expr: max(loom_pg_journal_past_horizon_s_seconds{job="__JOB__"}) > 7200
+        for: 5m
         labels:
           severity: warning
           job: __JOB__

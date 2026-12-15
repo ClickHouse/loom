@@ -577,7 +577,9 @@ It refuses before writing anything when the point is later than now, when a work
 reported a pass within two workers-lease terms (`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute
 by default), when the point is older than `LOOM_ERASURE_LEDGER_DAYS` (ClickHouse's
 ledger reads keep 89 days), when a source worker row cannot be verified or read
-([above](#connected-account-authority-after-a-restore)), and for
+([above](#connected-account-authority-after-a-restore)), after a Postgres restore when
+Postgres holds a write committed after an erasure it would run again completed, in that
+erasure's scope ([after a Postgres failover](#after-a-postgres-failover)), and for
 `--restored both`: erasures and redactions made after both restore points are in neither
 store, and must be issued again from the audit export. Both ledgers keep an erasure by
 when it was requested, so a point within the longest an erasure runs of that edge can
@@ -591,25 +593,38 @@ completes.
 ### After a Postgres failover
 
 A failover promotes a standby. It keeps every write Loom answered only when three things
-held: the synchronous requirement stayed in place through it (no `LoomSyncStandbysDropped`
-in the window, [alerts](alerts.md#loomsyncstandbysdropped)), the promoted standby held every
-acknowledged commit, and a standby, not the primary alone, acknowledged each commit. Unless
-the service or the HA manager confirms all three for this failover, treat it as a restore of
-Postgres to the promoted node's last replayed commit:
+held: the synchronous requirement stayed in place through it, the promoted standby held
+every acknowledged commit, and a standby, not the primary alone, acknowledged each commit.
+Only the service's or the HA manager's own record shows that for the whole window:
+`LoomSyncStandbysDropped` ([alerts](alerts.md#loomsyncstandbysdropped)) is sampled once an
+export period and misses a shorter drop. Unless the service or the HA manager confirms all
+three for this failover, treat it as a restore of Postgres to the promoted node's last
+replayed commit:
 
-1. On the promoted node, before anything restarts it, read the time of the last commit it
-   replayed, `SELECT pg_last_xact_replay_timestamp()`: that is the restore point. If it
-   reads NULL, use the time of the last backup: an earlier point only runs more again.
-2. Stop every server and worker of the deployment. `loom reconcile` refuses while a worker
-   reported a pass within two workers-lease terms, and the stop also stops the publication
-   lanes, which would otherwise keep publishing revisions whose erasure the failover lost.
+1. Stop every server and worker of the deployment. Loom's `LOOM_PG_DSN` follows the
+   manager's primary endpoint, so the deployment commits on the promoted node from the
+   promotion until this stop. The stop also ends the publication lanes, which would
+   otherwise keep publishing revisions whose erasure the failover lost.
+2. On the promoted node, before anything restarts it, read the time of the last commit it
+   replayed, `SELECT pg_last_xact_replay_timestamp()`, which the promotion leaves as it was:
+   that is the restore point. If it reads NULL, use the time of the last backup: an earlier
+   point only runs more again.
 3. Run `loom reconcile --restored postgres --point <that time>`, which prints what it would
-   run again, then the same with `--apply`.
+   run again, then the same with `--apply`. `loom reconcile` refuses while a worker reported
+   a pass within two workers-lease terms.
 4. Start the deployment.
+
+The promoted node keeps what the deployment committed on it between the promotion and the
+stop. The reconcile refuses when one of those writes is in the scope of an erasure it would
+run again and was committed after that erasure completed: running the erasure again would
+delete the write, which no writer asked for. The refusal names each such erasure. Then
+restore Postgres to the restore point from a backup instead ([restoring one
+store](#restoring-one-store)) and run the reconcile on that copy: what was written after the
+point is lost, as after any restore.
 
 ClickHouse may hold rows of answered commits that Postgres lost. The reconcile removes none
 of them, and an erasure still reaches them, since its ClickHouse deletes select by user or
-by id. The deployment serves nothing from step 2 to step 4. With an asynchronous standby
+by id. The deployment serves nothing from step 1 to step 4. With an asynchronous standby
 (`LOOM_PG_DURABILITY=local`) every failover takes these steps.
 
 ## What is and is not recoverable

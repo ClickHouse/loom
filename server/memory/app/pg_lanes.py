@@ -159,7 +159,8 @@ class Lanes:
             log.info("pg_lanes: synchronous_standby_names names standbys again")
         self.standbys = named
         unheld_s = 0.0 if self.unheld_since is None else now - self.unheld_since
-        pg_pipeline.set_lane_check(unheld_s, not named and settings.pg_durability == "synchronous")
+        dropped = not named and settings.pg_durability == "synchronous"
+        pg_pipeline.set_lane_check(pg_pipeline.LaneCheck(unheld_s, dropped))
 
     async def stop(self, timeout_s: float = STOP_WAIT_S) -> None:
         """End each lane's pass, the sends alone with them, within `timeout_s`, then

@@ -423,9 +423,10 @@ still freezes it. It creates each as a table and attaches it in one transaction 
 journal waits on, where `CREATE TABLE ... PARTITION OF` takes one that every statement
 on the journal queues behind while it waits. A refused partition is tried again at the
 next pass, 10 s later. No foreign key points at the journal, so its DDL locks no other
-table. Each pass reports how far ahead the partitions run, how long past the horizon the
-oldest one's hour ended, and how long its DDL has been refused with no pass going through,
-for the alerts ([monitoring](../operations/monitoring.md#retention-sweeps)).
+table. Each pass reports how far ahead the partitions run and how long past the horizon the
+oldest one's hour ended, as its adds left them, for the alerts; with no partition added the
+first falls from 48 hours by a second each second, which is how the alert on refused adds
+reads them ([monitoring](../operations/monitoring.md#retention-sweeps)).
 
 A statement on the journal that does not name `committed_at` plans and locks every
 partition, so the worker also drops each partition whose hour ended an hour or more ago
@@ -1511,7 +1512,13 @@ then the primary's alone, as under `LOOM_PG_DURABILITY=local` with no standby na
 failover may lose acknowledged writes and ClickHouse keeps their rows. The reconcile
 after a restore removes none of them
 ([backup and recovery](../operations/backup-and-recovery.md)); the paragraph on the
-reports under [Erasure](#erasure) says which reads still show them.
+reports under [Erasure](#erasure) says which reads still show them. Such a failover is
+reconciled as a Postgres restore to the promoted node's last replayed commit, but that node
+also holds what the deployment committed on it before it stopped. An erasure the failover
+lost runs again by scope, with no bound in time, so the reconcile refuses when its scope
+holds a write committed after it completed, and the copy is then restored from a backup to
+the point instead
+([after a Postgres failover](../operations/backup-and-recovery.md#after-a-postgres-failover)).
 
 With the standby detached, a claim waits up to `LOOM_PG_STATEMENT_TIMEOUT_MS` plus one
 second and the pass ends as a Postgres outage does; a claim whose wait was cut keeps its

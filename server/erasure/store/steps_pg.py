@@ -1183,3 +1183,43 @@ async def pg_residue(
             or 0
         )
     return out
+
+
+# The tables a writer commits to that the Postgres steps delete from by scope, each with the
+# column its commit time is in.
+_COMMIT_TIMES = (
+    ("loom.memory_revisions", "committed_at"),
+    ("loom.knowledge_heads", "committed_at"),
+    ("loom.knowledge_jobs", "created_at"),
+)
+
+
+async def pg_written_after(
+    org: str,
+    scope_type: str,
+    scope_value: str | Sequence[str],
+    after: datetime,
+    steps: set[str],
+) -> int:
+    """The memory revisions, knowledge heads and ingestion jobs of a user (`user_id`) or of
+    namespaces (`namespace`) committed after `after` that `steps` delete: what running them
+    again would delete that was written then."""
+    arg: Any
+    if scope_type == "namespace":
+        names = [scope_value] if isinstance(scope_value, str) else scope_value
+        pred, arg = "namespace = ANY($2::text[])", [n for n in names if not pg.unstorable(n)]
+        held = bool(arg)
+    else:
+        pred, arg = "user_id = $2", scope_value
+        held = not pg.unstorable(scope_value)
+    counted = [(t, c) for t, c in _COMMIT_TIMES if PG_CENSUS[f"pg:{t}"] in steps]
+    if pg.unstorable(org) or not held or not counted:
+        return 0  # no row holds what Postgres cannot store
+    counts = " + ".join(
+        f"(SELECT count(*) FROM {table} WHERE org = $1 AND {pred} AND {column} > $3)"
+        for table, column in counted
+    )
+    # Its own connection, with no statement timeout: it reads every row of the scope, as the
+    # steps it stands in for would.
+    async with pg.dedicated(session_class="long") as conn:
+        return int(await conn.fetchval(f"SELECT {counts}", org, arg, after) or 0)

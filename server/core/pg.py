@@ -1531,6 +1531,11 @@ async def table_stats(tables: Sequence[str]) -> list[Any]:
 # database) show a backend_xmin that holds nothing back, so they are left out; the
 # pids of both views are shown to every role, as backend_xmin is. A slot's
 # catalog_xmin holds back the system catalogs only, so it is read on its own.
+#
+# In seconds, by the same holders: a session's open transaction from its `xact_start`, which
+# reads NULL for another role's session unless this role has `pg_read_all_stats`; a prepared
+# one from its prepare; and the oldest xmin a slot or a physical walsender holds behind this
+# read's own snapshot, named with its holder for the reader to time.
 _DATABASE_STATS = """
 SELECT age(d.datfrozenxid) AS xid_age, mxid_age(d.datminmxid) AS mxid_age,
   coalesce((SELECT max(greatest(age(a.backend_xmin), age(a.backend_xid)))
@@ -1551,8 +1556,10 @@ SELECT age(d.datfrozenxid) AS xid_age, mxid_age(d.datminmxid) AS mxid_age,
   ), 0) AS backend_s,
   coalesce((SELECT max(extract(epoch FROM now() - prepared)) FROM pg_prepared_xacts
     WHERE database = current_database()), 0) AS prepared_xact_s,
-  (SELECT h.x::text FROM (SELECT xmin AS x FROM pg_replication_slots
-      UNION ALL SELECT backend_xmin FROM pg_stat_replication) h
+  (SELECT ARRAY[h.x::text, h.holder] FROM (
+      SELECT xmin AS x, 'replication_slot' AS holder FROM pg_replication_slots
+      UNION ALL SELECT a.backend_xmin, 'backend' FROM pg_stat_activity a
+        WHERE a.datid IS NULL AND a.pid IN (SELECT r.pid FROM pg_stat_replication r)) h
     WHERE age(h.x) > (SELECT age(backend_xmin) FROM pg_stat_activity
       WHERE pid = pg_backend_pid())
     ORDER BY age(h.x) DESC LIMIT 1) AS replication_xmin
@@ -1562,10 +1569,9 @@ FROM pg_database d WHERE d.datname = current_database()
 
 async def database_stats() -> Any:
     """The current database's transaction id and multixact ages (its oldest table sets
-    both; Postgres stops taking writes near 2^31), its xmin horizon by holder, and the
-    oldest snapshot's age: a session's open transaction and a prepared one in seconds, and
-    the oldest xmin a replication slot or a standby holds behind this read's own snapshot
-    (`pg_pipeline.database_stats_from` times it)."""
+    both; Postgres stops taking writes near 2^31), and its xmin horizon by holder, in
+    transaction ids and in seconds (`pg_sweep.read_stats` times a slot's or a standby's
+    xmin)."""
     return await fetchrow(_DATABASE_STATS)
 
 

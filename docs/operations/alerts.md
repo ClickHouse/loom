@@ -459,20 +459,23 @@ First step, by `holder`: `pg_stat_activity` (`backend_xmin`, `xact_start`, `stat
 
 ## LoomSnapshotHeld
 
-A `holder` has held the oldest snapshot on the Postgres primary for more than 60 seconds: a
-session's open transaction (`backend`, from its start), a prepared transaction
-(`prepared_xact`), or a replication slot's or a standby's xmin (`replication`, timed from
+A `holder` has held the oldest snapshot on the Postgres primary for more than 60 seconds, by
+the holders of LoomXminHorizonHeld: a session's open transaction or a standby's feedback
+(`backend`), a replication slot's xmin (`replication_slot`), or a prepared transaction
+(`prepared_xact`). A session is timed from its `xact_start`, which Postgres shows for
+another role's session only to a role with `pg_read_all_stats` (the boot warns when Loom's
+role lacks it); a prepared transaction from its prepare; a standby's or a slot's xmin from
 the first retention pass that found it behind every running transaction, so it starts again
-at 0 when the workers move). While it does, vacuum leaves the dead rows of the delivery
+at 0 when the workers move. While it does, vacuum leaves the dead rows of the delivery
 queues, and the publication lanes' claims read past them and slow down.
 
 First step, by `holder`: for `backend`, the session in `pg_stat_activity` with the oldest
 `xact_start` among those with a `backend_xmin` (`usename`, `application_name`, `state`,
 `query`), then end it with `pg_terminate_backend(pid)` unless it is Loom's own and about to
-finish; for `prepared_xact`, `pg_prepared_xacts`, committed or rolled back by its owner; for
-`replication`, `pg_replication_slots` (`xmin`, `active`) and `pg_stat_replication`
-(`backend_xmin`): a standby running with `hot_standby_feedback` on, or a slot whose consumer
-stopped. The standing guard is the role setting in [Postgres
+finish, or a standby's walsender in `pg_stat_replication` (`backend_xmin`): a standby
+running with `hot_standby_feedback` on; for `replication_slot`, `pg_replication_slots`
+(`xmin`, `active`): a slot whose consumer stopped; for `prepared_xact`, `pg_prepared_xacts`,
+committed or rolled back by its owner. The standing guard is the role setting in [Postgres
 operations](postgres.md#long-transactions).
 
 ## LoomSyncStandbysDropped
@@ -488,33 +491,42 @@ runbook](backup-and-recovery.md#after-a-postgres-failover).
 
 ## LoomJournalPartitionRefused
 
-The memory journal's partition worker has had its DDL refused by its 100 ms lock timeout,
-pass after pass, for 6 hours: a long transaction holds a lock on `loom.memory_journal` or
-one of its partitions. The worker retries every 10 seconds, and the partitions run 48 hours
-ahead, so commits still have hours of partitions.
+No memory journal partition has been added for 6 hours: the partitions run less than 42 of
+their 48 hours ahead, falling a second each second. The worker's DDL is refused pass after
+pass by its 100 ms lock timeout, or the worker does not run. It retries every 10 seconds, so
+commits still have hours of partitions.
 
-First step: the lock holder in `pg_locks` joined to `pg_stat_activity` on `relation =
-'loom.memory_journal'::regclass` or a `memory_journal_` partition, then end its transaction.
-The worker's `journal partition ... a lock was not taken` warning names the partition.
+First step: the `pg_journal_partitions` worker's status in `/v1/admin/workers.status` and
+its `journal partition ... a lock was not taken` warning, which names the partition. Then
+what holds it, and end that transaction: a lock on `loom.memory_journal` or the partition
+(`pg_locks` joined to `pg_stat_activity` on `relation`: a DDL, a manual `VACUUM` or
+`ANALYZE`, an index build, a `LOCK TABLE`), or, when the partition's detach is pending
+(`pg_inherits.inhdetachpending`), the oldest snapshot, which its `DETACH PARTITION ...
+FINALIZE` waits for, held by any long transaction on any table: LoomSnapshotHeld names its
+holder, the session with the oldest `xact_start` in `pg_stat_activity`.
 
 ## LoomJournalPartitionsShort
 
-The memory journal's partitions run less than 24 hours ahead of the Postgres clock: the
-partition worker is not adding them. A commit whose hour has no partition fails.
+The memory journal's partitions have run less than 24 hours ahead of the Postgres clock for
+5 minutes: the partition worker is not adding them. A commit whose hour has no partition
+fails.
 
 First step: the `pg_journal_partitions` worker's status and passes in
 `/v1/admin/workers.status`, then LoomJournalPartitionRefused.
 
 ## LoomJournalPastHorizon
 
-The oldest memory journal partition's hour ended more than 2 hours past the horizon
+The oldest memory journal partition's hour has ended more than 2 hours past the horizon
 (`LOOM_PG_PAYLOAD_RESTORE_HORIZON_MINUTES`, by default twice
-`LOOM_CH_BACKUP_INTERVAL_MINUTES` plus 60 minutes): the partition worker has not dropped it.
-The journal keeps growing and every statement that does not name `committed_at` plans one
-more partition.
+`LOOM_CH_BACKUP_INTERVAL_MINUTES` plus 60 minutes) for 5 minutes: the partition worker has
+not dropped it. The journal keeps growing and every statement that does not name
+`committed_at` plans one more partition.
 
 First step: the `pg_journal_partitions` worker's status, then whether the partition still
-holds rows (`SELECT count(*) FROM loom.<partition>`), which keep it.
+holds rows (`SELECT count(*) FROM loom.<partition>`), which keep it. One that holds none
+waits on its detach, which waits for every snapshot older than it: the oldest snapshot's
+holder (LoomSnapshotHeld, the oldest `xact_start` in `pg_stat_activity`), or a lock on the
+journal as for LoomJournalPartitionRefused.
 
 ## LoomSearchWaitDeadline
 
@@ -572,17 +584,20 @@ WHERE isolate AND NOT settled ORDER BY lease_until LIMIT 20;
 
 A publication lane slot (`publish_lane/<i>` in `loom.leases`) has had no live row for more
 than 20 seconds, twice its TTL, on some process's check: fewer than `LOOM_PG_PUBLISH_LANES`
-lanes publish what writers left. Any process that runs background work takes a free slot
-within its share each second, so none could take it.
+lanes publish what writers left. Each process that runs background work keeps a presence row
+(`publisher/<holder>`) and takes free slots up to its share of the lanes, counted over the
+live presence rows; a slot stays free when a process whose presence row renews does not take
+its share, because its checks fail.
 
-First step: that Loom's processes run (`/v1/health/live`), and their logs for `pg_lanes:
-slots not checked`, which names the Postgres error. A process with `LOOM_BACKGROUND_WORKERS`
-`off` runs no lanes.
+First step: the logs of the processes that run background work for `pg_lanes: slots not
+checked`, which names the Postgres error, and their rows in `loom.leases` (`SELECT name,
+holder, renewed_at FROM loom.leases WHERE name LIKE 'publisher/%' OR name LIKE
+'publish_lane/%'`): restart the holder with a presence row and fewer slots than its share.
 
 ## LoomUnconfirmedMarkersOld
 
-The oldest unconfirmed marker the lanes' sweep read is older than 60 seconds: a replica of
-the replicated ClickHouse has not shown a published row for a minute ([confirmed
+The oldest unconfirmed marker the lanes' last sweeps read is older than 60 seconds: a
+replica of the replicated ClickHouse has not shown a published row for a minute ([confirmed
 publication](../architecture/storage-authority.md#confirmed-publication)). Searches in that
 namespace wait for the marker, then answer 503 `PROJECTION_BEHIND`, or read sequentially on
 SharedMergeTree.

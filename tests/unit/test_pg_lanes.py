@@ -212,7 +212,7 @@ async def test_the_check_logs_an_error_once_the_standbys_are_dropped(
     assert any("names standbys again" in r.message for r in caplog.records)
 
 
-def _lane_check() -> tuple[float, bool]:
+def _lane_check() -> pg_pipeline.LaneCheck:
     ((reading, _),) = pg_pipeline._lane_checks.values()
     return reading
 
@@ -227,19 +227,19 @@ async def test_the_check_times_a_slot_with_no_live_row_from_when_it_first_saw_on
         for lanes in (a, b, a, b, a):
             await lanes.balance()
         assert sorted(a.slots) == [0] and sorted(b.slots) == [1]
-        assert _lane_check() == (0.0, False)
-        # b's process is stopped by an operator and nobody runs a lane in its place: a
-        # holds its share, one, while b's presence row says it is alive.
+        assert _lane_check() == pg_pipeline.LaneCheck(0.0, False)
+        # b's slot row expires and b's checks fail, so b does not take it back, while b's
+        # presence row still renews: a holds its share, one, and nobody holds slot 1.
         del table.rows["publish_lane/1"]
         await a.balance()
-        assert _lane_check() == (0.0, False)
+        assert _lane_check() == pg_pipeline.LaneCheck(0.0, False)
         clock.advance(21)
         await a.balance()
-        assert _lane_check() == (21.0, False)
+        assert _lane_check() == pg_pipeline.LaneCheck(21.0, False)
         table.rows.pop("publisher/b")
         clock.advance(1)
         await a.balance()  # b's presence expired: a's share is two, and it takes the slot
-        assert sorted(a.slots) == [0, 1] and _lane_check() == (0.0, False)
+        assert sorted(a.slots) == [0, 1] and _lane_check() == pg_pipeline.LaneCheck(0.0, False)
     finally:
         await a.stop(timeout_s=1)
         await b.stop(timeout_s=1)
@@ -267,7 +267,7 @@ async def test_the_check_reports_dropped_standbys_only_under_synchronous_durabil
         await lanes.balance()
     finally:
         await lanes.stop(timeout_s=1)
-    assert _lane_check() == (0.0, dropped)
+    assert _lane_check() == pg_pipeline.LaneCheck(0.0, dropped)
 
 
 async def test_clickhouse_only_delivery_off_and_workers_off_run_no_lanes(

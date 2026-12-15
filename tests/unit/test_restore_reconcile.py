@@ -31,6 +31,9 @@ from tests.unit.clock_fake import ManualClock
 
 pytestmark = pytest.mark.usefixtures("no_mirrors")
 
+# The function `_restored_reads` stubs, for the case that runs it.
+_LATER_WRITES = replay.later_writes
+
 
 def _names(steps: Any) -> set[str]:
     return {name for name, _ in steps}
@@ -42,8 +45,8 @@ async def _zero_knowledge(*a: Any, **k: Any) -> int:
 
 @pytest.fixture(autouse=True)
 def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No knowledge source held or dataset lost and no restored ClickHouse row, unless a
-    case says so."""
+    """No knowledge source held or dataset lost, no restored ClickHouse row and no write
+    Postgres holds after an erasure it lost, unless a case says so."""
     from server.erasure.store import ledger
 
     async def none(*a: Any, **k: Any) -> Any:
@@ -55,6 +58,7 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     async def no_lost(after: datetime) -> list[Any]:
         return []
 
+    monkeypatch.setattr(replay, "later_writes", no_lost)
     monkeypatch.setattr(ledger, "trusted_row", none)
     monkeypatch.setattr(ledger, "mirror_mark", none)
     monkeypatch.setattr(ledger, "promote_mirror_mark", none)
@@ -213,6 +217,124 @@ def test_a_live_worker_refuses_unless_allowed() -> None:
     # A pass within two workers-lease terms counts as live.
     assert ch.params["s"] == 2 * settings.supervisor_lease_ttl_s
     assert asyncio.run(cli_restore._refusal("postgres", _now(), live=True, ch=_CH(live=1))) == ""
+
+
+def test_a_write_after_a_lost_erasure_refuses_a_postgres_restore(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A failover's promoted node holds what the deployment wrote on it before it stopped:
+    running again an erasure it lost would delete a later write in its scope, so the
+    reconcile refuses before it writes anything, and names the erasure."""
+
+    async def later(point: datetime) -> list[Any]:
+        return [({"id": "e1", "scope_type": "user_id"}, 3)]
+
+    async def forbidden(*a: Any, **k: Any) -> Any:
+        raise AssertionError("the reconcile went on past its refusal")
+
+    monkeypatch.setattr(replay, "later_writes", later)
+    monkeypatch.setattr(leases, "forget_rows_after_restore", forbidden)
+    monkeypatch.setattr(replay, "completed_since", forbidden)
+    rc = asyncio.run(
+        cli_restore.reconcile("postgres", _now(), apply=True, live=True, ch=_CH(), steps=[])
+    )
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "e1 (user_id, 3 rows)" in err and "from a backup instead" in err
+    # A ClickHouse restore loses no Postgres write.
+    assert asyncio.run(cli_restore._refusal("clickhouse", _now(), live=True, ch=_CH())) == ""
+
+
+@pytest.mark.parametrize("scope_type", ["user_id", "namespace_list"])
+def test_later_writes_counts_from_the_second_after_an_erasure_completed(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str
+) -> None:
+    """Only the steps the restored ledger row does not record run again, so only their
+    tables count, in the erasure's scope and after its completion, which the ledger keeps in
+    whole seconds; an erasure whose every step is recorded counts nothing."""
+    from server.erasure.store import pg_ledger, steps_pg
+
+    done = _now().replace(microsecond=0, tzinfo=None)  # as the ClickHouse ledger reads it
+    value = "u1" if scope_type == "user_id" else '["ns-b","ns-a"]'
+    entries = [
+        {
+            "id": "e1",
+            "org": "o",
+            "scope_type": scope_type,
+            "scope_value": value,
+            "completed_at": done,
+        },
+        {
+            "id": "e2",
+            "org": "o",
+            "scope_type": "user_id",
+            "scope_value": "u2",
+            "completed_at": done,
+        },
+    ]
+    marked = {"e1": {"pg_memory.delete"}, "e2": set(PG_ONLY_STEPS)}
+    asked: list[Any] = []
+
+    async def completed_since(restored: str, point: datetime) -> list[dict[str, Any]]:
+        assert restored == "postgres"
+        return entries
+
+    async def pg_steps(org: str, erasure_id: str) -> set[str]:
+        return marked[erasure_id]
+
+    async def written_after(*args: Any) -> int:
+        asked.append(args)
+        return 4
+
+    monkeypatch.setattr(replay, "completed_since", completed_since)
+    monkeypatch.setattr(pg_ledger, "pg_steps", pg_steps)
+    monkeypatch.setattr(steps_pg, "pg_written_after", written_after)
+    found = asyncio.run(_LATER_WRITES(_now()))
+    assert found == [(entries[0], 4)]
+    kind, scope = ("user_id", "u1") if scope_type == "user_id" else ("namespace", ["ns-a", "ns-b"])
+    after = done.replace(tzinfo=UTC) + timedelta(seconds=1)
+    assert asked == [("o", kind, scope, after, PG_ONLY_STEPS - {"pg_memory.delete"})]
+
+
+def test_pg_written_after_counts_only_the_tables_the_steps_delete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each step's tables, by commit time; a scope Postgres cannot store holds nothing, and
+    no step left to run counts nothing, both without a connection."""
+    import contextlib
+
+    from server.core import pg
+    from server.erasure.store import steps_pg
+
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _Conn:
+        async def fetchval(self, sql: str, *args: Any) -> int:
+            asked.append((sql, args))
+            return 2
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**k: Any) -> Any:
+        assert k == {"session_class": "long"}
+        yield _Conn()
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    after = _now()
+    count = steps_pg.pg_written_after
+    assert asyncio.run(count("o", "user_id", "u1", after, {"pg_knowledge.delete"})) == 2
+    sql, args = asked.pop()
+    assert args == ("o", "u1", after)
+    assert "user_id = $2" in sql and "loom.memory_revisions" not in sql
+    assert "loom.knowledge_heads WHERE org = $1 AND user_id = $2 AND committed_at > $3" in sql
+    assert "loom.knowledge_jobs WHERE org = $1 AND user_id = $2 AND created_at > $3" in sql
+    assert asyncio.run(count("o", "namespace", ["a", "b\x00"], after, set(PG_ONLY_STEPS))) == 2
+    sql, args = asked.pop()
+    assert args == ("o", ["a"], after) and "namespace = ANY($2::text[])" in sql
+    assert "loom.memory_revisions WHERE org = $1 AND namespace" in sql
+    assert asyncio.run(count("o", "namespace", ["b\x00"], after, set(PG_ONLY_STEPS))) == 0
+    assert asyncio.run(count("o\x00", "user_id", "u1", after, set(PG_ONLY_STEPS))) == 0
+    assert asyncio.run(count("o", "user_id", "u1", after, {"pg_cell_jobs.delete"})) == 0
+    assert not asked
 
 
 def test_allow_live_is_refused_on_a_cell(monkeypatch: pytest.MonkeyPatch) -> None:

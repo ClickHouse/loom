@@ -30,8 +30,8 @@
 - The publication alerts' readings, each under the same rule: `loom.pg.isolated_deliveries`
   from the memory backlog read; `loom.pg.publish_lane_unheld_s` and
   `loom.pg.sync_standbys_dropped` from each process's lane check
-  (`server.memory.app.pg_lanes`); `loom.pg.journal_ahead_s`, `loom.pg.journal_past_horizon_s`
-  and `loom.pg.journal_refused_s` from the journal's partition worker; and
+  (`server.memory.app.pg_lanes`); `loom.pg.journal_ahead_s` and
+  `loom.pg.journal_past_horizon_s` from the journal's partition worker; and
   `loom.pg.database.oldest_snapshot_age_s` {holder} from the retention pass's database read.
 - `loom.ch.inserts` and `loom.ch.insert_rows` {table}: the memory write path's inserts of
   memory rows and search documents (`memory.store.inserts`) and the audit writers' rows
@@ -46,7 +46,7 @@ from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from server.settings import settings
@@ -103,11 +103,10 @@ def table_stats_from(row: Any) -> TableStats:
     )
 
 
-# The holders of the xmin horizon `pg.database_stats` reads.
+# The holders of the xmin horizon `pg.database_stats` reads: a session's snapshot or
+# transaction (a physical walsender's carries a standby's feedback), a replication slot's
+# xmin, a prepared transaction.
 HOLDERS = ("backend", "replication_slot", "prepared_xact")
-# The holders of the oldest snapshot it reads in seconds: a session's open transaction, a
-# prepared transaction, and a replication slot's or a standby's xmin.
-SNAPSHOT_HOLDERS = ("backend", "prepared_xact", "replication")
 
 
 @dataclass(frozen=True)
@@ -117,38 +116,28 @@ class DatabaseStats:
     # Transaction ids by holder (HOLDERS), 0 for one that holds none.
     oldest_xmin_age: dict[str, int]
     catalog_xmin_age: int
-    # Seconds by holder (SNAPSHOT_HOLDERS), 0 for one that holds none.
-    snapshot_age_s: dict[str, float] = field(default_factory=dict)
+    # Seconds by holder (HOLDERS) the oldest snapshot it keeps the horizon at has been held,
+    # 0 for one that holds none.
+    snapshot_age_s: dict[str, float]
 
 
-# The xmin a replication slot or a standby was last read holding the horizon back at, and
-# when it was first read there (monotonic). Postgres keeps no time for that xmin, so its
-# age is how long the reads have seen it stay; a new reader starts again at 0.
-_replication_held: tuple[str, float] | None = None
-
-
-def _replication_age(xmin: str | None) -> float:
-    global _replication_held
-    if xmin is None:
-        _replication_held = None
-        return 0.0
-    now = time.monotonic()
-    if _replication_held is None or _replication_held[0] != xmin:
-        _replication_held = (xmin, now)
-    return now - _replication_held[1]
-
-
-def database_stats_from(row: Any) -> DatabaseStats:
+def database_stats_from(row: Any, replication_s: float) -> DatabaseStats:
+    """A `pg.database_stats` row, with `replication_s`: how long the reads have seen the
+    slot's or the standby's xmin the row names (`replication_xmin`) hold the horizon."""
+    seconds = {
+        "backend": float(row["backend_s"]),
+        "replication_slot": 0.0,
+        "prepared_xact": float(row["prepared_xact_s"]),
+    }
+    if row["replication_xmin"] is not None:
+        holder = row["replication_xmin"][1]
+        seconds[holder] = max(seconds[holder], replication_s)
     return DatabaseStats(
         int(row["xid_age"]),
         int(row["mxid_age"]),
         {h: int(row[h]) for h in HOLDERS},
         int(row["catalog_xmin_age"]),
-        {
-            "backend": float(row["backend_s"]),
-            "prepared_xact": float(row["prepared_xact_s"]),
-            "replication": _replication_age(row["replication_xmin"]),
-        },
+        seconds,
     )
 
 
@@ -162,9 +151,16 @@ class Journal:
     # How long past the horizon the oldest partition's hour ended (negative inside it);
     # None with no partition.
     past_horizon_s: float | None
-    # How long the worker's DDL has been refused with no pass going through; 0 once one
-    # does.
-    refused_s: float
+
+
+@dataclass(frozen=True)
+class LaneCheck:
+    """A process's lane check."""
+
+    # Seconds a lane slot has had no live row; 0 while each has one.
+    unheld_s: float
+    # Whether `synchronous_standby_names` is empty under LOOM_PG_DURABILITY=synchronous.
+    standbys_dropped: bool
 
 
 # Each reading with the monotonic time it was taken, by its label.
@@ -178,9 +174,7 @@ _database: dict[str, tuple[DatabaseStats, float]] = {}
 _stats_reads: dict[str, tuple[None, float]] = {}
 # Each lane's last sweep: markers read and the oldest one's age (None for none).
 _unconfirmed: dict[str, tuple[tuple[int, float | None], float]] = {}
-# The last lane check: seconds a lane slot has had no live row (0 when each has one), and
-# whether the standbys a commit waits for are dropped.
-_lane_checks: dict[str, tuple[tuple[float, bool], float]] = {}
+_lane_checks: dict[str, tuple[LaneCheck, float]] = {}
 _journal: dict[str, tuple[Journal, float]] = {}
 _lock = threading.Lock()
 
@@ -237,10 +231,8 @@ def set_unconfirmed(lane: int, count: int, oldest_age_s: float | None) -> None:
     _put(_unconfirmed, str(lane), (count, oldest_age_s))
 
 
-def set_lane_check(unheld_s: float, standbys_dropped: bool) -> None:
-    """A process's lane check: how long a slot has had no holder, and whether
-    `synchronous_standby_names` is empty under LOOM_PG_DURABILITY=synchronous."""
-    _put(_lane_checks, "", (unheld_s, standbys_dropped))
+def set_lane_check(check: LaneCheck) -> None:
+    _put(_lane_checks, "", check)
 
 
 def set_journal(reading: Journal) -> None:
@@ -430,78 +422,71 @@ def register(meter: Any) -> None:
     _register_retention(meter)
 
 
-def _register_publication(meter: Any) -> None:
-    """The lanes' and the journal's gauges."""
+def _gauge(meter: Any, name: str, unit: str, description: str, points: Any) -> None:
+    """An observable gauge of `points()`, each a (value, attributes) pair; a None value is
+    left out."""
     from opentelemetry.metrics import Observation
 
-    def gauge(name: str, unit: str, description: str, points: Any) -> None:
-        def callback(_options: Any) -> Any:
-            return [Observation(v) for v in points() if v is not None]
+    def callback(_options: Any) -> Any:
+        return [Observation(v, attrs) for v, attrs in points() if v is not None]
 
-        meter.create_observable_gauge(
-            name=name, callbacks=[callback], description=description, unit=unit
-        )
+    meter.create_observable_gauge(
+        name=name, callbacks=[callback], description=description, unit=unit
+    )
 
-    def lanes(i: int) -> Any:
-        return lambda: [float(r[i]) for r, _ in _fresh(_lane_checks).values()]
 
-    def journal(field_name: str) -> Any:
-        return lambda: [getattr(r, field_name) for r, _ in _fresh(_journal).values()]
+def _register_publication(meter: Any) -> None:
+    """The lanes' and the journal's gauges."""
 
-    gauge(
+    def lane_checks() -> list[LaneCheck]:
+        return [r for r, _ in _fresh(_lane_checks).values()]
+
+    def journals() -> list[Journal]:
+        return [r for r, _ in _fresh(_journal).values()]
+
+    _gauge(
+        meter,
         "loom.pg.isolated_deliveries",
         "1",
         "Memory deliveries owed that are sent alone (isolated), from the last delivery pass, "
         "counted up to LOOM_PG_BACKLOG_COUNT_CAP",
-        lambda: [r.isolated for s, r in fresh_backlog().items() if s == "memory"],
+        lambda: [(r.isolated, {}) for s, r in fresh_backlog().items() if s == "memory"],
     )
-    gauge(
+    _gauge(
+        meter,
         "loom.pg.publish_lane_unheld_s",
         "s",
         "Seconds a publication lane slot has had no live row, at this process's last check; "
         "0 when each slot has one",
-        lanes(0),
+        lambda: [(c.unheld_s, {}) for c in lane_checks()],
     )
-    gauge(
+    _gauge(
+        meter,
         "loom.pg.sync_standbys_dropped",
         "1",
         "1 when synchronous_standby_names is empty under LOOM_PG_DURABILITY=synchronous, at "
         "this process's last lane check, else 0",
-        lanes(1),
+        lambda: [(float(c.standbys_dropped), {}) for c in lane_checks()],
     )
-    gauge(
+    _gauge(
+        meter,
         "loom.pg.journal_ahead_s",
         "s",
         "Seconds from now to the first hour with no memory journal partition",
-        journal("ahead_s"),
+        lambda: [(j.ahead_s, {}) for j in journals()],
     )
-    gauge(
+    _gauge(
+        meter,
         "loom.pg.journal_past_horizon_s",
         "s",
         "Seconds the oldest memory journal partition's hour ended past the horizon "
         "(LOOM_PG_PAYLOAD_RESTORE_HORIZON_MINUTES); negative inside it",
-        journal("past_horizon_s"),
-    )
-    gauge(
-        "loom.pg.journal_refused_s",
-        "s",
-        "Seconds the journal partition worker's DDL has been refused by its lock timeout "
-        "with no pass going through; 0 once one does",
-        journal("refused_s"),
+        lambda: [(j.past_horizon_s, {}) for j in journals()],
     )
 
 
 def _register_retention(meter: Any) -> None:
     """The retention workers' gauges."""
-    from opentelemetry.metrics import Observation
-
-    def gauge(name: str, unit: str, description: str, points: Any) -> None:
-        def callback(_options: Any) -> Any:
-            return [Observation(v, attrs) for v, attrs in points() if v is not None]
-
-        meter.create_observable_gauge(
-            name=name, callbacks=[callback], description=description, unit=unit
-        )
 
     def by_table(field: str) -> Any:
         return lambda: [(getattr(r, field), {"table": t}) for t, (r, _) in _fresh(_tables).items()]
@@ -509,14 +494,16 @@ def _register_retention(meter: Any) -> None:
     def database(value: Any) -> Any:
         return lambda: [value(r) for r, _ in _fresh(_database).values()]
 
-    gauge(
+    _gauge(
+        meter,
         "loom.pg.sweep_backlog_age_s",
         "s",
         "Seconds since the first row a retention sweep would delete from its cursor became "
         "deletable, by table; 0 for none",
         lambda: [(age, {"table": t}) for t, (age, _) in _fresh(_sweep_backlogs).items()],
     )
-    gauge(
+    _gauge(
+        meter,
         "loom.pg.sweep_rescan_age_s",
         "s",
         "Seconds since a retention sweep last completed a walk from the head of its index, "
@@ -526,50 +513,64 @@ def _register_retention(meter: Any) -> None:
             for t, (done, _) in _fresh(_sweep_rescans).items()
         ],
     )
-    gauge(
+    _gauge(
+        meter,
         "loom.pg.sweep_reading_age_s",
         "s",
         "Seconds since each table's retention backlog was last read, however old",
         lambda: [(age, {"table": t}) for t, age in _ages(_sweep_backlogs).items()],
     )
-    gauge(
+    _gauge(
+        meter,
         "loom.pg.stats_reading_age_s",
         "s",
         "Seconds since each retention worker last read the vacuum statistics, however old",
         lambda: [(age, {"worker": w}) for w, age in _ages(_stats_reads).items()],
     )
-    gauge("loom.pg.table.dead_tuples", "1", "Dead rows of a swept table", by_table("dead_tuples"))
-    gauge(
+    _gauge(
+        meter,
+        "loom.pg.table.dead_tuples",
+        "1",
+        "Dead rows of a swept table",
+        by_table("dead_tuples"),
+    )
+    _gauge(
+        meter,
         "loom.pg.table.dead_tuple_ratio",
         "1",
         "Dead rows of a swept table over its row estimate (pg_class.reltuples)",
         by_table("dead_tuple_ratio"),
     )
-    gauge(
+    _gauge(
+        meter,
         "loom.pg.table.vacuum_age_seconds",
         "s",
         "Seconds since a swept table's last vacuum",
         by_table("vacuum_age_s"),
     )
-    gauge(
+    _gauge(
+        meter,
         "loom.pg.table.xid_age",
         "1",
         "Age of a swept table's oldest unfrozen transaction id",
         by_table("xid_age"),
     )
-    gauge(
+    _gauge(
+        meter,
         "loom.pg.database.xid_age",
         "1",
         "Age of the database's oldest unfrozen transaction id; Postgres stops writes near 2^31",
         database(lambda r: (r.xid_age, {})),
     )
-    gauge(
+    _gauge(
+        meter,
         "loom.pg.database.mxid_age",
         "1",
         "Age of the database's oldest unfrozen multixact id",
         database(lambda r: (r.mxid_age, {})),
     )
-    gauge(
+    _gauge(
+        meter,
         "loom.pg.database.oldest_xmin_age",
         "1",
         "Transaction ids since the oldest one each holder (backend|replication_slot|"
@@ -580,20 +581,23 @@ def _register_retention(meter: Any) -> None:
             for h, age in r.oldest_xmin_age.items()
         ],
     )
-    gauge(
+    _gauge(
+        meter,
         "loom.pg.database.oldest_snapshot_age_s",
         "s",
-        "Seconds each holder (backend|prepared_xact|replication) has held the oldest "
+        "Seconds each holder (backend|replication_slot|prepared_xact) has held the oldest "
         "snapshot it keeps the vacuum horizon at: a session's open transaction from its "
-        "start, a prepared one from its prepare, a replication slot's or a standby's xmin "
-        "from the first read that found it behind every running transaction; 0 for none",
+        "start, a prepared one from its prepare, a slot's or a standby's xmin (a standby's "
+        "under backend, as its walsender holds it) from the first read that found it behind "
+        "every running transaction; 0 for none",
         lambda: [
             (age, {"holder": h})
             for r, _ in _fresh(_database).values()
             for h, age in r.snapshot_age_s.items()
         ],
     )
-    gauge(
+    _gauge(
+        meter,
         "loom.pg.database.catalog_xmin_age",
         "1",
         "Transaction ids since the oldest catalog_xmin a replication slot holds; 0 for none",

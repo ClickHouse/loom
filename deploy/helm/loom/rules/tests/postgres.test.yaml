@@ -442,12 +442,12 @@ tests:
       - eval_time: 10m
         alertname: LoomXminHorizonHeld
         exp_alerts: []
-  - name: a session's transaction 61 s old and a standby's xmin held 10 s
+  - name: a session's transaction 61 s old and a slot's xmin held 10 s
     interval: 1m
     input_series:
       - series: loom_pg_database_oldest_snapshot_age_s_seconds{job="loom/loom.loom",instance="workers-1",holder="backend"}
         values: 61x5
-      - series: loom_pg_database_oldest_snapshot_age_s_seconds{job="loom/loom.loom",instance="workers-1",holder="replication"}
+      - series: loom_pg_database_oldest_snapshot_age_s_seconds{job="loom/loom.loom",instance="workers-1",holder="replication_slot"}
         values: 10x5
       - series: loom_pg_database_oldest_snapshot_age_s_seconds{job="loom/loom.loom",instance="workers-1",holder="prepared_xact"}
         values: "0x5"
@@ -468,7 +468,7 @@ tests:
     input_series:
       - series: loom_pg_database_oldest_snapshot_age_s_seconds{job="loom/loom.loom",instance="workers-1",holder="backend"}
         values: 59x5
-      - series: loom_pg_database_oldest_snapshot_age_s_seconds{job="loom/loom.loom",instance="workers-1",holder="replication"}
+      - series: loom_pg_database_oldest_snapshot_age_s_seconds{job="loom/loom.loom",instance="workers-1",holder="replication_slot"}
         values: 59x5
     alert_rule_test:
       - eval_time: 3m
@@ -504,38 +504,44 @@ tests:
       - eval_time: 5m
         alertname: LoomSyncStandbysDropped
         exp_alerts: []
-  - name: partition DDL refused for 6 hours and a minute
+  - name: no partition added for 6 hours and a minute
     interval: 1m
     input_series:
-      - series: loom_pg_journal_refused_s_seconds{job="loom/loom.loom",instance="workers-1"}
-        values: 21660x5
+      - series: loom_pg_journal_ahead_s_seconds{job="loom/loom.loom",instance="workers-1"}
+        values: 151140-60x10
     alert_rule_test:
-      - eval_time: 1m
+      - eval_time: 4m
+        alertname: LoomJournalPartitionRefused
+        exp_alerts: []
+      - eval_time: 5m
         alertname: LoomJournalPartitionRefused
         exp_alerts:
           - exp_labels:
               severity: high
               job: loom/loom.loom
             exp_annotations:
-              summary: The memory journal's partition DDL has been refused for 6 hours
-              description: A long transaction holds a lock the partition worker's DDL waits for; partitions are neither added nor dropped.
+              summary: No memory journal partition has been added for 6 hours
+              description: "The partitions run less than 42 of their 48 hours ahead: the partition worker's DDL is refused pass after pass, or the worker does not run."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomjournalpartitionrefused
-  - name: partition DDL refused for 5 hours 59 minutes
+  - name: no partition added for 5 hours 59 minutes
     interval: 1m
     input_series:
-      - series: loom_pg_journal_refused_s_seconds{job="loom/loom.loom",instance="workers-1"}
-        values: 21540x5
+      - series: loom_pg_journal_ahead_s_seconds{job="loom/loom.loom",instance="workers-1"}
+        values: 151260x10
     alert_rule_test:
-      - eval_time: 1m
+      - eval_time: 10m
         alertname: LoomJournalPartitionRefused
         exp_alerts: []
   - name: journal partitions 23 hours ahead
     interval: 1m
     input_series:
       - series: loom_pg_journal_ahead_s_seconds{job="loom/loom.loom",instance="workers-1"}
-        values: 82800x5
+        values: 82800x10
     alert_rule_test:
-      - eval_time: 1m
+      - eval_time: 4m
+        alertname: LoomJournalPartitionsShort
+        exp_alerts: []
+      - eval_time: 5m
         alertname: LoomJournalPartitionsShort
         exp_alerts:
           - exp_labels:
@@ -558,9 +564,12 @@ tests:
     interval: 1m
     input_series:
       - series: loom_pg_journal_past_horizon_s_seconds{job="loom/loom.loom",instance="workers-1"}
-        values: 7260x5
+        values: 7260x10
     alert_rule_test:
-      - eval_time: 1m
+      - eval_time: 4m
+        alertname: LoomJournalPastHorizon
+        exp_alerts: []
+      - eval_time: 5m
         alertname: LoomJournalPastHorizon
         exp_alerts:
           - exp_labels:
