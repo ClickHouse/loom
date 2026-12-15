@@ -159,7 +159,7 @@ ranking hint:
   calls would: an entry that is refused or merged leaves no value or pin for the next
   one, and repeating it gets the same verdict.
 
-To change a pinned value, call `memory.update` (keeps the pin) or `memory.pin` (re-pins).
+To change a pinned value, call `memory.update` (keeps the pin) or `memory.set` with `pinned: true` (re-pins).
 
 ### A replaced value's restatements
 
