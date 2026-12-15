@@ -8,6 +8,9 @@ import (
 	"github.com/ClickHouse/loom/sdk/go/wire"
 )
 
+// ActiveRun is a model used by Loom operations.
+type ActiveRun = wire.ActiveRun
+
 // AdminUsersInput is the request to admin.users.
 type AdminUsersInput = wire.AdminUsersInput
 
@@ -799,6 +802,12 @@ type CollectionDeleteInput = wire.CollectionDeleteInput
 
 // CollectionDeleteOutput is the response from collection.delete.
 type CollectionDeleteOutput = wire.CollectionDeleteOutput
+
+// CollectionDocumentRulesSetInput is the request to collection.document_rules_set.
+type CollectionDocumentRulesSetInput = wire.CollectionDocumentRulesSetInput
+
+// CollectionDocumentRulesSetOutput is the response from collection.document_rules_set.
+type CollectionDocumentRulesSetOutput = wire.CollectionDocumentRulesSetOutput
 
 // CollectionEntry is a model used by Loom operations.
 type CollectionEntry = wire.CollectionEntry
@@ -4130,6 +4139,12 @@ type RequirementView = wire.RequirementView
 // ResourceIdentity is a model used by Loom operations.
 type ResourceIdentity = wire.ResourceIdentity
 
+// RunActiveInput is the request to run.active.
+type RunActiveInput = wire.RunActiveInput
+
+// RunActiveOutput is the response from run.active.
+type RunActiveOutput = wire.RunActiveOutput
+
 // RunBeginInput is the request to run.begin.
 type RunBeginInput = wire.RunBeginInput
 
@@ -6568,6 +6583,19 @@ func (s CollectionService) Delete(ctx context.Context, namespace string, opts ..
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[CollectionDeleteOutput](s.client, ctx, "collection.delete", in)
+}
+
+// DocumentRulesSet calls collection.document_rules_set.
+// Use WithInput to supply additional request fields.
+func (s CollectionService) DocumentRulesSet(ctx context.Context, opts ...Option[CollectionDocumentRulesSetInput]) (*CollectionDocumentRulesSetOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[CollectionDocumentRulesSetOutput](s.client, ctx, "collection.document_rules_set", in)
 }
 
 // List calls collection.list.
@@ -11206,6 +11234,19 @@ func (s ProfileSchemaService) Set(ctx context.Context, in ProfileSchemaSetInput)
 	return callOperation[ProfileSchemaSetOutput](s.client, ctx, "profile_schema.set", in)
 }
 
+// Active calls run.active.
+// Use WithInput to supply additional request fields.
+func (s RunService) Active(ctx context.Context, opts ...Option[RunActiveInput]) (*RunActiveOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[RunActiveOutput](s.client, ctx, "run.active", in)
+}
+
 // Begin calls run.begin.
 // Use WithInput to supply additional request fields.
 func (s RunService) Begin(ctx context.Context, goal string, opts ...Option[RunBeginInput]) (*RunBeginOutput, error) {
@@ -12386,6 +12427,7 @@ var operationPolicies = map[string]operationPolicy{
 	"collection.budget_set":                  {idempotent: true, readOnly: false},
 	"collection.create":                      {idempotent: true, readOnly: false},
 	"collection.delete":                      {idempotent: true, readOnly: false},
+	"collection.document_rules_set":          {idempotent: true, readOnly: false},
 	"collection.list":                        {idempotent: true, readOnly: true},
 	"collection.move":                        {idempotent: true, readOnly: false},
 	"conflicts.allowlist_list":               {idempotent: true, readOnly: true},
@@ -12737,6 +12779,7 @@ var operationPolicies = map[string]operationPolicy{
 	"profile_schema.clear":                   {idempotent: true, readOnly: false},
 	"profile_schema.get":                     {idempotent: true, readOnly: true},
 	"profile_schema.set":                     {idempotent: true, readOnly: false},
+	"run.active":                             {idempotent: true, readOnly: true},
 	"run.begin":                              {idempotent: true, readOnly: false},
 	"run.compare_revisions":                  {idempotent: true, readOnly: true},
 	"run.complete":                           {idempotent: false, readOnly: false},

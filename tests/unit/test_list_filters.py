@@ -46,6 +46,7 @@ _NON_DEFAULT: dict[str, Any] = {
     "hidden_not_checked": True,
     "has_open_draft": True,
     "my_drafts": True,
+    "protected": True,
 }
 LISTED = KnowledgeListOutput(rows=[])
 

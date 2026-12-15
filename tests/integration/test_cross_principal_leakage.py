@@ -2350,6 +2350,38 @@ def test_a_report_on_another_namespaces_run_is_answered_as_for_a_missing_run(
     assert not [c for c in got.get("check_runs") or [] if c["name"] == "tenant B"], got
 
 
+def test_the_fleet_read_lists_no_run_of_an_unreadable_namespace(
+    control_plane_url, seed, tokens
+) -> None:
+    """run.active from namespace B, naming namespace A among its namespaces or not, answers
+    200 with no run of A and leaves A out of `namespaces_read`: a name the caller cannot
+    read is left out, never refused, so the answer says nothing a 403 would not. A's own
+    call lists A's run, so the check is not vacuous."""
+    assert seed.run_id, "the seed began no run"
+    window = {"closed_within_seconds": 86_400}
+    own = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "run.active",
+        {"org": seed.org, "namespace": seed.ns_a, **window},
+    )
+    assert own.status_code == 200, own.text[:200]
+    assert seed.run_id in {run["run_id"] for run in own.json()["runs"]}, own.text[:300]
+    for who in ("b_writer", "b_viewer"):
+        for named in ({"namespaces": [seed.ns_a]}, {}):
+            r = _post(
+                control_plane_url,
+                tokens[who],
+                "run.active",
+                {"org": seed.org, "namespace": seed.ns_b, **window, **named},
+            )
+            assert r.status_code == 200, (who, named, r.text[:200])
+            answer = r.json()
+            assert answer["namespaces_read"] == [seed.ns_b], (who, named, answer)
+            assert all(run["namespace"] == seed.ns_b for run in answer["runs"]), (who, named)
+            assert seed.run_id not in r.text and not seed.leaked(r.text), (who, named)
+
+
 def test_guarded_write_names_nothing_across_namespaces(control_plane_url, seed, tokens) -> None:
     """A guarded knowledge write's `conflict` names the live revision, its hash, its
     writer and its time: a caller without the role on namespace A gets a refusal with
@@ -7906,6 +7938,66 @@ def test_a_viewer_lists_no_other_caller_s_report(control_plane_url, mint_test_to
             r = ask(token, op, **body)
             assert r.status_code in (403, 404), f"{who} {op}: {r.status_code} {r.text[:300]}"
             assert not any(s in r.text for s in (key_nonce, problem_nonce, *ids)), (who, op)
+
+
+def test_list_mine_review_counts_reach_publishers_only(control_plane_url, mint_test_token) -> None:
+    """`namespace.list_mine` `include_review_counts` counts a collection's open document
+    drafts only on the rows of a caller who publishes there. Fails when a viewer of the
+    collection, a viewer of a namespace by its token alone, or a caller outside it is
+    answered a count, or a row naming a collection they cannot read."""
+    org = unique_org("counts-leak")
+    tag = uuid.uuid4().hex[:6]
+    col, team = f"col-runbooks-{tag}", f"team-{tag}"
+
+    def token(subject: str, namespaces: list[str], role: str, *, person: bool = True) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=[role],
+            subject=subject,
+            is_service_account=not person,
+        )
+
+    owner = token(f"dana-{tag}", ["*"], "admin")
+    agent = token(f"ci-bot-{tag}", ["*"], "writer", person=False)
+    viewer = token(f"vic-{tag}", ["*"], "writer")
+    team_viewer = token(f"tess-{tag}", [team], "viewer")
+    outsider = token(f"olga-{tag}", ["*"], "writer")
+
+    def ok(tok: str, op: str, **body: Any) -> dict[str, Any]:
+        r = _post(control_plane_url, tok, op, {"org": org, **body})
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return r.json()
+
+    ok(owner, "collection.create", namespace=col)
+    ok(owner, "grants.create", namespace=col, subject=f"ci-bot-{tag}", role="writer")
+    ok(owner, "grants.create", namespace=col, subject=f"vic-{tag}", role="viewer")
+    ok(owner, "knowledge.upsert", namespace=col, source_uri="deploy.md", content="# Deploy\n")
+    ok(owner, "collection.document_rules_set", namespace=col, document_review="agent_drafts")
+    held = ok(agent, "knowledge.upsert", namespace=col, source_uri="deploy.md", content="# v2\n")
+    assert held["outcome"] == "draft", held
+
+    def rows(tok: str) -> dict[str, dict[str, Any]]:
+        answer = ok(tok, "namespace.list_mine", include_review_counts=True)
+        return {r["namespace"]: r for r in answer["rows"]}
+
+    # Positive control: the collection's admin is counted the draft.
+    assert rows(owner)[col]["open_document_drafts"] == 1
+    # A viewer of the collection gets its row without a count.
+    seen = rows(viewer)[col]
+    assert (seen["role"], seen.get("open_document_drafts"), seen.get("open_marks")) == (
+        "viewer",
+        None,
+        None,
+    )
+    # A viewer by token alone is counted nothing on that namespace (their own personal
+    # namespace, where they publish, is counted), and neither they nor a caller with no
+    # grant is answered a row for the collection.
+    by_token = rows(team_viewer)
+    assert by_token[team]["role"] == "jwt"
+    assert by_token[team].get("open_document_drafts") is None, by_token[team]
+    assert col not in by_token
+    assert col not in rows(outsider)
 
 
 def test_a_report_s_search_serves_an_administrator_no_key_of_another_namespace(

@@ -1,9 +1,10 @@
-"""The delivery drain-rate harness (`bench/scale_drain.py`): fake stores, a fake pass and
-a fake clock."""
+"""The delivery drain-rate harness (`bench/scale_drain.py`): fake stores, fake lane rounds
+and a fake clock."""
 
 from __future__ import annotations
 
 import argparse
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -13,9 +14,7 @@ from bench import scale_drain as drain
 from bench import scale_load
 from server.memory.app import pg_delivery as app
 from server.memory.store import pg_memory, pg_publish
-from server.memory.workers.pg_delivery import DeliveryResult
 from server.settings import settings
-from server.workers import pass_context
 
 
 def test_the_gate_plan_spreads_40_revisions_a_namespace_over_500_orgs() -> None:
@@ -31,7 +30,7 @@ def test_the_gate_plan_spreads_40_revisions_a_namespace_over_500_orgs() -> None:
     assert drain.commit_size(500) % 500 == 0
 
 
-def test_one_namespace_gives_one_group_a_pass() -> None:
+def test_one_namespace_fills_a_claim_batch() -> None:
     plan = drain.drain_plan(2_000, 1, "r1")
     assert set(plan[:500]) == {("scale-drain-r1-0", "ns0")}
 
@@ -54,31 +53,28 @@ class Clock:
         self.t += seconds
 
 
-def _passes(clock: Clock, results: list[dict[str, Any]], owed: list[int]) -> tuple[Any, Any]:
-    """A fake run_pass that takes each result's seconds and marks itself idle as the
-    worker does, and a backlog that reads `owed` in turn."""
+def _rounds(clock: Clock, results: list[dict[str, Any]], owed: list[int]) -> tuple[Any, Any]:
+    """A fake round that takes each result's seconds, and a backlog that reads `owed` in
+    turn."""
     left = list(owed)
 
-    async def run_pass() -> DeliveryResult:
+    async def run_round() -> drain.Round:
         r = dict(results.pop(0))
         clock.t += r.pop("seconds", 1.0)
-        result = DeliveryResult(**r)
-        if not result.claimed and not result.published_audits:
-            pass_context.mark_idle()
-        return result
+        return drain.Round(**r)
 
     async def backlog() -> int:
         return left.pop(0)
 
-    return run_pass, backlog
+    return run_round, backlog
 
 
 async def _loop(clock: Clock, results: list[dict[str, Any]], owed: list[int], **kw: Any) -> Any:
-    run_pass, backlog = _passes(clock, results, owed)
+    run_round, backlog = _rounds(clock, results, owed)
     probes = drain.Probes()
     with probes.installed():
         return await drain.drain_loop(
-            run_pass,
+            run_round,
             backlog,
             probes,
             max_seconds=kw.get("max_seconds", 3600),
@@ -87,48 +83,50 @@ async def _loop(clock: Clock, results: list[dict[str, Any]], owed: list[int], **
         )
 
 
-async def test_the_rates_count_the_wait_between_passes_and_not_after_the_last() -> None:
+@pytest.fixture(autouse=True)
+def _interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "pg_publish_interval_ms", 250)
+
+
+async def test_the_rates_count_the_wait_between_rounds_and_not_after_the_last() -> None:
     clock = Clock()
-    full = {"claimed": 500, "published": 500, "seconds": 1.5}
+    full = {"claimed": 500, "published": 500, "seconds": 0.1}
     passes, wall, ended = await _loop(clock, [full, full], [500, 0])
-    assert ended == "drained" and wall == 5.0 and clock.sleeps == [2.0]
+    assert ended == "drained" and clock.sleeps == [pytest.approx(0.15)]
+    assert wall == pytest.approx(0.35)
     for p in passes:
-        p["groups_started"] = 500
+        p["sends"] = 2
     figures = drain.run_figures(passes, wall)
-    assert figures["drain_rate"] == 200.0
-    assert figures["pass_rate"] == pytest.approx(1000 / 3.0)
-    assert figures["seconds_per_group"] == pytest.approx(3.0 / 1000)
-    assert figures["seconds_per_claim"] == pytest.approx(3.0 / 1000)
+    assert figures["drain_rate"] == pytest.approx(1000 / 0.35)
+    assert figures["pass_rate"] == pytest.approx(1000 / 0.2)
+    assert figures["seconds_per_send"] == pytest.approx(0.05)
+    assert figures["seconds_per_claim"] == pytest.approx(0.2 / 1000)
 
 
 @pytest.mark.parametrize(
-    ("interval", "result", "wait"),
-    [
-        (2, {"claimed": 0, "published": 0}, 10.0),  # idle
-        (2, {"claimed": 0, "published": 0, "published_audits": 3}, 2.0),  # outbox only
-        (2, {"claimed": 5, "published": 5}, 2.0),
-        (0, {"claimed": 5, "published": 5}, 0.0),
-        (0, {"claimed": 0, "published": 0}, 10.0),  # idle at interval 0 too
-    ],
+    ("interval_ms", "seconds", "wait"), [(250, 0.1, 0.15), (250, 1.0, 0.0), (0, 0.1, 0.0)]
 )
-async def test_the_wait_is_the_supervisors(
-    monkeypatch: pytest.MonkeyPatch, interval: int, result: dict[str, Any], wait: float
+async def test_a_round_starts_the_lanes_interval_after_the_last_one_started(
+    monkeypatch: pytest.MonkeyPatch, interval_ms: int, seconds: float, wait: float
 ) -> None:
-    monkeypatch.setattr(settings, "pg_delivery_interval_seconds", interval)
+    monkeypatch.setattr(settings, "pg_publish_interval_ms", interval_ms)
     clock = Clock()
-    last = {"claimed": 1, "published": 1}
-    _, _, ended = await _loop(clock, [result, last], [1, 0])
-    assert ended == "drained" and clock.sleeps == [wait]
+    first = {"claimed": 5, "published": 5, "seconds": seconds}
+    _, _, ended = await _loop(clock, [first, {"claimed": 1, "published": 1}], [1, 0])
+    assert ended == "drained" and clock.sleeps == [pytest.approx(wait)]
 
 
-async def test_a_pass_claiming_nothing_while_leases_run_waits_and_the_loop_ends_at_zero() -> None:
+async def test_a_round_claiming_nothing_while_leases_run_waits_and_the_loop_ends_at_zero() -> None:
     clock = Clock()
-    nothing = {"claimed": 0, "published": 0}
-    results = [{"claimed": 3, "published": 1}, nothing, nothing, {"claimed": 2, "published": 2}]
-    passes, _, ended = await _loop(clock, results, [2, 2, 2, 0])
-    assert ended == "drained" and len(passes) == 4
-    assert clock.sleeps == [2.0, 10.0, 10.0]
-    # published < claimed with failed 0 and check_time never raising is not a cut
+    nothing = {"claimed": 0, "published": 0, "seconds": 0.05}
+    results = [
+        {"claimed": 3, "published": 1, "seconds": 0.05},
+        nothing,
+        {"claimed": 2, "published": 2},
+    ]
+    passes, _, ended = await _loop(clock, results, [2, 2, 0])
+    assert ended == "drained" and len(passes) == 3
+    assert clock.sleeps == [pytest.approx(0.2), pytest.approx(0.2)]
     assert not passes[0]["cut"]
 
 
@@ -136,46 +134,42 @@ async def test_max_seconds_ends_the_loop_with_the_backlog_left() -> None:
     clock = Clock()
     full = {"claimed": 500, "published": 500, "seconds": 30.0}
     passes, _, ended = await _loop(clock, [full] * 3, [10, 10, 10], max_seconds=63)
-    assert ended == "max_seconds" and len(passes) == 2
+    assert ended == "max_seconds" and len(passes) == 3
     out = _out(ended=ended, verification={"missing": {"memory": 10}, "postgres": {"owed": 10}})
     assert drain.exit_reason(out).startswith("the drain ended: max_seconds")
 
 
-async def test_a_failed_publish_voids_the_run() -> None:
-    _, _, ended = await _loop(Clock(), [{"claimed": 5, "published": 4, "failed": 1}], [1])
-    assert ended == "voided: 1 failed publishes"
+@pytest.mark.parametrize(
+    ("result", "ended"),
+    [
+        ({"claimed": 5, "published": 4, "failed": 1}, "voided: 1 failed publishes"),
+        ({"claimed": 5, "published": 4, "unanswered": 1}, "voided: 1 claims got no answer"),
+    ],
+)
+async def test_a_failed_or_unanswered_publish_voids_the_run(
+    result: dict[str, Any], ended: str
+) -> None:
+    assert (await _loop(Clock(), [result], [1]))[2] == ended
 
 
-async def _release(claims: list[Any]) -> None:
-    pass
-
-
-async def test_clickhouse_stopping_a_namespace_voids_the_run(
+async def test_a_round_is_a_pass_of_each_lane_then_the_audit_outbox(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The one-by-one path stops with no log line: the probe reads the _Stopped itself.
-    async def publish(group: list[Any], run: Any) -> None:
-        raise app._Stopped from ConnectionError("refused")
+    monkeypatch.setattr(settings, "pg_publish_lanes", 3)
+    passes: list[bool] = []
 
-    monkeypatch.setattr(app, "_publish_namespace", publish)
-    monkeypatch.setattr(pg_memory, "release", _release)
-    claims = [SimpleNamespace(org="o", namespace="n", seq=1)]
+    async def lane_pass(*, outage: bool = False) -> app.LanePass:
+        passes.append(outage)
+        return app.LanePass(claimed=2, published=2)
 
-    async def run_pass() -> DeliveryResult:
-        landed, failed = await app.publish_claims(claims, refused=[])  # type: ignore[arg-type]
-        return DeliveryResult(claimed=1, published=landed, failed=failed)
-
-    async def owed() -> int:
+    async def outbox(limit: int, **_: Any) -> int:
+        assert len(passes) == 3
         return 1
 
-    clock = Clock()
-    probes = drain.Probes()
-    with probes.installed():
-        passes, _, ended = await drain.drain_loop(
-            run_pass, owed, probes, max_seconds=60, now=clock.now, sleep=clock.sleep
-        )
-    assert len(passes) == 1 and not passes[0]["cut"]
-    assert ended == "voided: a pass stopped (ConnectionError('refused'))"
+    monkeypatch.setattr(app, "lane_pass", lane_pass)
+    monkeypatch.setattr(app, "publish_audit_outbox", outbox)
+    assert await drain.lane_round() == drain.Round(6, 6, 0, 0, 1)
+    assert passes == [False] * 3
 
 
 async def test_the_audit_outbox_stopping_a_pass_voids_it(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -194,25 +188,59 @@ async def test_the_audit_outbox_stopping_a_pass_voids_it(monkeypatch: pytest.Mon
     assert app._stops_pass.__name__ == "_stops_pass"  # restored
 
 
-async def test_the_time_running_out_inside_a_namespace_is_a_cut_not_a_stop(
+def _claims(monkeypatch: pytest.MonkeyPatch, publish: Any) -> list[Any]:
+    """Two claims of two namespaces and a suspect, the store calls faked, and `publish`
+    in place of each send's publish."""
+
+    async def renew(claims: list[Any]) -> list[Any]:
+        return claims
+
+    async def release(claims: list[Any], **_: Any) -> None:
+        pass
+
+    monkeypatch.setattr(pg_memory, "renew", renew)
+    monkeypatch.setattr(pg_memory, "release", release)
+    monkeypatch.setattr(pg_memory, "hold_back", release)
+    monkeypatch.setattr(app, "_publish_marked", publish)
+    claim = {"org": "o", "attempts": 0, "taken_over": False, "isolate": False}
+    return [
+        SimpleNamespace(
+            **claim, namespace=ns, seq=i, suspect=suspect, deadline=time.monotonic() + 30
+        )
+        for i, (ns, suspect) in enumerate([("a", False), ("b", False), ("a", True)])
+    ]
+
+
+async def test_the_time_running_out_between_sends_is_a_cut_not_a_stop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def publish(group: list[Any], run: Any) -> None:
+    async def publish(batch: list[Any], run: Any, *, stub: bool = False) -> int:
         run.stop_at = 0.0
-        run.check_time()
+        return len(batch)
 
-    monkeypatch.setattr(app, "_publish_namespace", publish)
-    monkeypatch.setattr(pg_memory, "release", _release)
-    claims = [SimpleNamespace(org="o", namespace="n", seq=1)]
+    claims = _claims(monkeypatch, publish)
     probes = drain.Probes()
     with probes.installed():
-        await app.publish_claims(claims, refused=[])  # type: ignore[arg-type]
-    assert probes.cut and probes.voided == ""
+        assert await app.publish_claims(claims, refused=[], worker=True) == (2, 0)
+    assert (probes.sends, probes.cut, probes.voided) == (1, True, "")
     assert app._Pass.check_time.__name__ == "check_time"  # restored
 
 
+async def test_the_probes_count_the_sends_a_pass_starts(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def publish(batch: list[Any], run: Any, *, stub: bool = False) -> int:
+        return len(batch)
+
+    claims = _claims(monkeypatch, publish)
+    probes = drain.Probes()
+    with probes.installed():
+        assert await app.publish_claims(claims, refused=[], worker=True) == (3, 0)
+    # The claims of both namespaces together, then the suspect.
+    assert (probes.sends, probes.cut) == (2, False) and probes.send_seconds >= 0
+    assert app._try.__name__ == "_try"  # restored
+
+
 async def test_the_drain_owes_the_audit_outbox_too(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A cut pass's re-claimed deliveries defer their audit rows: the drain waits for them.
+    # A delivery claimed again defers its audit row: the drain waits for it.
     async def backlog(cap: int) -> Any:
         return SimpleNamespace(pending=0)
 
@@ -224,13 +252,13 @@ async def test_the_drain_owes_the_audit_outbox_too(monkeypatch: pytest.MonkeyPat
     assert await drain.owed() == 1
 
 
-async def test_a_failed_pass_voids_the_run_and_keeps_the_passes_before_it() -> None:
+async def test_a_failed_round_voids_the_run_and_keeps_the_rounds_before_it() -> None:
     clock = Clock()
-    run_pass, backlog = _passes(clock, [{"claimed": 5, "published": 5}], [3])
+    run_round, backlog = _rounds(clock, [{"claimed": 5, "published": 5}], [3])
 
-    async def failing() -> DeliveryResult:
+    async def failing() -> drain.Round:
         if not clock.sleeps:
-            return await run_pass()
+            return await run_round()
         raise TimeoutError("claim_due")
 
     probes = drain.Probes()
@@ -241,33 +269,7 @@ async def test_a_failed_pass_voids_the_run_and_keeps_the_passes_before_it() -> N
     assert len(passes) == 1 and ended == "voided: a pass failed (TimeoutError: claim_due)"
 
 
-async def test_the_probes_count_groups_formed_and_started_and_read_the_cut(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The pass's time runs out during the second group: check_time stops the third.
-    released: list[Any] = []
-
-    async def publish(group: list[Any], run: Any) -> None:
-        run.landed += len(group)
-        if run.landed == 2:
-            run.stop_at = 0.0
-
-    async def release(claims: list[Any]) -> None:
-        released.extend(claims)
-
-    monkeypatch.setattr(app, "_publish_namespace", publish)
-    monkeypatch.setattr(pg_memory, "release", release)
-    claims = [SimpleNamespace(org="o", namespace=f"n{i}", seq=i) for i in range(3)]
-    probes = drain.Probes()
-    with probes.installed():
-        landed, failed = await app.publish_claims(claims, refused=[])  # type: ignore[arg-type]
-    assert (landed, failed) == (2, 0)
-    assert (probes.formed, probes.started, probes.cut, probes.voided) == (3, 2, True, "")
-    assert released == claims
-    assert app.publish_claims.__name__ == "publish_claims"  # restored
-
-
-def test_the_fences_are_the_lock_tables_statements_per_group() -> None:
+def test_the_fences_are_the_lock_tables_statements_per_send() -> None:
     tally = drain.statement_tally(
         [
             ("Select", drain.FENCE_TABLE, 400, 4000.0),
@@ -276,52 +278,36 @@ def test_the_fences_are_the_lock_tables_statements_per_group() -> None:
         ]
     )
     assert tally["fence_statements"] == 600 and tally["fence_seconds"] == 6.0
-    figures = {"seconds_per_group": 0.12}
-    fences = drain.fence_figures(tally, figures, 100)
-    assert fences["fence_statements_per_group"] == 6.0
-    assert fences["fence_seconds_per_group"] == pytest.approx(0.06)
+    fences = drain.fence_figures(tally, [{"sends": 100, "send_seconds": 12.0}])
+    assert fences["fence_statements_per_send"] == 6.0
+    assert fences["fence_seconds_per_send"] == pytest.approx(0.06)
     assert fences["fence_share"] == pytest.approx(0.5)
 
 
 def _pass(**kw: Any) -> dict[str, Any]:
-    base = {
-        "claimed": 500,
-        "published": 300,
-        "groups_formed": 500,
-        "groups_started": 300,
-        "seconds": 30.0,
-        "slept": 2.0,
-    }
-    return {**base, **kw}
+    base = {"claimed": 500, "published": 500, "sends": 2, "seconds": 2.0, "slept": 0.0}
+    return {"cut": False, "send_seconds": 2.0, **base, **kw}
 
 
-def test_the_projection_of_a_cut_pass_runs_from_the_cost_of_a_group() -> None:
-    p = drain.projection([_pass()], fence_s=15.0, lease_s=30)
-    assert p["seconds_per_group"] == pytest.approx(0.05)
-    assert p["rate"] == pytest.approx(500 / 27)  # 18.5, not 500 / 17 = 29.4
+def test_the_projection_takes_the_fences_time_split_over_the_lanes_out_of_each_round() -> None:
+    p = drain.projection([_pass(), _pass()], fence_s=2.0, lanes=2, interval_s=0.25)
+    assert p["rate"] == pytest.approx(1000 / 3.0)  # each round 2 s less 0.5 s
     assert not p["upper_bound"]
 
 
-def test_a_projected_pass_still_cut_is_an_upper_bound() -> None:
-    p = drain.projection([_pass()], fence_s=0.0, lease_s=30)
-    assert p["seconds_per_group"] == pytest.approx(0.1)
-    assert p["rate"] == pytest.approx(301 / 32.1)
-    assert p["upper_bound"]
+def test_a_projected_round_still_lasts_the_interval_and_a_cut_is_an_upper_bound() -> None:
+    short = _pass(seconds=0.1, slept=0.15)
+    p = drain.projection([short, _pass(seconds=0.1)], fence_s=0.2, lanes=1, interval_s=0.25)
+    assert p["rate"] == pytest.approx(1000 / 0.25)
+    cut = drain.projection([_pass(cut=True)], fence_s=0.0, lanes=2, interval_s=0.25)
+    assert cut["upper_bound"] and cut["rate"] == pytest.approx(250.0)
 
 
-def test_the_projection_of_an_uncut_pass_and_of_one_namespace() -> None:
-    uncut = _pass(published=500, groups_started=500, seconds=20.0)
-    assert drain.projection([uncut], fence_s=10.0, lease_s=30)["rate"] == pytest.approx(500 / 12)
-    one = _pass(published=500, groups_formed=1, groups_started=1, seconds=3.0)
-    p = drain.projection([one], fence_s=1.0, lease_s=30)
-    assert p["rate"] == pytest.approx(500 / (2.0 + 2))
-
-
-def test_the_decision_names_the_fences_before_concurrency() -> None:
+def test_the_decision_names_the_fences_before_more_lanes() -> None:
     assert drain.decision(50, 150, 60, 0.2).startswith("drop the KeeperMap fences")
-    assert drain.decision(50, 80, 60, 0.2).startswith("concurrent passes")
-    assert drain.decision(50, 80, 130, 0.2).startswith("set the delivery interval")
-    assert drain.decision(50, 80, 60, 0.95).endswith("worker shards")
+    assert drain.decision(50, 80, 60, 0.2).startswith("more lanes")
+    assert drain.decision(50, 80, 130, 0.2).startswith("set the lanes' interval")
+    assert drain.decision(50, 80, 60, 0.95).endswith("lanes in more processes")
     assert drain.decision(120, 300, 200, 0.2) == "no change"
 
 
@@ -338,7 +324,7 @@ def test_the_verdict_boundaries(rate: float, verdict: str) -> None:
 
 
 def _measured(published: int, wall: float, **kw: Any) -> dict[str, Any]:
-    p = _pass(published=published, groups_started=published, seconds=wall / 2)
+    p = _pass(published=published, seconds=wall / 2, send_seconds=wall / 2)
     return {
         "passes": [p],
         "wall_s": wall,
@@ -348,6 +334,19 @@ def _measured(published: int, wall: float, **kw: Any) -> dict[str, Any]:
         "loop_lag_p99_ms": 1.0,
         **kw,
     }
+
+
+def _summary(measured: dict[str, Any], tally: dict[str, Any], **kw: Any) -> dict[str, Any]:
+    kw = {"insert_p90_ms": 5.0, "gate_shape": True, **kw}
+    return drain.summarize(
+        measured,
+        tally,
+        100,
+        kw["insert_p90_ms"],
+        lanes=2,
+        interval_s=0.25,
+        gate_shape=kw["gate_shape"],
+    )
 
 
 def _out(**kw: Any) -> dict[str, Any]:
@@ -363,30 +362,29 @@ def _out(**kw: Any) -> dict[str, Any]:
 
 def test_the_verdict_is_the_measured_rate_never_the_projection() -> None:
     tally = {"fence_statements": 0, "fence_seconds": 2.0, "by_table": {}}
-    out = drain.summarize(_measured(500, 4.3137), tally, 100, 5.0, lease_s=30, gate_shape=True)
+    out = _summary(_measured(500, 4.3137), tally)
     assert out["drain_rate"] < 116 and out["n1_projection"]["rate"] > 116
     assert out["verdict"]["verdict"] == "fail"
     assert out["n1_projection"]["derived"]
     assert out["decision"].startswith("drop the KeeperMap fences")
     assert drain.exit_reason(_out(**out)).startswith("drain rate 115.9")
-    passing = drain.summarize(_measured(500, 4.0), tally, 100, 5.0, lease_s=30, gate_shape=True)
+    passing = _summary(_measured(500, 4.0), tally)
     assert passing["verdict"]["verdict"] == "below peak"
     assert drain.exit_reason(_out(**passing)) == ""
 
 
 def test_a_saturated_run_gives_no_verdict() -> None:
     tally = {"fence_statements": 0, "fence_seconds": 0.0, "by_table": {}}
-    loaded = _measured(500, 2.0, load_max=10_000.0)
-    out = drain.summarize(loaded, tally, 100, 5.0, lease_s=30, gate_shape=True)
+    out = _summary(_measured(500, 2.0, load_max=10_000.0), tally)
     assert out["saturated"] and out["verdict"] is None
     assert drain.exit_reason(_out(**out)) == "the run is saturated: no verdict"
-    slow = drain.summarize(_measured(500, 2.0), tally, 100, 101.0, lease_s=30, gate_shape=True)
+    slow = _summary(_measured(500, 2.0), tally, insert_p90_ms=101.0)
     assert slow["saturated"] == ["ClickHouse insert p90 101 ms past 100"]
 
 
 def test_another_shape_records_its_figures_without_a_verdict() -> None:
     tally = {"fence_statements": 0, "fence_seconds": 0.0, "by_table": {}}
-    out = drain.summarize(_measured(500, 10.0), tally, 100, 5.0, lease_s=30, gate_shape=False)
+    out = _summary(_measured(500, 10.0), tally, gate_shape=False)
     assert out["verdict"] is None and out["drain_rate"] == 50.0
     assert drain.exit_reason(_out(**out, **{"gate_shape": False})) == ""
 
@@ -491,7 +489,7 @@ def test_a_clickhouse_with_another_orgs_rows_or_this_runs_is_refused() -> None:
     drain.check_clickhouse(FakeCh(other=0), "scale-drain-r1-")
 
 
-def test_an_env_naming_other_stores_than_the_workers_is_refused(
+def test_an_env_naming_other_stores_than_the_lanes_settings_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "ch_host", "ch-a")
@@ -537,23 +535,16 @@ def _args(*argv: str) -> argparse.Namespace:
 def test_the_gate_shape_is_the_default() -> None:
     args = _args()
     assert (args.backlog, args.namespaces, args.updates) == (20_000, 500, False)
-    assert (args.batch_rows, args.interval, args.max_seconds) == (None, None, 3600)
+    assert (args.batch_rows, args.interval, args.lanes, args.max_seconds) == (None,) * 3 + (3600,)
     assert drain.delivery_settings()["defaults"]
 
 
-def test_batch_rows_and_interval_change_the_run_and_its_spec(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.workers import registry
-
-    monkeypatch.setattr(settings, "pg_delivery_batch_rows", settings.pg_delivery_batch_rows)
-    monkeypatch.setattr(
-        settings, "pg_delivery_interval_seconds", settings.pg_delivery_interval_seconds
-    )
-    drain.apply_overrides(_args("--batch-rows", "250", "--interval", "0"))
-    spec = registry.worker_spec("pg_delivery")
-    assert spec.interval_seconds == 0
+def test_batch_rows_interval_and_lanes_change_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("pg_delivery_batch_rows", "pg_publish_lanes"):
+        monkeypatch.setattr(settings, name, getattr(settings, name))
+    drain.apply_overrides(_args("--batch-rows", "250", "--interval", "0", "--lanes", "4"))
     recorded = drain.delivery_settings()
     assert recorded["pg_delivery_batch_rows"] == 250
-    assert recorded["pg_delivery_interval_seconds"] == 0
+    assert recorded["pg_publish_interval_ms"] == 0
+    assert recorded["pg_publish_lanes"] == 4
     assert not recorded["defaults"]

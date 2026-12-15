@@ -157,6 +157,10 @@ def _add_module_parsers(sub: Any) -> None:
 
     register_provider_lock_cli(sub)
 
+    from server.cli.deliveries import register_deliveries_cli
+
+    register_deliveries_cli(sub)
+
     from server.cli.analytics_export import register_analytics_export_cli
 
     register_analytics_export_cli(sub)

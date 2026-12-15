@@ -102,7 +102,7 @@ ROUTES: tuple[Route, ...] = (
     ),
     Route(
         "person_only",
-        ("knowledge.draft_decide",),
+        ("knowledge.draft_decide", "collection.document_rules_set"),
         "a person's decision: refused to agent tokens and over MCP",
     ),
     Route(

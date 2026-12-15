@@ -9906,6 +9906,19 @@ fn collection_create() {
     );
 }
 #[test]
+fn collection_document_rules_set() {
+    let value: clickhouse_loom::CollectionDocumentRulesSetInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CollectionDocumentRulesSetOutput = serde_json::from_str(
+        "{\"namespace\":\"sample\",\"rules\":{\"namespace\":\"sample\"},\"children_without\":[]}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn collection_move() {
     let value: clickhouse_loom::CollectionMoveInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
@@ -11738,6 +11751,36 @@ fn run_get() {
         encoded["check_runs"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "run.get:check_runs"
+    );
+}
+#[test]
+fn run_active() {
+    let value: clickhouse_loom::RunActiveInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::RunActiveOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["runs"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "run.active:runs"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "run.active:truncated"
+    );
+    assert_eq!(
+        encoded["namespaces_read"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "run.active:namespaces_read"
+    );
+    assert_eq!(
+        encoded["generated_at"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "run.active:generated_at"
     );
 }
 #[test]

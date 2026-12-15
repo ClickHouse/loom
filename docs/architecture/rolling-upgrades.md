@@ -5687,7 +5687,26 @@ full stop covers it.
      and N-1 publishes agents' writes again, so list the namespaces with Agent drafts on
      before rolling back ([upgrades](../operations/upgrades.md)).
 
-292. **A session erasure's audit rows around its ledger rows** (migration
+292. **The fleet read is served by N only** (`run.active`, no migration): N-1 answers
+     404 to it, which a client reads as a server that predates the op. N reads the
+     status of each run from its run row, so a run N-1 closed, whose live state still
+     says active, lists as closed. Nothing is written, so a rollback leaves nothing
+     behind. The mixed-version gate does not check this rule.
+
+293. **A collection's document rules are copied to a new child** (`loom.document_rules`;
+     no migration): N's `collection.create` copies the parent collection's rules row to
+     the child before its directory row; N-1 copies none, so a child N-1 creates starts
+     without rules, as every collection did before. A copy only repeats rules that were
+     set through the fleet gate of rule 285 or 291, so no N-1 replica serves by then.
+     `collection.document_rules_set` is unknown to N-1 (404), and the dashboard that calls
+     it ships with N. N-1 names `knowledge.list` `protected` and `namespace.list_mine`
+     `include_review_counts` in `ignored_args`; `APPLIED_FIELDS` names them, so the SDKs
+     raise `NotAppliedError`. N's `collection.list` rows carry `document_rules` and its
+     `namespace.list_mine` rows `open_document_drafts` and `open_marks`; N-1 serves none
+     of them. A rollback leaves the copied rows, which N-1 enforces as rules 285 and 291
+     say.
+
+294. **A session erasure's audit rows around its ledger rows** (migration
      `243_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the

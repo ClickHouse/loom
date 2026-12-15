@@ -441,12 +441,15 @@ server/memory/app/period_digest.py::_write_period::5                            
 server/memory/app/period_digest.py::_write_period::6                                   logged_only_nonanswer
 server/memory/app/period_digest.py::_write_period::7                                   logged_only_nonanswer
 server/memory/app/period_digest.py::run_period_digest::1                               logged_only_nonanswer
+server/memory/app/pg_delivery.py::_beside::1                                           logged_only_nonanswer
 server/memory/app/pg_delivery.py::_last_attempt::1                                     write
 server/memory/app/pg_delivery.py::_publish_audits::1                                   write
-server/memory/app/pg_delivery.py::_publish_namespace::1                                write
-server/memory/app/pg_delivery.py::_publish_namespace::2                                write
 server/memory/app/pg_delivery.py::_retire_old_vectors::1                               write
+server/memory/app/pg_delivery.py::_try::1                                              write
 server/memory/app/pg_delivery.py::deliver_namespace::1                                 write
+server/memory/app/pg_lanes.py::Lanes.run::1                                            logged_only_nonanswer
+server/memory/app/pg_lanes.py::Lanes.run::2                                            logged_only_nonanswer
+server/memory/app/pg_lanes.py::_pass::1                                                logged_only_nonanswer
 server/memory/app/pipeline.py::_adopt_one::1                                           write
 server/memory/app/pipeline.py::_adoption_landed::1                                     write
 server/memory/app/pipeline.py::_conflict_policy::1                                     settings

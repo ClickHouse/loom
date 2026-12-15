@@ -159,7 +159,7 @@ def test_merges_table_names_every_merge_and_deletion() -> None:
     assert not merged - set(targets), f"no ClickHouse row for: {sorted(merged - set(targets))}"
 
 
-# Waves 1 to 4, one or a comma list, or the precondition a table retires on.
+# Waves 1 to 4, one or a comma list, or `before wave 1` for a table moved ahead of the waves.
 _WAVE = re.compile(r"[1-4](?:, [1-4])*|before wave 1")
 
 

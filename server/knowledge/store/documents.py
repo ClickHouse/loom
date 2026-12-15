@@ -1210,6 +1210,17 @@ def documents_term(
     return term
 
 
+def protected_term(params: dict[str, Any], prefixes: Sequence[tuple[str, str]]) -> str:
+    """A list term keeping the protected documents: those a person protected one by one,
+    and those under one of `prefixes`, (namespace, prefix) pairs ('' covers a whole
+    namespace); sets its parameters in `params`."""
+    params["protected_prefixes"] = sorted(set(prefixes))
+    return (
+        "(protected_by != '' OR arrayExists(p -> namespace = p.1 AND startsWith(source_uri,"
+        " p.2), {protected_prefixes:Array(Tuple(String, String))}))"
+    )
+
+
 async def list_with_chunk_counts(
     org: str,
     namespaces: list[str],

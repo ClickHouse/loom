@@ -733,6 +733,15 @@ class CollectionOps:
             await self._agent.call("collection.delete", body, **options),
         )
 
+    async def document_rules_set(
+        self, body: _ops.CollectionDocumentRulesSetBody | None = None, /, **options: Any
+    ) -> _ops.CollectionDocumentRulesSetOutput:
+        """`collection.document_rules_set`."""
+        return cast(
+            "_ops.CollectionDocumentRulesSetOutput",
+            await self._agent.call("collection.document_rules_set", body, **options),
+        )
+
     async def list(
         self, body: _ops.CollectionListBody | None = None, /, **options: Any
     ) -> _ops.CollectionListOutput:
@@ -4008,6 +4017,12 @@ class RunOps:
 
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
+
+    async def active(
+        self, body: _ops.RunActiveBody | None = None, /, **options: Any
+    ) -> _ops.RunActiveOutput:
+        """`run.active`."""
+        return cast("_ops.RunActiveOutput", await self._agent.call("run.active", body, **options))
 
     async def begin(
         self, body: _ops.RunBeginBody | None = None, /, **options: Any

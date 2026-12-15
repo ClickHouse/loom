@@ -48,6 +48,17 @@ CheckSource = Literal["hook", "agent", "ci"]
 # The class a check's row is stored with, by who reported it.
 CHECK_SOURCE_CLASS: Mapping[str, str] = {"hook": "observed", "agent": "asserted", "ci": "external"}
 CLOSED_STATUSES: frozenset[str] = frozenset({"completed", "failed", "cancelled"})
+# The order run.active lists runs in, within the caller's own and then everyone else's:
+# what waits on a person, what is stuck, what works, what has not reported, what closed.
+STATE_ORDER: Mapping[str, int] = {
+    "waiting_on_person": 0,
+    "stuck": 1,
+    "working": 2,
+    "unknown": 3,
+    "completed": 4,
+    "failed": 4,
+    "cancelled": 4,
+}
 WAITING_VALUES: frozenset[str] = frozenset(get_args(Waiting))
 
 # The bounds of what a run reports, on the wire and as stored: its texts, then its names.
@@ -65,6 +76,9 @@ REQUIREMENT_ID_CHARS = 40
 SUBAGENT_CHARS = 128
 CHECKS_PER_CALL = 50
 RUN_CHECKS_MAX = 2_000
+# How far back run.active lists closed runs: a day for any call, 30 days for one task's.
+CLOSED_WITHIN_ANY = 86_400
+CLOSED_WITHIN_TASK = 2_592_000
 # How far a check's `ran_at` may sit from the time the server received it; outside it, the
 # check takes the receive time, so a client's clock never picks the partition it lands in.
 CHECK_RAN_BEFORE = timedelta(days=30)

@@ -932,9 +932,9 @@ With the documents off, it shows what turning them on does, the repository's
 `enable_effects` as served. A maintainer turns them on with **Turn on repository
 documents**, which asks with that sentence and keeps the stored paths and link template,
 and anyone else is told to ask an admin. A repository whose remote names no host, owner
-and name cannot have them on and shows neither. A namespace's settings hold **Automatic
-anchors** and **Documents here describe repository** for its own documents, with the
-chosen repository's exclusions shown read-only.
+and name cannot have them on and shows neither. A namespace's settings, and a collection's
+**Document rules…**, hold **Automatic anchors** and **Documents here describe repository**
+for its own documents, with the chosen repository's exclusions shown read-only.
 
 ## The document check
 
@@ -1219,6 +1219,14 @@ refusal names no one, and only an admin of the namespace removes the protection.
 single-user server, `loom call` and the dashboard act as the user; any call over MCP
 acts as the user's agent.
 
+`knowledge.list` with `protected: true` keeps the documents protected one by one or
+under a protected prefix of their namespace, a mirrored source's copies under a prefix
+included: an agent lists what it must not write and tells the user what should change.
+It reads the namespaces' prefixes first, and answers 503 `rules_unread` when it cannot;
+it does not combine with `delimiter`. The dashboard's Library shows a lock on each
+protected document, and its **Protected only** filter sends this
+([dashboard](./dashboard.md#document-rules-and-protection)).
+
 ### What protection does not stop
 
 Loom tells a person from an agent by the token alone: signing in, `loom login` and
@@ -1361,6 +1369,43 @@ Every text write takes `change_note`: what it changes and why, up to 500 charact
 is kept on the revision, or on the draft, and shown to reviewers. `knowledge.get` serves
 the live revision's `change_note` and `published_by` (the person who published it from
 a draft, `""` for a direct write); a later revision starts with neither.
+
+## Rules of a collection
+
+A collection takes the same rules as a namespace: protected prefixes, Agent drafts,
+automatic anchors and a default repository. A person who administers it sets them with
+`collection.document_rules_set`, over HTTP only, as protection: an agent's token and any
+call over MCP answer 403 `person_only`
+(`Only a person can change a collection's document rules. Tell the user.`).
+
+```json
+{
+  "namespace": "col-architecture-1a2b",
+  "document_review": "agent_drafts",
+  "protected_prefixes": ["rfc/"]
+}
+```
+
+A field left out or null keeps its stored value, and a call that sets none answers 422.
+The answer carries the stored `rules` and `children_without`.
+
+- **One collection.** The rules cover the collection alone, not the collections inside
+  it. `children_without` names those, at any depth, that the caller reaches and that
+  lack a rule the call set (at most 100): a prefix or Agent drafts they do not hold,
+  or another automatic-anchors switch or repository. A collection that holds more than
+  the call set is not named. The dashboard's **Apply to child collections** adds the
+  collection's prefixes and Agent drafts to each one the person administers, and
+  removes nothing they hold.
+- **Copied on create.** A collection created inside one that has rules starts with a
+  copy of them.
+- **No weekly reminder.** The weekly reminder covers namespaces, not collections. A
+  collection's open drafts and open marks are counted for the people who can publish in
+  it: `namespace.list_mine` with `include_review_counts: true` answers
+  `open_document_drafts` and `open_marks` on those rows, and null on the others.
+
+`collection.list` serves each collection's `document_rules`: null for one that holds
+none, and on every row when the rules could not be read, which `degraded` then names
+`document_rules_unread`.
 
 ## Related
 

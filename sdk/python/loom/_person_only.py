@@ -18,6 +18,7 @@ from loom.cli_docs import confirm_on_terminal, on_terminal, warn
 
 # An op only a person calls, with what it does.
 PERSON_ONLY_OPS: Mapping[str, str] = {
+    "collection.document_rules_set": "it changes a collection's document rules",
     "knowledge.draft_decide": "it publishes or rejects an agent's document draft",
 }
 # The fields only a person sends, by op.
@@ -36,7 +37,9 @@ SINGLE_USER_TEXT = (
 )
 PROMPT = "{cmd}: {reason}. Send it as you? [y/N] "
 # The ops that record the client a person decided from.
-CHANNEL_OPS = frozenset({"knowledge.update_metadata", "knowledge.draft_decide"})
+CHANNEL_OPS = frozenset(
+    {"collection.document_rules_set", "knowledge.update_metadata", "knowledge.draft_decide"}
+)
 
 
 def person_only_reason(op: str, body: Mapping[str, Any]) -> str:

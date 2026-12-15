@@ -201,6 +201,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "ops.capabilities",
             # polled by clients; the dashboard shows deployment health on its own pages
             "ops.incidents",
+            # an orchestrator, the SDK and `loom call` poll the fleet of runs
+            "run.active",
             "run.retract_credit",
         ),
         CLIENT_CALL,

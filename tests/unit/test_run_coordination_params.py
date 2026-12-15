@@ -18,7 +18,8 @@ import pytest
 from server.core.ch_params import FIELD_BYTES, chunks, format_bind_value
 from server.core.repo_base import query_all_sliced
 from server.memory.store import records
-from server.tasks.domain.run_states import CHECK_ID_CHARS, CHECKS_PER_CALL
+from server.tasks.api.models_run import RunActiveInput
+from server.tasks.domain.run_states import CHECK_ID_CHARS, CHECKS_PER_CALL, TASK_ID_CHARS
 from server.tasks.store import run_checks, run_state
 from server.tasks.store import runs as runs_store
 from tests.unit.ch_fake import RecordingCH
@@ -181,3 +182,32 @@ async def test_the_check_limit_read_binds_one_calls_ids_in_one_field() -> None:
     assert await run_checks.counts(ch, "o", "n" * 64, "r" * 128, ids) == (0, 0)
     (statement,) = ch.statements()
     assert _fits(statement.params["ids"])
+
+
+@pytest.mark.asyncio
+async def test_the_fleet_read_binds_each_list_in_one_field() -> None:
+    """run.active's widest call: 20 namespaces beside its own, 20 actors, 10 clients and
+    10 repository ids, each at its longest. No list is sliced, so each binds whole."""
+    widest = RunActiveInput(
+        org="o",
+        namespace="n" * 256,
+        namespaces=[f"{i:02d}".ljust(256, "n") for i in range(20)],
+        actors=[f"human:{i:02d}".ljust(256, "a") for i in range(20)],
+        clients=[f"{i:02d}".ljust(64, "c") for i in range(10)],
+        task_id="t" * TASK_ID_CHARS,
+        closed_within_seconds=86_400,
+    )
+    ch = RecordingCH().on("FROM loom.run_state", [])
+    await run_state.namespace_states(
+        ch,
+        widest.org,
+        [widest.namespace, *widest.namespaces],
+        closed_within_s=widest.closed_within_seconds,
+        task_id=widest.task_id,
+        clients=widest.clients,
+        actors=widest.actors,
+        repo_ids=[f"{i:010x}" for i in range(10)],
+    )
+    (statement,) = ch.statements()
+    assert {"nss", "actors", "clients", "repo_ids"} <= set(statement.params)
+    assert _widest_field(ch) <= FIELD_BYTES
