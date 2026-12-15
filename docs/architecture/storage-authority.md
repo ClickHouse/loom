@@ -1131,16 +1131,16 @@ ClickHouse retrieves and ranks; Postgres says what is current
   the writes answered before it. A write's rows are owed until a clear, which a confirm on
   every replica lets go with no marker and any other clear leaves marked; a direct write (a
   ClickHouse insert no delivery publishes) leaves its markers before it answers; on one
-  server an insert is visible at its acknowledgement. So a search sets and reads no
-  KeeperMap write key (`loom.namespace_write_keys`, which ClickHouse alone keeps), reads no
-  write stamp, and does not re-run a pass whose newest hit is recent. One re-read stays: a
-  pass whose pool is empty re-runs the search once under sequential consistency while the
-  wall budget has time left (`LOOM_CH_READ_YOUR_WRITES`). Two reads fall outside the check.
-  The reads before the barrier (the scope reads and the entity lookup on
-  `entity_canonical_map`, which filters every leg) read plain, so a replica that lags an
-  entity map insert can filter the legs without its row. And a user erasure moves no key:
-  its Postgres step deletes the user's heads before any ClickHouse step, so validation
-  (below) drops an erased hit a lagging replica still returns.
+  server an insert is visible at its acknowledgement. So a write sets no KeeperMap write key
+  and a search reads none (`loom.namespace_write_keys`, which ClickHouse alone keeps); a
+  search reads no write stamp and does not re-run a pass whose newest hit is recent. One
+  re-read stays: a pass whose pool is empty re-runs the search once under sequential
+  consistency while the wall budget has time left (`LOOM_CH_READ_YOUR_WRITES`). Two reads
+  fall outside the check, since both come before the barrier and read plain: the scope reads
+  and the entity lookup on `entity_canonical_map`, which filters every leg. So a replica
+  that lags an entity map insert can filter the legs without its row. A user erasure needs
+  no key either: its Postgres step deletes the user's heads before any ClickHouse step, so
+  validation (below) drops an erased hit a lagging replica still returns.
 - **Validation.** A memory hit is served only when the head of its own key (org,
   namespace, agent, user_id, session_id, memory_key) is live, of the hit's type, neither
   rejected, `high` nor redacted, and the revision its document was built from, the

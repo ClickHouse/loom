@@ -7,14 +7,24 @@ then; the scope stamps the setting on every statement it issues."""
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+import server.memory.app.search as search_package
+from server.core import namespace_write_marks, pg
 from server.core.ch import query_settings, sequential_reads, sequential_reads_active
+from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.ask.prompts import _AFFECT_SYSTEM, _COUNT_SYSTEM, _OPTIONS_SYSTEM
 from server.memory.app.search.budget import SearchBudget
-from server.memory.app.search.consistency import _sequential_retry_wanted, _wall_left_or_noted
+from server.memory.app.search.consistency import (
+    _consistency_reread,
+    _fresh_namespace_reread,
+    _sequential_retry_wanted,
+    _wall_left_or_noted,
+)
+from server.observability import degradations
 
 
 def test_scope_stamps_sequential_consistency_on_queries_inside_only() -> None:
@@ -127,10 +137,6 @@ def test_a_spent_wall_budget_reads_as_spent() -> None:
 
 
 def _empty_pass_ctx(budget_ms: int, **input_attrs: object) -> object:
-    from types import SimpleNamespace
-
-    from server.memory.api.models_search import MemorySearchInput
-
     input = MemorySearchInput(org="o", namespace="n", agent="a", query="q")
     for name, value in input_attrs.items():
         setattr(input, name, value)
@@ -143,7 +149,6 @@ def _empty_pass_ctx(budget_ms: int, **input_attrs: object) -> object:
 
 def _hit_aged(age_s: float) -> object:
     from datetime import timedelta
-    from types import SimpleNamespace
 
     from server.core.datetimes import naive_utc_now
 
@@ -163,10 +168,6 @@ def _reread_on_a_spent_wall(
 ) -> list[str]:
     """`_consistency_reread` over hits of these ages with no wall left: the notes it
     leaves. It must not start a re-read."""
-    import server.memory.app.search as pkg
-    from server.memory.app.search.consistency import _consistency_reread
-    from server.observability import degradations
-
     calls: list[object] = []
 
     async def search(inp: object) -> object:
@@ -180,7 +181,7 @@ def _reread_on_a_spent_wall(
         assert await _consistency_reread(ctx, hits) is None  # type: ignore[arg-type]
         return degradations.current()
 
-    monkeypatch.setattr(pkg, "handle_memory_search", search)
+    monkeypatch.setattr(search_package, "handle_memory_search", search)
     monkeypatch.setattr("server.memory.store.read_your_writes_enabled", lambda: enabled)
     notes = asyncio.run(one_pass())
     assert calls == []
@@ -224,13 +225,10 @@ def test_a_spent_wall_notes_nothing_inside_a_sequential_read(
 
 
 def test_a_failed_retry_keeps_the_first_pass(monkeypatch) -> None:
-    import server.memory.app.search as pkg
-    from server.memory.app.search.consistency import _consistency_reread
-
     async def search(inp: object) -> object:
         raise RuntimeError("replica unavailable")
 
-    monkeypatch.setattr(pkg, "handle_memory_search", search)
+    monkeypatch.setattr(search_package, "handle_memory_search", search)
     monkeypatch.setattr("server.memory.store.read_your_writes_enabled", lambda: True)
     assert asyncio.run(_consistency_reread(_empty_pass_ctx(60_000), [])) is None  # type: ignore[arg-type]
 
@@ -239,12 +237,6 @@ def test_a_failed_retry_keeps_the_first_pass(monkeypatch) -> None:
 def test_a_pass_names_the_notes_of_the_pass_it_serves(monkeypatch, served: bool) -> None:
     """An adopted retry's answer is served: its notes replace the first pass's. A retry that
     fails is thrown away with its notes; the first pass's stand, and the failure is named."""
-    from types import SimpleNamespace
-
-    import server.memory.app.search as pkg
-    from server.memory.app.search.consistency import _consistency_reread
-    from server.observability import degradations
-
     first = "memory.search: lexical_leg_dropped (DatabaseError)"
     retried = "memory.search: chunk_leg_dropped (TimeoutError)"
 
@@ -262,7 +254,7 @@ def test_a_pass_names_the_notes_of_the_pass_it_serves(monkeypatch, served: bool)
             out = await _consistency_reread(_empty_pass_ctx(60_000), [])  # type: ignore[arg-type]
         return out, degradations.current()
 
-    monkeypatch.setattr(pkg, "handle_memory_search", search)
+    monkeypatch.setattr(search_package, "handle_memory_search", search)
     monkeypatch.setattr("server.memory.store.read_your_writes_enabled", lambda: True)
     out, notes = asyncio.run(one_pass())
     assert (out is not None) is served
@@ -275,11 +267,6 @@ def test_a_served_retry_carries_its_mark_to_the_pass(monkeypatch) -> None:
     """The retry's scoped list is restored as it stands: an `unkeepable` mark set in the
     re-read the pass serves keeps the pass's unit out of its caches, though it names
     nothing."""
-    from types import SimpleNamespace
-
-    import server.memory.app.search as pkg
-    from server.memory.app.search.consistency import _consistency_reread
-    from server.observability import degradations
 
     async def search(inp: object) -> object:
         degradations.unkeepable()
@@ -291,7 +278,7 @@ def test_a_served_retry_carries_its_mark_to_the_pass(monkeypatch) -> None:
             out = await _consistency_reread(_empty_pass_ctx(60_000), [])  # type: ignore[arg-type]
             return out, degradations.keepable(), degradations.current()
 
-    monkeypatch.setattr(pkg, "handle_memory_search", search)
+    monkeypatch.setattr(search_package, "handle_memory_search", search)
     monkeypatch.setattr("server.memory.store.read_your_writes_enabled", lambda: True)
     out, keepable, notes = asyncio.run(one_pass())
     assert out is not None and not keepable and notes == []
@@ -306,13 +293,6 @@ def _reread_under_postgres(
 ) -> tuple[Any, list[object], list[str]]:
     """`_consistency_reread` under Postgres with wall time left: its answer, the re-reads
     it started and the notes it left."""
-    from types import SimpleNamespace
-
-    import server.memory.app.search as pkg
-    from server.core import pg
-    from server.memory.app.search.consistency import _consistency_reread
-    from server.observability import degradations
-
     calls: list[object] = []
 
     async def search(inp: object) -> object:
@@ -325,7 +305,7 @@ def _reread_under_postgres(
         return out, degradations.current()
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pkg, "handle_memory_search", search)
+    monkeypatch.setattr(search_package, "handle_memory_search", search)
     monkeypatch.setattr("server.memory.store.read_your_writes_enabled", lambda: True)
     out, notes = asyncio.run(one_pass())
     return out, calls, notes
@@ -342,40 +322,48 @@ def test_under_postgres_an_empty_pool_still_retries_once(monkeypatch: pytest.Mon
     assert out is not None and out.retrieval_work == {"read_your_writes_retry": True}
 
 
-def test_under_postgres_a_search_reads_no_write_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A key just set would re-enter the whole search sequentially on ClickHouse alone;
-    under Postgres no statement names the key and the pass carries on."""
-    from server.core import namespace_write_marks, pg
-    from server.memory.api.models_search import MemorySearchInput
-    from server.memory.app.search.consistency import _fresh_namespace_reread
+class _FreshKeys:
+    """A ClickHouse client whose every read finds the namespace's write key just set."""
 
-    class _Keys:
-        def __init__(self) -> None:
-            self.statements: list[str] = []
+    def __init__(self) -> None:
+        self.statements: list[str] = []
 
-        async def query_one(self, sql: str, params: object = None) -> dict[str, int]:
-            self.statements.append(sql)
-            return {"n": 1}
+    async def query_one(self, sql: str, params: object = None) -> dict[str, int]:
+        self.statements.append(sql)
+        return {"n": 1}
 
-    keys = _Keys()
+
+def _fresh_key(monkeypatch: pytest.MonkeyPatch, *, postgres: bool) -> _FreshKeys:
+    keys = _FreshKeys()
     namespace_write_marks._reset_for_tests()  # no unflushed mark answers for the key
     monkeypatch.setattr(namespace_write_marks, "_default_client", lambda: keys)
     monkeypatch.setattr("server.memory.store.read_your_writes_enabled", lambda: True)
-    search = MemorySearchInput(org="o", namespace="n", agent="a", query="q")
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    assert asyncio.run(_fresh_namespace_reread(search)) is None
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    return keys
+
+
+def _search() -> MemorySearchInput:
+    return MemorySearchInput(org="o", namespace="n", agent="a", query="q")
+
+
+def test_under_postgres_a_search_reads_no_write_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No statement names the key, and the pass carries on."""
+    keys = _fresh_key(monkeypatch, postgres=True)
+    assert asyncio.run(_fresh_namespace_reread(_search())) is None
     assert keys.statements == []
-    # ClickHouse alone reads the key and re-enters (the control).
-    import server.memory.app.search as pkg
+
+
+def test_on_clickhouse_alone_a_fresh_write_key_reenters_the_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The control: a key just set re-enters the whole search sequentially."""
+    keys = _fresh_key(monkeypatch, postgres=False)
 
     async def reentered(inp: object) -> object:
-        from types import SimpleNamespace
-
         assert sequential_reads_active()
         return SimpleNamespace(retrieval_work={})
 
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(pkg, "handle_memory_search", reentered)
-    out = asyncio.run(_fresh_namespace_reread(search))
+    monkeypatch.setattr(search_package, "handle_memory_search", reentered)
+    out = asyncio.run(_fresh_namespace_reread(_search()))
     assert out is not None and out.retrieval_work == {"read_your_writes_window": True}
-    assert [s for s in keys.statements if namespace_write_marks.KEYS_TABLE in s]
+    assert any(namespace_write_marks.KEYS_TABLE in s for s in keys.statements)

@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from server.core import pg, unconfirmed, write_stamps
-from server.core.ch import query_settings, sequential_reads, sequential_reads_active
+from server.core.ch import query_settings, sequential_reads_active
 from server.memory.api.models_crud import MemoryListInput
 from server.memory.api.models_lifecycle import MemoryDefinitionsDisputesInput
 from server.memory.app import (
@@ -28,7 +28,6 @@ from server.memory.app import (
 from server.memory.app.search import pg_validation
 from server.memory.store import pg_memory
 from server.observability import degradations
-from server.settings import settings
 
 # The rows of the barrier's statement: a namespace behind, the newest unconfirmed marker, a
 # parked delivery in a namespace it reads.
@@ -65,8 +64,6 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _PG:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", store.fetch)
     monkeypatch.setattr(pg, "fetchval", store.fetchval)
-    monkeypatch.setattr(settings, "ch_read_your_writes", True)
-    monkeypatch.setattr(settings, "ch_read_your_writes_window_s", 20.0)
     return store
 
 
@@ -129,28 +126,15 @@ async def test_with_nothing_owed_and_no_marker_the_read_stays_plain(
     assert waits == []
 
 
-@pytest.mark.parametrize(
-    ("window_s", "enabled", "sequential"),
-    [(20.0, True, False), (0.0, True, False), (20.0, False, False), (20.0, True, True)],
-    ids=["window", "no-window", "read-your-writes-off", "re-entrant"],
-)
 @pytest.mark.asyncio
-async def test_no_barrier_statement_reads_a_write_stamp(
-    fake: _PG,
-    waits: list[tuple[str, int]],
-    monkeypatch: pytest.MonkeyPatch,
-    window_s: float,
-    enabled: bool,
-    sequential: bool,
+async def test_the_barrier_statement_names_no_write_stamp(
+    fake: _PG, waits: list[tuple[str, int]]
 ) -> None:
-    """A fresh write stamp makes no read sequential, whatever the window: what is owed is
-    waited for, and the read after it is sequential."""
-    monkeypatch.setattr(settings, "ch_read_your_writes_window_s", window_s)
-    monkeypatch.setattr(settings, "ch_read_your_writes", enabled)
-    with sequential_reads() if sequential else ExitStack():
-        assert await pg_validation.admit("o", ["n"]) is False
-        fake.rows = [_behind("n", 3)]
-        assert await pg_validation.admit("o", ["n"]) is True
+    """Neither a barrier that finds nothing owed nor one that waits names the stamp table
+    or passes a window: org, targets and namespaces are its only arguments."""
+    assert await pg_validation.admit("o", ["n"]) is False
+    fake.rows = [_behind("n", 3)]
+    assert await pg_validation.admit("o", ["n"]) is True
     assert waits == [("n", 3)]
     assert all(write_stamps.TABLE not in sql and len(args) == 3 for sql, args in fake.calls)
 
@@ -191,11 +175,11 @@ _CALLERS = [
 
 @pytest.mark.parametrize("caller", _CALLERS)
 @pytest.mark.asyncio
-async def test_a_caller_that_reads_sequentially_anyway_reads_no_stamps(
+async def test_each_caller_waits_through_the_owed_deliveries_barrier(
     fake: _PG, monkeypatch: pytest.MonkeyPatch, caller: Callable[[], Awaitable[Any]]
 ) -> None:
-    """These callers read sequentially whatever the barrier says; their barrier is a
-    search's statement, with no stamp."""
+    """These callers read sequentially whatever the barrier says. Their first Postgres
+    statement is a search's barrier, over the deliveries still owed."""
 
     async def _fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         fake.calls.append((sql, args))

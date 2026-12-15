@@ -104,9 +104,10 @@ def collecting() -> Iterator[Noted]:
         _noted.reset(token)
 
 
-def note(pairs: Iterable[Pair], markers: Iterable[unconfirmed.Marker] = ()) -> bool:
-    """Add pairs, and markers, to the innermost open block's set. False when there is
-    none, or its set was already raised (a task that outlived its block)."""
+def note(pairs: Iterable[Pair] = (), markers: Iterable[unconfirmed.Marker] = ()) -> bool:
+    """Add a clear's pairs, or a direct write's markers, to the innermost open block's
+    set. False when there is none, or its set was already raised (a task that outlived
+    its block)."""
     noted = _noted.get()
     if noted is None or not noted.open:
         return False
@@ -138,7 +139,7 @@ async def mark_direct(table: str, rows: Sequence[Mapping[str, Any]]) -> None:
     if listing is None:
         return
     markers = unconfirmed.direct_markers(table, direct, listing)
-    if note((), markers):
+    if note(markers=markers):
         return
     async with pg.transaction() as conn:
         await unconfirmed.insert(conn, markers)

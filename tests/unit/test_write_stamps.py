@@ -129,6 +129,30 @@ def _stamps(log: list[tuple[str, Any]]) -> list[Any]:
 
 
 ROW = {"org": "o", "namespace": "n"}
+EVIDENCE = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+TURN = {**ROW, "agent": "a", "user_id": "-", "session_id": "-"}
+# A row of each direct table that carries its table's whole key: a row that leaves a column
+# of it to ClickHouse witnesses no marker (`unconfirmed.marker`).
+KEYED = {
+    "loom.memory_records": {
+        **ROW,
+        "schema_name": "s",
+        "memory_key": "k",
+        "record_id": EVIDENCE,
+        "version": 1,
+    },
+    "loom.shared": {**ROW, "memory_key": "k", "version": 1},
+    "loom.memory_chunks": {**ROW, "session_id": "s", "chunk_index": 0, "content_sha256": "h"},
+    "loom.memory_evidence": {**TURN, "evidence_id": EVIDENCE},
+    "loom.session_summaries": {**TURN, "embedding_model": "m", "version": 1},
+    "loom.memory_embeddings": {
+        **TURN,
+        "scope": "shared",
+        "embedding_model": "m",
+        "memory_key": "k",
+        "version": 1,
+    },
+}
 
 
 # raise_stamps and direct_rows
@@ -255,14 +279,7 @@ async def test_a_note_after_the_blocks_stamps_were_raised_is_refused(conn: _Conn
 
 # Direct writes (`_CHClient.insert`)
 
-DIRECT_ROWS = [
-    ("loom.memory_records", ROW),
-    ("loom.shared", ROW),
-    ("loom.memory_chunks", ROW),
-    ("loom.memory_evidence", ROW),
-    ("loom.session_summaries", ROW),
-    ("loom.memory_embeddings", {**ROW, "scope": "shared"}),
-]
+DIRECT_ROWS = sorted(KEYED.items())
 
 
 @pytest.mark.parametrize(("table", "row"), DIRECT_ROWS)
@@ -286,7 +303,7 @@ async def test_a_carried_insert_in_two_batches_marks_once_after_the_second(
 
     monkeypatch.setattr(rmt_carry, "carry_unknown_columns", two_batches)
     assert rmt_carry.carries("loom.shared")
-    await ch.insert("loom.shared", [ROW])
+    await ch.insert("loom.shared", [KEYED["loom.shared"]])
     assert _kinds(log) == ["insert", "insert", "BEGIN", "mark", "COMMIT"]
 
 
@@ -310,7 +327,7 @@ async def test_a_failed_batch_marks_nothing(
     monkeypatch.setattr(rmt_carry, "carry_unknown_columns", two_batches)
     monkeypatch.setattr(ch_mod.CHClient, "_insert_batch", batch)
     with pytest.raises(RuntimeError):
-        await ch.insert("loom.shared", [ROW])
+        await ch.insert("loom.shared", [KEYED["loom.shared"]])
     assert "mark" not in _kinds(log) and "BEGIN" not in _kinds(log)
 
 
@@ -320,17 +337,25 @@ async def test_a_marker_that_fails_fails_the_direct_write_with_503(
 ) -> None:
     conn.mark_fails = ConnectionResetError("Postgres went away")
     with pytest.raises(pg.PostgresUnavailableError):
-        await ch.insert("loom.memory_records", [ROW])
+        await ch.insert("loom.memory_records", [KEYED["loom.memory_records"]])
     assert _kinds(log) == ["insert", "BEGIN", "ROLLBACK"]
 
 
 @pytest.mark.parametrize(
     ("table", "row"),
     [
-        pytest.param("loom.memory", ROW, id="publication"),
-        pytest.param("loom.memory_embeddings", {**ROW, "scope": ""}, id="unshared-embedding"),
+        pytest.param("loom.memory", {**TURN, "memory_key": "k", "version": 1}, id="publication"),
+        pytest.param(
+            "loom.memory_embeddings",
+            {**KEYED["loom.memory_embeddings"], "scope": ""},
+            id="unshared-embedding",
+        ),
         pytest.param("loom.entity_edges", ROW, id="table-not-marked"),
-        pytest.param("loom.memory_records", {"org": "o", "namespace": ""}, id="no-namespace"),
+        pytest.param(
+            "loom.memory_records",
+            {**KEYED["loom.memory_records"], "namespace": ""},
+            id="no-namespace",
+        ),
     ],
 )
 @pytest.mark.usefixtures("replicated")
@@ -346,7 +371,7 @@ async def test_the_clickhouse_authority_marks_nothing(
     monkeypatch: pytest.MonkeyPatch, conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]]
 ) -> None:
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
-    await ch.insert("loom.memory_records", [ROW])
+    await ch.insert("loom.memory_records", [KEYED["loom.memory_records"]])
     assert _kinds(log) == ["insert"]
 
 
@@ -377,7 +402,7 @@ def admitted(monkeypatch: pytest.MonkeyPatch, log: list[tuple[str, Any]]) -> Non
 async def test_a_content_insert_marks_on_its_publications_connection(
     conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]], table: str
 ) -> None:
-    await refusals.insert_content_rows(ch, table, [{**ROW, "agent": "a", "content": "c"}])
+    await refusals.insert_content_rows(ch, table, [{"agent": "a", **KEYED[table], "content": "c"}])
     assert _kinds(log) == ["BEGIN", "lock", "insert", "mark", "COMMIT"]
 
 
@@ -429,8 +454,8 @@ async def test_a_shared_vector_tombstone_marks_on_its_publications_connection(
     monkeypatch.setattr(refusals, "_embedding_sources", sources)
     monkeypatch.setattr(pg_memory, "heads_on_connection", no_heads)
     monkeypatch.setattr(refusals, "_embedding_retirements", retirements)
-    vector = {**ROW, "agent": "_shared", "user_id": "-", "session_id": "-", "memory_key": "k"}
-    tomb = {**vector, "scope": "shared", "tombstoned_at": datetime(2026, 1, 1)}
+    vector = {**KEYED["loom.memory_embeddings"], "agent": "_shared"}
+    tomb = {**vector, "tombstoned_at": datetime(2026, 1, 1)}
     await inserts.insert_embedding_rows([tomb], ch=ch)
     assert _kinds(log) == ["BEGIN", "lock", "insert", "mark", "COMMIT"]
 
@@ -498,7 +523,7 @@ async def test_a_session_summary_marks_on_its_admissions_connection(
     monkeypatch.setattr(summary_sources, "_verified", lambda batch, *_a, **_k: batch)
     monkeypatch.setattr(pg_memory, "check_policy", nothing)
     monkeypatch.setattr(pg_memory, "policy_part", lambda *_a: None)
-    row = {**ROW, "summary_text": "s", "key_facts": []}
+    row = {**KEYED["loom.session_summaries"], "summary_text": "s", "key_facts": []}
     assert await summary_sources.insert_verified_summaries(ch, [row]) == 1
     assert _kinds(log) == ["BEGIN", "lock", "insert", "mark", "COMMIT"]
 
@@ -594,9 +619,6 @@ def replicated(monkeypatch: pytest.MonkeyPatch) -> None:
     by_month = partition_of("toYYYYMM(created_at)")
     listing = unconfirmed.Listing("c", False, {"memory_chunks": by_month, "memory_evidence": None})
     monkeypatch.setattr(unconfirmed, "_listing", listing)
-
-
-EVIDENCE = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
 
 
 def _marks(log: list[tuple[str, Any]]) -> list[Any]:

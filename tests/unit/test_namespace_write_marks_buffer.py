@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from server.core import namespace_write_marks as m
-from server.core import request_tail
+from server.core import pg, request_tail
 from server.core.ch_writes import committed_insert_settings
 from tests.unit.cross_replica_fake import in_request
 
@@ -466,8 +466,6 @@ def test_under_postgres_a_write_sets_no_key_and_its_answer_waits_for_none(monkey
     """The search barrier decides read-your-writes under Postgres: a memory write sends
     no Keeper statement and defers nothing on its answer. Its marks still wait for the
     timer's flush (precedent reuse reads them)."""
-    from server.core import pg
-
     monkeypatch.setattr(pg, "enabled", lambda: True)
     ch = _KeyCH()
     tails: list[Any] = []
@@ -484,11 +482,8 @@ def test_under_postgres_a_write_sets_no_key_and_its_answer_waits_for_none(monkey
     assert set(m.pending()) == {("o", "a", "memory"), ("o", "a", "chunk")}
 
 
-def test_under_postgres_a_bump_inserts_its_mark_alone() -> None:
-    from server.core import pg
-
+def test_under_postgres_a_bump_inserts_its_mark_alone(monkeypatch) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: True)
     ch = _KeyCH()
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(pg, "enabled", lambda: True)
-        asyncio.run(m.bump("o", "a", "memory", ch=ch))
+    asyncio.run(m.bump("o", "a", "memory", ch=ch))
     assert ch.inserts == [m.TABLE] and ch.statements == []

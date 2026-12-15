@@ -58,9 +58,7 @@ async def admit(
     if not pg.enabled():
         return False
     listing = await unconfirmed.listing()
-    seen = await pg_memory.barrier(
-        org, namespaces, owed, parked=parked, marked=listing is not None
-    )
+    seen = await pg_memory.barrier(org, namespaces, owed, parked=parked, marked=listing is not None)
     if seen.parked:
         _note_parked()
     confirming = listing if listing is not None and not listing.shared else None
