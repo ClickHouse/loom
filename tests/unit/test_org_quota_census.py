@@ -41,7 +41,7 @@ PG_SITES: dict[tuple[str, str], str] = {
     ),
     ("erasure/store/steps_pg.py", "scrub_pg_document_people"): (
         "liveness-neutral: a user's erasure rewrites the names in a head's people columns"
-        " and keeps its tombstoned_at"
+        " and keeps its deleted flag"
     ),
     ("cli/cell_control.py", "clear_state"): "the cell's own tables, no head table",
     ("memory/app/reembed.py", "delete_off_model"): "ClickHouse tables, not Postgres heads",

@@ -601,10 +601,15 @@ def stored_note(source_uri: str, d: DraftStored) -> str:
 
 
 def review_link(namespace: str, source_uri: str, draft_id: str) -> str:
-    """Where a person reviews the draft: the Library path on the public base URL (a bare
-    path when none is set)."""
+    """Where a person reviews the draft: the Library path on the host the write came in
+    on, an org host or else the public base URL (a bare path when none is set), where
+    the person's dashboard session is."""
+    from server.auth import org_host
+
     path = drafts.review_path(namespace, source_uri, draft_id, collection=is_collection(namespace))
-    return f"{settings.public_base_url.strip().rstrip('/')}{path}"
+    org = org_host.current()
+    base = org_host.origin(org) if org else settings.public_base_url.strip().rstrip("/")
+    return f"{base}{path}"
 
 
 def _ordered(rows: Sequence[DraftRow], lives: Mapping[tuple[str, str], Live]) -> list[DraftRow]:

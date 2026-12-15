@@ -1266,8 +1266,6 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
     assert unmarked == {
         # Namespaces Loom adds to the answer on its own.
         ("server/code/app/answers_cache.py", "reuse_allowed", never),
-        # (the decisions mined from a document, counted by a removal preview)
-        ("server/memory/app/decision_lineage.py", "removal_effects", never),
         # ...whose grant, when it cannot be read, is named in `degraded` instead
         # (`identity: <gate>_unverified`, no namespace).
         ("server/code/app/search_fanout.py", "readable_subset", never),

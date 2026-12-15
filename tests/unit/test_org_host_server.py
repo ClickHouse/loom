@@ -841,6 +841,19 @@ def test_no_cookie_names_a_domain() -> None:
                 assert "domain" not in {k.arg for k in node.keywords}, path
 
 
+def test_a_drafts_review_link_opens_on_the_host_the_write_came_in_on() -> None:
+    """Fails when the link an agent's write answers points a person on an org host at
+    the deployment's own host, where their dashboard session is not."""
+    from server.knowledge.app.drafts import review_link
+
+    assert review_link("ns", "a.md", "d1").startswith(f"{OWN}/")
+    token = org_host.bind("acme")
+    try:
+        assert review_link("ns", "a.md", "d1").startswith(f"{ACME}/")
+    finally:
+        org_host.unbind(token)
+
+
 # ── the census of own-host URLs ───────────────────────────────────────────
 # Every reader of the deployment's own address, classed: (a) an own-origin comparison
 # and (b) a URL handed to a client of this host follow the org host; (c) a callback
@@ -881,7 +894,7 @@ CENSUS = {
     "server/knowledge/app/connection_routes.py:worker_start": "c",
     "server/knowledge/app/connections.py:handle_connection_list": "c",
     "server/knowledge/app/connected_accounts.py:client": "c",
-    "server/knowledge/app/drafts.py:review_link": "c",
+    "server/knowledge/app/drafts.py:review_link": "b",
     "server/knowledge/app/mcp_worker_setup_accounts.py:_choice": "c",
     "server/identity/app/admin_account_routes.py:sso_password_link": "b",
     "server/identity/app/me_service_accounts.py:_create_token": "b",
