@@ -5,10 +5,11 @@ when the document they were mined from is removed for privacy or a speaker is er
 Per namespace, in groups of at most `GROUP_KEYS` keys: the ids and records are read
 first; then, inside the rule-256 fence a forget takes (`refusals.forget_fence`), the
 Postgres authority's rows and then every ClickHouse table of `DECISION_PURGE_TABLES`;
-then a residue check, and only for the keys with nothing left are the lineage edges
-written `deleted`. A key whose rows are still readable (a running mutation, a fence that
-was busy) keeps its edges and is answered unconfirmed, for the caller's next call. No
-content refusal is recorded: a purged decision is not refused.
+then a residue check, of the Postgres heads too, and only for the keys with nothing left
+are the lineage edges written `deleted`. A key whose rows are still readable (a running
+mutation, a fence that was busy, a delivery that landed during the deletes) keeps its
+edges and is answered unconfirmed, for the caller's next call. No content refusal is
+recorded: a purged decision is not refused.
 """
 
 from __future__ import annotations
@@ -210,10 +211,20 @@ async def _confirm(
 ) -> int:
     """The residue check, a part at a time as the deletes bound them, then the edges of
     the keys with nothing left written `deleted`: no edge reads `deleted` while a row of
-    its key is readable. Answers the keys confirmed."""
+    its key is readable. Under Postgres a head the authority still holds counts too.
+    Answers the keys confirmed."""
     left: dict[str, int] = {}
     for part in parts:
         left |= await store.residue(org, namespace, part, _ids_of(part, ids))
+    if pg.enabled():
+        # A delivery's send holds no stripe, so one the purge did not remove (a key
+        # committed again, an id step 1 missed) can land between the deletes. Its head
+        # keeps the key unconfirmed, and the next call purges it from both stores.
+        identities = [
+            (org, namespace, EXTRACTOR_AGENT, "-", "-", k) for part in parts for k in part
+        ]
+        for ident in await pg_memory.heads_by_keys(identities, include_tombstoned=True):
+            left[ident[5]] = left.get(ident[5], 0) + 1
     clean = [
         (namespace, EXTRACTOR_AGENT, "-", "-", k) for part in parts for k in part if k not in left
     ]

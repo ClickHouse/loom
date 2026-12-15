@@ -6140,11 +6140,15 @@ full stop covers it.
      `pg_memory.delete`, whichever build ran that step. Every other sender keeps its fence
      and the drain before the first capture. The decision purge (rule 311) waits out the
      leases of the deliveries it removes in Postgres before its ClickHouse deletes, so their
-     sends have ended by then. Under the ClickHouse authority every sender keeps its fence
-     and the first capture reads both tables, since that saga runs no second capture. A
-     rollback is the full stop's restore: N stores nothing for this rule, and N-1's sends
-     take the fence again. `tests/unit/test_delivery_sends_unfenced.py` checks the four
-     sends, that one outside a delivery lease raises and the senders that keep their fence,
+     sends have ended by then. A delivery it did not remove, of a key committed again or an
+     id its first read missed, can land between those deletes, so the purge's residue check
+     also counts the keys' Postgres heads and leaves such a key unconfirmed for its next
+     call. Under the ClickHouse authority every sender keeps its fence and the first capture
+     reads both tables, since that saga runs no second capture. A rollback is the full
+     stop's restore: N stores nothing for this rule, and N-1's sends take the fence again.
+     `tests/unit/test_delivery_sends_unfenced.py` checks the four sends, that one outside a
+     delivery lease raises and the senders that keep their fence,
+     `tests/unit/test_decision_purge.py` that such a key stays unconfirmed,
      `tests/unit/test_memory_refusals.py` that under Postgres the two captures read each
      source table once and that under the ClickHouse authority the first reads every table,
      and `tests/integration/test_pg_authority.py` a send held inside its insert while the
