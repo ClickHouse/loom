@@ -549,7 +549,7 @@ def test_the_commands_of_revisions_and_compare_carry_the_session_options(
     """Fails when the `compare` command a listing names, or the `revisions` command a
     refused comparison names, leaves out the `--org` and `--server` the run was given:
     copied, it reads the served record of the default session's server and org. Fails
-    too when a renderer given no session option prints one."""
+    too when a renderer or a run given no session option prints one."""
     given = ("acme", "https://loom.example", None)
     tail = ("--server", "https://loom.example")
     both = _revision(V2, V3, runs=7, runs_elsewhere=2)
