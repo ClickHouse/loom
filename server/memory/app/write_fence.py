@@ -109,9 +109,9 @@ def _kind(
     if hashes is None:
         return "other"
     read_hash = hashes.get((*key, int(replaced.version)))
-    return (
-        "copy" if read_hash is not None and hashes.get((*key, version)) == read_hash else "guarded"
-    )
+    if read_hash is not None and hashes.get((*key, version)) == read_hash:
+        return "copy"
+    return "guarded"
 
 
 async def _committed_above(
