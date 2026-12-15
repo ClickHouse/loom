@@ -36,6 +36,7 @@ locks; ClickHouse keeps doing what it is good at, scanning vectors and text.
 | Knowledge uploads                                                | Postgres `loom.knowledge_uploads`                                                     |
 | The jobs of the queues that run under this authority             | Postgres `loom.jobs`, `loom.job_users`, `loom.job_memories`                           |
 | Knowledge dataset catalog: serving snapshots, schema approvals   | Postgres `loom.knowledge_datasets`                                                    |
+| Conversation thread titles, metadata and runs                    | Postgres `loom.conversation_threads`                                                  |
 | Vectors, lexical and vector search, the searchable memory rows   | ClickHouse `loom.memory_embeddings`, `loom.memory`                                    |
 | Revision history, the audit trail, usage                         | ClickHouse `loom.memory_versions`, `loom.audit_log`, usage tables                     |
 
@@ -229,6 +230,8 @@ that moves it.
 | `loom.job_memories`                     | `(org, namespace, memory_id, job_id)`                      | the memories whose content a job's payload carries and the user of each, for erasure and redaction                                                                                                                                                                                                                                                                                                                   |
 | `loom.erasure_ledger`                   | `(org, id)`                                                | the erasures requested of the deployment: each one's scope, purge flag, urgency, request time, completion or abandonment time, and the Postgres steps that committed (`pg_steps`, each in its step's transaction), written before its first ClickHouse checkpoint, so a restore of either store runs again what it lost (`loom reconcile`); no content, kept `LOOM_ERASURE_LEDGER_DAYS`                              |
 | `loom.knowledge_datasets`               | `(org, namespace, source_uri, doc_version, dataset_id)`    | each dataset's catalog row at a document version: the snapshot that serves it, its schema and approval ([datasets](#datasets))                                                                                                                                                                                                                                                                                       |
+| `loom.conversation_threads`             | `(org, namespace, thread_id)`                              | each conversation thread's head: its title, metadata, run, user and times, changed in place, and whether it shows the titler's work; ClickHouse's table of the name is its projection ([storage layout](storage-layout.md#conversation-state))                                                                                                                                                                       |
+| `loom.threads_backfill`                 | one row                                                    | when the boot's copy of ClickHouse's thread rows into the heads ended, or the walk in progress and the last thread it copied                                                                                                                                                                                                                                                                                         |
 | `loom.mcp_worker_enrollment_challenges` | `(org, nonce)`                                             | an account enrollment challenge: owner (`subject`, the canonical sign-in subject), worker, profile digest, connection, generation, issue and expiry times, whether it was consumed, and provenance; no credential ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                          |
 | `loom.mcp_worker_accounts`              | `(org, connection_id)`                                     | a source worker account: owner (`subject`), worker, profile digest, generation, resource realm digest, whether it is active, the deadline of a link in flight (`link_until`), and provenance; no credential ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                |
 | `loom.mcp_worker_approvals`             | `(org, namespace, worker_id, profile_digest)`              | a collection's approval of a worker profile: allowed modes, team access, generation, whether it is active, and provenance ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                                                                                                                                                  |
@@ -1840,13 +1843,16 @@ state, whether or not the `delete_version_check` worker runs, and each publish k
 once done or cancelled and no run of them may send;
 `knowledge_pg_retention_sweep` deletes erased documents' ids, settled knowledge
 deliveries, ingestion jobs no run has saved for 30 days and uploads 7 days past their
-expiry; `auth_pg_retention_sweep` deletes sign-in and sign-up attempt counts once past the
-longest window their kind counts over, a day for the kinds that count over a day and an hour
-for every other, and sign-in state keys once expired; `code_pg_retention_sweep` deletes
-compiler-tier uploads (`code_scip` jobs) 30 days after their enqueue, whatever their state.
-They run whatever `LOOM_PG_DELIVERY_ENABLED` says, so delivery switched off does not stop
-retention, on the delivery passes' busy and idle intervals, and run only under the Postgres
-authority. One worker per plane, because each plane's sweeps live in its own store.
+expiry, and walks the conversation thread heads namespace by namespace, deleting each one
+unchanged for longer than its namespace's conversation retention window whose thread holds
+no live turn (`server/knowledge/app/thread_retention.py`); `auth_pg_retention_sweep`
+deletes sign-in and sign-up attempt counts once past the longest window their kind counts
+over, a day for the kinds that count over a day and an hour for every other, and sign-in
+state keys once expired; `code_pg_retention_sweep` deletes compiler-tier uploads
+(`code_scip` jobs) 30 days after their enqueue, whatever their state. They run whatever
+`LOOM_PG_DELIVERY_ENABLED` says, so delivery switched off does not stop retention, on the
+delivery passes' busy and idle intervals, and run only under the Postgres authority. One
+worker per plane, because each plane's sweeps live in its own store.
 
 Each sweep is one statement in the module that owns its table (`DELETE ... WHERE ctid IN
 (SELECT ... ORDER BY <time> LIMIT n FOR UPDATE SKIP LOCKED)`), except

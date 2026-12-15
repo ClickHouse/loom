@@ -42,6 +42,12 @@ from server.cli._ch import OrgFree, reads, run_connected, writes
 if TYPE_CHECKING:
     from server.erasure.app.replay import Restored
 
+# Under the Postgres authority, the one step `--allow-live` leaves out, and so fails.
+THREADS_NOT_REBUILT_LIVE = (
+    "loom reconcile: the conversation thread projection was not rebuilt under "
+    "--allow-live; run again with every server and worker stopped"
+)
+
 
 def _add_reconcile_parser(sub: Any) -> None:
     p = sub.add_parser(
@@ -327,7 +333,7 @@ async def reconcile(
             await _copy_source_states(ch, steps)
             await _reassert_latch(ch, steps)
             await _rewind_link_cursors(steps)
-        return await _reconcile(restored, point, apply=apply, ch=ch, steps=steps)
+        return await _reconcile(restored, point, apply=apply, live=live, ch=ch, steps=steps)
     finally:
         _print_times(steps)
 
@@ -385,7 +391,7 @@ async def _rewind_link_cursors(steps: list[StepTime]) -> None:
 
 
 async def _reconcile(
-    restored: str, point: datetime, *, apply: bool, ch: Any, steps: list[StepTime]
+    restored: str, point: datetime, *, apply: bool, live: bool, ch: Any, steps: list[StepTime]
 ) -> int:
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
     from server.memory.app import restore_reconcile
@@ -439,6 +445,8 @@ async def _reconcile(
     ):
         return 1
     failed = await _erasures(store, point, erasures, still_open, steps)
+    # After every erasure ran again: the rebuild would copy a head a failed one left.
+    projection_failed = 0 if failed else await _thread_projection(ch, live=live, steps=steps)
     failed += await _index_reset(steps)
     if store == "clickhouse":
         # After the erasures: a row republished before one ran would be deleted with it.
@@ -477,7 +485,7 @@ async def _reconcile(
             file=sys.stderr,
         )
         return 1
-    return 0
+    return projection_failed
 
 
 async def _erasures(
@@ -491,9 +499,11 @@ async def _erasures(
     how many did not complete. An entry whose run raises is counted and the rest run:
     the republication runs whatever an erasure did."""
     from server.erasure.app import replay as erasure_replay
+    from server.erasure.store.steps_pg import threads_copy_unchecked
 
     failed = 0
-    with _timed(steps, "erasures") as step:
+    # Every process is stopped, so no copy of the thread rows runs beside a replay.
+    with _timed(steps, "erasures") as step, threads_copy_unchecked():
         step.rows = len(erasures)
         for entry in erasures:
             status = await _run_entry(erasure_replay.replay(entry, store, point))
@@ -516,6 +526,30 @@ async def _index_reset(steps: list[StepTime]) -> int:
             print("  document vector indexes: failed")
             return 1
         print("  document vector indexes: reset")
+    return 0
+
+
+async def _thread_projection(ch: Any, *, live: bool, steps: list[StepTime]) -> int:
+    """Under the Postgres authority, ClickHouse's conversation thread projection rebuilt
+    from the heads once the erasures ran again (`thread_rebuild`): 0, or 1 with its failure
+    on one line."""
+    from server.core import pg
+    from server.knowledge.app import thread_rebuild
+
+    if not pg.enabled():
+        return 0
+    if live:
+        # An erasure while the twin fills could bring an erased thread back into it.
+        print(THREADS_NOT_REBUILT_LIVE, file=sys.stderr)
+        return 1
+    with _timed(steps, "thread_projection") as step:
+        try:
+            rebuilt = await thread_rebuild.rebuild(ch)
+        except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
+            print(f"loom reconcile: thread projection rebuild failed: {e}", file=sys.stderr)
+            return 1
+        step.rows = rebuilt.rows or 0
+        print(f"  {rebuilt.line}")
     return 0
 
 
