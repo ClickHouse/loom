@@ -5838,6 +5838,13 @@ full stop covers it.
      and the rest stay, unserved, until the document is written again or erased. A
      rollback leaves the table, which N-1 ignores.
 
+302. **Linked runs on history and briefs come from N only** (`code.history`,
+     `code.review_brief`, no migration): N-1 answers `code.history` rows with no `runs`
+     and review briefs with no `runs` and no `run_rows` in the rationale section, which a
+     client reads as no linked run, whatever the links hold; the brief's verdict is the
+     same on both builds. Nothing is written, so a rollback leaves nothing behind and no
+     erasure is affected. The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

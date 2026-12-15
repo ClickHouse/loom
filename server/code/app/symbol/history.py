@@ -1,11 +1,14 @@
-"""code.history: the PRs and reviews that touched a symbol's definition."""
+"""code.history: the PRs and reviews that touched a symbol's definition, and the runs
+linked to each PR."""
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 
 from server.code.api.models_history import CodeHistoryInput, CodeHistoryOutput
+from server.code.app import run_links
 from server.code.app.common import (
     answer_args,
     new_trace_run_id,
@@ -14,10 +17,16 @@ from server.code.app.common import (
     resolve_code_identity,
     schedule_code_trace,
 )
+from server.code.app.repo_scope import namespace_repo_tag
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.app.symbol.resolve import _resolve_symbols
 from server.code.store.index import CodeRepo
 from server.core.errors import NotFoundError
+from server.identity.app.request_scope import request_narrowed
+from server.observability import degradations
+
+# Linked runs a PR row lists at most.
+RUNS_PER_PR = 5
 
 
 async def _history_reviews(
@@ -38,6 +47,27 @@ async def _history_reviews(
         return await reviews_for(
             repo, org, ns, [int(r["pr_number"]) for r in rows], paths, per_pr=per_pr
         )
+
+
+async def _linked_runs(org: str, ns: str, rows: list[dict[str, Any]]) -> dict[int, list[Any]]:
+    """The runs linked to each row's PR that the caller reads, by PR number, in the summary
+    form: one link read and one run read for the page, no checks or decisions. None for a
+    narrowed token, whose scope run goals are not filtered by, or a namespace with no
+    repository; a failed read leaves every row without runs (`runs_unread`)."""
+    if not rows or request_narrowed():
+        return {}
+    prs = [int(r["pr_number"]) for r in rows]
+    repo_id = namespace_repo_tag(org, ns).removeprefix("repo:")
+    with code_span("history.runs", seeds=len(prs)) as sp:
+        try:
+            views = await run_links.linked_runs(
+                org, repo_id, prs=prs, per_pr=RUNS_PER_PR, most=RUNS_PER_PR * len(prs)
+            )
+        except Exception as e:  # noqa: BLE001 — the history serves without its runs
+            degradations.partial("code.history", "runs_unread", e)
+            return {}
+        span_attrs(sp, results=sum(len(v) for v in views.by_pr.values()))
+    return views.by_pr
 
 
 def _review_fields(
@@ -73,6 +103,9 @@ async def handle_code_history(input: CodeHistoryInput) -> CodeHistoryOutput:
             )
             span_attrs(sp, results=len(section.get("prs") or []))
         prs = list(section.get("prs") or [])
+        runs = await _linked_runs(org, ns, prs)
+        for r in prs:
+            r["runs"] = runs.get(int(r["pr_number"]), [])
         pr_paths = sorted({str(f) for r in prs for f in (r.get("files") or [])})
         trace_run_id = new_trace_run_id()
         schedule_code_trace(
@@ -128,7 +161,10 @@ async def handle_code_history(input: CodeHistoryInput) -> CodeHistoryOutput:
             org, ns, paths=paths, limit=input.limit, offset=input.offset
         )
         span_attrs(sp, results=len(rows))
-    reviews = await _history_reviews(repo, org, ns, rows, paths, input.reviews_per_pr)
+    reviews, runs = await asyncio.gather(
+        _history_reviews(repo, org, ns, rows, paths, input.reviews_per_pr),
+        _linked_runs(org, ns, rows),
+    )
     trace_run_id = new_trace_run_id()
     schedule_code_trace(
         org=org,
@@ -169,6 +205,7 @@ async def handle_code_history(input: CodeHistoryInput) -> CodeHistoryOutput:
                 "labels": [str(x) for x in (r.get("labels") or [])],
                 "body_excerpt": str(r.get("body_excerpt") or "")[:500],
                 **_review_fields(reviews, int(r["pr_number"])),
+                "runs": runs.get(int(r["pr_number"]), []),
             }
             for r in rows
         ],

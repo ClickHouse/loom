@@ -2345,6 +2345,66 @@ export interface CodeReviewBriefInput {
   order?: "stored" | "reading";
 }
 
+export interface LinkedRun {
+  run_id: string;
+  namespace: string;
+  pr_number?: number;
+  agent?: string;
+  client?: string;
+  started_by?: string;
+  started_at?: string;
+  outcome?: string;
+  presence_only?: boolean;
+  link_source?: string;
+  goal?: string | null;
+  summary?: RunSummary | null;
+  requirements?: LinkedRequirement[] | null;
+  checks?: CheckSummaryView[] | null;
+  decisions?: DecisionRow[] | null;
+}
+
+export interface RunSummary {
+  done?: string;
+  dropped?: string[];
+}
+
+export interface LinkedRequirement {
+  id: string;
+  covered: boolean;
+  text?: string | null;
+}
+
+export interface CheckSummaryView {
+  name: string;
+  latest: string;
+  streak: number;
+  failures?: number | null;
+  last_ran_at?: string | null;
+  requirements?: string[] | null;
+}
+
+export interface DecisionRow {
+  memory_key: string;
+  namespace?: string;
+  category?: string;
+  scenario?: string;
+  reasoning?: string;
+  outcome?: string;
+  alternatives?: string[];
+  confidence?: number | null;
+  decision_maker?: string;
+  run_id?: string;
+  realized_outcome?: string;
+  success?: boolean | null;
+  made_at?: string;
+  stage?: "decided" | "proposed";
+  similarity?: number;
+  answered_via?: string;
+  addressed_to?: string;
+  question_id?: string;
+  record_id?: string;
+}
+
 export interface CodeReviewBriefOutput {
   verdict?: "" | "gaps" | "no_source_change" | "nothing_to_check" | "covered_no_gaps" | "unsettled";
   verdict_causes?: string[];
@@ -2369,6 +2429,7 @@ export interface CodeReviewBriefOutput {
   sections?: Record<string, Record<string, unknown>>;
   trace_run_id?: string;
   order?: "stored" | "reading";
+  runs?: LinkedRun[];
 }
 
 export interface CodeScipIngestInput {
@@ -4187,28 +4248,6 @@ export interface DecisionChainInput {
   memory_key: string;
   direction?: "upstream" | "downstream" | "both";
   max_hops?: number;
-}
-
-export interface DecisionRow {
-  memory_key: string;
-  namespace?: string;
-  category?: string;
-  scenario?: string;
-  reasoning?: string;
-  outcome?: string;
-  alternatives?: string[];
-  confidence?: number | null;
-  decision_maker?: string;
-  run_id?: string;
-  realized_outcome?: string;
-  success?: boolean | null;
-  made_at?: string;
-  stage?: "decided" | "proposed";
-  similarity?: number;
-  answered_via?: string;
-  addressed_to?: string;
-  question_id?: string;
-  record_id?: string;
 }
 
 export interface ChainNodeRow {
@@ -16159,15 +16198,6 @@ export interface ActiveRun {
   pr_numbers?: number[] | null;
 }
 
-export interface CheckSummaryView {
-  name: string;
-  latest: string;
-  streak: number;
-  failures?: number | null;
-  last_ran_at?: string | null;
-  requirements?: string[] | null;
-}
-
 export interface RunActiveOutput {
   runs?: ActiveRun[];
   truncated?: boolean;
@@ -16327,11 +16357,6 @@ export interface RunReflection {
   confidence?: number;
   evidence?: string[];
   expires_in_days?: number;
-}
-
-export interface RunSummary {
-  done?: string;
-  dropped?: string[];
 }
 
 export interface CheckIn {
@@ -19532,7 +19557,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.files", group: "code", method: "files", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "code.first_build", group: "code", method: "firstBuild", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2500, audit: false, readOnly: true },
   { name: "code.grep", group: "code", method: "grep", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 600, audit: false, readOnly: true },
-  { name: "code.history", group: "code", method: "history", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true },
+  { name: "code.history", group: "code", method: "history", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "code.hook_events", group: "code", method: "hookEvents", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "code.impact", group: "code", method: "impact", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "code.index_errors", group: "code", method: "indexErrors", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },

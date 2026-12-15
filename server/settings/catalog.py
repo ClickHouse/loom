@@ -7261,7 +7261,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # real calls through handle_code_grep in process, caches warm and cold (the
     # replica-restart worst case). `message` also ranks templates in Python.
     "code.grep": 600,
-    "code.history": 300,
+    # the ledger read beside the review read, then one link read and one run read for the
+    # page's PRs (at most 50)
+    "code.history": 400,
     # <= 200 events checked in memory + the hook-events insert wait
     "code.hook_events": 300,
     # Two edge hops + test map + PR co-change.

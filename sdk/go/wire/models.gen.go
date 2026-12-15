@@ -3069,6 +3069,7 @@ type CodeReviewBriefOutput struct {
 	Sections       *map[string]map[string]json.RawMessage `json:"sections,omitempty"`
 	TraceRunID     *string                                `json:"trace_run_id,omitempty"`
 	Order          *string                                `json:"order,omitempty"`
+	Runs           *[]LinkedRun                           `json:"runs,omitempty"`
 }
 
 // CodeScipIngestInput is the request to code.scip_ingest.
@@ -10568,6 +10569,32 @@ type LinkWarningOut struct {
 	Declared string  `json:"declared"`
 	Detail   *string `json:"detail,omitempty"`
 	Message  string  `json:"message"`
+}
+
+// LinkedRequirement is a model used by Loom operations.
+type LinkedRequirement struct {
+	ID      string           `json:"id"`
+	Covered bool             `json:"covered"`
+	Text    Optional[string] `json:"text,omitempty"`
+}
+
+// LinkedRun is a model used by Loom operations.
+type LinkedRun struct {
+	RunID        string                        `json:"run_id"`
+	Namespace    string                        `json:"namespace"`
+	PrNumber     *int64                        `json:"pr_number,omitempty"`
+	Agent        *string                       `json:"agent,omitempty"`
+	Client       *string                       `json:"client,omitempty"`
+	StartedBy    *string                       `json:"started_by,omitempty"`
+	StartedAt    *string                       `json:"started_at,omitempty"`
+	Outcome      *string                       `json:"outcome,omitempty"`
+	PresenceOnly *bool                         `json:"presence_only,omitempty"`
+	LinkSource   *string                       `json:"link_source,omitempty"`
+	Goal         Optional[string]              `json:"goal,omitempty"`
+	Summary      Optional[RunSummary]          `json:"summary,omitempty"`
+	Requirements Optional[[]LinkedRequirement] `json:"requirements,omitempty"`
+	Checks       Optional[[]CheckSummaryView]  `json:"checks,omitempty"`
+	Decisions    Optional[[]DecisionRow]       `json:"decisions,omitempty"`
 }
 
 // LiveSearchHit is a model used by Loom operations.
