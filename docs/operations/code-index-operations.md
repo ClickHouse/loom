@@ -2255,12 +2255,18 @@ and retires the Go files the branch deleted since the batch's commit; until then
 the batch's watermark as it is. In such a full run a module this host cannot build, such
 as one whose private dependency only the uploading producer can fetch, has every file with
 compiler rows marked stale until its next batch applies. A native pass and a batch of its
-tier never write the entry's compiler rows at once in the process that runs the workers:
-from its first apply, or from before its first read of the marks when it applies nothing,
-to the end of its run the pass holds them, so a batch waits for a later `code_scip_apply`
-pass, and while a batch applies and moves the watermark the pass's first apply waits for
-it. A pass that takes them after a batch moved the watermark gives its run up and moves
-nothing. A batch applies while the pass builds, before its first apply; a Go pass of more
+tier never write the entry's compiler rows at once, on one host or on two: from its first
+apply, or from before its first read of the marks when it applies nothing, to the end of
+its run the pass holds them, through the lease `scip_rows:<watermark>:<org>/<namespace>`
+(a key of `loom._migration_lock`, or a `loom.leases` row under the Postgres authority), so
+a batch waits for a later `code_scip_apply` pass (`batches_held` in its outcome), and while
+a batch holds the lease to apply and move the watermark the pass's first apply waits for
+it. A worker's pass and `loom code scip-full` hold it alike. While the lease store does not
+answer, a batch stays pending and a pass fails the entry. A pass that takes them after a
+batch moved the watermark gives its run up and moves nothing. During a rolling upgrade the
+previous build takes no such lease, so its passes and batches can still overlap with this
+build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 346). A batch
+applies while the pass builds, before its first apply; a Go pass of more
 than one run (a retry from an older base and the window) holds them through its later
 runs' builds. A batch that publishes while a native pass builds keeps the watermark, so
 the next native pass runs every module again, and uploads that land more often than a full

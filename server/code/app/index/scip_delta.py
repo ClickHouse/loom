@@ -778,7 +778,8 @@ async def _settle_held_edges(
 
 
 async def _publish(repo: Any, table: str, rows: list[dict[str, Any]]) -> None:
-    """Insert index rows, unless the entry lease of the pass was lost."""
+    """Insert index rows, unless the writer lost its entry lease or its tier's rows lease
+    (`check_held`)."""
     check_held()
     await repo.insert_rows(table, rows)
 

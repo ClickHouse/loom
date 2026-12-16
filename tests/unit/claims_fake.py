@@ -1,10 +1,11 @@
 """Deployment-wide claims and leases held in process memory, for tests whose
 ClickHouse fake has no lock table: `memory_claims(monkeypatch)` for claims
 (`server.core.leases.holding`), `held_leases(monkeypatch)` for `server.core.leases.take`,
-`keys_one_by_one(monkeypatch)` to send a fence's waves to a stubbed `take`, and
-`fake_key_locks(monkeypatch)` for the memory keys' write locks. `FakeLockTable` plays the
-lock table itself, and `ClockedLockTable` with `use_fence_clock(monkeypatch)` plays it on a
-fake clock, for the memory refusal fences' waits. `lease_rows(monkeypatch)` puts the
+`keys_one_by_one(monkeypatch)` to send a fence's waves to a stubbed `take`,
+`fake_key_locks(monkeypatch)` for the memory keys' write locks, and `MemoryLeases` for a
+compiler tier's rows leases. `FakeLockTable` plays the lock table itself, and
+`ClockedLockTable` with `use_fence_clock(monkeypatch)` plays it on a fake clock, for the
+memory refusal fences' waits. `lease_rows(monkeypatch)` puts the
 process in Postgres mode with `FakeLeaseRows` playing `loom.leases`."""
 
 from __future__ import annotations
@@ -87,6 +88,34 @@ class HeldLease:
             yield self
         finally:
             await self.release()
+
+
+class MemoryLeases:
+    """Leases held in process memory, one holder of a name at a time: `take_rows` plays
+    `entry_lock._take_rows`, refusing a held name with `EntryLockHeld`."""
+
+    def __init__(self) -> None:
+        self.held: dict[str, HeldLease] = {}
+
+    async def take_rows(self, key: tuple[str, str, str]) -> HeldLease:
+        from server.code.app.index import entry_lock
+
+        name = entry_lock.rows_lease_name(*key)
+        if name in self.held:
+            raise entry_lock.EntryLockHeld(key[1], key[2], name)
+        self.held[name] = _MemoryLease(self, name)
+        return self.held[name]
+
+
+class _MemoryLease(HeldLease):
+    def __init__(self, leases_: MemoryLeases, name: str) -> None:
+        super().__init__(name)
+        self._leases = leases_
+
+    async def release(self) -> None:
+        await super().release()
+        if self._leases.held.get(self.name) is self:
+            del self._leases.held[self.name]
 
 
 def held_leases(monkeypatch: Any) -> list[HeldLease]:

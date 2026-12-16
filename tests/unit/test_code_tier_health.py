@@ -898,14 +898,14 @@ class _FullArgs:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["harness", "disk", "error", "lease_lost", "ok"])
+@pytest.mark.parametrize("outcome", ["harness", "disk", "error", "lease_lost", "superseded", "ok"])
 async def test_scip_full_records_the_full_run(
     outcome: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
     from server.cli import code_scip
     from server.code.app.index import compiler_tier, scip_full
     from server.code.app.index.disk_reserve import DiskReserveReached
-    from server.code.app.index.entry_lock import EntryLockLost
+    from server.code.app.index.entry_lock import BuildSuperseded, EntryLockLost
 
     for d in ("checkout", "repo.git"):
         (tmp_path / d).mkdir()
@@ -925,6 +925,7 @@ async def test_scip_full_records_the_full_run(
         ),
         "error": recorder.ToolOutputError("git submodule failed: Could not resolve host: h"),
         "lease_lost": EntryLockLost("entry lease lost"),
+        "superseded": BuildSuperseded("scip_commit moved while the pass built"),
     }.get(outcome)
 
     async def full_index(*_: Any, **__: Any) -> Any:
@@ -942,14 +943,15 @@ async def test_scip_full_records_the_full_run(
                 await code_scip._scip_full_locked(_FullArgs(), "o", "ns", _Cfg())
         else:
             code = await code_scip._scip_full_locked(_FullArgs(), "o", "ns", _Cfg())
-            assert code == (0 if outcome == "ok" else 1)
+            assert code == (0 if outcome in ("ok", "superseded") else 1)
     if outcome == "disk":
         assert "stopped: 4.0 GiB free at /cache" in capsys.readouterr().err
         assert notes["stopped"] == "disk"
     health = tier_health.parse("clang_full", repo.state["tier_health:clang_full"])
     assert health is not None
-    if outcome == "lease_lost":
+    if outcome in ("lease_lost", "superseded"):
         assert repo.state["tier_health:clang_full"] == FAILING_FULL  # no write
+        assert outcome == "lease_lost" or notes["skipped"] == "superseded"
     elif outcome == "ok":
         assert not health.failing
     else:

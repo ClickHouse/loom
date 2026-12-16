@@ -231,7 +231,7 @@ async def test_a_module_failure_clear_leaves_a_batch_that_published_since_the_re
 
     state = _State(**{go_w.WATERMARK: "a" * 40})
     cfg = _Cfg(namespace="n", scip_producer="go")
-    with el.tier_rows(go_w.WATERMARK, cfg.org, cfg.namespace):
+    async with el.tier_rows(go_w.WATERMARK, cfg.org, cfg.namespace):
         read = await shared.read_watermark(state, cfg, go_w.WATERMARK)
         if published:
             state.publish(go_w.WATERMARK, "c" * 40)

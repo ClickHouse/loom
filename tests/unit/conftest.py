@@ -1473,6 +1473,22 @@ def _owed_dependents_claimed_in_memory() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _tier_rows_in_memory(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A native pass's claim and an uploaded batch take their tier's rows lease of the
+    entry (`entry_lock._take_rows`). The unit fakes have no lease table, so it is held in
+    process memory, one holder at a time, unless a test is marked `rows_lease`. No
+    `monkeypatch`, as above."""
+    from server.code.app.index import entry_lock
+    from tests.unit.claims_fake import MemoryLeases
+
+    before = entry_lock._take_rows
+    if not request.node.get_closest_marker("rows_lease"):
+        entry_lock._take_rows = MemoryLeases().take_rows  # type: ignore[assignment]
+    yield
+    entry_lock._take_rows = before  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_parent_revoked_in_the_store() -> Iterator[None]:
     """A mint reads the parent's revocations from ClickHouse; unit fakes have no
     such table. test_delegation.py drives the real read. No `monkeypatch`, as above."""

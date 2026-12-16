@@ -38,12 +38,19 @@ take `code_tier:<tier>:<org>/<namespace>`, the PR history pass
 `code_pr_history:<org>/<namespace>`, and the ingest pass the lease `code.refresh` takes,
 `code_refresh:<org>/<namespace>`.
 
-A tier's native pass and an uploaded batch of the tier in one process never write the
-entry's compiler rows at once: the pass claims them from its first apply, or its first
-read of the marks when it applies nothing, to the end of its run (`tier_rows`), the batch
-from its apply through its move (`batch_held`). A pass whose claim finds the watermark
-moved since it read it, by a batch that published while it built, applies, marks and
-moves nothing (`BuildSuperseded`).
+A tier's native pass and an uploaded batch of the tier never write the entry's compiler
+rows at once, in one process or on two hosts: each holds the lease
+`scip_rows:<watermark>:<org>/<namespace>` while it writes them, every take a holder of
+its own. The pass takes it at its first apply, or its first read of the marks when it
+applies nothing, waiting while a batch holds it, and holds it to the end of its run
+(`tier_rows`); the batch takes it without waiting, from its apply through its move, and
+stays pending while a pass holds it (`batch_held`). Neither takes the entry's own lease,
+which the `entry-lock` wrapper holds while its upload's batch applies, nor a pass's
+`code_tier:` lease. The rows lease expires and renews as the entry's does; a write in the
+pass's block checks it beside the entry lease the pass holds (`check_held`), and a lost
+one cancels the block. A pass whose claim finds the watermark moved since it read it, by
+a batch that published while it built, applies, marks and moves nothing
+(`BuildSuperseded`).
 
 `python -m server.cli code scip-lock-path --org ORG --namespace NS` prints the
 file's path.
@@ -73,8 +80,8 @@ if TYPE_CHECKING:
 _MIN_LEASE_TTL_S = 180.0  # not a setting: the lease takeover protocol between replicas
 # The environment variable the `entry-lock` wrapper hands its command the holder in.
 HOLDER_ENV = "LOOM_ENTRY_LEASE_HOLDER"
-# How often a waiting pass retries the host's lock file, or its tier's rows a batch holds
-# (`claim_tier_rows`).
+# How often a waiting pass retries the host's lock file, or the rows lease of its tier a
+# batch holds (`claim_tier_rows`).
 _POLL_S = 1.0
 
 
@@ -89,7 +96,8 @@ def entry_lease_ttl_s() -> float:
 
 
 class EntryLockHeld(Exception):
-    """Another pass holds this entry's lock (non-blocking mode only)."""
+    """Another pass holds this entry's lock (non-blocking mode only), or another holder
+    the rows lease of one of its tiers (`batch_held`)."""
 
     def __init__(self, org: str, namespace: str, path: Path | str) -> None:
         super().__init__(f"{org}/{namespace}: entry lock held ({path})")
@@ -123,10 +131,13 @@ def current_holder() -> str:
 
 def check_held() -> None:
     """Raise `EntryLockLost` when the entry lease of the enclosing fenced block
-    (`entry_lock`, `pass_lease`, `fenced`) was lost. No store call; outside a block,
-    nothing."""
+    (`entry_lock`, `pass_lease`, `fenced`) was lost, or the rows lease the native pass the
+    current task runs claimed (`claim_tier_rows`). No store call; outside both, nothing."""
     if lease_lost():
         raise EntryLockLost("entry lease lost")
+    claim = _claim.get()
+    if claim is not None and claim.lease is not None and not claim.lease.held:
+        raise EntryLockLost(f"rows lease {claim.lease.name} lost")
 
 
 def _part(name: str) -> str:
@@ -141,6 +152,12 @@ def entry_lock_path(org: str, namespace: str) -> Path:
 
 def entry_lease_name(org: str, namespace: str) -> str:
     return f"scip_entry:{_part(org)}/{_part(namespace)}"
+
+
+def rows_lease_name(watermark: str, org: str, namespace: str) -> str:
+    """The lease a native pass and an uploaded batch hold while they write the entry's
+    compiler rows of the tier whose watermark is `watermark` (`tier_rows`, `batch_held`)."""
+    return f"scip_rows:{watermark}:{_part(org)}/{_part(namespace)}"
 
 
 async def _acquire(path: Path, *, wait: bool) -> int | None:
@@ -231,15 +248,23 @@ def entry_fenced(org: str, namespace: str) -> contextlib.AbstractContextManager[
 
 
 @contextlib.asynccontextmanager
+async def _renewed(lease: leases.Lease) -> AsyncIterator[None]:
+    """Hold `lease` renewed for the block, released after; once it is lost the block is
+    cancelled and `EntryLockLost` raised."""
+    try:
+        async with lease.renewed():
+            yield
+    except leases.LeaseLost as e:
+        raise EntryLockLost(f"lease {lease.name} lost") from e
+
+
+@contextlib.asynccontextmanager
 async def _holding(lease: leases.Lease) -> AsyncIterator[None]:
     """Hold `lease` renewed and fenced for the block, released after; `EntryLockLost` once
     it is lost."""
-    try:
-        async with lease.renewed():
-            with fenced(lease):
-                yield
-    except leases.LeaseLost as e:
-        raise EntryLockLost(f"entry lease {lease.name} lost") from e
+    async with _renewed(lease):
+        with fenced(lease):
+            yield
 
 
 @contextlib.asynccontextmanager
@@ -253,11 +278,6 @@ async def pass_lease(kind: str, org: str, namespace: str) -> AsyncIterator[None]
         yield
 
 
-# The (watermark key, org, namespace) whose compiler rows a pass or an uploaded batch of
-# this process writes now (`tier_rows`, `batch_held`).
-_writing: set[tuple[str, str, str]] = set()
-
-
 class BuildSuperseded(Exception):
     """A native pass's claim, at its first apply or its first read of the marks, found its
     tier's watermark moved past the row the pass built from (`claim_tier_rows`): the row
@@ -267,14 +287,16 @@ class BuildSuperseded(Exception):
 
 
 class _RowsClaim:
-    """A pass's claim on its tier's compiler rows of one entry, taken at its first apply,
-    or its first read of the marks when it applies nothing (`claim_tier_rows`), and the
-    version of the watermark's row the pass built from (`built_from`), None until it read
-    it."""
+    """A pass's claim on its tier's compiler rows of one entry: the rows lease it takes at
+    its first apply, or its first read of the marks when it applies nothing
+    (`claim_tier_rows`), None until then, held renewed by `held` to the end of its run, and
+    the version of the watermark's row the pass built from (`built_from`), None until it
+    read it."""
 
     def __init__(self, key: tuple[str, str, str]) -> None:
         self.key = key
-        self.taken = False
+        self.lease: leases.Lease | None = None
+        self.held = contextlib.AsyncExitStack()
         self.version: int | None = None
 
 
@@ -285,24 +307,29 @@ _claim: contextvars.ContextVar[_RowsClaim | None] = contextvars.ContextVar(
 )
 
 
-@contextlib.contextmanager
-def tier_rows(watermark: str, org: str, namespace: str) -> Iterator[None]:
+@contextlib.asynccontextmanager
+async def tier_rows(watermark: str, org: str, namespace: str) -> AsyncIterator[None]:
     """Run a native pass of the tier whose watermark is `watermark` on the entry
     (`run_tier`): its first apply, or its first read of the marks when it applies nothing,
-    claims the tier's compiler rows of the entry in this process, waiting while an
-    uploaded batch of the tier holds them (`claim_tier_rows`), and the claim holds until
-    the block ends, after the pass's move. So no batch applies or moves between the pass's
-    apply and its move, and the pass applies nothing between a batch's apply and its move
-    (`batch_held`). While the pass builds, before its claim, it holds nothing and batches
-    apply."""
+    claims the tier's compiler rows of the entry, taking their lease (`rows_lease_name`)
+    once no uploaded batch of the tier, of any process, holds it (`claim_tier_rows`), and
+    the claim holds, renewed, until the block ends, after the pass's move. So no batch
+    applies or moves between the pass's apply and its move, and the pass applies nothing
+    between a batch's apply and its move (`batch_held`). While the pass builds, before its
+    claim, it holds nothing and batches apply. The block's code-store writes check the
+    claim's lease before each attempt, beside the entry lease the pass holds, if any
+    (`check_held`); once it is lost the block is cancelled and `EntryLockLost` raised."""
     claim = _RowsClaim((watermark, org, namespace))
     token = _claim.set(claim)
+    # a pass that holds no entry lease (ClickHouse-only) is fenced by its claim alone
+    fence = write_fence.set(check_held) if write_fence.get() is None else None
     try:
-        yield
+        async with claim.held:
+            yield
     finally:
+        if fence is not None:
+            write_fence.reset(fence)
         _claim.reset(token)
-        if claim.taken:
-            _writing.discard(claim.key)
 
 
 def built_from(watermark: str, org: str, namespace: str, version: int) -> None:
@@ -325,45 +352,58 @@ def built_version(org: str, namespace: str) -> int | None:
 
 async def claim_tier_rows(repo: CodeRepo, org: str, namespace: str) -> None:
     """Take the claim of the native pass the current task runs on the entry, at its first
-    apply, or before its first read of the marks when it applies nothing: wait while a
-    batch of the tier holds the entry's rows, the pass stopping at its deadline
-    (`pass_context.check_stop`). Then read the watermark's row again: one past the row the
-    pass built from (`built_from`) was written by a batch that published while the pass
-    built, whose rows and marks the pass's older ones would replace while the batch's
-    watermark stays, so the pass applies, marks and moves nothing (`BuildSuperseded`).
-    Nothing outside a pass (`tier_rows`), for another entry, or once taken."""
+    apply, or before its first read of the marks when it applies nothing: the tier's rows
+    lease, waited for while a batch of the tier holds it, the pass stopping at its deadline
+    (`pass_context.check_stop`), and held to the end of the run (`tier_rows`). Then read
+    the watermark's row again: one past the row the pass built from (`built_from`) was
+    written by a batch that published while the pass built, whose rows and marks the
+    pass's older ones would replace while the batch's watermark stays, so the pass
+    applies, marks and moves nothing (`BuildSuperseded`). `EntryLockUnavailable` when the
+    lease store does not answer. Nothing outside a pass (`tier_rows`), for another entry,
+    or once taken."""
     claim = _claim.get()
-    if claim is None or claim.taken or claim.key[1:] != (org, namespace):
+    if claim is None or claim.lease is not None or claim.key[1:] != (org, namespace):
         return
-    await _batches_done(claim)
-    _writing.add(claim.key)
-    claim.taken = True
+    lease = await _wait_for_rows(claim)
+    await claim.held.enter_async_context(_renewed(lease))
+    claim.lease = lease
     await _unmoved(repo, claim)
 
 
 async def check_unmoved(repo: CodeRepo, org: str, namespace: str) -> None:
     """Read the watermark's row again as the claim does (`claim_tier_rows`), after a batch
-    of the tier that holds the entry's rows is done, without taking the claim: for a pass
-    that resets its watermark before it builds (the Go tier's module failure), which lets
-    batches apply while it builds. `BuildSuperseded` when a batch moved it since the pass
-    read it. The reset lands one version past that row (`built_version`), so a batch
-    that publishes after this read keeps its row too, and the claim finds it. Nothing
-    outside a pass (`tier_rows`), for another entry, or once the claim is taken."""
+    of the tier that holds the entry's rows is done, holding their lease for the read only,
+    without taking the claim: for a pass that resets its watermark before it builds (the
+    Go tier's module failure), which lets batches apply while it builds. `BuildSuperseded`
+    when a batch moved it since the pass read it. The reset lands one version past that
+    row (`built_version`), so a batch that publishes after this read keeps its row too, and
+    the claim finds it. Nothing outside a pass (`tier_rows`), for another entry, or once
+    the claim is taken."""
     claim = _claim.get()
-    if claim is None or claim.taken or claim.key[1:] != (org, namespace):
+    if claim is None or claim.lease is not None or claim.key[1:] != (org, namespace):
         return
-    await _batches_done(claim)
-    await _unmoved(repo, claim)
+    async with _renewed(await _wait_for_rows(claim)):
+        await _unmoved(repo, claim)
 
 
-async def _batches_done(claim: _RowsClaim) -> None:
-    """Wait while a batch of this process holds the claim's rows (`batch_held`), the pass
-    stopping at its deadline (`pass_context.check_stop`)."""
+async def _wait_for_rows(claim: _RowsClaim) -> leases.Lease:
+    """The claim's rows lease, taken once no batch holds it (`batch_held`), the pass
+    stopping at its deadline (`pass_context.check_stop`) while it waits."""
     from server.workers import pass_context
 
-    while claim.key in _writing:
+    while True:
+        with contextlib.suppress(EntryLockHeld):
+            return await _take_rows(claim.key)
         pass_context.check_stop()
         await asyncio.sleep(_POLL_S)
+
+
+async def _take_rows(key: tuple[str, str, str]) -> leases.Lease:
+    """The rows lease of `key` (watermark, org, namespace), taken without waiting, for a
+    holder of its own, so a second take in this process is refused as another process's
+    is: `EntryLockHeld` while any other holder keeps it, `EntryLockUnavailable` when the
+    lease store does not answer."""
+    return await _take_lease(key[1], key[2], wait=False, name=rows_lease_name(*key))
 
 
 async def _unmoved(repo: CodeRepo, claim: _RowsClaim) -> None:
@@ -382,23 +422,20 @@ async def _unmoved(repo: CodeRepo, claim: _RowsClaim) -> None:
         )
 
 
-@contextlib.contextmanager
-def batch_held(tier: str, org: str, namespace: str) -> Iterator[None]:
-    """Hold the entry's compiler rows of `tier` in this process for an uploaded batch, from
-    its apply through its watermark's move (`scip_apply`), so no native pass of the tier
-    applies in between and leaves its older rows under the batch's watermark
-    (`tier_rows`). `EntryLockHeld` at once while a native pass holds them. A pass or a
-    batch of another process is not kept apart."""
+@contextlib.asynccontextmanager
+async def batch_held(tier: str, org: str, namespace: str) -> AsyncIterator[None]:
+    """Hold the entry's compiler rows of `tier` for an uploaded batch, from its apply
+    through its watermark's move (`scip_apply`): their lease (`rows_lease_name`), taken
+    without waiting, renewed and fencing the block's writes, so no native pass of the
+    tier, of any process, applies in between and leaves its older rows under the batch's
+    watermark (`tier_rows`). `EntryLockHeld` at once while a native pass holds them,
+    `EntryLockUnavailable` when the lease store does not answer, and `EntryLockLost` once
+    the lease is lost, the block cancelled."""
     from server.code.domain.index.compiler_tiers import watermark_key_for
 
-    key = (watermark_key_for(tier), org, namespace)
-    if key in _writing:
-        raise EntryLockHeld(org, namespace, f"{key[0]} rows written by a pass of this process")
-    _writing.add(key)
-    try:
+    lease = await _take_rows((watermark_key_for(tier), org, namespace))
+    async with _holding(lease):
         yield
-    finally:
-        _writing.discard(key)
 
 
 @contextlib.asynccontextmanager

@@ -233,9 +233,9 @@ async def _run_entry[R: TierResult](
     skips = len(result.skipped)
     try:
         # Its first apply, or its first read of the marks when it applies nothing,
-        # claims the tier's compiler rows of the entry, in this process, until the run
+        # claims the tier's compiler rows of the entry, across processes, until the run
         # ends, before the gc (`tier_rows`), and so does the reset of its watermark.
-        with tier_rows(watermark, cfg.org, cfg.namespace):
+        async with tier_rows(watermark, cfg.org, cfg.namespace):
             try:
                 # False: leave the record
                 ran: bool | None = await run_repo(repo, cfg, result) is not False

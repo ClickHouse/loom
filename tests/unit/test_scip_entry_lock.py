@@ -190,6 +190,34 @@ async def test_scip_full_holds_the_lock_for_the_whole_entry() -> None:
 
 
 @pytest.mark.asyncio
+async def test_scip_full_claims_the_c_tiers_rows_from_its_apply_to_its_end() -> None:
+    """`loom code scip-full` runs under the C++ tier's claim, as the worker's pass does: its
+    apply takes the rows, a C++ batch of the entry is held from there, and the rows are
+    free once the command ends."""
+    from server.cli import code_scip
+    from server.code.app.index import entry_lock as el
+
+    async def locked(args, org, ns, cfg):
+        async with el.batch_held("clang", org, ns):  # the run builds: a batch applies
+            pass
+        await el.claim_tier_rows(AsyncMock(), org, ns)  # its apply
+        with pytest.raises(EntryLockHeld):
+            async with el.batch_held("clang", org, ns):
+                pass
+        return 0
+
+    args = argparse.Namespace(org="acme", namespace="code-web")
+    with (
+        patch("server.core.ch.get_client", return_value=AsyncMock()),
+        patch.object(code_scip, "_repo_cfg", return_value=_Cfg("code-web")),
+        patch.object(code_scip, "_scip_full_locked", locked),
+    ):
+        assert await code_scip._scip_full(args) == 0
+    async with el.batch_held("clang", "acme", "code-web"):
+        pass
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("producer", "extra"),
     [("go", ()), ("typescript", ()), ("python", ("typescript",))],
@@ -703,18 +731,18 @@ async def test_a_pass_claims_its_tiers_rows_at_its_first_apply_until_its_run_end
     entry or a second apply of its own claims nothing more."""
     from server.code.app.index import entry_lock as el
 
-    with el.tier_rows("scip_commit_go", "o", "n"):
-        with el.batch_held("go", "o", "n"):  # the pass builds
+    async with el.tier_rows("scip_commit_go", "o", "n"):
+        async with el.batch_held("go", "o", "n"):  # the pass builds
             pass
         await el.claim_tier_rows(AsyncMock(), "o", "other")
         await el.claim_tier_rows(AsyncMock(), "o", "n")  # its first apply
         await el.claim_tier_rows(AsyncMock(), "o", "n")
         with pytest.raises(EntryLockHeld):
-            with el.batch_held("go", "o", "n"):
+            async with el.batch_held("go", "o", "n"):
                 pass
-        with el.batch_held("go", "o", "other"), el.batch_held("typescript", "o", "n"):
+        async with el.batch_held("go", "o", "other"), el.batch_held("typescript", "o", "n"):
             pass
-    with el.batch_held("go", "o", "n"):
+    async with el.batch_held("go", "o", "n"):
         pass
 
 
@@ -725,13 +753,13 @@ async def test_a_pass_s_first_apply_waits_while_a_batch_of_its_tier_holds_the_ro
     from server.code.app.index import entry_lock as el
 
     monkeypatch.setattr(el, "_POLL_S", 0.01)
-    with el.tier_rows("scip_commit_ts", "o", "n"):
-        with el.batch_held("typescript", "o", "n"):
+    async with el.tier_rows("scip_commit_ts", "o", "n"):
+        async with el.batch_held("typescript", "o", "n"):
             apply = asyncio.ensure_future(el.claim_tier_rows(AsyncMock(), "o", "n"))
             assert await _blocked(asyncio.shield(apply))
         await asyncio.wait_for(apply, timeout=1)
         with pytest.raises(EntryLockHeld):
-            with el.batch_held("typescript", "o", "n"):
+            async with el.batch_held("typescript", "o", "n"):
                 pass
 
 
@@ -744,10 +772,10 @@ async def test_a_pass_waiting_for_a_batch_stops_at_its_deadline(
 
     monkeypatch.setattr(el, "_POLL_S", 0.01)
     monkeypatch.setattr(pass_context, "stop_requested", lambda: True)
-    with el.tier_rows("scip_commit_py", "o", "n"), el.batch_held("python", "o", "n"):
+    async with el.tier_rows("scip_commit_py", "o", "n"), el.batch_held("python", "o", "n"):
         with pytest.raises(pass_context.PassStopped):
             await el.claim_tier_rows(AsyncMock(), "o", "n")
-    with el.batch_held("python", "o", "n"):  # the pass never took the rows
+    async with el.batch_held("python", "o", "n"):  # the pass never took the rows
         pass
 
 
@@ -765,7 +793,7 @@ async def test_a_tier_pass_runs_each_entry_under_its_claim(
     async def run_repo(repo: Any, cfg: Any, result: Any) -> None:
         await el.claim_tier_rows(repo, cfg.org, cfg.namespace)
         try:
-            with el.batch_held("python", cfg.org, cfg.namespace):
+            async with el.batch_held("python", cfg.org, cfg.namespace):
                 held.append(False)
         except EntryLockHeld:
             held.append(True)
@@ -782,7 +810,7 @@ async def test_a_tier_pass_runs_each_entry_under_its_claim(
             "code_scip_py_delta", "python", "scip_commit_py", CodeScipPyDeltaResult(), run_repo
         )
     assert held == [True]
-    with el.batch_held("python", "o", "n"):
+    async with el.batch_held("python", "o", "n"):
         pass
 
 
@@ -800,16 +828,16 @@ async def test_a_pass_whose_watermark_a_batch_moved_while_it_built_applies_nothi
     repo = AsyncMock()
     repo.get_state_entry.return_value = {"value": "a" * 40, "version": 5}
     cfg = repo_config(org="o", namespace="n")
-    with el.tier_rows("scip_commit_ts", "o", "n"):
+    async with el.tier_rows("scip_commit_ts", "o", "n"):
         await compiler_tier.read_watermark(repo, cfg, "scip_commit_ts")
-        with el.batch_held("typescript", "o", "n"):  # the pass builds: a batch publishes
+        async with el.batch_held("typescript", "o", "n"):  # the pass builds: a batch publishes
             if moved:
                 repo.get_state_entry.return_value = {"value": "b" * 40, "version": 9}
         claim = el.claim_tier_rows(repo, "o", "n")
         with pytest.raises(el.BuildSuperseded) if moved else contextlib.nullcontext():
             await claim
         with pytest.raises(EntryLockHeld):
-            with el.batch_held("typescript", "o", "n"):
+            async with el.batch_held("typescript", "o", "n"):
                 pass
 
 
@@ -832,7 +860,7 @@ async def test_a_native_move_that_applied_nothing_claims_the_tier_first(
     repo = AsyncMock()
     repo.get_state_entry.return_value = {"value": "a" * 40, "version": 5}
     cfg = repo_config(org="o", namespace="n")
-    with el.tier_rows("scip_commit_ts", "o", "n"):
+    async with el.tier_rows("scip_commit_ts", "o", "n"):
         await compiler_tier.read_watermark(repo, cfg, "scip_commit_ts")
         if moved:  # a batch published while the pass read its window
             repo.get_state_entry.return_value = {"value": "b" * 40, "version": 9}
@@ -843,7 +871,7 @@ async def test_a_native_move_that_applied_nothing_claims_the_tier_first(
             await move
         assert (marked.await_count, repo.set_state.await_count) == ((0, 0) if moved else (1, 1))
         with pytest.raises(EntryLockHeld):
-            with el.batch_held("typescript", "o", "n"):
+            async with el.batch_held("typescript", "o", "n"):
                 pass
 
 
@@ -858,7 +886,7 @@ async def test_a_watermark_the_pass_wrote_itself_is_the_one_it_builds_from() -> 
     repo.get_state_entry.return_value = {"value": "a" * 40, "version": 5}
     repo.set_state.return_value = 7
     cfg = repo_config(org="o", namespace="n")
-    with el.tier_rows("scip_commit_go", "o", "n"):
+    async with el.tier_rows("scip_commit_go", "o", "n"):
         await compiler_tier.read_watermark(repo, cfg, "scip_commit_go")
         await scip_go_delta._clear_for_module_failure(repo, cfg, "a" * 40, [], 5)
         repo.get_state_entry.return_value = {"value": "", "version": 7}
@@ -894,3 +922,142 @@ async def test_a_tier_pass_whose_build_a_batch_superseded_skips_the_entry(
     assert result.errors == []
     record.assert_not_awaited()
     success.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# ... and so do they across processes: the tier's rows lease
+# ---------------------------------------------------------------------------
+
+_ROWS = "scip_rows:scip_commit_go:o/n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.rows_lease
+async def test_a_pass_waits_while_a_batch_of_another_process_holds_its_tiers_rows(
+    keeper, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A batch that applies on another host holds the tier's rows of the entry in the
+    lease store: a pass's first apply waits for it, and takes the rows, as a holder of its
+    own, once that batch moved its watermark and gave them up."""
+    from server.code.app.index import entry_lock as el
+
+    monkeypatch.setattr(el, "_POLL_S", 0.01)
+    keeper.seed(_ROWS, "apply-host:7:zz", ttl=180)
+    async with el.tier_rows("scip_commit_go", "o", "n"):
+        apply = asyncio.ensure_future(el.claim_tier_rows(AsyncMock(), "o", "n"))
+        assert await _blocked(asyncio.shield(apply))
+        del keeper.keys[_ROWS]  # the other host's batch moved and gave the rows up
+        await asyncio.wait_for(apply, timeout=1)
+        assert keeper.holder(_ROWS) not in (None, "apply-host:7:zz")
+    assert keeper.keys == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.rows_lease
+async def test_a_batch_stays_pending_while_a_pass_of_another_process_holds_its_tiers_rows(
+    keeper, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A native pass on another host holds the tier's rows of the entry from its first
+    apply to the end of its run: the apply worker applies nothing of a batch of that tier
+    and moves no watermark, and the batch stays pending for its next pass."""
+    from server.code.app.index import scip_delta
+    from server.code.workers import scip_apply
+    from tests.unit.scip_apply_fakes import FakeApplyRepo, pending_batch
+
+    keeper.seed("scip_rows:scip_commit_py:clickhouse/code-x", "tier-host:3:yy", ttl=180)
+    repo = FakeApplyRepo([pending_batch("code-x", "b1")])
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+    monkeypatch.setattr(scip_delta, "apply_delta", applied := AsyncMock())
+    result = scip_apply.CodeScipApplyResult()
+    await scip_apply._run(result)
+    assert (result.batches_applied, result.batches_held, result.errors) == (0, 1, [])
+    applied.assert_not_awaited()
+    assert (repo.states, repo.upserts) == ([], [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.rows_lease
+async def test_a_pass_and_a_batch_hold_the_rows_lease_as_holders_of_their_own(
+    keeper, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass and the batch keep each other apart through the lease store alone, each
+    take a holder of its own, as in two processes: while a batch holds the rows the pass's
+    first apply waits, and once the pass took them a batch is refused at once and stays
+    pending, until the pass's run ends."""
+    from server.code.app.index import entry_lock as el
+
+    monkeypatch.setattr(el, "_POLL_S", 0.01)
+    async with el.tier_rows("scip_commit_go", "o", "n"):
+        async with el.batch_held("go", "o", "n"):  # the pass builds: a batch applies
+            batch = keeper.holder(_ROWS)
+            apply = asyncio.ensure_future(el.claim_tier_rows(AsyncMock(), "o", "n"))
+            assert await _blocked(asyncio.shield(apply))
+        await asyncio.wait_for(apply, timeout=1)
+        assert keeper.holder(_ROWS) not in (None, batch)
+        with pytest.raises(EntryLockHeld):
+            async with el.batch_held("go", "o", "n"):
+                pytest.fail("a batch applied under the pass's claim")
+    assert keeper.keys == {}
+    async with el.batch_held("go", "o", "n"):
+        assert keeper.holder(_ROWS) not in (None, batch)
+
+
+@pytest.mark.asyncio
+@pytest.mark.rows_lease
+async def test_without_the_lease_store_a_batch_stays_pending_and_a_pass_fails(
+    no_clickhouse,
+) -> None:
+    """A rows lease nobody could confirm is not held: the batch applies nothing and waits
+    for the next pass, and the pass's first apply fails, as a pass whose entry lease
+    cannot be taken does."""
+    from server.code.app.index import entry_lock as el
+    from server.code.app.index.scip_delta import ScipDelta
+    from server.code.workers import scip_apply
+
+    repo = AsyncMock()
+    batch: Any = {"org": "o", "namespace": "n", "batch_id": "b1", "producer": "go"}
+    delta = ScipDelta(commit="c" * 40)
+    assert await scip_apply._apply_held(repo, batch, delta, tier="go", at=None) is None
+    assert repo.mock_calls == []
+    async with el.tier_rows("scip_commit_go", "o", "n"):
+        with pytest.raises(el.EntryLockUnavailable):
+            await el.claim_tier_rows(repo, "o", "n")
+
+
+@pytest.mark.asyncio
+@pytest.mark.rows_lease
+async def test_a_lost_rows_lease_stops_the_pass_and_keeps_its_entry_lease_s_check(
+    keeper, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under its entry lease, a pass's claim is checked beside it: a write checks both, a
+    lost entry lease still stops it, and a lost rows lease stops it too and cancels the
+    run, as a lost entry lease does."""
+    from server.code.app.index import entry_lock as el
+    from server.code.store.index import base as store_base
+
+    entry = HeldLease("code_tier:go:o/n")
+    with el.fenced(entry):  # type: ignore[arg-type]
+        async with el.tier_rows("scip_commit_go", "o", "n"):
+            await el.claim_tier_rows(AsyncMock(), "o", "n")
+            assert el._current.get() is entry and store_base.write_fence.get() is el.check_held
+            el.check_held()
+            entry.lost = True
+            with pytest.raises(el.EntryLockLost, match="entry lease lost"):
+                el.check_held()
+            entry.lost = False
+            rows = el._claim.get().lease  # type: ignore[union-attr]
+            rows.lost = True  # type: ignore[union-attr]
+            with pytest.raises(el.EntryLockLost, match=f"rows lease {_ROWS} lost"):
+                el.check_held()
+            rows.lost = False  # type: ignore[union-attr]
+    assert keeper.keys == {}
+    monkeypatch.setattr(el, "entry_lease_ttl_s", lambda: 0.6)
+    ran_on = False
+    with pytest.raises(el.EntryLockLost, match=_ROWS):
+        async with el.tier_rows("scip_commit_go", "o", "n"):  # ClickHouse-only: no entry lease
+            await el.claim_tier_rows(AsyncMock(), "o", "n")
+            assert store_base.write_fence.get() is el.check_held
+            keeper.keys[_ROWS]["holder"] = "apply-host:7:zz"  # taken over meanwhile
+            await asyncio.sleep(3)
+            ran_on = True
+    assert not ran_on and store_base.write_fence.get() is None

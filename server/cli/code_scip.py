@@ -66,7 +66,9 @@ async def _scip_full(args: argparse.Namespace) -> int:
         EntryLockLost,
         EntryLockUnavailable,
         entry_lock,
+        tier_rows,
     )
+    from server.code.app.index.scip_full import WATERMARK
     from server.core.ch import get_client
 
     # Before declaring the org: an unconfigured entry records nothing.
@@ -86,9 +88,11 @@ async def _scip_full(args: argparse.Namespace) -> int:
         return 0
     # The whole entry runs under its lock, so a delta skips this entry while
     # the checkout moves and the watermark is written; other entries' deltas
-    # run on. A delta already on the entry finishes first.
+    # run on. A delta already on the entry finishes first. Its apply claims the
+    # C++ tier's compiler rows to the end of the run, as a worker's pass does
+    # (`tier_rows`): an uploaded batch of the tier waits from there.
     try:
-        async with entry_lock(org, ns, wait=False):
+        async with entry_lock(org, ns, wait=False), tier_rows(WATERMARK, org, ns):
             return await _scip_full_locked(args, org, ns, cfg)
     except EntryLockHeld as held:
         print(f"entry lock held by a delta ({held.path}) — waiting…")
@@ -96,7 +100,7 @@ async def _scip_full(args: argparse.Namespace) -> int:
         print(f"entry lock: {e}", file=sys.stderr)
         return 1
     try:
-        async with entry_lock(org, ns, wait=True):
+        async with entry_lock(org, ns, wait=True), tier_rows(WATERMARK, org, ns):
             return await _scip_full_locked(args, org, ns, cfg)
     except (EntryLockHeld, EntryLockUnavailable, EntryLockLost) as e:  # waited the 4 h out
         print(f"entry lock: {e}", file=sys.stderr)
@@ -155,10 +159,11 @@ def _scip_full_paths(args: argparse.Namespace, cfg: Any) -> tuple[Path, Path, Pa
 
 
 async def _scip_full_locked(args: argparse.Namespace, org: str, ns: str, cfg: Any) -> int:
-    """One entry's full compiler-tier run; the caller holds the entry lock."""
+    """One entry's full compiler-tier run; the caller holds the entry lock and runs it
+    under the C++ tier's claim (`tier_rows`)."""
     from server.code.app.index import disk_reserve, scip_full, tier_health
     from server.code.app.index.compiler_tier import SANDBOX_REQUIRED_SKIP, unsandboxed_skip
-    from server.code.app.index.entry_lock import EntryLockLost
+    from server.code.app.index.entry_lock import BuildSuperseded, EntryLockLost
     from server.code.store.index import CodeRepo
     from server.settings import settings
 
@@ -206,6 +211,11 @@ async def _scip_full_locked(args: argparse.Namespace, org: str, ns: str, cfg: An
         print(f"stopped: {e}", file=sys.stderr)
         _note(head=git_head[:12], stopped=e.kind)
         return 1
+    except BuildSuperseded as e:
+        # a batch published while the run built: not failed, its record stays
+        print(f"skip {ns}: {e}", file=sys.stderr)
+        _note(head=git_head[:12], skipped="superseded")
+        return 0
     except EntryLockLost:
         raise  # the entry is another host's now: no further write
     except Exception as e:

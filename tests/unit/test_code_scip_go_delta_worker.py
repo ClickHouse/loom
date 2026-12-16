@@ -2210,20 +2210,20 @@ async def test_a_go_pass_that_owes_deletions_claims_its_tiers_rows_only_after_it
     repo.paths_written_after.return_value = []
     seen: list[tuple[str, bool]] = []
 
-    def a_batch_applies(step: str) -> None:
+    async def a_batch_applies(step: str) -> None:
         try:
-            with entry_lock.batch_held("go", "org", "code-go"):
+            async with entry_lock.batch_held("go", "org", "code-go"):
                 seen.append((step, True))
         except entry_lock.EntryLockHeld:
             seen.append((step, False))
 
     async def fake_harness(co, base, head, out_dir, modules, cfg):
-        a_batch_applies("build")
+        await a_batch_applies("build")
         return Unmasked(b"done a\n")
 
     async def apply_delta(repo, org, ns, delta, *, tier):
         await entry_lock.claim_tier_rows(repo, org, ns)
-        a_batch_applies("deletions" if delta.deleted_files else "apply")
+        await a_batch_applies("deletions" if delta.deleted_files else "apply")
 
     async def changed(co, base, head, *, deleted_only: bool = False) -> list[str]:
         return ["a/gone.go"]
@@ -2232,7 +2232,7 @@ async def test_a_go_pass_that_owes_deletions_claims_its_tiers_rows_only_after_it
 
     async def moved(org, ns, key, value, *a, **kw):
         if key == w.WATERMARK and value:
-            a_batch_applies("move")
+            await a_batch_applies("move")
         await set_state(org, ns, key, value, *a, **kw)
 
     repo.set_state.side_effect = moved
@@ -2247,7 +2247,7 @@ async def test_a_go_pass_that_owes_deletions_claims_its_tiers_rows_only_after_it
         result = await w.run_pass()
     assert not result.errors, result.errors
     assert seen == [("build", True), ("deletions", False), ("move", False)]
-    a_batch_applies("after")
+    await a_batch_applies("after")
     assert seen[-1] == ("after", True)
 
 
@@ -2288,9 +2288,9 @@ async def test_a_go_pass_that_applies_nothing_claims_its_tiers_rows_before_its_m
     repo.scip_revision_marks.return_value = {}
     seen: list[tuple[str, bool]] = []
 
-    def a_batch_applies(step: str) -> None:
+    async def a_batch_applies(step: str) -> None:
         try:
-            with entry_lock.batch_held("go", "org", "code-go"):
+            async with entry_lock.batch_held("go", "org", "code-go"):
                 seen.append((step, True))
         except entry_lock.EntryLockHeld:
             seen.append((step, False))
@@ -2308,10 +2308,10 @@ async def test_a_go_pass_that_applies_nothing_claims_its_tiers_rows_before_its_m
         return _built(out_dir, head, modules, log)
 
     async def marks(repo_, org, ns, tier, commit, **_):
-        a_batch_applies("move's marks")
+        await a_batch_applies("move's marks")
 
     async def set_states(org, ns, rows):
-        a_batch_applies("ended marks" if built else "unbuilt marks")
+        await a_batch_applies("ended marks" if built else "unbuilt marks")
 
     repo.set_states.side_effect = set_states
     _host(monkeypatch, tmp_path)
@@ -2331,7 +2331,7 @@ async def test_a_go_pass_that_applies_nothing_claims_its_tiers_rows_before_its_m
         unbuilt = {"module failed": "unbuilt marks", "module built": "ended marks"}.get(case)
         first = [(unbuilt, False)] if unbuilt else []
         assert seen == [*first, ("move's marks", False)] and state[w.WATERMARK] == _T
-    a_batch_applies("after")
+    await a_batch_applies("after")
     assert seen[-1] == ("after", True)
 
 

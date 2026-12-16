@@ -602,7 +602,7 @@ async def test_a_batch_stays_pending_while_a_native_pass_of_its_tier_writes_the_
     (`entry_lock.tier_rows`): the batch applies nothing and moves no watermark, and the
     namespace's next batch of the tier waits behind it."""
     repo = _Uploads([_module_b(), _module_b()], producer, rows={"a/x.go", "b/y.go"})
-    with entry_lock.tier_rows(watermark_key_for(producer), "o", "n"):
+    async with entry_lock.tier_rows(watermark_key_for(producer), "o", "n"):
         await entry_lock.claim_tier_rows(repo, "o", "n")  # type: ignore[arg-type]
         result = await _run(monkeypatch, repo)
     assert (result.batches_applied, result.batches_held, result.errors) == (0, 1, [])
@@ -611,22 +611,31 @@ async def test_a_batch_stays_pending_while_a_native_pass_of_its_tier_writes_the_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "store", ["memory", pytest.param("lease store", marks=pytest.mark.rows_lease)]
+)
 async def test_a_batch_holds_its_tier_from_its_apply_through_its_move(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, store: str
 ) -> None:
     """A native pass that applied between the batch's apply and its move would leave its
     older compiler rows under the batch's watermark: a pass's first apply waits at both,
-    and goes on once the batch is done."""
+    and goes on once the batch is done. The pass runs in a context of its own and, with
+    the lease store, holds the rows only through its lock table, as on another host."""
+    from tests.unit.claims_fake import FakeLockTable
+
+    table = FakeLockTable()
+    if store == "lease store":
+        monkeypatch.setattr("server.core.ch.get_client", lambda: table)
     monkeypatch.setattr(entry_lock, "_POLL_S", 0.01)
     repo = _Uploads([_module_b()], rows={"b/y.go"})
     native: list[asyncio.Future[None]] = []
 
     def native_pass_applies() -> None:
         async def run() -> None:
-            with entry_lock.tier_rows("scip_commit_go", "o", "n"):
+            async with entry_lock.tier_rows("scip_commit_go", "o", "n"):
                 await entry_lock.claim_tier_rows(repo, "o", "n")  # type: ignore[arg-type]
 
-        native.append(asyncio.ensure_future(run()))
+        native.append(asyncio.create_task(run(), context=contextvars.Context()))
 
     async def applied(*_: Any) -> None:
         native_pass_applies()
@@ -649,6 +658,9 @@ async def test_a_batch_holds_its_tier_from_its_apply_through_its_move(
     await scip_apply._run(result)
     assert result.batches_applied == 1 and len(native) == 2
     await asyncio.wait_for(asyncio.gather(*native), timeout=1)
+    if store == "lease store":  # each took the rows as a holder of its own, then gave them up
+        takes = {p["me"] for sql, p in table.statements if sql.startswith("INSERT")}
+        assert len(takes) == 3 and table.keys == {}
 
 
 @pytest.mark.asyncio
@@ -678,7 +690,7 @@ async def test_a_native_pass_that_read_its_watermark_before_a_batch_published_ap
     monkeypatch.setattr(repo, "get_state_entry", entry)
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
     monkeypatch.setattr(scip_delta, "_apply_files", files := AsyncMock())
-    with entry_lock.tier_rows("scip_commit_go", "o", "n"):
+    async with entry_lock.tier_rows("scip_commit_go", "o", "n"):
         cfg = repo_config(org="o", namespace="n")
         await compiler_tier.read_watermark(repo, cfg, "scip_commit_go")  # type: ignore[arg-type]
         result = scip_apply.CodeScipApplyResult()
@@ -696,8 +708,8 @@ async def test_a_native_pass_s_apply_claims_its_tiers_rows(monkeypatch: pytest.M
     """`apply_delta` in a native pass's run takes the claim (`entry_lock.tier_rows`)."""
     repo = _Uploads([], rows={"b/y.go"})
     monkeypatch.setattr(scip_delta, "_apply_files", AsyncMock())
-    with entry_lock.tier_rows("scip_commit_go", "o", "n"):
+    async with entry_lock.tier_rows("scip_commit_go", "o", "n"):
         await scip_delta.apply_delta(repo, "o", "n", _module_b(), tier="go")  # type: ignore[arg-type]
         with pytest.raises(entry_lock.EntryLockHeld):
-            with entry_lock.batch_held("go", "o", "n"):
+            async with entry_lock.batch_held("go", "o", "n"):
                 pass

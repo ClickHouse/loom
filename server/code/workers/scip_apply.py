@@ -45,9 +45,9 @@ logger = logging.getLogger("loom.workers.code_scip_apply")
 class CodeScipApplyResult:
     batches_applied: int = 0
     batches_failed: int = 0
-    # a batch left pending: a native pass of its tier held its rows (`batch_held`), it
-    # could not take its fence, or its work in the fence ran past the fence's deadline
-    # (`_publish`)
+    # a batch left pending: a native pass of its tier held its rows, or their lease could
+    # not be taken or was lost (`batch_held`), it could not take its fence, or its work in
+    # the fence ran past the fence's deadline (`_publish`)
     batches_held: int = 0
     files: int = 0
     symbols_new: int = 0
@@ -178,15 +178,21 @@ async def _apply_held(
     repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *, tier: str, at: datetime | None
 ) -> ScipApplyStats | None:
     """Apply the batch's delta and move its watermark (`_publish`, no later than `at`)
-    under its tier's hold (`batch_held`), so no native pass of the tier writes the entry's
-    compiler rows between the two. None, the batch left pending, when a pass holds the
-    entry or the move is held."""
-    from server.code.app.index.entry_lock import EntryLockHeld, batch_held
+    under its tier's rows lease (`batch_held`), so no native pass of the tier, of any
+    process, writes the entry's compiler rows between the two. None, the batch left
+    pending, when a pass holds the rows, the lease store does not answer, the lease is lost
+    before the batch is recorded applied, or the move is held."""
+    from server.code.app.index.entry_lock import (
+        EntryLockHeld,
+        EntryLockLost,
+        EntryLockUnavailable,
+        batch_held,
+    )
     from server.code.app.index.scip_delta import apply_delta, watermark_stamp
 
     org, ns = str(batch["org"]), str(batch["namespace"])
     try:
-        with batch_held(tier, org, ns):
+        async with batch_held(tier, org, ns):
             # the move reads the rows from this stamp, though a pass moves it before the
             # move (`watermark_stamp`); a tier dated by indexed_at reads none
             held_to = (
@@ -197,6 +203,8 @@ async def _apply_held(
                 return stats
     except EntryLockHeld as e:
         logger.info("code_scip_apply: batch %s waits for its tier: %s", batch["batch_id"], e)
+    except (EntryLockUnavailable, EntryLockLost) as e:
+        logger.warning("code_scip_apply: batch %s waits for its tier: %s", batch["batch_id"], e)
     return None
 
 

@@ -97,7 +97,8 @@ def _is_fenced(row: dict[str, Any]) -> bool:
 
 
 # The check every write below makes first while a pass holds an entry's lease
-# (`entry_lock.fenced`): once the lease is lost, the pass writes no more rows or state.
+# (`entry_lock.fenced`) or runs under its tier's rows claim (`entry_lock.tier_rows`): once
+# a lease it holds is lost, the pass writes no more rows or state.
 write_fence: ContextVar[Callable[[], None] | None] = ContextVar("code_write_fence", default=None)
 
 
