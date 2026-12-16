@@ -3206,8 +3206,9 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   window's first 2 MB and last 6 MB when larger), turns it into typed events
   (asks, replies, edits, commands, errors, reads, todos, checks with the
   output lines that name what failed, printed PR and commit identifiers) and
-  posts them to session.brief_save through the flusher; the
-  server revises auto/<project>/<branch>. The save names the session's run
+  posts them to session.brief_save through the flusher, saved to
+  LOOM_SESSION_BRIEF_KEY, else the session's workstream work/<name>, else
+  auto/<project>/<branch> (`resolveBriefKey`). The save names the session's run
   (`run_id`, none with `LOOM_RUN_LEDGER=off`), whose change summary takes
   the done items and dead ends it adds to the brief. The cursor moves before
   the post, under the session's brief cursor lease (`loom-brief-lease-*`),
@@ -3448,7 +3449,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_COLLECTIONS_LINE` (on)                                                                                                                  | session-start                                                       | the collections line                                                                                                                                 |
 | `LOOM_SETUP_LINE` (on)                                                                                                                        | session-start                                                       | the setup line                                                                                                                                       |
 | `LOOM_NATIVE_MEMORY` (unset), the `native_memory` option / config key                                                                         | session-start, loom-client-status                                   | both: no session-start line about native memory, and its notice only once it is newly turned on or written while off; loom-status says so on its row |
-| `LOOM_SESSION_BRIEF` (on), `LOOM_SESSION_BRIEF_PRIMER` (off), `LOOM_SESSION_BRIEF_KEY`, `LOOM_SESSION_BRIEF_TIMEOUT_MS` (90000)               | session-brief, session-start                                        | briefs, the primer line, a fixed key, the flusher's bound                                                                                            |
+| `LOOM_SESSION_BRIEF` (on), `LOOM_SESSION_BRIEF_PRIMER` (off), `LOOM_SESSION_BRIEF_KEY`, `LOOM_SESSION_BRIEF_TIMEOUT_MS` (90000)               | session-brief, session-start                                        | briefs, the primer line, a fixed key for the hooks and the loom-brief helper, the flusher's bound                                                    |
 | `LOOM_PROMPT_CONTEXT` (on)                                                                                                                    | prompt-pack, prompt-rows, prompt-recall, loom-record, session-start | off: the plugin adds nothing to a prompt and notes no command conventions and no command cost                                                        |
 | `LOOM_PROMPT_RECALL` (first)                                                                                                                  | prompt-recall                                                       | first, on or off; a value that names none is off; off leaves the memory search to the primer                                                         |
 | `LOOM_PROMPT_RECALL_MIN_CONF` (0.5), `LOOM_PROMPT_RECALL_TOP_K` (3), `LOOM_PROMPT_RECALL_BUDGET` (600), `LOOM_PROMPT_RECALL_MAX_CHARS` (1600) | prompt-recall                                                       | the confidence bar, hits per plane, pack budget, injected cap                                                                                        |

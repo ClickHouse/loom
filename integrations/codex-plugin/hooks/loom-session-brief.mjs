@@ -6,11 +6,13 @@
 //
 // Reads the transcript from this session's cursor on, turns it into typed
 // events (lib/session-brief.mjs — zero model tokens), and posts them to
-// `session.brief_save`, which revises the brief `auto/<project>/<branch>`
-// server-side and adds what the save added to it (done items, dead ends) to
-// the change summary of the session's run (`run_id`). The next session on the
-// branch sees a one-line pointer in its SessionStart primer and loads the
-// brief on request (the loom-session skill).
+// `session.brief_save`, which revises the brief server-side and adds what the
+// save added to it (done items, dead ends) to the change summary of the
+// session's run (`run_id`). The brief is LOOM_SESSION_BRIEF_KEY's, else the
+// session's workstream `work/<name>`, else `auto/<project>/<branch>`
+// (`resolveBriefKey`). The next session on the branch sees a one-line pointer
+// in its SessionStart primer and loads the brief on request (the loom-session
+// skill).
 //
 // The hand-off itself is lib/session-handoff.mjs. The post goes through the
 // detached flusher: a revision is one model call per window (seconds), longer
@@ -26,7 +28,7 @@
 // switch line is sent (lib/session-switches.mjs); a session that is off saves
 // nothing.
 //
-// LOOM_SESSION_BRIEF=off disables. LOOM_SESSION_BRIEF_KEY names the brief.
+// LOOM_SESSION_BRIEF=off disables.
 
 import { planeEnabled, readStdinJson, resolveToken, runHookMain, scheduleExit } from "../lib/loom-client.mjs";
 import { briefEnabled } from "../lib/session-brief.mjs";
