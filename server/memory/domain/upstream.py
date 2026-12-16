@@ -35,9 +35,10 @@ from __future__ import annotations
 import json
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Final, Literal, NamedTuple
 
+from server.core.datetimes import end_of_second
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.decision_statement import collapse_ws, premise_text
 from server.memory.domain.expire_reasons import is_anonymized
@@ -50,8 +51,6 @@ ChangeKind = Literal["revised", "superseded", "retired", "expired"]
 LINEAGE_HOPS: Final = 5
 
 EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
-_SECOND: Final = timedelta(seconds=1)
-_TICK: Final = timedelta(microseconds=1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -359,13 +358,6 @@ def content_run(
     return None if cut else run
 
 
-def _end_of_second(t: datetime) -> datetime:
-    """The last tick of the second holding `t`. The edge's write and `verified_at` are
-    stored to the second and event times to the microsecond, so a stored second reads as
-    its end: a change in that second counts as seen."""
-    return t.replace(microsecond=0) + _SECOND - _TICK
-
-
 def reference_time(edge: Edge, run: Sequence[Version]) -> datetime:
     """`T`: the latest of the edge's write, the first write of the dependent's current
     claim, and its current attestation (a confirmed one, over any version of that claim;
@@ -382,8 +374,8 @@ def reference_time(edge: Edge, run: Sequence[Version]) -> datetime:
             verification_state(v.verified_by, v.verified_sha256, h) in CONFIRMED_STATES
             for h in hashes
         ):
-            attested = max(attested, _end_of_second(v.verified_at))
-    return max(_end_of_second(edge.written_at), run[-1].at, attested)
+            attested = max(attested, end_of_second(v.verified_at))
+    return max(end_of_second(edge.written_at), run[-1].at, attested)
 
 
 def _state_at(states: Sequence[Version], at: datetime) -> Version | None:

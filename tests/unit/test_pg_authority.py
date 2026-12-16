@@ -6529,10 +6529,17 @@ async def test_a_decision_record_is_judged_by_the_writers_the_authority_holds(
             self.sent.append((sql, params, settings))
 
     async def _writers(
-        org: str, ns: str, keys: list[str], *, memory_type: str, durable: bool = False
+        org: str,
+        ns: str,
+        keys: list[str],
+        *,
+        memory_type: str,
+        durable: bool = False,
+        standing: bool = False,
     ) -> list[tuple[str, str, str, str]]:
         assert durable  # a retirement acts on a writer's absence
         assert memory_type == "hypothesis"  # the writers of the kind it retires
+        assert not standing  # a delete counts a superseded row as a writer
         return [("k", "a", "-", "-")]
 
     from server.core import rmt_carry

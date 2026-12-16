@@ -536,6 +536,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "grants.unshare_agent": ("sdk_method",),
     "help.get": ("sdk_method",),
     "help.search": ("sdk_method",),
+    "hypothesis.record": ("sdk_method",),
     "inbox.list": (
         "sdk_method",
         "dashboard",
@@ -846,6 +847,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "knowledge.source.set_retention": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.source.set_rules": (
         "sdk_method",
         "dashboard",
     ),
@@ -1550,6 +1555,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "question.ask": ("sdk_method",),
+    "requirement.record": ("sdk_method",),
     "run.active": (
         "sdk_method",
         "sdk_example",

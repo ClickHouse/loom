@@ -1337,6 +1337,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `members_notified` | `bool` | `False` | slack only: true says the person adding the source posted the notice (the dry run's `notice`) in each channel; required for a slack source unless dry_run, recorded in the audit log with the caller and time, and refused on MCP: a person… |
 | `backfill_days` | `int \| None` | `None` | slack only: how many days before each channel is added its threads are also read, 0-365; default 30; fixed once the source is added, and used for channels added later. |
 | `retention` | `SourceRetentionInput \| None` | `None` | Shared credential only: retention in force before the source's first sync pass; default none. |
+| `rules` | `list[RuleInput] \| None` | `None` | Shared credential only: exclusion rules in force before the source's first sync pass, at most 20; a document rule is refused (a new source holds no document yet); default none. |
 | `recording_links` | `bool` | `False` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; default false. |
 | `dry_run` | `bool` | `False` | Probe and write nothing. |
 
@@ -1464,6 +1465,9 @@ One document source: its items, sync state, documents and who reads its copies.
 | `participants` | `Literal['', 'available', 'unavailable']` | Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and before the first sync pass. |
 | `missing_scope` | `str` | With participants `unavailable`: the scope the credential lacks; '' otherwise. |
 | `time_precision_counts` | `dict[str, int]` | Meeting and chat documents of the source by the time precision of their turn map: turn, marker, section, and pending for those with no map (an older build's transcript the backfill has not reached, or a document whose map write failed); {}… |
+| `rule_counts` | `dict[str, int]` | Active exclusion rules by kind; served to every reader. |
+| `excluded_items` | `dict[str, int]` | Items exclusion rules kept out of the store's current listing window, by rule kind; served to every reader. |
+| `rules` | `list[RuleOut] \| None` | The source's active exclusion rules with their values and notes; namespace admins only, null otherwise. |
 | `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed. |
 | `decisions` | `SourceDecisions` | Decisions mined from this source's live documents: those a removal would retire or delete, and those a person stands behind that would stay. |
 
@@ -1677,6 +1681,36 @@ Set, preview or cancel one source's retention: a partial update.
 | `previous` | `RetentionValues \| None` | The values in force before a call that changed them at once; null otherwise. |
 | `restored` | `str` | What a cancel kept, as a sentence. |
 | `retention_unreadable` | `bool` | True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source stays blocked until its retention is saved again. |
+
+## `knowledge.source.set_rules`
+
+Add, preview, remove or cancel one source's exclusion rules.
+
+`POST /v1/knowledge.source.set_rules` · not served over MCP · role `admin` · write · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace the source's documents live in. |
+| `name` | `str` | required | The source name. |
+| `add` | `list[RuleInput]` | *(computed)* | Rules to add, at most 20; default none. |
+| `remove` | `list[str]` | *(computed)* | Ids of rules to remove, at most 20; default none. |
+| `dry_run` | `bool` | `False` | Answer previews, would_delete, returns_now and a preview_sha256, and write nothing. |
+| `confirm` | `str` | `''` | The source's name; needed to remove a rule or to add one that deletes stored items. |
+| `preview_sha256` | `str` | `''` | The hash of an unexpired dry run of the same call. |
+| `cancel_pending` | `str` | `''` | The id of a rule's pending change: removes that rule and deletes nothing; send it alone. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` | The source name. |
+| `rules` | `list[RuleOut]` | The source's active rules after the call. |
+| `previews` | `list[RulePreview]` | One entry per added rule, then one per removed rule: a dry run's counts and samples; on a call that wrote, each added rule's id. |
+| `would_delete` | `WouldDelete \| None` | A dry run's counts over every added rule; on a call that added a document rule, what it deleted at once, without a hash; null otherwise. |
+| `returns_now` | `int` | Items a removed rule excluded that the store still lists inside retention, read again at the next sync pass. |
+| `returns_now_exact` | `bool` | False when a removed rule excluded more items than Loom records per rule (500): returns_now is then a lower bound. |
+| `pending_changes` | `list[PendingChange]` | The changes this call opened. |
+| `removed` | `str` | What a removal or a cancel did, as a sentence. |
+| `changed` | `bool` | Whether the call wrote anything. |
 
 ## `knowledge.source.sync_now`
 

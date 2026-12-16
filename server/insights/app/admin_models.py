@@ -50,7 +50,7 @@ class ConsumersInput(BaseModel):
     """Per-consumer aggregates. One row per consumer per
     window: calls, errors, error rate, p50/p95, spend, outcome feedback."""
 
-    windows_seconds: list[int] = Field(default_factory=lambda: [86_400, 7 * 86_400])
+    windows_seconds: list[int] = Field(default_factory=lambda: [86_400, 7 * 86_400], fail_fast=True)
     limit: int = Field(200, ge=1, le=1000)
     org: str | None = None
 
@@ -164,9 +164,9 @@ class TokenMintInput(BaseModel):
     # Required: the handler answers a missing one, naming the retired `subject`.
     name: str | None = Field(None, max_length=64)
     org: str
-    namespaces: list[str] = Field(default_factory=list)
-    roles: list[str] = Field(default_factory=lambda: ["writer"])
-    ns_roles: dict[str, str] | None = None
+    namespaces: list[str] = Field(default_factory=list, fail_fast=True)
+    roles: list[str] = Field(default_factory=lambda: ["writer"], fail_fast=True)
+    ns_roles: dict[str, str] | None = Field(None, fail_fast=True)
     consumer: str = Field("", max_length=64)
     # None: 90 days; 0: never expires.
     ttl_seconds: int | None = Field(None, ge=0, le=3650 * 86400)

@@ -107,7 +107,8 @@ LABELS: dict[str, Text] = {
     ),
     "integrations/claude-code-plugin/skills/loom-code": Text(
         operation=_names(
-            "code.callers code.catch_up code.diagram code.enclosing code.grep code.history",
+            "code.callers code.catch_up code.diagram code.draft_doc code.enclosing code.grep",
+            "code.history",
             "code.impact code.outline code.pr_check code.read code.rename_plan code.repos",
             "code.review_brief code.search code.symbol code.test_gate code.trace code.verify",
             "code.why question.ask run.intent",
@@ -119,7 +120,8 @@ LABELS: dict[str, Text] = {
     "integrations/claude-code-plugin/skills/loom-memory": Text(
         operation=_names(
             "blacklist.add code.repos conflicts.resolve context.offload context.pack",
-            "decision.record knowledge.corrections.open knowledge.covering knowledge.delete",
+            "decision.outcome decision.record knowledge.corrections.open knowledge.covering",
+            "knowledge.delete",
             "knowledge.get knowledge.reports.submit knowledge.search knowledge.synthesize",
             "knowledge.upsert memory.apply_everywhere memory.delete memory.get memory.get_by_id",
             "memory.health memory.history memory.link memory.list memory.move",
@@ -134,7 +136,8 @@ LABELS: dict[str, Text] = {
     ),
     "integrations/claude-code-plugin/skills/loom-mentor": Text(
         operation=_names(
-            "code.bisect_candidates code.blame_range code.callers code.grep code.history",
+            "code.bisect_candidates code.blame_range code.callers code.draft_doc code.grep",
+            "code.history",
             "code.impact code.outline code.pr_check code.repos code.search code.symbol",
             "code.test_gate code.trace conflicts.allowlist_remove conflicts.list conflicts.resolve",
             "connection.list",
@@ -180,7 +183,8 @@ LABELS: dict[str, Text] = {
     # The served copy tells the agent to pass the id `run.begin` returned.
     "server/transport/served_skills/loom-code": Text(
         operation=_names(
-            "code.callers code.catch_up code.diagram code.enclosing code.grep code.history",
+            "code.callers code.catch_up code.diagram code.draft_doc code.enclosing code.grep",
+            "code.history",
             "code.impact code.outline code.pr_check code.read code.rename_plan code.repos",
             "code.review_brief code.search code.symbol code.test_gate code.trace code.verify",
             "code.why question.ask run.begin",
@@ -194,7 +198,7 @@ LABELS: dict[str, Text] = {
     "server/transport/served_skills/loom-memory": Text(
         operation=_names(
             "blacklist.add code.repos conflicts.resolve context.offload context.pack",
-            "decision.record",
+            "decision.outcome decision.record",
             "knowledge.corrections.open knowledge.covering knowledge.delete knowledge.get",
             "knowledge.reports.submit knowledge.search knowledge.synthesize knowledge.upsert",
             "memory.apply_everywhere memory.delete memory.get memory.get_by_id memory.health",
@@ -249,7 +253,8 @@ LABELS: dict[str, Text] = {
     # The three portable copies add a connection check, which names `mentor.guide`.
     "skills/loom-code": Text(
         operation=_names(
-            "code.callers code.catch_up code.diagram code.enclosing code.grep code.history",
+            "code.callers code.catch_up code.diagram code.draft_doc code.enclosing code.grep",
+            "code.history",
             "code.impact code.outline code.pr_check code.read code.rename_plan code.repos",
             "code.review_brief code.search code.symbol code.test_gate code.trace code.verify",
             "code.why mentor.guide question.ask",
@@ -262,7 +267,8 @@ LABELS: dict[str, Text] = {
     "skills/loom-memory": Text(
         operation=_names(
             "blacklist.add code.repos conflicts.resolve context.offload context.pack",
-            "decision.record knowledge.corrections.open knowledge.covering knowledge.delete",
+            "decision.outcome decision.record knowledge.corrections.open knowledge.covering",
+            "knowledge.delete",
             "knowledge.get knowledge.reports.submit knowledge.search knowledge.synthesize",
             "knowledge.upsert memory.apply_everywhere memory.delete memory.get memory.get_by_id",
             "memory.health memory.history memory.link memory.list memory.move",

@@ -97,6 +97,13 @@
           },
           "source_resource_id": {
             "type": "string"
+          },
+          "supersedes": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5,
+            "type": "array"
           }
         },
         "required": [

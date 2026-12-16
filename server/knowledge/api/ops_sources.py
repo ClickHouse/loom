@@ -27,6 +27,8 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceRotateOutput,
     KnowledgeSourceSetRetentionInput,
     KnowledgeSourceSetRetentionOutput,
+    KnowledgeSourceSetRulesInput,
+    KnowledgeSourceSetRulesOutput,
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceSyncNowOutput,
     KnowledgeSourceUpdateInput,
@@ -48,6 +50,10 @@ from server.knowledge.app.source_controls import (
 from server.knowledge.app.source_exclusions import (
     exclude_audit_subject,
     handle_knowledge_source_exclude,
+)
+from server.knowledge.app.source_set_rules import (
+    handle_knowledge_source_set_rules,
+    set_rules_audit_subject,
 )
 from server.knowledge.app.sources import (
     handle_knowledge_source_add,
@@ -220,6 +226,20 @@ knowledge_source_set_retention = Operation(
     audit=True,
     audit_subject=set_retention_audit_subject,
 )
+# A namespace admin; not on MCP. Not idempotent: a confirm writes each added rule once,
+# and a repeat answers the stored rule's id.
+knowledge_source_set_rules = Operation(
+    name="knowledge.source.set_rules",
+    maturity="experimental",
+    input_model=KnowledgeSourceSetRulesInput,
+    output_model=KnowledgeSourceSetRulesOutput,
+    handler=handle_knowledge_source_set_rules,
+    idempotent=False,
+    required_role=Role.ADMIN,
+    destructive=True,
+    audit=True,
+    audit_subject=set_rules_audit_subject,
+)
 
 OPERATIONS: list[Operation] = [
     knowledge_source_list,
@@ -235,4 +255,5 @@ OPERATIONS: list[Operation] = [
     knowledge_source_worker_assign,
     knowledge_source_worker_assign_preview,
     knowledge_source_set_retention,
+    knowledge_source_set_rules,
 ]
