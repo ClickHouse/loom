@@ -438,16 +438,17 @@ the server sent):
   (`MachineLogin`), a stored login or the first line of `~/.loom/token`, raises an
   `AuthError`, not retryable, that names the provider, before the request is built; so
   does a value a `tokenProvider` hands that is not a string. `whoami()` raises the same
-  `AuthError` for the profile's token, and a bot's request to its CI runner raises an
-  `AuthError`, not retryable, that names `ACTIONS_ID_TOKEN_REQUEST_TOKEN` when that
-  variable holds one, each before its request is built; a blank variable counts as not
+  `AuthError` for a profile's token that holds one, and sends a stored value that is not
+  a string as its text; a bot's request to its CI runner raises an `AuthError`, not
+  retryable, that names `ACTIONS_ID_TOKEN_REQUEST_TOKEN` when that variable holds one.
+  Each is raised before its request is built, and a blank variable counts as not
   set. A token and the runner's request token are sent with their ends trimmed, and a
   provider that hands no value sends no `Authorization` header. No message holds any
   part of the value. A key's or a token's ends lose what `String.prototype.trim`
   removes. The Python client strips with `str.strip`, whose set differs: U+FEFF at an
   end is removed here and kept there, and U+001C to U+001F and U+0085 are kept here and
-  removed there, so a key with one of them at an end is sent by one client and refused
-  by the other;
+  removed there, so a key or a token with one of them at an end is sent by one client
+  and refused by the other;
 - a request one of whose other headers the runtime's `Headers` refuses is not sent and
   raises an `input` `LoomError`, not retryable, that names the option to fix
   (`onBehalfOf`, `idempotencyKey`, `namespace`, else the `headers` option) and holds no
