@@ -430,11 +430,11 @@ def _current(sent: str, url: str) -> str:
 def renewed(sent: str, url: str) -> str:
     """The token to send a request to `url` once more with after a 401 to `sent`; ''
     when the 401 stands: `sent` is no token of the remembered session, `url` is not on
-    its server, the refresh failed, or it answered a token that is not printable ASCII
-    or is only white space. A refresh that failed or answered a token that is not
-    printable ASCII prints its reason once and forgets the session, so no later call is
-    resent and no other credential is tried. Two threads refused with one token refresh
-    once."""
+    its server, the session's current token is only white space, or the refresh failed
+    or answered a token that is not printable ASCII or is only white space. A refresh
+    that failed or answered a token that is not printable ASCII prints its reason once
+    and forgets the session, so no later call is resent and no other credential is
+    tried. Two threads refused with one token refresh once."""
     global _session
     with _session_lock:
         held = _held(sent, url)
