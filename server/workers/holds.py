@@ -18,8 +18,9 @@ from typing import Any
 
 from server.core.errors import ModelCallRefused
 
-# How long work is left when what names its identity could not be read, or its org was
-# switched off since the job picked it: the next pass may well find it readable.
+# How long work is left when what names its identity could not be read, its org was
+# switched off since the job picked it, or the embedding provider did not answer after
+# its retries: the next pass may well find it readable, or the provider back.
 UNREAD_HOLD_S = 30.0  # not a setting: the identity reads retry within a minute anyway
 _MAX = 10_000  # not a setting: bounds memory; work dropped from it is only tried again
 

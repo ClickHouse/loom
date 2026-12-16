@@ -594,7 +594,11 @@ oldest such refusal is one full-scan interval old
 (`LOOM_CODE_EMBED_RECOVERY_FULL_SCAN_SECONDS`, its default when that is 0), so its stubs
 do not fill the version-ordered page every pass reads. Every waiting org is then asked
 again in one scan from version 0. A 403 stays each text's failure, since a proxy can
-answer one text's content that way.
+answer one text's content that way. A provider that did not answer after the client's own
+retries (no connection, a timeout, a 429 or a 5xx) charges no row either: the pass leaves
+the stubs as they are, records a failed leg, sends no other embed call, and puts the scan's
+watermark back so the next pass reads them again; `loom code backfill --phase embed`
+stops and exits 1.
 Until `LOOM_CODE_READY_EMBED_COVERAGE` of a namespace's chunks have vectors,
 `code.search` answers from its lexical legs and says so.
 

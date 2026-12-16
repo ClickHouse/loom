@@ -1402,6 +1402,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             poisoned=result.poisoned,
             switched_off=result.switched_off,
             credentials_refused=result.credentials_refused,
+            provider_unavailable=result.provider_unavailable,
         )
         await _compact_after_bulk(total, embedder.model_name)
         if declared:
@@ -1413,13 +1414,14 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             started=started,
             done=total,
             rows_written=total,
-            errors=result.failed + result.credentials_refused,
+            errors=result.failed + result.credentials_refused + result.provider_unavailable,
             counters={
                 "embedded": total,
                 "embed_reused": result.reused,
                 "failed": result.failed,
                 "poisoned": result.poisoned,
                 "credentials_refused": result.credentials_refused,
+                "provider_unavailable": result.provider_unavailable,
             },
             phase="embed",
         )
@@ -1479,6 +1481,14 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
                 f"  the embedding provider refused the credentials "
                 f"({result.key_refused.get(org, '')}) — "
                 "stopping; fix the key and re-run",
+                file=sys.stderr,
+            )
+            return await _finish(1)
+        if result.provider_unavailable:
+            # Its rows stay as they are, so the next page would be the same one.
+            print(
+                "  the embedding provider did not answer after its retries — "
+                "stopping; re-run once it does",
                 file=sys.stderr,
             )
             return await _finish(1)

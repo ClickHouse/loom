@@ -320,7 +320,11 @@ OpenAI-compatible endpoint) is no row's failure: after one call, the identity's 
 org's, with no identity header set) are held for `LOOM_INFERENCE_REFUSAL_COOLDOWN_SECONDS`
 with no attempt spent, and the pass records a failed leg naming the org, with the status and
 error code, never the provider's message, which can quote part of the key. A 403 stays each
-row's failure, stored the same short way. Every vector leg filters `embedding_dim > 0`.
+row's failure, stored the same short way. A provider that did not answer after the client's
+own retries (no connection, a timeout, a 429 or a 5xx) is no row's failure either: the batch
+is not split into a call per text, the rows whose texts came back are written, the call's
+other rows are held for 30 seconds with no attempt spent, the pass starts no other call, and
+it records a failed leg naming the org. Every vector leg filters `embedding_dim > 0`.
 
 ### Repair walks
 

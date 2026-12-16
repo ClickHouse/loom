@@ -13,11 +13,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.core.errors import ProviderUnavailableError
 from server.llm import customer
 from server.memory.workers import embedding as w
 from server.memory.workers.embedding import EmbeddingWorkerConfig
@@ -437,3 +439,178 @@ async def test_a_cut_call_writes_the_rows_whose_texts_came_back(
     written = [r for batch in worker_env["inserted"] for r in batch]
     assert len(written) == 52
     assert all(r["embedding_dim"] == 3 and r["memory_key_embedding_dim"] == 3 for r in written)
+
+
+def _unavailable() -> ProviderUnavailableError:
+    return ProviderUnavailableError(
+        "the openai model m did not answer after its retries (HTTP 503)",
+        provider="openai",
+        model="m",
+    )
+
+
+class _Down:
+    """A provider that answers only the calls in `answers`, by their texts, and refuses
+    any call holding a text in `refused` with a 400. Any other call ends on the error the
+    client raises once its own retries are spent."""
+
+    model_name, dim = "fake-test", 3
+
+    def __init__(
+        self, answers: tuple[tuple[str, ...], ...] = (), refused: tuple[str, ...] = ()
+    ) -> None:
+        self.calls: list[list[str]] = []
+        self.answers, self.refused = answers, refused
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        self.calls.append(list(texts))
+        if any(t in self.refused for t in texts):
+            raise RuntimeError("400 this text is refused")
+        if tuple(texts) in self.answers:
+            return [[1.0, 2.0, 3.0] for _ in texts]
+        raise _unavailable()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("texts", "refused", "calls"),
+    [
+        (["a", "b", "c"], (), [["a", "b", "c"]]),
+        (["a"], (), [["a"]]),
+        (["a", "b"], ("b",), [["a", "b"], ["a"]]),
+    ],
+    ids=["batch", "one-text", "isolating"],
+)
+async def test_an_outage_is_no_texts_failure(
+    texts: list[str], refused: tuple[str, ...], calls: list[list[str]]
+) -> None:
+    """Whether it ends a batch, a call of one text, or a text embedded alone while a failed
+    batch is being isolated, the outage raises: no further call, no text charged."""
+    e = _Down(refused=refused)
+    with pytest.raises(ProviderUnavailableError):
+        await _embed_batch(e, texts)
+    assert e.calls == calls
+
+
+@pytest.fixture
+def stub_store(
+    monkeypatch: pytest.MonkeyPatch,
+    worker_env: dict[str, Any],  # noqa: F811
+) -> tuple[dict[str, Any], ManualClock, Any]:
+    """`worker_env` with `find_embedding_stubs` choosing as its statement does (no
+    `embed_failed_at`, attempts left, `embed_retry_at` passed) over stubs that each pass's
+    rows replace, and every clock the pass reads on one `ManualClock`. Returns the env, the
+    clock, and a function that runs one pass and lands its rows."""
+    from server.memory import store as memory_repo
+    from server.workers import holds
+
+    stubs: list[dict[str, Any]] = worker_env["stubs"]
+    clock = ManualClock(t=1000.0)
+    epoch = datetime(2030, 1, 1, tzinfo=UTC)
+
+    def now() -> datetime:
+        return epoch + timedelta(seconds=clock.t)
+
+    async def find_stubs(**kw: Any) -> list[dict[str, Any]]:
+        return [
+            dict(s)
+            for s in stubs
+            if s.get("embed_failed_at") is None
+            and int(s.get("embed_attempts") or 0) < kw["max_attempts"]
+            and (s.get("embed_retry_at") is None or s["embed_retry_at"] <= now())
+        ]
+
+    async def one_pass() -> w.EmbeddingWorkerResult:
+        worker_env["inserted"].clear()
+        result = await w.run_pass(EmbeddingWorkerConfig(batch_size=10))
+        landed = {r["memory_key"]: r for batch in worker_env["inserted"] for r in batch}
+        stubs[:] = [
+            r for s in stubs if (r := landed.get(s["memory_key"], s)).get("embedding_dim") == 0
+        ]
+        return result
+
+    monkeypatch.setattr(memory_repo, "find_embedding_stubs", find_stubs)
+    monkeypatch.setattr(w, "utc_now", now)
+    monkeypatch.setattr(w, "time", clock)
+    monkeypatch.setattr(holds, "time", clock)
+    return worker_env, clock, one_pass
+
+
+@pytest.mark.asyncio
+async def test_a_provider_outage_holds_the_rows_and_spends_no_attempt(
+    stub_store: tuple[dict[str, Any], ManualClock, Any],
+) -> None:
+    """The provider answers no call for as many passes as a row has attempts. Each pass
+    makes one call, and the rows wait out their hold with no attempt spent. Charged an
+    attempt each, after a call per row each pass, every row would be given up on by the
+    fifth pass, and recovery would never fill it once the provider is back."""
+    env, clock, one_pass = stub_store
+    env["stubs"][:] = [
+        _stub(org="acme", namespace="team-a", memory_key=f"k{i}", embedding_dim=0) for i in range(3)
+    ]
+    env["embedder"] = emb = _Down()
+    for n in range(1, EmbeddingWorkerConfig().max_attempts + 1):
+        result = await one_pass()
+        assert len(emb.calls) == n
+        assert result.failed_count == result.poisoned_count == result.deferred == 0
+        retries = [r for batch in env["inserted"] for r in batch]
+        assert len(retries) == 3
+        for r in retries:
+            assert (r["embed_attempts"], r["embed_failed_at"]) == (0, None)
+            assert r["embed_last_error"] == w.HELD
+            assert r["embed_retry_at"] == w.utc_now() + timedelta(seconds=30)
+        clock.advance(15)
+        assert await one_pass() == w.EmbeddingWorkerResult()  # still held: none taken
+        clock.advance(16)
+    env["embedder"] = _Down(answers=(("v1 text",) * 3,))
+    result = await one_pass()
+    assert result.embedded_count == 3 and env["stubs"] == []
+
+
+@pytest.mark.asyncio
+async def test_an_outage_starts_no_other_call_of_the_pass(
+    monkeypatch: pytest.MonkeyPatch,
+    stub_store: tuple[dict[str, Any], ManualClock, Any],
+) -> None:
+    """Three orgs, a call each: once the first call finds the provider down, the pass
+    starts no other. Its rows are held; the others are left for the next pass as they
+    are, nothing written for them."""
+    env, _clock, one_pass = stub_store
+    env["stubs"][:] = [
+        _stub(org=f"o{i}", memory_key=f"k{i}", content_excerpt=f"v{i}", embedding_dim=0)
+        for i in range(3)
+    ]
+    env["embedder"] = emb = _Down()
+    monkeypatch.setattr(settings, "embedding_worker_concurrency", 1)
+    result = await one_pass()
+    assert emb.calls == [["v0"]]
+    assert result.deferred == 2
+    (held,) = [r for batch in env["inserted"] for r in batch]
+    assert (held["org"], held["embed_last_error"], held["embed_attempts"]) == ("o0", w.HELD, 0)
+
+
+@pytest.mark.asyncio
+async def test_an_outage_keeps_the_vectors_that_came_back_and_charges_a_refused_text(
+    monkeypatch: pytest.MonkeyPatch,
+    stub_store: tuple[dict[str, Any], ManualClock, Any],
+) -> None:
+    """A batch the provider refuses for one text is isolated: one text embeds, the refused
+    one is charged its attempt, then the provider goes down. The vector already bought is
+    written and the rows not yet answered wait, attempts unspent."""
+    monkeypatch.setattr(w, "_ALONE_UP_TO", 2)
+    env, _clock, one_pass = stub_store
+    env["stubs"][:] = [
+        _stub(memory_key=f"k{t}", content_excerpt=t, embedding_dim=0) for t in "abcd"
+    ]
+    env["embedder"] = emb = _Down(answers=(("a",),), refused=("b",))
+    result = await one_pass()
+    assert emb.calls == [["a", "b", "c", "d"], ["a", "b"], ["a"], ["b"], ["c", "d"]]
+    assert result.embedded == [{"namespace": "n", "memory_key": "ka"}]
+    rows = {r["memory_key"]: r for batch in env["inserted"] for r in batch}
+    assert (rows["kb"]["embed_attempts"], rows["kb"]["embed_last_error"]) == (
+        1,
+        "RuntimeError: 400 this text is refused",
+    )
+    assert [(rows[k]["embed_attempts"], rows[k]["embed_last_error"]) for k in ("kc", "kd")] == [
+        (0, w.HELD)
+    ] * 2

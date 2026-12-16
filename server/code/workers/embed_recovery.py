@@ -6,7 +6,9 @@ on provider failure; retrieval filters `embedding_dim > 0`, so stubs are
 invisible until this loop fills them. Per-text fallback on batch failure so
 one poison text can't fail its neighbours; rows that exhaust
 `code_embed_max_attempts` are poisoned (`embed_failed_at` set) and left to
-the lexical leg.
+the lexical leg. A provider that did not answer after the client's own retries
+fails no row: the pass leaves its stubs as they are, sends no other call, and
+the next pass reads the same page again.
 
 The pass polls the work, not the tables. One key scan per
 table per pass covers every configured repo, keyed above a version
@@ -38,7 +40,7 @@ from server.code.app.index import erasing
 from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
-from server.core.errors import caller_text
+from server.core.errors import ProviderUnavailableError, caller_text
 from server.llm import customer
 from server.settings import settings
 from server.workers import pass_context
@@ -123,6 +125,9 @@ class CodeEmbedRecoveryResult:
     switched_off: int = 0
     # Stubs left as they are: the provider refused the credentials of their org's call.
     credentials_refused: int = 0
+    # Stubs left as they are: the provider did not answer a call of this pass after its
+    # retries, so the pass sends no other.
+    provider_unavailable: int = 0
     # The orgs whose calls the provider refused this pass, with the refusal's status and
     # error code: not asked again in it, and left out of the next scans (`_key_refused_since`).
     key_refused: dict[str, str] = field(default_factory=dict)
@@ -161,6 +166,7 @@ async def run_pass() -> CodeEmbedRecoveryResult:
             "poisoned": result.poisoned,
             "switched_off": result.switched_off,
             "credentials_refused": result.credentials_refused,
+            "provider_unavailable": result.provider_unavailable,
             "rows_written": result.rows_written,
             "scans": result.scans,
             "keys_seen": result.keys_seen,
@@ -304,8 +310,13 @@ async def _recover_table(
     scan a pass reads them once — unless the page held only
     stale stub versions (rows FINAL says are already embedded): then the
     scan chains above its watermark, up to `_MAX_SCANS_PER_TABLE` a pass,
-    until a page yields live stubs or the backlog ends."""
-    floor = 0 if from_zero else int(_watermark.get(table, 0))
+    until a page yields live stubs or the backlog ends. Once the provider has
+    not answered this pass, the table is not read. The table whose stubs it
+    left gets back the watermark its scan started from, so the next pass
+    reads them again, not only the next full scan."""
+    if result.provider_unavailable:
+        return 0
+    start = floor = 0 if from_zero else int(_watermark.get(table, 0))
     limit = _batch() * max(1, len(repos))
     rows: list[dict[str, Any]] = []
     chain_started = time.monotonic()
@@ -353,7 +364,7 @@ async def _recover_table(
             break  # live work found, or the backlog is exhausted
     if not rows:
         return 0
-    return await _embed_rows(
+    embedded = await _embed_rows(
         repo,
         table,
         rows,
@@ -363,6 +374,9 @@ async def _recover_table(
         result=result,
         refused=refused,
     )
+    if result.provider_unavailable:
+        _watermark[table] = start
+    return embedded
 
 
 # The failure recorded for a row with no text: providers reject an empty
@@ -377,11 +391,13 @@ async def _vectors_for(
     so one poison text cannot fail its neighbours; `(vectors, failures)` by
     index. An empty text is never sent: one would fail the whole batch. A
     refused call or an unread switch (`customer.HOLDS`) is not a text's failure
-    and propagates, nor is a key the provider does not accept (`CredentialsRefused`):
-    charging every row an attempt for it would mark them all failed before an operator
-    fixes the key. A 403 stays each text's failure: a proxy in front of the provider can
-    answer one text's content that way, and parking the org on it would stall it for
-    good; it is stored as its status and code, never the provider's message."""
+    and propagates, nor is a key the provider does not accept (`CredentialsRefused`)
+    or a provider that did not answer after its retries (`ProviderUnavailableError`):
+    charging every row an attempt for either would mark them all failed before the key
+    is fixed or the provider is back. A 403 stays each text's failure: a proxy in front
+    of the provider can answer one text's content that way, and parking the org on it
+    would stall it for good; it is stored as its status and code, never the provider's
+    message."""
     failures: dict[int, str] = {i: EMPTY_TEXT for i, t in enumerate(texts) if not t.strip()}
     todo = [i for i in range(len(texts)) if i not in failures]
     if not todo:
@@ -394,6 +410,8 @@ async def _vectors_for(
                 return dict(zip(todo, got, strict=True)), failures
         except customer.HOLDS:
             raise
+        except ProviderUnavailableError:
+            raise  # each text would wait out the same retries; none is at fault
         except Exception as e:  # noqa: BLE001 — a text's failure: fall back per-text
             if refused := refused_key(e):
                 raise CredentialsRefused(refused) from None
@@ -405,6 +423,8 @@ async def _vectors_for(
         try:
             vectors[i] = await embed_shrinking(embedder, texts[i])
         except customer.HOLDS:
+            raise
+        except ProviderUnavailableError:
             raise
         except Exception as e:  # noqa: BLE001 — one failing chunk must not fail its group
             if refused := refused_key(e):
@@ -523,9 +543,9 @@ async def _group_vectors(
     result: CodeEmbedRecoveryResult,
 ) -> tuple[list[dict[str, Any]], dict[int, list[float]], dict[int, str]] | None:
     """The rows of one embed call to write, with their vectors and failures: vectors
-    copied from `source` first, the rest embedded. None when the org is switched off
-    or the provider refused its credentials and nothing was copied, so its stubs stay
-    as they are."""
+    copied from `source` first, the rest embedded. None when the org is switched off,
+    the provider refused its credentials or did not answer (this call or an earlier one
+    of the pass), and nothing was copied, so its stubs stay as they are."""
     reused = await _reused_vectors(repo, org, source, group) if source else {}
     result.reused += len(reused)
     todo = [i for i in range(len(group)) if i not in reused]
@@ -535,6 +555,9 @@ async def _group_vectors(
         return group, vectors, failures
     if org in result.key_refused:  # refused earlier this pass
         result.credentials_refused += len(todo)
+        return _only_reused(group, reused)
+    if result.provider_unavailable:  # down earlier this pass
+        result.provider_unavailable += len(todo)
         return _only_reused(group, reused)
     try:
         with customer.for_org(org, namespace=ns):
@@ -553,6 +576,14 @@ async def _group_vectors(
         # The other orgs' groups go on; the failed leg is the pass's partial failure.
         result.credentials_refused += len(todo)
         result.key_refused[org] = e.args[0]  # Loom's own text: status and error code
+        pass_context.note_failure(e, f"embed:{org}")
+        return _only_reused(group, reused)
+    except ProviderUnavailableError as e:
+        # The provider, not the rows: every other call would wait out the same retries.
+        logger.warning(
+            "code_embed_recovery: the provider did not answer for %s/%s (%s)", org, ns, e
+        )
+        result.provider_unavailable += len(todo)
         pass_context.note_failure(e, f"embed:{org}")
         return _only_reused(group, reused)
     return group, vectors, failures
