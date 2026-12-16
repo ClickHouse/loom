@@ -7311,7 +7311,27 @@ full stop covers it.
      new shape, and a rollback needs no step. `tests/unit/test_policy_row_namespace.py`
      checks N's side; the mixed-version gate does not check this rule.
 
-379. **What a process keeps for an MCP session is kept per caller on N** (`POST /mcp`,
+379. **A repository's documents follow its id** (no migration): N's ingest pass retires
+     the documents it wrote at `repo-doc:<id>:<path>` in a repository's trunk code
+     namespace under an id the entry does not hold, and records the id it brought the
+     documents under as `repo_id` in the detail of the `repo_documents_head` row. An N-1
+     replica ignores the key, writes the row without it and retires nothing under
+     another id. N reads a row that names no id as not brought over: its next pass
+     repeats the comparison, which writes and retires nothing where nothing changed, so
+     each entry that holds the option is compared once after the upgrade and once more
+     after each comparison an N-1 replica completes for it (a new commit, a changed
+     option or rules). An entry whose remote names no host, owner and name has no id: N
+     retires its documents at its first pass, and N-1 leaves them and writes no head row
+     for such an entry. While replicas derive different
+     ids for one entry, as when a changed remote has not reached every replica, each
+     pass writes the files under the id its replica derives; a pass of N retires the
+     copies under any other id and a pass of N-1 retires none. A file can so be served
+     twice, or written again at each pass, until every replica derives one id; from the
+     next pass of N on, each file has one document. A rollback leaves the `repo_id` key,
+     which N-1 ignores, and the documents as they are. The mixed-version gate does not
+     check this rule.
+
+380. **What a process keeps for an MCP session is kept per caller on N** (`POST /mcp`,
      `DELETE /mcp`; no migration, no stored form): N keeps a session's agent and whether
      its reading rule was sent for the token's org and subject and the session id
      together. A client that sends one token on every request of a session is served
