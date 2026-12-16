@@ -218,12 +218,13 @@ async def select(
 
 
 def rests_on_ref(input: KnowledgeListInput, namespaces: Sequence[str]) -> DecisionRef:
-    """The `rests_on` filter's decision, whose form `refuse_unpaired` checked: a bare key
-    in the list's one namespace; 422 `rests_on_needs_namespace` for a bare key in a list
-    over several namespaces."""
-    home = namespaces[0] if len(namespaces) == 1 else ""
+    """The `rests_on` filter's decision, whose form `refuse_bad_rests_on` checked: a bare
+    key in the list's one namespace; 422 `rests_on_needs_namespace` for a bare key in a
+    list over several namespaces or a repository's, whose namespaces are those holding its
+    marks now: there a bare key would name another decision as marks come and go."""
+    home = namespaces[0] if not input.repo and len(namespaces) == 1 else ""
     ref = decision_links.parse_ref(input.rests_on, home)
-    assert ref is not None  # refuse_unpaired refused every other form
+    assert ref is not None  # refuse_bad_rests_on refused every other form
     if not ref.namespace:
         reason = "rests_on_needs_namespace"
         raise ValidationError(mark_notes.REFUSALS[reason].format(key=ref.key), reason=reason)

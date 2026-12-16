@@ -840,7 +840,7 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `stale` | `bool` | `False` | Only documents with an open mark: a section whose described code changed, moved or went, a source it was built from changed, or a decision it rests on changed. |
 | `repo` | `str` | `''` | With `stale`: the stale sections of this repository (its id, owner/name or a code namespace), in its trunk code namespace and every namespace you can read, in place of `namespace` and `namespaces`; an unknown repository lists nothing. ''… |
 | `cause` | `Literal['code', 'source', 'decision'] \| None` | `None` | With stale: only documents whose open mark has this cause: code (their code changed), source (a document they are built from changed) or decision (a decision they rest on changed). 422 cause_needs_stale without stale. |
-| `rests_on` | `str` | `''` | Only documents that rest on this decision: decision:<16 hex> (the list's namespace), <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>. |
+| `rests_on` | `str` | `''` | Only documents that rest on this decision: <namespace>/decision:<16 hex>, memory:<namespace>/decision:<16 hex>, or decision:<16 hex> in a list of one namespace without `repo`. |
 | `mine` | `bool` | `False` | Only documents you are responsible for, as stewardship.list's `mine` means it. |
 | `holds_hidden_text` | `bool` | `False` | Only documents holding text their original hid (white text, hidden runs, invisible PDF text): the Library's Holds hidden text. |
 | `hidden_not_checked` | `bool` | `False` | Only DOCX, HTML and PDF documents whose latest extraction did not check for hidden text (loom docs recheck-hidden reads it). |

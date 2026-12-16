@@ -29,10 +29,10 @@ source_uri in the page's namespace), with :deleted after a deleted source's last
 --mark closes the parts of sources no longer available, by the mark's id. For a document
 resting on decisions, --seen-decision names each changed decision and the version of it
 you read. --cause lists only the marks of one cause; a decision mark lists in the
-namespace of the document that rests on the decision. --commit
-confirms each section the commit only moved (--moved), changed only in function bodies
-(--body), or changed in code that is now back as the text describes it (--returned: name
-the reverted commit, not the revert), each with its own commit.
+namespace of the document that rests on the decision. --commit confirms each section the
+commit only moved (--moved), changed only in function bodies (--body), or changed in code
+that is now back as the text describes it (--returned: name the reverted commit, not the
+revert), each with its own commit.
 
 `stale` exits 0 when it printed the listing, empty or not, and 2 for a repository the
 server does not know or you cannot read. `confirm` exits 0 when every section was
@@ -408,8 +408,8 @@ async def stale_listing(
     agent: Agent, *, repo: str, mine: bool, limit: int, cause: str = ""
 ) -> Listed:
     """The stale documents of `repo` (else of the agent's namespace), oldest mark first,
-    with an open mark of `cause` when set, up to `limit`; a server that does not support
-    the listing ends the command."""
+    up to `limit`; with `cause`, those with an open mark of it, each holding only its marks
+    of it. A server that does not support the listing ends the command."""
     rows: list[dict[str, Any]] = []
     checked: dict[str, dict[str, Any]] = {}
     said: list[str] = []
@@ -432,7 +432,11 @@ async def stale_listing(
             if _names_field(e, "order"):
                 raise Stop(refuse_not_applied(["order"], what="listed")) from e
             raise
-        rows += page.get("rows") or []
+        got = page.get("rows") or []
+        if cause:  # a document listed for one open mark of `cause` comes with all its marks
+            for r in got:
+                r["marks"] = [m for m in r.get("marks") or [] if m.get("cause") == cause]
+        rows += got
         said += notes(page)
         for c in page.get("checked") or []:
             checked.setdefault(c["repo"], c)

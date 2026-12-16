@@ -1202,9 +1202,9 @@ in `marks.CLOSE_ORDER`, `moved` > `document_deleted` > `section_removed` >
 `auto_anchors_off` > `text_changed` > `anchor_changed` > `scope_changed` >
 `decision_gone` > `decision_dropped` > `replaced` > `confirmed` > `decision_returned` >
 `rebuilt` > `source_dropped`, an explicit tuple, never the order the reasons are declared
-in. The plan closes each reason's group
-once, lowest precedence first (`anchor_plan._Closes.apply`), so a mark the write closes
-records its highest-precedence close.
+in. The plan closes each reason's group once, lowest precedence first
+(`anchor_plan._Closes.apply`), so a mark the write closes records its highest-precedence
+close.
 
 **Write order and crashes.** Every writer inserts marks (episodes, then open marks), then
 anchors, then the parse record ([when it runs](#when-it-runs)). What a cut leaves:

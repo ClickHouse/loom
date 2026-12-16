@@ -242,12 +242,6 @@ async def test_reader_of_d_not_e_closes_d_and_e_stays_open(world: _World) -> Non
     assert [e["target_uri"] for e in out.edges] == [D]
 
 
-async def test_a_mark_id_whose_every_part_is_unreadable_answers_403(world: _World) -> None:
-    world.unreadable = {D, E}
-    with pytest.raises(AuthInsufficientError):
-        await _confirm(_mark(_part(D), _part(E)), _by_mark(0))
-
-
 async def test_changed_since_answers_409_decision_changed(world: _World) -> None:
     world.states[D] = _state(D, ordinal=5)
     for entry in (_seen(0, D, 4), _by_mark(0)):

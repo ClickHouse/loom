@@ -465,6 +465,20 @@ async def test_rests_on_refusals(
     assert "list" not in world.asked
 
 
+@pytest.mark.parametrize("holding", [[NS], []])
+async def test_a_repository_list_refuses_a_bare_rests_on_however_many_namespaces_hold_marks(
+    world: World, monkeypatch: pytest.MonkeyPatch, holding: list[str]
+) -> None:
+    """Fails when a bare key resolves in the one namespace that holds a repository's marks
+    now: the filter would then name another decision as marks come and go."""
+    monkeypatch.setattr(document_reads, "readable_repo", AsyncMock(return_value=WIDGETS))
+    monkeypatch.setattr(marks_read, "repo_namespaces", AsyncMock(return_value=holding))
+    with pytest.raises(ValidationError) as refused:
+        await document_reads.handle_knowledge_list(_input(stale=True, repo="r1", rests_on=DECISION))
+    assert refused.value.extra == {"reason": "rests_on_needs_namespace"}
+    assert "list" not in world.asked and "stale_page" not in world.asked
+
+
 async def test_a_malformed_rests_on_is_refused_before_any_read(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

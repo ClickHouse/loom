@@ -157,19 +157,21 @@ does not know `stale`, `repo` or `mine`, as a server a release behind answers.
 | `repo`                 | The stale documents of one repository (its id, owner/name or code namespace) in every namespace you can read that holds an open mark in it, at most 200, in place of `namespace` and `namespaces`. A repository this server does not know and one you cannot read both list nothing, with reason `unknown`. |
 | `mine`                 | Only documents you are responsible for, as [`stewardship.list`](./memory/history-and-provenance.md) `mine` means it; with none, `mine_note` says why. Works without `stale`.                                                                                                                                |
 | `cause`                | With `stale`: only documents with an open mark of this cause, `code`, `source` or `decision` ([resting on decisions](#resting-on-decisions)).                                                                                                                                                               |
-| `rests_on`             | Only documents that rest on this decision: `<namespace>/decision:<hex>`, `memory:<namespace>/decision:<hex>`, or `decision:<hex>` in a list of one namespace. Works without `stale`.                                                                                                                        |
+| `rests_on`             | Only documents that rest on this decision: `<namespace>/decision:<hex>`, `memory:<namespace>/decision:<hex>`, or `decision:<hex>` in a list of one namespace without `repo`. Works without `stale`.                                                                                                         |
 
 `repo`, `cause` and `order: "stale_since"` without `stale: true` answer 422 with
 `reason: "repo_needs_stale"`, `"cause_needs_stale"` or `"stale_since_needs_stale"`. A
 `rests_on` that names no decision answers 422 `rests_on_invalid`, and a bare key in a list
-of several namespaces `rests_on_needs_namespace`. None of these fields combines with
-`delimiter` or `deleted_only`: sent with either, they answer 422 `filter_combination`.
-The `next_cursor` of a
-page holds for the same order and namespaces, or with `repo` for the same repository
-while the namespaces holding its open marks change; a cursor of another order answers 422
+of several namespaces or with `repo` `rests_on_needs_namespace`: a repository's list reads
+the namespaces that hold its marks now, so a bare key would name another decision as they
+change. None of these fields combines with `delimiter` or `deleted_only`: sent with
+either, they answer 422 `filter_combination`. The `next_cursor` of a page holds for the
+same order and namespaces, or with `repo` for the same repository while the namespaces
+holding its open marks change; a cursor of another order answers 422
 `CURSOR_ORDER_CHANGED`. A `stale_since` page can hold fewer rows than `limit` while a
-`next_cursor` follows: a marked document with no live row is left out. A stale or `mine` list reads the namespaces' own
-documents, not a [mirrored source's](./knowledge.md#who-reads-a-sources-copies) copies.
+`next_cursor` follows: a marked document with no live row is left out. A stale or `mine`
+list reads the namespaces' own documents, not a
+[mirrored source's](./knowledge.md#who-reads-a-sources-copies) copies.
 
 Every list row carries `text_owner`, its open `marks` (as `knowledge.get`'s
 `stale_sections` holds them) and `tracks_code_in`, the repositories whose code its
@@ -360,12 +362,12 @@ Markdown files also says what your copy of the section means
 ([checking a section against your checkout](#checking-a-section-against-your-checkout)):
 `fixed in your checkout`, with `clears when your change reaches trunk; don't confirm` in
 place of the confirm line, or `your checkout predates <commit>`.
-`--cause code`, `source` or `decision` lists only the marks of that cause; a repository's
-listing with `--cause decision` and no rows names `--namespace` for documents in another
-namespace. `--mine` lists only the documents you are responsible for, `--by-commit` groups the rows
-by the commit that marked them (a page's sources under `built from`), and `--refresh`
-asks Loom to check the repository now (its hint shows only for a writer or admin of it;
-a refused refresh still lists). The
+`--cause code`, `source` or `decision` lists only the marks of that cause, as text and
+under `--json`; a repository's listing with `--cause decision` and no rows names
+`--namespace` for documents in another namespace. `--mine` lists only the documents you
+are responsible for, `--by-commit` groups the rows by the commit that marked them (a
+page's sources under `built from`), and `--refresh` asks Loom to check the repository now
+(its hint shows only for a writer or admin of it; a refused refresh still lists). The
 listing printed as text is saved, readable by you only, for `confirm --row`; `--json`
 removes the saved one, since its rows are not numbered. It exits 0 when it listed,
 empty or not, and 2 for a repository the server does not know or you cannot read.
@@ -583,8 +585,9 @@ A document rests on a decision of Loom's memory (a `decision:<hex>` key) through
 with `cause: "decision"`, one part per changed decision, which ranks the document
 `possibly_stale`. The mark does not name what changed: every caller gets
 `change_readable: false` and a `cannot_check_note`, and a reader of the decision confirms
-it with the version they read (below). A stale list narrows to these marks with `cause: "decision"`, and `rests_on` lists the documents that
-rest on one decision ([the stale list](#the-stale-list)).
+it with the version they read (below). A stale list with `cause: "decision"` keeps the
+documents with such a mark, and `rests_on` lists the documents that rest on one decision
+([the stale list](#the-stale-list)).
 
 When the document still holds, confirm each decision at the version you read:
 `knowledge.update_metadata` with `confirm` entries that name `seen_decision`:

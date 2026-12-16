@@ -466,6 +466,25 @@ def test_stale_cause_decision_prints_the_namespace_hint(
     assert docs(capsys, "stale", "--namespace", "team", "--cause", "decision") == (0, "", "")
 
 
+def test_stale_cause_lists_only_the_marks_of_that_cause(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The server lists a document for one open mark of the cause, with all its marks.
+    Fails when a mark of another cause is printed, counted, or kept under --json."""
+    held = decision_mark(decision_part("code-shop", DECISION, 4))
+
+    def listed() -> list[dict[str, Any]]:
+        return [doc("specs/upload.md", mark(), held)]
+
+    wired(ScriptedServer(knowledge_list=[page(*listed())]))
+    code, out, _ = docs(capsys, "stale", "--namespace", "team", "--cause", "decision")
+    assert code == 0 and "1 possibly stale sections" in out
+    assert "--seen-decision" in out and "Token validation" not in out
+    wired(ScriptedServer(knowledge_list=[page(*listed())]))
+    code, out, _ = docs(capsys, "stale", "--namespace", "team", "--cause", "decision", "--json")
+    assert [r["marks"] for r in json.loads(out)["rows"]] == [[held]]
+
+
 def test_viewer_gets_needs_writer_line(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

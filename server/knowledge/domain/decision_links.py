@@ -24,17 +24,10 @@ MEMORY_PREFIX: Final = "memory:"
 
 
 class DecisionRef(NamedTuple):
-    """One decision a document names: its namespace, its key and the entry as written."""
+    """One decision a document names: its namespace and its key."""
 
     namespace: str
     key: str  # decision:<16 hex>
-    as_written: str
-
-    @property
-    def address(self) -> str:
-        """`<namespace>/decision:<hex>`: the part key, the `fm_links` address, the edge's
-        target as one string."""
-        return join_address(self.namespace, self.key)
 
 
 _REF = re.compile(
@@ -56,7 +49,7 @@ def parse_ref(item: str, home_ns: str) -> DecisionRef | None:
     m = _REF.fullmatch(text)
     if m is None:
         return None
-    return DecisionRef(m["ns"] or home_ns, m["key"], text)
+    return DecisionRef(m["ns"] or home_ns, m["key"])
 
 
 def join_address(namespace: str, key: str) -> str:

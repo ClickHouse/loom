@@ -423,14 +423,9 @@ export async function listKnowledge(
     until?: string;
     /** Leave out the documents carrying any one of these tags, as written. */
     tagsNone?: string[];
-    /** Only documents with an open mark; with `repo`, the stale sections of that repository;
-     *  with `cause`, only the marks of that cause. */
+    /** Only documents with an open mark; with `repo`, the stale sections of that repository. */
     stale?: boolean;
     repo?: string;
-    cause?: MarkOut["cause"];
-    /** Only documents that rest on this decision: `decision:<hex>` (the list's namespace),
-     *  `<namespace>/decision:<hex>` or `memory:<namespace>/decision:<hex>`. */
-    rests_on?: string;
     /** Only documents the caller is responsible for. */
     mine?: boolean;
     /** Only the documents holding a passage their original hid. */
@@ -470,8 +465,6 @@ export async function listKnowledge(
     // Each is sent only when set: a build that predates it names it in `ignored_args`.
     ...(opts.stale ? { stale: true } : {}),
     ...(opts.repo ? { repo: opts.repo } : {}),
-    ...(opts.cause ? { cause: opts.cause } : {}),
-    ...(opts.rests_on ? { rests_on: opts.rests_on } : {}),
     ...(opts.mine ? { mine: true } : {}),
     // A build that predates it lists every document and names it in `ignored_args`.
     ...(opts.holdsHiddenText ? { holds_hidden_text: true } : {}),

@@ -472,7 +472,8 @@ REFUSALS: dict[str, str] = {
     ),
     # knowledge.list `rests_on` naming a bare key over several namespaces (422).
     "rests_on_needs_namespace": (
-        "rests_on: {key} names no namespace and this list reads several; write <namespace>/{key}."
+        "rests_on: {key} names no namespace, which a list of a repository or of several "
+        "namespaces needs; write <namespace>/{key}."
     ),
     # `include_hidden` from an agent or over MCP (403).
     "include_hidden_person_only": (
