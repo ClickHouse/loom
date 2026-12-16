@@ -426,10 +426,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "namespace.list": (
         "List the org's namespaces with their settings, but for the "
         "collections and the restricted namespaces the caller cannot "
-        "read. Use this when the user wants the full inventory with "
-        "metadata; prefer namespace.list_mine when they only want what "
-        "they're a member of, or namespace.browse when they're looking "
-        "for namespaces to join."
+        "read. Use this when the user wants every namespace they may "
+        "read, with metadata; prefer namespace.list_mine when they only "
+        "want what they're a member of, or namespace.browse when they're "
+        "looking for namespaces to join."
     ),
     "namespace.get": (
         "Fetch one namespace's metadata + settings (owner, visibility, "
