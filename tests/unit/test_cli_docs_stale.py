@@ -1,9 +1,10 @@
 """`loom docs stale` over a scripted server: the header from the check states as served
 with the local trunk's lead and the refresh hint for writers, the counts by trust class,
-each mark's block (a page built from other documents included), the confirm line that a
-shell splits back into the words it was built from and that confirms its own row from
-anywhere, who is offered it, the markers a checkout of the repository adds, the saved
-listing, and exit 2 for an unknown repository and for a server that cannot list."""
+each mark's block (a page built from other documents included, and who changed the
+decision a document rests on), the confirm line that a shell splits back into the words
+it was built from and that confirms its own row from anywhere, who is offered it, the
+markers a checkout of the repository adds, the saved listing, and exit 2 for an unknown
+repository and for a server that cannot list."""
 
 from __future__ import annotations
 
@@ -440,6 +441,39 @@ def test_confirm_line_for_a_decision_mark_runs_as_printed(
     (body,) = server.sent("knowledge.update_metadata")
     seen = {"namespace": "code-shop", "key": DECISION, "version": 4}
     assert body["confirm"] == [{"section": "", "seen_decision": seen}]
+
+
+def test_a_decision_mark_names_who_changed_it(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The PRD's sample: the mark, its note, who changed the decision and when, then the
+    confirm line; a part whose changer the server does not name prints no by line."""
+    note = (
+        'Decision superseded: this document rests on "Retry delay for failed upload parts" '
+        f"(code-shop/{DECISION}), superseded on 2026-12-14 by …"
+    )
+    changed = decision_part("code-shop", DECISION, 4)
+    changed["decision"] |= {
+        "change_kind": "superseded",
+        "changed_by": "alice (person)",
+        "changed_at": "2026-12-14T09:00:00Z",
+    }
+    rows = [doc("specs/upload.md", decision_mark(changed) | {"note": note})]
+    wired(ScriptedServer(knowledge_list=[page(*rows)]))
+    assert cli.main(["docs", "stale", "--namespace", "team-arch", "--cause", "decision"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    first = next(i for i, ln in enumerate(lines) if "specs/upload.md" in ln)
+    assert lines[first + 1 : first + 4] == [
+        f"   {note}",
+        "   superseded by alice (person) on 2026-12-14",
+        "   loom docs confirm knowledge:team/specs/upload.md --document --seen-decision "
+        f"code-shop/{DECISION}@4 --note {NOTE}",
+    ]
+    changed["decision"]["changed_by"] = ""
+    wired(ScriptedServer(knowledge_list=[page(*rows)]))
+    assert cli.main(["docs", "stale", "--namespace", "team-arch", "--cause", "decision"]) == 0
+    out = capsys.readouterr().out
+    assert "superseded by" not in out and "   by " not in out
 
 
 def test_stale_cause_decision_prints_the_namespace_hint(

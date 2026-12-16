@@ -580,6 +580,77 @@ _CATALOGUE = frozenset(
         "warning.symbol_not_found",
         "warnings_note",
         "written_when",
+        "hit.decision_unread",
+        "synth_stale_decision_lead",
+        "cannot_check.decision_unread",
+        *(
+            f"decision.lead.{form}"
+            for form in (
+                "superseded",
+                "superseded_unread",
+                "superseded_none",
+                "revised",
+                "outcome_worked",
+                "outcome_failed",
+                "outcome_unknown",
+                "retired",
+                "expired",
+            )
+        ),
+        *(
+            f"decision.tail.{form}"
+            for form in ("superseded", "revised", "outcome_worked", "outcome_failed", "removed")
+        ),
+        "decision.tail.several",
+        "decision.more",
+        *(
+            f"decision.fix.{form}"
+            for form in ("loom", "loom_delete", "repository", "source", "confirm", "ask")
+        ),
+        "decision.edit.swap",
+        "decision.edit.delete",
+        "decision.hint",
+        "decision.hint_any",
+        "history.decision_gone",
+        "history.decision_returned",
+        "history.decision_returned_unread",
+        "rests_on.current",
+        "rests_on.changed",
+        *(
+            f"rests_on.changed.{form}"
+            for form in (
+                "superseded",
+                "revised",
+                "outcome_worked",
+                "outcome_failed",
+                "outcome_unknown",
+                "retired",
+                "expired",
+            )
+        ),
+        *(f"rests_on.kept.{d}" for d in ("superseded", "retired", "expired")),
+        *(f"rests_on.not_live.{d}" for d in ("superseded", "retired", "expired")),
+        "rests_on.not_linked_yet",
+        "rests_on.unread",
+        "rests_on.unreadable",
+        "rests_on.unknown",
+        "rests_on.unverified",
+        "rests_on.own_namespace_only",
+        "rests_on.not_a_key",
+        "rests_on.limit_exceeded",
+        "decision_warning.unknown",
+        *(f"decision_warning.not_live.{d}" for d in ("superseded", "retired", "expired")),
+        *(
+            f"decision_warning.still_names.{d}"
+            for d in ("superseded", "retired", "expired", "unreadable")
+        ),
+        "decision_warning.name_instead",
+        "decision_warning.not_a_key",
+        "decision_warning.not_linked_yet",
+        "decision_warning.own_namespace_only",
+        "decision_warning.argument_adds",
+        "decision_warning.decision_key_in_supersedes",
+        "decision_warning.limit_exceeded",
         # REFUSALS
         "approved_sha256",
         "author_drafts_max",

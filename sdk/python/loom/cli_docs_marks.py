@@ -566,6 +566,8 @@ def _print_rows(
                 print(line(INDENT + note))
             if author := mark.get("latest_commit_author"):
                 print(line(INDENT + CLI_TEXT["cli.stale_by"].format(author=author)))
+            for changed in _decision_changers(mark):
+                print(line(INDENT + changed))
             verdict = copies.verdict(row, mark)
             if verdict == "changes":
                 print(line(INDENT + CLI_TEXT["cli.stale_fixed"]))
@@ -737,6 +739,31 @@ def decision_confirm_argv(row: Mapping[str, Any], mark: Mapping[str, Any]) -> li
     for d in _decision_seen(mark):
         argv += ["--seen-decision", f"{d['namespace']}/{d['key']}@{d['version']}"]
     return argv
+
+
+# How a decision mark's by line words a change, by its kind; a kind with no changer
+# (withdrawn, expired) prints no by line.
+_DECISION_KIND_WORDS = {
+    "superseded": "superseded",
+    "revised": "revised",
+    "outcome_recorded": "outcome recorded",
+}
+
+
+def _decision_changers(mark: Mapping[str, Any]) -> list[str]:
+    """Who changed each open part's decision and on what day, as the server names them to
+    a reader of it (`part.decision.changed_by`); nothing for another mark, nor for a part
+    whose changer the server does not name."""
+    if mark.get("cause") != "decision":
+        return []
+    return [
+        CLI_TEXT["cli.stale_by_decision"].format(
+            kind=_DECISION_KIND_WORDS[kind], who=who, date=str(d.get("changed_at") or "")[:10]
+        )
+        for p in _open_parts(mark)
+        if (who := (d := p.get("decision") or {}).get("changed_by"))
+        and (kind := d.get("change_kind")) in _DECISION_KIND_WORDS
+    ]
 
 
 def _decision_seen(mark: Mapping[str, Any]) -> list[SeenDecisionRow]:

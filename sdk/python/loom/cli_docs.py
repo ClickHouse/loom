@@ -110,6 +110,8 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.label.back": "[code back to anchored text]",
     "cli.label.back_source": "[source back to the revision it was built from]",
     "cli.stale_by": "by {author}",
+    # Who changed a decision a document rests on, and the day (UTC).
+    "cli.stale_by_decision": "{kind} by {who} on {date}",
     "cli.stale_confirm": '{cmd} --note "<why it still holds>"',
     "cli.stale_confirm_source": '{cmd} --note "<why it still holds>"',
     "cli.stale_confirm_decision": '{cmd} --note "<why it still holds>"',

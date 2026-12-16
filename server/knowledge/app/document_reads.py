@@ -52,6 +52,7 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.app import (
     anchor_views,
     copy_freshness,
+    decision_mark_reads,
     discussion_hits,
     document_rules,
     drafts,
@@ -1128,10 +1129,11 @@ def _drop(task: asyncio.Task[Any]) -> None:
 
 
 async def _marks(org: str, stored: tuple[str, str]) -> PageMarks:
-    """The marks read of a get, with the documents it replaces and the one that replaces
-    it: its answer names no tracking section, so none is read."""
+    """The marks read of a get, with the documents it replaces, the one that replaces it
+    and the decisions it rests on: its answer names no tracking section, so none is
+    read."""
     return await marks_read.marks_for(
-        org, [stored], tracking=False, replaces=True, replaced_by=True
+        org, [stored], tracking=False, replaces=True, replaced_by=True, rests_on=True
     )
 
 
@@ -1167,8 +1169,9 @@ def _living(
     """Set where the document's text is changed, its protection under `rules`, the line on
     how the caller changes it and, when its marks were read, its open marks with each
     section's heading line, each telling a writer to leave a section an open draft of the
-    document changes (from `reads`), and, when its links were read too, the documents it
-    was built from, the documents it replaces and the one that replaces it."""
+    document changes (from `reads`), and the decisions it rests on, and, when its links
+    were read too, the documents it was built from, the documents it replaces and the one
+    that replaces it."""
     owner = text_owner(
         source_uri=row.source_uri,
         tags=row.tags,
@@ -1202,6 +1205,11 @@ def _living(
     output.stale_sections = marks_read.mark_outs(
         doc, owner=owner, mode=mode, draft_clears=lambda m: m.mark_id in cleared, lines=lines
     )
+    if page.rests_on is not None:
+        decided = next((r.mark for r in raw if r.mark.cause == "decision" and r.mark.open), None)
+        output.rests_on = decision_mark_reads.rests_on_out(
+            page.rests_on, decided, page.decisions, doc_namespace=row.namespace, hints=page.hints
+        )
     if doc.sources is not None:  # the links were read
         output.derived_from = links_read.derived_from_out(doc.sources)
         output.replaced_by = links_read.replaced_by_out(doc.replaced_by)

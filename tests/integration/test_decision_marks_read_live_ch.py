@@ -1,7 +1,9 @@
 """Decision marks and `rests_on` links on a live server whose build reads them and writes
 neither, from rows as a later build writes them: a stale list narrowed by cause, a
 repository's stale list holding its own document marked only by a decision, and a list
-of the documents resting on one decision; every read of a marked document answers; a
+of the documents resting on one decision; every read of a marked document answers,
+naming a decision's key, text and change only to a reader of it, and a get serves the
+document's Rests on list with each decision's scenario and stage; a
 revision that removes the whole `decisions` key ends the document's `rests_on` edges and
 closes its decision parts, and one whose frontmatter cannot be read keeps them; a move
 carries the edges and the mark, and a restore brings back the edges its delete ended; the
@@ -11,7 +13,9 @@ A defect these fail on: a `cause` filter that keeps another cause's marks, a `re
 filter that reads no namespace holding only a decision mark (a decision part names no
 repository), a `rests_on`
 filter that lists a document resting on another decision, a read that refuses a
-`decision` cause or a `decision` part, a revision that leaves a `rests_on` edge live for a
+`decision` cause or a `decision` part, a part or a hit naming a decision its reader cannot
+read, a note or a Rests on entry without the text of one it can, a revision that leaves a
+`rests_on` edge live for a
 document that no longer names a decision, or ends one on a frontmatter it cannot read, a
 move or a delete and restore that leaves an open decision mark with no live edge, and a
 keyed statement whose bound enum type cannot hold `rests_on` (a purge or an erasure that
@@ -25,6 +29,7 @@ from __future__ import annotations
 import sys
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -286,8 +291,11 @@ def test_reader_build_serves_decision_rows_while_nothing_writes_them(
     (mark,) = loom.post("knowledge.get", {"source_uri": S})["stale_sections"]
     assert (mark["cause"], mark["trust"], mark["section"]) == ("decision", "possibly_stale", "")
     assert [p["kind"] for p in mark["parts"]] == ["decision"]
-    # the reader's scope is not read here: the change is named to no one
-    assert mark["change_readable"] is False and mark["parts"][0].get("change_kind", "") == ""
+    # no decision is held at D2: the change is named to no one, and neither is its key
+    (part,) = mark["parts"]
+    assert mark["change_readable"] is False and part.get("change_kind", "") == ""
+    assert part["key"].startswith("hidden:") and part["decision"]["readable"] is False
+    assert D2 not in str(mark)
     assert mark["cannot_check_note"] == TEMPLATES["cannot_check.decision"]
     unreadable = TEMPLATES["hit.decision_unreadable"]
     assert f" ({mark['note']})" == unreadable
@@ -369,7 +377,8 @@ def test_a_move_carries_the_rests_on_edge_and_the_decision_mark(
     assert (edge["target_namespace"], edge["target_uri"]) == (loom.dns, D)
     got = loom.post("knowledge.get", {"namespace": loom.to_ns, "source_uri": S})
     (mark,) = got["stale_sections"]
-    assert (mark["cause"], [p["key"] for p in mark["parts"]]) == ("decision", [loom.address(D)])
+    assert (mark["cause"], [p["kind"] for p in mark["parts"]]) == ("decision", ["decision"])
+    assert got["rests_on"][0]["state"] == "unreadable"  # no decision is held at D
 
 
 def test_a_restore_brings_back_the_rests_on_edge_its_delete_ended(
@@ -384,7 +393,101 @@ def test_a_restore_brings_back_the_rests_on_edge_its_delete_ended(
     (edge,) = _live_edges(ch_client, loom, S)
     assert (edge["target_namespace"], edge["target_uri"]) == (loom.dns, D)
     (mark,) = loom.post("knowledge.get", {"source_uri": S})["stale_sections"]
-    assert (mark["cause"], [p["key"] for p in mark["parts"]]) == ("decision", [loom.address(D)])
+    assert (mark["cause"], [p["kind"] for p in mark["parts"]]) == ("decision", ["decision"])
+
+
+def _decide(loom: _Loom, reader: str, scenario: str, outcome: str, stage: str) -> str:
+    """Records a decision in the decision namespace as `reader`; its key."""
+    r = httpx.post(
+        f"{loom.url}/v1/decision.record",
+        json={
+            "org": loom.org,
+            "namespace": loom.dns,
+            "agent": "ada",
+            "category": "retries",
+            "scenario": scenario,
+            "reasoning": "Measured on the upload path.",
+            "outcome": outcome,
+            "stage": stage,
+        },
+        headers={"Authorization": f"Bearer {reader}"},
+        timeout=120,
+    )
+    assert r.status_code == 200, r.text
+    return str(r.json()["memory_key"])
+
+
+def test_get_serves_rests_on_and_the_callout_note(
+    loom: _Loom, ch_client: Any, mint_test_token: Callable[..., str]
+) -> None:
+    """AC15, server half: S rests on D1, superseded by D3, and on D2, still proposed; a
+    reader of the decision namespace is told each scenario, D2's stage, the PRD note and
+    who made the change, on the get and on the hit."""
+    reader = mint_test_token(
+        org=loom.org,
+        namespaces=[loom.ns, loom.dns],
+        roles=["writer"],
+        subject="ada@example.com",
+        is_service_account=False,
+    )
+    loom.token = reader
+    d1 = _decide(loom, reader, "Retry delay for failed charges", "Retry each hour.", "decided")
+    d2 = _decide(loom, reader, "Batch invoices by region", "Batch them.", "proposed")
+    d3 = _decide(loom, reader, "Backoff for failed charges", "Cap backoff at 20 s.", "decided")
+    a1, a2, a3 = (loom.address(k) for k in (d1, d2, d3))
+    loom.write(S, f"---\ndecisions:\n  - {a1}\n  - {a2}\n---\n{S_TEXT}")
+    ids = {S: _identity(ch_client, loom, S)}
+    at = naive_utc_now_ms()
+    part = replace(
+        _part(loom, d1),
+        state="deleted",
+        change_kind="superseded",
+        successor=a3,
+        changed_at=marks.iso(at),
+    )
+
+    async def later_build() -> None:
+        rec = (await document_parses.records(loom.org, loom.ns, [S]))[S]
+        names = [s for s in rec["properties_skipped"] if not s.startswith("decisions:")]
+        newer = rec | {
+            "parse_version": 7,
+            "properties_skipped": names,
+            "fm_links": [*rec["fm_links"], ("decisions", a1), ("decisions", a2)],
+            "version": rec["version"] + 1,
+        }
+        await document_parses.insert([newer])
+        edges = [_edge(loom.org, loom.ns, S, loom.dns, k) for k in (d1, d2)]
+        await _seed(loom, ids, (S, _mark(loom, S, "decision", part)), *edges)
+
+    run(later_build)
+    got = loom.post("knowledge.get", {"source_uri": S})
+    entries = [(e["state"], e["key"], e["scenario"], e["stage"]) for e in got["rests_on"]]
+    assert entries == [
+        ("changed", d1, "Retry delay for failed charges", "decided"),
+        ("current", d2, "Batch invoices by region", "proposed"),
+    ]
+    changed = got["rests_on"][0]
+    assert (changed["changed_kind"], changed["successor"]) == ("superseded", a3)
+    assert changed["successor_scenario"] == "Backoff for failed charges"
+    day = at.strftime("%Y-%m-%d")
+    (mark,) = got["stale_sections"]
+    assert mark["note"] == (
+        f'Decision superseded: this document rests on "Retry delay for failed charges" ({a1}), '
+        f'superseded on {day} by "Backoff for failed charges" ({a3}), which decided: "Cap '
+        'backoff at 20 s."; check that this document matches it before relying on it; fix it '
+        f"with knowledge.upsert: in the decisions: list of its frontmatter text, replace {a1} "
+        f"with {a3}"
+    )
+    (decided,) = [p["decision"] for p in mark["parts"]]
+    assert (decided["key"], decided["change_kind"], decided["version_now"]) == (d1, "superseded", 2)
+    assert decided["changed_by"] == "ada@example.com (person)"
+    assert mark["change_readable"] is True and mark["cannot_check_note"] == ""
+    hits = loom.post("knowledge.search", {"query": "failed charge retried an hour apart"})
+    (hit,) = [h for h in hits["results"] if h["source_uri"] == S][:1]
+    assert hit["decision_changes"] == [
+        {"key": a1, "kind": "superseded", "successor": a3, "readable": True}
+    ]
+    assert hit["use_guidance"]["freshness"]["decision"] == "changed"
 
 
 def _rows(ch: Any, table: str, where: str, params: dict[str, Any]) -> int:

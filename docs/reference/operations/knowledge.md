@@ -520,6 +520,7 @@ Fetch a single document by source_uri.
 | `derived_from` | `list[DerivedFromOut] \| None` | The documents this one was built from, each with its state now, as you may know of them; [] when it names none, null when they were not read (as stale_sections). |
 | `replaced_by` | `ReplacedByOut \| None` | The live document that replaces this one, as you may know of it; also on `found: false` for a deleted address a live document replaces (a rename). |
 | `replaces` | `list[ReplacesOut] \| None` | The documents this one replaces, each with who declared it and whether it is still live, as you may know of them; [] when it replaces none, null when not read. |
+| `rests_on` | `list[RestsOnOut] \| None` | The decisions this document rests on, in frontmatter order, as you may know of them; [] when it names none, null when they were not read (as stale_sections). |
 | `protected` | `bool \| None` | Whether an agent's change of the document is refused: a person protected it, or a protected prefix of its namespace covers it. |
 | `protected_by` | `str \| None` | Who protected the document and when (UTC); '' and null when only a prefix covers it. |
 | `protected_at` | `datetime \| None` |  |

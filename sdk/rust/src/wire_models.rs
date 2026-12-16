@@ -2975,6 +2975,8 @@ pub enum UseGuidanceReasonsItem {
     EventRecheckNeeded,
     #[serde(rename = "upstream_recheck_needed")]
     UpstreamRecheckNeeded,
+    #[serde(rename = "decision_recheck_needed")]
+    DecisionRecheckNeeded,
     #[serde(rename = "review_pending")]
     ReviewPending,
     #[serde(rename = "review_hash_mismatch")]
@@ -3139,6 +3141,17 @@ pub enum GuidanceFreshnessUpstream {
     NotApplicable,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum GuidanceFreshnessDecision {
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "outcome_recorded")]
+    OutcomeRecorded,
+    #[serde(rename = "not_applicable")]
+    NotApplicable,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct GuidanceFreshness {
@@ -3148,6 +3161,8 @@ pub struct GuidanceFreshness {
     pub event: GuidanceFreshnessEvent,
     #[serde(default = "default_guidance_freshness_upstream")]
     pub upstream: GuidanceFreshnessUpstream,
+    #[serde(default = "default_guidance_freshness_decision")]
+    pub decision: GuidanceFreshnessDecision,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4731,6 +4746,83 @@ pub struct DerivedFromOut {
     pub revision_now: Integer,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DecisionPartOutChangeKind0 {
+    #[serde(rename = "superseded")]
+    Superseded,
+    #[serde(rename = "revised")]
+    Revised,
+    #[serde(rename = "outcome_recorded")]
+    OutcomeRecorded,
+    #[serde(rename = "retired")]
+    Retired,
+    #[serde(rename = "expired")]
+    Expired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DecisionPartOutChangeKind1 {
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum DecisionPartOutChangeKind {
+    Variant0(DecisionPartOutChangeKind0),
+    Variant1(DecisionPartOutChangeKind1),
+}
+impl<'de> Deserialize<'de> for DecisionPartOutChangeKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<DecisionPartOutChangeKind0>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<DecisionPartOutChangeKind1>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for DecisionPartOutChangeKind",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DecisionPartOut {
+    pub readable: bool,
+    #[serde(default = "default_decision_part_out_unread")]
+    pub unread: bool,
+    #[serde(default = "default_decision_part_out_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_decision_part_out_key")]
+    pub key: String,
+    #[serde(default = "default_decision_part_out_change_kind")]
+    pub change_kind: DecisionPartOutChangeKind,
+    #[serde(default = "default_decision_part_out_changed_at")]
+    pub changed_at: Option<String>,
+    #[serde(default = "default_decision_part_out_scenario")]
+    pub scenario: String,
+    #[serde(default = "default_decision_part_out_outcome")]
+    pub outcome: String,
+    #[serde(default = "default_decision_part_out_worked")]
+    pub worked: Option<bool>,
+    #[serde(default = "default_decision_part_out_successor")]
+    pub successor: String,
+    #[serde(default = "default_decision_part_out_successor_readable")]
+    pub successor_readable: bool,
+    #[serde(default = "default_decision_part_out_successor_scenario")]
+    pub successor_scenario: String,
+    #[serde(default = "default_decision_part_out_version_seen")]
+    pub version_seen: Integer,
+    #[serde(default = "default_decision_part_out_version_now")]
+    pub version_now: Integer,
+    #[serde(default = "default_decision_part_out_changed_by")]
+    pub changed_by: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct PartOut {
@@ -4768,6 +4860,10 @@ pub struct PartOut {
     pub closed: Option<CloseOut>,
     #[serde(default = "default_part_out_source")]
     pub source: Option<DerivedFromOut>,
+    #[serde(default = "default_part_out_decision")]
+    pub decision: Option<DecisionPartOut>,
+    #[serde(default = "default_part_out_note")]
+    pub note: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4843,6 +4939,154 @@ pub struct ReplacesOut {
     pub title: String,
     #[serde(default = "default_replaces_out_live")]
     pub live: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RestsOnOutState {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "kept")]
+    Kept,
+    #[serde(rename = "not_linked")]
+    NotLinked,
+    #[serde(rename = "not_linked_yet")]
+    NotLinkedYet,
+    #[serde(rename = "unread")]
+    Unread,
+    #[serde(rename = "unreadable")]
+    Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RestsOnOutStage0 {
+    #[serde(rename = "decided")]
+    Decided,
+    #[serde(rename = "proposed")]
+    Proposed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RestsOnOutStage1 {
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum RestsOnOutStage {
+    Variant0(RestsOnOutStage0),
+    Variant1(RestsOnOutStage1),
+}
+impl<'de> Deserialize<'de> for RestsOnOutStage {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<RestsOnOutStage0>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<RestsOnOutStage1>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for RestsOnOutStage",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RestsOnOutChangedKind0 {
+    #[serde(rename = "superseded")]
+    Superseded,
+    #[serde(rename = "revised")]
+    Revised,
+    #[serde(rename = "outcome_recorded")]
+    OutcomeRecorded,
+    #[serde(rename = "retired")]
+    Retired,
+    #[serde(rename = "expired")]
+    Expired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RestsOnOutChangedKind1 {
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum RestsOnOutChangedKind {
+    Variant0(RestsOnOutChangedKind0),
+    Variant1(RestsOnOutChangedKind1),
+}
+impl<'de> Deserialize<'de> for RestsOnOutChangedKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<RestsOnOutChangedKind0>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<RestsOnOutChangedKind1>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for RestsOnOutChangedKind",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RestsOnOutReason {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "unknown")]
+    Unknown,
+    #[serde(rename = "not_live")]
+    NotLive,
+    #[serde(rename = "own_namespace_only")]
+    OwnNamespaceOnly,
+    #[serde(rename = "not_a_key")]
+    NotAKey,
+    #[serde(rename = "limit_exceeded")]
+    LimitExceeded,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RestsOnOut {
+    pub state: RestsOnOutState,
+    pub readable: bool,
+    #[serde(default = "default_rests_on_out_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_rests_on_out_key")]
+    pub key: String,
+    #[serde(default = "default_rests_on_out_declared")]
+    pub declared: String,
+    #[serde(default = "default_rests_on_out_scenario")]
+    pub scenario: String,
+    #[serde(default = "default_rests_on_out_stage")]
+    pub stage: RestsOnOutStage,
+    #[serde(default = "default_rests_on_out_changed_kind")]
+    pub changed_kind: RestsOnOutChangedKind,
+    #[serde(default = "default_rests_on_out_changed_at")]
+    pub changed_at: Option<String>,
+    #[serde(default = "default_rests_on_out_successor")]
+    pub successor: String,
+    #[serde(default = "default_rests_on_out_successor_scenario")]
+    pub successor_scenario: String,
+    #[serde(default = "default_rests_on_out_kept_by")]
+    pub kept_by: String,
+    #[serde(default = "default_rests_on_out_kept_at")]
+    pub kept_at: Option<String>,
+    #[serde(default = "default_rests_on_out_reason")]
+    pub reason: RestsOnOutReason,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -5340,6 +5584,8 @@ pub struct KnowledgeGetOutput {
     pub replaced_by: Option<ReplacedByOut>,
     #[serde(default = "default_knowledge_get_output_replaces")]
     pub replaces: Option<Vec<ReplacesOut>>,
+    #[serde(default = "default_knowledge_get_output_rests_on")]
+    pub rests_on: Option<Vec<RestsOnOut>>,
     #[serde(default = "default_knowledge_get_output_protected")]
     pub protected: Option<bool>,
     #[serde(default = "default_knowledge_get_output_protected_by")]
@@ -5646,6 +5892,61 @@ pub struct CodeLink {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum DecisionChangeOutKind0 {
+    #[serde(rename = "superseded")]
+    Superseded,
+    #[serde(rename = "revised")]
+    Revised,
+    #[serde(rename = "outcome_recorded")]
+    OutcomeRecorded,
+    #[serde(rename = "retired")]
+    Retired,
+    #[serde(rename = "expired")]
+    Expired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DecisionChangeOutKind1 {
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum DecisionChangeOutKind {
+    Variant0(DecisionChangeOutKind0),
+    Variant1(DecisionChangeOutKind1),
+}
+impl<'de> Deserialize<'de> for DecisionChangeOutKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<DecisionChangeOutKind0>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<DecisionChangeOutKind1>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for DecisionChangeOutKind",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DecisionChangeOut {
+    #[serde(default = "default_decision_change_out_key")]
+    pub key: String,
+    #[serde(default = "default_decision_change_out_kind")]
+    pub kind: DecisionChangeOutKind,
+    #[serde(default = "default_decision_change_out_successor")]
+    pub successor: String,
+    pub readable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum KnowledgeSearchHitSince {
     #[serde(rename = "current")]
     Current,
@@ -5732,6 +6033,8 @@ pub struct KnowledgeSearchHit {
     pub derived_from_changes: Vec<DerivedFromOut>,
     #[serde(default = "default_knowledge_search_hit_replaced_by")]
     pub replaced_by: Option<ReplacedByOut>,
+    #[serde(default = "default_knowledge_search_hit_decision_changes")]
+    pub decision_changes: Vec<DecisionChangeOut>,
     #[serde(default = "default_knowledge_search_hit_text_owner")]
     pub text_owner: Option<TextOwner>,
     #[serde(default = "default_knowledge_search_hit_stale_note")]
@@ -96307,6 +96610,9 @@ fn default_guidance_freshness_event() -> GuidanceFreshnessEvent {
 fn default_guidance_freshness_upstream() -> GuidanceFreshnessUpstream {
     serde_json::from_str("\"not_applicable\"").expect("schema default")
 }
+fn default_guidance_freshness_decision() -> GuidanceFreshnessDecision {
+    serde_json::from_str("\"not_applicable\"").expect("schema default")
+}
 fn default_use_guidance_definition_dispute() -> Option<DefinitionDisputeDetail> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -96740,6 +97046,54 @@ fn default_derived_from_out_revision_now() -> Integer {
 fn default_part_out_source() -> Option<DerivedFromOut> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_decision_part_out_unread() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_decision_part_out_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_part_out_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_part_out_change_kind() -> DecisionPartOutChangeKind {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_part_out_changed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_decision_part_out_scenario() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_part_out_outcome() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_part_out_worked() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_decision_part_out_successor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_part_out_successor_readable() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_decision_part_out_successor_scenario() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_part_out_version_seen() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_decision_part_out_version_now() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_decision_part_out_changed_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_part_out_decision() -> Option<DecisionPartOut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_part_out_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_mark_out_parts() -> Vec<PartOut> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -96780,6 +97134,45 @@ fn default_replaces_out_live() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_get_output_replaces() -> Option<Vec<ReplacesOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_rests_on_out_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_rests_on_out_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_rests_on_out_declared() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_rests_on_out_scenario() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_rests_on_out_stage() -> RestsOnOutStage {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_rests_on_out_changed_kind() -> RestsOnOutChangedKind {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_rests_on_out_changed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_rests_on_out_successor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_rests_on_out_successor_scenario() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_rests_on_out_kept_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_rests_on_out_kept_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_rests_on_out_reason() -> RestsOnOutReason {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_get_output_rests_on() -> Option<Vec<RestsOnOut>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_protected() -> Option<bool> {
@@ -97126,6 +97519,18 @@ fn default_knowledge_search_hit_derived_from_changes() -> Vec<DerivedFromOut> {
 }
 fn default_knowledge_search_hit_replaced_by() -> Option<ReplacedByOut> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_decision_change_out_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_change_out_kind() -> DecisionChangeOutKind {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_change_out_successor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_search_hit_decision_changes() -> Vec<DecisionChangeOut> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_search_hit_text_owner() -> Option<TextOwner> {
     serde_json::from_str("null").expect("schema default")
