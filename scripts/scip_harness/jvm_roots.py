@@ -102,7 +102,6 @@ INCLUDE_BUILD = re.compile(r"""includeBuild\s*\(?\s*["']([^"'\n]+)["']""")
 SBT_FLOOR: tuple[int, int, int] = (1, 9, 0)
 # not a setting: no sbt release is longer, and a note names an unreadable value cut to it
 SBT_PIN_CHARS = 20
-_SBT_PIN = re.compile(r"^[ \t\f]*sbt\.version[ \t\f]*[=: \t\f][ \t\f]*(.*?)[ \t\f\r]*$", re.M)
 _SBT_MAJOR = re.compile(r"([0-9]+)\.")
 # a release, and the qualifier of a pre-release (`-RC1`, `-M1`), which comes before it
 _SBT_RELEASE = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?")
@@ -392,10 +391,10 @@ def gradle_skip(root: Root, paths: Sequence[str], read: Callable[[str], str | No
 
 
 def sbt_version(text: str) -> str | None:
-    """The `sbt.version` a project/build.properties pins, the last one as Java properties
-    read it; None when it pins none."""
-    pins = _SBT_PIN.findall(text)
-    return pins[-1] if pins else None
+    """The `sbt.version` a project/build.properties pins, read as Java properties
+    (`property_value`) and stripped of surrounding whitespace; None when it pins none."""
+    v = property_value(text, "sbt.version")
+    return v.strip() if v is not None else None
 
 
 def sbt_compiles(root: Root, path: str) -> bool:

@@ -4,7 +4,7 @@ qualified names spelled like the fast tier's Java lane (the document's path dott
 extension dropped, then the type/member chain), signatures are the descriptor chain on
 rows and edge endpoints alike (the full symbol string rides in scip_symbol), definitions
 keep their own module's scope while a cross-spelling reference falls back to the chain's
-first definer, and only chains the index itself defines become edges."""
+definer only where it has one, and only chains the index itself defines become edges."""
 
 from __future__ import annotations
 
@@ -391,9 +391,9 @@ def test_a_scala_reference_resolves_a_java_definition_across_spellings(tmp_path:
 def test_definitions_keep_their_own_module_scope_on_a_chain_collision(tmp_path: Path):
     """Two modules may define the same package/type/member chain (a split
     package, a duplicated name): each definition's row carries its OWN
-    document's scope — the exact map resolves the full symbol string — while
-    a bare cross-module reference falls back to the chain map's first
-    definer, the documented ambiguity."""
+    document's scope — the exact map resolves the full symbol string — and the
+    chain leaves the chain map, so a reference spelled apart from both
+    definitions picks neither."""
     m1 = [
         _occ("semanticdb maven maven/com.example/one 0.1.0 example/App#main().", 3, 6, 11, 1),
     ]
@@ -425,7 +425,7 @@ def test_definitions_keep_their_own_module_scope_on_a_chain_collision(tmp_path: 
     run = c._prepare(
         data, pb, source_root=root, exclude_generated=False, path_prefix="", skips=c._Skips()
     )
-    assert c._JVM["example/App#main()."][0] == "one.src.main.java.example.App::App.main"
+    assert "example/App#main()." not in c._JVM
     out = c._convert_document(_document("two/src/main/java/example/Driver.java", m2_driver), run)
     rows = {s["qualified_name"]: s for s in out["symbols"]}
     assert (
@@ -465,7 +465,7 @@ def test_scip_java_scheme_names_a_maven_package_symbol(tmp_path: Path):
     ]
 
 
-# the package an sbt root's documents carry: sbt/<the root's directory, percent-encoded>
+# the package of the sbt project at the repository root: sbt/<its directory, percent-encoded>
 _SBT = "scip maven sbt/. 0 "
 
 
@@ -541,12 +541,15 @@ def test_a_scala_3_top_level_reference_resolves_to_the_file_scope(tmp_path: Path
 def test_each_sbt_project_keeps_its_own_definition_of_one_name(tmp_path: Path) -> None:
     """Two projects of one sbt root that each define `app/Main.` convert under their own
     packages, `sbt/a` and `sbt/b`: each definition keeps its own document's name, and a
-    call in project `b` binds to `b`'s row, not to the first definer's."""
+    call in project `b` binds to `b`'s row, not to `a`'s. A reference carries its own
+    project's package, so a call in project `c` names neither definition and binds no
+    edge rather than one to either twin."""
     main = "package app\n\nobject Main {\n  def run(): Int = 1\n}\n"
     caller = "package app\n\nobject Driver {\n  def go(): Int =\n    Main.run()\n}\n"
     for project in ("a", "b"):
         _source(tmp_path, f"{project}/src/main/scala/app/Main.scala", main)
-    root = _source(tmp_path, "b/src/main/scala/app/Driver.scala", caller)
+    for project in ("b", "c"):
+        _source(tmp_path, f"{project}/src/main/scala/app/Driver.scala", caller)
 
     def defines(project: str):
         pkg = f"scip maven sbt/{project} 0 "
@@ -558,16 +561,19 @@ def test_each_sbt_project_keeps_its_own_definition_of_one_name(tmp_path: Path) -
             ],
         )
 
-    b = "scip maven sbt/b 0 "
-    driver = _document(
-        "b/src/main/scala/app/Driver.scala",
-        [
-            _occ(b + "app/Driver.go().", *_at(caller, "go"), 1),
-            _occ(b + "app/Main.", *_at(caller, "Main"), 0),
-            _occ(b + "app/Main.run().", *_at(caller, "run"), 0),
-        ],
-    )
-    entries = _converted(tmp_path, defines("a"), defines("b"), driver, root=root)
+    def drives(project: str):
+        pkg = f"scip maven sbt/{project} 0 "
+        return _document(
+            f"{project}/src/main/scala/app/Driver.scala",
+            [
+                _occ(pkg + "app/Driver.go().", *_at(caller, "go"), 1),
+                _occ(pkg + "app/Main.", *_at(caller, "Main"), 0),
+                _occ(pkg + "app/Main.run().", *_at(caller, "run"), 0),
+            ],
+        )
+
+    documents = (defines("a"), defines("b"), drives("b"), drives("c"))
+    entries = _converted(tmp_path, *documents, root=str(tmp_path))
     by_path = {e["path"]: e for e in entries}
     for project in ("a", "b"):
         rows = by_path[f"{project}/src/main/scala/app/Main.scala"]["symbols"]
@@ -576,6 +582,11 @@ def test_each_sbt_project_keeps_its_own_definition_of_one_name(tmp_path: Path) -
     (edge,) = by_path["b/src/main/scala/app/Driver.scala"]["edges"]
     assert edge["from_qualified_name"] == "b.src.main.scala.app.Driver::Driver.go"
     assert edge["to_qualified_name"] == "b.src.main.scala.app.Main::Main.run"
+    c_driver = by_path["c/src/main/scala/app/Driver.scala"]
+    assert [s["qualified_name"] for s in c_driver["symbols"]] == [
+        "c.src.main.scala.app.Driver::Driver.go"
+    ]
+    assert c_driver["edges"] == []
 
 
 def test_sbt_package_with_a_space(tmp_path: Path) -> None:

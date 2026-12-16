@@ -235,10 +235,11 @@ def _tools() -> tuple[_Tools | None, str]:
     """The toolchain the build runs with, or why the tier skips (sync: it reads the JDK).
     The job's PATH starts with the checked JDK's bin, so every java and javac the build
     finds by name is that JDK's; Maven is required whatever the tree holds, and sbt joins
-    the build tools when the search path has it and the job can mount its home (one under
-    HOME, var/ or the install root, which `tool_mounts` refuses, is not seen inside the
-    sandbox): without it the harness skips each sbt root, and the pass after it is
-    installed where the job sees it rebuilds every root."""
+    the build tools when the search path has it and the job can mount both the directory
+    it is found in and its home (one under HOME, var/ or the install root, which
+    `tool_mounts` refuses, is not seen inside the sandbox): without it the harness skips
+    each sbt root, and the pass after it is installed where the job sees it rebuilds every
+    root."""
     if sys.platform != "linux":
         return None, "the JVM tier runs on Linux only"
     search = _search_path()
@@ -268,13 +269,19 @@ def _tools() -> tuple[_Tools | None, str]:
         scip_java.resolve().parent,
     )
     mounts = [m for d in tool_dirs for m in tool_mounts(d)]
-    # the launcher script finds its jar from its own resolved path, sbt/bin/sbt; it counts
-    # as found only with its home mounted, so the note's key agrees with the harness's
-    # --missing
+    # the job looks sbt up by name on its PATH, and the launcher script finds its jar from
+    # its own resolved path, sbt/bin/sbt: it counts as found only with both directories
+    # mounted, so the note's key agrees with the harness's --missing
     sbt = shutil.which("sbt", path=path)
-    sbt_mounts = tool_mounts(Path(sbt).resolve().parent.parent) if sbt is not None else []
-    mounts += sbt_mounts
-    build_tools = ("mvn", "sbt") if sbt_mounts else ("mvn",)
+    sbt_home, sbt_dir = (
+        (tool_mounts(Path(sbt).resolve().parent.parent), tool_mounts(Path(sbt).parent))
+        if sbt is not None
+        else ([], [])
+    )
+    build_tools: tuple[str, ...] = ("mvn",)
+    if sbt_home and sbt_dir:
+        mounts += [*sbt_home, *sbt_dir]
+        build_tools = ("mvn", "sbt")
     return _Tools(scip_java, java_home, path, list(dict.fromkeys(mounts)), build_tools), ""
 
 

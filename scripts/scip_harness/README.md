@@ -462,8 +462,11 @@ symbol and `.` for one outside any artifact) and the Scala converter's
   symbol-string map (its own module's scope — two modules defining one chain,
   a split package or a duplicated name, keep their own rows), and a reference
   whose spelling differs from its target's (a Scala reference to a Java
-  definition) falls back to the chain map's first definer — the split-package
-  ambiguity. A full symbol that two files define (a Kotlin top-level
+  definition, a call into another sbt project, which carries the caller's
+  package) falls back to the chain map, which holds a chain only when every
+  definition of it gives one qualified name: a call from a third project to
+  a name the `js` and `jvm` twins of a cross-built module both define binds
+  no edge. A full symbol that two files define (a Kotlin top-level
   `private val` that each file of a package declares, which scip-java names
   under the package, or one name in two subprojects of a Gradle build without
   a `group`) is in neither map: it gets no row and no edge in any file;

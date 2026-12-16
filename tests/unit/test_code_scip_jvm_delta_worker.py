@@ -1542,11 +1542,14 @@ async def test_sbt_installed_rebuilds_the_skipped_root(
     assert repo.record().state == "ok" and repo.state[_KEY] == ""
 
 
+@pytest.mark.parametrize("linked", [False, True], ids=["home-under-home", "link-under-home"])
 def test_sbt_the_job_cannot_see_is_no_build_tool(
-    host: _Host, monkeypatch: pytest.MonkeyPatch
+    host: _Host, monkeypatch: pytest.MonkeyPatch, linked: bool
 ) -> None:
-    """An sbt the server's PATH finds under HOME (sdkman's, coursier's) is not mounted into
-    the job, since `tool_mounts` refuses a directory under HOME, so the harness inside the
+    """An sbt the server's PATH finds under HOME is not mounted into the job, since
+    `tool_mounts` refuses a directory under HOME: its home there (sdkman's, coursier's),
+    or a link in a PATH directory there (`~/.local/bin/sbt`) to a home outside it, which
+    the job, looking sbt up by name on its PATH, never reaches. The harness inside the
     sandbox skips every sbt root for it: it is no build tool of the note's key, which
     agrees with the harness's `--missing sbt`, and the pass after sbt is installed where
     the job sees it finds a new tool and rebuilds."""
@@ -1554,7 +1557,12 @@ def test_sbt_the_job_cannot_see_is_no_build_tool(
     monkeypatch.setattr(settings, "code_scip_jvm_bin_dir", str(bin_dir))
     monkeypatch.setattr(settings, "code_scip_java_path", "scip-java")
     home = host.root / "home"
-    sbt = _exe(home / ".sdkman" / "candidates" / "sbt" / "current" / "bin" / "sbt")
+    if linked:
+        sbt = home / ".local" / "bin" / "sbt"
+        sbt.parent.mkdir(parents=True)
+        sbt.symlink_to(_exe(host.root / "opt" / "sbt" / "bin" / "sbt"))
+    else:
+        sbt = _exe(home / ".sdkman" / "candidates" / "sbt" / "current" / "bin" / "sbt")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PATH", str(sbt.parent))
     found, why = _REAL_TOOLS()

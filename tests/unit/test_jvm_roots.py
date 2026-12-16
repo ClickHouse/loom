@@ -1052,12 +1052,18 @@ def test_sbt_version_decides(tmp_path: Path, version: str | None, skip: str) -> 
         ("sbt.version:1.8.3\n", "1.8.3"),
         ("# sbt.version=0.13.18\nsbt.version=1.9.0\n", "1.9.0"),
         ("sbt.version=1.8.0\nsbt.version=1.10.0\n", "1.10.0"),
+        # a lone CR ends a line, as Java properties read it
+        ("sbt.version=1.9.0\rother=1\r", "1.9.0"),
+        ("other=1\rsbt.version=1.8.3\r", "1.8.3"),
+        # a line ending in a backslash goes on in the next
+        ("sbt.version=1.9.\\\n    0\n", "1.9.0"),
         ("sbt.versions=1.0.0\n", None),
         ("other=1\n", None),
     ],
 )
 def test_sbt_version_reads_as_properties(text: str, version: str | None) -> None:
-    """The last `sbt.version` pin, its separator `=`, `:` or blank, a comment ignored."""
+    """The last `sbt.version` pin, its separator `=`, `:` or blank, a comment ignored, its
+    lines ended and continued as Java properties end and continue them."""
     assert jvm_roots.sbt_version(text) == version
 
 
@@ -2228,7 +2234,7 @@ _END = "# root rules: end\n"
 # ROOT_RULES and the digest of the block it counts. An edit to the block fails
 # test_root_rules_pinned until the new digest is recorded here; raise ROOT_RULES with it
 # when a root an earlier release skipped can now build, or a skip reason changed.
-PINNED = (3, "d76a8fe777c9e5540538b06a0f946efd9eb38f49b908be77f2c00408539e30e6")
+PINNED = (3, "4b89e243413a5c529e8a3e2af9bd393dd22142698654d61dd84d8fc75e62ad7b")
 
 
 def _rules_digest(text: str) -> str:

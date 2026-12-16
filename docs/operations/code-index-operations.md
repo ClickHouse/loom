@@ -1150,11 +1150,11 @@ sbt -batch -no-colors -Dsbt.semanticdb=true -Dsbt.server.autostart=false \
 ```
 
 `<cache>` is the entry's directory for the worker (_The tier's directory_ below) and the
-pass's work directory in an upload or offline run, where `JVM_SBT_DIR` names another
-`<cache>/sbt`. `COURSIER_CACHE`, where sbt resolves dependencies, is `<cache>/coursier`,
-or in an upload or offline run the directory `JVM_COURSIER` names; an inherited
-`COURSIER_CACHE` is never used, so a build never writes an operator's own cache. In the
-worker's job and inside the sandbox, sbt's JVM gets `SBT_OPTS` holding
+pass's work directory in an upload or offline run, where `JVM_SBT_DIR`, when set, takes
+the place of `<cache>/sbt`. `COURSIER_CACHE`, where sbt resolves dependencies, is
+`<cache>/coursier`, or in an upload or offline run the directory `JVM_COURSIER` names; an
+inherited `COURSIER_CACHE` is never used, so a build never writes an operator's own cache.
+In the worker's job and inside the sandbox, sbt's JVM gets `SBT_OPTS` holding
 `-Duser.home=<the build's HOME>`, `-Djava.io.tmpdir=<tmp>` and `-Xmx<heap>m` and, in the
 sandbox, the relay's `-Dhttp.proxyHost`, `-Dhttp.proxyPort`, `-Dhttps.proxyHost` and
 `-Dhttps.proxyPort`. In the worker's job, and in a sandboxed upload or offline run that
@@ -1182,13 +1182,15 @@ directory, at version `0` in the SCIP package `sbt/<project>`: the project's dir
 joined to the root's (the root's own for its own `target/`), with each byte outside
 `[A-Za-z0-9._~/-]` percent-encoded. Each project has its own package, as each Maven module
 has its coordinate, so two projects that define one name (the `jvm` and `js` projects of
-a cross-built module, or `object Main` in two services) keep a symbol each. A document
-under the root's `project/`, the meta-build, is not converted, so its sources are retired.
-`set Global / semanticdbVersion` changes only sbt's default: a build that sets
-`semanticdbVersion` keeps its own. Java in an sbt build gets no compiler rows. Where the
-job finds no `sbt` (a toolchain prefix without `bin/sbt`, or an sbt whose directory is
-under the server's `HOME`, `var/` or the install root, such as sdkman's or coursier's,
-which the sandbox does not mount), every sbt root is skipped with the reason
+a cross-built module, or `object Main` in two services) keep a symbol each; a call to that
+name from a third project gets no edge, since its reference carries the caller's package
+and names neither definition. A document under the root's `project/`, the meta-build, is
+not converted, so its sources are retired. `set Global / semanticdbVersion` changes only
+sbt's default: a build that sets `semanticdbVersion` keeps its own. Java in an sbt build
+gets no compiler rows. Where the job finds no `sbt` (a toolchain prefix without `bin/sbt`,
+or an sbt found in or linked to a directory under the server's `HOME`, `var/` or the
+install root, such as sdkman's, coursier's or a link in `~/.local/bin`, which the sandbox
+does not mount), every sbt root is skipped with the reason
 `sbt is not installed for the tier; LOOM_CODE_SCIP_JVM_BIN_DIR` and named in the note, and
 sbt never runs: run the [install script](#jvm-toolchain) again, or point
 `LOOM_CODE_SCIP_JVM_BIN_DIR` at a toolchain with sbt, and the next pass rebuilds every
@@ -1209,9 +1211,9 @@ The worker runs on Linux only and skips the entry elsewhere. It needs a JDK 17 o
 with `javac` beside its `java` (a JRE is a skip), Maven and scip-java, and for an sbt
 root sbt, each found in `LOOM_CODE_SCIP_JVM_BIN_DIR`, then on `PATH`; the image carries
 them ([JVM toolchain](#jvm-toolchain)). The JDK it checked comes first on the build's
-`PATH`, so every `java` and `javac` the build runs by name is that JDK's. A missing tool,
-an older JDK or a JDK whose version it cannot read is a skip in `workers.status` that
-names it.
+`PATH`, so every `java` and `javac` the build runs by name is that JDK's. A missing JDK,
+Maven or scip-java, an older JDK or a JDK whose version it cannot read is a skip in
+`workers.status` that names it; a missing sbt skips each sbt root (_sbt builds_ above).
 
 The build runs the repository's own plugins, so a self-registered entry gets the tier only
 where the [repository-job sandbox](#repository-job-sandbox) runs. Inside the sandbox
@@ -1406,7 +1408,9 @@ are not built; Kotlin names fold with the fast tier's (`<dotted scope>::Class::m
 companion's members under their class, a top-level function under the file's scope), and a
 companion object gets no row of its own; a symbol two files define (a top-level
 `private val` in each file of a package, one name in two subprojects of a Gradle build
-without a `group`) gets no compiler row or edge; Gradle build logic (`buildSrc/`, the
+without a `group`) gets no compiler row or edge; a call from one sbt project to a name
+two other projects define (the `jvm` and `js` twins of a cross-built module) gets no
+compiler edge; Gradle build logic (`buildSrc/`, the
 builds a settings file includes) gets no compiler rows; Java in an sbt build, sbt 2 and
 Mill builds are not indexed; modules a Maven profile adds and Java no javac compiles get
 no compiler rows; a pom directory under a root that the root's `<modules>` (or
