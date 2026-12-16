@@ -129,6 +129,7 @@ def add_options(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--repo",
         metavar="R",
+        type=_checkout.without_user_info,
         help="only the runs in this repository: owner/name, host/owner/name, a remote URL or "
         "a code namespace (with --pr, default: the checkout's origin)",
     )

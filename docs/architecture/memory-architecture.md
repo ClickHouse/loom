@@ -163,8 +163,11 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
 
     A `decision` row (`KEY_IDENTIFIED_TYPES`) is identified by its key: a close peer in
     the writer's scope (`_writer_scope`, below) answers `conflict`, pinned or not, and no
-    pinned peer refuses it. A `definition` row, also key-identified, answers `clear` with
-    no peer read ([conflicts and refusal](../features/memory/conflicts-and-refusal.md)).
+    pinned peer refuses it. A `definition`, `requirement`, `hypothesis` or `experiment`
+    row, also key-identified, is judged alone (`JUDGED_ALONE_TYPES`): it answers `clear`
+    with no peer read, and no flag, fold or automatic retirement judges it against a row
+    under another key; two such rows conflict only through a `memory.link contradicts`
+    ([conflicts and refusal](../features/memory/conflicts-and-refusal.md)).
 
     Under a token bounded to one user (`read_user_id`), or for a write that names its
     `user_id` under any token, the peer read is that user's rows (`_writer_scope`): a
@@ -1766,8 +1769,9 @@ digest to answer `stale` without a model call ([structured
 profiles](../features/memory/working-memory-and-profiles.md#structured-profiles)).
 
 `memory.consolidate` is an op, not a worker. It clusters similar active memories by
-cosine and entity overlap (never a redacted one) and asks the LLM to merge each cluster
-into one summary. A row joins a cluster when its cosine to the cluster's first row
+cosine and entity overlap (never a redacted one, nor a row judged alone:
+`JUDGED_ALONE_TYPES`) and asks the LLM to merge each cluster into one summary. A row
+joins a cluster when its cosine to the cluster's first row
 reaches `similarity_threshold` and either the two share an entity, read from the rows'
 vectors, or the cosine reaches the larger of `similarity_threshold + 0.05` and 0.92. The
 summary carries the union of its sources' entities. A mark the entity extractor leaves on
@@ -2810,6 +2814,19 @@ whose completion is unknown retains the lease until its server deadline has pass
 erasure and historical redaction cannot finish while the insert may still land. Draft
 model generation runs outside the lease. Private writes in one org serialize with its
 queue erasure, including erasure of a namespace list.
+
+Under the Postgres authority a private write takes no lease: its ledger check and its
+row commit in one transaction under the org's definition lock, held shared, so an
+erasure registered before the lock refuses the write and one registered after deletes
+its row. A wait for the lock past `pg_commit_lock_timeout_ms`, an erasure's batch,
+answers a retryable 503. A private review's publication commits apart from its decided
+row, so the review keeps a lease, the namespace's `definition.writer/<org>/<namespace>`,
+from its ledger check through its decided row. The decided row is a compare-and-set on
+the version the review read: a row an erasure deleted since answers 404, and one it or a
+redaction changed is refused. The namespace step of `pg_learnings.delete` takes that
+lease once a namespace before its walk and lets it go: a review that holds it fails the
+step, which the saga runs again, and a review that starts after it sees the erasure in
+the ledger.
 
 Query-history registration and removal share a separate org writer lease with registry
 erasure. The ledger check uses the operation's start before its first await. Remote

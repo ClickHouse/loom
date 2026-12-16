@@ -1,5 +1,5 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | review | history | corrections | reports | worklist | holds |
+copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 sources | memory | namespace | instructions | repo-group | docs | agent-use | rename-plan |
 suites | definitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why |
 pr | catch-up | questions`:
@@ -44,6 +44,7 @@ SDK_COMMANDS = {
     "kind's rows (`loom worklist --help`).",
     "holds": "Place, change, list, read and release a namespace's legal holds, with what each "
     "covers and what a release lets run (`loom holds --help`).",
+    "audit": "Check whether and why one document was deleted (`loom audit --help`).",
     "sources": "Read and change one source's retention, previewed and confirmed (`loom sources "
     "--help`); adding a source or its channels is the server CLI's `loom knowledge source`.",
     "memory": "Preview one change over a set of memories and apply a plan file; preview the "

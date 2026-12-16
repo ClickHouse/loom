@@ -1163,6 +1163,36 @@ describe("the credential a client picks", () => {
     expect(await sentAuth({ baseUrl: "https://other.example" })).toBeNull();
   });
 
+  /** A key that is empty once trimmed. */
+  const BLANKS = ["", "   ", "\t\n"];
+
+  it.each(BLANKS)("goes on from a blank LOOM_API_KEY (%j) to a bot, the login, then ~/.loom/token", async (blank) => {
+    store("default");
+    writeToken("file-token");
+    vi.stubEnv("LOOM_API_KEY", blank);
+    vi.stubEnv("LOOM_CLIENT_ID", "bot-1");
+    vi.stubEnv("LOOM_WORKLOAD_TOKEN", "wl");
+    expect(readEnv({ baseUrl: SERVER }).tokenProvider).toBeInstanceOf(MachineLogin);
+    vi.stubEnv("LOOM_CLIENT_ID", "");
+    expect(await sentAuth({ baseUrl: SERVER })).toBe("Bearer a0");
+    expect(await sentAuth({ baseUrl: "https://other.example" })).toBe("Bearer file-token");
+    await rm(join(home, ".loom", "token"));
+    expect(await sentAuth({ baseUrl: "https://other.example" })).toBeNull();
+  });
+
+  it.each(BLANKS)("goes on from a blank apiKey (%j) to LOOM_API_KEY, then the stored login", async (blank) => {
+    store("default");
+    vi.stubEnv("LOOM_API_KEY", "env-key");
+    expect(await sentAuth({ baseUrl: SERVER, apiKey: blank })).toBe("Bearer env-key");
+    vi.stubEnv("LOOM_API_KEY", "");
+    expect(await sentAuth({ baseUrl: SERVER, apiKey: blank })).toBe("Bearer a0");
+  });
+
+  it.each(BLANKS)("takes a blank apiKey (%j) beside `profile` as no second credential", (blank) => {
+    store("staging", { server: "https://staging.example", access_token: "stage-token" });
+    expect(readEnv({ profile: "staging", apiKey: blank }).tokenProvider).toBeInstanceOf(StoredLogin);
+  });
+
   it("uses LOOM_PROFILE's stored login, matched to the server as a browser compares origins", async () => {
     store("work", { access_token: "work-token", server: "https://loom.example:443" });
     vi.stubEnv("LOOM_PROFILE", "work");

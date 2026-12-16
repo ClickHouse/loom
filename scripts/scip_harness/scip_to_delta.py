@@ -991,7 +991,7 @@ class _OverloadsIncomplete(Exception):
 # line is not one character a byte, and a UTF-16 character can hold a line end's byte. A
 # character other than ASCII misplaces the columns of its own line alone, which
 # `_jvm_in_body` refuses.
-_UNALIGNED_RE = re.compile("\r(?!\n)|[\x00-\x08\x0b\x0c\x0e-\x1f\x85\u2028\u2029]")
+_UNALIGNED_RE = re.compile(r"\r(?!\n)|[\x00-\x08\x0b\x0c\x0e-\x1f\x85\u2028\u2029]")
 
 
 class _SourceLines:

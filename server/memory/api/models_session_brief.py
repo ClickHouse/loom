@@ -72,8 +72,8 @@ class SessionBriefSaveInput(_Identity):
     # save repeating the previous save's session and cursor is a retry and
     # writes nothing.
     event_cursor: str = Field(default="", max_length=200, json_schema_extra=MCP_HIDDEN)
-    # Refuse (409) unless the stored revision is this one; no lock is held up to
-    # the insert, so two saves that read the same revision can both pass.
+    # Refuse (409) unless the stored revision is this one, read again under the
+    # brief's claim just before the insert.
     if_revision: int | None = Field(default=None, ge=0, json_schema_extra=MCP_HIDDEN)
     # Force the deterministic builder (False) or the model (True); None =
     # the deployment setting. Under an operator's extraction policy the builder

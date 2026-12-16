@@ -23,6 +23,7 @@ from server.code.domain.event_coverage import EventCoverage, OutOfDateGap
 from server.core.naming import SENTINEL
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.memory.api.models_common import IdentityName, _Identity
+from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import UseGuidance
@@ -217,7 +218,7 @@ class ContextBlock(BaseModel):
     source_count: int = 0
 
 
-class ContextUseGuidance(DecisionTrustOptional):
+class ContextUseGuidance(DecisionTrustOptional, KindStateOptional):
     @model_serializer(mode="wrap")
     def _omit_unchanged(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)

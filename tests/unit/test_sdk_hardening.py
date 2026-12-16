@@ -319,6 +319,7 @@ def test_repr_and_attributes_never_carry_the_key() -> None:
     assert key not in repr(a.transport)
 
 
+@pytest.mark.usefixtures("token_file")  # a home with no other source: the search goes on
 async def test_blank_key_sends_no_authorization_header(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LOOM_API_KEY", "   ")
     seen: list[httpx.Headers] = []

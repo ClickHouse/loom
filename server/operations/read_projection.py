@@ -6,8 +6,9 @@ model once (an unknown name is a 422, never a silent drop), stores the set
 on the response model's private `_projection`, and the model's wrap
 serializer keeps only those keys plus the ones every reader relies on
 (`found` / `unchanged`, and `resolved_from` when set, on a get row; `memory_key`,
-`sensitivity`, `said_by`, `stage` and `instruction_refs` on a list entry). Unset,
-`_projection` is None and the payload is byte-identical to what every existing client sees.
+`sensitivity`, `said_by`, `stage`, `kind_state` and `instruction_refs` on a list entry).
+Unset, `_projection` is None and the payload is byte-identical to what every existing
+client sees.
 """
 
 from __future__ import annotations
@@ -26,16 +27,18 @@ GET_ALWAYS: frozenset[str] = frozenset({"found", "unchanged", "resolved_from"})
 # what says how to read it: the verdict, the coverage, `withheld` (why a `value` answer
 # has no text) and `since` (`deleted` on a served text whose key was deleted after it).
 GET_AT_ALWAYS: frozenset[str] = GET_ALWAYS | {"verdict", "coverage", "withheld", "since"}
-# `sensitivity`, `said_by`, `stage`, `instruction_refs` and the three `fact_scope*` fields
-# come with every list entry rather than by name: a reader that asked for one by name would
-# get a 422 from a replica still on a build without the field. `said_by` and `stage` come
-# together, so MCP's `lean` drops both on a decided row.
+# `sensitivity`, `said_by`, `stage`, `kind_state`, `instruction_refs` and the three
+# `fact_scope*` fields come with every list entry rather than by name: a reader that asked
+# for one by name would get a 422 from a replica still on a build without the field.
+# `said_by` and `stage` come together, so MCP's `lean` drops both on a decided row;
+# `kind_state`, beside `stage`, stays left out of an entry of no kind.
 LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
     {
         "memory_key",
         "sensitivity",
         "said_by",
         "stage",
+        "kind_state",
         "instruction_refs",
         "fact_scope",
         "fact_branch",
