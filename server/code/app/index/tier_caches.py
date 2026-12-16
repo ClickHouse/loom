@@ -121,12 +121,14 @@ def marker_tier(entry: Path) -> str | None:
     return read_marker(entry / MARKER)
 
 
-def ensure_entry(root: str, cfg: Any, tier: str) -> Path:
+def ensure_entry(root: str, cfg: Any, tier: str, *, adopt: bool = False) -> Path:
     """The entry directory, ready for `tier`, in this order: `root` and its parents
     created as needed (their modes left alone); <root>/<org> checked, created if missing
     and set to 0700; the entry checked, then tested: a new entry passes, an existing one
     passes when it is the tier's already (marker_tier == tier) or empty (a worker killed
-    before the marker); only a passing entry is set to 0700 and gets the marker.
+    before the marker), and with `adopt` when nothing is at its marker's path (an entry
+    the tier made at this exact path before it marked its entries); only a passing entry
+    is set to 0700 and gets the marker.
     Raises ToolOutputError with kind "permission" for a link or non-directory at <org>
     or at the entry, and for an entry that another tier or no tier marked and that holds
     anything or cannot be listed: the tier writes into no directory that holds what it
@@ -135,7 +137,12 @@ def ensure_entry(root: str, cfg: Any, tier: str) -> Path:
     os.makedirs(entry.parent.parent, exist_ok=True)
     _new_dir(entry.parent)
     _chmod_dir(entry.parent, 0o700)  # before the entry below it can be reached
-    if not _new_dir(entry) and marker_tier(entry) != tier and not _empty(entry):
+    if (
+        not _new_dir(entry)
+        and marker_tier(entry) != tier
+        and not _empty(entry)
+        and not (adopt and _unmarked(entry))
+    ):
         raise ToolOutputError(
             f"'{entry}': permission denied (a directory the {tier} tier did not create, "
             "where it keeps its cache)",
@@ -161,6 +168,29 @@ def empty_entry(entry: Path) -> None:
         children = [Path(child.path) for child in found if child.name != MARKER]
     for child in children:
         remove_tree(child)
+
+
+def remove_entry(entry: Path) -> None:
+    """The entry removed with its marker last: set to 0700 again (a job can change its
+    mode), emptied (empty_entry), then removed. What cannot be removed raises, as
+    remove_tree does, and leaves the marker, so the next sweep finds the entry and tries
+    again."""
+    _chmod_dir(entry, 0o700)
+    empty_entry(entry)
+    remove_tree(entry)
+
+
+def make_private(path: Path) -> int | None:
+    """The directory at `path` set to 0700, the mode the tier keeps its entries at, when
+    its group or others can use it: the mode it had, or None when nothing changed (a
+    link or non-directory there is left alone, never followed). FileNotFoundError when
+    nothing is at `path`."""
+    st = os.lstat(path)
+    mode = stat.S_IMODE(st.st_mode)
+    if not stat.S_ISDIR(st.st_mode) or not mode & 0o077:
+        return None
+    _chmod_dir(path, 0o700)
+    return mode
 
 
 def ensure_dir(path: Path) -> Path:
@@ -291,6 +321,18 @@ def _new_dir(path: Path) -> bool:
             "its cache)",
             kind="permission",
         )
+    return False
+
+
+def _unmarked(entry: Path) -> bool:
+    """Whether nothing is at the entry's marker path; one that cannot be looked at (no
+    search permission on the entry) is not unmarked."""
+    try:
+        os.lstat(entry / MARKER)
+    except FileNotFoundError:
+        return True
+    except OSError:  # PermissionError: the entry keeps its mode and is refused
+        return False
     return False
 
 

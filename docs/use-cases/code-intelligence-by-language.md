@@ -62,7 +62,7 @@ Rust gets calls, `use` imports and trait implementations; Java gets calls, impor
 include edges (Java, Kotlin and Scala files), inheritance, Spring, JAX-RS and Micronaut
 routes, SQL in Java strings, and the HTTP calls it makes as contract facts. Rust has the
 fast tier only; Java's compiler tier is a `scip-java` run over a Maven build, by the
-`code_scip_jvm_delta` worker where an operator turned it on, else uploaded. Java only in
+`code_scip_jvm_delta` worker (on by default), else uploaded. Java only in
 modules a Maven profile adds, or in a pom directory the root's `<modules>` does not list,
 gets no compiler rows: a build runs each root's default reactor. In the fast tier, a call
 bound in the same file has confidence 1.0, through the enclosing class 0.8 and by a
@@ -101,7 +101,7 @@ includes to Scala, Java and Kotlin files, with members named as its compiler tie
 (`Type.member`). A type name binds only to a type in a file it can come from: the file its
 import names, its own package's, or a repository package's it imports with a wildcard. Its
 compiler tier is a `semanticdb-scalac` run over a Maven build, by the `code_scip_jvm_delta`
-worker where an operator turned it on, else uploaded.
+worker (on by default), else uploaded.
 
 ## Files indexed before an upgrade
 
