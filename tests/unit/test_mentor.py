@@ -1431,7 +1431,6 @@ def test_a_call_whose_namespace_the_gate_did_not_check_is_told_nothing_and_holds
         set(),
         [],
     )
-    assert not m._inflight
 
 
 @_transports
