@@ -6312,13 +6312,18 @@ full stop covers it.
      route's own 422 in `detail`. Each has `type`, `loc`, `msg` and the scalar values of
      `ctx`, within the lengths of the
      [error envelope](../reference/errors.md#the-error-envelope-over-http), and none
-     has `input`; `errors_more` counts the errors left out. N-1 lists every error, each
-     with its `input`, and sends no count. A client reads `type`, `loc` and `msg` of
-     the errors listed, which both builds serve, and reads an absent `errors_more` as
-     no error left out. N's MCP `ORG_MISMATCH` refusal names the org the call sent only
-     when the name can be listed; N-1 names it always. No fleet gate, and a rollback
-     leaves nothing behind. `tests/unit/test_validation_refusal_bounds.py` checks N's
-     answers. The mixed-version gate does not check this rule.
+     has `input`; `errors_more` counts the errors left out. N-1 lists every error, over
+     HTTP each with its `input`, and sends no count. A client reads `type`, `loc` and
+     `msg` of the errors listed, which both builds serve, and reads an absent
+     `errors_more` as no error left out. The ledger row's and the code trace row's
+     error text are built from the list each build answers, so the same refused call
+     can read differently on the two builds; the code, the class and the
+     200-character bound are the same. N's MCP `ORG_MISMATCH` refusal names the org the
+     call sent only when the name can be listed; N-1 names it always. No fleet gate,
+     and a rollback leaves nothing behind.
+     `tests/unit/test_validation_refusal_bounds.py` and
+     `tests/unit/test_non_finite_input_422.py` check N's answers. The mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

@@ -690,8 +690,11 @@ arguments."` followed by each field error, every unknown key with the field
   `errors_more` counts the errors left out
   ([the error envelope](./errors.md#the-error-envelope-over-http)). The text
   shows the first four errors and then `(+N more errors)`, a count of every
-  other error, listed or not. The example is left
-  out when it cannot be written as UTF-8. An op that changes
+  other error, listed or not. Each error is one line of the text: a key of its
+  path or a message that holds a line break or another non-printing character
+  is written quoted with that character escaped, or as `(name not shown)` when
+  it cannot be listed (the rule for a name under Transport errors). The example
+  is left out when it cannot be written as UTF-8. An op that changes
   state (any op that is not read-only) given a near-miss key is refused before
   validation (`UNKNOWN_ARGUMENT`, nothing written) with `did_you_mean` and the
   op's arguments. Any op given an argument that nests more than 100 arrays and

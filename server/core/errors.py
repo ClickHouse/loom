@@ -1705,8 +1705,8 @@ def listed_errors(errors: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     each with its `type`, its `loc` (at most `LOC_SEGMENTS` segments, a string one at
     most `LOC_SEGMENT_CHARS` characters), its `msg` and the scalar values of its `ctx`
     (each text at most `ERROR_TEXT_CHARS` characters). A cut is marked `…`. No error
-    has `input`: a refusal copies no value of the call, and a `msg` or `ctx` text that
-    quotes one is cut like any other."""
+    has `input`, and a `msg` or `ctx` text that quotes a value of the call is cut like
+    any other."""
     return [_listed_error(error) for error in itertools.islice(errors, ERRORS_LISTED)]
 
 

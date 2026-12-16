@@ -137,7 +137,7 @@ def test_a_route_body_refused_by_a_validator_has_its_message_and_no_ctx(
 def test_a_route_body_with_a_string_utf8_cannot_encode_beside_an_absent_field_is_a_422(
     client: TestClient,
 ) -> None:
-    """Fails when the answer repeats the body's string, which cannot be written: a 500."""
+    """Fails when a route's own 422 does not name the absent field."""
     r = _post(client, "/entry", {"note": "v\ud800"})
     assert r.status_code == 422
     assert r.json()["detail"] == [

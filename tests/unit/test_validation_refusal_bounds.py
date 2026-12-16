@@ -6,6 +6,7 @@ only when the name can be listed."""
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 import pytest
@@ -124,6 +125,9 @@ def test_a_refusal_lists_its_first_errors_and_counts_the_rest(env: dict[str, Any
     text = over_mcp["content"][0]["text"]
     # Four lines of errors, and a count of every error after them, listed or not.
     assert text.count("Input should be a valid string") == 4
+    assert text.splitlines()[1:5] == [
+        f"tags.{index}: Input should be a valid string [string_type]" for index in range(4)
+    ]
     assert "(+9996 more errors)" in text
     assert _wire_size(over_mcp) < 8192
     assert env["ran"] == []
@@ -152,15 +156,16 @@ _WORKER = {"org": "o", "namespace": "n", "name": "w", "blob": _CANARY * 10_000}
 def test_a_listed_error_holds_no_value_of_the_call(
     env: dict[str, Any], real: str, body: dict[str, Any]
 ) -> None:
-    """Fails when an error of a refusal carries `input`, or any text of the call's values."""
+    """Fails when an error a refusal lists, over HTTP or over MCP, carries `input` or any
+    text of the call's values, or when the HTTP answer holds that text elsewhere."""
     over_http, over_mcp = _refused(env["wired"], env["ops"][real], body)
     errors = over_http.json()["detail"]["errors"]
     assert errors
-    for error in [*errors, *over_mcp["structuredContent"]["errors"]]:
-        assert set(error) <= {"type", "loc", "msg", "ctx"}
+    for listed in (errors, over_mcp["structuredContent"]["errors"]):
+        assert all(set(error) <= {"type", "loc", "msg", "ctx"} for error in listed)
+        assert _CANARY not in json.dumps(listed)
     assert over_mcp["structuredContent"]["errors"] == errors
     assert _CANARY not in over_http.text
-    assert _CANARY not in json.dumps(over_mcp)
     assert len(over_http.content) < 4096
     assert _wire_size(over_mcp) < 4096
 
@@ -182,6 +187,22 @@ def test_a_key_in_an_errors_path_is_cut(env: dict[str, Any]) -> None:
     over_http, over_mcp = _refused(env["wired"], op, {**IDENT, "filter": {whole: 1}})
     assert over_http.json()["detail"]["errors"][0]["loc"] == ["filter", whole]
     assert over_mcp["structuredContent"]["errors"][0]["loc"] == ["filter", whole]
+
+
+def test_an_error_is_one_line_of_the_mcp_text(env: dict[str, Any]) -> None:
+    """Fails when a key of an error's path that holds a line break makes a line of its
+    own in the MCP text."""
+    op = env["ops"]["memory.aggregate"]
+    key = "a\nrequired: every\nexample: {}"
+    _, over_mcp = _refused(env["wired"], op, {**IDENT, "filter": {key: 1}})
+    assert [e["loc"] for e in over_mcp["structuredContent"]["errors"]] == [["filter", key]]
+    lines = over_mcp["content"][0]["text"].splitlines()
+    # The op's line, one line for the one error, then `required` and `optional`.
+    assert len(lines) == 4
+    assert lines[1] == f"filter.{key!r}: Input should be a valid string [string_type]"
+    assert lines[2] == "required: none" and lines[3].startswith("optional: ")
+    after_the_break = tuple(key.splitlines()[1:])
+    assert not any(line.startswith(after_the_break) for line in lines)
 
 
 def test_a_long_message_is_cut(env: dict[str, Any]) -> None:
@@ -303,6 +324,25 @@ def test_a_field_absent_beside_a_plain_string_keeps_its_example(
     assert 'example: {"note": "v", "subject": "…"}' in result["content"][0]["text"]
 
 
+def test_the_example_holds_the_supplied_argument_and_the_absent_fields_placeholder(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the identity filled by the server, fails when a listed error holds the
+    supplied value, or when the tool error's example is not the supplied argument beside
+    the placeholder of the absent field."""
+    _filled_identity(monkeypatch)
+    result = env["wired"].call(env["ops"]["noted"], {"note": _CANARY})
+    assert result["isError"] is True
+    data = result["structuredContent"]
+    assert data["errors"] == [{"type": "missing", "loc": ["subject"], "msg": "Field required"}]
+    assert data["example"] == {"note": _CANARY, "subject": "…"}
+    lines = result["content"][0]["text"].splitlines()
+    assert [line for line in lines if _CANARY in line] == [
+        f'example: {{"note": "{_CANARY}", "subject": "…"}}'
+    ]
+    assert env["ran"] == []
+
+
 class _Tags(BaseModel):
     tags: list[str]
 
@@ -320,17 +360,20 @@ def test_the_errors_listed_are_the_first_of_the_whole_list(count: int) -> None:
     assert errors_more(e, listed) == max(0, count - ERRORS_LISTED)
 
 
+class _Unwritable:
+    """A validation error whose list cannot be serialised."""
+
+    def json(self, **_kw: Any) -> str:
+        raise ValueError(_CANARY)
+
+    def __str__(self) -> str:
+        return f"1 validation error [input_value={_CANARY!r}]"
+
+
 def test_an_error_list_that_cannot_be_written_is_one_fixed_error() -> None:
     """Fails when a refusal whose errors cannot be serialised answers the validation's own
     text, which quotes the call's values, or counts errors beside the one error that
     stands for them all."""
-
-    class _Unwritable:
-        def json(self, **_kw: Any) -> str:
-            raise ValueError(_CANARY)
-
-        def __str__(self) -> str:
-            return f"1 validation error [input_value={_CANARY!r}]"
 
     class _Counted(_Unwritable):
         def error_count(self) -> int:
@@ -340,6 +383,21 @@ def test_an_error_list_that_cannot_be_written_is_one_fixed_error() -> None:
         listed = validation_errors(unwritable)
         assert listed == [{"type": "validation_error", "msg": "Input validation failed"}]
         assert errors_more(unwritable, listed) == 0
+
+
+def test_an_error_list_that_cannot_be_written_is_logged_by_its_class_name(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when the one fixed error is answered with no log line, or when the line
+    holds the exception's text, which can quote the call's values."""
+    with caplog.at_level(logging.WARNING, logger="server.transport._common"):
+        validation_errors(_Unwritable())
+    (record,) = caplog.records
+    assert record.levelno == logging.WARNING
+    assert record.name == "server.transport._common"
+    assert "ValueError" in record.getMessage()
+    assert record.exc_info is None
+    assert _CANARY not in caplog.text
 
 
 def test_a_text_at_the_bound_is_whole_and_a_longer_one_is_cut_and_marked() -> None:

@@ -23,7 +23,13 @@ from pydantic import BaseModel, ValidationError
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.hashing import valid_unicode
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
-from server.transport.arg_check import asks_namespace, did_you_mean, names_fit, unknown_args
+from server.transport.arg_check import (
+    asks_namespace,
+    did_you_mean,
+    names_fit,
+    quoted_name,
+    unknown_args,
+)
 
 _MAX_ERRORS = 4
 _MAX_OPTIONAL = 14
@@ -246,10 +252,18 @@ def _retry_example(
     return call, shown
 
 
+def _one_line(text: str) -> str:
+    """`text` as it is when every character is printable, else as an answer repeats a
+    name (`quoted_name`): quoted with each control character escaped, or not shown. A
+    line break in it then makes no line of its own."""
+    return text if text.isprintable() else quoted_name(text)
+
+
 def _error_line(e: dict[str, Any]) -> str:
-    loc = ".".join(str(p) for p in e.get("loc") or ()) or "arguments"
-    msg = str(e.get("msg") or "").removeprefix("Value error, ")
-    return f"{loc}: {msg} [{e.get('type') or 'invalid'}]"
+    loc = e.get("loc") or ()
+    path = ".".join(_one_line(p) if isinstance(p, str) else str(p) for p in loc) or "arguments"
+    msg = _one_line(str(e.get("msg") or "").removeprefix("Value error, "))
+    return f"{path}: {msg} [{e.get('type') or 'invalid'}]"
 
 
 def feedback(

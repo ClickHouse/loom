@@ -3,6 +3,7 @@ budget violations, op audits."""
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import uuid
@@ -25,6 +26,8 @@ if TYPE_CHECKING:
 
     from server.auth.jwt import AuthInfo
     from server.core.request_work import RequestWork
+
+log = logging.getLogger(__name__)
 
 # The actor recorded when a request carries no auth. One spelling for both
 # transports, so unauthenticated traffic is one identity in every by-user view;
@@ -499,21 +502,19 @@ def validation_errors(e: Any) -> list[dict[str, Any]]:
     `value_error` (any `@model_validator` / `@field_validator` that raises
     ValueError), and the response encoder then fails on it — the client would see
     a 500 for what is a 422. `e.json()` is the serialiser pydantic itself
-    guarantees. It writes no `input`, so no value of the call is copied, and only
-    the errors listed are decoded from its text. A list that cannot be written is
-    one error with a fixed message (`_UNWRITTEN`), never the exception's own text,
-    which quotes the call's values."""
+    guarantees. It writes no `input`, and only the errors listed are decoded from
+    its text. A list that cannot be written is one error with a fixed message
+    (`_UNWRITTEN`) and one log line that names the exception's class, never the
+    exception's own text, which quotes the call's values."""
     try:
         text = e.json(include_url=False, include_input=False)
         return listed_errors(items_keeping_non_finite(text))
-    except Exception:  # noqa: BLE001 — never let the error report itself fail
+    except Exception as error:  # noqa: BLE001 — never let the error report itself fail
+        log.warning("validation errors not listed: %s", type(error).__name__)
         return [dict(_UNWRITTEN)]
 
 
 def errors_more(e: Any, listed: list[dict[str, Any]]) -> int:
-    """How many errors of `e` the refusal that lists `listed` leaves out; 0 for an `e`
-    that counts none, and beside `_UNWRITTEN`, which stands for every error."""
-    count = getattr(e, "error_count", None)
-    if not callable(count) or listed == [_UNWRITTEN]:
-        return 0
-    return max(0, int(count()) - len(listed))
+    """How many errors of `e` the refusal that lists `listed` leaves out; 0 beside
+    `_UNWRITTEN`, which stands for every error."""
+    return 0 if listed == [_UNWRITTEN] else e.error_count() - len(listed)

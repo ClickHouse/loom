@@ -85,15 +85,16 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
 - A validation failure lists its first 20 errors in `detail.errors`, in the order the
   validation found them. An error holds `type`, `loc` (the path of the field), `msg` and,
   where the check has parameters, `ctx` with those that are a text, a number or a
-  boolean. It has no `input` field, so a refusal does not copy the call's values. Where a
+  boolean. It has no `input` field: an error does not carry the value it refused. Where a
   check's message quotes the value it refused, that text is cut like any other.
   `msg` and each text of `ctx` are at most 500 characters. `loc` is at most 16 segments,
   and a segment that is a key at most 64 characters. A longer text is cut and ends in
   `…`, and a longer `loc` is its first 15 segments and `"…"`. `detail.errors_more` is
   the number of errors left out, present only when there are some. Over MCP the tool
-  result's `structuredContent` carries the same `errors` and `errors_more`. A 422 from
-  a route that is not an op has the list itself as `detail`, under the same rules, and
-  no count.
+  result's `structuredContent` carries the same `errors` and `errors_more`, and the
+  [MCP reference](./mcp.md#errors) describes the example call the tool error shows. A
+  422 from a route that is not an op has the list itself as `detail`, under the same
+  rules, and no count.
 - The `X-Request-Id` response header (echoed from your request when it is 1 to 64
   letters, digits, `.`, `_` or `-`, else a fresh UUID)
   identifies the call on the server's ledger and in its logs. Quote it in a bug
