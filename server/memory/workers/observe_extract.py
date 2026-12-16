@@ -38,6 +38,26 @@ from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
 
+# A session whose distillation raised waits before it is taken again, twice as long after
+# each failure: its rank does not move, so it would otherwise take its slot every pass.
+# Kept per process, like structured_profile's backoff: a restart retries at once, and an
+# entry goes when its session is distilled.
+_BACKOFF_FIRST_S = 300.0
+_BACKOFF_CAP_S = 86_400.0
+_backoff: dict[tuple[str, ...], tuple[float, float]] = {}  # session -> (until, wait)
+
+
+def _session_key(session: dict[str, Any]) -> tuple[str, ...]:
+    return tuple(
+        str(session.get(k) or "") for k in ("org", "namespace", "agent", "user_id", "session_id")
+    )
+
+
+def _back_off(session: dict[str, Any]) -> None:
+    last = _backoff.get(_session_key(session))
+    wait = min(_BACKOFF_CAP_S, last[1] * 2) if last else _BACKOFF_FIRST_S
+    _backoff[_session_key(session)] = (time.monotonic() + wait, wait)
+
 
 @dataclass(frozen=True)
 class ObserveExtractConfig:
@@ -93,21 +113,23 @@ async def find_ready_sessions(
     extraction batch. The slots alternate between the sessions with the fewest
     pending observations and those whose oldest pending one is oldest: a short
     session is finished in one slot, and a session that writes faster than a pass
-    distils still moves, since a pass distils its oldest observations first. By
-    newest activity alone, such sessions would take every slot and a short session
-    that ended would never be reached; by size or age alone, either kind could.
+    distils still moves, since a pass distils its oldest observations first. A
+    session waiting out a failure's backoff is left out.
 
     FINAL collapses the RMT so the tag state read is the latest version.
     """
     from server.core.ch import get_client
 
     ch = ch or get_client()
+    now = time.monotonic()
+    waiting = {key for key, (until, _) in _backoff.items() if until > now}
     scope = ""
     params: dict[str, Any] = {
         "obs_tag": OBSERVATION_TAG,
         "ready_tag": CRYSTALLIZE_READY_TAG,
         "done_tag": CRYSTALLIZE_DONE_TAG,
-        "lim": cfg.max_sessions_per_pass,
+        # the waiting sessions are dropped below, so as many more are read
+        "lim": cfg.max_sessions_per_pass + len(waiting),
     }
     if cfg.org_filter is not None:
         scope += " AND org = {org_f:String}"
@@ -138,7 +160,8 @@ async def find_ready_sessions(
         """,
         params=params,
     )
-    out = [{**dict(r), "trigger": "ready"} for r in rows]
+    out = [{**dict(r), "trigger": "ready"} for r in rows if _session_key(r) not in waiting]
+    out = out[: cfg.max_sessions_per_pass]
 
     # Buffer threshold: sessions whose un-distilled
     # observations have grown past `buffer_chars` are distilled without an
@@ -155,7 +178,7 @@ async def find_ready_sessions(
         else settings.observe_extract_buffer_min_observations
     )
     if buf_chars and buf_chars > 0 and len(out) < cfg.max_sessions_per_pass:
-        seen = {(r["org"], r["namespace"], r["agent"], r["user_id"], r["session_id"]) for r in out}
+        seen = {_session_key(r) for r in out} | waiting
         params2 = {**params, "buf_chars": int(buf_chars), "buf_min": int(max(1, buf_min))}
         params2.pop("ready_tag", None)
         more = await ch.query_all(
@@ -177,7 +200,7 @@ async def find_ready_sessions(
             params=params2,
         )
         for r in more:
-            key = (r["org"], r["namespace"], r["agent"], r["user_id"], r["session_id"])
+            key = _session_key(r)
             if key in seen or len(out) >= cfg.max_sessions_per_pass:
                 continue
             seen.add(key)
@@ -486,6 +509,7 @@ async def run_pass(
                     user_id=str(session.get("user_id") or ""),
                 ):
                     distilled = await _distill_session(session, observations)
+                _backoff.pop(_session_key(session), None)
                 result.distilled_sessions.append(distilled)
                 result.written_memories += distilled.written
                 result.observations_consumed += distilled.observations
@@ -499,6 +523,7 @@ async def run_pass(
                     session.get("session_id"),
                 )
                 result.failures.append(f"{type(e).__name__}: {e}")
+                _back_off(session)
                 # Keep going — one bad session shouldn't stop the pass.
         rec.outcome = {
             "distilled_sessions": result.distilled_count,
