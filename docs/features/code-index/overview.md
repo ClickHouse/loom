@@ -269,13 +269,13 @@ the file neither declares nor imports by name without an edge, its own package's
 type name declared both in a package the file imports with a wildcard and in its own
 package, in its own package and an enclosing one (`package a.b` then `package c`), or in two
 packages it imports with wildcards, binds to none of them: imports and packaging blocks count
-for the whole file, so the index does not tell which one is in force at a site. A type name
-that a Java, Kotlin or Scala file outside the file's source roots also declares, in a
-directory named like one of those packages (another sbt subproject's
-`core/src/main/scala/com/acme/model`), binds to nothing, since that type may be the one in
-force. A file with code both inside and outside packaging blocks leaves every
-type name it neither declares nor imports by name without an edge. A
-type name imported by name has no edge, and a wildcard is known to be a repository package
+for the whole file, so the index does not tell which one is in force at a site. A type
+name that a file other than a Python, TypeScript or JavaScript one also declares outside
+the file's source roots, in a directory named like one of those packages (another sbt
+subproject's `core/src/main/scala/com/acme/model`), binds to nothing, since that type
+may be the one in force. A file with code both inside and outside packaging blocks
+leaves every type name it neither declares nor imports by name without an edge. A type
+name imported by name has no edge, and a wildcard is known to be a repository package
 only when its directory declares one of the file's type names, so a repository object's
 wildcard (`import com.acme.syntax._`) also leaves those names without an edge. A file
 holding syntax the parser does not read binds a type name only to a type it declares, and

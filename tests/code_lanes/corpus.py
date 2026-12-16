@@ -235,14 +235,14 @@ LANES: tuple[Lane, ...] = (
         "its own package's included; a type name of both a wildcard's package and a package "
         "in force, of two packages in force, or of two packages the file imports with "
         "wildcards, has no edge, since imports and packaging blocks are read file-wide, and "
-        "so has one that a Java, Kotlin or Scala file in a directory outside the file's "
-        "source roots named like one of those packages also declares (another sbt "
-        "subproject's copy); a file with code both inside and outside packaging blocks "
-        "leaves every type name it neither declares nor imports with no edge; a type of "
-        "package scala or java.lang has no edge; a file "
-        "whose tree has a syntax error binds a type name only to a type it declares; a method "
-        "call binds by its own name; a Scala 3 top-level definition is a member of its file, "
-        "not of the JVM compiler tier's synthetic object",
+        "so has one that a file other than a Python, TypeScript or JavaScript one in a "
+        "directory outside the file's source roots named like one of those packages also "
+        "declares (another sbt subproject's copy); a file with code both inside and outside "
+        "packaging blocks leaves every type name it neither declares nor imports with no "
+        "edge; a type of package scala or java.lang has no edge; a file whose tree has a "
+        "syntax error binds a type name only to a type it declares; a method call binds by "
+        "its own name; a Scala 3 top-level definition is a member of its file, not of the "
+        "JVM compiler tier's synthetic object",
         manifests=((".java", frozenset({"java"})),),
     ),
     Lane("proto/", "proto", "a package, an import, messages, an enum, a service and its RPCs"),

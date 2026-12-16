@@ -21,11 +21,11 @@ to open a repository package allows no file for a name it neither declares nor i
 name declared both in a wildcard's package and in a package in force, in two packages in
 force, or in two packages it imports with wildcards, binds to neither: imports and
 packaging blocks count for the whole file, so the index does not tell which one is in force
-at a site. Nor does a name that a JVM file outside the file's roots also declares in a
-directory named like one of those packages (another sbt subproject's copy of the package).
-A file whose tree has a syntax error allows no file:
-each rule proves that no import says otherwise, and error recovery can leave an import's
-tokens outside every `import_declaration`.
+at a site. Nor does a name that a file other than a Python or TypeScript one also declares
+outside the file's roots, in a directory named like one of those packages (another sbt
+subproject's copy of the package). A file whose tree has a syntax error allows no file: each
+rule proves that no import says otherwise, and error recovery can leave an import's tokens
+outside every `import_declaration`.
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 from server.code.domain.extract.lane_units import ancestor_candidates, dotted_scope
+from server.code.domain.extract.name_scope import LANGUAGE_EXTENSIONS
 
 # The packages of the JVM platforms and their standard libraries: an import of one names
 # no repository file
@@ -67,6 +68,9 @@ _MAIN = "main"
 # The origin of a Scala candidate in a directory outside every origin dotted like one of
 # their packages (another sbt subproject's copy of the package)
 _ELSEWHERE = -1
+# The extensions of the files in such a directory that declare no type a Scala site names:
+# Python's and the TypeScript family's, which the name gate also places by path
+_SCRIPT_EXTENSIONS = (*LANGUAGE_EXTENSIONS["python"], *LANGUAGE_EXTENSIONS["typescript"])
 # The public top-level types of package java.lang in Java SE 21, which every Java file
 # imports. Generated, not hand-picked: `jimage list` over the java.base module of a JDK 21
 # for the `java/lang/<Name>.class` entries, then the types `javap -public` prints as public.
@@ -370,10 +374,10 @@ class TypeOrigins:
         Scala ranks a wildcard above the file's own package, and an inner wildcard or
         package above an outer one, but imports and packaging blocks are read file-wide:
         outside a definition that holds a wildcard, or outside a block, another origin's
-        type is in force. A JVM file outside every origin whose directory is dotted like a
+        type is in force. A candidate outside every origin whose directory is dotted like a
         wildcard's package or a package in force, as another sbt subproject's copy of it
-        is, counts as an origin of its own: its type may be the one in force. Another
-        language's file there declares no type a Scala site names."""
+        is, counts as an origin of its own: its type may be the one in force, unless its file
+        is a Python or TypeScript one (`_copy`)."""
         out: list[tuple[str, str, str]] = []
         origins: set[int] = set()
         for c in cands:
@@ -382,9 +386,7 @@ class TypeOrigins:
             if origin is not None:
                 origins.add(origin)
                 out.append(c)
-            elif f".{scope.rpartition('.')[0]}".endswith(self._elsewhere) and self._jvm_file(
-                scope.replace(".", "/")
-            ):
+            elif self._copy(scope):
                 origins.add(_ELSEWHERE)
         return out if len(origins) == 1 else []
 
@@ -401,6 +403,19 @@ class TypeOrigins:
     def _jvm_file(self, base: str) -> bool:
         """Whether `base` with a Java, Kotlin or Scala extension is a present file."""
         return any(f"{base}{ext}" in self._present for ext in EXTENSIONS["scala"])
+
+    def _copy(self, scope: str) -> bool:
+        """Whether a candidate of file scope `scope` outside every origin may be in another
+        sbt subproject's copy of a wildcard's package or a package in force: its directory
+        is dotted like one of them, and its scope, each `.` read as `/`, does not name a
+        present Python or TypeScript-family file alone. A directory whose name holds a dot
+        (`scala-2.13`) makes the scope name no file, so its candidate counts as a copy."""
+        if not f".{scope.rpartition('.')[0]}".endswith(self._elsewhere):
+            return False
+        base = scope.replace(".", "/")
+        return self._jvm_file(base) or not any(
+            f"{base}{ext}" in self._present for ext in _SCRIPT_EXTENSIONS
+        )
 
     def _files(self, name: str) -> list[str]:
         """The files `name` can come from: those its single-type imports resolved to; for a

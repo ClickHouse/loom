@@ -317,9 +317,13 @@ def test_f1_another_subprojects_copy_of_a_wildcards_package_binds_nothing() -> N
     )
     # the wildcard's `Order` outranks the own package's, and core's copy of the wildcard's
     # package, outside the file's roots, may hold the one in force: `Order` binds neither
-    assert _bound(pf, {"Item": [item], "Order": [core, own]}, present) == {
-        ("calls", _qn("Ledger", ledger), item[1], 0.6)
-    }
+    edge = {("calls", _qn("Ledger", ledger), item[1], 0.6)}
+    assert _bound(pf, {"Item": [item], "Order": [core, own]}, present) == edge
+    # so may a copy under a directory whose name holds a dot, which its scope does not tell
+    versioned = ("core", "core.src.main.scala-2.13.com.acme.model.Order::Order", "class")
+    shim = present - {"core/src/main/scala/com/acme/model/Order.scala"}
+    shim.add("core/src/main/scala-2.13/com/acme/model/Order.scala")
+    assert _bound(pf, {"Item": [item], "Order": [versioned, own]}, shim) == edge
 
 
 def test_f1_two_wildcards_are_two_origins() -> None:
