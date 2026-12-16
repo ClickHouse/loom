@@ -6787,7 +6787,32 @@ full stop covers it.
      is the full stop's restore; N-1 starts with empty caches and does not read the table.
      The mixed-version gate does not check this rule.
 
-349. **An MCP message with no `id`, a session id header, a client name and a refused
+349. **Decisions read from pull request descriptions** (`loom decisions extract-pr`, no
+     migration): N writes undecided decisions into a repository's trunk citing
+     `pr:<host>/<owner>/<name>#<n>`, each with a `live` lineage edge at that address,
+     and N's decision cascade reads such an address as live. A build with the cascade of
+     rule 320 but without this rule reads it as a document with no row, so gone: its
+     cascade retires each served row whose own edges are all at PRs or removed documents
+     (R10, cause `unknown`), and when another hand tombstoned the row it drops the row's
+     PR edge (R4), after which N no longer tells that a person deleted the decision and
+     writes it again while the description states it. A pass of N's cascade within 14
+     days of such a retire revives the row (R3). Rows exist only once an operator runs
+     `loom decisions extract-pr --apply`, which no worker runs: run it only once every
+     replica runs N. 1.4 has no cascade, and the first release after it carries the
+     cascade and this rule together under a full stop, so no release serves such a build
+     beside N; a rollback is the full stop's restore, which holds no row the command
+     wrote. N tells a person's delete of an extractor row by a tombstone under the row's
+     `live` edge (`lineage.deleted_by_principal`), and its extractor drops the edge
+     before the tombstone. An extractor of a build with lineage edges but without this
+     rule (the `loom decisions extract` command or the sync worker) tombstones first and
+     logs a failed edge drop, so on a deployment that ran such a build (1.4 writes no
+     lineage edge, and no release serves one beside N), a retire it made leaves that edge
+     `live` under the extractor's own tombstone. N reads it as a person's delete, and
+     holds the decision as `deleted_by_person` once the document states it again in the
+     same words: nothing stored tells the two tombstones apart.
+     The mixed-version gate does not check this rule.
+
+350. **An MCP message with no `id`, a session id header, a client name and a refused
      namespace follow N's rules on N only** (`POST /mcp`, `DELETE /mcp`; no migration,
      no stored form): N runs nothing and sends no answer for a message with no `id`
      member, whatever its method; N-1 runs most such messages and answers them under a

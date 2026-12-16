@@ -33,6 +33,8 @@ from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+from loom.credentials import _header_text
+
 # The run the calling task is inside, if any: `credit_answer` notes cited
 # keys on it, writes carry its run_id, the scope completes it on exit.
 _ACTIVE_RUN: ContextVar[RunScope | None] = ContextVar("loom_active_run", default=None)
@@ -178,7 +180,7 @@ def run_header(run_id: str | None) -> dict[str, str]:
     never fails the call it is on. The server strips a run id it stores, so
     the stripped id is the same label."""
     label = (run_id or "").strip()
-    if label and label.isascii() and label.isprintable():
+    if label and _header_text(label):
         return {AMBIENT_RUN_HEADER: label}
     return {}
 
