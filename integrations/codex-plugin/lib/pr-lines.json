@@ -46,7 +46,7 @@
     "changed": "the block changed since it was shown (a decision was added or changed); nothing written. Run without --apply to see it again.",
     "edited": "someone edited the Loom decisions block by hand; not changed. Loom does not read edits inside the block: to change a decision, edit it in Loom (Memories → Edit, or decision.record). The diff follows; --overwrite replaces the hand edits.",
     "edited_agent": "Show the user the diff and ask before --overwrite.",
-    "broken": "the description has a broken Loom decisions block (a marker missing or malformed, two blocks, or its end comment left open); fix or remove the markers, then run again.",
+    "broken": "the description has a broken Loom decisions block (a marker missing, malformed or out of order, two blocks, or its end comment left open); fix or remove the markers, then run again.",
     "too_long": "no room for the block (GitHub allows 65,536 characters; the description has {chars} without it); nothing added.",
     "degraded": "some decisions could not be read ({part}); not applied. Try again.",
     "degraded_part_unknown": "another part",

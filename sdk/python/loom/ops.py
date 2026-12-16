@@ -7584,8 +7584,19 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "protected_prefixes": "document_rules",
     },
     "namespace.list_mine": {"include_review_counts": ""},
-    "knowledge.source.add": {"repo": "", "members_notified": "", "backfill_days": ""},
-    "knowledge.source.update": {"repo": "", "members_notified": "", "read_again": ""},
+    "knowledge.source.add": {
+        "repo": "",
+        "members_notified": "",
+        "backfill_days": "",
+        "recording_links": "",
+    },
+    "knowledge.source.update": {
+        "repo": "",
+        "members_notified": "",
+        "read_again": "",
+        "recording_links": "",
+        "confirm": "",
+    },
     "knowledge.add": {
         "change_note": "",
         "derived_from": "",
@@ -18501,6 +18512,7 @@ class KnowledgeListEntry(TypedDict, total=False):
     namespace: Required[str]
     source_uri: Required[str]
     title: Required[str]
+    topic: NotRequired[str]
     description: NotRequired[str]
     tags: Required[list[str]]
     ingested_at: Required[str]  # date-time as ISO-8601 text
@@ -19665,6 +19677,7 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     members_notified: NotRequired[bool]
     backfill_days: NotRequired[Optional[int]]
     retention: NotRequired[Optional["SourceRetentionInput"]]
+    recording_links: NotRequired[bool]
     dry_run: NotRequired[bool]
 
 
@@ -19708,6 +19721,7 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     members_notified: NotRequired[bool]
     backfill_days: NotRequired[Optional[int]]
     retention: NotRequired[Optional["SourceRetentionInput"]]
+    recording_links: NotRequired[bool]
     dry_run: NotRequired[bool]
 
 
@@ -19726,6 +19740,7 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     backfill_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
+    recording_links: NotRequired[bool]
 
 
 class KnowledgeSourceCrawlProof(TypedDict, total=False):
@@ -19884,6 +19899,9 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     retention_pending: NotRequired[int]
     pending_changes: NotRequired[list["PendingChange"]]
     retention_unreadable: NotRequired[bool]
+    recording_links: NotRequired[bool]
+    participants: NotRequired[Literal["", "available", "unavailable"]]
+    missing_scope: NotRequired[str]
     cascade: NotRequired["CascadeCounts"]
     decisions: NotRequired["SourceDecisions"]
 
@@ -20074,6 +20092,9 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     retention_pending: NotRequired[int]
     pending_changes: NotRequired[list["PendingChange"]]
     retention_unreadable: NotRequired[bool]
+    recording_links: NotRequired[bool]
+    participants: NotRequired[Literal["", "available", "unavailable"]]
+    missing_scope: NotRequired[str]
     cascade: NotRequired[Optional["CascadeCounts"]]
 
 
@@ -20386,6 +20407,8 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     repo: NotRequired[Optional[str]]
     members_notified: NotRequired[Optional[bool]]
     read_again: NotRequired[list[str]]
+    recording_links: NotRequired[Optional[bool]]
+    confirm: NotRequired[str]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -20405,6 +20428,8 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     repo: NotRequired[Optional[str]]
     members_notified: NotRequired[Optional[bool]]
     read_again: NotRequired[list[str]]
+    recording_links: NotRequired[Optional[bool]]
+    confirm: NotRequired[str]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):
@@ -20422,6 +20447,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     copies_delete_at: NotRequired[str]
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     notice: NotRequired[str]
+    recording_links: NotRequired[bool]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):

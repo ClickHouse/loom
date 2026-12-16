@@ -9220,6 +9220,7 @@ type KnowledgeListEntry struct {
 	Namespace                *string                     `json:"namespace,omitempty"`
 	SourceURI                *string                     `json:"source_uri,omitempty"`
 	Title                    *string                     `json:"title,omitempty"`
+	Topic                    *string                     `json:"topic,omitempty"`
 	Description              *string                     `json:"description,omitempty"`
 	Tags                     *[]string                   `json:"tags,omitempty"`
 	IngestedAt               *string                     `json:"ingested_at,omitempty"`
@@ -9811,29 +9812,31 @@ type KnowledgeSourceAddInput struct {
 	MembersNotified *bool                                  `json:"members_notified,omitempty"`
 	BackfillDays    Optional[int64]                        `json:"backfill_days,omitempty"`
 	Retention       Optional[SourceRetentionInput]         `json:"retention,omitempty"`
+	RecordingLinks  *bool                                  `json:"recording_links,omitempty"`
 	DryRun          *bool                                  `json:"dry_run,omitempty"`
 }
 
 // KnowledgeSourceAddOutput is the response from knowledge.source.add.
 type KnowledgeSourceAddOutput struct {
-	IgnoredArgs  *[]string                           `json:"ignored_args,omitempty"`
-	DidYouMean   *map[string]string                  `json:"did_you_mean,omitempty"`
-	Mirrored     *bool                               `json:"mirrored,omitempty"`
-	Degraded     *[]string                           `json:"degraded,omitempty"`
-	CrawlProof   Optional[KnowledgeSourceCrawlProof] `json:"crawl_proof,omitempty"`
-	Name         string                              `json:"name"`
-	Kind         string                              `json:"kind"`
-	Namespace    string                              `json:"namespace"`
-	Items        *[]map[string]json.RawMessage       `json:"items,omitempty"`
-	Include      *[]string                           `json:"include,omitempty"`
-	Config       *map[string]json.RawMessage         `json:"config,omitempty"`
-	Probe        *KnowledgeSourceProbe               `json:"probe,omitempty"`
-	DryRun       *bool                               `json:"dry_run,omitempty"`
-	AccessRule   Optional[KnowledgeSourceAccessRule] `json:"access_rule,omitempty"`
-	Repo         *string                             `json:"repo,omitempty"`
-	Channels     *[]KnowledgeSourceChannel           `json:"channels,omitempty"`
-	BackfillDays Optional[int64]                     `json:"backfill_days,omitempty"`
-	Notice       *string                             `json:"notice,omitempty"`
+	IgnoredArgs    *[]string                           `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string                  `json:"did_you_mean,omitempty"`
+	Mirrored       *bool                               `json:"mirrored,omitempty"`
+	Degraded       *[]string                           `json:"degraded,omitempty"`
+	CrawlProof     Optional[KnowledgeSourceCrawlProof] `json:"crawl_proof,omitempty"`
+	Name           string                              `json:"name"`
+	Kind           string                              `json:"kind"`
+	Namespace      string                              `json:"namespace"`
+	Items          *[]map[string]json.RawMessage       `json:"items,omitempty"`
+	Include        *[]string                           `json:"include,omitempty"`
+	Config         *map[string]json.RawMessage         `json:"config,omitempty"`
+	Probe          *KnowledgeSourceProbe               `json:"probe,omitempty"`
+	DryRun         *bool                               `json:"dry_run,omitempty"`
+	AccessRule     Optional[KnowledgeSourceAccessRule] `json:"access_rule,omitempty"`
+	Repo           *string                             `json:"repo,omitempty"`
+	Channels       *[]KnowledgeSourceChannel           `json:"channels,omitempty"`
+	BackfillDays   Optional[int64]                     `json:"backfill_days,omitempty"`
+	Notice         *string                             `json:"notice,omitempty"`
+	RecordingLinks *bool                               `json:"recording_links,omitempty"`
 }
 
 // KnowledgeSourceAssignedItem is a model used by Loom operations.
@@ -9963,6 +9966,9 @@ type KnowledgeSourceEntry struct {
 	RetentionPending     *int64                              `json:"retention_pending,omitempty"`
 	PendingChanges       *[]PendingChange                    `json:"pending_changes,omitempty"`
 	RetentionUnreadable  *bool                               `json:"retention_unreadable,omitempty"`
+	RecordingLinks       *bool                               `json:"recording_links,omitempty"`
+	Participants         *string                             `json:"participants,omitempty"`
+	MissingScope         *string                             `json:"missing_scope,omitempty"`
 	Cascade              Optional[CascadeCounts]             `json:"cascade,omitempty"`
 }
 
@@ -10047,6 +10053,9 @@ type KnowledgeSourceInspectOutput struct {
 	RetentionPending     *int64                              `json:"retention_pending,omitempty"`
 	PendingChanges       *[]PendingChange                    `json:"pending_changes,omitempty"`
 	RetentionUnreadable  *bool                               `json:"retention_unreadable,omitempty"`
+	RecordingLinks       *bool                               `json:"recording_links,omitempty"`
+	Participants         *string                             `json:"participants,omitempty"`
+	MissingScope         *string                             `json:"missing_scope,omitempty"`
 	Cascade              *CascadeCounts                      `json:"cascade,omitempty"`
 	Decisions            *SourceDecisions                    `json:"decisions,omitempty"`
 }
@@ -10302,6 +10311,8 @@ type KnowledgeSourceUpdateInput struct {
 	Repo            Optional[string]                      `json:"repo,omitempty"`
 	MembersNotified Optional[bool]                        `json:"members_notified,omitempty"`
 	ReadAgain       *[]string                             `json:"read_again,omitempty"`
+	RecordingLinks  Optional[bool]                        `json:"recording_links,omitempty"`
+	Confirm         *string                               `json:"confirm,omitempty"`
 }
 
 // KnowledgeSourceUpdateOutput is the response from knowledge.source.update.
@@ -10324,6 +10335,7 @@ type KnowledgeSourceUpdateOutput struct {
 	CopiesDeleteAt   *string                             `json:"copies_delete_at,omitempty"`
 	Channels         *[]KnowledgeSourceChannel           `json:"channels,omitempty"`
 	Notice           *string                             `json:"notice,omitempty"`
+	RecordingLinks   *bool                               `json:"recording_links,omitempty"`
 }
 
 // KnowledgeSourceWorker is a model used by Loom operations.

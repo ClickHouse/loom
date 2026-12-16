@@ -391,3 +391,213 @@ def test_show_of_a_missing_source_exits_1(wired: Wire, capsys: pytest.CaptureFix
 def test_the_server_cli_points_at_the_sdk_command() -> None:
     assert SDK_COMMANDS["sources"].startswith("Read and change one source's retention")
     assert cli_sources.SET_RETENTION in OPS
+
+
+# ---- links ----
+
+WEEKLY = "weekly-planning"
+UPDATE = "knowledge.source.update"
+LEAD = (
+    "Turn on recording links for weekly-planning? Citations of 1,030 transcripts will carry "
+    "a Zoom link that agents may paste."
+)
+APPLY = "loom sources links --name weekly-planning --on --confirm weekly-planning"
+
+
+def _links(
+    capsys: pytest.CaptureFixture[str], *args: str, name: str = WEEKLY
+) -> tuple[int, str, str]:
+    code = cli.main(["sources", "links", "--name", name, *args])
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def _updated(**over: Any) -> dict[str, Any]:
+    return {"name": WEEKLY, "items": [], "recording_links": True, **over}
+
+
+def _confirm_required() -> tuple[int, dict[str, Any]]:
+    return _refused(422, "CONFIRM_REQUIRED", transcripts=1030)
+
+
+def _links_sent(server: ScriptedServer) -> list[dict[str, Any]]:
+    keep = {"name", "recording_links", "confirm"}
+    return [{k: v for k, v in b.items() if k in keep} for b in server.sent(UPDATE)]
+
+
+def _at_terminal(monkeypatch: pytest.MonkeyPatch, *answers: str) -> list[str]:
+    shown = terminal(monkeypatch, *answers)
+    monkeypatch.setattr("loom.cli_sources.on_terminal", lambda: True)
+    return shown
+
+
+def test_links_off_sends_no_confirm(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
+    server = wired(ScriptedServer(knowledge_source_update=[_updated(recording_links=False)]))
+    code, out, _ = _links(capsys, "--off")
+    assert code == 0
+    assert _links_sent(server) == [{"name": WEEKLY, "recording_links": False}]
+    assert out.strip() == (
+        "Recording links are off for weekly-planning. Citations stop carrying them now, and "
+        "the next sync pass removes them from storage."
+    )
+
+
+def test_links_on_with_the_name_sends_it(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
+    server = wired(ScriptedServer(knowledge_source_update=[_updated()]))
+    code, out, _ = _links(capsys, "--on", "--confirm", WEEKLY)
+    assert code == 0
+    assert _links_sent(server) == [{"name": WEEKLY, "recording_links": True, "confirm": WEEKLY}]
+    assert out.startswith("Recording links are on for weekly-planning.")
+
+
+def test_links_on_off_a_terminal_prints_the_command_that_applies_it(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(ScriptedServer(knowledge_source_update=[_confirm_required()]))
+    code, out, err = _links(capsys, "--on")
+    assert code == 1 and out == ""
+    assert err.splitlines() == [LEAD, APPLY]
+    assert "preview-sha256" not in err
+    assert _links_sent(server) == [{"name": WEEKLY, "recording_links": True}]
+
+
+def test_the_command_carries_the_namespace_and_quotes_the_name(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired(ScriptedServer(knowledge_source_update=[_confirm_required(), _confirm_required()]))
+    _, _, err = _links(capsys, "--on", "--namespace", "team-a")
+    assert err.splitlines()[-1] == (
+        "loom sources links --namespace team-a --name weekly-planning --on --confirm "
+        "weekly-planning"
+    )
+    _, _, err = _links(capsys, "--on", name="weekly planning")
+    assert err.splitlines()[-1] == (
+        "loom sources links --name 'weekly planning' --on --confirm 'weekly planning'"
+    )
+
+
+def test_links_on_at_a_terminal_asks_for_the_name_and_sends_it(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = wired(ScriptedServer(knowledge_source_update=[_confirm_required(), _updated()]))
+    shown = _at_terminal(monkeypatch, "Weekly-Planning")
+    code, out, err = _links(capsys, "--on")
+    assert code == 0 and shown == ["Type weekly-planning to confirm: "]
+    assert err.splitlines()[0] == LEAD
+    assert _links_sent(server) == [
+        {"name": WEEKLY, "recording_links": True},
+        {"name": WEEKLY, "recording_links": True, "confirm": "Weekly-Planning"},
+    ]
+    assert out.startswith("Recording links are on for weekly-planning.")
+
+
+@pytest.mark.parametrize("typed", ["", None], ids=["empty", "eof"])
+def test_an_empty_answer_at_the_terminal_changes_nothing(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    typed: str | None,
+) -> None:
+    server = wired(ScriptedServer(knowledge_source_update=[_confirm_required()]))
+    _at_terminal(monkeypatch)
+    if typed is None:
+
+        def _eof(prompt: str = "") -> str:
+            raise EOFError
+
+        monkeypatch.setattr("builtins.input", _eof)
+    else:
+        monkeypatch.setattr("builtins.input", lambda prompt="": typed)
+    code, _, err = _links(capsys, "--on")
+    assert code == 1 and err.splitlines()[-1] == "Not changed."
+    assert len(server.sent(UPDATE)) == 1
+
+
+def test_a_typed_name_the_server_refuses_is_not_asked_for_again(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    replies = [_confirm_required(), _confirm_required(), _updated()]
+    server = wired(ScriptedServer(knowledge_source_update=replies))
+    _at_terminal(monkeypatch, "weekly")
+    code, _, err = _links(capsys, "--on")
+    assert code == 1
+    assert err.splitlines()[-1] == WRONG_NAME
+    assert len(server.sent(UPDATE)) == 2
+
+
+WRONG_NAME = "Not changed: the name to type is weekly-planning."
+
+
+def test_a_wrong_confirm_off_a_terminal_prints_the_name_and_the_command(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(ScriptedServer(knowledge_source_update=[_confirm_required()]))
+    code, _, err = _links(capsys, "--on", "--confirm", "wrong")
+    assert code == 1 and err.splitlines() == [WRONG_NAME, APPLY]
+    assert len(server.sent(UPDATE)) == 1
+
+
+def test_a_wrong_confirm_at_a_terminal_prints_the_name_and_asks_nothing(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = wired(ScriptedServer(knowledge_source_update=[_confirm_required()]))
+    shown = _at_terminal(monkeypatch, "weekly-planning")
+    code, _, err = _links(capsys, "--on", "--confirm", "wrong")
+    assert code == 1 and err.splitlines() == [WRONG_NAME] and shown == []
+    assert len(server.sent(UPDATE)) == 1
+
+
+@pytest.mark.parametrize("args", [["--off", "--confirm", "x"], []], ids=["off-confirm", "neither"])
+def test_links_flags_that_do_not_go_together_exit_2(
+    wired: Wire, capsys: pytest.CaptureFixture[str], args: list[str]
+) -> None:
+    server = wired(ScriptedServer())
+    try:
+        code = _links(capsys, *args)[0]
+    except SystemExit as e:
+        code = int(e.code or 0)
+    assert code == 2 and server.sent(UPDATE) == []
+
+
+def test_a_server_without_recording_links_changes_nothing(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    unsupported = (
+        "Not changed: the server that answered does not support recording links yet. Try again."
+    )
+    ignored = _updated(ignored_args=["recording_links", "confirm"])
+    wired(ScriptedServer(knowledge_source_update=[ignored]))
+    code, out, err = _links(capsys, "--on", "--confirm", WEEKLY)
+    assert code == 2 and out == "" and err.strip() == unsupported
+    wired(ScriptedServer(knowledge_source_update=[_refused(422, "BAD_KIND")]))
+    code, _, err = _links(capsys, "--off")
+    assert code == 2 and err.strip() == unsupported
+    wired(ScriptedServer(knowledge_source_update=[_refused(422, "BAD_CONFIG")]))
+    code, _, err = _links(capsys, "--off")
+    assert code == 1 and err.strip() == "loom sources: BAD_CONFIG: refused"
+
+
+@pytest.mark.parametrize(
+    ("answer", "line"),
+    [
+        ({"kind": "recording", "recording_links": True}, "Recording links: on."),
+        ({"kind": "recording", "recording_links": False}, "Recording links: off."),
+        ({"kind": "gdrive", "recording_links": False}, None),
+        ({"kind": "recording"}, None),
+    ],
+    ids=["on", "off", "gdrive", "n-1"],
+)
+def test_show_prints_a_recording_source_s_links(
+    wired: Wire, capsys: pytest.CaptureFixture[str], answer: dict[str, Any], line: str | None
+) -> None:
+    view = _admin_view() | answer
+    wired(ScriptedServer(knowledge_source_inspect=[view]))
+    code, out, _ = _run(capsys, "show")
+    lines = out.splitlines()
+    assert code == 0
+    if line is None:
+        assert not any(x.startswith("Recording links") for x in lines)
+        return
+    at = lines.index(line)
+    assert lines[at - 1].strip().startswith("To stop the deletion: ")
+    assert lines[at + 1] == "On legal holds: H-3."

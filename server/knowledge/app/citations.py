@@ -51,6 +51,7 @@ from server.knowledge.domain.citations import (
     token_start,
 )
 from server.knowledge.domain.discussion import CitedSpan
+from server.knowledge.domain.sources import json_object
 from server.knowledge.store import documents as documents_repo
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
@@ -404,6 +405,7 @@ def _cited_span(
         title=row.title,
         source_link=link,
         item_time=item_time,
+        link_source=discussion.link_source_of(row.namespace, json_object(row.metadata)),
     )
 
 
