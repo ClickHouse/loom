@@ -1026,6 +1026,11 @@ def _instructions_due(session: CallerSession) -> bool:
     return True
 
 
+def forget_reading_rule(session: CallerSession) -> None:
+    """A session's end: the caller's next search under its id carries the rule again."""
+    _INSTRUCTED.pop(session, None)
+
+
 def _next_step(hit: dict[str, Any]) -> str:
     guidance = hit.get("use_guidance")
     return str(guidance.get("next_step") or "") if isinstance(guidance, dict) else ""

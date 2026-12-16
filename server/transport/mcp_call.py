@@ -710,7 +710,7 @@ async def _input_with_claimed_run(
     """The admitted input of a CLAIM_FIRST_OPS call that named no run: it takes the run
     the header claims, in place of the session run stamped into it or of none, when that
     run is an active run of the caller in the connection's default namespace. A positive
-    check is kept CHECK_INTERVAL_S per MCP session and token; a negative one is never
+    check is kept CHECK_INTERVAL_S for the caller's MCP session; a negative one is never
     kept, so a run begun a moment later is found on the next call."""
     if call.op.name not in CLAIM_FIRST_OPS or not defaults:
         return call.input_obj

@@ -129,6 +129,7 @@ from server.transport.mcp_tools import (
     _tools_descriptor,
     assistant_connection,
     code_only_listing,
+    forget_reading_rule,
     lists_follow_code_scope,
     plugin_listing,
     tools_follow_loading_header,
@@ -917,7 +918,10 @@ def attach(app: FastAPI) -> None:
         session_id = session_id_of(request.headers.get("mcp-session-id"))
         closed = await _mcp_runs.close_session(session_id, org, _mcp_runs.subject_of(auth))
         if session_id:
-            _MCP_AGENT_BY_SESSION.pop(_mcp_runs.caller_session(auth, session_id), None)
+            # The caller's own kept agent and reading-rule mark, no other caller's.
+            ended = _mcp_runs.caller_session(auth, session_id)
+            _MCP_AGENT_BY_SESSION.pop(ended, None)
+            forget_reading_rule(ended)
         return {"session_id": session_id or "", "run_closed": closed}
 
     app.include_router(router)
