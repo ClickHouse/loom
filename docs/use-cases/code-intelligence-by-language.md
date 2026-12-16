@@ -1,6 +1,6 @@
 ---
 title: "ClickHouse Loom: code index by language"
-description: ClickHouse Loom's code index answers definition, caller and impact questions in the languages a repository holds, with a compiler tier for C++, Python, TypeScript and Go.
+description: "ClickHouse Loom's code index by language: definitions, callers and impact, with a compiler tier for C++, Python, TypeScript, Go, and Java and Scala under Maven."
 seo:
   title: "ClickHouse Loom: code index by language"
 ---
@@ -11,7 +11,7 @@ ClickHouse Loom's code index answers a coding agent's structure questions in the
 
 ## Short answer
 
-Use ClickHouse Loom when agents need definitions, callers and impact for the languages in the [language table](../features/code-index/overview.md#language-support). Every language with a parser gets the fast tier. C/C++, Python, TypeScript and Go can add a compiler tier that resolves names the way the compiler does. Other source languages are indexed as text, found by search and grep, with no symbols or callers. The published file-localization and caller numbers are not broken out by language. [Code index](code-intelligence.md#short-answer).
+Use ClickHouse Loom when agents need definitions, callers and impact for the languages in the [language table](../features/code-index/overview.md#language-support). Every language with a parser gets the fast tier. C/C++, Python, TypeScript and Go, and Java and Scala under Maven, can add a compiler tier that resolves names the way the compiler does. Other source languages are indexed as text, found by search and grep, with no symbols or callers. The published file-localization and caller numbers are not broken out by language. [Code index](code-intelligence.md#short-answer).
 
 It answers where a symbol is defined, who calls it, and what a change touches.
 Needs a repository added. The fast tier is parsed with tree-sitter grammars or

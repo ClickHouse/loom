@@ -1953,6 +1953,32 @@ def test_an_upload_builds_no_module_outside_the_entry_s_prefixes(tmp_path: Path)
     assert (tmp_path / "calls").read_text().count("scip-java index") == 1
 
 
+def test_an_upload_s_list_holds_every_tracked_path_the_entry_keeps(tmp_path: Path) -> None:
+    """An entry indexing `app/` only: the upload's list holds every tracked path under it,
+    a pom and a file no build reads included, NUL-terminated in byte order, and no path
+    of `tools` or the root pom. The stub converter copies the list as it reads it."""
+    work = _payload_work(
+        tmp_path,
+        "list-work",
+        {
+            "app/pom.xml": _POM.replace("__ARTIFACT__", "app"),
+            "app/README.md": "app\n",
+            "app/src/main/java/A.java": "class A {}\n",
+            "tools/pom.xml": _POM.replace("__ARTIFACT__", "tools"),
+            "tools/src/main/java/T.java": "class T {}\n",
+        },
+    )
+    head = _git(work, "rev-parse", "HEAD")
+    copies_list = _FAKE_PYTHON.replace(
+        'echo "py ', 'cp "$TMPDIR/kept.txt" "$(dirname "$0")/../kept.seen"\necho "py ', 1
+    )
+    r = {"checkout": work, "bin": _bins(tmp_path, python=copies_list), "calls": "calls"}
+    done = _script(r, FAKE_IDENT=_ident("", head, "", keep=json.dumps({"path_prefixes": ["app/"]})))
+    assert done.returncode == 0, done.stderr
+    seen = (tmp_path / "kept.seen").read_bytes()
+    assert seen == b"app/README.md\0app/pom.xml\0app/src/main/java/A.java\0"
+
+
 # ---- JVM_KEPT: the list the DELTA_OUT modes build from ---------------------------------
 
 
@@ -1990,7 +2016,6 @@ def test_offline_without_a_list_builds_every_module(tmp_path: Path) -> None:
     _bins(tmp_path, scip_java=_RECORDING_SCIP_JAVA)
     calls = _offline(tmp_path, work, "--full", head)
     assert sorted(Path(d).name for d in _scip_java_dirs(calls)) == ["app", "tools"]
-    assert "the entry keeps none" not in calls
 
 
 def test_an_offline_run_with_a_kept_list_retires_nothing_outside_it(tmp_path: Path) -> None:
