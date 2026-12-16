@@ -294,7 +294,7 @@ const REVIEW: Record<string, string> = {
     "For your own Claude Code or Codex, on any machine. Its sessions count as yours, as when you sign in. For document review it is an agent: Agent drafts and protection hold its writes, and a person publishes its drafts.",
 };
 
-// Explore's Draft a document (N3.13), each key with its wording; the `degraded` lines are
+// Explore's Draft a document, each key with its wording; the `degraded` lines are
 // the words `loom docs from-code` prints for the same codes.
 const DRAFT_FROM_CODE: Record<string, string> = {
   "ui.covering.targets_loading": "Checking whether a document can be drafted here…",

@@ -1,7 +1,7 @@
-"""code.draft_targets in process against ClickHouse (AC 11): a nested file offers its
-directory and the module above it with their live file counts; a waiting draft shows on
-load; a reader may not draft and is told no draft state; a repository the caller cannot
-read answers as an unknown one. Skips without LOOM_CH_HOST (house rule)."""
+"""code.draft_targets in process against ClickHouse: a nested file offers its directory
+and the module above it with their live file counts; a waiting draft shows on load; a
+reader may not draft and is told no draft state; a repository the caller cannot read
+answers as an unknown one. Skips without LOOM_CH_HOST (house rule)."""
 
 from __future__ import annotations
 

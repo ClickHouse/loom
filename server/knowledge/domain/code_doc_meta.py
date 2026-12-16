@@ -90,7 +90,7 @@ def redraft_command(
     repo_names: Mapping[str, str],
 ) -> str:
     """The command that drafts a code document again while its live text is the text
-    code.draft_doc drafted (N3.10): tagged `draft_doc.DOC_TAG` and `repo:<id>` of a
+    code.draft_doc drafted: tagged `draft_doc.DOC_TAG` and `repo:<id>` of a
     repository `repo_names` names (id -> trunk code namespace, the name --repo takes),
     with a well-formed `loom_code_doc` whose `drafted_sha256` is `content_sha256`.
     `--namespace` when the document is outside the trunk; `--tree` for an index page. ''

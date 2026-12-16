@@ -30,13 +30,20 @@ type Targets =
   | { status: "failed"; line: string }
   | { status: "done"; answer: CodeDraftTargets };
 
-/** What a click on one target's button did; a target with no entry is idle. */
+type Answered = { status: "outcome"; row: DraftDocRow; degraded: string[] };
+
+/** What a click on one target's button did; a target with no entry is idle. `over` is the
+ *  outcome a call was started from: it stays shown while the call runs, so the button pressed
+ *  in it keeps the focus. */
 type Act =
-  | { status: "busy" }
-  | { status: "outcome"; row: DraftDocRow; degraded: string[] }
+  | { status: "busy"; over?: Answered }
+  | Answered
   | { status: "stopped" }
   | { status: "limit"; line: string }
   | { status: "refused"; line: string };
+
+/** An act with something to show in place of its target's button. */
+type Shown = Exclude<Act, { status: "busy" }>;
 
 type Flags = { again?: true; replace_edits?: true };
 
@@ -57,10 +64,11 @@ function openInLibrary(namespace: string, doc: string, draft = "") {
   useStore.getState().navigate("knowledge", { query: draft ? { doc, draft } : { doc }, namespace });
 }
 
-/** An outcome's text in place of its target's button, which takes the focus when it shows. */
-function Outcome({ children }: { children: ReactNode }) {
+/** An outcome's text in place of its target's button, which takes the focus when it shows and
+ *  again when the answer to one of its buttons replaces it. */
+function Outcome({ act, children }: { act: Shown; children: ReactNode }) {
   const at = useRef<HTMLDivElement>(null);
-  useEffect(() => at.current?.focus(), []);
+  useEffect(() => at.current?.focus(), [act]);
   return (
     <div ref={at} tabIndex={-1} className="flex flex-col gap-1">
       {children}
@@ -69,7 +77,7 @@ function Outcome({ children }: { children: ReactNode }) {
 }
 
 /**
- * Explore's Draft a document (N3.13), under an empty Docs covering panel of a file: a button
+ * Explore's Draft a document, under an empty Docs covering panel of a file: a button
  * for the file's directory and one for its module above it, with their file counts, that
  * draft into the repository's trunk and open the draft's review in the Library. A target
  * whose draft waits shows Review instead; a reader sees the buttons disabled with what they
@@ -119,7 +127,10 @@ export function DraftFromCode({ org, repo, path }: { org: string; repo: string; 
     const signal = life.current?.signal;
     if (busy.current || !signal) return;
     busy.current = true;
-    setActs((a) => ({ ...a, [target.path]: { status: "busy" } }));
+    setActs((a) => {
+      const was = a[target.path];
+      return { ...a, [target.path]: { status: "busy", over: was?.status === "outcome" ? was : undefined } };
+    });
     setStatus(docsText("ui.covering.drafting", { path: named(target.path) }));
     let act: Act | null;
     try {
@@ -180,7 +191,8 @@ export function DraftFromCode({ org, repo, path }: { org: string; repo: string; 
     const act = acts[target.path];
     const at = { path: named(target.path) };
     const ref = index === 0 ? first : undefined;
-    if (act && act.status !== "busy") return <Outcome>{outcome(target, act, at)}</Outcome>;
+    const shown = act?.status === "busy" ? act.over : act;
+    if (shown) return <Outcome act={shown}>{outcome(target, shown, at, act?.status === "busy")}</Outcome>;
     if (!act && target.state === "waiting")
       return (
         <div className="flex flex-wrap items-center gap-2">
@@ -207,7 +219,7 @@ export function DraftFromCode({ org, repo, path }: { org: string; repo: string; 
             type="secondary"
             htmlType="button"
             busy={act?.status === "busy"}
-            aria-disabled={(anyBusy && act?.status !== "busy") || undefined}
+            aria-disabled={anyBusy || undefined}
             onClick={() => void draft(answer, target)}
           >
             {label}
@@ -217,7 +229,7 @@ export function DraftFromCode({ org, repo, path }: { org: string; repo: string; 
     );
   }
 
-  function outcome(target: DraftTarget, act: Exclude<Act, { status: "busy" }>, at: { path: string }): ReactNode {
+  function outcome(target: DraftTarget, act: Shown, at: { path: string }, busyHere: boolean): ReactNode {
     if (act.status === "stopped")
       return (
         <p>
@@ -237,37 +249,40 @@ export function DraftFromCode({ org, repo, path }: { org: string; repo: string; 
         {docsText("ui.covering.open_document")}
       </Button>
     );
+    // The outcome's own draft button: the call it starts keeps it on the page, busy.
+    const again = (label: DocsTextKey, onClick: () => void) => (
+      <BusyButton
+        type="secondary"
+        htmlType="button"
+        busy={busyHere}
+        aria-disabled={anyBusy || undefined}
+        onClick={onClick}
+      >
+        {docsText(label)}
+      </BusyButton>
+    );
     let line: string;
     let actions: ReactNode;
     if (row.outcome === "skipped") {
       const r = row.rejected;
       const who = { ...at, by: r?.by ?? "", date: utcDate(r?.at), note: r?.note ?? "" };
       line = docsText(r?.note ? "ui.covering.draft_skipped" : "ui.covering.draft_skipped_no_note", who);
-      actions = (
-        <Button type="secondary" htmlType="button" onClick={() => void draft(answer, target, { again: true })}>
-          {docsText("ui.covering.draft_anyway")}
-        </Button>
-      );
+      actions = again("ui.covering.draft_anyway", () => void draft(answer, target, { again: true }));
     } else if (row.outcome === "edited_since_draft") {
       line = docsText("ui.covering.draft_edited", at);
       actions = (
         <>
           {open}
-          <Button
-            type="secondary"
-            htmlType="button"
-            onClick={async () => {
-              const yes = await confirmAction({
-                title: docsText("ui.covering.redraft_confirm_title"),
-                message: docsText("ui.covering.redraft_confirm_body"),
-                confirmLabel: docsText("ui.covering.redraft_anyway"),
-                danger: true,
-              });
-              if (yes) void draft(answer, target, { replace_edits: true });
-            }}
-          >
-            {docsText("ui.covering.redraft_anyway")}
-          </Button>
+          {again("ui.covering.redraft_anyway", async () => {
+            if (busy.current) return; // one call at a time: never confirm a redraft that would be dropped
+            const yes = await confirmAction({
+              title: docsText("ui.covering.redraft_confirm_title"),
+              message: docsText("ui.covering.redraft_confirm_body"),
+              confirmLabel: docsText("ui.covering.redraft_anyway"),
+              danger: true,
+            });
+            if (yes) void draft(answer, target, { replace_edits: true });
+          })}
         </>
       );
     } else if (row.draft_id) {

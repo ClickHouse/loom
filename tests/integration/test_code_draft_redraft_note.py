@@ -1,6 +1,6 @@
-"""The mark notes of a document drafted from code, in process against ClickHouse (N3.10):
-while its live text is the drafted text, a code mark's note names the command that drafts
-it again, in the trunk or with `--namespace` outside it; once a person edits the text, the
+"""The mark notes of a document drafted from code, in process against ClickHouse: while
+its live text is the drafted text, a code mark's note names the command that drafts it
+again, in the trunk or with `--namespace` outside it; once a person edits the text, the
 note names knowledge.upsert. The decision mark's half is written after a named skip,
 which goes once decision marks are opened. Skips without LOOM_CH_HOST (house rule)."""
 
@@ -110,7 +110,12 @@ async def test_decision_mark_names_the_redraft(space: _Space) -> None:
     with acting(MAINTAINER, r.trunk):
         row = await _one(r, "src/pkg/storage")
         await _decide(r.trunk, row, "publish")
-    await _record(r.trunk, "How uploads are stored, with retries", files=(S3,), supersedes=[key])
+    # Deciding the same scenario again revises the listed decision under its key: the
+    # redraft lists it as it is now, and its part asks for a confirm after publishing.
+    revised = await _record(
+        r.trunk, "How uploads are stored", outcome="In S3, retried", files=(S3,)
+    )
+    assert revised == key
     await decision_link_pass.run()
     with acting(MAINTAINER, r.trunk):
         got = await _live(r.trunk, row.source_uri)

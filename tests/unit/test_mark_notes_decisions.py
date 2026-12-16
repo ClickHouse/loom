@@ -398,7 +398,7 @@ def test_a_decision_with_no_record_is_named_by_its_key() -> None:
 
 def test_decision_fix_redraft() -> None:
     """A redraft lists the decisions as they are now: it is the fix in place of the key
-    edits, and a confirm follows for a part whose key stays right (N3.10)."""
+    edits, and a confirm follows for a part whose key stays right."""
     command = "loom docs from-code src/pkg --repo code-shop"
     owner = TextOwner(kind="loom", redraft=command)
 

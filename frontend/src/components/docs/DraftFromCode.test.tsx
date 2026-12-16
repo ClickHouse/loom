@@ -1,4 +1,4 @@
-// Explore's Draft a document (AC 11): the directory's and the module's buttons with their
+// Explore's Draft a document: the directory's and the module's buttons with their
 // file counts, a waiting draft's Review on load, a reader's disabled buttons and the command,
 // the busy status announced once, each outcome in place of its own button, the refusals,
 // an older server and a failed targets read with Retry.
@@ -270,6 +270,44 @@ describe("DraftFromCode", () => {
       { repo: "acme/shop", path: "src/pkg/storage", replace_edits: true },
       expect.any(AbortSignal),
     );
+  });
+
+  it("a draft from an outcome keeps the focus on its button", async () => {
+    api.codeDraftDoc.mockResolvedValueOnce(drafted({ outcome: "edited_since_draft", draft_id: "" }));
+    await shown();
+    await press(DIR_BUTTON);
+    let answer: (v: CodeDraftDoc) => void = () => {};
+    api.codeDraftDoc.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    screen.getByRole("button", { name: "Redraft anyway" }).focus();
+    await press("Redraft anyway");
+    const redraft = screen.getByRole("button", { name: "Redraft anyway" });
+    expect(redraft).toHaveFocus();
+    expect(redraft).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("status")).toHaveTextContent(DRAFTING);
+    await act(async () => answer(drafted({ outcome: "unchanged", draft_id: "" })));
+    expect(
+      screen.getByText("The document for src/pkg/storage is up to date with the index.").parentElement,
+    ).toHaveFocus();
+  });
+
+  it("an outcome's button waits for another target's call", async () => {
+    api.codeDraftDoc.mockResolvedValueOnce(
+      drafted({ outcome: "skipped", skip_reason: "rejected", draft_id: "", rejected: null }),
+    );
+    await shown();
+    await press(DIR_BUTTON);
+    let answer: (v: CodeDraftDoc) => void = () => {};
+    api.codeDraftDoc.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    await press(MODULE_BUTTON);
+    expect(screen.getByRole("button", { name: "Draft it anyway" })).toHaveAttribute("aria-disabled", "true");
+    await act(async () => answer(drafted({ outcome: "edited_since_draft", draft_id: "", path: "src/pkg" })));
+    expect(screen.getByRole("button", { name: "Draft it anyway" })).not.toHaveAttribute("aria-disabled");
+    api.codeDraftDoc.mockReturnValueOnce(new Promise(() => {}));
+    await press("Draft it anyway");
+    expect(screen.getByRole("button", { name: "Redraft anyway" })).toHaveAttribute("aria-disabled", "true");
+    await press("Redraft anyway");
+    expect(confirmAction).not.toHaveBeenCalled();
+    expect(api.codeDraftDoc).toHaveBeenCalledTimes(3);
   });
 
   it("draft limit links to Document drafts", async () => {
