@@ -2023,6 +2023,35 @@ async def _fork(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     _bot(space, "procedure.fork", {"from_namespace": ELSEWHERE, "memory_key": key})
 
 
+def _record_kind(op: str, field: str) -> Recipe:
+    async def record(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+        body = {"agent": AGENT, "name": "Release window", field: MARK}
+        made = space.call(op, body, "bot")
+        pending = await asyncio.to_thread(_pending, space, made["memory_key"])
+        assert pending["actor"] == f"process:{BOT}"
+        assert MARK in pending["value_preview"], pending
+
+    return record
+
+
+async def _answer(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    run = space.call("run.begin", {"agent": AGENT, "goal": "ship the release"}, "bot")
+    question = {
+        "agent": AGENT,
+        "run_id": run["run_id"],
+        "question": "When should we ship?",
+        "options": [{"id": "a", "label": "Monday"}, {"id": "b", "label": "Friday"}],
+        "recommended": "a",
+    }
+    asked = space.call("question.ask", question, "bot")
+    body = {"agent": AGENT, "question_id": asked["question_id"], "choice": "other", "text": MARK}
+    answered = space.call("question.answer", body, "bot")
+    key = answered["answer"]["decision_key"]
+    pending = await asyncio.to_thread(_pending, space, key)
+    assert pending["actor"] == f"process:{BOT}"
+    assert MARK in pending["value_preview"], pending
+
+
 async def _run(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     begun = _bot(space, "run.begin", {"agent": AGENT, "goal": "ship the release"})
     assert begun.status_code == 200, begun.text[:400]
@@ -2179,6 +2208,8 @@ CALLS: dict[str, list[dict[str, Any]] | Recipe] = {
         }
     ],
     "decision.outcome": _decision_outcome,
+    "hypothesis.record": _record_kind("hypothesis.record", "claim"),
+    "requirement.record": _record_kind("requirement.record", "statement"),
     "procedure.add": [{"name": "deploy", "situation": MARK, "steps": [MARK, "ship it"]}],
     "procedure.evolve": _evolve,
     "procedure.revise": _revise,
@@ -2186,6 +2217,7 @@ CALLS: dict[str, list[dict[str, Any]] | Recipe] = {
     "profile.set": [{"agent": AGENT, "label": "persona", "value": MARK}],
     "profile.append": [{"agent": AGENT, "label": "persona", "addition": MARK}],
     "profile.replace": _replace_in_profile,
+    "question.answer": _answer,
     "run.complete": _run,
     "memory.user_corrections.accept": _accept_offers,
     # ---- through the bulk write

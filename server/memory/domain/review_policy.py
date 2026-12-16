@@ -268,6 +268,7 @@ ROUTES: tuple[Route, ...] = (
         (
             "decision.outcome",
             "decision.record",
+            "hypothesis.record",
             "memory.import_curated",
             "memory.pin",
             "memory.set",
@@ -279,6 +280,7 @@ ROUTES: tuple[Route, ...] = (
             "profile.replace",
             "profile.set",
             "question.answer",
+            "requirement.record",
             "run.complete",
         ),
         "writes through memory.set: a new key is stored as a proposal, and a key that "
@@ -392,6 +394,11 @@ ROUTES: tuple[Route, ...] = (
         "repository is served them through its file instead of recall: allowed",
     ),
     Route(
+        ADDS_NOTHING,
+        ("decision.review",),
+        "a service account can only record a process check. Only a person can correct the text",
+    ),
+    Route(
         PERSON_ONLY,
         ("knowledge.corrections.apply", "memory.proposal_decide"),
         "accepts a proposal or a correction plan: taken only from a signed-in person, but for "
@@ -427,6 +434,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
         (
             "admin.users",
             "curator.status",
+            "erasure.speaker_preview",
             "grants.list_invites",
             "inbox.principals",
             "instance.transfer.get",
@@ -460,6 +468,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "org.model_calls",
             "org.retention",
             "org.sso.get",
+            "usage.month",
             "webhook.deliveries",
             "webhook.list",
         ),
@@ -480,6 +489,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
     (
         NOT_SERVED,
         (
+            "code.draft_doc",
             "knowledge.gaps.draft",
             "knowledge.suites.add_draft",
             "knowledge.suites.dismiss_drafts",
@@ -580,6 +590,8 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.source.push_confirm",
             "knowledge.source.remove",
             "knowledge.source.rotate",
+            "knowledge.source.set_retention",
+            "knowledge.source.set_rules",
             "knowledge.source.sync_now",
             "knowledge.source.update",
             "knowledge.source.worker.claim",
@@ -638,6 +650,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "run.begin",
             "run.intent",
             "run.progress",
+            "session.brief_close",
             "session.brief_delete",
             "session.brief_save",
             "stewardship.assign",
