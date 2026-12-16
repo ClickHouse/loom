@@ -11,6 +11,7 @@ from server.core.hashing import served_content_sha256
 from server.core.past_time import Coverage
 from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_crud import MemoryGetOutput, MemorySetInput
+from server.memory.api.models_kinds import kind_state
 from server.memory.app.serve_line import person_label
 from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain import lock as _lock
@@ -113,6 +114,7 @@ def row_output(
             row.memory_type, tags, person_attested=attested, pinned=row.pinned
         ),
         kept_tags=memory_stage.adopted_tags(tags, ("user",)) if undecided_by_tags else [],
+        kind_state=kind_state(row.memory_type, tags),
         fact_scope=scope,
         fact_branch=branch,
         fact_scope_label=person_label(row.org, tags, row.actor),

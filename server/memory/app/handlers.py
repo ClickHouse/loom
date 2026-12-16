@@ -51,6 +51,7 @@ from server.memory.api.models_crud import (
     MemoryUnpinOutput,
 )
 from server.memory.api.models_instructions import InstructionRef
+from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.app import graph_write_marks, past_time, pg_admission, webhooks
 from server.memory.app.decision_trust import apply_trust, row_trust, wanted_trust_fields
@@ -1886,6 +1887,7 @@ def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> Memo
         verification=_trust.verification_state(
             getattr(row, "verified_by", ""), getattr(row, "verified_sha256", ""), sha
         ),
+        kind_state=kind_state(row.memory_type, row.tags),
         **extra,
     )
 

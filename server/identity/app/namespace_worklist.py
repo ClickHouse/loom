@@ -83,6 +83,7 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
     await apply_page_trust(
         input.org, [(i, {**vars(i), "namespace": input.namespace}) for i in items]
     )
+    await worklist.apply_kind_states(input.org, input.namespace, items, request_scope())
     return NamespaceWorklistOutput(
         org=input.org,
         namespace=input.namespace,

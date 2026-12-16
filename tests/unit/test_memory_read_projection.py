@@ -48,8 +48,17 @@ def test_new_input_fields_default_off() -> None:
 # `instruction_refs` is left out while the memory has none: an org that never synced an
 # instruction file pays no tokens for it. `events` likewise while the memory names no PR
 # or issue, the upstream changes while nothing it rests on changed, and the scope fields
-# while it applies everywhere. A row that is no decision carries no decision trust field.
+# while it applies everywhere. A row that is no decision carries no decision trust field
+# and no review field, and a row of no kind no `kind_state`.
 _UNSCOPED = {"fact_scope", "fact_branch", "fact_scope_label", "fact_scope_ended"}
+_REVIEW_FIELDS = {
+    "reviews",
+    "review_actions",
+    "review_refusals",
+    "review_refusal_text",
+    "caller_participant",
+    "caller_review",
+}
 _NOT_ON_A_PLAIN_READ = {
     "canonical_key",
     "resolved_from",
@@ -62,17 +71,20 @@ _NOT_ON_A_PLAIN_READ = {
     *PAST_TIME_ITEM_FIELDS,
     *DECISION_TRUST_FIELDS,
     *DECISION_ROW_EXTRAS,
+    *_REVIEW_FIELDS,
+    "kind_state",
 }
 # What an entry of a list with no time field never carries: the item fields and the
 # provenance of the version a list at another time serves; `instruction_refs` while the
 # memory has none; the scope fields while it applies everywhere; the decision trust fields
-# on a row that is no decision.
+# on a row that is no decision, and `kind_state` on a row of no kind.
 _NOT_ON_TODAYS_LIST = {
     "canonical_key",
     "actor",
     "source_class",
     "valid_to",
     "instruction_refs",
+    "kind_state",
     *_UNSCOPED,
     *PAST_TIME_ITEM_FIELDS,
     *DECISION_TRUST_FIELDS,
@@ -204,6 +216,29 @@ def test_list_entry_projection_always_keeps_memory_key_sensitivity_and_stage() -
     out = MemoryListOutput(entries=[e], truncated=False)
     entry = out.model_dump(mode="json")["entries"][0]
     assert set(entry) == {"memory_key", "sensitivity", "said_by", "stage", "tags", "value"}
+
+
+def test_a_projected_list_entry_keeps_kind_state() -> None:
+    e = _MemoryListEntry(
+        memory_key="hyp:ledger-latency",
+        memory_type="hypothesis",
+        confidence=1.0,
+        version=1,
+        created_at=datetime(2026, 9, 1),
+        tags=["kind-status:refuted", "kind-status-by:exp:ledger-run", "kind-status-on:2026-09-02"],
+        value="Ledger writes are slow because of the row lock",
+    )
+    e._projection = read_projection.resolve(
+        _MemoryListEntry, ["value"], always=read_projection.LIST_ENTRY_ALWAYS
+    )
+    # Named by no reader, so no older replica answers it with a 422, as `stage` is.
+    assert e.model_dump(mode="json")["kind_state"] == {
+        "kind": "hypothesis",
+        "status": "refuted",
+        "status_by": "exp:ledger-run",
+        "status_on": "2026-09-02",
+        "set_aside": None,
+    }
 
 
 def test_stage_always_on_list_entries() -> None:

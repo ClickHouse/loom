@@ -6540,6 +6540,18 @@ full stop covers it.
      ships no statement that deletes those rows: they hold documents' declared links and
      their mark history. The mixed-version gate does not check this rule.
 
+337. **Kind state on reads, and kind rows judged alone** (no migration): N serves
+     `kind_state` on a requirement, hypothesis or experiment row, and on a decision while
+     it is set aside, on every read that serves memory rows (a `fields`-projected
+     `memory.list` entry included), reading it from the row's own tags; it accepts
+     `requirement`, `hypothesis` and `experiment` as `memory.search`'s `memory_type`; and
+     it judges a row of those three types against no row under another key. N-1 serves
+     no `kind_state` and refuses the three filter values with 422. An N-1 replica judges
+     a write of those types against its peers as it judges any row (a merge, a duplicate
+     or a conflict), and a flag it sets waits for a person. Nothing is stored that N-1
+     does not read, and a rollback leaves nothing behind. The mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
