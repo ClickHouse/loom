@@ -23,6 +23,7 @@ from server.core.hashing import hash_text
 from server.memory.domain import trust
 from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.decision_schema import CONSTRAINT_TAG, PROPOSED_TAG, SCHEMA_NAME
+from server.memory.domain.transcript_rows import is_transcript_row
 
 SaidBy = Literal["", "user", "assistant", "mixed"]
 MemoryStage = Literal["", "decided", "undecided"]
@@ -181,16 +182,21 @@ def undisputed[Checked: (ConflictResult, None)](
     *,
     pinned: bool = False,
     person_attested: bool = False,
+    source_trace: str = "",
 ) -> Checked:
     """A conflict check's result (None when no check ran) for the row it judged. An
-    undecided row disputes nothing: a `conflict` or `refines` verdict lands `clear` with
-    no peers, and no conflict resolver judgement is owed. `merge`, `duplicate` and
+    undecided row, or a transcript row (`is_transcript_row`: a step record of a run, not a
+    claim), disputes nothing: a `conflict` or `refines` verdict lands `clear` with no
+    peers, and no conflict resolver judgement is owed. `merge`, `duplicate` and
     `rejected` (a pinned peer) stand. Any other row: `result` unchanged.
     `person_attested`: a person's attestation binds the row's new text, as for a revision
     that keeps the attested value; a new row has none."""
     if result is None:
         return result
-    if stage_of(memory_type, tags, person_attested=person_attested, pinned=pinned) != "undecided":
+    tags = list(tags)
+    if not is_transcript_row(tags, source_trace) and (
+        stage_of(memory_type, tags, person_attested=person_attested, pinned=pinned) != "undecided"
+    ):
         return result
     if result.verdict in ("conflict", "refines"):
         return dataclasses.replace(

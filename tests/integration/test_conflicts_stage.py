@@ -3,7 +3,8 @@
 A coding capture's assistant-only preference reads undecided (`memory_stage`). Written
 close to a decided rule it is no `conflict`: both rows stay `active`. A decided rule
 written close to an idea, by the idea's writer or by another writer of the namespace,
-flags neither row either. Each close write first waits until the earlier row's embedding
+flags neither row either. A run's step record (a transcript row) disputes nothing: two
+that read alike both stay `active`. Each close write first waits until the earlier row's embedding
 is searchable, since the conflict check reads `memory_embeddings`.
 """
 
@@ -27,11 +28,12 @@ ORG = unique_org("conflict-stage")
 CODING = "source:claude-code"
 IDEA_TAGS = [CODING, "source_role:assistant"]
 RULE_TAGS = [CODING, "source_role:user"]
+STEP_TAGS = ["event", "from_observation"]
 
 
-async def _searchable(agent: Any, query: str, key: str) -> None:
+async def _searchable(agent: Any, query: str, key: str, memory_type: str = "preference") -> None:
     async def probe() -> Any:
-        hits = await agent.memory.search(query, memory_type="preference", top_k=5)
+        hits = await agent.memory.search(query, memory_type=memory_type, top_k=5)
         return hits if any(h.memory_key == key for h in hits) else None
 
     await eventually(probe, description=f"embedding for {key!r} to be visible")
@@ -110,4 +112,30 @@ async def test_decided_write_leaves_idea_live(
         assert rule["conflict_verdict"] == "clear" and rule["peers"] == []
         assert await _status(a, "style_idea") == "active"
         assert await _status(b, "style") == "active"
+        assert (await a.conflicts.list())["rows"] == []
+
+
+@pytest.mark.asyncio
+async def test_step_records_dispute_nothing(control_plane_url: str, mint_test_token: Any) -> None:
+    from loom import Agent
+
+    ns = f"stage-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        await _register(a)
+        await a.memory.set(
+            "step_1", "Always use 2-space indentation", memory_type="semantic", tags=STEP_TAGS
+        )
+        await _searchable(a, "2-space indentation", "step_1", memory_type="semantic")
+        step = await a.memory.set(
+            "step_2",
+            "Always use 2-space indentation throughout the project",
+            memory_type="semantic",
+            tags=STEP_TAGS,
+        )
+        assert step["conflict_verdict"] == "clear" and step["peers"] == []
+        assert await _status(a, "step_1") == "active"
+        assert await _status(a, "step_2") == "active"
         assert (await a.conflicts.list())["rows"] == []

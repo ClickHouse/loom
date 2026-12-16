@@ -1231,6 +1231,7 @@ async def _embed_and_check(
         tags,
         pinned=existing.pinned,
         person_attested=attested,
+        source_trace=existing.source_trace or "",
     )
     return embedding, key_embedding, key_text, conflict_result, retired_vec
 

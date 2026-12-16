@@ -6917,6 +6917,15 @@ full stop covers it.
      is the read. Clients read the two reasons through the open `UseGuidanceReasonsItem`
      enum. Rollback: nothing stored. The mixed-version gate does not check this rule.
 
+356. **A transcript row disputes nothing** (no migration): N lands a step record's own
+     `conflict` or `refines` verdict `clear` with no peers (`memory_stage.undisputed`
+     with `transcript_rows.is_transcript_row`), so neither the row nor its peers are
+     marked `conflicted`. N-1 still marks both for the step records it writes: today's
+     behaviour, in existing states, which the conflict resolver judges as before. A
+     rollback changes no data. `tests/unit/test_memory_stage.py` and
+     `tests/integration/test_conflicts_stage.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

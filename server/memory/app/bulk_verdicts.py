@@ -231,6 +231,7 @@ def _undisputed(v: Any, row: Mapping[str, Any]) -> Any:
         person_attested=memory_stage.person_attested(
             row.get("verified_by"), row.get("verified_sha256"), row.get("content_sha256")
         ),
+        source_trace=str(row.get("source_trace") or ""),
     )
 
 
@@ -251,8 +252,8 @@ def apply_bulk_verdicts(
     `stale_rows` are the `id()` of the rows whose verdict is stale
     (`settle_steps`): they land as clear. `landed_rows` are the `id()` of the rows
     that land (`settle_steps`); a peer one of them rewrites is not marked or retired.
-    An undecided row disputes nothing: its `conflict` or `refines` lands clear and owes
-    no resolver judgement."""
+    An undecided or transcript row disputes nothing: its `conflict` or `refines` lands
+    clear and owes no resolver judgement."""
     verdicts = {i: _undisputed(v, memory_rows[i]) for i, v in verdicts.items()}
     plan = BulkVerdictPlan()
     drop: set[int] = set()
