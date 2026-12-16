@@ -75,6 +75,9 @@ const MISSING_STATUS_PASSES = true;
 const opensPr = (words) =>
   path.basename(words[0] || "") === "gh" && words[1] === "pr" && (words[2] === "create" || words[2] === "new");
 
+/** Whether the words of a command part edit a pull request (`gh pr edit`). */
+const editsPr = (words) => path.basename(words[0] || "") === "gh" && words[1] === "pr" && words[2] === "edit";
+
 /** The head branch the words of a `gh pr create` name (`--head`, the last
  *  one as gh reads it), without the `owner:` of a fork's; "" for none, which
  *  opens the pull request from the checkout's branch, and, as cdTarget, for
@@ -137,6 +140,20 @@ export function codeSignalOf(event, payload) {
     }
   }
   return signal.commit || signal.push || signal.pr ? signal : null;
+}
+
+/** The `gh pr create` or `gh pr edit` the shell call of `payload` ran, the
+ *  last one of the command: `{kind: "create" | "edit", dir}`, with the
+ *  directory it ran in (placedParts). Null for a call that failed (ranOk),
+ *  another tool, or a command with neither. Read from the payload alone. */
+export function prCallOf(event, payload) {
+  if (!ranOk(event, payload)) return null;
+  let call = null;
+  for (const { words, dir } of placedParts(payload)) {
+    if (opensPr(words)) call = { kind: "create", dir };
+    else if (editsPr(words)) call = { kind: "edit", dir };
+  }
+  return call;
 }
 
 /** Whether `payload` is a shell call that did not fail (callFailed,

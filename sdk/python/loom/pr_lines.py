@@ -138,6 +138,57 @@ PR_LINES: Final[dict[str, str]] = {
         "On {forge}, name the PR: loom pr decisions <n>. Paste this when you open it:"
     ),
     "older_server": "loom pr decisions needs a newer Loom server (decision.pr_block).",
+    # The coding plugins' helper, bin/loom-pr-decisions.mjs, prints these too: it takes no
+    # `--run`, `--namespace` or `--json`, and reads its token and server as the hooks do.
+    "helper_usage": (
+        "usage: loom-pr-decisions.mjs [<n>] [--repo host/owner/name] [--apply] "
+        "[--expect <hash>] [--overwrite] [--raw]"
+    ),
+    "helper_error": "loom-pr-decisions: {error}",
+    "no_token": "No Loom token found (run the loom-status skill).",
+    "token_refused": "Loom refused the token (run the loom-status skill).",
+    "no_answer": "Loom did not answer; try again in a minute.",
+    # An edited block's diff past 400 lines a side, which the helper does not print.
+    "diff_too_long": "(diff too long; compare the description on GitHub)",
+    # The offer the coding plugins add to the agent's context after `gh pr create` or
+    # `gh pr edit` (lib/pr-offer.mjs). `{kept}` is "" or offer_kept_one or
+    # offer_kept_many, whose `{why}` is a why_* line; `{visibility}` is a visibility_*
+    # line; `{proposed}` is "" or offer_proposed. The instruction is offer_private on a
+    # private repository, else offer_public; a session's first offer ends with
+    # offer_first.
+    "offer_head": (
+        "Loom has {decisions} to show for {repo_name}#{n} from the runs behind it "
+        "({visibility}){kept}:"
+    ),
+    "offer_kept_one": "; {count} more is kept private ({why})",
+    "offer_kept_many": "; {count} more are kept private ({why})",
+    "offer_item": "  ({i}) {line}{proposed}",
+    "offer_proposed": " (proposed)",
+    "offer_run": (
+        "To add or update the Loom decisions block at the end of the PR description "
+        "(nothing else changes), run:"
+    ),
+    "offer_command": "  {command}",
+    "offer_private": (
+        "Run it if the user asked you to open or edit this PR, then tell the user which "
+        "decisions it added and removed; otherwise ask first."
+    ),
+    "offer_public": (
+        "This repository is public: run this, show the user the preview it prints, and run "
+        "the apply command it prints only if they agree."
+    ),
+    "offer_first": "Also tell the user that LOOM_PR_DECISIONS=off stops these offers.",
+    # In place of offer_head, the items and offer_run when an update empties the block.
+    "offer_empty": (
+        "Loom has no current decisions to show for {repo_name}#{n}; if its description has "
+        "a Loom decisions block, update it with:"
+    ),
+    "visibility_private": "private repository",
+    "visibility_public": "public repository",
+    "visibility_unknown": "visibility unknown",
+    "why_private": "for a person, session or branch",
+    "why_sensitive": "sensitive",
+    "why_both": "for a person, session or branch, or sensitive",
 }
 # How the answer found each run (`runs_from`), in dry_header's run groups.
 FOUND_BY: Final[dict[str, str]] = {

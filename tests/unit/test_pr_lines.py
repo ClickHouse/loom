@@ -196,6 +196,63 @@ PRODUCT: list[tuple[str, dict[str, Any], str]] = [
         {},
         "loom pr decisions needs a newer Loom server (decision.pr_block).",
     ),
+    # The plugin offer (lib/pr-offer.mjs), as the PRD's sample reads.
+    (
+        "offer_head",
+        {
+            "decisions": count_noun(2, "decision"),
+            "repo_name": "acme/shop",
+            "n": 4182,
+            "visibility": PR_LINES["visibility_private"],
+            "kept": PR_LINES["offer_kept_one"].format(count=1, why=PR_LINES["why_private"]),
+        },
+        "Loom has 2 decisions to show for acme/shop#4182 from the runs behind it (private "
+        "repository); 1 more is kept private (for a person, session or branch):",
+    ),
+    (
+        "offer_head",
+        {
+            "decisions": count_noun(1, "decision"),
+            "repo_name": "acme/shop",
+            "n": 4182,
+            "visibility": PR_LINES["visibility_unknown"],
+            "kept": PR_LINES["offer_kept_many"].format(count=2, why=PR_LINES["why_both"]),
+        },
+        "Loom has 1 decision to show for acme/shop#4182 from the runs behind it (visibility "
+        "unknown); 2 more are kept private (for a person, session or branch, or sensitive):",
+    ),
+    (
+        "offer_item",
+        {"i": 2, "line": "Keep part size at 8 MiB.", "proposed": PR_LINES["offer_proposed"]},
+        "  (2) Keep part size at 8 MiB. (proposed)",
+    ),
+    (
+        "offer_run",
+        {},
+        "To add or update the Loom decisions block at the end of the PR description (nothing "
+        "else changes), run:",
+    ),
+    (
+        "offer_private",
+        {},
+        "Run it if the user asked you to open or edit this PR, then tell the user which "
+        "decisions it added and removed; otherwise ask first.",
+    ),
+    (
+        "offer_public",
+        {},
+        "This repository is public: run this, show the user the preview it prints, and run the "
+        "apply command it prints only if they agree.",
+    ),
+    (
+        "offer_empty",
+        {"repo_name": "acme/shop", "n": 4182},
+        "Loom has no current decisions to show for acme/shop#4182; if its description has a "
+        "Loom decisions block, update it with:",
+    ),
+    ("offer_first", {}, "Also tell the user that LOOM_PR_DECISIONS=off stops these offers."),
+    ("no_token", {}, "No Loom token found (run the loom-status skill)."),
+    ("no_answer", {}, "Loom did not answer; try again in a minute."),
 ]
 
 

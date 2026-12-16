@@ -1,0 +1,378 @@
+// The offer of a pull request's Loom decisions block, which the coding plugins add to
+// the agent's context after a `gh pr create` or `gh pr edit` (hooks/loom-pr-offer.mjs),
+// and what the helper that applies the block (bin/loom-pr-decisions.mjs) shares with it:
+// the lines of lib/pr-lines.json, gh run with no shell, the offer state and a line diff.
+//
+// The server renders, splices and hashes the block (decision.pr_block); the plugin never
+// parses it. An offer names the helper's command, with --apply on a private repository
+// and as the dry run whose preview the user approves on a public one or one whose
+// visibility gh did not tell. It comes once per change of the block's decisions:
+// ~/.loom/pr-decisions.json keeps, per PR, the `offer_hash` last offered or applied, the
+// file `loom pr decisions` keeps too. The hook sends no description and no branch, so
+// the answer reads the runs linked to the PR and the session's run, and its
+// `offer_hash`, which leaves out runs found by branch, is the one an apply stores.
+//
+// Silent, writing no state, when offers are off for the install, the session is off the
+// record, the PR is not of the session's repository, a gh call fails, the server lacks
+// the op, the answer is degraded or not for a github.com repository (the helper applies
+// on github.com alone), or the calls pass OFFER_BUDGET_MS.
+
+import { execFile } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  checkoutAt,
+  planeEnabled,
+  postBoundedResult,
+  readConfigFile,
+  resolveServerUrl,
+  resolveToken,
+  writePrivateFile,
+} from "./loom-client.mjs";
+import { prDecisionsSetting } from "./plugin-options.mjs";
+import { prCallOf, prNumberOf } from "./run-code.mjs";
+import { readRunState, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
+import { checkoutFacts, progressBody } from "./run-progress.mjs";
+import { offView } from "./session-switches.mjs";
+import { visibleOutput } from "./test-report.mjs";
+import { sessionStatePath, writeJsonFile } from "./tmp-state.mjs";
+
+export const OFFER_BUDGET_MS = 5000;
+export const PRUNE_MS = 90 * 86_400_000;
+// The op's cap, and where GitHub's REST list of a PR's files stops.
+export const PR_FILES_MAX = 3000;
+// Left for the op call when the file pages are read or the edit is reported.
+const POST_RESERVE_MS = 1500;
+// Paths a page of GitHub's REST list of a PR's files.
+const FILES_PAGE = 100;
+// A repository as a printed command names it, host/owner/name in the characters GitHub
+// allows: no word of a command needs quoting.
+export const REPO_WORD = /^[\w.-]+\/[\w.-]+\/[\w.-]+$/;
+export const GITHUB = "github.com";
+const VISIBILITY = { PRIVATE: "private", INTERNAL: "private", PUBLIC: "public" };
+// An edited block's diff is printed up to this many lines a side.
+const DIFF_LINES_MAX = 400;
+
+/** The lines `loom pr decisions` prints, and the offer's: `lines`, `found_by`,
+ *  `reason_words`, `degraded_words`, `forge_words` (scripts/codegen/pr_lines.py). */
+export const PR = JSON.parse(readFileSync(new URL("./pr-lines.json", import.meta.url), "utf8"));
+export const PLUGIN_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+
+/** `template` with each `{name}` replaced by `values[name]`; throws for a name it lacks. */
+export function fill(template, values = {}) {
+  return template.replace(/\{(\w+)\}/g, (_, name) => {
+    if (!Object.hasOwn(values, name)) throw new Error(`no value for {${name}}`);
+    return String(values[name]);
+  });
+}
+
+/** `1 decision`, `2 decisions`. */
+export const countNoun = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
+/** `text` split into lines as Python's `splitlines` splits a description: no last empty
+ *  line for a closing newline. */
+export function linesOf(text) {
+  const lines = String(text ?? "").split(/\r?\n/);
+  if (lines.at(-1) === "") lines.pop();
+  return lines;
+}
+
+/** gh with `args`, run with no shell in `cwd` for at most `timeoutMs`: `{code, stdout,
+ *  stderr}`, or null when gh is missing, does not finish in time or prints past the
+ *  buffer. A bound of 0 or less runs nothing: execFile reads 0 as no bound. */
+export function runGh(args, { timeoutMs, cwd } = {}) {
+  if (!(timeoutMs > 0)) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const opts = { cwd, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, encoding: "utf8", windowsHide: true };
+    execFile("gh", args, opts, (error, stdout, stderr) => {
+      if (error && typeof error.code !== "number") resolve(null);
+      else resolve({ code: error ? error.code : 0, stdout, stderr });
+    });
+  });
+}
+
+/** The JSON gh printed in `done`, or null when it failed or printed none. */
+export function ghJson(done) {
+  if (done?.code !== 0) return null;
+  try {
+    return JSON.parse(done.stdout);
+  } catch {
+    return null;
+  }
+}
+
+/** The paths of a `gh pr view --json files` answer's `files`. */
+export const filePaths = (files) =>
+  (Array.isArray(files) ? files : []).map((f) => f?.path).filter((p) => typeof p === "string" && p);
+
+/** Every changed path of PR `n` of `repo`, `count` of them, from GitHub's REST list,
+ *  which `gh pr view` cuts at 100 and GitHub at 3,000; null when gh does not read it
+ *  within `timeoutMs`. */
+export async function allFiles(gh, repo, n, timeoutMs) {
+  const [host, owner, name] = repo.split("/");
+  const page = `repos/${owner}/${name}/pulls/${n}/files?per_page=${FILES_PAGE}`;
+  const done = await gh(["api", "--paginate", "--hostname", host, page, "--jq", ".[].filename"], { timeoutMs });
+  return done?.code === 0 ? done.stdout.split(/\r?\n/).filter(Boolean) : null;
+}
+
+/** The pages of GitHub's REST list that hold `count` paths. */
+export const filePages = (count) => Math.max(1, Math.min(Math.ceil(count / FILES_PAGE), PR_FILES_MAX / FILES_PAGE));
+
+// --- the offer state ----------------------------------------------------------------
+
+/** ~/.loom/pr-decisions.json, read at call time so a test's HOME applies. */
+export const offerStateFile = () => path.join(os.homedir(), ".loom", "pr-decisions.json");
+
+/** The offer state: {"<host/owner/name>#<n>": {hash, at}}; {} when absent or unreadable. */
+export const readOffers = (file = offerStateFile()) => readConfigFile(file);
+
+/** The hash stored for PR `n` of `repo`, or undefined when there is none. */
+export function offered(state, repo, n) {
+  const entry = state[`${repo}#${n}`];
+  return typeof entry?.hash === "string" ? entry.hash : undefined;
+}
+
+/** Store `hash` for PR `n` of `repo` with the time `now`, dropping the entries older
+ *  than PRUNE_MS or with no time, as sdk/python/loom/pr_offer_state.py does. The file is
+ *  replaced whole, readable by this user only; throws when it cannot be written. */
+export function rememberOffer(repo, n, hash, { file = offerStateFile(), now = Date.now() } = {}) {
+  const kept = Object.entries(readOffers(file)).filter(([, entry]) => Date.parse(entry?.at) > now - PRUNE_MS);
+  kept.push([`${repo}#${n}`, { hash, at: new Date(now).toISOString().replace(/\.\d{3}Z$/, "Z") }]);
+  const sorted = Object.fromEntries(kept.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  writePrivateFile(file, `${JSON.stringify(sorted, null, 2)}\n`);
+}
+
+// --- the offer ----------------------------------------------------------------------
+
+/** The helper's command with `words` after it, absolute: through bin/loom-node, or on
+ *  Windows through node. */
+export function helperCommand(words, { platform = process.platform, root = PLUGIN_ROOT } = {}) {
+  const launch =
+    platform === "win32"
+      ? `node "${path.win32.join(root, "bin", "loom-pr-decisions.mjs")}"`
+      : `sh "${path.posix.join(root, "bin", "loom-node")}" "${path.posix.join(root, "bin", "loom-pr-decisions.mjs")}"`;
+  return [launch, ...words].join(" ");
+}
+
+/** The offer of answer `a` for PR `n` of `repo`: its decisions, the helper's command and
+ *  what to do with it on a repository of `visibility` ("private", "public" or
+ *  "unknown"), or the emptying update when no decision is current; a session's `first`
+ *  offer ends with how to stop them. */
+function offerText(a, { repo, n, visibility, first, platform, root }) {
+  const L = PR.lines;
+  const repoName = repo.slice(repo.indexOf("/") + 1);
+  const words = ["--repo", repo, String(n), ...(visibility === "private" ? ["--apply"] : [])];
+  const command = fill(L.offer_command, { command: helperCommand(words, { platform, root }) });
+  const instruction = visibility === "private" ? L.offer_private : L.offer_public;
+  const decisions = Array.isArray(a.decisions) ? a.decisions : [];
+  const out = [];
+  if (decisions.length) {
+    out.push(offerHead(a, decisions, { repoName, n, visibility }));
+    decisions.forEach((d, i) => {
+      const proposed = d.stage === "proposed" ? L.offer_proposed : "";
+      out.push(fill(L.offer_item, { i: i + 1, line: d.line, proposed }));
+    });
+    const count = Number(a.elsewhere?.count) || 0;
+    if (count) {
+      const prs = (a.elsewhere.prs || []).map((p) => `${repoName}#${p}`).join(", ");
+      out.push(fill(L.elsewhere, { decisions: countNoun(count, "decision"), prs }));
+    }
+    out.push(L.offer_run);
+  } else {
+    out.push(fill(L.offer_empty, { repo_name: repoName, n }));
+  }
+  out.push(command, instruction);
+  if (first) out.push(L.offer_first);
+  return out.join("\n");
+}
+
+/** The offer's first line: how many decisions, whose PR, the repository's visibility and
+ *  how many more are kept private, and why. */
+function offerHead(a, decisions, { repoName, n, visibility }) {
+  const L = PR.lines;
+  const priv = Number(a.withheld?.private) || 0;
+  const sensitive = Number(a.withheld?.sensitive) || 0;
+  const count = priv + sensitive;
+  const why = priv && sensitive ? L.why_both : priv ? L.why_private : L.why_sensitive;
+  const kept = count ? fill(L[count === 1 ? "offer_kept_one" : "offer_kept_many"], { count, why }) : "";
+  return fill(L.offer_head, {
+    decisions: countNoun(decisions.length, "decision"),
+    repo_name: repoName,
+    n,
+    visibility: L[`visibility_${visibility}`],
+    kept,
+  });
+}
+
+/** Whether this is the session's first offer, which a marker in $TMPDIR then records. */
+function firstOffer(sessionId) {
+  const marker = sessionStatePath("pr-offer", sessionId);
+  if (existsSync(marker)) return false;
+  writeJsonFile(marker, {});
+  return true;
+}
+
+/** The PR's changed paths, `view` being what `gh pr view` read, with the rest read from
+ *  GitHub's REST list when there are more than its first 100 (allFiles), within what is
+ *  left before `deadline` less POST_RESERVE_MS: `{files, complete}`, at most
+ *  PR_FILES_MAX. Null when that read fails or answers fewer paths than it should: an
+ *  offer from part of the list could place a decision in no block, and its
+ *  `offer_hash` would differ from the one an apply, which reads every page, stores. */
+async function changedPaths(view, { gh, repo, n, deadline }) {
+  let files = filePaths(view.files);
+  const changed = Number.isInteger(view.changedFiles) ? view.changedFiles : files.length;
+  if (changed > files.length) {
+    const all = await allFiles(gh, repo, n, deadline - POST_RESERVE_MS - Date.now());
+    if (!all || all.length < Math.min(changed, PR_FILES_MAX)) return null;
+    files = all;
+  }
+  files = files.slice(0, PR_FILES_MAX);
+  return { files, complete: changed <= files.length };
+}
+
+/** Whether the session's run holds PR `n` (`view`, gh's read of it) in this call, so the
+ *  op reads the run's decisions through its `run_id`: a `gh pr create`, which the run's
+ *  report after the call carries (lib/run-code.mjs), or a `gh pr edit` of the PR whose
+ *  head is the checkout's branch, which is reported here, waited for within what is left
+ *  before `deadline` less POST_RESERVE_MS. Neither without the session's begun run. */
+async function reportedRun(call, payload, { env, scope, view, n, post, deadline }) {
+  const sid = payload.session_id;
+  if (!sid || !planeEnabled("ledger", env) || !runLedgerEnabled(env) || readRunState(sid).begun !== true) {
+    return false;
+  }
+  if (call.kind === "create") return true;
+  const head = typeof view.headRefName === "string" ? view.headRefName : "";
+  const timeoutMs = deadline - POST_RESERVE_MS - Date.now();
+  if (!head || head !== checkoutFacts(call.dir).branch || timeoutMs <= 0) return false;
+  const body = progressBody(scope, sid, { pr_number: n, branch: head });
+  const res = await post("run.progress", body, { token: resolveToken(), serverUrl: resolveServerUrl(), timeoutMs });
+  return res.status === 200;
+}
+
+/**
+ * What to offer for the shell call of `payload`, a `gh pr create` or `gh pr edit` that
+ * ran (prCallOf): `{text}`, the offer, or `{skipped}`, why there is none. `gh` runs gh
+ * (runGh), `post` calls an op (postBoundedResult); `now` stamps the stored hash;
+ * `platform` and `root` form the helper's command.
+ */
+export async function offerFor(
+  event,
+  payload,
+  { env = process.env, now = Date.now(), gh = runGh, post = postBoundedResult, platform, root } = {},
+) {
+  const deadline = Date.now() + OFFER_BUDGET_MS;
+  const call = prCallOf(event, payload);
+  if (!call) return { skipped: "no gh pr create or edit ran" };
+  if (!prDecisionsSetting(env).on) return { skipped: "offers are off" };
+  if (offView(payload, { env }).off) return { skipped: "off the record" };
+  const scope = checkoutAt(payload.cwd).scope();
+  const repo = scope.repo?.canonical ?? "";
+  const n = prNumberOf(visibleOutput(payload), repo);
+  if (!n || !REPO_WORD.test(repo)) return { skipped: "no PR of the session's repository" };
+  const ask = (args) => gh(args, { timeoutMs: deadline - Date.now() });
+  const [view, vis] = (
+    await Promise.all([
+      ask(["pr", "view", String(n), "--repo", repo, "--json", "files,changedFiles,headRefName"]),
+      ask(["repo", "view", repo, "--json", "visibility"]),
+    ])
+  ).map(ghJson);
+  if (!view) return { skipped: "gh pr view failed" };
+  const paths = await changedPaths(view, { gh, repo, n, deadline });
+  if (!paths) return { skipped: "the changed paths were not read whole" };
+  const reported = await reportedRun(call, payload, { env, scope, view, n, post, deadline });
+  const timeoutMs = deadline - Date.now();
+  if (timeoutMs <= 0) return { skipped: "out of time" };
+  const body = {
+    org: scope.org,
+    namespace: scope.namespace,
+    repo,
+    pr_number: n,
+    pr_files: paths.files,
+    pr_files_complete: paths.complete,
+    ...(reported ? { run_id: sessionRunId(payload.session_id) } : {}),
+  };
+  const res = await post("decision.pr_block", body, { timeoutMs });
+  const a = res.status === 200 && res.body && typeof res.body === "object" ? res.body : null;
+  if (!a) return { skipped: `decision.pr_block answered ${res.status}` };
+  if (Array.isArray(a.degraded) && a.degraded.length) return { skipped: "degraded" };
+  // gh opens PRs on GitHub Enterprise hosts too, where the helper's --apply refuses:
+  // `loom pr decisions` prints the block to paste there.
+  if (a.forge !== "github") return { skipped: "not a github.com repository" };
+  const hash = typeof a.offer_hash === "string" ? a.offer_hash : "";
+  const before = offered(readOffers(), repo, n);
+  if (before === undefined ? hash === "" : hash === before) return { skipped: "offered already" };
+  rememberOffer(repo, n, hash, { now });
+  const visibility = VISIBILITY[vis?.visibility] ?? "unknown";
+  const first = firstOffer(payload.session_id);
+  return { text: offerText(a, { repo, n, visibility, first, platform, root }) };
+}
+
+// --- the diff of an edited block ----------------------------------------------------
+
+/** The unified range of `count` lines from line `start` (0-based), as difflib writes it. */
+function range(start, count) {
+  if (count === 1) return String(start + 1);
+  return `${count ? start + 1 : start},${count}`;
+}
+
+/** The lines of a unified diff of `before` against `after`, line ends read as the server
+ *  reads them: a longest common subsequence of lines, one line of context, a change's
+ *  removed lines before its added ones, as `loom pr decisions` prints it; one line
+ *  saying so when either side has more than DIFF_LINES_MAX lines; none when they are
+ *  equal. */
+export function lineDiff(before, after) {
+  const a = linesOf(String(before).replace(/\r\n/g, "\n"));
+  const b = linesOf(String(after).replace(/\r\n/g, "\n"));
+  if (a.length > DIFF_LINES_MAX || b.length > DIFF_LINES_MAX) return [PR.lines.diff_too_long];
+  // common[i][j]: the longest common subsequence of a[i..] and b[j..].
+  const common = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
+  for (let i = a.length - 1; i >= 0; i -= 1) {
+    for (let j = b.length - 1; j >= 0; j -= 1) {
+      common[i][j] = a[i] === b[j] ? common[i + 1][j + 1] + 1 : Math.max(common[i + 1][j], common[i][j + 1]);
+    }
+  }
+  const ops = [];
+  let removed = [];
+  let added = [];
+  const flush = () => {
+    ops.push(...removed, ...added);
+    removed = [];
+    added = [];
+  };
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      flush();
+      ops.push([" ", a[i++]]);
+      j += 1;
+    } else if (j >= b.length || (i < a.length && common[i + 1][j] >= common[i][j + 1])) {
+      removed.push(["-", a[i++]]);
+    } else {
+      added.push(["+", b[j++]]);
+    }
+  }
+  flush();
+  const changes = ops.flatMap(([tag], k) => (tag === " " ? [] : [k]));
+  if (!changes.length) return [];
+  const out = ["--- ", "+++ "];
+  let k = 0;
+  while (k < changes.length) {
+    let last = k;
+    while (last + 1 < changes.length && changes[last + 1] - changes[last] - 1 <= 2) last += 1;
+    const start = Math.max(0, changes[k] - 1);
+    const end = Math.min(ops.length, changes[last] + 2);
+    const prior = ops.slice(0, start);
+    const hunk = ops.slice(start, end);
+    const lines = (tags, rows) => rows.filter(([tag]) => tags.includes(tag)).length;
+    out.push(
+      `@@ -${range(lines(" -", prior), lines(" -", hunk))} +${range(lines(" +", prior), lines(" +", hunk))} @@`,
+      ...hunk.map(([tag, text]) => tag + text),
+    );
+    k = last + 1;
+  }
+  return out;
+}
