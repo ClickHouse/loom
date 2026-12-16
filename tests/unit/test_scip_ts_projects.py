@@ -730,8 +730,13 @@ def test_has_config_recognises_an_explicit_member_config(tmp_path: Path) -> None
     assert run("packages/app/build.json", "libs/core") == 0
     # not a member's own config: unowned, so it rebuilds no one
     assert run("libs/core") == 1
+    # the deletion rides the deleted list the harness also passes
+    changed.write_bytes(b"")
+    deleted.write_bytes(b"packages/app/build.json\0")
+    assert run("packages/app/build.json", "libs/core") == 0
     # the tsconfig name guard still owns every tsconfig*
     changed.write_bytes(b"libs/core/tsconfig.json\0")
+    deleted.write_bytes(b"")
     assert run("libs/core") == 0
 
 
