@@ -26,7 +26,7 @@ class AdminRoutes:
         self._agent = agent
 
     async def audit_summary(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/audit.summary` (platform_admin). Aggregate audit_log by event_type in a window, over the orgs the caller may read."""
+        """`POST /v1/admin/audit.summary` (platform_admin). Aggregate audit_log by event_type in a window, over the orgs the caller may read; a namespace the body names is counted only where the caller may read it."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/audit.summary", json=body or {}
         )
@@ -62,7 +62,7 @@ class AdminRoutes:
         )
 
     async def budget_violations(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/budget.violations` (platform_admin). Aggregate recent `budget.violated` events (loom.events): a sampled per-namespace drill-down of the requests over their latency budget."""
+        """`POST /v1/admin/budget.violations` (platform_admin). Aggregate recent `budget.violated` events (loom.events): a sampled per-namespace drill-down of the requests over their latency budget, in the orgs and namespaces the caller may read."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/budget.violations", json=body or {}
         )
@@ -152,19 +152,19 @@ class AdminRoutes:
         )
 
     async def consumers(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/consumers` (platform_admin). Per-consumer calls, error rate, p50, spend and outcome feedback over each requested window — read-only aggregates over agent_events and code_search_outcome, joined by consumer name."""
+        """`POST /v1/admin/consumers` (platform_admin). Per-consumer calls, error rate, p50, spend and outcome feedback over each requested window — read-only aggregates over agent_events and code_search_outcome, joined by consumer name, of the orgs and namespaces the caller may read."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/consumers", json=body or {}
         )
 
     async def events_tail(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/events.tail` (platform_admin). Recent rows from `loom.agent_events` for live debugging."""
+        """`POST /v1/admin/events.tail` (platform_admin). Recent rows from `loom.agent_events` for live debugging, of the orgs and namespaces the caller may read."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/events.tail", json=body or {}
         )
 
     async def fleet_cost(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/fleet.cost` (platform_admin). Top-N tenants by attributed cost over a window, over the orgs the caller may read."""
+        """`POST /v1/admin/fleet.cost` (platform_admin). Top-N tenants by attributed cost over a window, over the orgs the caller may read and, grouped by namespace or agent, the namespaces the caller may read."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/fleet.cost", json=body or {}
         )

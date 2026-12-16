@@ -516,7 +516,8 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   from anywhere with `loom call /v1/admin/bots.create --data '{…}'` (with
   `"generate_key": true` the answer carries the private key, once, and a
   `warning` to send the request again if saving it may not have finished),
-  `/v1/admin/bots.list` and `/v1/admin/bots.disable`; `/v1/admin/sso.adopt`,
+  `/v1/admin/bots.list`, which lists the bots of the orgs that admit the caller,
+  and `/v1/admin/bots.disable`; `/v1/admin/sso.adopt`,
   `sso.link`, `sso.unlink` and `sso.password_link` mirror `loom sso`. A
   `bots.create` whose name is a bot's in another org answers 403 unless the admin
   may act in that org too, even without `replace` over an active bot there, which

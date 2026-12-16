@@ -318,7 +318,14 @@ def _refuse_reserved(namespace: str | None) -> None:
 async def admin_audit_summary(
     input: AuditSummaryInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> AuditSummaryOutput:
-    """Aggregate audit_log by event_type in a window, over the orgs the caller may read."""
+    """Aggregate audit_log by event_type in a window, over the orgs the caller may read;
+    a namespace the body names is counted only where the caller may read it.
+
+    A call that names no namespace counts every row, those of restricted namespaces
+    included, and asks for no restricted set. A call that names a namespace counts none
+    of an org's rows of it where it is restricted and the caller may not read it, as for
+    a namespace with no audit rows, and answers 503 when the restricted set of an org it
+    counts cannot be read."""
     _refuse_reserved(input.namespace)
     if input.org:
         await admit_org(auth, input.org, "read the audit of")
@@ -370,7 +377,12 @@ async def admin_audit_summary(
 async def admin_events_tail(
     input: EventsTailInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> EventsTailOutput:
-    """Recent rows from `loom.agent_events` for live debugging."""
+    """Recent rows from `loom.agent_events` for live debugging, of the orgs and
+    namespaces the caller may read.
+
+    The rows of a restricted namespace the caller may not read are left out before
+    `limit` is applied, so a call that names one answers as for a namespace with no
+    events. A restricted set that cannot be read in an org the call reads answers 503."""
     _refuse_reserved(input.namespace)
     orgs = await _orgs_to_read(
         auth, input.org, "read the events of", lambda: admin_repo.event_orgs(input.since_seconds)
@@ -424,7 +436,12 @@ async def admin_budget_violations(
     input: BudgetViolationsInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> BudgetViolationsOutput:
     """Aggregate recent `budget.violated` events (loom.events): a sampled
-    per-namespace drill-down of the requests over their latency budget."""
+    per-namespace drill-down of the requests over their latency budget, in the orgs and
+    namespaces the caller may read.
+
+    The events of a restricted namespace the caller may not read are left out before
+    they are counted or `limit` is applied. A restricted set that cannot be read in an
+    org the call reads answers 503."""
     since_seconds = input.since_seconds
     orgs = await _orgs_to_read(
         auth,
@@ -481,7 +498,12 @@ async def admin_consumers(
 ) -> ConsumersOutput:
     """Per-consumer calls, error rate, p50, spend and outcome feedback over
     each requested window — read-only aggregates over
-    agent_events and code_search_outcome, joined by consumer name."""
+    agent_events and code_search_outcome, joined by consumer name, of the orgs and
+    namespaces the caller may read.
+
+    The requests, outcome feedback and tagging of a restricted namespace the caller may
+    not read are left out before they are counted. A restricted set that cannot be read
+    in an org the call reads answers 503."""
     from server.observability.budgets import get_overrides
 
     # The longest window reads every org a shorter one does.
@@ -909,7 +931,13 @@ async def admin_settings_history(input: SettingsHistoryInput) -> SettingsHistory
 async def admin_fleet_cost(
     input: FleetCostInput, auth: Annotated[Any, Depends(require_admin)] = None
 ) -> FleetCostOutput:
-    """Top-N tenants by attributed cost over a window, over the orgs the caller may read."""
+    """Top-N tenants by attributed cost over a window, over the orgs the caller may read
+    and, grouped by namespace or agent, the namespaces the caller may read.
+
+    Grouped by namespace or agent, the events of a restricted namespace the caller may
+    not read are left out before any sum or `top_n`, and a restricted set that cannot be
+    read in an org the call reads answers 503. Grouped by org, each row is the org's
+    whole cost, its restricted namespaces included, and no restricted set is asked for."""
     since_seconds = input.since_seconds
     top_n = input.top_n
     group_by = input.group_by

@@ -834,7 +834,9 @@ exist:
   naming it answers as for a namespace with no events. A number keyed by nothing inside
   a namespace is whole: `fleet.cost` grouped by org and the counts of `audit.summary`
   include its rows, while `audit.summary` naming it counts none of them. When the
-  restricted set of an org they read cannot be read, these reads answer 503.
+  restricted set of an org they read cannot be read, the reads that leave rows out, and
+  `audit.summary` naming a namespace, answer 503; `fleet.cost` grouped by org and
+  `audit.summary` naming no namespace do not ask for it.
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
   it, gets `UNKNOWN_NAMESPACE` with the suggestions a missing name gets, and the near
   name resolves past it (`namespace_resolve.kept_from`), as a `<repository>@<branch>`
