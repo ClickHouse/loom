@@ -41,8 +41,9 @@ from server.memory.domain import provenance as _prov
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.expire_reasons import carried_reason
-from server.memory.domain.memory_types import is_definition, is_embedded
+from server.memory.domain.memory_types import is_embedded, judged_alone
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
+from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.sensitive_retention import sensitive_retention
 from server.memory.store.pg_memory import policy_part
 from server.memory.store.rows import MemoryRow, next_version, version_over
@@ -457,9 +458,9 @@ def _bulk_skip_gate(
     keeper = state.built.get(dup[0]) if dup is not None else None
     if (
         dup is not None
-        # A definition never folds into another row of its bytes: its key is its identity,
-        # and another session's row of that key is that session's copy.
-        and not is_definition(entry)
+        # A row judged alone never folds into another row of its bytes: its key is its
+        # identity, and another session's row of that key is that session's copy.
+        and not judged_alone(entry)
         and entry.memory_key not in state.existing_sha
         and entry.memory_key not in state.built
         and (keeper is None or keeper.row["memory_id"] != dup[1])
@@ -815,6 +816,13 @@ def _copy_verdict(state: _BulkWriteState, plan: BulkVerdictPlan, step: _Step) ->
         plan.rejected_pinned.append(res.memory_key)
 
 
+def _carried_tags(state: _BulkWriteState, entry: Any) -> list[str]:
+    """The entry's tags over its key's live head: the head's kind status and set-aside tags
+    are the server's, so an entry's tags replace only the others (`carry_state`)."""
+    live = state.existing_rows.get(entry.memory_key)
+    return carry_state(entry.tags or (), live.tags if live is not None else ())
+
+
 def _retyped(state: _BulkWriteState, entry: Any) -> Any:
     """The entry with the memory type and tags its procedural contract asks for: the
     procedural type keeps its contract at every door."""
@@ -918,7 +926,7 @@ async def _bulk_build_rows(
             continue
         original_entry = entry  # what a later restatement is compared with
         entry = _retyped(state, entry)
-        entry_tags = list(entry.tags or [])
+        entry_tags = _carried_tags(state, entry)  # every label below is added to them
         entry_anchor_dt = parse_iso_dt(entry.temporal_anchor)
         entry_entities = entity_list(entry.entities or [])
         # The protected-attribute and sensitivity labels ride the row's tags, and the

@@ -383,7 +383,8 @@ the mirror's answer to be used. Memories' links read
 
 A mark says that a section may describe code that has since changed. Each section has at
 most one open mark per cause (`code` for a change to the code its anchors name; `source`
-for a change to the source it was copied from), held in `loom.document_open_marks`. Each
+for a change to the source it was copied from; `decision`, at the document level, for a
+change to a decision the document rests on), held in `loom.document_open_marks`. Each
 opening starts an episode, a row of `loom.document_marks` keyed by a `mark_id` derived
 from the change that opened it (`marks.episode_id`), so a crash retry that reads the same
 rows writes the same episode and a later opening of the same section gets a new one.
@@ -736,22 +737,37 @@ passage, in a `knowledge.synthesize` citation and in `knowledge.get`.
 **Two read rounds per page.** `marks_read.marks_for` reads a page of documents in at most
 two dependent rounds. The first reads the documents' open marks (`document_marks.open_reads`,
 point ranges of the open table's key) beside their parse records
-(`document_parses.section_index`, no properties, warnings or links). The second reads the
+(`document_parses.section_index`, no properties or anchor warnings). The second reads the
 sections that track code (`document_anchors.tracking_of`, aggregated per section in
 ClickHouse and bounded by the code namespaces round one named), whether the caller reads
 each of those code namespaces (`CodeReaders.reads_many`, one authorization check per
 code namespace) and the repositories' check states (`check_state.check_states`, cached a
-minute). Search runs both rounds beside its own document read (`hit_documents.fill`),
-`context.pack` beside the read of its passages' documents (`hit_marks.mark_passages`),
-whose rows also give a worker copy's source state, and `knowledge.get` starts the first
-beside its row read. A page with no open mark and no anchored document reads nothing past
+minute), and beside them what the reader may know of every decision the page's decision
+marks name (`decision_mark_reads.page_decisions`: one `decision_targets.reader_view` for
+the page's parts and their successors, deduplicated). The documents' edges are read and
+served beside both rounds (`links_read.read_links`, then `serve_read`). A get also reads
+its Rests on list: its parse record's `decisions` pairs and warnings in round one's
+statement (`section_index` with `links`), and its `rests_on` edges in the statement that
+reads its other edges. Its decision read in round two waits for those edges, and reads,
+beside the decisions' views, the state of the keys that left
+(`decision_targets.key_states`) and the namespaces its unknown bare keys may be named in
+(`decision_mark_reads.namespace_hints`). Two kinds of entry read past round two: a key
+that left superseded reads its successor's key and then the successor's view, one after
+the other, and an unknown bare key reads the namespaces that hold it, then checks up to
+10 of them one after another. Search runs both rounds beside its own document read
+(`hit_documents.fill`), `context.pack` beside the read of its passages' documents
+(`hit_marks.mark_passages`), whose rows also give a worker copy's source state, and
+`knowledge.get` starts the first beside its row read. A page with no open mark and no anchored document reads nothing past
 round one. The answers of a get, an outline and a document's history name no tracking
 section, so their reads (`tracking=False`) skip the tracking read, a FINAL read of the
 anchors table, and their round two reads only for the repositories their code marks name:
 a document with none has no round two.
 `tests/integration/test_hit_marks_latency.py` holds a get of a marked document to the
 get's 30 ms p99 budget. A failed read degrades (`knowledge.search marks_unread`) and
-serves every hit's code as `unknown`, never fresh.
+serves every hit's code as `unknown`, never fresh. A failed decision read degrades
+(`knowledge decisions_unread`) and serves every decision part and Rests on entry as
+`unread`: never as current, and never as a decision the reader may not read, which would
+send them to a steward.
 
 **One redaction point.** `marks_read.served` turns the reads into what this caller may
 see, with no statement and no await. Each part is redacted by its own repository: for a
@@ -763,8 +779,18 @@ declares it (its `loom-repo:` value or tag), else as "a repository you cannot re
 never by its stored id (`declared_label`). A non-reader's check views are built only for
 the repositories the document's open code marks or tracking sections name, so a
 repository named only by the parse record's scope is not disclosed
-(`test_non_reader_check_views_only_for_marked_or_tracked_repositories`). Every note and
-field below reads the served view, so no surface composes text from unredacted rows.
+(`test_non_reader_check_views_only_for_marked_or_tracked_repositories`). A decision part
+is redacted by its own decision (`DecisionPage.served`): its scenario, outcome, change
+kind and who changed it are served only to a reader of the decision, its successor's key
+and scenario only to a reader of the successor, and a part the reader cannot read is
+served under an opaque key, `hidden:` and 16 hex of an HMAC-SHA-256 of the mark id and the
+part key under a key derived from the deployment's root secret (`marks_read.hidden_key`):
+stable across reads while that secret is unchanged and different in two marks, so two
+documents' hidden parts do not correlate, and a reader who holds the mark id and the keys
+the document's `decisions:` names cannot test which of them changed. The part's `state`
+(`revised`, `deleted`, `gone`) is stored on the mark and is not redacted: the worklist
+serves a mark's worst state to every reader of the namespace. Every note and field below
+reads the served view, so no surface composes text from unredacted rows.
 
 **Which marks apply to a hit.** A hit names a section by its heading path.
 `marks_read.section_view` maps that path to section keys through the parse record while
@@ -1198,10 +1224,12 @@ whose effects were deferred (`AnchorOutcome.deferred`) answers neither list from
 
 **Close precedence.** A part one write closes for several reasons records one: the first
 in `marks.CLOSE_ORDER`, `moved` > `document_deleted` > `section_removed` >
-`auto_anchors_off` > `text_changed` > `anchor_changed` > `scope_changed`, an explicit
-tuple, never the order the reasons are declared in. The plan closes each reason's group
-once, lowest precedence first (`anchor_plan._Closes.apply`), so a mark the write closes
-records its highest-precedence close.
+`auto_anchors_off` > `text_changed` > `anchor_changed` > `scope_changed` >
+`decision_gone` > `decision_dropped` > `replaced` > `confirmed` > `decision_returned` >
+`rebuilt` > `source_dropped`, an explicit tuple, never the order the reasons are declared
+in. The plan closes each reason's group once, lowest precedence first
+(`anchor_plan._Closes.apply`), so a mark the write closes records its highest-precedence
+close.
 
 **Write order and crashes.** Every writer inserts marks (episodes, then open marks), then
 anchors, then the parse record ([when it runs](#when-it-runs)). What a cut leaves:
@@ -1301,12 +1329,14 @@ derived or it holds more than one read derives.
 
 **`repo`.** `code_readers.readable_repo` resolves it, and an unknown repository and one
 the caller cannot read are both `None`: the list reads nothing and answers one check
-state with reason `unknown`. A readable one is listed in the namespaces that may hold an
-open mark in it (`document_marks.repo_namespaces_page`, a page of 1,000 namespaces at a
-time without `FINAL`), each kept only when the caller reads it, before the cap of 200,
-so unreadable namespaces never crowd out readable ones; a cut list notes
-`repo_namespaces_capped`. Every repository filter is `has(repo_ids, {repo})`, so a
-section open in two repositories lists under both.
+state with reason `unknown`. A readable one is listed in the namespaces that may hold a
+mark the filter keeps (`document_marks.repo_namespaces_page`, a page of 1,000 namespaces
+at a time without `FINAL`), each kept only when the caller reads it, before the cap of
+200, so unreadable namespaces never crowd out readable ones; a cut list notes
+`repo_namespaces_capped`. Every repository filter (`document_marks._repo_term`) keeps a
+mark with an open part in the repository (`has(repo_ids, {repo})`), so a section open in
+two repositories lists under both, and a decision mark of one of the repository's own
+documents (`repo-doc:<id>:`), since a decision part names no repository.
 
 **`checked`.** The page's one marks read (`marks_read.marks_for`, with `repos`) adds the
 check states of the repositories a stale list names whatever its rows: those the
@@ -2107,7 +2137,7 @@ again on the next pass. It is the backstop for an older build's writes, a crash 
 a publish and its effects, a failed view write and an erasure's scrub.
 
 **Reads.** `marks_read.marks_for` reads the page's edges beside its two rounds
-(`links_read.page_served`: `page_links`, then `serve`): one readability read
+(`links_read.read_links`, then `serve_read`): one readability read
 (`link_targets.readable`: VIEWER reach and not a withheld copy) for every source of the
 page and one title read for the readable live ones. A failed links read is noted
 `links_unread` and leaves the sources out (`derived_from` is null on `knowledge.get`),
@@ -2210,6 +2240,84 @@ of the listed namespaces, decided on `document_links FINAL`, binding its own org
 namespaces) to the list and folder statements and to a stale list's document term; a
 mirrored copy is never a target, so the mirror leg is unchanged.
 
+## Resting on decisions
+
+A `rests_on` link is an edge of kind `rests_on` in the same tables, from a document to a
+decision of the memory plane: its `target_namespace` is the decision's namespace and its
+`target_key` the hash of its `decision:<hex>` key (`target_key(org, namespace, key)`),
+never a document. Its decision mark is a document-level mark of cause `decision`, one part
+per decision keyed by the decision's address (`<namespace>/decision:<hex>`), closed
+`confirmed`, `decision_dropped` (the document no longer names it), `decision_returned`
+(back as the document last saw it) or `decision_gone` (its key holds no row: erased or
+purged). Feature:
+[resting on decisions](../features/living-documents.md#resting-on-decisions).
+
+**Readers before writers.** Migration `255_decision_mark_cause.sql` appends the two enum
+values, and a build that writes them waits for `fleet_at(ch, DECISION_LINKS_MIGRATION)`
+([rolling upgrades](./rolling-upgrades.md), rule 336). Every build at or above it reads
+them: `anchoring._links` keeps only the `LINK_KEYS` pairs of a parse record and
+`_decision_pairs` reads the `decisions` ones, and a write that keeps a record writes it
+again with the record's `decisions` link warnings beside its own
+(`RevisionPlan.with_link_warnings`); `LinkWave.load` reads `rests_on` edges, and the
+planners of `replaces` and `derived_from` read only their kind, so a revision that keeps
+the `decisions` frontmatter key leaves the edges as they are. A revision that removes the
+whole key (`anchoring.drops_decisions`: the previous live record named decisions, the
+new parse names none) ends them and closes the decision parts `decision_dropped`
+(`LinkItem.drops_decisions`, `LinkWave.close_decisions`). A revision whose frontmatter
+cannot be read removes nothing: the edges and the mark stay, and its record counts as
+naming decisions, so the next revision that is read and names none ends them. A delete
+ends them, a new document written over a deleted one ends any the delete left live when
+its effects did not land, and closes their parts the same way
+(`LinkItem.drops_rests_on`), and a restore that revives the parse record revives the
+edges the delete ended (`anchoring.revive`), since every build reads that record as
+current and none links them again. An identity
+move carries them to the new identity (`_item_diff`), and a `knowledge.move` copies them
+to the destination with its derived_from edges (`link_effects.carry_on_move`). The links
+leg observes no `rests_on` edge against a document head: it only writes one again whose
+reverse row is missing (`link_pass._page_effects`). The tombstone purge and the erasure
+bind the three-value enums (`document_purge._KIND`, `steps_living_documents._EDGE_KEY`).
+
+**Confirm.** A confirm entry with `seen_decision` (or a `mark_id` of a decision mark) is
+planned by `decision_confirm.plan` under the document's claim. It refuses a `section`
+other than the document level (422 `section_not_document`), checks VIEWER on each named
+decision's namespace (`authz.row_reach`, then `decision_targets.reader_view`; an
+unverifiable grant is a 503) and answers a decision the caller cannot read with 403
+`cannot_read_change` naming no key. It reads each decision's state now
+(`decision_targets.key_states`): a version that is not the decision's ordinal now is 409
+`decision_changed` with `version_now`, and nothing of the call is stored. Otherwise each
+named part closes `confirmed` and its edge gets a new version at the decision's version
+and digest now, its `target_user_id` from `document_links.edge_user`, so a user erasure
+deletes the edges to that user's decisions and never another writer's. Of two entries
+that name one part, the first closes it and the second answers `not_open`.
+
+**Reads.** `knowledge.list` narrows a stale list by `cause` (one predicate on the open
+marks) and lists the documents that rest on one decision with `rests_on`
+(`document_links.resting_term`, a prefix read of the reverse table by
+`(org, target_namespace, target_key, kind)`). Marks and edges hold keys, change kinds
+and versions only: a decision's text is read when it is served, in the reader's scope
+(`decision_mark_reads`, over `decision_targets.reader_view`), so an erasure has no
+scenario to scrub in mark rows. A part carries `decision` (`DecisionPartOut`) and no
+repository; the mark is `change_readable` only when the reader reads the decision of
+every open part. `mark_notes.decision_note` words the readable parts (two by their lead
+sentence, the rest counted, one fix by text owner); a mark with none readable carries the
+unreadable decision line (`hit.decision_unreadable`), or with one unread
+`hit.decision_unread`, and `cannot_check_note` says who can check it. A hit lists its
+open decision parts in `decision_changes` and sets `use_guidance.freshness.decision` from
+the served parts: `outcome_recorded` when the reader reads every open part and each
+records an outcome that worked, else `changed`. The ranking reads the stored parts
+(`marks.demotes`, which does not demote a mark of working outcomes alone), so a hit whose
+decisions the reader cannot read keeps its place while its freshness names no change
+kind. `knowledge.get` serves `rests_on` (`decision_mark_reads.rests_on_out`), one entry
+per declared address in frontmatter order, then one per address only a warning names
+(each entry of a parse written while links waited for the upgrade, which stores no
+pair): not linked yet, unread, unreadable, changed by an open part, kept by a confirm
+after the decision left, current, or not linked as its stored warning says. An entry
+says a decision left before it was named only to a reader of it, and reads unread when
+the decisions could not be read. The list comes only from a parse record current for the
+document's text (`is_current`, as a list row's properties), and only beside its edges:
+`rests_on` is null while no record holds the text, and when the marks or the links could
+not be read.
+
 ## Invariants
 
 - The engine imports only the code plane and `server.core`; the memory plane imports the
@@ -2227,7 +2335,12 @@ mirrored copy is never a target, so the mirror leg is unchanged.
 - A mark reaches a reader only through `marks_read.served`, and a note only from the
   served view.
 - A page's marks cost at most two dependent read rounds, and one authorization check per
-  code namespace.
+  code namespace. A get's Rests on list reads more only for the entries that need it: a
+  key that left superseded reads its successor's key and then its view after round two's
+  state read, and an unknown bare key reads the namespaces that hold it, then checks up
+  to 10 of them one after another.
+- A decision's key, text and change kind reach only a reader of that decision; its
+  part's stored state (`revised`, `deleted`, `gone`) reaches every reader of the document.
 - A confirm writes nothing until every entry's note, address, commit and repository were
   checked, and nothing at all when one entry conflicts; a close over MCP records `mcp`.
 - `documents.directory_entries` cuts addresses in UTF-8 bytes, and `doc_lines.split_lines`

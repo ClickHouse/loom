@@ -11,6 +11,9 @@ TypeScript `OpSpec.appliedFields`. A field of each item of a list is written
 `entries[].<name>` and must name a proof."""
 
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
+    # A server a release behind answers every row of the namespace, unfiltered, as though
+    # each were about the document; it names the fields in `ignored_args`.
+    "audit.list": {"document": "", "document_day": "", "document_source": ""},
     # A read that asked for the reading order: an older server answers the stored order,
     # and names `order` in `ignored_args`.
     "code.review_brief": {"order": ""},
@@ -22,17 +25,30 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind writes the decision without its depends_on edges.
     "decision.record": {"depends_on": ""},
     # A namespace's rules, the protected prefixes among them; a server that stores them
-    # answers them in `document_rules`.
+    # answers them in `document_rules`. A server that does not keep the `link_suggestions`
+    # switch names it in `ignored_args`; nothing else in the answer tells.
     "namespace.register": {
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
+        "link_suggestions": "",
         "protected_prefixes": "document_rules",
     },
     # A server that counts answers the counts on the rows it may; `ignored_args` tells.
     "namespace.list_mine": {"include_review_counts": ""},
-    "knowledge.source.add": {"repo": "", "members_notified": "", "backfill_days": ""},
-    "knowledge.source.update": {"repo": "", "members_notified": ""},
+    "knowledge.source.add": {
+        "repo": "",
+        "members_notified": "",
+        "backfill_days": "",
+        "recording_links": "",
+    },
+    "knowledge.source.update": {
+        "repo": "",
+        "members_notified": "",
+        "read_again": "",
+        "recording_links": "",
+        "confirm": "",
+    },
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
     # `replaces_linked`. `change_note` and `expected_draft_sha256` change no answer field
@@ -73,6 +89,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "section_budget_bytes": "",
     },
     "knowledge.list": {
+        "cause": "",
         "deleted_only": "",
         "delimiter": "",
         "exclude_replaced": "",
@@ -84,6 +101,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "property_equals": "",
         "protected": "",
         "repo": "",
+        "rests_on": "",
         "stale": "",
     },
     # A recheck answers a job like an upload's ingest.

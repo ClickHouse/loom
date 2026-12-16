@@ -40,7 +40,7 @@ from server.code.app.spans import set_code_span_attributes
 from server.code.domain.event_coverage import coverage_cause, coverage_for
 from server.code.domain.extract.lang_text import LANE_EXTENSIONS, TEXT_LANG, TEXT_SOURCE_LANGUAGES
 from server.code.domain.index import repo_documents
-from server.code.domain.index.compiler_tiers import state_value
+from server.code.domain.index.compiler_tiers import TierSpec, state_value
 from server.code.domain.index.state import IndexState, shown_detail
 from server.code.store.index import CodeRepo, counts_kept_s
 from server.core.background import create_deferred_task
@@ -299,9 +299,10 @@ async def _clone_lags(
 
 
 def tier_health_rows(state: IndexState, lags: dict[str, int]) -> list[CodeTierHealth]:
-    """Each recorded tier's health, with the lag of the watermark the tier advances
-    (`lags` is keyed by state key: `git_head` for ingest, each compiler tier's own),
-    leaving out a tier switched off on Lite (`switched_off_tiers`)."""
+    """Each recorded tier's health, with the line of a failure's error that says why and
+    the lag of the watermark the tier advances (`lags` is keyed by state key: `git_head`
+    for ingest, each compiler tier's own), leaving out a tier switched off on Lite
+    (`switched_off_tiers`)."""
     from dataclasses import asdict
 
     from server.code.app.index.tier_health import switched_off_tiers
@@ -310,7 +311,9 @@ def tier_health_rows(state: IndexState, lags: dict[str, int]) -> list[CodeTierHe
     off = switched_off_tiers()
     return [
         CodeTierHealth(
-            **asdict(h), lag_commits=lags.get(tier_health.WATERMARK_FOR_TIER.get(tier, ""), -1)
+            **asdict(h),
+            error_line=tier_health.error_line(h.kind, h.error) if h.failing else "",
+            lag_commits=lags.get(tier_health.WATERMARK_FOR_TIER.get(tier, ""), -1),
         )
         for tier, h in tier_health.from_state(state).items()
         if tier not in off
@@ -517,6 +520,7 @@ async def _index_quality(
     fetch_overdue: bool,
 ) -> tuple[list[str], list[str]]:
     from server.code.app.index.producer_inference import tree_producers, worker_owns
+    from server.code.app.index.tier_health import RECORDED_BY
     from server.code.domain.index.compiler_tiers import TIERS
     from server.code.domain.index.repos import externally_indexed
     from server.workers.registry import enabled_worker_names
@@ -542,8 +546,9 @@ async def _index_quality(
         warnings.append("Fast index has not completed its first pass.")
     if fetch_overdue:
         warnings.append("The repository mirror is overdue for a fetch.")
+    enabled = enabled_worker_names()
     # code_scip_apply moves a tier's watermark when it applies an upload for it
-    applies_uploads = "code_scip_apply" in enabled_worker_names()
+    applies_uploads = "code_scip_apply" in enabled
     switched_off = _switched_off_notes(applies_uploads=applies_uploads)
     for producer in candidates:
         spec = next((tier for tier in TIERS if tier.producer == producer), None)
@@ -559,16 +564,33 @@ async def _index_quality(
         elif producer in switched_off:
             # with uploads applied, no watermark means no upload has been applied yet
             warnings.append(switched_off[producer])
+        elif spec.off_note and RECORDED_BY[producer] not in enabled:
+            # a server's switched_off is empty, but its web pods read the switches the
+            # workers pods run with: the chart gives both the same settings
+            warnings.append(_off_note(spec, applies_uploads=applies_uploads))
         else:
             names = ", ".join(spec.workers)
             warnings.append(f"{spec.tool} is available for this tree but has not run ({names}).")
     return candidates, warnings
 
 
+def _off_note(spec: TierSpec, *, applies_uploads: bool) -> str:
+    """The text of a tier whose worker is off on purpose (`TierSpec.off_note`), which asks
+    for no switch; where code_scip_apply runs, it adds that an uploaded index still
+    applies."""
+    if not applies_uploads:
+        return spec.off_note
+    return (
+        f"{spec.off_note} An index uploaded through code.scip_ingest still applies "
+        "(code.scip_status shows a batch already sent)."
+    )
+
+
 def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
     """A note per compiler tier none of whose workers runs anywhere (`switched_off_tiers`).
     With `applies_uploads` (code_scip_apply runs), the text is for a tier with no watermark:
-    it names code.scip_ingest and code.scip_status beside the switch."""
+    it names code.scip_ingest and code.scip_status beside the switch. A tier whose worker is
+    off on purpose gets its own text (`_off_note`)."""
     from server.code.app.index.tier_health import RECORDED_BY, switched_off_tiers
     from server.code.domain.index.compiler_tiers import TIERS
 
@@ -578,9 +600,11 @@ def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
     notes = {}
     for spec in TIERS:
         tiers = [tier for tier, worker in RECORDED_BY.items() if worker in spec.workers]
-        if tiers and off.issuperset(tiers):
+        if off.issuperset(tiers):
+            if spec.off_note:
+                notes[spec.producer] = _off_note(spec, applies_uploads=applies_uploads)
+                continue
             names = " and ".join(f"LOOM_{RECORDED_BY[tier].upper()}_ENABLED" for tier in tiers)
-            them = "them" if len(tiers) > 1 else "it"
             if applies_uploads:
                 switch = "the switches" if len(tiers) > 1 else "the switch"
                 notes[spec.producer] = (
@@ -590,6 +614,7 @@ def _switched_off_notes(*, applies_uploads: bool) -> dict[str, str]:
                     f"or set {switch} to true where {spec.tool} is installed."
                 )
             else:
+                them = "them" if len(tiers) > 1 else "it"
                 notes[spec.producer] = (
                     f"{spec.tool} is switched off here ({names}); "
                     f"set {them} to true where {spec.tool} is installed."
@@ -1166,7 +1191,7 @@ def _text_languages(
     extension, most files first. A lane this build parses (`fast_langs`) names its rows from
     before the lane "(not re-read yet)", with the command that re-reads them; an extension
     that names no source language is not listed. A language with an extension whose text
-    files hold compiler-tier symbols (`compiler_exts`: Scala's, once a JVM upload applied)
+    files hold compiler-tier symbols (`compiler_exts`: Scala's, once a JVM delta applied)
     is at tier `compiler`."""
     by_name: dict[str, CodeTextLanguage] = {}
     for r in text_exts:

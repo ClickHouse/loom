@@ -405,7 +405,7 @@ module ClickHouse
       CODE = "DOMAIN_CLAIMED"
     end
 
-    # `DRAFT_LIMIT`: HTTP 409. 409 — an agent's text write under Agent drafts that would hold one draft too many: 20 waiting drafts per author in a namespace (`reason: author_drafts_max`) or 100 in the namespace…
+    # `DRAFT_LIMIT`: HTTP 409. 409 — an agent's text write under Agent drafts, or a one-path `code.draft_doc` call by anyone under any review policy (a tree's answers `stopped`), that would hold one draft too many: 20 waiting…
     class DraftLimit < Error
       CODE = "DRAFT_LIMIT"
     end
@@ -718,6 +718,11 @@ module ClickHouse
     # `NOT_A_TRACKER_NAMESPACE`: Server code
     class NotATrackerNamespace < Error
       CODE = "NOT_A_TRACKER_NAMESPACE"
+    end
+
+    # `NOT_A_WORKSTREAM`: Server code
+    class NotAWorkstream < Error
+      CODE = "NOT_A_WORKSTREAM"
     end
 
     # `NOT_FOUND`: Server code
@@ -1480,6 +1485,7 @@ module ClickHouse
       "NOT_A_REPO" => NotARepo,
       "NOT_A_SOURCE" => NotASource,
       "NOT_A_TRACKER_NAMESPACE" => NotATrackerNamespace,
+      "NOT_A_WORKSTREAM" => NotAWorkstream,
       "NOT_FOUND" => NotFound,
       "NOT_IN_LEDGER" => NotInLedger,
       "NO_CELL" => NoCell,

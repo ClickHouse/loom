@@ -492,13 +492,6 @@ async def test_a_batched_live_read_writes_no_row_and_a_notification_gets_no_answ
     dispatch.assert_not_called()
 
 
-def test_a_live_notification_has_no_request_id_to_refuse() -> None:
-    from server.transport.mcp_op import invalid_request_id
-
-    notification = {k: v for k, v in _live_entry(0, "direct").items() if k != "id"}
-    assert not invalid_request_id(notification)
-
-
 @pytest.mark.asyncio
 async def test_a_one_entry_batch_still_runs_the_live_read() -> None:
     output, dispatched = await _batch([_live_entry(1, "direct")])

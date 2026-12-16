@@ -46,7 +46,9 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import blobs, chunks, documents, pg_documents
 
 _S = "String"
-_KIND = "Enum8('derived_from' = 1, 'replaces' = 2)"
+# the enum columns' types, as the tables declare them, so a keyed delete matches
+_KIND = "Enum8('derived_from' = 1, 'replaces' = 2, 'rests_on' = 3)"
+_CAUSE = "Enum8('code' = 1, 'source' = 2, 'decision' = 3)"
 # each table's sort key with its ClickHouse types, org first
 DOCUMENT_KEYS: dict[str, tuple[tuple[str, str], ...]] = {
     "loom.document_parses": (("org", _S), ("namespace", _S), ("source_uri", _S)),
@@ -64,7 +66,7 @@ DOCUMENT_KEYS: dict[str, tuple[tuple[str, str], ...]] = {
         ("namespace", _S),
         ("source_uri", _S),
         ("section_key", _S),
-        ("cause", "Enum8('code' = 1, 'source' = 2)"),
+        ("cause", _CAUSE),
     ),
     "loom.document_links": (
         ("org", _S),
@@ -158,6 +160,10 @@ NOT_DOCUMENT_CONTENT: Final = {
         " purged document, and purge_decisions scrubs their edges"
     ),
     "loom.document_removals": "the removal's own record: an address and a cause, no text",
+    "loom.erasure_hold_waits": (
+        "an erasure's wait on a held document: an address and hold numbers, no text; the"
+        " release leg marks it done, and a done row is deleted 90 days after it finished"
+    ),
 }
 # The floor of a whole purge: every version. Fits UInt64 and a Postgres bigint.
 FULL: Final = pg_documents.WHOLE
@@ -704,7 +710,8 @@ async def unfinished_mutations(*, postings: bool = True, ch: _CHClient | None = 
     caller sent its own unwaited postings delete."""
     tables = [*_MUTATED, "chunk_terms"] if postings else list(_MUTATED)
     row = await (ch or _default_client()).query_one(
-        "SELECT count() AS n FROM system.mutations WHERE database = 'loom' AND is_done = 0"
+        "SELECT count() AS n FROM system.mutations WHERE database = currentDatabase()"
+        " AND is_done = 0"
         " AND table IN {tables:Array(String)}",
         {"tables": tables},
     )

@@ -3,6 +3,7 @@ budget violations, op audits."""
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import uuid
@@ -14,7 +15,8 @@ from server.auth.single_user import single_user_subject
 from server.core.errors import (
     AuthInsufficientError,
     IdentityIncompleteError,
-    loads_keeping_non_finite,
+    items_keeping_non_finite,
+    listed_errors,
 )
 from server.core.ttl_cache import TtlCache
 from server.identity.domain.read_scope import ReadFilters, request_read_filters
@@ -24,6 +26,8 @@ if TYPE_CHECKING:
 
     from server.auth.jwt import AuthInfo
     from server.core.request_work import RequestWork
+
+log = logging.getLogger(__name__)
 
 # The actor recorded when a request carries no auth. One spelling for both
 # transports, so unauthenticated traffic is one identity in every by-user view;
@@ -167,6 +171,31 @@ def _filed(named: dict[str, str], admitted: tuple[str, str] | None) -> dict[str,
     return out
 
 
+def _held_namespace(op_name: str) -> str | None:
+    """The namespace that holds the row the call acts on, once a handler's check admitted
+    the caller on it (`request_work.row_namespace`) in the org the row is filed under
+    (`_tenant`). It names the row of a call the gate admitted under no namespace, and of a
+    call to an op that skips the gate's namespace check or is addressed by a row's id
+    (`row_scoped`), whose handler reads a `namespace` in the body only with a key. None
+    otherwise: the namespace the gate checked for any other op is not replaced, a row
+    under no org names no namespace, and neither does a noted name that is blank or
+    padded, which no gate admits as it is written."""
+    from server.core import request_work
+    from server.core.naming import SENTINEL, present
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    admitted = request_work.admitted_scope()
+    held = request_work.row_namespace()
+    if admitted is None or held is None or present(held[1]) != held[1]:
+        return None
+    org = _tenant({}, admitted)[0]
+    if org == SENTINEL or held[0] != org:
+        return None
+    op = OPERATIONS_BY_NAME.get(op_name)
+    by_row = op is not None and (op.skip_namespace_authz or op.row_scoped)
+    return held[1] if by_row or admitted[1] == SENTINEL else None
+
+
 def ledger_identity(op_name: str, args: dict[str, Any], *, failed: bool = False) -> dict[str, str]:
     """The identity tuple the ledger row of a call of the op named `op_name` is filed
     under, which both transports read off the call's raw arguments: an absent or null
@@ -179,6 +208,11 @@ def ledger_identity(op_name: str, args: dict[str, Any], *, failed: bool = False)
     may not act in, nor the namespace sent with it. An org that stays absent is the
     token's own, unless the token is org-wide (`*`), and with no token the install's own
     on a single-user server.
+
+    Once a handler's check has admitted the caller on the namespace that holds the row
+    the call acts on, the row is filed in that namespace (`_held_namespace`), unless the
+    call then answers as for an id no namespace holds (`request_work.drop_row_namespace`).
+    The check never names the org of the row.
 
     An `agent`, `user_id` or `session_id` the op's input declares is what the call sent,
     in its string form. One the input does not declare was validated by no model and is
@@ -196,7 +230,9 @@ def ledger_identity(op_name: str, args: dict[str, Any], *, failed: bool = False)
     from server.core import request_work
 
     named = _named(args, _declared(op_name), failed=failed)
-    return _filed(named, request_work.admitted_scope())
+    admitted = request_work.admitted_scope()
+    held = _held_namespace(op_name)
+    return _filed(named, admitted if admitted is None or held is None else (admitted[0], held))
 
 
 def connection_identity(defaults: dict[str, Any]) -> dict[str, str]:
@@ -205,6 +241,22 @@ def connection_identity(defaults: dict[str, Any]) -> dict[str, str]:
     only as `row_takes` it, then the token's org and pins as `ledger_identity` fills
     them. No gate admitted a connection, so no admitted scope is read for its row."""
     return _filed(_named(defaults, IDENTITY_FIELDS, failed=True), None)
+
+
+def _unplaced_text(op_name: str, args: dict[str, Any]) -> list[str]:
+    """The text-class entries of `args` a row leaves out: those of a call to an op whose
+    handler finds the namespace of the row it acts on (`row_scoped`), on a row filed
+    before a handler's check named that namespace. Whether the namespace is restricted
+    is unknown there, and a restricted namespace's row holds no text-class entry
+    (`event_args.redact_args`). No row-scoped op whose namespace the gate checks takes
+    a text-class argument (a test holds that)."""
+    from server.observability.event_args import TEXT_KEYS
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME.get(op_name)
+    if op is None or not op.row_scoped or _held_namespace(op_name) is not None:
+        return []
+    return [k for k in args if k in TEXT_KEYS]
 
 
 def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dict[str, Any]:
@@ -227,7 +279,10 @@ def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dic
     nothing on the row and keeps its arguments: the SDKs send both on every call.
 
     A `memory_key` the column does not take is left out: a value that is not a string on
-    every row, and on the row of a call that `failed` a string `row_takes` refuses."""
+    every row, and on the row of a call that `failed` a string `row_takes` refuses.
+
+    The row of an op addressed by a row's id that is filed before a handler's check named
+    the namespace of that row holds no text-class argument (`_unplaced_text`)."""
     from server.core import request_work
     from server.core.naming import SENTINEL
 
@@ -240,6 +295,7 @@ def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dic
         key = args["memory_key"]
         if not (row_takes("memory_key", key) if failed else isinstance(key, str)):
             left_out.append("memory_key")
+    left_out.extend(_unplaced_text(op_name, args))
     return {k: v for k, v in args.items() if k not in left_out} if left_out else args
 
 
@@ -486,16 +542,31 @@ def validation_note(errors: list[dict[str, Any]]) -> Exception:
     return ValidationError(validation_error_text(errors))
 
 
+# The one error that stands for a list that cannot be written. It names no field.
+_UNWRITTEN: dict[str, Any] = {"type": "validation_error", "msg": "Input validation failed"}
+
+
 def validation_errors(e: Any) -> list[dict[str, Any]]:
-    """A pydantic ValidationError as JSON-safe dicts for a 422 body.
+    """The errors of a pydantic ValidationError that a refusal lists (`listed_errors`),
+    as JSON-safe dicts.
 
     `e.errors()` keeps the raising exception object under `ctx.error` for a
     `value_error` (any `@model_validator` / `@field_validator` that raises
     ValueError), and the response encoder then fails on it — the client would see
     a 500 for what is a 422. `e.json()` is the serialiser pydantic itself
-    guarantees; round-tripping through it drops nothing a client can use. A
-    non-finite input (`1e400`) comes back as a string: JSON has no inf."""
+    guarantees. It writes no `input`, and only the errors listed are decoded from
+    its text. A list that cannot be written is one error with a fixed message
+    (`_UNWRITTEN`) and one log line that names the exception's class, never the
+    exception's own text, which quotes the call's values."""
     try:
-        return list(loads_keeping_non_finite(e.json(include_url=False)))
-    except Exception:  # noqa: BLE001 — never let the error report itself fail
-        return [{"type": "validation_error", "msg": str(e)}]
+        text = e.json(include_url=False, include_input=False)
+        return listed_errors(items_keeping_non_finite(text))
+    except Exception as error:  # noqa: BLE001 — never let the error report itself fail
+        log.warning("validation errors not listed: %s", type(error).__name__)
+        return [dict(_UNWRITTEN)]
+
+
+def errors_more(e: Any, listed: list[dict[str, Any]]) -> int:
+    """How many errors of `e` the refusal that lists `listed` leaves out; 0 beside
+    `_UNWRITTEN`, which stands for every error."""
+    return 0 if listed == [_UNWRITTEN] else e.error_count() - len(listed)

@@ -36,6 +36,8 @@ Reason = Literal[
     "event_recheck_needed",
     # A memory the row rests on changed after the row was written or last confirmed.
     "upstream_recheck_needed",
+    # A decision the document rests on changed after it was written or last confirmed.
+    "decision_recheck_needed",
     "review_pending",
     "review_hash_mismatch",
     "required_evidence_unknown",
@@ -66,6 +68,10 @@ Dispute = Literal["unresolved", "none", "unknown"]
 # Whether a memory the row rests on (`depends_on`, `derived_from`) changed after the row
 # was written or last confirmed; `not_applicable` for a row that rests on none.
 UpstreamState = Literal["changed", "unchanged", "unknown", "not_applicable"]
+# Whether a decision the document rests on changed after it was written or last
+# confirmed: `outcome_recorded` when every change is an outcome recorded as working;
+# `not_applicable` for a document with no open decision mark.
+DecisionFreshness = Literal["changed", "outcome_recorded", "not_applicable"]
 ProcedureState = Literal[
     "candidate", "exercised", "authored", "quarantined", "template", "not_applicable", "unknown"
 ]
@@ -89,16 +95,19 @@ class GuidanceFreshness(BaseModel):
     # `changed` when a memory the row rests on changed after the row was written or last
     # confirmed; left off the wire for a row that rests on none.
     upstream: UpstreamState = "not_applicable"
+    # `changed` when a decision the document rests on changed after it was written or
+    # last confirmed, `outcome_recorded` when each such change records a working outcome;
+    # left off the wire for a document with no open decision mark.
+    decision: DecisionFreshness = "not_applicable"
 
     @model_serializer(mode="wrap")
     def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
         if self.recheck == "not_set":
             data.pop("recheck", None)
-        if self.event == "not_applicable":
-            data.pop("event", None)
-        if self.upstream == "not_applicable":
-            data.pop("upstream", None)
+        for name in ("event", "upstream", "decision"):
+            if getattr(self, name) == "not_applicable":
+                data.pop(name, None)
         return data
 
 
@@ -274,13 +283,15 @@ def document_guidance(
     code_state: str = "not_applicable",
     built_from: SourceState | None = None,
     replaced: bool = False,
+    decision: DecisionFreshness = "not_applicable",
 ) -> UseGuidance:
     """The guidance of a document hit, whose lifecycle and review are not read. With no
     `source_state` from a sync state, only a writer's own document (`asserted`) is known
     to have no source. `code_state`: the state of the code the hit's section describes
     (`not_applicable` for a section that tracks none). `built_from`: the state of the
     documents it was built from (None: built from none), the worse of it and a sync state
-    when the document has both. `replaced`: a live document replaces it."""
+    when the document has both. `replaced`: a live document replaces it. `decision`: how
+    the decisions it rests on changed."""
     state = source_state or ("not_applicable" if source_class == "asserted" else "unknown")
     if built_from is not None:
         synced = cast(SourceState, state) if state in get_args(SourceState) else "unknown"
@@ -288,16 +299,16 @@ def document_guidance(
     guidance = guidance_for_row(
         {"source_class": source_class}, code_state=code_state, source_state=state
     )
-    if not replaced:
+    if not replaced and decision == "not_applicable":
         return guidance
     return _decided(
         guidance.source_class,
         guidance.lifecycle,
         guidance.review,
-        guidance.freshness,
+        guidance.freshness.model_copy(update={"decision": decision}),
         guidance.dispute,
         undecided="stage_undecided" in guidance.reasons,
-        replaced=True,
+        replaced=replaced,
     )
 
 
@@ -376,6 +387,7 @@ def _decided(
         # the guidance it had.
         (freshness.event == "closed", "recheck_source", "event_recheck_needed"),
         (freshness.upstream == "changed", "recheck_source", "upstream_recheck_needed"),
+        (freshness.decision == "changed", "recheck_source", "decision_recheck_needed"),
         (lifecycle.review_requirement == "pending", "obtain_review", "review_pending"),
         (review == "stale", "obtain_review", "review_hash_mismatch"),
         (

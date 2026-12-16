@@ -38,7 +38,8 @@ from server.cli import (
 from tests.unit import test_sdk_cli_declaration as sdk_pin
 from tests.unit import test_sdk_hardening as address_pin
 from tests.unit.cli_commands import session_of
-from tests.unit.login_session import empty_home, sign_in
+from tests.unit.login_session import empty_home, jwt, sign_in
+from tests.unit.sdk_signin_header import NOT_HEADER_TEXT, no_part
 
 GIVEN = ["--server-url", "https://staging.example", "--profile", "work", "--org", "acme"]
 
@@ -881,6 +882,84 @@ def test_a_command_that_gets_no_answer_prints_no_part_of_a_credential(
         assert http.client.InvalidURL.__name__ in out.err
 
 
+# ---- a session's token a header cannot carry ------------------------------------------
+
+# Commands signed by the stored session, as the words that reach `connect` first.
+_SIGNED = {
+    "workers status": ["workers", "status"],
+    "memory-search": ["memory-search", "--namespace", "n", "--query", "q"],
+    "knowledge source list": _LIST,
+    "ingest-transcript": ["ingest-transcript", "--file", "chat.md", "--namespace", "docs"],
+    "import-native-memory": ["import-native-memory", "--client", "claude-code"],
+    "export-okf": ["export-okf", "--namespace", "docs", "--org", "acme", "--out", "exported"],
+    # `bundle` passes the lint that runs before `connect`.
+    "import-okf": ["import-okf", "bundle", "--namespace", "docs", "--org", "acme"],
+}
+_INSIDE = {"a line feed": "\n", "a tab": "\t", "U+00E9": "é", "U+20AC": "€"}
+
+
+def _refused_line(profile: str) -> str:
+    return f"the token from login:{profile} {NOT_HEADER_TEXT}\n"
+
+
+@pytest.mark.parametrize("inside", _INSIDE.values(), ids=_INSIDE)
+@pytest.mark.parametrize("command", _SIGNED)
+def test_a_session_token_that_is_not_printable_ascii_ends_the_command_before_a_request(
+    command: str, inside: str, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a command signed by a `loom login` session whose token holds a
+    character outside printable ASCII builds a request on it or opens a connection (the
+    fixture fails the case if one is opened), ends other than with exit 1 and the SDK's
+    reason alone on standard error, or prints a part of the token."""
+    (home / "chat.md").write_text("# user\nhello\n")
+    (home / "bundle").mkdir()
+    (home / "bundle" / "index.md").write_text('---\nokf_version: "0.2"\n---\n')
+    token = f"sk-made{inside}up-key"
+    sign_in(home, default=(_SESSION, token))
+    assert _exit_code(_SIGNED[command]) == 1
+    out = capsys.readouterr()
+    assert out.err == _refused_line("default") and out.out == ""
+    assert no_part(out.err)
+
+
+@pytest.mark.parametrize("named_by", ["--profile", "LOOM_PROFILE"])
+def test_the_refusal_names_the_profile_read_and_no_saved_token_stands_in(
+    named_by: str, home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the refusal names another profile than the one whose session was read,
+    by the flag or by `LOOM_PROFILE`, or when the command goes on with the config file's
+    token or the saved one and opens a connection."""
+    token = "sk-made\tup-key"
+    sign_in(home, default=(_SESSION, "T1"), staging=(_SESSION, token))
+    (home / ".loom" / "config.json").write_text(json.dumps({"token": "cfg.tok"}))
+    (home / ".loom" / "token").write_text("file.tok\n")
+    argv = ["workers", "status"]
+    if named_by == "--profile":
+        argv += ["--profile", "staging"]
+    else:
+        monkeypatch.setenv("LOOM_PROFILE", "staging")
+    assert _exit_code(argv) == 1
+    out = capsys.readouterr()
+    assert out.err == _refused_line("staging") and out.out == ""
+    assert no_part(out.err)
+
+
+def test_both_command_families_refuse_one_stored_token_with_one_reason(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a command of this package and a command of the SDK, given one stored
+    session whose token holds a character outside printable ASCII, end with different
+    exit codes or with reasons that differ after the SDK's `loom <command>: `."""
+    token = "sk-made\nup-key"
+    sign_in(home, default=(_SESSION, token))
+    assert sdk_cli.main(["whoami"]) == 1
+    sdk = capsys.readouterr()
+    assert _exit_code(["workers", "status"]) == 1
+    ours = capsys.readouterr()
+    assert sdk.err == "loom whoami: " + ours.err and ours.err == _refused_line("default")
+    assert sdk.out == ours.out == ""
+
+
 # The names this package reads a server address under.
 _ADDRESS_NAMES = frozenset({"server_url", "base_url", "base"})
 # The values read under one of those names that are no client's address, as
@@ -989,6 +1068,73 @@ def test_session_words_are_what_the_run_was_given(
         "--namespace",
         "n",
     ]
+
+
+_WORK = "https://loom.work.example"
+_ACME = jwt({"sub": "dana", "org": "acme"})
+_HELD = {"sources": [{"name": "handbook", "sync": {"absent_held": 3, "copies": 40}}]}
+
+
+def _token_run(*argv: str) -> argparse.Namespace:
+    """The arguments of a `loom knowledge source list` run at `_WORK` given `argv`, once
+    `connect` resolved its token."""
+    listing = ["knowledge", "source", "list", "--namespace", "docs", "--server-url", _WORK]
+    args = server_parser().parse_args([*listing, *argv])
+    _client.connect(args)
+    return args
+
+
+def _accept_and_record(args: argparse.Namespace) -> tuple[str, str]:
+    """The command that accepts a held retirement, a command of this package, and the
+    `loom call` that records results, a command of the SDK, as a run with `args` prints
+    them."""
+    (held,) = knowledge_source._held_lines(args, _HELD)
+    record = knowledge_source._record_results(args).split("with: ")[1].split(" (source_uri")[0]
+    return held.split("accept the loss: ")[1], record
+
+
+def test_a_command_printed_by_a_run_given_a_token_names_the_org_it_signs_for(home: Path) -> None:
+    """Fails when a command printed by a run given `--token` and no `--org` leaves out
+    the org that token signs for: run as printed, it acts in the org of whatever token
+    its shell resolves. Fails too when the line holds the token, or a printed
+    `loom login` names the org."""
+    saved = jwt({"sub": "dana", "org": "dev"})
+    (home / ".loom" / "token").write_text(saved + "\n")
+    args = _token_run("--token", _ACME)
+    accept, record = _accept_and_record(args)
+    assert shlex.split(accept)[-4:] == ["--server-url", _WORK, "--org", "acme"]
+    assert knowledge_source._principal(parsed(accept)) == (saved, "acme")
+    assert session_of(record) == ("acme", _WORK, None)
+    login = _client.not_signed_in(args)
+    assert session_of(login.split("`")[1]) == (None, _WORK, None)
+    for line in (accept, record, login):
+        assert "--token" not in line and _ACME not in line
+
+
+@pytest.mark.parametrize(
+    ("argv", "env", "org"),
+    [
+        ([], {"LOOM_API_KEY": _ACME}, None),
+        (["--token", "t"], {}, None),
+        (["--token", _ACME, "--org", "other"], {}, "other"),
+    ],
+    ids=["a token of the environment", "a token that names no org", "an org beside the token"],
+)
+def test_a_printed_command_names_no_org_but_the_one_its_run_was_given(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    argv: list[str],
+    env: dict[str, str],
+    org: str | None,
+) -> None:
+    """Fails when a printed command names an org for a run whose token came from the
+    environment, which the next command in the same shell reads again, or for a
+    `--token` that names none, or names another org than the `--org` given beside the
+    token."""
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    accept, record = _accept_and_record(_token_run(*argv))
+    assert (parsed(accept).org or None, session_of(record)[0]) == (org, org)
 
 
 def test_a_sign_in_hint_names_the_server_the_run_was_given() -> None:

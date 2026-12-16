@@ -84,6 +84,23 @@ that user id. A row is filed under the `user_id` its capture named, as an eviden
 under its author: a capture that named no user (`-`) is reached by the erasure of its
 namespace.
 
+A link or kind suggestion (`loom.memory_suggestions`) is a model's proposal about a row a
+coding capture wrote: that it is a requirement, hypothesis, experiment or decision, or that
+it links to another row. It holds the model's reason and a quote, and once decided the
+decider and their note. A pending suggestion expires 14 days after it was made and is
+stored 7 days past that; a decided one is stored 30 days past its decision, which blanks
+the reason and the quote. A rejection also writes a row to
+`loom.memory_suggestion_rejections`, so the pair is not suggested again: the suggestion's
+fingerprint (a hash of the org and namespace with the two keys and the relation, or with
+the key and the kind) and the user and session ids of its ends, no text, with no TTL. The
+jobs that make suggestions (`loom.memory_suggestion_jobs`) hold row ids, line tags and the
+capture's principals, and expire 3 days after they were queued. An erasure deletes all three
+(`link_suggestions.delete`): a `namespace` erasure the namespace's rows; a `session`
+erasure the session's jobs and rejections and every suggestion one of whose versions names
+the session; a `user_id` erasure the jobs of the user's captures, the rejections naming a
+row of the user, and every suggestion naming a row of the user at either end or decided or
+captured by the user under any of their spellings, all its versions included.
+
 The server stores no chat with the assistant and caches no answer: a question carries its
 earlier turns, and they are discarded when the request ends. The dashboard keeps a person's
 chats in that person's browser for 30 days from last use. An answer saved there is what
@@ -214,14 +231,15 @@ refused, in the server's words. It is not offered when more than 1,000 rows matc
 
 All off by default (0 = keep forever).
 
-| Where                        | Set by                                                                                                     | Effect                                                                                                                                                                           |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A memory type in a namespace | `retention_days` on a `tag_registry` entry of `namespace.register`                                         | A row `memory.set` writes with no live expiry, `ttl_seconds` or `clear_expiry` gets `expires_at = now + N days`; a restated `read_only` row gets none.                           |
-| Sensitive rows               | `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS`, `LOOM_MEMORY_SENSITIVE_ON_EXPIRE` (default `anonymize`)            | New `medium` / `high` sensitivity rows get an expiry; a shorter caller expiry wins.                                                                                              |
-| A run's own writes           | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` (`keep`, `demote`, `expire`), `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7) | What `run.complete` does to the run's rows when the call does not say. Pinned, verified, promoted, locked, episodic and reflection rows are always kept.                         |
-| A whole namespace            | `retention_days`, `warm_days` on `namespace.register`                                                      | A table TTL (and warm-tier move) for that namespace's rows.                                                                                                                      |
-| The deployment               | `LOOM_RETENTION_<TABLE>_DAYS`, `LOOM_TIERING_<TABLE>_WARM_DAYS`                                            | A table TTL (and warm-tier move) on `audit_log`, `agent_events`, `memory` with its `memory_versions`, `memory_embeddings`, `conversations`, `chunks`, `documents`.               |
-| The usage ledger             | `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` (0, or at least 31)                                              | One table TTL on `memory_usage_events` for every namespace, which drops whole parts of its monthly partitions: a row stays up to about N + 32 days ([below](#the-usage-ledger)). |
+| Where                        | Set by                                                                                                     | Effect                                                                                                                                                                                                                                                     |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A memory type in a namespace | `retention_days` on a `tag_registry` entry of `namespace.register`                                         | A row `memory.set` writes with no live expiry, `ttl_seconds` or `clear_expiry` gets `expires_at = now + N days`; a restated `read_only` row gets none.                                                                                                     |
+| Sensitive rows               | `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS`, `LOOM_MEMORY_SENSITIVE_ON_EXPIRE` (default `anonymize`)            | New `medium` / `high` sensitivity rows get an expiry; a shorter caller expiry wins.                                                                                                                                                                        |
+| A run's own writes           | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` (`keep`, `demote`, `expire`), `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7) | What `run.complete` does to the run's rows when the call does not say. Pinned, verified, promoted, locked, episodic and reflection rows are always kept.                                                                                                   |
+| A document source            | `knowledge.source.set_retention` (namespace admin)                                                         | Each document past N days after its item's own time (a meeting's start, a file's last change) is removed by the next governance pass and deleted for good within 24 hours, with the decisions mined only from it; no restore ([below](#source-retention)). |
+| A whole namespace            | `retention_days`, `warm_days` on `namespace.register`                                                      | A table TTL (and warm-tier move) for that namespace's rows.                                                                                                                                                                                                |
+| The deployment               | `LOOM_RETENTION_<TABLE>_DAYS`, `LOOM_TIERING_<TABLE>_WARM_DAYS`                                            | A table TTL (and warm-tier move) on `audit_log`, `agent_events`, `memory` with its `memory_versions`, `memory_embeddings`, `conversations`, `chunks`, `documents`.                                                                                         |
+| The usage ledger             | `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` (0, or at least 31)                                              | One table TTL on `memory_usage_events` for every namespace, which drops whole parts of its monthly partitions: a row stays up to about N + 32 days ([below](#the-usage-ledger)).                                                                           |
 
 Under the Postgres authority neither of the last two rows puts a retention TTL on
 `memory`, `memory_versions`, `memory_embeddings` or `documents`: it would delete
@@ -231,6 +249,19 @@ ClickHouse's copy of rows Postgres still serves, so the boot refuses
 ([storage authority](../../architecture/storage-authority.md)). A namespace's
 `retention_days` leaves `chunks` too, so a document that stays keeps the chunks search
 finds it by; `LOOM_RETENTION_CHUNKS_DAYS` still applies.
+
+#### Source retention
+
+A source's retention is a third layer below namespace and org retention, set per source
+by a namespace admin and counted from each item's own time rather than from when Loom
+stored the copy. It is no table TTL: the governance pass removes each document past it
+as a privacy removal, the purge worker deletes it for good within 24 hours, and Recently
+deleted offers no restore. A change that deletes stored documents is previewed, confirmed
+with the source's name and waits one hour, during which a namespace admin cancels it. A
+document under a legal hold is deferred until the hold is released. Under the Postgres
+authority, where document TTLs are refused, it is how a source's documents are bounded
+([source governance](../../architecture/source-governance.md),
+[document sources](../knowledge.md#retention-of-a-source)).
 
 Namespace `retention_days` never expires `audit_log` rows. Only
 `LOOM_RETENTION_AUDIT_LOG_DAYS` sets their deletion window; its default of 0 keeps them
@@ -468,11 +499,11 @@ deletes the cached `memory.ask` answers and precedents that quoted them too.
 ### One session
 
 A `session` erasure removes one session's raw turns from one namespace: its conversation
-turns, its thread rows and turn embeddings, its evidence rows, its queued extraction and the
-user corrections read from it. The memories extracted from the session stay and keep
-answering; erase them by key, user or namespace. Session search's word statistics hold
-hashed terms and turn counts, no words, and a session erasure does not reduce them. The
-session id is never `-`, which means no session.
+turns, its thread rows and turn embeddings, its evidence rows, its queued extraction, the
+user corrections read from it and the link and kind suggestions made from it. The memories
+extracted from the session stay and keep answering; erase them by key, user or namespace.
+Session search's word statistics hold hashed terms and turn counts, no words, and a session
+erasure does not reduce them. The session id is never `-`, which means no session.
 
 While a session erasure is unfinished (a failed one until the recovery worker ends it),
 memory intake holds back the late writes of that session only: other sessions of the
@@ -995,11 +1026,66 @@ A new table that can hold memory content needs a saga step and a census entry (o
 `server/erasure/app/saga.py` (`run_saga`), the backends `server/erasure/app/backends.py`,
 the worker `server/erasure/workers/recovery.py`.
 
+## Checking whether a document was deleted
+
+Every document deleted for privacy, by its source's retention, after deletion at its
+store, by an exclusion rule, a Slack channel change, the opt-out reaction or an erasure,
+leaves one `knowledge.document.removed` audit row, and its purge a
+`knowledge.document.purged` row. A removal a legal hold defers leaves
+`knowledge.document.deferred` instead. Each names the document by the sha256 of its
+address (`address_sha256`), with the cause and the pass id, and the first and last add
+the item type, the item time (a meeting's start) and the source's name. No row holds a
+title, an address or an upstream id, so the trail outlives the document without keeping
+what was removed.
+
+`audit.list` with `document` answers the rows about one document: a namespace admin names
+the namespace and gives the document's address, or a Google Drive or Slack link to it.
+The server matches each form the value can take (as typed, without its query, a Docs or
+Drive link's `/edit` and `/view` forms, a Slack permalink's thread and channel day in
+each workspace the namespace's Slack sources read) against the rows' address hashes, and
+against the clear addresses of person deletes, moves, restores and source retirements. A
+delete by a person, a move, an exclusion from a source and its letting back in, a restore,
+the delete a released hold lets run and an erasure that waited for a hold are found the
+same way. The answer's `document_sha256s` names the hashes the rows were matched on (null
+on a read without `document`), so a client tells which list of an exclusion row names the
+document: one call may exclude one document and let another back in. **Check a document**
+in the dashboard's audit log and the SDK's `loom audit document` print the newest of them
+as one sentence, then each row, newest first. A sentence about a restorable delete ends
+with the day its 89-day restore window closes ("restorable until 2027-03-02"), or "no
+longer restorable" once it has:
+
+```text
+$ loom audit document https://drive.google.com/file/d/1AbC/view?usp=sharing --namespace legal
+Deleted for good by the source's retention on 2026-12-03 14:12 UTC, pass p_9f2c41d07a3e.
+  2026-12-03 14:12 UTC · Purged · worker:knowledge-document-purge · retention passed · document · 2026-11-04 15:00 UTC
+  2026-12-02 02:00 UTC · Deleted for good · worker:knowledge-source-sync · retention passed · document · 2026-11-04 15:00 UTC
+```
+
+The command exits 0 when it found a row, 1 when it found none ("No deletion recorded for
+this document."), and 2 on an empty value or when the server refused the call. A server a
+release behind ignores the field, names it in `ignored_args` and answers every row: the
+Python and TypeScript SDKs raise `NotAppliedError` on that page, and both clients say
+"This server can't check documents yet." and print no sentence.
+
+A Zoom link cannot be matched. A recording source stores a transcript at its meeting
+instance's API address, which no share or join link holds, and the log keeps no meeting
+id. A recording source's transcripts are checked by meeting day instead: `audit.list` with
+`document_source` and `document_day` (a UTC day, YYYY-MM-DD) answers the rows of each
+transcript of that source whose meeting started that day and that was removed or
+deferred, at most 100 transcripts, with their purge and release rows. The clients print
+one sentence per transcript, headed by its meeting time
+(`loom audit document --source board-calls --day 2026-11-04 --namespace legal`, or
+**Meeting date** in the dashboard's dialog). A transcript excluded with a restorable copy
+leaves no removal row; Source details lists it under **Excluded** with its title.
+
 ## Legal holds
 
 A legal hold keeps a namespace's documents from being deleted or moved while a matter is
 open. It names a source, whose documents it covers by their `source:<name>` tag, or single
-documents by address. While a hold covers a document, `knowledge.delete`,
+documents by address. A document target, an `if_removed` one and a removed one may also be
+a Google Drive or Slack link to a stored document: the hold stores and answers the
+document's address, and a link that names no live document, nor one deleted within the
+89-day restore window, is refused as `unknown_document`. While a hold covers a document, `knowledge.delete`,
 `knowledge.bulk_delete`, `knowledge.move` and `knowledge.source.exclude` answer 423
 `LEGAL_HOLD`, and so does a write that would drop its `source:<name>` tag. The document
 stays searchable. How it is built, and why a hold refuses a table TTL:
@@ -1008,20 +1094,19 @@ stays searchable. How it is built, and why a hold refuses a table TTL:
 use: `place` refuses them, but nothing stops them being set after a hold is placed, and
 their table TTL would delete documents the hold keeps.
 
-This release reads, changes and releases holds, and answers a placement's dry run with the
-coverage it would have. Placing one answers 409 `PRECONDITION_FAILED`, `detail.reason`
-`holds_not_in_release`; `knowledge.legal_hold.list` says so in `placement`
-(`not_in_release`). Once a release places holds, `place` answers 503 `OVERLOADED`,
-`detail.reason` `holds_not_ready`, until every server runs it, and `placement` reads
-`rolling_out`.
+A namespace admin places a hold once every server runs a release whose deletions and
+erasures all skip held documents. Until then `place` answers 503 `OVERLOADED`,
+`detail.reason` `holds_not_ready`, and `knowledge.legal_hold.list` reads `placement`
+`rolling_out`; a server of a release that cannot place holds answers 409
+`PRECONDITION_FAILED`, `detail.reason` `holds_not_in_release`, and `not_in_release`.
 
-| Op                             | Does                                                                                                                                                                    |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `knowledge.legal_hold.place`   | Place a hold with a `reason` (the matter) and `targets`. `dry_run` answers its coverage and writes nothing.                                                             |
-| `knowledge.legal_hold.update`  | Add or remove targets, or rewrite the matter. `dry_run` answers what the change lets run (`would_run`).                                                                 |
-| `knowledge.legal_hold.release` | End the hold. `dry_run` answers `would_run`; a second release answers `released: false`.                                                                                |
-| `knowledge.legal_hold.list`    | The namespace's holds with their coverage, `include_released` for the released ones; `namespaces: ["*"]` for every namespace (an org admin).                            |
-| `knowledge.legal_hold.get`     | One hold by `hold_id` (`H-7`); `documents: true` pages the documents it covers, `waiting_only` those whose deletion waits, `if_removed` those removing targets lets go. |
+| Op                             | Does                                                                                                                                                                               |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `knowledge.legal_hold.place`   | Place a hold with a `reason` (the matter) and `targets`. `dry_run` answers its coverage and writes nothing.                                                                        |
+| `knowledge.legal_hold.update`  | Add or remove targets, or rewrite the matter. `dry_run` answers what the change lets run (`would_run`).                                                                            |
+| `knowledge.legal_hold.release` | End the hold. `dry_run` answers `would_run`; a second release answers `released: false`.                                                                                           |
+| `knowledge.legal_hold.list`    | The namespace's holds with their coverage, `include_released` for the released ones; `namespaces: ["*"]` for every namespace (an org admin).                                       |
+| `knowledge.legal_hold.get`     | One hold by `hold_id` (`H-7`); `documents: true` pages the documents it covers, `waiting_only` those whose deletion or erasure waits, `if_removed` those removing targets lets go. |
 
 Every op needs the admin role on the hold's namespace. A hold's id is `H-<number>`, and
 numbers restart in each namespace, so a hold is addressed by its namespace and id.
@@ -1075,6 +1160,28 @@ loom holds show H-7 --namespace legal --documents
 loom holds show H-7 --namespace legal --waiting
 loom holds release H-7 --namespace legal --dry-run
 ```
+
+**Erasures.** An erasure, of a namespace or of a user, skips every document a hold
+covers and completes; its census leaves out what the holds keep. `erasure.status` and
+`erasure.list` answer a namespace admin `held_skipped`, the documents it skipped, and
+`waiting_on_holds`, per hold the documents not erased yet (`hold_id: null` once their
+hold is released and the release leg has not erased them yet); `holds_partial: true` says
+the scope reaches namespaces whose holds the caller may not read, and that both count only
+the others. A hold's `waiting_erasures`, and a document's `waiting_erasure` in `get`, name
+the erasures waiting on it; a release's `would_run.erasures` names those it lets finish.
+Once no hold keeps a document, the `knowledge_source_governance` worker runs the rest of
+its erasure for it within 15 minutes, and the erasure's `waiting_on_holds` empties. While
+a hold may still be skipped by an older server during an upgrade, an `erasure.request`
+whose scope holds a held document answers 503 `OVERLOADED`; a hold Loom cannot read
+answers 503 `HOLDS_UNREADABLE`, with nothing recorded. An original no document names stays
+in a held namespace through the erasure, and leaves with the first original-blob GC after
+the last hold is released ([erasures and legal holds](../../architecture/legal-holds.md#erasures-and-legal-holds)).
+
+**Removing a namespace.** A namespace with an active hold is not removed:
+`namespace.delete`, `collection.delete` and `code.repo.remove` answer 423 `LEGAL_HOLD`
+naming the holds. A hold placed while `code.repo.remove` runs keeps the namespace and its
+held documents (`namespace_under_legal_hold: true`); `tracker.source.remove` retires the
+other namespaces and names the held ones in `namespaces_under_legal_hold`.
 
 A hold outlives its namespace's erasure; see
 [erasure and a hold](../../architecture/legal-holds.md#erasure-and-a-hold).

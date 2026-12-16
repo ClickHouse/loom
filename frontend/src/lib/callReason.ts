@@ -125,6 +125,8 @@ export const PAGE_OP_MIN_ROLE = {
   // The memory drawer's Confirm and Withdraw my confirmation: which of them the caller may
   // take on a decision is the server's answer (`review_actions`).
   "decision.review": "viewer",
+  // The Review queue's Meetings and chat tab: its count and its list.
+  "decision.review_queue": "viewer",
   "inbox.principals": "admin",
   // The Skills page: its list and a skill's own page read on open, and Check a folder
   // stays in view with its reason.

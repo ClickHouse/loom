@@ -203,6 +203,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             # polled by clients; the dashboard shows deployment health on its own pages
             "ops.incidents",
             "run.retract_credit",
+            # a person types loom: work close in a coding agent, whose plugin sends it
+            "session.brief_close",
             # billing reads each cell's month; a person reads one org's spend on the cost page
             "usage.month",
         ),
@@ -246,6 +248,13 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     {
         "decision.pr_block": (
             "a PR description is edited on the forge; the CLI and plugins render the block"
+        ),
+    },
+    # ---- a module's document, drafted from the code index
+    {
+        "code.draft_doc": (
+            "an agent or `loom docs from-code` drafts a module's document from the code "
+            "index; a person reviews and publishes the draft in the Library"
         ),
     },
     # ---- a repository's instruction files, read from a checkout

@@ -221,6 +221,39 @@ LANES: tuple[Lane, ...] = (
         "expands to every action, whatever `only` or `except` keep",
     ),
     Lane("prisma/", "prisma", "models, relations, an enum and attributes of the vendored schema"),
+    Lane(
+        "scala/",
+        "scala",
+        "a billing module: a case class with a companion object, a trait with an abstract "
+        "member, an enum, an opaque type, a class with a secondary constructor, a package "
+        "object, a top-level extension, calls bound within the file and across it (a Java "
+        "class's too), an import resolved to a Java file through the Java root beside the "
+        "Scala one, a test suite and a script's top-level calls bound from the file",
+        limits="an import resolves under the file's source root, the JVM roots beside it and, "
+        "from a test source set, the main roots, so a script outside every source root and a "
+        "class of another sbt subproject resolve to no file; an import of a Scala 3 top-level "
+        "definition names a file only when the file is named after it, or for a lower-case "
+        "name its package's package.scala; a class, trait or type alias a package object "
+        "declares, imported by name, resolves to no file, and so does a lower-case name when "
+        "a directory named by its package's last segment and the name (acme/model/) holds "
+        "files anywhere in the repository; a type name binds only to a type in a file it can "
+        "come from: its import's file, or a file of the own package or of a repository "
+        "package a wildcard imports; a wildcard whose directory declares none of the file's "
+        "type names and whose object file or package.scala does not resolve, a library's "
+        "included, leaves every type name the file neither declares nor imports with no edge, "
+        "its own package's included; a type name of both a wildcard's package and a package "
+        "in force, of two packages in force, or of two packages the file imports with "
+        "wildcards, has no edge, since imports and packaging blocks are read file-wide, and "
+        "so has one that a file other than a Python, TypeScript or JavaScript one in a "
+        "directory outside the file's source roots named like one of those packages also "
+        "declares (another sbt subproject's copy); a file with code both inside and outside "
+        "packaging blocks leaves every type name it neither declares nor imports with no "
+        "edge; a type of package scala or java.lang has no edge; a file whose tree has a "
+        "syntax error binds a type name only to a type it declares; a method call binds by "
+        "its own name; a Scala 3 top-level definition is a member of its file, not of the "
+        "JVM compiler tier's synthetic object",
+        manifests=((".java", frozenset({"java"})),),
+    ),
     Lane("proto/", "proto", "a package, an import, messages, an enum, a service and its RPCs"),
     Lane(
         "thrift/",
@@ -667,7 +700,7 @@ def _summarize() -> dict[str, Any]:
         if pf.lang in LANE_UNIT_LANGS:
             # The reference sites over the lane's table, as `ingest._lane_site_edges`
             lane = lane_module(pf.lang)
-            es = [*es, *bind_lane_sites(pf, lane, lane.reference_sites(pf), gated)]
+            es = [*es, *bind_lane_sites(pf, lane, lane.reference_sites(pf), gated, present_all)]
         if pf.lang in ("tla", "tla_config", "flatbuffers", "cmake", "doc"):
             # In-file edges plus the references bound
             # through the corpus's own name table, as `ingest._simple_lane_edges`

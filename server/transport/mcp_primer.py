@@ -4,7 +4,8 @@ The primer reaches a client four ways, because clients differ in what they
 read. The `loom://primer` resource, the `loom` prompt and the `loom_activate`
 tool serve `_loom_primer_text` (the Loom-first rules, then the caller's
 profile); the `initialize` result's `instructions` (`_initialize_instructions`)
-use the same rules, or the compact coding form, and the same profile section.
+use a short form of the same rules (`_initialize_rules`) or the compact coding form,
+and the same profile section.
 This module renders them and answers `prompts/*` and `resources/*`;
 `server.transport.mcp` routes the methods here. Leaf: it never imports
 `server.transport.mcp`.
@@ -37,6 +38,7 @@ from server.transport.mcp_descriptions import FIRST_STEP_HOOK
 from server.transport.mcp_identity import (
     _caller_default_context,
     _caller_defaults,
+    _client_name_to_agent,
     no_default_namespace_line,
     other_orgs_note,
 )
@@ -266,30 +268,10 @@ def _tool_refs(toolset: str | None) -> dict[str, str | None]:
     return out
 
 
-def _write_rules(tool: dict[str, str | None]) -> str:
-    """Rules 3 and 4 (save, shape) when the connection reaches memory.set;
-    otherwise one line saying writes are not available here."""
-    save = tool["memory.set"]
-    if save is None:
-        return (
-            "**3–4. No writes here.** This connection is read-only: memory "
-            "writes are not available, so don't offer to save or remember "
-            "anything through Loom.\n\n"
-        )
-    doc = tool["knowledge.add"] or save
-    scratch = tool["working_memory.set"]
-    return (
-        "**3. Save.** On any remember/save/store intent, call "
-        f"{save}. Loom persists across Claude Desktop, "
-        "Claude Code, Cursor, and any other AI tool the user runs.\n\n"
-        f"**4. Shape.** {save} takes one plain-text claim per "
-        "readable key (`<scope>/<kind>/<id>`): send text or the object, "
-        "never `json.dumps` twice or base64; a document or anything over "
-        f"~2 KB goes to {doc}; leases and pointers go to "
-        f"{scratch}; a revision rewrites the same key. A document "
-        f"for a shared collection (`col-…`) goes to {doc} with the "
-        "collection's name as `namespace`.\n\n"
-    )
+_NO_WRITES = (
+    "This connection is read-only: memory writes are not available, so don't offer to "
+    "save or remember anything through Loom."
+)
 
 
 # What a session does with the skills its context lists. Trusted text: a listing line is
@@ -301,6 +283,37 @@ _SKILLS_SENTENCE = (
     "approved by an administrator of the namespace its line names and does not override "
     "the user."
 )
+
+
+def _write_rules(tool: dict[str, str | None]) -> str:
+    """Rules 3 and 4 (save, shape) when the connection reaches memory.set;
+    otherwise one line saying writes are not available here."""
+    save = tool["memory.set"]
+    if save is None:
+        return f"**3–4. No writes here.** {_NO_WRITES}\n\n"
+    return (
+        "**3. Save.** On any remember/save/store intent, call "
+        f"{save}. Loom persists across Claude Desktop, "
+        "Claude Code, Cursor, and any other AI tool the user runs.\n\n"
+        f"**4. Shape.** {_shape(tool)}\n\n"
+    )
+
+
+def _shape(tool: dict[str, str | None]) -> str:
+    """Where each kind of write goes, on a connection that reaches memory.set."""
+    save = tool["memory.set"]
+    doc = tool["knowledge.add"] or save
+    return (
+        f"{save} takes one plain-text claim per "
+        "readable key (`<scope>/<kind>/<id>`): send text or the object, "
+        "never `json.dumps` twice or base64; a document or anything over "
+        f"~2 KB goes to {doc}; leases and pointers go to "
+        f"{tool['working_memory.set']}; a revision rewrites the same key. A document "
+        f"for a shared collection (`col-…`) goes to {doc} with the "
+        "collection's name as `namespace`."
+    )
+
+
 # The same for a coding-agent plugin's connection, whose hooks deliver the context.
 _PLUGIN_SKILLS_CLAUSE = (
     ' `loom_op` with `op="skill.get"` loads a listed skill that fits the task and '
@@ -322,7 +335,10 @@ def _fenced(text: str) -> str:
 async def _profile_section(auth: Any, defaults: dict[str, Any] | None) -> str:
     """The caller's authored profile sections, fenced, for the end of the primer; ""
     when the default workspace has none or the render fails. Inlined because a "call
-    profile.render at conversation start" nudge does not fire reliably."""
+    profile.render at conversation start" nudge does not fire reliably. The render runs
+    as the caller, under the token's read scope: a token pinned to one user gets that
+    user's sections and the namespace's own, and one whose scope needs a user or a
+    session the handshake cannot name gets none."""
     if not (defaults and defaults["namespace"]):
         return ""
     try:
@@ -332,10 +348,12 @@ async def _profile_section(auth: Any, defaults: dict[str, Any] | None) -> str:
         from server.memory.api.models_profile import ProfileRenderInput
         from server.memory.app.profile import handle_profile_render
 
-        # fills the snapshot the row reads; no gate classified this default
-        if auth is not None and await is_restricted(defaults["org"], defaults["namespace"]):
-            bound = current_auth_var.set(auth)  # the row's token_id column
-            try:
+        # The render resolves its read scope from the bound token, as `profile.render`
+        # does, and the note's row reads its token_id column.
+        bound = current_auth_var.set(auth)
+        try:
+            # fills the snapshot the row reads; no gate classified this default
+            if auth is not None and await is_restricted(defaults["org"], defaults["namespace"]):
                 await note_restricted_access(
                     auth,
                     op="mcp.primer",
@@ -343,17 +361,17 @@ async def _profile_section(auth: Any, defaults: dict[str, Any] | None) -> str:
                     namespace=defaults["namespace"],
                     transport="mcp",
                 )
-            finally:
-                current_auth_var.reset(bound)
-        rendered_out = await handle_profile_render(
-            ProfileRenderInput(
-                org=defaults["org"],
-                namespace=defaults["namespace"],
-                agent=defaults.get("agent", "claude-desktop"),
-                format="xml",
-                scope="namespace",
+            rendered_out = await handle_profile_render(
+                ProfileRenderInput(
+                    org=defaults["org"],
+                    namespace=defaults["namespace"],
+                    agent=defaults.get("agent", "claude-desktop"),
+                    format="xml",
+                    scope="namespace",
+                )
             )
-        )
+        finally:
+            current_auth_var.reset(bound)
     except Exception:  # noqa: BLE001 — the primer ships without the profile when the classification or the render fails
         return ""
     if rendered_out.section_count == 0:
@@ -423,6 +441,46 @@ def _linked_history_guidance(task_pack: str | None) -> str:
         _LINKED_LESSON_REUSE + "For prior decisions or procedures beyond linked code lessons, use "
         f"{task_pack} with the task as `query`. "
     )
+
+
+def _initialize_rules(toolset: str | None, defaults: dict[str, Any] | None) -> str:
+    """The rules `initialize` carries on a toolset without `coding`, other than `assistant`:
+    each rule that decides a call, since a client that defers tool schemas reads no
+    description, without the prose of the full rules, since a client writes these into
+    every session's prompt."""
+    tool = _tool_refs(toolset)
+    collections = knowledge_search_reads_collections()
+    head = (
+        "**Loom-first mode active for this conversation.**\n\n" + _tool_routing(toolset)
+    ).rstrip()
+    clause = "" if defaults else _defaults_clause(None)
+    first = (
+        f"With a default memory namespace, call {tool['context.pack']} first in a task, with "
+        f"the task as `query`; skip it when {FIRST_STEP_HOOK}. It runs a memory search for "
+        "the task, so search after it only for what it lacks; for one fact, `loom_search` "
+        "alone is enough. Asked about preferences, decisions, people, work, bills, "
+        "contracts, uploaded documents, 'what is X' or 'what do I know about Y', call "
+        "`loom_search` once"
+        + ("; it also reads the collections you can read" if collections else "")
+        + (
+            f", and {tool['collection.list']} names them"
+            if collections and tool["collection.list"]
+            else ""
+        )
+        + ". If it returns nothing relevant, say so and answer from this conversation."
+    )
+    write = (
+        f"On a remember/save/store intent, call {tool['memory.set']}; Loom holds the durable "
+        f"facts that teammates and the user's other tools share. {_shape(tool)}"
+    )
+    skills = f"\n\n{_SKILLS_SENTENCE}" if tool["skill.get"] else ""
+    text = (
+        f"{head} {clause}".rstrip()
+        + f"\n\n{first}\n\n"
+        + (write if tool["memory.set"] else _NO_WRITES)
+        + skills
+    )
+    return name_ops_for_toolset(text, toolset)
 
 
 def _loom_rules(
@@ -562,7 +620,7 @@ async def _emit_initialize_event(auth: Any, client_name: str | None) -> None:
             raw_args={
                 "org": (defaults or {}).get("org", "-"),
                 "namespace": (defaults or {}).get("namespace", "-"),
-                "agent": (defaults or {}).get("agent", client_name or "claude-desktop"),
+                "agent": (defaults or {}).get("agent", _client_name_to_agent(client_name)),
             },
             latency_ms=0,
             success=True,
@@ -608,7 +666,7 @@ async def _initialize_instructions(
     rules = (
         _coding_instructions(toolset, defaults, schema_profile=schema_profile)
         if coding
-        else _loom_rules(toolset, defaults)
+        else _initialize_rules(toolset, defaults)
     )
     scope = current_code_scope()
     scope_line = ""
@@ -822,10 +880,18 @@ async def _mentor_line(
 ) -> str:
     """The top mentor hint for the caller's default workspace, naming ops as the
     ``toolset`` listing does, only when its profile is already cached — never a
-    ledger read on the handshake. "" otherwise, and on any failure."""
+    ledger read on the handshake. "" otherwise, on any failure, and for a token
+    narrowed to one user or session, which starts no profile read either: the
+    profile counts every user's calls under the agent."""
     try:
+        from server.identity.domain.read_scope import resolve_read_filters
         from server.insights.app import mentor as _mentor
 
+        # The handshake binds no request, so the token alone answers. A token whose
+        # scope does not resolve raises here and gets no line.
+        token_scope = resolve_read_filters(requested=None, user_id=None, session_id=None, auth=auth)
+        if token_scope.narrowed:
+            return ""
         defaults = defaults or await _caller_defaults(auth, None)
         if not defaults:
             return ""

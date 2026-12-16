@@ -18,6 +18,7 @@ from server.core.past_time import Coverage
 from server.memory.api.models_common import MemoryType, _Identity, without_unscoped_fields
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_identity import IdentityEntry
+from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.domain.code_change import CodeState, compared
@@ -78,9 +79,20 @@ class MemorySearchInput(BaseModel):
     query: str
     # None = every searchable type except the hidden-by-default ones
     # (reflection). "reflection" = only process lessons (what worked / failed
-    # in past runs), which never surface in an unfiltered search.
+    # in past runs), which never surface in an unfiltered search. Requirement,
+    # hypothesis and experiment rows are development knowledge (`kind_state`).
     memory_type: (
-        Literal["semantic", "procedural", "preference", "reflection", "decision"] | None
+        Literal[
+            "semantic",
+            "procedural",
+            "preference",
+            "reflection",
+            "decision",
+            "requirement",
+            "hypothesis",
+            "experiment",
+        ]
+        | None
     ) = None
     # OR-filter on tags (set semantics). Empty = no tag filter. Prefer tags over
     # memory_type for any discrimination finer than the coarse type enum.
@@ -568,7 +580,7 @@ def _omit_schema_default(schema: dict[str, Any]) -> None:
     schema.pop("default", None)
 
 
-class _MemorySearchHit(DecisionTrustOptional):
+class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     @model_serializer(mode="wrap")
     def _omit_unrequested(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # `tags` is on the wire only when the request asked for it: None = not

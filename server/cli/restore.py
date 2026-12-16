@@ -289,6 +289,7 @@ async def reconcile(
         if apply and restored == "postgres":
             await _forget_leases(steps)
             await _copy_source_states(ch, steps)
+            await _reassert_latch(ch, steps)
         return await _reconcile(restored, point, apply=apply, ch=ch, steps=steps)
     finally:
         _print_times(steps)
@@ -322,6 +323,18 @@ async def _source_requests(after: datetime, *, apply: bool, ch: Any, steps: list
         step.rows = await knowledge_reconcile.request_full_listings(after, apply=apply, ch=ch)
     verb = "full listings requested" if apply else "full listings to request"
     print(f"  sources changed since {after.isoformat()}, {verb}: {step.rows}")
+
+
+async def _reassert_latch(ch: Any, steps: list[StepTime]) -> None:
+    """A Postgres restore takes back a knowledge mirror latch set after its point
+    (`server.knowledge.app.latch_boot`)."""
+    from server.knowledge.app import latch_boot
+
+    with _timed(steps, "mirror_latch"):
+        if await latch_boot.reassert_after_restore(ch):
+            print("knowledge mirror latch: set, since ClickHouse holds a live mirror")
+        else:
+            print("knowledge mirror latch: as restored; ClickHouse holds no live mirror")
 
 
 async def _reconcile(

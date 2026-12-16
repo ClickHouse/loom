@@ -368,6 +368,16 @@ P_KEPT: tuple[Kept, ...] = (
         _seq("knowledge.app.legal_holds.admin_held_sets", "legal_holds"),
         _CH_ROWS,
     ),
+    # A begin's reads of the run row its claim guards: `agent_runs` stays in ClickHouse in
+    # both modes, and only the claim is a Postgres row.
+    *_kept(
+        ("run.begin",),
+        [
+            *_seq("tasks.app.run._own_run", "agent_runs"),
+            *_seq("tasks.app.run._target_run", "agent_runs"),
+        ],
+        _CH_ROWS,
+    ),
     # A document's parse record and open marks, read under its source's claim.
     *_kept(
         ("knowledge.add", "knowledge.delete", "knowledge.restore"),
@@ -477,8 +487,7 @@ P_KEPT: tuple[Kept, ...] = (
         _BARRIER,
         sent_by="raced",
     ),
-    # The census, the refusal capture and the steps of a user erasure, the user's run
-    # claims, a KeeperMap table, among the rows it deletes.
+    # The census, the refusal capture and the steps of a user erasure.
     *_kept(
         (_USER_ERASURE,),
         [
@@ -495,7 +504,6 @@ P_KEPT: tuple[Kept, ...] = (
                     "memory_user_corrections",
                 )
             ],
-            "keeper:agent_run_claims",
             *_seq(
                 "core.vectors.index.state.fill_wait_seconds",
                 "chunk_vector_state",
@@ -581,6 +589,7 @@ P_KEPT: tuple[Kept, ...] = (
                 "erasure.store.steps_living_documents._delete_user_links", "document_link_targets"
             ),
             *_seq("erasure.store.steps_memory._delete_user_spend", "agent_spend_hourly"),
+            *_seq("erasure.store.steps_memory._delete_suggestion_versions", "memory_suggestions"),
             *_seq(
                 "erasure.store.steps_memory.user_namespaces",
                 "memory",

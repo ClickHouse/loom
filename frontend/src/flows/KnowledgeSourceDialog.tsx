@@ -66,7 +66,10 @@ import {
   normalisedName,
   NOTHING_CHANGED,
   probeCount,
+  RECORDING_LINKS_NOT_APPLIED,
+  RETENTION_NOT_APPLIED,
   retiredMessage,
+  retireRetentionLines,
   sharedOnlyKind,
   slackFormChange,
   slackRefusalLines,
@@ -83,6 +86,7 @@ import {
   type KnowledgeSourceChannel,
   type KnowledgeSourceCheckResult,
   type KnowledgeSourceProbe,
+  type PendingChange,
   type PlaceNoun,
   type SourceForm,
   type WorkerKind,
@@ -152,6 +156,7 @@ function ProbeResult({
           ))}
         </ul>
       )}
+      {!connected && missingScopeLine(probe) && <p className="text-xs text-text-muted">{missingScopeLine(probe)}</p>}
       {children}
     </div>
   );
@@ -503,6 +508,12 @@ function SourceRegistration({
         const [unsaved] = notApplied(out, ["repo"]);
         if (unsaved) toast(docsText("ui.not_saved_write", { field: unsaved }), "info");
         if (notApplied(out, ["members_notified"]).length) toast(MEMBERS_NOTIFIED_NOT_APPLIED, "info");
+        // A server a release behind adds a recording source without the links it was sent.
+        if (form.kind === "recording" && form.recordingLinks && notApplied(out, ["recording_links"]).length)
+          toast(RECORDING_LINKS_NOT_APPLIED, "info");
+        // A server a release behind adds the source without the retention it was sent: it
+        // keeps every document, and nothing says the retention was saved.
+        if (notApplied(out, ["retention"]).length) toast(RETENTION_NOT_APPLIED, "info");
         onOpenChange(false);
       }
     } catch (e) {
@@ -987,6 +998,8 @@ export function RetireSourceDialog({
   access,
   worker = null,
   documentsOnHold,
+  retentionDays = 0,
+  pendingChanges = [],
   onRetired,
 }: DialogProps & {
   name: string;
@@ -997,6 +1010,10 @@ export function RetireSourceDialog({
   /** Its documents a legal hold preserves, as the list answers a namespace admin; absent
    *  for anyone else. */
   documentsOnHold?: number | null;
+  /** Its retention and the changes that delete its documents once their hour has passed,
+   *  as the list answers them: retiring it without its documents ends both. */
+  retentionDays?: number;
+  pendingChanges?: readonly PendingChange[];
   onRetired: () => void;
 }) {
   const [typed, setTyped] = useState("");
@@ -1079,6 +1096,13 @@ export function RetireSourceDialog({
         />
       )}
       {retireDocuments && decisions && <p className="text-sm text-text-muted">{decisions}</p>}
+      {/* The documents stay: the retention that would have deleted them ends with the source. */}
+      {!retireDocuments &&
+        retireRetentionLines(retentionDays, pendingChanges).map((line) => (
+          <p key={line} className="text-sm text-text-muted">
+            {line}
+          </p>
+        ))}
       <TextField
         label={
           <>

@@ -212,6 +212,12 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "INSERT INTO", "{LOCK_TABLE}"): 2,
         ("", "ALTER TABLE", "{LOCK_TABLE}"): 5,
     },
+    # Each process's cell row (`loom.cell_heartbeats`), upserted by its beat and swept by
+    # the workers leader.
+    "server/core/instances.py": {
+        ("", "INSERT INTO", "{CELL_TABLE}"): 1,
+        ("", "DELETE FROM", "{CELL_TABLE}"): 1,
+    },
     "server/core/namespace_write_marks.py": {("", "INSERT INTO", "{KEYS_TABLE}"): 1},
     "server/core/schema/migrate_lease.py": {("", "CREATE TABLE IF NOT EXISTS", "{LOCK_TABLE}"): 1},
     "server/core/schema/pg_migrate.py": {
@@ -275,10 +281,12 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     "server/core/authority_copy.py": {("_forget", "DELETE FROM", "loom.{table}"): 1},
     # Worker metadata erasure binds the scope and iterates a fixed list of worker metadata
-    # tables; the suites step, the Postgres regression-suite tables (`suites.PG_TABLES`).
+    # tables; the suites step, the Postgres regression-suite tables (`suites.PG_TABLES`); a
+    # learnings page deletes by key from one of the two learnings tables.
     "server/erasure/store/steps_pg.py": {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
         ("delete_pg_suites_by_namespace", "DELETE FROM", "{table}"): 1,
+        ("_delete_by_keys", "DELETE FROM", "{table}"): 1,
     },
     # An erasure page's or a decision purge's memories, in a fixed list of memory tables
     # (`FOLLOWERS`).
@@ -300,6 +308,11 @@ GENERIC_SQL_EXCLUSIONS = {
     # The older versions of a hold released scrubbed, by literal (hold number, version).
     "server/knowledge/store/legal_holds.py": {
         ("delete_older_versions", "DELETE FROM", "{TABLE}"): 1
+    },
+    # A namespace erasure's source controls, changes and kept items, over the fixed list of
+    # those three tables.
+    "server/knowledge/store/source_controls.py": {
+        ("delete_namespaces", "DELETE FROM", "{table}"): 1
     },
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).
@@ -380,9 +393,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("copy_snapshot", "INSERT INTO", "{ROWS}"): 1,
         ("forget_snapshot", "DELETE FROM", "{ROWS}"): 1,
     },
-    # The turn maps of revisions no document serves: a retired version's, a failed move's copy.
+    # The turn maps of revisions no document serves: a retired version's, a failed move's
+    # copy; and a new version of a recording's map with its link set or blanked.
     "server/knowledge/store/discussion_turns.py": {
-        ("delete_revisions", "DELETE FROM", "{TABLE}"): 1
+        ("", "INSERT INTO", "{TABLE}"): 1,
+        ("delete_revisions", "DELETE FROM", "{TABLE}"): 1,
     },
     "server/knowledge/store/document_drafts.py": {("delete", "DELETE FROM", "{TABLE}"): 1},
     "server/knowledge/store/gaps.py": {

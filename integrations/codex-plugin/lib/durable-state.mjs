@@ -44,7 +44,8 @@ const isPairs = (v, second) =>
 /** Whether `v` has the session record's shape. Unknown keys are kept and
  *  ignored, so a field a later plugin adds never makes a record unreadable;
  *  `closes` and `main_root` may be absent (an older plugin's record) but not
- *  of another type. */
+ *  of another type. `work` is not checked: a malformed binding reads as none
+ *  (`workOf`), where a failed check would read the whole session off. */
 function isSessionRecord(v) {
   if (!v || typeof v !== "object" || Array.isArray(v) || v.v !== 1) return false;
   const strings = ["session", "lineage", "parent", "client", "transcript", "carried"];

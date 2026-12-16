@@ -297,10 +297,13 @@ class MemoryLinkInput(BaseModel):
     # The edge's object endpoint (a memory key or an entity string).
     to_key: str
     # Relation verb, canonicalized on write (memory/domain/edge_relations.py):
-    # supports, depends_on, caused, contradicts, refines, implements,
-    # validates, supersedes, blocks, fixes, derived_from, related_to. Other
-    # verbs pass through normalized (`from` is its own verb, not derived_from);
-    # an EMPTY relation is stored as related_to and flagged on the output.
+    # supports, refutes, tests, depends_on, caused, influenced, contradicts,
+    # refines, implements, validates, supersedes, blocks, fixes, derived_from,
+    # precedes, related_to.
+    # `refutes` is evidence against to_key and opens no conflict; `contradicts`
+    # opens one. Other verbs pass through normalized (`from` is its own verb,
+    # not derived_from); an EMPTY relation is stored as related_to and flagged
+    # on the output.
     # Direction matters: from_key is the subject ("A supersedes B", "A
     # depends_on B"). Lineage nobody should watch is written as related_to
     # with a label.

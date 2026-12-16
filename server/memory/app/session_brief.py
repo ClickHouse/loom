@@ -3,26 +3,43 @@
 `session.brief_save` reads the stored brief, revises it with the new events
 (one model call per condensed window, or the deterministic builder) or with
 sections the agent wrote, and writes the next revision. The revisions table
-records it through the materialized view on the same INSERT.
+records it through the materialized view on the same INSERT. The model calls
+run unlocked; the head read, the revision check and the insert run under a
+claim per brief, and a head another save wrote meanwhile is rebased onto, so
+two concurrent saves keep both sessions' history.
+`session.brief_close` records a person's close or reopen of a workstream brief
+as a mark beside it, which `session.brief_get` reads.
 """
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import logging
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import HTTPException
 
+from server.auth import machines
+from server.core import leases
 from server.core.ch import get_client
-from server.core.datetimes import ago, naive_utc_now
-from server.core.errors import BackendUnavailableError, caller_text
+from server.core.datetimes import ago, naive_utc_now, naive_utc_now_ms
+from server.core.errors import (
+    BackendUnavailableError,
+    NotFoundError,
+    OverloadedError,
+    caller_text,
+)
 from server.core.naming import named
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.llm import customer
 from server.memory.api.models_session_brief import (
+    SessionBriefCloseInput,
+    SessionBriefCloseOutput,
     SessionBriefDeleteInput,
     SessionBriefDeleteOutput,
     SessionBriefGetInput,
@@ -47,6 +64,11 @@ from server.settings.budgets import llm_max_tokens
 log = logging.getLogger(__name__)
 
 _MAX_SOURCE_SESSIONS = 20
+# The claim's block ends about 5.5 s after its take: this TTL less send_bound_s (about 24.5 s).
+# not a setting: a value under send_bound_s fails every save
+SAVE_CLAIM_TTL_S = 30
+# not a setting: the 10 s wait the OVERLOADED answer and its docs name
+SAVE_CLAIM_WAIT_S = 10
 
 
 def resolve_key(inp: Any) -> str:
@@ -343,82 +365,83 @@ async def _fill_run_summary(
         degradations.partial("session.brief_save", "run_summary_failed", e)
 
 
-async def handle_session_brief_save(inp: SessionBriefSaveInput) -> SessionBriefSaveOutput:
-    from server.memory.app.provenance import writer_actor
+def _save_claim(org: str, namespace: str, stored_key: str) -> AbstractAsyncContextManager[bool]:
+    """The claim a save holds from its head read to its insert. A key has no fencing
+    token, so `settle_writes` keeps it while an unanswered insert may still land: the
+    next holder must not rebase on a head that insert is about to replace."""
+    digest = hashlib.sha256(stored_key.encode()).hexdigest()
+    return leases.holding(
+        f"session.brief/{org}/{namespace}/{digest}",
+        ttl_s=SAVE_CLAIM_TTL_S,
+        wait_s=SAVE_CLAIM_WAIT_S,
+        settle_writes=True,
+    )
 
-    key = resolve_key(inp)
-    if not sb.stored_key_ok(key):
-        raise HTTPException(status_code=422, detail={"code": "BAD_BRIEF_KEY", "message": key})
-    ch = get_client()
-    stored_key = _stored_key(key, request_scope())
-    # An owner prefix built from long ids could store a key get and delete refuse.
-    if not sb.stored_key_ok(stored_key):
-        raise HTTPException(
-            status_code=422,
-            detail={"code": "BAD_BRIEF_KEY", "message": "user_id or session_id is too long"},
-        )
-    # The stored key names its owner, so the row under it is the caller's own.
-    row = await repo.current(ch, inp.org, inp.namespace, stored_key, scope=WHOLE_NAMESPACE)
-    live = row if row and row.get("tombstoned_at") is None else None
-    stored_rev = int(row.get("revision") or 0) if row else 0
-    if inp.if_revision is not None and inp.if_revision != (stored_rev if live else 0):
-        raise _conflict(stored_rev if live else 0, inp.if_revision)
-    prev = sb_render.sections_from_json(live["sections"]) if live else None
 
-    def unchanged(reason: str) -> SessionBriefSaveOutput:
-        return SessionBriefSaveOutput(
-            brief_key=key,
-            revision=stored_rev if live else 0,
-            changed=False,
-            reason=reason,
-            rendered=str(live.get("rendered") or "") if live else "",
-        )
+def _version(row: dict[str, Any] | None) -> int:
+    return int(row["version"]) if row else 0
 
-    if not inp.events and inp.sections is None:
-        return unchanged("nothing-to-save")
-    if await _recording_off(inp):
-        return unchanged("recording_off")
-    if (
-        live
-        and inp.event_cursor
+
+def _already_saved(inp: SessionBriefSaveInput, live: dict[str, Any]) -> bool:
+    """A resend of the events `live`, the brief's newest revision, already holds."""
+    return bool(
+        inp.event_cursor
         and inp.sections is None
         and live.get("event_cursor") == inp.event_cursor
         and live.get("session_id") == inp.session_id
-    ):
-        return unchanged("already-saved")
+    )
 
-    # The brief is written from the session's own events, so the model is given
-    # the operator's extraction policy; one this process cannot read refuses
-    # the save (503), and the client sends the events again.
-    from server.memory.app import extraction_policy
 
-    policy = await extraction_policy.effective(inp.org, inp.namespace) if inp.events else ""
-    if inp.sections is not None:
-        base = prev
-        if inp.events:
-            # The agent's own sections are saved even when no window could be
-            # revised under the policy, as when there is no model to call.
-            try:
-                revised = await _revise_from_events(inp, prev, policy)
-            except BackendUnavailableError:
-                revised = None
-            base = revised.sections if revised is not None else prev
-        rev = _Revision(sections=sb.overlay_sections(base, inp.sections), author="model")
-    else:
-        revised = await _revise_from_events(inp, prev, policy)
-        if revised is None:
-            return unchanged("not-revised")
-        rev = revised
-    # A client's compaction summary is raw text: under a policy none is taken from
-    # this save's events, and the brief keeps the one it held.
-    summaries = [] if policy else inp.events
-    rev.sections = sb_render.keep_client_summary(prev, rev.sections, summaries)
+def _unchanged(key: str, live: dict[str, Any] | None, reason: str) -> SessionBriefSaveOutput:
+    return SessionBriefSaveOutput(
+        brief_key=key,
+        revision=int(live.get("revision") or 0) if live else 0,
+        changed=False,
+        reason=reason,
+        rendered=str(live.get("rendered") or "") if live else "",
+    )
+
+
+def _next_row(
+    inp: SessionBriefSaveInput,
+    key: str,
+    stored_key: str,
+    *,
+    base: dict[str, Any] | None,
+    head: dict[str, Any] | None,
+    rev: _Revision,
+) -> tuple[SessionBriefSaveOutput, dict[str, Any] | None]:
+    """The answer and the row to insert (None: nothing to write) for `rev`, built on
+    the `base` row read before the model calls, against the `head` read under the claim.
+    A head that moved since is rebased onto. A live base whose brief the head read shows
+    deleted, or deleted and created again, refuses, so its content is not revived."""
+    from server.memory.app.provenance import writer_actor
+
+    live = head if head and head.get("tombstoned_at") is None else None
+    live_base = base if base and base.get("tombstoned_at") is None else None
+    head_rev = int(head.get("revision") or 0) if head else 0
+    if inp.if_revision is not None and inp.if_revision != (head_rev if live else 0):
+        raise _conflict(head_rev if live else 0, inp.if_revision)
+    # A save stamps a new `created_at` only on a brief with no live head: another value
+    # is a brief created again after the base's was deleted.
+    if live_base and (not live or live["created_at"] != live_base["created_at"]):
+        raise _conflict(head_rev if live else 0, int(live_base["revision"]))
+    sections = rev.sections
+    if live and _version(head) != _version(base):
+        if _already_saved(inp, live):
+            return _unchanged(key, live, "already-saved"), None
+        sections = sb.rebase_sections(
+            sb_render.sections_from_json(live["sections"]),
+            sb_render.sections_from_json(live_base["sections"]) if live_base else None,
+            rev.sections,
+            files_written=bool(inp.sections and inp.sections.files),
+        )
 
     events_in = len(inp.events)
     events_total = int(live.get("events_total") or 0) + events_in if live else events_in
     source_chars = (int(live.get("source_chars") or 0) if live else 0) + sb.event_chars(inp.events)
     sessions, sid = _source_sessions(live, inp.session_id)
-    revision = stored_rev + 1
+    revision = head_rev + 1
     stamp = naive_utc_now()
     meta = sb_render.RenderMeta(
         brief_key=key,
@@ -434,11 +457,12 @@ async def handle_session_brief_save(inp: SessionBriefSaveInput) -> SessionBriefS
         source_chars=source_chars,
         latest_session=sid,
     )
-    rendered = sb_render.render_brief(rev.sections, meta)
+    rendered = sb_render.render_brief(sections, meta)
     user_id, session_id = _row_owner(inp, key, live)
     new_row = repo.build_brief_row(
         live,
-        version_after=int(row["version"]) if row else 0,
+        # Above a deleted head too, whose version `live` does not carry.
+        version_after=_version(head),
         org=inp.org,
         namespace=inp.namespace,
         brief_key=stored_key,
@@ -453,8 +477,8 @@ async def handle_session_brief_save(inp: SessionBriefSaveInput) -> SessionBriefS
         revision=revision,
         trigger=inp.trigger,
         author=rev.author,
-        goal=sb_render.one_line(rev.sections.goal, 300),
-        sections=sb_render.sections_json(rev.sections),
+        goal=sb_render.one_line(sections.goal, 300),
+        sections=sb_render.sections_json(sections),
         rendered=rendered,
         event_cursor=inp.event_cursor,
         events_total=events_total,
@@ -471,9 +495,7 @@ async def handle_session_brief_save(inp: SessionBriefSaveInput) -> SessionBriefS
         updated_at=stamp,
         tombstoned_at=None,
     )
-    await repo.insert(ch, new_row)
-    await _fill_run_summary(inp, prev, rev.sections)
-    return SessionBriefSaveOutput(
+    out = SessionBriefSaveOutput(
         brief_key=key,
         revision=revision,
         changed=True,
@@ -492,6 +514,92 @@ async def handle_session_brief_save(inp: SessionBriefSaveInput) -> SessionBriefS
             llm_model=rev.llm_model,
         ),
     )
+    return out, new_row
+
+
+async def handle_session_brief_save(inp: SessionBriefSaveInput) -> SessionBriefSaveOutput:
+    key = resolve_key(inp)
+    if not sb.stored_key_ok(key):
+        raise HTTPException(status_code=422, detail={"code": "BAD_BRIEF_KEY", "message": key})
+    ch = get_client()
+    stored_key = _stored_key(key, request_scope())
+    # An owner prefix built from long ids could store a key get and delete refuse.
+    if not sb.stored_key_ok(stored_key):
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "BAD_BRIEF_KEY", "message": "user_id or session_id is too long"},
+        )
+    # The stored key names its owner, so the row under it is the caller's own.
+    base = await repo.current(ch, inp.org, inp.namespace, stored_key, scope=WHOLE_NAMESPACE)
+    live = base if base and base.get("tombstoned_at") is None else None
+    stored_rev = int(live.get("revision") or 0) if live else 0
+    # Checked again under the claim; this one spares the model calls of a stale save.
+    if inp.if_revision is not None and inp.if_revision != stored_rev:
+        raise _conflict(stored_rev, inp.if_revision)
+    prev = sb_render.sections_from_json(live["sections"]) if live else None
+
+    if not inp.events and inp.sections is None:
+        return _unchanged(key, live, "nothing-to-save")
+    if await _recording_off(inp):
+        return _unchanged(key, live, "recording_off")
+    if live and _already_saved(inp, live):
+        return _unchanged(key, live, "already-saved")
+
+    # The brief is written from the session's own events, so the model is given
+    # the operator's extraction policy; one this process cannot read refuses
+    # the save (503), and the client sends the events again.
+    from server.memory.app import extraction_policy
+
+    policy = await extraction_policy.effective(inp.org, inp.namespace) if inp.events else ""
+    if inp.sections is not None:
+        start = prev
+        if inp.events:
+            # The agent's own sections are saved even when no window could be
+            # revised under the policy, as when there is no model to call.
+            try:
+                revised = await _revise_from_events(inp, prev, policy)
+            except BackendUnavailableError:
+                revised = None
+            start = revised.sections if revised is not None else prev
+        rev = _Revision(sections=sb.overlay_sections(start, inp.sections), author="model")
+    else:
+        revised = await _revise_from_events(inp, prev, policy)
+        if revised is None:
+            return _unchanged(key, live, "not-revised")
+        rev = revised
+    # A client's compaction summary is raw text: under a policy none is taken from
+    # this save's events, and the brief keeps the one it held.
+    summaries = [] if policy else inp.events
+    rev.sections = sb_render.keep_client_summary(prev, rev.sections, summaries)
+
+    insert_sent = False
+    try:
+        async with _save_claim(inp.org, inp.namespace, stored_key) as held:
+            if not held:
+                raise OverloadedError(
+                    "another save of this brief holds its claim; send it again", retry_after_s=2
+                )
+            head = await repo.current(ch, inp.org, inp.namespace, stored_key, scope=WHOLE_NAMESPACE)
+            out, new_row = _next_row(inp, key, stored_key, base=base, head=head, rev=rev)
+            if new_row is not None:
+                # Before the await: a timeout can cut the send after it left.
+                insert_sent = True
+                await repo.insert_committed(ch, new_row)
+    except Exception as e:  # a sent insert may be committed: never answer it as refused
+        if not insert_sent:
+            raise
+        # An unanswered insert keeps the claim until it can no longer land, at most its
+        # TTL: a resend after that reads the stored head.
+        raise BackendUnavailableError(
+            "the brief save was sent and not confirmed, so it may be stored",
+            operation="session.brief_save",
+            outcome_unknown=True,
+            retry_after_s=SAVE_CLAIM_TTL_S,
+        ) from e
+    if new_row is not None:
+        # Outside the claim, since it may take seconds; its items are this save's own.
+        await _fill_run_summary(inp, prev, rev.sections)
+    return out
 
 
 async def _find(inp: SessionBriefGetInput) -> dict[str, Any] | None:
@@ -556,6 +664,7 @@ async def handle_session_brief_get(inp: SessionBriefGetInput) -> SessionBriefGet
         return SessionBriefGetOutput(
             found=False, deleted=True, revision=int(row["revision"]), **base
         )
+    head = row
     if inp.revision:
         past = await repo.by_revision(
             ch,
@@ -572,12 +681,27 @@ async def handle_session_brief_get(inp: SessionBriefGetInput) -> SessionBriefGet
     deleted = False
     sections = sb_render.sections_from_json(str(row.get("sections") or "{}"))
     rendered = str(row.get("rendered") or "")
+    if inp.full:
+        rendered = sb_render.with_client_summary(rendered, sections)
+    history = repo.branch_rows(ch, inp.org, inp.namespace, {key: head["created_at"]})
+    closed_at, closed_by = None, ""
+    name = sb.work_name(key)
+    if name is None:
+        branches, repos = sb.branch_history(await history, head)
+    else:
+        rows, marks = await asyncio.gather(
+            history, repo.marks_for(ch, inp.org, inp.namespace, [key])
+        )
+        branches, repos = sb.branch_history(rows, head)
+        closed_at, closed_by = sb.closed_mark(marks.get(key), head)
+        header = sb_render.workstream_header(name, branches, repos, closed_at is not None)
+        rendered = f"{header}\n{rendered}"
     return SessionBriefGetOutput(
         found=True,
         revision=int(row.get("revision") or 0),
         snapshot_id=repo.snapshot_id(row),
         snapshot_key=key,
-        rendered=sb_render.with_client_summary(rendered, sections) if inp.full else rendered,
+        rendered=rendered,
         sections=sections if inp.include_sections else None,
         head_sha=str(row.get("head_sha") or ""),
         author=str(row.get("author") or ""),
@@ -589,6 +713,10 @@ async def handle_session_brief_get(inp: SessionBriefGetInput) -> SessionBriefGet
         source_chars=int(row.get("source_chars") or 0),
         brief_chars=int(row.get("brief_chars") or 0),
         deleted=deleted,
+        closed_at=closed_at,
+        closed_by=closed_by,
+        branches=branches,
+        repos=repos,
         **base,
     )
 
@@ -656,3 +784,48 @@ async def handle_session_brief_delete(inp: SessionBriefDeleteInput) -> SessionBr
     return SessionBriefDeleteOutput(
         deleted=True, brief_key=inp.brief_key, revision=int(row.get("revision") or 0)
     )
+
+
+async def handle_session_brief_close(inp: SessionBriefCloseInput) -> SessionBriefCloseOutput:
+    from server.memory.app.provenance import writer_actor
+
+    ch = get_client()
+    scope = request_scope()
+    key = _stored_key(inp.brief_key, scope)
+    if sb.work_name(key) is None:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "NOT_A_WORKSTREAM",
+                "message": "only a workstream brief (work/<name>) can be closed or reopened",
+            },
+        )
+    row = await repo.current(ch, inp.org, inp.namespace, key, scope=scope)
+    # A brief outside the caller's read scope reads as a missing one.
+    if row is None or row.get("tombstoned_at") is not None:
+        raise NotFoundError("no workstream brief with this key")
+    if not await machines.fleet_at(ch, sb.BRIEF_MARKS_MIGRATION):
+        raise OverloadedError(
+            "a replica runs a build without workstream marks; retry once the rollout is done",
+            retry_after_s=30,
+        )
+    user_id, session_id = _row_owner(inp, key, row)
+    # Whole milliseconds, as the mark's DateTime64(3) keeps it: `at` is the `closed_at` a
+    # later get reads.
+    stamp = naive_utc_now_ms()
+    actor = writer_actor(fallback="process:session_brief")
+    await repo.insert_mark(
+        ch,
+        {
+            "org": inp.org,
+            "namespace": inp.namespace,
+            "brief_key": key,
+            "state": inp.state,
+            "actor": actor,
+            "agent": inp.agent,
+            "user_id": user_id,
+            "session_id": session_id,
+            "at": stamp,
+        },
+    )
+    return SessionBriefCloseOutput(brief_key=inp.brief_key, state=inp.state, at=stamp, by=actor)

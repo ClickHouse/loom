@@ -85,6 +85,31 @@ describe("PlaceLegalHoldDialog", () => {
     await waitFor(() => expect(onPlaced).toHaveBeenCalledWith(expect.objectContaining({ hold_id: "H-1" })));
   });
 
+  // Fails when the dry run's count of documents past their source's retention is not
+  // said before the hold is placed, or when a zero or unread count says anything.
+  it("warns of the documents past their source's retention the hold would keep", async () => {
+    vi.mocked(placeLegalHold).mockResolvedValueOnce({
+      hold: { ...DRAFT, conflicts: { past_retention: 3 } },
+      placed: false,
+    });
+    const { user, dialog } = await fillIn();
+    await user.click(within(dialog).getByRole("button", { name: "Check coverage" }));
+    expect(
+      await within(dialog).findByText(
+        "3 of these documents are past their source's retention. The hold keeps them until it is released; then they are deleted.",
+      ),
+    ).toBeInTheDocument();
+    cleanup();
+    for (const conflicts of [{ past_retention: 0 }, null]) {
+      vi.mocked(placeLegalHold).mockResolvedValueOnce({ hold: { ...DRAFT, conflicts }, placed: false });
+      const again = await fillIn();
+      await again.user.click(within(again.dialog).getByRole("button", { name: "Check coverage" }));
+      await within(again.dialog).findByText("Covers 31 documents: weekly-planning 31");
+      expect(within(again.dialog).queryByText(/past (its|their) source's retention/)).toBeNull();
+      cleanup();
+    }
+  });
+
   it.each([
     [refusal(409, "PRECONDITION_FAILED", { reason: "holds_not_in_release" }), NOT_IN_RELEASE],
     [refusal(503, "OVERLOADED", { reason: "holds_not_ready", retry_after_s: 30 }), NOT_READY],

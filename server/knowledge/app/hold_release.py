@@ -91,7 +91,10 @@ Evaluator = Callable[[KnowledgeSource | None, Sequence[Removal]], Awaitable[Mapp
 
 _EVALUATORS: dict[tuple[str, str], Evaluator] = {}  # filled only by register()
 # The modules whose import registers an evaluator; each PR that adds one appends its own.
-EVALUATOR_MODULES: tuple[str, ...] = ()
+EVALUATOR_MODULES: tuple[str, ...] = (
+    "server.knowledge.app.slack_release",
+    "server.knowledge.app.source_governance",
+)
 _loaded: set[str] = set()
 
 
@@ -253,10 +256,15 @@ async def run_pass(*, stop_at: float | None = None) -> LegResult:
     started = time.time_ns()
     cursor = parse_cursor(pass_context.resume_cursor())
     await _finish_scrubs(result)
+    from server.erasure.app import hold_waits
+
     deferred = await document_removals.deferred_namespaces()
-    keys = sorted(deferred)
+    waiting = await hold_waits.waiting_versions()
+    keys = sorted({*deferred, *waiting})
     held_versions = await holds_store.holds_versions(keys)
-    versions = {k: max(deferred.get(k, 0), held_versions.get(k, 0)) for k in keys}
+    versions = {
+        k: max(deferred.get(k, 0), waiting.get(k, 0), held_versions.get(k, 0)) for k in keys
+    }
     walk, changed = plan_walk(keys, versions, cursor, started)
     stopped = False
     hot = ""
@@ -265,17 +273,19 @@ async def run_pass(*, stop_at: float | None = None) -> LegResult:
         if time.monotonic() >= stop_at:
             stopped = True
             break
-        unfinished = await _walk_key(key, pass_id=pass_id, result=result)
+        moved = await _walk_key(
+            key, pass_id=pass_id, result=result, waits=key in waiting, stop_at=stop_at
+        )
         if key in changed:
             cursor.cafter = digest(key)
-            cursor.dirty = cursor.dirty or unfinished is not False
+            cursor.dirty = cursor.dirty or moved is not False
             if key == walk.changed[-1] and not walk.pending_left:
                 _close_round(cursor)
         else:
             cursor.after = digest(key) if key != walk.hot else cursor.after
-            if unfinished and not hot:
+            if moved and not hot:
                 hot = digest(key)
-        result.behind = result.behind or bool(unfinished)
+        result.behind = result.behind or bool(moved)
         cursor.hot = hot
         pass_context.set_cursor(cursor.text())
     if not walk.changed and not walk.pending_left and cursor.round:
@@ -294,23 +304,67 @@ def _close_round(cursor: Cursor) -> None:
     cursor.round, cursor.cafter, cursor.dirty = 0, "", False
 
 
-async def _walk_key(key: Key, *, pass_id: str, result: LegResult) -> bool | None:
-    """Run one namespace's free records: True when a record left `deferred` (more may run
-    now), False when none did, None when the namespace could not finish: its holds could
-    not be read, a write stayed busy, or a statement failed. A None key keeps the round
-    dirty, so the next round walks it again."""
+async def _walk_key(
+    key: Key,
+    *,
+    pass_id: str,
+    result: LegResult,
+    waits: bool = False,
+    stop_at: float | None = None,
+) -> bool | None:
+    """Run one namespace's free records and, with `waits`, the erasures waiting there on
+    released holds (`hold_waits.run_released`), each whatever the other did: True when a
+    record left `deferred` or a wait finished (more may run now: the pass is behind), None
+    when neither did and the namespace could not finish (its holds could not be read, a
+    write stayed busy, a statement failed, or free waits were left), False when it has
+    nothing left. A True or None key keeps the round dirty, so the next round walks it
+    again."""
     org, namespace = key
     set_worker_identity(WORKER, org=org, namespace=namespace)
     result.namespaces += 1
     where = f"{log_value(org)}/{log_value(namespace)}"
     try:
         held = await legal_holds.held_set(org, namespace)
-        return await run_namespace(
-            org, namespace, held, start=secrets.token_hex(32), pass_id=pass_id, result=result
-        )
     except HoldsUnreadable as e:
-        result.held_unreadable += 1
-        log.warning("%s: legal holds of %s unread, nothing released there: %s", WORKER, where, e)
+        _held_unreadable(result, where, e)
+        return None
+    moved = await _guarded(
+        where,
+        result,
+        run_namespace(
+            org, namespace, held, start=secrets.token_hex(32), pass_id=pass_id, result=result
+        ),
+    )
+    if not waits:
+        return moved
+    finished = await _guarded(where, result, _finish_waits(org, namespace, stop_at, result))
+    if moved or finished:
+        return True
+    return None if moved is None or finished is None else False
+
+
+async def _finish_waits(
+    org: str, namespace: str, stop_at: float | None, result: LegResult
+) -> bool | None:
+    """The erasures waiting in the namespace on released holds: True when a wait finished
+    (free waits may be left too), None when none did and free waits were left for a later
+    pass, False when none did and none were left."""
+    from server.erasure.app import hold_waits
+
+    released = await hold_waits.run_released(org, namespace, stop_at=stop_at)
+    result.erasures_finished += released.finished
+    if released.finished:
+        return True
+    return None if released.left else False
+
+
+async def _guarded(where: str, result: LegResult, leg: Awaitable[bool | None]) -> bool | None:
+    """`leg`'s answer, or None when it could not finish: its holds unread, a write busy,
+    or a statement failed."""
+    try:
+        return await leg
+    except HoldsUnreadable as e:
+        _held_unreadable(result, where, e)
     except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others' release
         if _source_busy(e):
             log.info("%s: %s busy, its records wait", WORKER, where)
@@ -318,6 +372,11 @@ async def _walk_key(key: Key, *, pass_id: str, result: LegResult) -> bool | None
             pass_context.note_failure(e, "release leg namespace")
             log.warning("%s: release in %s failed: %s", WORKER, where, type(e).__name__)
     return None
+
+
+def _held_unreadable(result: LegResult, where: str, e: HoldsUnreadable) -> None:
+    result.held_unreadable += 1
+    log.warning("%s: legal holds of %s unread, nothing released there: %s", WORKER, where, e)
 
 
 def _source_busy(e: Exception) -> bool:
@@ -470,6 +529,7 @@ async def _retire(
     for start in range(0, len(records), DELETE_PAGE):
         batch = list(records[start : start + DELETE_PAGE])
         with sequential_reads():
+            # not served: the heads decide which records the release retires
             rows = await documents.get_many_by_uris(
                 org, namespace, [r.source_uri for r in batch], include_superseded=True
             )

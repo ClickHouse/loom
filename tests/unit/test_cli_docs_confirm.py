@@ -14,12 +14,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shlex
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 from loom import cli, cli_docs_marks
 
+from tests.unit.cli_commands import session_of
 from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.docs_cli import (
     BASE_URL,
@@ -78,11 +81,7 @@ def test_section_without_seen_is_a_usage_error(
     server = wired(ScriptedServer())
     code, out, err = docs(capsys, "confirm", "guide.md", "--section", "Refunds", "--note", "x")
     assert (code, out) == (2, "")
-    assert err == (
-        "loom docs confirm: name what you read: --seen <commit> for a code mark, or --document "
-        "with --seen-revision <source>@<n> (and --mark <mark_id> for a source no longer "
-        "available) for a built-from mark\n"
-    )
+    assert err == SEEN_USAGE
     assert server.bodies == {}
 
 
@@ -204,9 +203,10 @@ def test_seen_revision_forms(wired: Wire, capsys: pytest.CaptureFixture[str]) ->
 
 
 SEEN_USAGE = (
-    "loom docs confirm: name what you read: --seen <commit> for a code mark, or --document with "
+    "loom docs confirm: name what you read: --seen <commit> for a code mark, --document with "
     "--seen-revision <source>@<n> (and --mark <mark_id> for a source no longer available) for a "
-    "built-from mark\n"
+    "built-from mark, or --document with --seen-decision <namespace>/decision:<hex>@<n> for a "
+    "decision mark\n"
 )
 BAD_SEEN_REVISION = (
     "loom docs confirm: --seen-revision takes <source>@<revision>, or "
@@ -235,6 +235,115 @@ def test_seen_revision_usage_errors(
     server = wired(ScriptedServer())
     assert docs(capsys, "confirm", "knowledge:team/faq.md", *args, "--note", "x") == (2, "", err)
     assert server.bodies == {}
+
+
+DECISION = "decision:" + "3f9a0c2e7b1d4a55"
+
+
+@pytest.mark.parametrize(
+    ("value", "sent"),
+    [
+        (f"code-shop/{DECISION}@4", {"namespace": "code-shop", "key": DECISION, "version": 4}),
+        (f"code-shop/{DECISION}", None),
+        (f"code-shop/{DECISION.upper().replace('DECISION', 'decision')}@4", None),
+        (f"{DECISION}@4", None),
+    ],
+)
+def test_seen_decision_value_forms(value: str, sent: dict[str, Any] | None) -> None:
+    assert cli_docs_marks.seen_decision(value) == sent
+
+
+def test_seen_decision_is_sent_as_given(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
+    refs = [{"mark_id": "d1", "section": "", "cause": "decision", "parts": []}]
+    answered = {"outcome": "updated", "marks_cleared": refs, "confirm_results": []}
+    server = wired(ScriptedServer(knowledge_get=[_read()], knowledge_update_metadata=[answered]))
+    args = ["knowledge:team/specs/upload.md", "--document", "--note", "still holds"]
+    args += ["--seen-decision", f"code-shop/{DECISION}@4"]
+    assert docs(capsys, "confirm", *args) == (
+        0,
+        "confirmed [specs/upload.md] (whole document)\n",
+        "",
+    )
+    (body,) = server.sent("knowledge.update_metadata")
+    assert body["confirm"] == [
+        {
+            "section": "",
+            "seen_decision": {"namespace": "code-shop", "key": DECISION, "version": 4},
+        }
+    ]
+
+
+BAD_SEEN_DECISION = (
+    "loom docs confirm: --seen-decision takes <namespace>/decision:<16 hex>@<version>\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("args", "err"),
+    [
+        (["--seen-decision", f"ns/{DECISION}@4"], SEEN_USAGE),
+        (["--document", "--seen", "a1b2c3d", "--seen-decision", f"ns/{DECISION}@4"], SEEN_USAGE),
+        (
+            ["--document", "--seen-revision", "a.md@4", "--seen-decision", f"ns/{DECISION}@4"],
+            SEEN_USAGE,
+        ),
+        (["--document", "--seen-decision", f"ns/{DECISION}"], BAD_SEEN_DECISION),
+    ],
+)
+def test_seen_decision_usage_errors(
+    wired: Wire, capsys: pytest.CaptureFixture[str], args: list[str], err: str
+) -> None:
+    server = wired(ScriptedServer())
+    assert docs(capsys, "confirm", "knowledge:team/faq.md", *args, "--note", "x") == (2, "", err)
+    assert server.bodies == {}
+
+
+def test_an_older_server_that_reads_seen_decision_as_a_code_entry_exits_2(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A server without decision marks drops the field and refuses the entry for its
+    missing commit: the CLI says the server does not support it."""
+    refused = {
+        "detail": {
+            "code": "VALIDATION_FAILED",
+            "message": "confirm[0]: send seen_commit",
+            "reason": "seen_commit_required",
+            "index": 0,
+        }
+    }
+    wired(ScriptedServer(knowledge_get=[_read()], knowledge_update_metadata=[(422, refused)]))
+    args = ["knowledge:team/faq.md", "--document", "--seen-decision", f"ns/{DECISION}@4"]
+    assert docs(capsys, "confirm", *args, "--note", "x") == (
+        2,
+        "",
+        "this server does not support seen_decision; nothing was confirmed\n",
+    )
+
+
+def test_row_confirms_a_decision_row(
+    wired: Wire, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    listed = [{"namespace": "code-shop", "key": DECISION, "version": 4}]
+    _save(
+        tmp_path,
+        source_uri="specs/upload.md",
+        location="[specs/upload.md] (whole document)",
+        section="",
+        cause="decision",
+        trust="possibly_stale",
+        mark_id="d1",
+        seen_commit="",
+        seen_decisions=listed,
+    )
+    held = _mark("", mark_id="d1", cause="decision", latest_commit="")
+    refs = [{"mark_id": "d1", "section": "", "cause": "decision", "parts": []}]
+    answered = {"outcome": "updated", "marks_cleared": refs, "confirm_results": []}
+    server = wired(
+        ScriptedServer(knowledge_get=[_read(held)], knowledge_update_metadata=[answered])
+    )
+    assert docs(capsys, "confirm", "--row", "1", "--note", "x")[0] == 0
+    (body,) = server.sent("knowledge.update_metadata")
+    assert body["confirm"] == [{"section": "", "seen_decision": listed[0]}]
 
 
 def test_a_built_from_conflict_prints_the_served_note(
@@ -419,8 +528,22 @@ def test_row_from_another_server_or_org_is_refused(
     assert docs(capsys, "confirm", "--row", "1", "--note", "x") == (
         2,
         "",
-        "loom docs confirm: no row 1 in a listing from this server and org; run loom docs stale "
-        "first\n",
+        "loom docs confirm: no row 1 in a listing from this server and org; run "
+        "`loom docs stale --org acme` first\n",
+    )
+    assert server.bodies == {}
+
+
+def test_a_run_given_no_session_option_names_the_listing_command_alone(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the refusal of a run given no `--org`, `--server` or `--profile` names
+    one, or prints the command outside backticks, where it runs into the words after it."""
+    server = wired(ScriptedServer())
+    assert cli.main(["docs", "confirm", "--row", "1", "--note", "x"]) == 2
+    assert capsys.readouterr().err == (
+        "loom docs confirm: no row 1 in a listing from this server and org; run "
+        "`loom docs stale` first\n"
     )
     assert server.bodies == {}
 
@@ -433,8 +556,8 @@ def test_row_after_a_newer_commit_refuses_and_prints_the_change(
     server = wired(ScriptedServer(knowledge_get=[_read(newer)]))
     assert docs(capsys, "confirm", "--row", "1", "--note", "x") == (
         1,
-        "row 1: the mark changed since the listing; run loom docs stale and read the change "
-        "first\n  now: refund() changed again in bbbb\n",
+        "row 1: the mark changed since the listing; run `loom docs stale --org acme` and read "
+        "the change first\n  now: refund() changed again in bbbb\n",
         "",
     )
     assert server.sent("knowledge.update_metadata") == []
@@ -509,6 +632,82 @@ def _commit_listing() -> dict[str, Any]:
         _listed("d.md", _mark("Other commit", latest_commit=OTHER)),
     ]
     return {"rows": rows, "checked": [], "next_cursor": None}
+
+
+SERVER = "https://other.example"
+_SECTION = ["knowledge:team/guide.md", "--section", "Refunds", "--seen", "a1b2c3d"]
+_COMMIT = ["--commit", COMMIT, "--moved", "--repo", "widgets"]
+# Each refusal that says to list again: the replies of its server, the form confirmed
+# and how its line starts.
+_REFUSALS: dict[str, tuple[dict[str, list[Any]], list[str], str]] = {
+    "no such row": ({}, ["--row", "2"], "loom docs confirm: no row 2 in a listing"),
+    "row changed": (
+        {"knowledge_get": [_read(_mark(changed_at="2026-12-02T08:00:00+00:00"))]},
+        ["--row", "1"],
+        "row 1: the mark changed since the listing",
+    ),
+    "no open mark": (
+        {
+            "knowledge_get": [_read()],
+            "knowledge_update_metadata": [_answer(not_open=("Refunds",), outcome="unchanged")],
+        },
+        _SECTION,
+        "[guide.md] Refunds: not confirmed; it has no open mark now",
+    ),
+    "document changed": (
+        {
+            "knowledge_get": [_read()],
+            "knowledge_update_metadata": [
+                {"outcome": "conflict", "conflict": True, "confirm_results": []}
+            ],
+        },
+        _SECTION,
+        "[guide.md] Refunds: not confirmed; the document changed since it was read",
+    ),
+    "document deleted": (
+        {
+            "knowledge_list": [{"rows": [_listed("a.md", _mark("A"))], "checked": []}],
+            "knowledge_get": [{"found": False}],
+        },
+        _COMMIT,
+        "[a.md] A: not confirmed; it has no open mark now",
+    ),
+}
+
+
+@pytest.mark.parametrize("refusal", _REFUSALS)
+def test_a_refusal_names_the_listing_command_of_its_run(
+    wired: Wire, capsys: pytest.CaptureFixture[str], tmp_path: Path, refusal: str
+) -> None:
+    """Fails when a line that says to list again names `loom docs stale` without the
+    `--org`, `--server` or `--profile` the refused run was given: run as printed, it lists
+    the default session's server and org and replaces the saved listing with that one."""
+    login = {"server": SERVER, "access_token": "t", "expires_at": int(time.time()) + 3600}
+    (tmp_path / "credentials").write_text(json.dumps({"profiles": {"work": login}}))
+    _save(tmp_path, server=SERVER)
+    replies, form, head = _REFUSALS[refusal]
+    wired(ScriptedServer(**replies))
+    session = ["--server", SERVER, "--profile", "work"]
+    code, out, err = docs(capsys, "confirm", *form, "--note", "x", *session)
+    assert code in (1, 2)
+    (line,) = [text for text in (out + err).splitlines() if "; run `" in text]
+    command = line.split("`")[1]
+    assert line.startswith(head)
+    assert shlex.split(command) == ["loom", "docs", "stale", "--org", "acme", *session]
+    assert session_of(command) == ("acme", SERVER, "work")
+
+
+def test_a_refusal_names_its_server_without_a_credential(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the listing command a refusal names holds the `user:password@` of the
+    `--server` the run was given."""
+    server = wired(ScriptedServer())
+    given = ["--server", "http://ci:made-up@example.invalid"]
+    code, out, err = docs(capsys, "confirm", "--row", "1", "--note", "x", *given)
+    assert code == 2
+    assert session_of(err.split("`")[1]) == ("acme", BASE_URL, None)
+    assert not holds_user_info(server, out, err)
 
 
 def test_commit_moved_lists_and_confirms_only_moved_marks_of_that_commit(
@@ -729,6 +928,24 @@ def test_commit_asks_for_and_names_the_checkouts_repository_without_its_origins_
     assert not holds_user_info(server, out, err)
 
 
+def test_commit_asks_for_and_names_a_typed_repo_without_the_user_info_of_its_url(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the `repo` that `confirm --commit` with `--repo <url>` sends to
+    `knowledge.list` or `code.repos`, or the note it prints for a repository the server
+    does not know, holds the user info of the URL."""
+    server = wired(NoRepository())
+    named = "https://github.com/acme/widgets.git"
+    args = ["--commit", COMMIT, "--moved", "--note", "x"]
+    typed = "https://ci:made-up@github.com/acme/widgets.git"
+    code, out, err = docs(capsys, "confirm", *args, "--repo", typed)
+    assert [b["repo"] for b in server.sent("knowledge.list")] == [named]
+    assert [b["repo"] for b in server.sent("code.repos")] == [named]
+    note = f"{named}: not checked: unknown to this server, or you cannot read it"
+    assert (code, out, err) == (2, note + "\n", "")
+    assert not holds_user_info(server, out, err)
+
+
 def test_outputs_are_catalogue_keys(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -743,7 +960,7 @@ def test_outputs_are_catalogue_keys(
     assert docs(capsys, "confirm", *args) == (
         1,
         "[guide.md] Refunds: not confirmed; it has no open mark now (cleared, or its text "
-        "changed since the listing); run loom docs stale\n",
+        "changed since the listing); run `loom docs stale --org acme`\n",
         "",
     )
     # A conflict of the confirm prints the server's note as served.
@@ -762,8 +979,8 @@ def test_outputs_are_catalogue_keys(
     wired(ScriptedServer(knowledge_get=[_read()], knowledge_update_metadata=[raced]))
     assert docs(capsys, "confirm", *args) == (
         1,
-        "[guide.md] Refunds: not confirmed; the document changed since it was read; run loom "
-        "docs stale\n",
+        "[guide.md] Refunds: not confirmed; the document changed since it was read; run "
+        "`loom docs stale --org acme`\n",
         "",
     )
     # A protected document asks the person at the terminal; a no changes nothing.

@@ -1368,6 +1368,57 @@ Each page of retired copies writes one `knowledge.delete` audit row with the sou
 id, the count and the reason. When the namespace's sources are retired with the
 namespace, an assigned source's copies are queued the same way.
 
+### Retention of a source
+
+A namespace admin sets how many days a source keeps each document after the item's own
+time: a meeting's start on a `recording` source, a file's or page's last change on
+`gdrive`, `notion` and `linear`. A document past it is deleted for good with the
+decisions mined only from it (a decision a person kept stays, marked 'Source gone'),
+cannot be restored, and is never fetched again. A document with no item time is never
+deleted by retention. Retention applies to a shared source, whose copies live in the
+namespace; Slack sources take none yet.
+
+What it reaches is its scope: `discussions` (meeting transcripts; the default on
+`gdrive`, where it reaches Meet transcripts and leaves other files) or `all` (every
+document; `notion` and `linear` need it named). Below the source's own retention,
+namespace and org retention still apply, counted from when Loom stored the copy;
+`effective_retention` on `knowledge.source.list` and `inspect` names the one that
+deletes first.
+
+A change that deletes nothing (a longer retention, or none) is in force at once. One that
+deletes stored documents is previewed, confirmed with the source's name and the
+preview's hash, and waits one hour as a pending change, which a namespace admin cancels
+with `cancel_pending`:
+
+```bash
+loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run
+loom sources retention --namespace legal --name board-calls --retention-days 30 \
+  --confirm board-calls --preview-sha256 <the hash the dry run printed>
+loom sources retention --namespace legal --name board-calls --cancel-pending pc_31
+loom sources show --namespace legal --name board-calls
+```
+
+`loom sources` is the Python SDK's CLI, signed in with `loom login`. A source can start
+with a retention: `loom knowledge source add --retention-days 30` (and
+`--retention-scope`), or **Delete automatically** in the dashboard's add form. In the
+dashboard a namespace admin changes it with **Privacy and retention…** in the source's
+row menu, which previews the counts and asks for the source's name before a change that
+deletes documents. Each source's row shows its retention, or what keeps its documents
+without one while no deletion is pending ("No retention: kept while Drive has them"), and
+its pending deletions, with
+**Cancel** for an admin; Source details summarise the same.
+A document under a legal hold is not deleted until the hold is released; the hold's
+answers count such documents (`conflicts.past_retention`). In Recently deleted, a
+document past its source's retention offers no restore, since the next pass would delete
+it for good.
+
+A source whose retention or legal holds Loom cannot read is `blocked`: it reads, writes
+and deletes nothing until they read again. Setting the retention again, on or off,
+rewrites an unreadable setting; Loom saves no value the admin did not pick. A sync
+request checks the holds again. The design,
+including the preview hash and the pass, is in
+[source governance](../architecture/source-governance.md).
+
 ### Excluding a document of a source
 
 A source brings in whole folders, spaces or tables, so deleting one copy does not keep
@@ -2138,9 +2189,9 @@ refused file, and checked once more on each periodic full listing and on a full 
 request. A transcript whose download link is not on the store's own hosts is given up
 on under `transcript_off_host`, and the token is never sent there.
 
-| `provider` | `ids`               | Credential                                                                                                                                                                   | A recording                                                                                                                         |
-| ---------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `zoom`     | numeric meeting ids | A server-to-server app's JSON (`account_id`, `client_id`, `client_secret`), with the read-only meeting and recording scopes only (`meeting:read…`, `cloud_recording:read…`). | One ended instance of a meeting; the `TRANSCRIPT` file (WebVTT) of its cloud recording, downloaded from the store's own hosts only. |
+| `provider` | `ids`               | Credential                                                                                                                                                                   | A recording                                                                                                                           |
+| ---------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `zoom`     | numeric meeting ids | A server-to-server app's JSON (`account_id`, `client_id`, `client_secret`), with the read-only meeting and recording scopes only (`meeting:read…`, `cloud_recording:read…`). | One ended instance of a meeting; every `TRANSCRIPT` file (WebVTT) of its cloud recording, downloaded from the store's own hosts only. |
 
 The transcript becomes one `# mm:ss–mm:ss: <first words>` section per five minutes of
 the meeting, timed from the recording's start, so a chunk and its citation name the
@@ -2148,10 +2199,20 @@ minute; inside a section each speaker turn is a paragraph `<speaker>: <text>`. B
 that unchanged text the write stores the transcript's turn map: each turn's speaker, its
 start and end in the recording, its UTC time when the recording's start is known, and
 its paragraph's char range ([discussion contract](../architecture/discussion-contract.md)).
-The document's address is the store's API address of the recording, its title
-`Meeting <meeting id> <start time>`, its `ingested_format` `transcript`, its source date
-the meeting's start, and its revision the instance's start: a stored transcript is not
-fetched again. An incremental listing reaches a day behind the stamp, since the store
+A meeting stopped and started again has one transcript file per recording: every file
+is read, in the order the recordings started, and written as one document on the first
+file's timeline, while each turn's offset counts from the start of its own file and
+names that file (`recording_file`), and no speaker turn runs across two files. When a
+file cannot be read within the download bound, or does not say when its recording
+started, the document holds the first file alone, and the pass counts the instance in
+`transcript_files_skipped`.
+The document's address is the store's API address of the recording, its title the
+meeting's topic and start (`Weekly sync · 2026-11-03 14:00 UTC`, or
+`Meeting <meeting id> <start time>` when the store names no topic), its
+`ingested_format` `transcript`, its source date the meeting's start, and its revision
+the instance's start: a stored transcript is not fetched again, so it keeps the title it
+was written with. `knowledge.list` answers a transcript's `topic` beside its title, and
+the Library shows it in front of a title written before topics. An incremental listing reaches a day behind the stamp, since the store
 finishes a transcript some time after the meeting; the periodic full listing finds a
 later one. A full listing (and probe) reads the instances that started in the last 30
 days, so the old instances of a long recurring meeting cost no check; documents written
@@ -2173,12 +2234,42 @@ names no scope, is refused: `add` and `rotate` answer `CREDENTIAL_REFUSED`, `che
 answers `reachable: false` with that summary, and a turn ends `credential_invalid`, so a
 stored credential can never change the store.
 
+With a scope that reads past meetings' participants
+(`meeting:read:list_past_participants:admin`, `meeting:read:list_past_participants`,
+`meeting:read:admin` or `meeting:read`), each new instance stores who joined it: each
+person's name and email once, up to 1,000. `check`, `list` and `inspect` answer
+`participants: "available"`; without the scope they answer `"unavailable"` with the
+scope in `missing_scope`, the transcript is written with no participants, and nothing
+else changes. A meeting whose participants the store refuses
+is written without them; one whose participants the store does not answer waits for a
+later pass (`participants_unreadable`) and is never written as having none. After three
+passes without an answer it is given up, and read again after the next completed full
+listing or a full sync request. A rate limit ends the turn, and so does a refused
+credential. A reader of the namespace sees the participants' names; their emails go to
+its admins only ([discussion contract](../architecture/discussion-contract.md)).
+
+**Recording links.** A source's `recording_links` switch decides whether a citation of
+its transcripts carries the meeting's Zoom share link: the share page's address with
+no passcode, so a person needs the meeting's passcode or a Zoom sign-in to play it,
+and an agent may paste the link into its answer. The switch is off by default on
+`knowledge.source.add` (the dashboard's form turns it on) and set with
+`recording_links: true`. `knowledge.source.update` turns it on with
+`confirm` equal to the source's name, and without it answers `CONFIRM_REQUIRED` with
+the number of transcripts in `detail.transcripts`; turning it off needs no confirm.
+Links appear over the next sync passes, which add each stored meeting's link. Turning
+them off stops serving them on the next read, and the next pass removes the stored
+links. While the source's controls cannot be read, no link is served. While links are
+off, the Library says so on the transcript's row and in its turn list. The SDK CLI's
+`loom sources links --name NAME --on|--off` sets it; `loom sources show` prints it.
+
 A recording its store no longer lists retires nothing: the store deletes recordings
 and transcripts on its own retention schedule, so absence is not the writer asking. A recording's document goes with
 `remove(delete_documents=true)` or `knowledge.delete`; while the store still lists it, a
-full listing writes it again. So a recording source only grows, and at
-`LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` it holds back every new recording until the
-setting is raised or some of its documents are deleted.
+full listing writes it again. At `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` a source holds
+back every new recording until the setting is raised or some of its documents are
+deleted. A recording source's [retention](#retention-of-a-source) counts from each
+meeting's start: a transcript past it is deleted for good, and a listing that still has
+the recording never fetches it again.
 
 Speaker names are text of the transcript like any other, under the same rules as every
 document: the document is written as the sync worker with `user_id` `-`, so a
@@ -2235,11 +2326,72 @@ and a confirmed call answers 503 `BACKEND_UNAVAILABLE` without writing. MCP refu
 never confirm for a person.
 
 `add` and `update` of a `slack` source answer 503 `OVERLOADED` (`retry_after_s` 30)
-until every live Loom process runs the build that knows the kind. A sync turn checks the
-token and each channel: a channel turned private, shared with another organisation or
-deleted is stopped and not asked again, and one the app left fails the turn with
-`not_in_channel: #<name>`. A `Retry-After` ends the turn `rate_limited`, and the next
-turn sends nothing before it passes.
+until every live Loom process runs the build that knows the kind.
+
+**Documents.** A thread with replies is one document, at
+`slack://<team>/<channel>/<thread ts>`, titled `#design · thread started 14:02 UTC · 3 Dec
+2026`. A day's messages that started no thread are one channel-day document, at
+`slack://<team>/<channel>/day/<YYYY-MM-DD>` (UTC), titled `#design · messages of 3 Dec
+2026`. A title never holds message text. The text has one section per UTC day
+(`# 3 Dec 2026 UTC`) and one paragraph per message, `Ana Lima (14:02 UTC): …`: a mention
+reads as the member's name, a link as its label and address, a file as `[file: name]`.
+A bot's message is written under the bot's name. Joins, channel events, hidden messages
+and Slackbot's are left out. Each document carries a turn map (`discussion_turns`): one
+turn per message with its speaker, time and permalink, and the speakers with their
+emails when the token holds `users:read.email`. Without `users:read` a speaker is their
+member id. A turn's `char_start` and `char_end` locate its paragraph, so a search hit
+or a mined decision cites the message, and the permalink opens it in Slack.
+
+**When documents appear.** New messages and threads appear at the next sync. A reply to a
+thread started more than two days ago appears at the channel's next daily read, within
+about a day. A thread that keeps growing is rewritten at most once an hour. A document is
+mined for decisions (origin `chat`) only once it has been quiet for six hours, so a
+discussion still under way is not mined half-way.
+
+**Following Slack.** Every turn lists today and the two UTC days before again, so a
+message, thread or day of the last two days that is deleted or edited in Slack leaves
+Loom or is rewritten at the next sync. Older ones follow at the channel's next daily read
+(the walk), which lists every day down to the read floor. Edits of replies do not show in
+a channel's history, so two rounds read the stored threads with replies again: those with
+a message in the last 7 days within about 20 hours, the older ones within 7 days. A
+document is removed as `store_deleted` only when Slack answers twice that it is gone. A
+rewrite that drops a message purges the document's older versions within the hour, so
+no older version keeps a message Slack deleted. A reply to an unthreaded message moves it
+into its thread: the day is rewritten without it, or retired and purged when every
+message of the day moved. An item over 5,000 messages is given up (`too_large`), as is a
+day whose messages alone fill a daily read's 20 pages, so the read goes on below it.
+Other given-up items are tried again at each daily read.
+
+`knowledge.source.list` and `inspect` answer how far a source follows Slack in its
+`sync` block: `slack_changes_reflected_at` (every deletion and edit history shows made
+before it is reflected; it moves about once a day), `slack_reply_edits_reflected_at`
+(reply edits in recent threads; usually about 20 hours behind) and
+`slack_old_reply_edits_reflected_at` (reply edits in threads quiet for more than 7
+days). The dashboard's Sources row warns once either of the first two is more than 26
+hours old, the gauge `loom.knowledge.slack_follow_lag_seconds` reports the oldest, and
+the alert [`LoomSlackFollowBehind`](../operations/alerts.md#loomslackfollowbehind) fires
+past 26 hours.
+
+**Channel statuses.** A turn checks each channel: a channel turned private
+(`channel_private`), shared with another organisation (`channel_external`) or deleted
+(`channel_not_found`) is stopped and never asked again, and Loom removes the documents
+it read from it (cause `channel_change`, or `store_deleted` for a deleted channel), up to
+500 a turn; a document under a legal hold waits for the hold's end. A channel the app
+left (`not_in_channel`) is stopped too and fails the turn with `not_in_channel:
+#<name>`, but nothing is removed. An `archived` channel keeps its documents and nothing
+new is read. **Read again** (`read_again: [C…]` on `update`, with `members_notified: true`
+as for an added channel) reads a channel that is public again, or that has the app back,
+from now, with the threads of the source's `backfill_days`; the call checks the channel
+first and refuses one still private, shared, deleted, archived or without the app. A
+removed channel's documents are retired, restorable.
+
+**Rate limits and bounds.** A `Retry-After` ends the turn `rate_limited` and sets
+`next_due_at` to the time the next request may go out; the next turn sends nothing before
+it. A Slack turn's calls take at most a quarter of the pass's 450-second start window,
+and each source on one app token turns after the other, so a deployment past about 5
+sources per token, or 80 in all, falls behind ([sizing](../guides/slack-channels.md#sizing)).
+Documents are written as the sync worker (`user_id` `-`), so erasing one user's data does
+not reach them.
 
 ### Syncing a project's documents
 
@@ -2919,7 +3071,9 @@ decision. A notes-by mark names a recording only in a title with a meeting word 
 of the words listed above; otherwise it signs a person's notes, read by the rule above. A
 person's dated meeting notes signed with a clock time, as in
 `Storage sync 2026-03-04 10:00 - notes by Ana`, read as a recording, so their discussion
-stays content. The rules leave a section as content when unsure.
+stays content. A recording source's transcript is judged by its sections alone: the
+title Loom writes for it, a meeting topic included, never makes it notes. The rules
+leave a section as content when unsure.
 
 A hit reports `noise`. With `LOOM_KNOWLEDGE_NOISE_FILTER` on (the default), a noise hit
 moves below the last hit close to the query (cosine similarity 0.30 or more, or the

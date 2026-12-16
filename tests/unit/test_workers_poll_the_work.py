@@ -218,6 +218,7 @@ def test_the_three_workers_carry_their_idle_interval_in_the_registry(
         "code_scip_ts_delta",
         "code_scip_py_delta",
         "code_scip_go_delta",
+        "code_scip_jvm_delta",
         "code_scip_full",
     ):
         tier = worker_spec(name)

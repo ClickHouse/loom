@@ -14,6 +14,8 @@ export interface OriginWords {
   /** What Confirm says: a meeting or chat confirm says the conversation decided it, as
    *  written, not that the person agrees. */
   confirmTip: string;
+  /** What the Mark as wrong dialog asks: what a mark does for a decision from here. */
+  markWrong: string;
 }
 
 const CONFIRM_RIGHT = "Confirm this decision is right, as written.";
@@ -24,15 +26,33 @@ export const ORIGIN_WORDS: Record<DecisionOrigin, OriginWords> = {
     dated: "Said",
     from: "from a meeting",
     confirmTip: "Confirm the meeting decided this, as written. It doesn't mean you agree.",
+    markWrong:
+      "Mark this decision as wrong? It leaves search, and Loom will not mine it again from this quote in this transcript. You or a namespace admin can reopen it from the decision.",
   },
   chat: {
     badge: "From Slack",
     dated: "Said",
     from: "from Slack",
     confirmTip: "Confirm the Slack conversation decided this, as written. It doesn't mean you agree.",
+    markWrong:
+      "Mark this decision as wrong? It leaves search, and Loom will not mine it again from this quote in this Slack conversation. You or a namespace admin can reopen it from the decision.",
   },
-  document: { badge: "From a document", dated: "Decided", from: "from a document", confirmTip: CONFIRM_RIGHT },
-  recorded: { badge: "Recorded", dated: "Decided", from: "recorded", confirmTip: CONFIRM_RIGHT },
+  document: {
+    badge: "From a document",
+    dated: "Decided",
+    from: "from a document",
+    confirmTip: CONFIRM_RIGHT,
+    markWrong:
+      "Mark this decision as wrong? It leaves search, and Loom will not mine it again from this quote in this document. You or a namespace admin can reopen it from the decision.",
+  },
+  recorded: {
+    badge: "Recorded",
+    dated: "Decided",
+    from: "recorded",
+    confirmTip: CONFIRM_RIGHT,
+    markWrong:
+      "Mark this decision as wrong? It leaves search. You or a namespace admin can reopen it from the decision.",
+  },
 };
 
 /** What a review record did, as the decision's review history words it. A withdraw of a

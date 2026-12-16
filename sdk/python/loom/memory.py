@@ -3047,15 +3047,16 @@ class MemoryClient:
         obvious ("X drove Y", "this blocks that"). Graph-mode search
         will traverse both legs.
 
-        `relation` is canonicalized server-side (supports, depends_on,
-        caused, contradicts, refines, implements, validates, supersedes,
-        blocks, fixes, derived_from, related_to; synonyms fold onto these).
-        Carry the edge's justification: one sentence of `explanation`, the
-        `evidence` behind it, and `confidence` in the relationship itself.
-        `contradicts` between two live memories also opens a conflict
-        (`conflict_opened` in the response). Pass `tombstone=True` to
-        rescind a prior link. `from` is its own verb, not a synonym of
-        `derived_from`.
+        `relation` is canonicalized server-side (supports, refutes, tests,
+        depends_on, caused, influenced, contradicts, refines, implements,
+        validates, supersedes, blocks, fixes, derived_from, precedes,
+        related_to; synonyms fold onto these). Carry the edge's
+        justification: one sentence of `explanation`, the `evidence` behind
+        it, and `confidence` in the relationship itself. `contradicts`
+        between two live memories also opens a conflict (`conflict_opened`
+        in the response); `refutes` is evidence against `to_key` and opens
+        none. Pass `tombstone=True` to rescind a prior link. `from` is its
+        own verb, not a synonym of `derived_from`.
 
         A `depends_on` or `derived_from` edge raises a note on reads of the
         `from_key` memory when the memory at `to_key` changes. Writing such an

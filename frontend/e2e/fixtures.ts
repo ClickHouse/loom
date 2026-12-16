@@ -302,6 +302,86 @@ export function decisionReviewed(
   };
 }
 
+/** A meeting decision as decision.review_queue serves it to a person who took part: "18%"
+ *  carries a check flag, and the turns before and after the quote come with it. */
+export function queueRow(key: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    memory_id: `m-${key}`,
+    namespace: NAMESPACE,
+    memory_key: key,
+    sensitivity: "",
+    content_sha256: "a".repeat(64),
+    version: 3,
+    outcome: "Roll out payments in Rusk at 18%",
+    category: "release",
+    scenario: "payments",
+    origin: "meeting",
+    confirmation: {
+      state: "unconfirmed",
+      by: [],
+      process_checked: false,
+      stale_review: false,
+      needs_evidence: false,
+      marked_wrong: null,
+    },
+    check_flags: [
+      {
+        category: "number",
+        text: "18%",
+        field: "quote",
+        quote_index: 0,
+        char_start: 25,
+        char_end: 28,
+        offset_ms: null,
+        said_at: null,
+        suggestion: "",
+        reviewed: false,
+      },
+    ],
+    item: {
+      title: "Weekly planning",
+      topic: "",
+      item_time: "2026-12-10T14:00:00Z",
+      source_uri: "zoom://weekly",
+      source_name: "zoom",
+      link: "https://zoom.us/rec/share/weekly",
+    },
+    quote: {
+      text: "we roll out in Russia at 18% next week",
+      turn_id: 2,
+      speaker: "Ben",
+      offset_start_ms: 5000,
+      offset_end_ms: 9000,
+      said_at: "2026-12-10T14:20:00Z",
+      permalink: "",
+      recording_file: 1,
+      recording_files: 1,
+      offset_text: "0:05 into the recording",
+      link: "https://zoom.us/rec/share/weekly",
+      link_kind: "recording",
+      time_precision: "turn",
+      section_window: "",
+      check_spans: [[25, 28]],
+      low_confidence_spans: [],
+      turn_before: "Ana Ruiz: Where do we start?",
+      turn_after: "Cy: Agreed.",
+    },
+    more_quotes_count: 0,
+    more_quotes: [],
+    review_actions: ["confirm"],
+    review_refusals: {},
+    review_refusal_text: {},
+    caller_participant: true,
+    caller_review: "",
+    ...over,
+  };
+}
+
+/** decision.review_queue's page of `rows`, each from a conversation the caller was in. */
+export function queuePage(rows: Record<string, unknown>[]): Record<string, unknown> {
+  return { rows, total: rows.length, participant_items: rows.length, older_total: 0, next_cursor: "", degraded: [] };
+}
+
 const TAXONOMY = {
   tags: [],
   entities: [
@@ -941,6 +1021,95 @@ export function knowledgeSourcesFixture(): Record<string, unknown>[] {
       },
     },
   ];
+}
+
+/** A Zoom source whose retention Privacy and retention… sets, with `knowledge.source.list`,
+ *  `inspect` and `set_retention` answered from one state: a dry run counts 214 transcripts,
+ *  a confirm with the source's name and the dry run's hash opens a pending change the row
+ *  shows, and `cancel_pending` takes it away. Routed after `installApi`, so it answers
+ *  those three ops. Returns the bodies `set_retention` was sent. */
+export async function routeSourceRetention(page: Page, name: string): Promise<Record<string, unknown>[]> {
+  const sent: Record<string, unknown>[] = [];
+  const hash = "a".repeat(64);
+  let pending: Record<string, unknown> | null = null;
+  const source = () => ({
+    ...knowledgeSourcesFixture()[0],
+    name,
+    kind: "recording",
+    config: { provider: "zoom", ids: ["81234567890"] },
+    items: [],
+    retention_days: 0,
+    retention_scope: "all",
+    effective_retention: null,
+    retention_unknown_time: 0,
+    retention_pending: 0,
+    pending_changes: pending ? [pending] : [],
+    retention_unreadable: false,
+    recording_links: false,
+    participants: "available",
+    missing_scope: "",
+  });
+  const answer = (over: Record<string, unknown>) => ({
+    name,
+    retention_days: 0,
+    retention_scope: "all",
+    effective_retention: null,
+    changed: false,
+    would_delete: null,
+    pending_change: null,
+    previous: null,
+    restored: "",
+    retention_unreadable: false,
+    ...over,
+  });
+  await page.route(/\/v1\/knowledge\.source\.(list|inspect|set_retention)$/, async (route) => {
+    const op = new URL(route.request().url()).pathname.split(".").pop();
+    if (op === "list") return route.fulfill({ json: { enabled: true, sources: [source()] } });
+    if (op === "inspect") return route.fulfill({ json: { ...source(), documents: [] } });
+    const body = (route.request().postDataJSON() ?? {}) as Record<string, unknown>;
+    sent.push(body);
+    if (body.cancel_pending) {
+      pending = null;
+      return route.fulfill({
+        json: answer({ changed: true, restored: "Retention goes back to none, and nothing is deleted." }),
+      });
+    }
+    if (body.dry_run)
+      return route.fulfill({
+        json: answer({
+          would_delete: {
+            documents: 214,
+            by_type: { meeting_transcript: 214 },
+            decisions_deleted: 37,
+            restorable: false,
+            decisions_kept: 5,
+            decisions_exact: true,
+            documents_on_hold: 0,
+            unknown_time: 0,
+            as_of: new Date().toISOString(),
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+            preview_sha256: hash,
+          },
+        }),
+      });
+    if (body.confirm !== name || body.preview_sha256 !== hash)
+      return route.fulfill({
+        status: 422,
+        json: { detail: { code: "CONFIRM_REQUIRED", message: "Type the source's name." } },
+      });
+    pending = {
+      id: "pc_1",
+      cause: "retention",
+      deletes_at: new Date(Date.now() + 3_600_000).toISOString(),
+      documents: 214,
+      by_type: { meeting_transcript: 214 },
+      previous: { retention_days: 0, retention_scope: "all" },
+      next: { retention_days: body.retention_days, retention_scope: "all" },
+      confirmed_by: "admin",
+    };
+    return route.fulfill({ json: answer({ changed: true, pending_change: pending }) });
+  });
+  return sent;
 }
 
 /** A token with the flat VIEWER role and no admin claim. */
@@ -1902,6 +2071,9 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           restricted_in_configuration_only: false,
           statement: "No SQL user is granted this namespace.",
         });
+      // No meeting or chat decision waits for review.
+      case "/v1/decision.review_queue":
+        return json(queuePage([]));
       default:
         break;
     }

@@ -16,7 +16,7 @@ import asyncpg
 import pytest
 from pydantic import ValidationError
 
-from server.core import background, pg, request_work
+from server.core import background, pg, request_work, retirement
 from server.erasure.app import saga
 from server.erasure.app.saga_steps import ErasureStepError
 from server.memory.app import after_write
@@ -26,7 +26,7 @@ from server.settings.catalog import StorageSettings
 from server.workers import child
 from tests.unit.pg_lock_fake import LockConn, Opens, idle_lock_sessions, idle_stack, short, until
 from tests.unit.pg_lock_fake import idle_locks as idle_locks
-from tests.unit.pg_pool_fake import FakePool
+from tests.unit.pg_pool_fake import FakePool, opened_max_size
 
 ROOT = Path(__file__).resolve().parents[2]
 # A test that waits on a pool or session deadline takes `pg_clock`, which needs a function
@@ -489,6 +489,20 @@ async def test_the_router_directory_sessions_send_the_dead_client_checks(monkeyp
         assert startup["application_name"] == "loom-router"
 
 
+@pytest.mark.parametrize("role", ["server", "worker", "command"])
+async def test_a_serving_process_opens_its_pool_with_the_reserve_and_the_latch_proof(
+    monkeypatch: pytest.MonkeyPatch, role: str
+) -> None:
+    """Fails when a server process's pool has no room beside pg_pool_max_size for the
+    tenant reserve and the latch proof connection, so a pool full of requests refuses the
+    proof, or when another process's pool opens them."""
+    monkeypatch.setattr(retirement.get_gate(), "role", role)
+    serving = role == "server"
+    assert pg.pool_reading()["latch_proof_max"] == (pg.LATCH_PROOF_CONNECTIONS if serving else 0)
+    beside = pg.RESERVED_CONNECTIONS + pg.LATCH_PROOF_CONNECTIONS if serving else 0
+    assert await opened_max_size(monkeypatch) == settings.pg_pool_max_size + beside
+
+
 def test_the_readings_carry_no_tenant() -> None:
     reading = pg.pool_reading()
     assert set(reading) == {
@@ -497,10 +511,12 @@ def test_the_readings_carry_no_tenant() -> None:
         "idle",
         "size",
         "max",
+        "latch_proof_in_use",
+        "latch_proof_max",
         "dedicated",
         "overloaded_total",
     }
-    assert set(reading["dedicated"]) == {"short", "long", "proof", "election"}
+    assert set(reading["dedicated"]) == {"short", "long", "proof", "election", "listen"}
     for counts in reading["dedicated"].values():
         assert set(counts) == {"in_use", "max", "idle_locks"}
 
@@ -527,13 +543,14 @@ def test_no_reading_names_its_process(monkeypatch) -> None:
             assert "loom.pid" not in (point.attributes or {}), name
     (most,) = gauges["loom.pg.dedicated.max"]
     caps = {point.attributes["class"]: point.value for point in most(None)}
-    assert caps == {"short": 3, "long": 2, "proof": 1, "election": 1}, caps
+    assert caps == {"short": 3, "long": 2, "proof": 1, "election": 1, "listen": 1}, caps
     (idle,) = gauges["loom.pg.dedicated.idle_locks"]
     assert {point.attributes["class"]: point.value for point in idle(None)} == {
         "short": 0,
         "long": 0,
         "proof": 0,
         "election": 0,
+        "listen": 0,
     }
 
 
@@ -585,8 +602,9 @@ def test_every_postgres_connection_a_serving_process_opens_is_counted() -> None:
     """Outside the CLI and the router's own database, a Postgres connection opens in
     `server/core/pg.py` alone, each site with its class: the pool and its connect hook, the
     dedicated sessions (`pg.dedicated`, `pg.lock_session`), the workers election's session
-    (`pg.open_election`) and the retirement proof. A new site needs a class here and a term
-    in the chart's budget (`loom.pgBudget`)."""
+    (`pg.open_election`), the cache generations' listen session (`pg.listen_session`) and
+    the retirement proof. A new site needs a class here and a term in the chart's budget
+    (`loom.pgBudget`)."""
     sites: dict[str, list[str]] = {}
     for path in sorted((ROOT / "server").rglob("*.py")):
         rel = path.relative_to(ROOT).as_posix()
@@ -603,6 +621,7 @@ def test_every_postgres_connection_a_serving_process_opens_is_counted() -> None:
             "connect_dedicated",  # _session, behind pg.dedicated
             "connect_dedicated",  # lock_session: a source write's lock, on a short place
             "connect_dedicated",  # open_election: the workers election's session
+            "connect_dedicated",  # listen_session: the cache generations' listener
         ]
     }
 
@@ -729,7 +748,7 @@ async def test_idle_lock_sessions_hold_short_places(monkeypatch, idle_locks) -> 
     metrics_gauges._register_pg_pool_gauges(_Meter())
     (idle,) = gauges["loom.pg.dedicated.idle_locks"]
     by_class = {point.attributes["class"]: point.value for point in idle(None)}
-    assert by_class == {"short": 2, "long": 0, "proof": 0, "election": 0}
+    assert by_class == {"short": 2, "long": 0, "proof": 0, "election": 0, "listen": 0}
 
 
 @pytest.mark.asyncio

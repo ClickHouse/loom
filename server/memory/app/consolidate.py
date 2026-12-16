@@ -46,8 +46,9 @@ from server.memory.domain import fact_scope
 from server.memory.domain.consolidate_hash import cluster_hash
 from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
 from server.memory.domain.lock import refuses_cross_key_retirement
-from server.memory.domain.memory_types import DEFINITION
+from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 from server.memory.domain.proposal_review import pending_review
+from server.memory.domain.record_kinds import holds_reserved, reserved_sql
 from server.memory.domain.sensitivity import (
     Sensitivity,
     inherited_sensitivity,
@@ -434,8 +435,19 @@ WHERE m.org = {org:String}
   -- since this read is left by `_held_since`.
   AND m.pinned = 0
   AND (m.lock_mode = '' OR (m.lock_until IS NOT NULL AND m.lock_until <= now()))
-  -- a definition under another key is another term, never a revision to merge
-  AND m.memory_type != {definition:String}
+  -- a row judged alone (a definition, requirement, hypothesis or experiment) under
+  -- another key is another row, never a revision to merge
+  AND m.memory_type NOT IN {unmerged:Array(String)}
+  -- nor is a decision with kind state, a status or set-aside tag or an active record: a
+  -- merge would carry its tags to the summary and leave its record and edges on a deleted
+  -- row. A captured decision without either is a fact like any other.
+  AND NOT (m.memory_type = 'decision' AND ("""
+    + reserved_sql("m")
+    + """ OR m.memory_key IN (
+      SELECT memory_key FROM loom.memory_records FINAL
+      WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = 'decision'
+        AND (empty({keys:Array(String)}) OR memory_key IN {keys:Array(String)})
+        AND status = 'active' AND tombstoned_at IS NULL)))
   -- a live vector only: a retired copy or a high write's fence is not a candidate
   AND e.tombstoned_at IS NULL
   AND e.embedding_dim > 0
@@ -481,7 +493,7 @@ async def candidates(
             "keys": named if fits(named) else [],
             "limit": int(limit),
             "model": model,
-            "definition": DEFINITION,
+            "unmerged": sorted(JUDGED_ALONE_TYPES),
             "sent": sorted(SENTINEL_ENTITIES),
         },
     )
@@ -712,14 +724,16 @@ def _canonical_member(cluster: list[dict[str, Any]], canonical_key: str) -> dict
 
 def _held_since(row: memory_repo.MemoryRow, read_sha: str) -> bool:
     """Whether `row`, a head the merge read as holding `read_sha`, holds other text now,
-    is redacted (a redaction keeps the hash), is pinned or locked against a merge, or is a
-    definition or scoped now (a type-only or tags-only rewrite keeps the hash too)."""
+    is redacted (a redaction keeps the hash), is pinned or locked against a merge, or is
+    judged alone, scoped or a decision with kind state now (a type-only or tags-only
+    rewrite keeps the hash too)."""
     return (
         hash_text(row.content_sha256) != read_sha
         or row.redacted_at is not None
         or bool(row.pinned)
         or refuses_cross_key_retirement(row)
         or fact_scope.is_scoped(row.tags)
+        or (row.memory_type == "decision" and holds_reserved(row.tags or ()))
     )
 
 

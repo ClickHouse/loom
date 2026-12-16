@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import shlex
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -35,7 +36,9 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
 def _args(**kw: Any) -> SimpleNamespace:
     base = {"name": "decks", "kind": "gdrive", "credential_file": "", "dry_run": False}
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
-    base |= {"no_mining": False, "mining": None, "paused": None}
+    base |= {"no_mining": False, "mining": None, "paused": None, "read_again": []}
+    base |= {"meeting_id": [], "recording_links": False}
+    base |= {"retention_days": None, "retention_scope": None}
     return SimpleNamespace(**(base | kw))
 
 
@@ -1037,6 +1040,17 @@ def test_a_slack_dry_run_prints_the_answer_the_notice_and_the_command(
     assert "--members-notified" in shlex.split(lines[-1]) and "--dry-run" not in lines[-1]
 
 
+def test_the_slack_add_command_printed_again_keeps_the_retention_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"notice": NOTICE, "backfill_days": 30})
+    extra = ["--retention-days", "30", "--retention-scope", "discussions"]
+    assert cli._cmd_add(_slack_args(tmp_path, extra=extra)) == 2
+    assert sent[0]["retention"] == {"retention_days": 30, "retention_scope": "discussions"}
+    again = _command(shlex.split(capsys.readouterr().err.strip().split("\n")[-1])[1:])
+    assert (again.retention_days, again.retention_scope) == (30, "discussions")
+
+
 def test_an_attested_slack_dry_run_still_prints_the_notice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1157,6 +1171,122 @@ def test_an_attestation_an_older_server_did_not_apply_ends_with_1(
     )
 
 
+UPDATE_ENG = ["knowledge", "source", "update", "--namespace", "eng", "--org", "acme"]
+UPDATE_ENG += ["--name", "eng"]
+
+
+def test_an_update_sends_each_channel_to_read_again(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"name": "eng"})
+    again = ["--read-again", "C0123ABCD", "--read-again", "C0456EFGH"]
+    assert cli._cmd_update(_command([*UPDATE_ENG, *again, "--members-notified"])) == 0
+    assert sent[0]["read_again"] == ["C0123ABCD", "C0456EFGH"]
+    assert sent[0]["members_notified"] is True
+    # Read again is a change of its own: --pause refuses it before any call.
+    assert cli._cmd_update(_command([*UPDATE_ENG, *again[:2], "--pause"])) == 2
+    assert len(sent) == 1
+
+
+def test_a_read_again_without_the_attestation_prints_the_notice_and_the_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refusal = {"code": "BAD_CONFIG", "reason": "members_not_notified", "notice": NOTICE}
+    _slack_server(monkeypatch, 422, {"detail": refusal | {"message": "members_notified: …"}})
+    again = ["--read-again", "C0123ABCD", "--read-again", "C0456EFGH"]
+    assert cli._cmd_update(_command([*UPDATE_ENG, *again])) == 1
+    lines = capsys.readouterr().err.strip().split("\n")
+    assert lines[0].startswith("Tell each channel's members") and NOTICE in lines
+    command = shlex.split(lines[-1])
+    assert command[-1] == "--members-notified"
+    assert _command(command[1:]).read_again == ["C0123ABCD", "C0456EFGH"]
+
+
+def test_a_read_again_an_older_server_did_not_apply_ends_with_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _slack_server(monkeypatch, 200, {"name": "eng", "ignored_args": ["read_again"]})
+    argv = [*UPDATE_ENG, "--read-again", "C0123ABCD", "--members-notified"]
+    assert cli._cmd_update(_command(argv)) == 1
+    assert capsys.readouterr().err.strip() == (
+        "The server that answered did not apply read_again: a Loom process runs an "
+        "older build; retry once the rollout is done."
+    )
+
+
+def _slack_source(sync: dict[str, Any], channels: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"name": "eng", "kind": "slack", "sync": sync, "channels": channels}
+
+
+def _list_lines(monkeypatch: pytest.MonkeyPatch, capsys: Any, *sources: Any) -> list[str]:
+    _slack_server(monkeypatch, 200, {"sources": list(sources)})
+    argv = ["knowledge", "source", "list", "--namespace", "eng", "--org", "acme"]
+    assert cli._cmd_list(_command(argv)) == 0
+    return capsys.readouterr().err.strip().split("\n")
+
+
+def test_list_says_how_far_a_slack_source_follows_slack(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    walked = (now - timedelta(hours=20)).isoformat()
+    replies = (now - timedelta(hours=3)).isoformat()
+    sync = {"slack_changes_reflected_at": walked, "slack_reply_edits_reflected_at": replies}
+    lines = _list_lines(monkeypatch, capsys, _slack_source(sync, []))
+    assert lines == [f"eng: Slack deletions and edits reflected up to {walked}"]
+    old = (now - timedelta(hours=27)).isoformat()
+    sync["slack_reply_edits_reflected_at"] = old
+    lines = _list_lines(monkeypatch, capsys, _slack_source(sync, []))
+    assert lines == [f"eng: Behind: Slack deletions and edits since {old} may still show in Loom"]
+    # Before every channel was read again once, no line; nor for another kind.
+    sync["slack_changes_reflected_at"] = ""
+    other = {"name": "decks", "kind": "gdrive", "sync": {"status": "rate_limited"}}
+    assert _list_lines(monkeypatch, capsys, _slack_source(sync, []), other) == [""]
+
+
+def test_list_says_until_when_slack_limited_a_source(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    due = (datetime.now(UTC) + timedelta(minutes=12)).replace(microsecond=0)
+    sync = {"status": "rate_limited", "next_due_at": due.isoformat()}
+    lines = _list_lines(monkeypatch, capsys, _slack_source(sync, []))
+    assert lines == [f"eng: Slack limited the requests; continues at {due.isoformat()}."]
+    sync["next_due_at"] = "2020-01-01T00:00:00+00:00"  # past: the next pass tries
+    assert _list_lines(monkeypatch, capsys, _slack_source(sync, [])) == [""]
+
+
+def test_list_names_each_stopped_channel_with_its_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    channels = [
+        {"id": "C0000OK01", "name": "general", "status": "ok"},
+        {"id": "C0123ABCD", "name": "leadership", "status": "channel_private"},
+        {"id": "C0000EXT1", "name": "partners", "status": "channel_external"},
+        {"id": "C0000DES1", "name": "design", "status": "not_in_channel"},
+        {"id": "C0000GON1", "name": "", "status": "channel_not_found"},
+        {"id": "C0000OLD1", "name": "old-proj", "status": "archived"},
+    ]
+    lines = _list_lines(monkeypatch, capsys, _slack_source({}, channels))
+    assert len(lines) == 5
+    assert lines[0].startswith(
+        "eng: #leadership became private. Loom removes the threads it read from it and "
+        "reads it no more. Once it is public, post the notice (the same command without "
+        "--members-notified prints it) and run: loom knowledge source update"
+    )
+    assert lines[1].startswith("eng: #partners is now shared with another organisation.")
+    assert lines[2].startswith("eng: The app was removed from #design. Invite it back, then run:")
+    assert lines[3].startswith("eng: C0000GON1 was deleted in Slack. Remove it: loom")
+    assert lines[4] == "eng: #old-proj is archived; nothing new is read."
+    for line, cid in zip(lines[:3], ("C0123ABCD", "C0000EXT1", "C0000DES1"), strict=True):
+        again = _command(shlex.split(line.split("run: ")[1])[1:])
+        assert (again.name, again.namespace, again.read_again) == ("eng", "eng", [cid])
+        assert again.members_notified is True and again.org == "acme"
+    remove = _command(shlex.split(lines[3].split("Remove it: ")[1])[1:])
+    assert [json.loads(i) for i in remove.remove_item_json] == [
+        {"type": "channel", "id": "C0000GON1"}
+    ]
+
+
 PRIVATE_TEXT = "This answer holds text from a private source.\n"
 
 
@@ -1238,3 +1368,202 @@ def test_the_kind_help_names_every_kind() -> None:
     add = parser._subparsers._group_actions[0].choices["source"]  # type: ignore[union-attr]
     text = add._subparsers._group_actions[0].choices["add"].format_help()  # type: ignore[union-attr]
     assert "gdrive, linear, notion, recording or slack" in " ".join(text.split())
+
+
+def _pending(confirmed_by: str | None = "human:ana@acme.com", **over: Any) -> dict[str, Any]:
+    return {
+        "id": "pc_31",
+        "cause": "retention",
+        "deletes_at": "2026-12-13T15:05:00Z",
+        "documents": 214,
+        "confirmed_by": confirmed_by,
+        **over,
+    }
+
+
+def _governed_answer(*changes: dict[str, Any], deferred: dict[str, int] | None = None) -> Any:
+    source: dict[str, Any] = {"name": "board calls", "kind": "recording", "sync": {"status": "ok"}}
+    source["pending_changes"] = list(changes)
+    if deferred is not None:
+        source["deferred_deletions"] = deferred
+    return {"sources": [source]}
+
+
+def test_list_prints_each_pending_deletion_with_the_command_that_stops_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an admin's pending change prints no command, or one that names another
+    namespace, source, change, org or server than the run read."""
+    from tests.unit.cli_commands import parsed
+
+    answer = _governed_answer(_pending(), deferred={"store_deleted": 2, "retention": 1})
+    _answers(monkeypatch, 200, answer)
+    assert _run(["list", "--namespace", "team docs", "--org", "acme"]) == 0
+    pending, deferred = capsys.readouterr().err.splitlines()
+    line, stop = pending.split(" To stop the deletion: ")
+    assert line == "board calls: 214 documents will be deleted at 2026-12-13 15:05 UTC (pc_31)."
+    again = parsed(stop)
+    assert (again.namespace, again.name, again.cancel_pending) == (
+        "team docs",
+        "board calls",
+        "pc_31",
+    )
+    assert (again.org, again.server) == ("acme", "http://x")
+    assert deferred == (
+        "board calls: 3 deletions deferred by legal holds (retention passed 1, deleted at Zoom 2)"
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [_pending(confirmed_by=None), _pending(cause="rule:r_4"), _pending(cause="rule")],
+)
+def test_a_viewer_s_or_a_rule_s_pending_deletion_prints_no_retention_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], change: dict[str, Any]
+) -> None:
+    _answers(monkeypatch, 200, _governed_answer(change))
+    assert _run(["list", "--namespace", "legal", "--org", "acme"]) == 0
+    [line] = capsys.readouterr().err.splitlines()
+    assert line == "board calls: 214 documents will be deleted at 2026-12-13 15:05 UTC (pc_31)."
+
+
+def test_inspect_prints_pending_rows_and_deferred_deletions_in_words(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    [source] = _governed_answer(_pending(), deferred={"store_deleted": 2})["sources"]
+    _answers(monkeypatch, 200, source | {"retention_days": 30, "retention_unreadable": False})
+    assert _run(["inspect", "--namespace", "legal", "--org", "acme", "--name", "board calls"]) == 0
+    printed = capsys.readouterr()
+    out = printed.out.splitlines()
+    assert "retention_days: 30" in out and not any("retention_unreadable" in x for x in out)
+    assert "deferred_deletions: 2" in out and "  deleted at Zoom\t2" in out
+    assert any(x.startswith("pending_changes") for x in out)
+    assert "--cancel-pending pc_31" in printed.err
+
+
+# ------------------------------------------------------------------ a recording source
+
+ADD_ZOOM = ["add", "--namespace", "calls", "--org", "acme", "--name", "weekly"]
+ADD_ZOOM += ["--kind", "recording", "--meeting-id", "84512345678"]
+
+
+def _zoom_key(tmp_path: Path) -> str:
+    key = tmp_path / "zoom.json"
+    key.write_text('{"account_id": "a", "client_id": "c", "client_secret": "s"}\n')
+    return str(key)
+
+
+def test_a_recording_add_sends_its_meetings_and_the_switch_only_when_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _answers(monkeypatch, 200, {"name": "weekly", "kind": "recording"})
+    argv = [*ADD_ZOOM, "--meeting-id", "98765432101", "--credential-file", _zoom_key(tmp_path)]
+    assert _run(argv) == 0
+    assert sent == [
+        {
+            "op": "knowledge.source.add",
+            "org": "acme",
+            "namespace": "calls",
+            "name": "weekly",
+            "kind": "recording",
+            "credential": '{"account_id": "a", "client_id": "c", "client_secret": "s"}',
+            "dry_run": False,
+            "config": {"provider": "zoom", "ids": ["84512345678", "98765432101"]},
+        }
+    ]
+    assert _run([*argv, "--recording-links"]) == 0 and sent[-1]["recording_links"] is True
+    assert _run([*argv, "--no-recording-links"]) == 0 and "recording_links" not in sent[-1]
+
+
+def test_a_recording_add_takes_no_link_and_needs_a_meeting(
+    tmp_path: Path, calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = ["--credential-file", _zoom_key(tmp_path)]
+    assert _run([*ADD_ZOOM, *key, "--link", LINK]) == 2
+    assert capsys.readouterr().err.strip() == cli._RECORDING_ITEMS
+    bare = ["add", "--namespace", "calls", "--name", "weekly", "--kind", "recording", *key]
+    assert _run(bare) == 2 and "--meeting-id" in capsys.readouterr().err
+    drive = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", *key]
+    assert _run([*drive, "--link", LINK, "--recording-links"]) == 2
+    assert _run([*drive, "--link", LINK, "--meeting-id", "84512345678"]) == 2
+    assert capsys.readouterr().err.strip().endswith(cli._MEETING_ID_ALONE)
+    assert calls == []
+
+
+def test_a_recording_add_whose_links_were_not_applied_ends_with_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = {"name": "weekly", "kind": "recording", "ignored_args": ["recording_links"]}
+    _answers(monkeypatch, 200, answer)
+    argv = [*ADD_ZOOM, "--credential-file", _zoom_key(tmp_path), "--recording-links"]
+    assert _run(argv) == 1
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer
+    assert printed.err.strip() == cli._LINKS_NOT_ADDED
+    # Without the flag, the same answer names a field the command did not send.
+    assert _run(argv[:-1]) == 0
+
+
+def test_an_add_sends_the_retention_keys_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _answers(monkeypatch, 200, {"name": "weekly", "kind": "recording"})
+    argv = [*ADD_ZOOM, "--credential-file", _zoom_key(tmp_path)]
+    assert _run(argv) == 0 and "retention" not in sent[-1]
+    assert _run([*argv, "--retention-days", "30"]) == 0
+    assert sent[-1]["retention"] == {"retention_days": 30}
+    assert _run([*argv, "--retention-days", "30", "--retention-scope", "all"]) == 0
+    assert sent[-1]["retention"] == {"retention_days": 30, "retention_scope": "all"}
+    with pytest.raises(SystemExit) as refused:
+        _run([*argv, "--retention-scope", "some"])
+    assert refused.value.code == 2
+
+
+def test_an_add_whose_retention_was_not_applied_ends_with_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A replica a release behind adds the source and drops the retention it does not read.
+    answer = {"name": "weekly", "kind": "recording", "ignored_args": ["retention"]}
+    _answers(monkeypatch, 200, answer)
+    argv = [*ADD_ZOOM, "--credential-file", _zoom_key(tmp_path), "--retention-days", "30"]
+    assert _run(argv) == 1
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer
+    lead, command = printed.err.strip().split("\n")
+    assert lead == "This server can't apply retention yet. Set it after the upgrade with:"
+    # The SDK CLI's command, in the run's namespace and org, with the retention it asked for.
+    words = shlex.split(command)
+    assert words[:3] == ["loom", "sources", "retention"]
+    assert {"--namespace", "calls", "--name", "weekly", "--org", "acme"} <= set(words)
+    assert words[words.index("--retention-days") + 1] == "30"
+    assert _run(argv[:-2]) == 0
+
+
+def test_update_takes_no_recording_links_flag(
+    calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    update = ["update", "--namespace", "calls", "--name", "weekly"]
+    for extra in (["--recording-links"], ["--confirm", "weekly"]):
+        with pytest.raises(SystemExit) as refused:
+            _run([*update, *extra])
+        assert refused.value.code == 2
+    assert calls == [] and "unrecognized arguments" in capsys.readouterr().err
+
+
+def test_rotate_sends_the_name_and_the_credential_read_from_its_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _answers(monkeypatch, 200, {"name": "weekly", "rotated_at": "2026-12-01T00:00:00Z"})
+    argv = ["rotate", "--namespace", "calls", "--org", "acme", "--name", "weekly"]
+    assert _run([*argv, "--credential-file", _zoom_key(tmp_path)]) == 0
+    assert sent == [
+        {
+            "op": "knowledge.source.rotate",
+            "org": "acme",
+            "namespace": "calls",
+            "name": "weekly",
+            "credential": '{"account_id": "a", "client_id": "c", "client_secret": "s"}',
+        }
+    ]
+    missing = str(tmp_path / "missing.json")
+    assert _run([*argv, "--credential-file", missing]) == 2 and len(sent) == 1

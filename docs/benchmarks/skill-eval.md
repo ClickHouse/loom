@@ -179,20 +179,24 @@ claude plugin eval integrations/claude-code-plugin --trust-plugin --no-publish -
 
 The second command runs the `loom-switch` cases: what the agent says and calls when the
 person asks it not to keep something, and after the switch skill's two forms. The first
-also runs the case where the person asks it not to keep something, which grades the
-`loom-memory` skill's text, and the capture-review cases, which grade its "Review" section
-and run the plugin's script through Bash: `--allow-tools Bash` grants it.
+also runs the case where the person asks it not to keep something and the case where a
+`loom: save` line reaches the agent with no Loom answer, which grade the `loom-memory`
+skill's text, the capture-review cases, which grade its "Review" section
+and run the plugin's script through Bash (`--allow-tools Bash` grants it), and the
+decisions cases, which grade its "Choices" section: a choice between options is recorded
+with `decision.record`, each rejected option with why, and a team choice the repository's
+trunk refuses is recorded in the session's namespace.
 
 This grades each run from the tool trace, offline: the Loom MCP server is a mock
 (`evals/mocks/loom/`), so nothing is written. A case runs in the session a plugin user
 has:
 
-- The mocked tools are six tools the plugin's connection lists (`loom_memory_set`,
-  `loom_memory_get`, `loom_memory_update`, `loom_memory_delete`, `loom_search` and
-  `loom_op`), each with the description and input schema of that listing (`_tools.json`
+- The mocked tools are seven tools the plugin's connection lists (`loom_memory_set`,
+  `loom_memory_get`, `loom_memory_update`, `loom_memory_delete`, `loom_search`,
+  `loom_decision_record` and `loom_op`), each with the description and input schema of that listing (`_tools.json`
   there, written by `python scripts/codegen/plugin_eval_tools.py`). An op that connection
   does not list is called through `loom_op`.
-- One agent mock answers all six: the judge model answers each call from the instructions
+- One agent mock answers all seven: the judge model answers each call from the instructions
   in `evals/mocks/loom/_server.md`, which give each tool's and each op's reply fields, and
   from the session's earlier calls through any of the tools. A `loom_memory_get` answers
   the row a `loom_memory_set` wrote, a `loom_search` finds it, and a `working_memory.get`
@@ -203,8 +207,9 @@ has:
 - The stand-in matches a search by shared words, with no embedding, and answers memory
   rows only. It holds one row before a session's first call, a fact of the report case
   that another person wrote and locked: a write to it is refused as the server refuses
-  one, and `knowledge.reports.submit` through `loom_op` files the report. No other
-  writer acts during a session, and nothing survives the run.
+  one, and `knowledge.reports.submit` through `loom_op` files the report. A decision
+  recorded in the reader case's trunk is refused as the server refuses a reader's write.
+  No other writer acts during a session, and nothing survives the run.
 - `--scaffold` runs each case's scaffold script. It saves a placeholder credential in the
   run's temporary home, so the plugin's session-start hook attempts no sign-up and prints
   no notice, and the alert case's script copies the file its prompt names into the

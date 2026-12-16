@@ -26,12 +26,13 @@ from server.memory.store.sql import attested_sql
 log = logging.getLogger(__name__)
 
 TABLE: Final = "loom.decision_reviews"
-# not a setting: the most records one decision's fold reads; past it that decision's read
-# fails closed. Records grow only with state changes (repeats write none), so a decision
-# holds a few, rarely tens; 500 is about 250 confirm-withdraw cycles of people.
+# The most records one decision's fold reads. Records grow only with state changes
+# (repeats write none), so a decision holds a few, rarely tens; 500 is about 250
+# confirm-withdraw cycles of people.
+# not a setting: past it the decision's read fails closed; sized to what one can hold
 MAX_RECORDS_PER_DECISION: Final = 500
-# not a setting: the most rows one records_of statement answers (about 4 MB); past it the
-# read goes on from the pair the answer was cut at
+# The most rows one records_of statement answers.
+# not a setting: about 4 MB an answer; the read goes on from the pair it was cut at
 MAX_RECORDS_READ: Final = 20_000
 ZERO_UUID: Final = "00000000-0000-0000-0000-000000000000"
 # The review leg's state row of one org (namespace '') in loom.code_index_state.
@@ -249,22 +250,44 @@ def _after_params(after: Pair | None) -> dict[str, Any]:
     return {"has_after": 1, "after_ns": after[0], "after_id": after[1]}
 
 
+def _decisions_sql(where: str) -> str:
+    """The decisions of an org with a record matching `where`, one keyset page after
+    `after`, in ClickHouse's (namespace, memory_id) order."""
+    return f"""
+        SELECT DISTINCT namespace, memory_id, toString(memory_id) AS mid
+        FROM {TABLE}
+        WHERE org = {{org:String}} AND {where}
+          AND ({{has_after:UInt8}} = 0
+               OR (namespace, memory_id) > ({{after_ns:String}}, {{after_id:UUID}}))
+        ORDER BY namespace, memory_id
+        LIMIT {{limit:UInt32}}
+        """
+
+
+_REVIEWED_SINCE_SQL: Final = _decisions_sql("at >= {since:DateTime64(3)}")
+_WITH_REJECTS_SQL: Final = _decisions_sql("action = 'reject'")
+
+
 async def reviewed_since(
     org: str, since: datetime, *, after: Pair | None, limit: int, ch: _CHClient | None = None
 ) -> list[Pair]:
     """The decisions with a record written at or after `since`, one keyset page after
     `after`, in ClickHouse's (namespace, memory_id) order: the reconcile leg's candidates."""
     rows = await (ch or _default_client()).query_all(
-        f"""
-        SELECT DISTINCT namespace, memory_id, toString(memory_id) AS mid
-        FROM {TABLE}
-        WHERE org = {{org:String}} AND at >= {{since:DateTime64(3)}}
-          AND ({{has_after:UInt8}} = 0
-               OR (namespace, memory_id) > ({{after_ns:String}}, {{after_id:UUID}}))
-        ORDER BY namespace, memory_id
-        LIMIT {{limit:UInt32}}
-        """,
+        _REVIEWED_SINCE_SQL,
         {"org": org, "since": since, "limit": limit, **_after_params(after)},
+    )
+    return [(str(r["namespace"]), str(r["mid"])) for r in rows]
+
+
+async def decisions_with_rejects(
+    org: str, *, after: Pair | None, limit: int, ch: _CHClient | None = None
+) -> list[Pair]:
+    """The decisions with a reject record, withdrawn or not, one keyset page after `after`:
+    the reject sweep's candidates, which a build without the extractor's guards may have
+    revived with no new record."""
+    rows = await (ch or _default_client()).query_all(
+        _WITH_REJECTS_SQL, {"org": org, "limit": limit, **_after_params(after)}
     )
     return [(str(r["namespace"]), str(r["mid"])) for r in rows]
 

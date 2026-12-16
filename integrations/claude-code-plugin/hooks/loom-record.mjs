@@ -7,17 +7,18 @@
 // waits for it only before a compaction, whose primer reads what they write.
 // The scripts whose answer the host does wait for (a prompt's two lookups, a
 // bug report's test cost, command conventions and command cost lines, the
-// context and the test line after a tool call, the gates at Stop) run in the
-// hook itself,
+// context, the test line and a PR's decisions block offer after a tool call,
+// the gates at Stop) run in the hook itself,
 // side by side, and what they answer goes to the host as one answer: what has
 // come when the wait for each is over, so one that is still running then has
 // no answer and the others keep theirs. Of those it starts only the ones
 // wired for the call's tool whose plane the install's mode runs, of a
 // prompt's three scripts and the test gate at Stop only the ones the
 // install's options turn on, and after a shell command the tests line only
-// when the command may have written a file and the test report only when it
-// starts a test runner or shows a pytest refusing the report's option: where
-// none is, the hook loads no script.
+// when the command may have written a file, the test report only when it
+// starts a test runner or shows a pytest refusing the report's option, and the
+// offer only when it ran `gh pr create` or `gh pr edit`: where none is, the
+// hook loads no script.
 //
 //   node loom-record.mjs <Event> [client]
 //       what the host runs, with the payload on stdin.
@@ -42,7 +43,12 @@
 // prompt that is only a switch, or whose `off-record` could be kept nowhere
 // while the session reads on, is blocked with the person's answer; any other
 // prompt with text after the switch runs on without the switch line, the
-// answer as the systemMessage and the agent's line first in the context.
+// answer as the systemMessage and the agent's line first in the context. A
+// switch that sends something (`loom: save`) runs its action
+// (lib/switch-actions.mjs), alone on a blocked prompt and otherwise beside
+// the scripts the host waits for, whose waits end inside the host's timeout
+// for the hook. A prompt that reaches the model also carries what the
+// session's earlier saves kept (lib/save-report.mjs), once each.
 // While the session is off the record, and at an `off-record` prompt that
 // runs, the hook starts only the scripts the host waits for that send nothing
 // (`local`), before a compaction none, and a copy only at a prompt and at the
@@ -94,13 +100,20 @@ import {
 import { hookClient } from "../lib/hook-client.mjs";
 import { readStdinText } from "../lib/hook-stdin.mjs";
 import { keepRunBegin, runLedgerEnabled, switchContext } from "../lib/run-hook.mjs";
+import { prCallOf } from "../lib/run-code.mjs";
 import { SIGNAL_EVENTS, claimSend, endRunState, noteSignal, progressDue, snapshotOf } from "../lib/run-progress.mjs";
+import { failedLine, withDueNotices } from "../lib/save-report.mjs";
 import { applyPromptSwitch, noRecallNow, offView } from "../lib/session-switches.mjs";
 import { commandText, readsOnly } from "../lib/shell-command.mjs";
 import { useHooksServer } from "../lib/plugin-options.mjs";
 import { startsRunner } from "../lib/test-gate.mjs";
 import { countsRuns, endReport, reportPath, showsRefusal, testReportOn, visibleOutput } from "../lib/test-report.mjs";
 import { readPrivateFile, removeFile } from "../lib/tmp-state.mjs";
+
+/** How long a prompt's hook takes at most: 2 s under the 30 s Claude Code
+ *  gives a UserPromptSubmit hook, which hooks.json does not raise; the host
+ *  kills a hook past it with no answer. */
+export const PROMPT_HOOK_ANSWER_MS = 28_000;
 
 /** The scripts each event records with, in the order they start. At
  *  SessionEnd loom-run reads the recalled-key stash before
@@ -223,6 +236,16 @@ export const WAITED = {
       when: (payload) => !readsOnly(commandText(payload.tool_input)),
     },
     TEST_REPORT,
+    // The offer of a PR's decisions block, after a `gh pr create` or `gh pr edit` that
+    // ran: waited for a second past its own budget (OFFER_BUDGET_MS, lib/pr-offer.mjs),
+    // which this launcher does not load for every event.
+    {
+      script: "loom-pr-offer",
+      tools: "Bash|PowerShell",
+      planes: ["ledger"],
+      when: (payload) => prCallOf("PostToolUse", payload) !== null,
+      waitMs: 6000,
+    },
   ],
   // A test command that exits non-zero is a failed call: its report is read here,
   // so that no later command's result carries its digest.
@@ -261,12 +284,23 @@ export function waitedScripts(event, payload, env = process.env) {
   return waitedRows(event, payload, env).map((row) => row.script);
 }
 
-function run(raw, names, payload, waits) {
+function run(raw, names, payload, waits, opts) {
   return runHooksTogether(
     raw,
     names.map((name) => new URL(`./${name}.mjs`, import.meta.url).href),
     payload,
     waits,
+    opts,
+  );
+}
+
+/** A switch's action (applyPromptSwitch's `action`), its library loaded for it
+ *  alone: its answer, or that the save failed where the library does not load.
+ *  Never rejects. */
+function act(switched, payload) {
+  return import("../lib/switch-actions.mjs").then(
+    ({ runSwitchAction }) => runSwitchAction(switched, payload),
+    () => ({ person: failedLine("plugin error"), agent: "" }),
   );
 }
 
@@ -335,10 +369,13 @@ async function hook(script, event, client) {
   if (switched.block) {
     // A prompt that is only a switch, or one whose `off-record` could be kept
     // nowhere while the session reads on: the person reads the answer, and
-    // nothing else runs.
+    // nothing else runs but the switch's action, which answers it.
     process.stdin.destroy();
-    return printHookAnswer({ decision: "block", reason: switched.person }, () => process.exit(0));
+    const { person } = switched.action ? await act(switched, payload) : switched;
+    return printHookAnswer({ decision: "block", reason: person }, () => process.exit(0));
   }
+  // Not awaited here: the action runs beside the scripts the host waits for.
+  const acted = switched.action ? act(switched, payload) : null;
   // The session's test report goes with the session, whatever else is recorded. A
   // run that had not ended when its command returned wrote the report since: what
   // it cost is read first, for the session's hand-off to memory. The library
@@ -359,7 +396,13 @@ async function hook(script, event, client) {
   const rows = waitedRows(event, payload, process.env, switched.view);
   const names = rows.map((row) => row.script);
   const waits = rows.map((row) => row.waitMs);
-  const waited = names.length ? run(job, names, sent, waits) : null;
+  const prompt = event === "UserPromptSubmit";
+  const waited = names.length
+    ? run(job, names, sent, waits, {
+        alongside: acted,
+        waitCapMs: prompt ? PROMPT_HOOK_ANSWER_MS - process.uptime() * 1000 : Infinity,
+      })
+    : null;
   // The runs of a shell command, failed or not, where the session's commands
   // are counted for the command conventions (`countsRuns`), asked here to
   // leave the library unloaded where they are not. The plane it asks for is
@@ -415,7 +458,13 @@ async function hook(script, event, client) {
     (await import("../lib/command-flags.mjs")).endFlags(payload.session_id);
     (await import("../lib/command-cost.mjs")).endCommands(payload.session_id);
   }
-  const answer = mergedAnswer(event, waited ? await waited : [], switched);
+  // The prompt reaches the model: what earlier saves kept is due after its
+  // own lines. The systemMessage is the person's alone, so the agent reads the
+  // person's line where a part has no line of its own.
+  const lines = prompt
+    ? withDueNotices(payload.session_id, acted ? await acted : switched, { agentKeys: !off, personToAgent: true })
+    : switched;
+  const answer = mergedAnswer(event, waited ? await waited : [], lines);
   // Exits itself: a host that never closes stdin would hold the process open.
   if (answer) printHookAnswer(answer, () => process.exit(0));
   else process.exit(0);

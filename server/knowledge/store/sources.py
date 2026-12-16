@@ -60,6 +60,7 @@ from server.knowledge.domain.source_bindings import (
 )
 from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.source_exclusions import STATE_KEY_PREFIX as EXCLUSIONS_PREFIX
+from server.knowledge.domain.source_links import MAX_SLACK_TEAMS
 from server.knowledge.domain.sources import (
     DOCUMENT_MAPS,
     MIRRORED_ACCESS,
@@ -1042,6 +1043,54 @@ async def read_states_across(
     return out
 
 
+# The team id of each Slack source of a namespace, active or removed, in the two places
+# `slack_sources.config_of` reads it: the registry row's config, and the copy in its sync
+# state, which an older build's rewrite of the row leaves in place. Only a Slack source
+# holds either key, so neither leg names a kind.
+_ROW_TEAMS = (
+    f"SELECT JSONExtractString(config_json, 'team_id') AS team_id FROM {TABLE} FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String}"
+)
+_STATE_TEAMS = (
+    f"SELECT JSONExtractString(detail, 'slack_config', 'team_id') AS team_id "
+    f"FROM {STATE_TABLE} FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND startsWith(state_key, {p:String})"
+)
+
+
+async def slack_team_ids(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> tuple[str, ...]:
+    """The distinct team ids of the namespace's Slack sources, sorted, MAX_SLACK_TEAMS at
+    most: a source's row's and its sync state's copy, the empty one left out. On ClickHouse
+    one statement over both tables, each leg on its sorting-key prefix; the prefix's colon
+    keeps out the governance, exclusions and retirement rows. In Postgres mode the copies
+    are read from the namespace's heads of loom.cursors."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": MAX_SLACK_TEAMS}
+    legs = _ROW_TEAMS
+    if not pg.enabled():
+        legs += f" UNION ALL {_STATE_TEAMS}"
+        params["p"] = STATE_KEY_PREFIX
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT DISTINCT team_id FROM ({legs}) WHERE team_id != '' "
+        "ORDER BY team_id LIMIT {lim:UInt32}",
+        params=params,
+    )
+    teams = {str(r["team_id"]) for r in rows}
+    if pg.enabled():
+        await pg_cursors.require_done(SYNC_STATE_COPY)
+        details = await pg_cursors.details(SYNC_STATE_CONSUMER, org, namespace)
+        teams.update(map(_state_team, details))
+    return tuple(sorted(teams - {""})[:MAX_SLACK_TEAMS])
+
+
+def _state_team(detail: str) -> str:
+    """The team id of a sync state's `slack_config` copy; '' when it holds none."""
+    copy = json_object(detail).get("slack_config")
+    team = copy.get("team_id") if isinstance(copy, dict) else None
+    return team if isinstance(team, str) else ""
+
+
 async def _pg_states(
     keys: list[tuple[str, str, str, str]],
     *,
@@ -1555,6 +1604,12 @@ async def _revisions(
         "JSONExtractString(metadata, 'source_revision') AS source_revision, "
         "JSONExtractString(metadata, 'read_at') AS read_at, "
         "JSONExtractString(metadata, 'text_sha256') AS text_sha256, "
+        # A Slack copy's figures (JSON numbers: JSONExtractString would answer '').
+        "toString(JSONExtractInt(metadata, 'source_message_count')) AS message_count, "
+        "toString(JSONExtractInt(metadata, 'source_reply_count')) AS reply_count, "
+        "JSONExtractString(metadata, 'source_last_message_ts') AS last_message_ts, "
+        "JSONExtractString(metadata, 'source_first_message_at') AS first_message_at, "
+        "JSONExtractString(metadata, 'source_listing_sha256') AS listing_sha256, "
         f"{flag}{checks} "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
@@ -1586,6 +1641,11 @@ async def _revisions(
             "source_revision": str(r.get("source_revision") or ""),
             "read_at": str(r.get("read_at") or ""),
             "text_sha256": str(r.get("text_sha256") or ""),
+            "message_count": str(r.get("message_count") or "0"),
+            "reply_count": str(r.get("reply_count") or "0"),
+            "last_message_ts": str(r.get("last_message_ts") or ""),
+            "first_message_at": str(r.get("first_message_at") or ""),
+            "listing_sha256": str(r.get("listing_sha256") or ""),
             "inline_pictures": "1" if r.get("inline_pictures") else "",
             "stored_content_sha256": str(r.get("stored_content_sha256") or ""),
         }

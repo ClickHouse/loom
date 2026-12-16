@@ -1,7 +1,8 @@
 use clickhouse_loom::{
-    Client, DeleteResponse, GetResponse, GuidanceFreshnessUpstream, MemorySearchHit, SearchHit,
-    SearchRequest, SearchResponse, SetRequest, SetResponse, UpstreamFlagChange,
-    UseGuidanceReasonsItem,
+    Client, DeleteResponse, GetResponse, GuidanceFreshnessUpstream, KindState, KindStateKind,
+    MemorySearchHit, SearchHit, SearchRequest, SearchResponse, SetAsideReason, SetRequest,
+    SetResponse, SettledNote, SettledNoteChange, UpstreamChange, UpstreamChangeChange,
+    UpstreamFlag, UpstreamFlagChange, UseGuidanceReasonsItem,
 };
 use serde_json::{json, Value};
 
@@ -239,5 +240,94 @@ fn a_flagged_search_hit_reads_its_upstream_reason() {
     assert_eq!(
         parsed.use_guidance.expect("use guidance").reasons[0],
         UseGuidanceReasonsItem::Unknown
+    );
+}
+
+// An upstream note, a search hit's flag and a settled note, as a newer server serves them:
+// a change kind this build does not know reads as `Unknown` instead of failing the answer.
+#[test]
+fn an_upstream_change_kind_this_build_does_not_know_reads_unknown() {
+    let change = json!({
+        "key": "hyp/ledger-latency",
+        "memory_id": "0b7e5c1e-6c55-4f43-9d1a-8f1f0c6d2a10",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "relation": "depends_on",
+        "change": "revised",
+        "changed_at": "2026-12-14T08:16:00.254688Z",
+        "changed_by": "human:alice",
+        "successor": null,
+        "since": "2026-12-03T09:00:00Z",
+        "also_settles_other_writers": 0,
+        "keep_call": {
+            "op": "memory.link",
+            "arguments": {
+                "namespace": "team",
+                "from_key": "decisions/ledger",
+                "to_key": "hyp/ledger-latency",
+                "relation": "depends_on",
+                "reaffirm": true
+            }
+        }
+    });
+    let flag = json!({
+        "key": "hyp/ledger-latency",
+        "change": "revised",
+        "changed_at": "2026-12-14T08:16:00.254688Z",
+        "more": 0
+    });
+    let settled = json!({
+        "upstream_key": "hyp/ledger-latency",
+        "relation": "depends_on",
+        "change": "revised",
+        "changed_at": "2026-12-14T08:16:00.254688Z",
+        "rows": [{"memory_id": "r-1", "agent": "a", "user_id": "-", "session_id": "-"}]
+    });
+    let parsed: UpstreamChange = serde_json::from_value(change.clone()).unwrap();
+    assert_eq!(parsed.change, UpstreamChangeChange::Revised);
+    for kind in ["a_change_this_build_does_not_know", "refuted"] {
+        let with = |mut value: Value| {
+            value["change"] = json!(kind);
+            value
+        };
+        let parsed: UpstreamChange = serde_json::from_value(with(change.clone())).unwrap();
+        assert_eq!(parsed.change, UpstreamChangeChange::Unknown);
+        assert_eq!(parsed.key, "hyp/ledger-latency");
+        let parsed: UpstreamFlag = serde_json::from_value(with(flag.clone())).unwrap();
+        assert_eq!(parsed.change, UpstreamFlagChange::Unknown);
+        let parsed: SettledNote = serde_json::from_value(with(settled.clone())).unwrap();
+        assert_eq!(parsed.change, SettledNoteChange::Unknown);
+    }
+}
+
+// A row's kind state as the server serves it, and a kind or set-aside reason a newer server
+// adds read as `Unknown` instead of failing the response.
+#[test]
+fn a_kind_state_reads_an_unknown_kind_and_reason_as_unknown() {
+    let state: KindState = serde_json::from_value(json!({
+        "kind": "hypothesis",
+        "status": "refuted",
+        "status_by": "exp:ledger-latency",
+        "status_on": "2026-12-14",
+        "set_aside": {"reason": "premise", "note": "", "on": "2026-12-15"}
+    }))
+    .unwrap();
+    assert_eq!(state.kind, KindStateKind::Hypothesis);
+    assert_eq!(state.status_by, "exp:ledger-latency");
+    assert_eq!(
+        state.set_aside.expect("set aside").reason,
+        SetAsideReason::Premise
+    );
+    let newer: KindState = serde_json::from_value(json!({
+        "kind": "a_kind_this_build_does_not_know",
+        "set_aside": {"reason": "a_reason_this_build_does_not_know", "on": "2026-12-15"}
+    }))
+    .unwrap();
+    assert_eq!(newer.kind, KindStateKind::Unknown);
+    assert_eq!(newer.status, "");
+    assert_eq!(
+        newer.set_aside.expect("set aside").reason,
+        SetAsideReason::Unknown
     );
 }

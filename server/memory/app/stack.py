@@ -19,6 +19,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_search_proofs import SearchProofs
+from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutput, _StackEntry
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.app.code_link_reads import guidance_code_states
@@ -273,10 +274,11 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         cost = _est_tokens(val)
         if not fill.fits(cost):
             break
+        memory_type = str(r.get("memory_type") or "")
         entry = _StackEntry(
             section="pinned",
             memory_key=r["memory_key"],
-            memory_type=str(r.get("memory_type") or ""),
+            memory_type=memory_type,
             value=val,
             tokens=cost,
             pinned=True,
@@ -285,6 +287,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
             actor=str(r.get("actor") or ""),
             use_guidance=use_guidance,
             event=flag,
+            kind_state=kind_state(memory_type, r.get("tags") or ()),
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
         entry._upstream_change = changed
@@ -361,10 +364,11 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
             break
         if not most_recent_excerpt:
             most_recent_excerpt = val[:200]
+        memory_type = str(r.get("memory_type") or "")
         entry = _StackEntry(
             section="recent_recall",
             memory_key=r["memory_key"],
-            memory_type=str(r.get("memory_type") or ""),
+            memory_type=memory_type,
             value=val,
             tokens=cost,
             recall_count=int(r.get("recall_count") or 0),
@@ -372,6 +376,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
             actor=str(r.get("actor") or ""),
             use_guidance=use_guidance,
             event=flag,
+            kind_state=kind_state(memory_type, r.get("tags") or ()),
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
         entry._upstream_change = changed

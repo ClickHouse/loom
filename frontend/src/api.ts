@@ -92,9 +92,8 @@ function token(): string | null {
   return localStorage.getItem(KEY_TOKEN);
 }
 
-export function authHeader(): Record<string, string> {
+export function authHeader(t: string | null = token()): Record<string, string> {
   if (PROXY_MODE) return {};
-  const t = token();
   return t ? { Authorization: `Bearer ${t}` } : {};
 }
 
@@ -227,10 +226,9 @@ export interface WhoAmI {
   iat?: number;
 }
 
-/** Who the stored token signs in as; with `asToken`, who that token would, asked before
- *  anything is stored. */
-export async function whoami(asToken?: string): Promise<WhoAmI> {
-  const headers = { ...DECLARATION, ...(asToken ? { Authorization: `Bearer ${asToken}` } : authHeader()) };
+/** Only an omitted token asks about the stored account. A link's token is checked before storage. */
+export async function whoami(asToken?: string | null): Promise<WhoAmI> {
+  const headers = { ...DECLARATION, ...authHeader(asToken) };
   const r = await fetch("/v1/whoami", { headers, signal: boundedSignal() });
   // A refused token answers 200 with authenticated=false. Anything else not ok (a replica
   // whose keys are still loading answers 503) says nothing about the token: it is kept.
@@ -1639,6 +1637,7 @@ export * from "./api/admin";
 export * from "./api/review";
 // The audit-log read the sidebar badge calls, kept apart from admin.ts so the shell carries only it.
 export * from "./api/audit";
+export * from "./api/auditLog";
 export * from "./api/autoResolve";
 export * from "./api/collections";
 export * from "./api/search";

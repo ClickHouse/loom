@@ -95,8 +95,10 @@ The ClickHouse fences use `server/core/lease_writes.py`: uncertain inserts retai
 holders until every admitted send has finished or expired. Batches admit keys in bounded
 waves and keep the earliest send deadline. Under the Postgres authority a delivery's sends
 take none: a flush's memory rows, search documents and old vectors' retirement, and the
-publication lanes', hold only the refusal locks and checks in Postgres
-([publication](#publication)). Every other sender keeps its fence there, and so does every
+publication lanes', hold only the refusal locks and checks in Postgres, and a verified
+session digest's send goes through a delivery row of its own ([publication](#publication)).
+Every other sender keeps its fence there, shared promotion and retirement among them until
+`shared` has a Postgres head ([storage layout](storage-layout.md#waves)), and so does every
 sender under the ClickHouse authority. Memory rows commit before their embedding rows are
 inserted, so a refused value write publishes no searchable text.
 The timeout and send guard use absolute deadlines sampled before the remaining
@@ -855,6 +857,17 @@ fills by the head ClickHouse holds. Each commit a flush leaves to the publicatio
 logged with the stage and the cause that left it. The runs are in
 [results](../benchmarks/results.md#memory-at-scale).
 
+A verified session digest (`server/memory/store/summary_sources.py`) is no revision, so no
+memory delivery owes it. Its writer's transaction takes the refusal locks, rereads the
+digest's sources, checks the refusals and the open erasures, and commits a row of
+`loom.summary_deliveries` for each user of the send, whose lease is
+`pg_request_lease_seconds`. The insert follows under that lease, with no transaction open:
+on a replicated ClickHouse it commits the digest's unconfirmed markers before it returns, as
+a direct write does, and the rows are deleted after. It takes no fence. A send that fails
+leaves its rows, and the namespace's next digest deletes them once their lease and the
+insert bound have passed. An erasure's `pg_memory.delete` waits out the leases of its
+scope's rows before `memory.refusals.delivered` reads the digests ([erasure](#erasure)).
+
 The server logs one warning for each memory write or deletion that these fences refused,
 `lease_writes: admission refused: kind=<kind> fence=<id> waited_s=<s> side=publish` for a
 write and the same with `side=delete passes=<n> slept_s=<s> restarts=<cause>:<id>,…` for a
@@ -1137,9 +1150,9 @@ ClickHouse retrieves and ranks; Postgres says what is current
 - **Read-your-writes.** The barrier's statement is a search's only check that its reads see
   the writes answered before it. A write's rows are owed until a clear, which a confirm on
   every replica lets go with no marker and any other clear leaves marked; a direct write (a
-  ClickHouse insert no delivery publishes) leaves its markers before it answers; on one
-  server an insert is visible at its acknowledgement. So a write sets no KeeperMap write key
-  and a search reads none (`loom.namespace_write_keys`, which ClickHouse alone keeps); a
+  ClickHouse insert no memory delivery publishes) leaves its markers before it answers; on
+  one server an insert is visible at its acknowledgement. So a write sets no KeeperMap write
+  key and a search reads none (`loom.namespace_write_keys`, which ClickHouse alone keeps); a
   search reads no write stamp and does not re-run a pass whose newest hit is recent. One
   re-read stays: a pass whose pool is empty re-runs the search once under sequential
   consistency while the wall budget has time left (`LOOM_CH_READ_YOUR_WRITES`). Two reads
@@ -1439,11 +1452,14 @@ confirm is sent and no marker is written.
   erased or redacted, or one never written).
 - **Erasure** deletes the markers of the revisions it deletes, in the statement that deletes
   them (`pg_followers.UNMARKED_CTE`, which the decision purge's delete of revisions shares),
-  and a namespace's erasure every marker of the namespace on its last page. In a
-  user's scope a direct write's marker names no revision and stands for an insert other
-  users' rows may share, so it is left to the sweep. The census
-  (`pg:loom.memory_unconfirmed`, step `pg_memory.delete`) counts a revision's markers, and
-  in a namespace scope every marker.
+  and a namespace's erasure every marker of the namespace once it has waited out the
+  publishers of what it removed, since a digest's send that a page waited out commits its
+  marker after its insert lands, holding no lock the page takes. The transaction of that
+  delete marks the saga's step, so a restored copy holds the mark and none of those markers,
+  or lacks the mark, and a replay runs the step again. In a user's scope a direct write's
+  marker names no revision and stands for an insert other users' rows may share, so it is
+  left to the sweep. The census (`pg:loom.memory_unconfirmed`, step `pg_memory.delete`)
+  counts a revision's markers, and in a namespace scope every marker.
 - **Boot** reads the engine of `loom.memory` (`system.tables`): under the Postgres authority
   a Replicated or Shared engine needs `LOOM_CH_CLUSTER` to name a cluster of one shard
   listing its replicas (`system.clusters`), at least as many hosts as a Replicated
@@ -1666,42 +1682,45 @@ redaction waits on it. It moves the audit rows ClickHouse does not have yet to
 `loom.audit_outbox`, deletes the page's [usage counters](#usage-counters), journal rows,
 staged vectors, redaction rows, revisions (and with them their deliveries) and heads,
 then the [content key](#content-keys) of each of its memories that no head or revision
-holds any more, and reads the latest lease among the deliveries it removed. Only the last
-page marks the saga's step, so a restore to a point between pages runs the step again.
+holds any more, and reads the latest lease among the deliveries it removed. A user's last
+page marks the saga's step, so a restore to a point between pages runs the step again; a
+namespace's step marks it after the wait below, in the transaction that deletes the
+namespaces' [unconfirmed markers](#confirmed-publication).
 Between pages, a head read can find part of the scope removed and part still served.
 After the last page the step waits until every publisher of a delivery any page removed
 has stopped: a publisher sends nothing past its lease, every insert it sent starts on
 the server within a transit allowance of the lease's end (a later one is refused,
 carried table or not), and it runs for at most the write limit (the ClickHouse write
 timeout, or 60 s when it is 0). What the wait covers is what the authority publishes:
-the memory rows, search documents, audit rows, decision records and old vectors'
-retirements its deliveries owe. A write's own
-ClickHouse copies of search rows after its publish (a delete's or expiry's vector
-retirement, a fence, a lift, a status or expiry mirror) and
-what is derived from it (the graph projection, conflict judging, the background
-workers) are writes like any other: one racing an erasure of its scope is the race it
-is under the ClickHouse authority, and the erasure's ClickHouse steps and residue census
-cover what lands before the census. A delivery another holder took over and finished is
-kept settled until that bound has passed after both its lease and its `fenced_until`,
+the memory rows, search documents, audit rows, decision records and old vectors' retirements
+its deliveries owe, and the session digests sent through `loom.summary_deliveries`, whose
+latest lease in the scope (the user's rows, or the namespaces') each page reads under the
+lock a digest's checking transaction shares. A write's own ClickHouse copies of search rows
+after its publish (a delete's or expiry's vector retirement, a fence, a lift, a status or
+expiry mirror) and what is derived from it (the graph projection, conflict judging, the
+background workers) are writes like any other: one racing an erasure of its scope is the
+race it is under the ClickHouse authority, and the erasure's ClickHouse steps and residue
+census cover what lands before the census. A delivery another holder took over and finished
+is kept settled until that bound has passed after both its lease and its `fenced_until`,
 since the publisher it replaced may still be sending, so the erasure waits for it too;
 a parked delivery is waited for by its `fenced_until`, the last moment a holder that no
 longer holds it may send (the lease of its last holder when a claim parks it, or the
 time of a failed publish). The ClickHouse steps run after that wait, which is part of
 `erasure.request`'s answer when it runs the saga: about 80 s past the latest such lease
 with the default settings. Between the wait and those steps, `memory.refusals.delivered`
-records refusals from the scope's memory rows and search documents in ClickHouse, the one
-capture of those two tables: `memory.refusals` reads neither under this authority, since a
-delivery's send takes no fence for its drain to wait out. A replay after a restore does not
-run it; a resumed saga that runs `pg_memory.delete` again runs it again too, and an erasure
-requeued after a Postgres restore runs both captures again, which record only what
-ClickHouse still holds. So each capture page's refusal rows also go to ClickHouse's
-`loom.memory_refusals`, the refusal twin: a page of `memory.refusals` or
-`memory.refusals.delivered` once its transaction has committed and before the step's
-checkpoint, and a page of `pg_memory.delete`, whose commit removes the history its refusals
-come from, before it commits, so a twin insert that fails rolls the page back.
-`loom reconcile` copies an erasure's rows from there back into Postgres before any of its
-steps runs again: a refusal the restore undid whose source rows the saga already removed
-comes back too ([backup and
+records refusals from the scope's memory rows, search documents and session digests in
+ClickHouse, the one capture of those three tables: `memory.refusals` reads none of them
+under this authority, since neither a delivery's send nor a digest's takes a fence for its
+drain to wait out. A replay after a restore does not run it; a resumed saga that runs
+`pg_memory.delete` again runs it again too, and an erasure requeued after a Postgres restore
+runs both captures again, which record only what ClickHouse still holds. So each capture
+page's refusal rows also go to ClickHouse's `loom.memory_refusals`, the refusal twin: a page
+of `memory.refusals` or `memory.refusals.delivered` once its transaction has committed and
+before the step's checkpoint, and a page of `pg_memory.delete`, whose commit removes the
+history its refusals come from, before it commits, so a twin insert that fails rolls the
+page back. `loom reconcile` copies an erasure's rows from there back into Postgres before
+any of its steps runs again: a refusal the restore undid whose source rows the saga already
+removed comes back too ([backup and
 recovery](../operations/backup-and-recovery.md#restoring-one-store)). The twin holds
 every row Postgres committed and is read only by that copy; a ClickHouse restore loses
 those written after its point ([rolling-upgrade rule 265](rolling-upgrades.md#the-rules)
@@ -1927,13 +1946,15 @@ kept. A commit whose answer was lost may have landed: its tombstones are in the
 authority, each with its audit row, and the answer does not count them; their
 `memory.tombstoned` events and `memory_drops` count are not sent.
 
-A deleted decision's record is retired once its tombstone is committed, as a target of
-its delivery of its own (`DECISION_RECORD`, apart from the memory row a search waits on):
-the request's publish or a publication lane retires it
-(`pg_publish.retire_decision_records`), so a commit whose answer was lost loses its record
-too. The retirement keeps a record whose writer the authority holds live and copies only
-records below a version it draws just before reading the live writers (within the hosts'
-clock skew, as every version is), so a decision recorded again since keeps its record. Its
+The record of a deleted requirement, hypothesis, experiment or decision row is retired
+once its tombstone is committed, as a target of its delivery of its own
+(`DECISION_RECORD`, apart from the memory row a search waits on): the request's publish or
+a publication lane retires it (`pg_publish.retire_kind_records`, a namespace and kind at a
+time, under the kind's schema), so a commit whose answer was lost loses its record too.
+The retirement keeps a record whose writer the authority holds live with a row of that
+kind, and copies only records below a version it draws just before reading the live
+writers (within the hosts' clock skew, as every version is), so a row recorded again
+since keeps its record. Its
 ClickHouse copy starts by a deadline the server checks on its own clock, within the
 transit allowance of the lease's end as every insert under a lease does, so it never
 lands after an erasure has waited out its publisher. One that fails stays owed, is
@@ -2343,6 +2364,13 @@ addresses whose locked head was written since the purge read them, maybe not yet
 ClickHouse, and the ClickHouse deletes leave those addresses' rows without a revision. A
 deadlock with a concurrent erasure runs the transaction again, three times in all.
 
+Source retention is how a source's document lifetime is bounded under this authority,
+where document TTLs are refused: the governance pass removes each document past its
+source's retention through the document funnel (`knowledge_heads` first) as a privacy
+removal, and the purge above finishes it. A source's controls, its pending changes and
+the items it keeps out stay in ClickHouse in both modes, placed with
+`knowledge_sources` ([source governance](source-governance.md)).
+
 ### Knowledge search
 
 ClickHouse reads a chunk as live until something retires it, so it also reads as live
@@ -2557,19 +2585,19 @@ such table and runs no statement on it.
 
 ## Failure
 
-| Failure                                              | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Postgres unreachable                                 | writes, point reads, idempotent replays, the reads of ClickHouse that wait at the barrier (`memory.list`, `memory.history`, `memory.definitions.disputes`, the `as_of` replays, `namespace.rollback`'s plan), the knowledge reads that check heads (`knowledge.search`, `knowledge.outline`, `knowledge.synthesize`, `knowledge.citations.check`) and the dataset ops (`knowledge.dataset_get`, `knowledge.dataset_approve`, `knowledge.query`) answer 503 `POSTGRES_UNAVAILABLE`; nothing falls back to ClickHouse's copy                                                     |
-| A commit's answer lost                               | 503 `POSTGRES_UNAVAILABLE` with `outcome_unknown: true`; a retry with the same idempotency key replays what committed                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ClickHouse unreachable before a commit               | a commit that reads the namespace's review rule ([the write path](#the-write-path), step 4) answers 503 `OVERLOADED` with nothing committed, and so does a row with a recheck time in a process that has not yet seen every live process keep it (below); the required regression suites are read from Postgres                                                                                                                                                                                                                                                                |
-| ClickHouse unreachable after a commit                | the write is durable; its delivery is published once ClickHouse answers; semantic admissions, searches and the reads that wait at the barrier in the namespace answer 503 `PROJECTION_BEHIND` until then                                                                                                                                                                                                                                                                                                                                                                       |
-| A writer dies after its commit                       | its lease runs out within `LOOM_PG_REQUEST_LEASE_SECONDS`; the next admission in the namespace, or the worker, publishes the revision                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| Two publishers of one delivery                       | both copies collapse; only the current token clears the target                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| A row ClickHouse keeps refusing                      | parked after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` failed publishes; the namespace's other revisions publish, and while the parked revision is its key's live head a `memory.search` of the namespace answers with `memory.search: writes_parked` in `degraded`                                                                                                                                                                                                                                                                                                                      |
-| A write built from an erased memory                  | 404 `RESOURCE_NOT_FOUND`, nothing committed: the erasure's deletion evidence refuses it at the commit                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| A string holding a NUL character or a lone surrogate | 422 `VALIDATION_FAILED` before the commit: Postgres text and jsonb cannot store it (a knowledge document keeps such text in base64, and refuses it only in a source URI or a writer's id)                                                                                                                                                                                                                                                                                                                                                                                      |
-| A recheck time during a rolling upgrade              | a commit of a row with a recheck time answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`) with a 30-second retry, nothing committed, while a live process of a build without the recheck columns serves, or when no live process was read (ClickHouse did not answer, or no server runs), or while a process of such a build beat within the live window and the shutdown drain budget; once a process has seen every live process keep the columns and no such beat within that margin, it checks no more ([rolling upgrades](rolling-upgrades.md#the-rules), rule 327) |
-| An erasure's idempotency fence                       | a request with an `Idempotency-Key` in that org answers 503 `IDEMPOTENT_IN_PROGRESS` while the fence's two statements run, and retries                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Failure                                              | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Postgres unreachable                                 | writes, point reads, idempotent replays, the reads of ClickHouse that wait at the barrier (`memory.list`, `memory.history`, `memory.definitions.disputes`, the `as_of` replays, `namespace.rollback`'s plan), the knowledge reads that check heads (`knowledge.search`, `knowledge.outline`, `knowledge.synthesize`, `knowledge.citations.check`) and the dataset ops (`knowledge.dataset_get`, `knowledge.dataset_approve`, `knowledge.query`) answer 503 `POSTGRES_UNAVAILABLE`; nothing falls back to ClickHouse's copy; every session-content op, `code.search` and the other code-plane reads included, answers 503 `BACKEND_UNAVAILABLE` (operation `session_protection`) before its own work to a caller whose process must run a mirror latch proof ([the session rule](document-sources.md#the-latch-under-the-postgres-authority)), and never falls back to the KeeperMap latch |
+| A commit's answer lost                               | 503 `POSTGRES_UNAVAILABLE` with `outcome_unknown: true`; a retry with the same idempotency key replays what committed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ClickHouse unreachable before a commit               | a commit that reads the namespace's review rule ([the write path](#the-write-path), step 4) answers 503 `OVERLOADED` with nothing committed; the required regression suites are read from Postgres                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ClickHouse unreachable after a commit                | the write is durable; its delivery is published once ClickHouse answers; semantic admissions, searches and the reads that wait at the barrier in the namespace answer 503 `PROJECTION_BEHIND` until then                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| A writer dies after its commit                       | its lease runs out within `LOOM_PG_REQUEST_LEASE_SECONDS`; the next admission in the namespace, or the worker, publishes the revision                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Two publishers of one delivery                       | both copies collapse; only the current token clears the target                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| A row ClickHouse keeps refusing                      | parked after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` failed publishes; the namespace's other revisions publish, and while the parked revision is its key's live head a `memory.search` of the namespace answers with `memory.search: writes_parked` in `degraded`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| A write built from an erased memory                  | 404 `RESOURCE_NOT_FOUND`, nothing committed: the erasure's deletion evidence refuses it at the commit                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| A string holding a NUL character or a lone surrogate | 422 `VALIDATION_FAILED` before the commit: Postgres text and jsonb cannot store it (a knowledge document keeps such text in base64, and refuses it only in a source URI or a writer's id)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| A recheck time during a rolling upgrade              | a commit of a row with a recheck time answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`) with a 30-second retry, nothing committed, while a live process of a build without the recheck columns serves, or when no live process was read (ClickHouse did not answer, or no server runs), or while a process of such a build beat within the live window and the shutdown drain budget; once a process has seen every live process keep the columns and no such beat within that margin, it checks no more ([rolling upgrades](rolling-upgrades.md#the-rules), rule 352)                                                                                                                                                                                                                                                                                                            |
+| An erasure's idempotency fence                       | a request with an `Idempotency-Key` in that org answers 503 `IDEMPOTENT_IN_PROGRESS` while the fence's two statements run, and retries                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 ## No impact between modes
 

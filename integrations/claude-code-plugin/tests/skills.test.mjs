@@ -37,11 +37,12 @@ test("the loom-code skill stays short and names the MCP tools; the tables live i
   // Codex loads a skill by reading SKILL.md whole (`sed -n 1,240p`): a
   // definition question pays for the whole file before the one
   // loom_code_symbol call, and Claude Code pays it on invocation too. The file
-  // is about 5,350 chars and 87 lines (about 1,340 tokens), of which the section
-  // on other runs is about 1,130 chars and the rows for code.why, review briefs
-  // and catch-up about 490. Keep the short form short.
-  assert.ok(skill.length <= 5350, `SKILL.md is ${skill.length} chars`);
-  assert.ok(skill.split("\n").length <= 88, "SKILL.md is over 88 lines");
+  // is about 5,530 chars and 88 lines (about 1,385 tokens), of which the section
+  // on other runs is about 1,130 chars, the rows for code.why, review briefs
+  // and catch-up about 490, and the row that sends a person's own runs and
+  // questions to the dashboard or their terminal about 190. Keep the short form short.
+  assert.ok(skill.length <= 5550, `SKILL.md is ${skill.length} chars`);
+  assert.ok(skill.split("\n").length <= 89, "SKILL.md is over 89 lines");
   for (const tool of [
     "loom_code_symbol",
     "loom_code_callers",
@@ -70,6 +71,12 @@ test("the loom-code skill routes why a line exists, PR review evidence and catch
   assert.match(row("code.review_brief"), /`pr_number`; `open: true` while open/);
   // An agent's catch-up must not move the person's position.
   assert.match(row("code.catch_up"), /`remember: true` only if the person asks/);
+  // "Show my runs" loads no skill (loom-runs is the person's to run), so this row
+  // keeps the agent from answering it with another op.
+  assert.match(
+    skill,
+    /^\| the person asks to see their runs or the questions waiting for them \| no tool: point them to the Runs page of the Loom dashboard, or `loom runs` \/ `loom questions` in their own terminal \|$/m,
+  );
   // The pointer to reference.md names these rows, so an agent opens it for them.
   assert.match(skill, /why, review briefs, catch-up\)/);
   const reference = fs.readFileSync(path.join(here, "..", "skills", "loom-code", "reference.md"), "utf8");
@@ -94,9 +101,9 @@ test("every plugin skill's SKILL.md stays under the size a host reads whole; lon
   // Codex loads a skill by reading SKILL.md in full: a long loom-mentor skill
   // costs ~4,000 tokens on a single duplicate-check question.
   const caps = {
-    "loom-code": 5350,
+    "loom-code": 5550,
     "loom-mentor": 4800,
-    "loom-memory": 5900,
+    "loom-memory": 6650,
     "loom-status": 4400,
     "improve-loom-for-my-repo": 4200,
     "loom-optimize": 9000,
@@ -104,6 +111,7 @@ test("every plugin skill's SKILL.md stays under the size a host reads whole; lon
     "loom-setup": 2000,
     "loom-promote": 2400,
     "loom-switch": 1200,
+    "loom-runs": 2400,
   };
   for (const [name, cap] of Object.entries(caps)) {
     const dir = path.join(here, "..", "skills", name);
@@ -133,7 +141,7 @@ test("loom-switch is user only, and its body carries the marker the capture filt
   const text = fs.readFileSync(path.join(dir, "SKILL.md"), "utf8");
   const frontmatter = text.split("\n---\n")[0];
   assert.match(frontmatter, /^disable-model-invocation: true$/m);
-  assert.match(frontmatter, /^argument-hint: off-record \| on-record \| no-recall <prompt> \| help$/m);
+  assert.match(frontmatter, /^argument-hint: off-record \| on-record \| no-recall <prompt> \| save \| help$/m);
   assert.ok(text.split("\n---\n")[1].startsWith("<!-- loom-switch skill body -->\n"));
   assert.equal(
     fs.readFileSync(path.join(dir, "agents", "openai.yaml"), "utf8"),
@@ -142,6 +150,30 @@ test("loom-switch is user only, and its body carries the marker the capture filt
   // The skill tells the agent how to name the switches the person types.
   const memory = fs.readFileSync(path.join(here, "..", "skills", "loom-memory", "SKILL.md"), "utf8");
   assert.match(memory, /`loom: off-record` keeps the rest of the session\nout of Loom/);
+});
+
+test("loom-runs is user only and reads: its script, the places to answer, and no write", () => {
+  // A listed skill's description goes into every session's first request, and this one
+  // would put other runs' data into an agent's context unasked.
+  const dir = path.join(here, "..", "skills", "loom-runs");
+  const text = fs.readFileSync(path.join(dir, "SKILL.md"), "utf8");
+  const frontmatter = text.split("\n---\n")[0];
+  assert.match(frontmatter, /^disable-model-invocation: true$/m);
+  assert.match(frontmatter, /^argument-hint: list \| questions \[--all\]$/m);
+  assert.equal(
+    fs.readFileSync(path.join(dir, "agents", "openai.yaml"), "utf8"),
+    "policy:\n  allow_implicit_invocation: false\n",
+  );
+  assert.ok(fs.existsSync(path.join(here, "..", "bin", "loom-runs.mjs")));
+  assert.match(text, /LU="\$\{LR%\/\}\/bin\/loom-runs\.mjs"/);
+  assert.match(text, /sh "\$LN" "\$LU" list/);
+  assert.match(text, /sh "\$LN" "\$LU" questions/);
+  // The agent relays the listing as printed and never answers a question itself.
+  assert.match(text, /add, drop, reorder or reword no line/);
+  for (const op of ["question.answer", "task.cancel", "task.complete", "decision.record"]) {
+    assert.ok(text.includes(`\`${op}\``), `names ${op} as a call it never makes`);
+  }
+  assert.match(text, /`loom questions answer <id> <option>` in their own\s+terminal/);
 });
 
 test("loom-switch answers the prompt after the switch only when Loom's line does not say it was not run", () => {

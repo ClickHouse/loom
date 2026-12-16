@@ -43,7 +43,7 @@ import os
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -72,8 +72,7 @@ class RepoConfig:
     scip_checkout_dir: str = ""
     # Which compiler-tier producer indexes this entry's checkout: "clang", "typescript",
     # "go", "python" or "jvm". One per entry, like the checkout. '' reads it from the
-    # tree's build manifests (producer_inference), which never infer "jvm": that tier is
-    # only named, and fed by uploads (`run_jvm_delta.sh`).
+    # tree's build manifests (producer_inference).
     scip_producer: str = ""
     # Further compiler tiers over the same tree, each in its own checkout
     # (`checkout_for`) so two producers never move one working tree under each other:
@@ -145,7 +144,9 @@ class RepoConfig:
     # settings.code_git_proxy_identity. Not a secret.
     git_proxy_identity: str = ""
     # `forgejo` when the entry's remote is a Forgejo host: its pull requests are then
-    # read from that host's REST API. '' = the host says (GitHub) or has no PR source.
+    # read from that host's REST API. `git` for a self-hosted server whose `#N` names a
+    # pull request: its merged PRs are read from the mirror's first-parent history.
+    # '' = the host says (`pr_source`).
     forge: str = ""
     # Who builds this entry's index: "local" (this deployment's workers clone, fetch and
     # index it) or "external" (another Loom instance ships the index, and this deployment
@@ -171,11 +172,20 @@ class RepoConfig:
 
     @property
     def pr_source(self) -> str:
-        """Where the entry's merged-PR history is read from: `github`, `forgejo`, or ''
-        for a host with no PR source."""
+        """Where the entry's merged-PR history is read from: `github`, `forgejo`, `git`
+        (the mirror's first-parent history, for an entry with `forge: git` this deployment
+        indexes itself), or '' for none."""
         if self.forge == "forgejo":
             return "forgejo"
-        return "github" if self.provider == "github" else ""
+        if self.provider == "github":
+            return "github"
+        from server.code.domain.index.remote import public_provider
+
+        # The entry says its server's `#N` names a pull request; Loom cannot tell from the
+        # remote, and every reader of the ledger takes `#N` for a PR. On gitlab.com and
+        # bitbucket.org, under any alias, `#N` is an issue whatever the entry says.
+        on_server = (public_provider(self.git_remote) or self.provider) == "git"
+        return "git" if self.forge == "git" and on_server and not externally_indexed(self) else ""
 
     @property
     def profile(self) -> str:
@@ -675,11 +685,7 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                 # them. An entry that names none indexes its whole tree (the denylist
                 # governs); the scalar's prefixes belong to the scalar entry alone.
                 path_prefixes=_globs(e.get("path_prefixes")) or WHOLE_TREE,
-                # The deployment's GitHub token never goes to another forge's host
-                github_token=str(
-                    e.get("github_token")
-                    or ("" if _entry_forge(e) == "forgejo" else base.github_token)
-                ),
+                github_token=str(e.get("github_token") or base.github_token),
                 org_readable=org_readable,
                 classification=classification,
                 public=(bool(e["public"]) if "public" in e else base.public)
@@ -715,6 +721,7 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                 indexer=indexer,
             )
         )
+        repos[-1] = _own_token_only(repos[-1], str(e.get("github_token") or ""))
     if not repos:
         repos = _scalar_entries(config, errors)
     return repos
@@ -785,6 +792,18 @@ def _entry_clone_fields(
         root = (os.path.dirname(base.git_dir.rstrip("/")) or ".") if base.git_dir else CLONE_ROOT
         git_dir = derived_git_dir(repo_name, root, fallback=ns)
     return git_dir, git_remote
+
+
+def _own_token_only(cfg: RepoConfig, entry_token: str) -> RepoConfig:
+    """`cfg` without the deployment's GitHub token where the entry names its host as
+    another server's (`forge: forgejo` or `git`): the token goes to github.com only, never
+    to a host whose remote names another, or does not parse."""
+    from server.code.domain.index.remote import public_provider
+
+    reads_github = cfg.pr_source == "github" and public_provider(cfg.git_remote) == "github"
+    if cfg.forge in ("forgejo", "git") and not entry_token and not reads_github:
+        return replace(cfg, github_token="")
+    return cfg
 
 
 def _entry_forge(e: dict[str, Any]) -> str:

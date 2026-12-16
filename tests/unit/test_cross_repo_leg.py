@@ -1118,8 +1118,17 @@ async def test_a_later_piece_of_a_split_java_method_reads_no_variable(
         # linked only once the declaration pattern has read past the run, and the count
         # pattern over it
         (["UserHandler<" * (2**20 // 12) + " UserHandler h) {", U_SITE], U_ID),
+        # a text block's line of escaped quotes that no quote closes: each literal the scan
+        # opens there ends at the line's end, and the site below still reads
+        (["RouterFunction<?> r(UserHandler h) {", '  String s = """', '\\"' * 2**19, U_SITE], U_ID),
     ],
-    ids=["site-line", "type-run-above", "declarations-above", "declaration-after-the-run"],
+    ids=[
+        "site-line",
+        "type-run-above",
+        "declarations-above",
+        "declaration-after-the-run",
+        "unclosed-text-block-above",
+    ],
 )
 async def test_a_megabyte_java_chunk_reads_in_linear_time(
     lines: list[str], keys: list[str]
@@ -1131,6 +1140,34 @@ async def test_a_megabyte_java_chunk_reads_in_linear_time(
     started = time.perf_counter()
     assert await _java_keys(repo, _defined(defs, "UserHandler.get")) == keys
     assert time.perf_counter() - started < 1.0
+
+
+def test_a_java_chunk_read_for_two_names_is_stripped_once() -> None:
+    """`lines_naming` answers each name with rows of its own, so a chunk that holds two
+    handlers' names comes back once per name: its code lines are read once per request."""
+    path = f"{JAVA_WEB}/UserRoutes.java"
+    lines = [
+        "RouterFunction<ServerResponse> r(UserHandler h) {",
+        "  return route()",
+        '    .GET("/u/{id}", h::get)',
+        '    .GET("/l", h::list)',
+        "    .build(); }",
+    ]
+    chunk = _chunk(path, 1, lines)
+    sites = [
+        _route(path, 3, "GET /u/{id}", FUNCTIONAL_CONFIDENCE),
+        _route(path, 4, "GET /l", FUNCTIONAL_CONFIDENCE),
+    ]
+    owners = {"UserHandler"}
+    with patch.object(cross_repo, "_code_lines", wraps=cross_repo._code_lines) as stripped:
+        keys = cross_repo._passing_keys(
+            [("get", sites), ("list", sites)],
+            [[dict(chunk)], [dict(chunk)]],
+            {"get": owners, "list": owners},
+            {},
+        )
+    assert keys == [*U_ID, *contracts.route_query_keys("GET /l")]
+    assert stripped.call_count == 1
 
 
 @pytest.mark.parametrize(

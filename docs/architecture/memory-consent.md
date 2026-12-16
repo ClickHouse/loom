@@ -9,7 +9,11 @@ Nor does the decision cascade
 ([decision lineage](decision-lineage.md#the-cascade)): a mined decision it retires
 because its document left every read is a writer tombstone with no content refusal, so a
 document restored or uploaded again is mined again, and a decision it purges after a
-privacy removal of its document records none either.
+privacy removal of its document records none either. A person's mark of a decision as
+wrong (`decision.review` `reject`) records no content refusal: it rejects the row and
+refuses the quote's edges, so the extractor does not mine that decision again from that
+quote, while the same text written by anyone, or mined from another quote, is admitted.
+Withdrawing the mark reopens the row and its edges.
 
 A point deletion applies to the same user in its namespace, across agents and sessions.
 A user erasure applies across the organization, including namespaces created later.
@@ -73,7 +77,9 @@ ClickHouse writers and deletions share admission fences. Every scope (organizati
 namespace, user id) has 32 admission stripes and a gate. A publisher takes one stripe of
 each scope its rows are in, any stripe that is free, and none while a deletion holds the
 scope's gate; its row count does not change what it takes. Under Postgres a delivery's send
-takes none: its delivery lease bounds it, and the erasure waits that lease out. A deletion
+takes none: its delivery lease bounds it, and the erasure waits that lease out. A verified
+session digest's send takes none either: the transaction that checks it commits delivery
+rows of its own, whose lease the erasure waits out before capturing the digests. A deletion
 takes the gate of each scope it covers, then every stripe of it, in one order shared by all
 deletions, holding what it has while it waits for the rest: a successful delete covers its
 user's scope, or its namespace's when the user id is `'-'`, the default shared across
@@ -107,8 +113,8 @@ those namespaces' writes; the erasure's open ledger row still blocks the intake 
 (below). Erasure pages order among themselves on the organization lock, which writers do not
 take: a user erasure holds it exclusively, and a namespace erasure shares it, including when
 it spans several namespaces. Under Postgres, once the erasure has waited out the publishers
-of the deliveries it removed, its next step is the one capture of the scope's memory rows
-and search documents, so whatever a delivery's send landed is refused too.
+of the deliveries it removed, its next step is the one capture of the scope's memory rows,
+search documents and session digests, so whatever a delivery's send landed is refused too.
 
 Why the fences hold: a deletion holds every stripe of each scope it covers, and a fenced
 write holds at least one stripe of each scope it is in, so the two hold a common key, and a

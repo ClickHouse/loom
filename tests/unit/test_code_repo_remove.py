@@ -268,6 +268,83 @@ async def test_remove_refusals(plane) -> None:
     assert ei.value.to_detail()["code"] == "NOT_A_REPO"
 
 
+def _holds(monkeypatch, *answers: Any) -> list[int]:
+    """The namespace's active holds answer each of `answers` in turn (a list of holds, or
+    an exception raised), the last one for every later read; the reads' count."""
+    from server.knowledge.app import legal_holds
+
+    reads: list[int] = []
+
+    async def active(_org: str, _ns: str) -> list[Any]:
+        reads.append(1)
+        answer = answers[min(len(reads), len(answers)) - 1]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(legal_holds, "_active_holds", active)
+    return reads
+
+
+_HOLD = SimpleNamespace(hold_no=1, label="H-1")
+
+
+@pytest.mark.asyncio
+async def test_a_held_namespace_refuses_the_removal_before_any_write(plane, monkeypatch) -> None:
+    """423 under the lock a placement writes under, before the tracker links, the sources
+    and the registry row: a retry after the release still finds the repository."""
+    from server.core.errors import LegalHoldError
+    from server.tracker.app import binding
+
+    held = [_HOLD]
+    _holds(monkeypatch, held)
+    sources_off = _spy_sources(monkeypatch)
+    plane.stored[(ORG, "code-widgets", binding.OVERRIDE_KEY)] = "tracker-widgets"
+    remove = CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
+    with pytest.raises(LegalHoldError) as ei:
+        await admin.handle_code_repo_remove(remove)
+    assert ei.value.status_code == 423 and ei.value.extra["hold_ids"] == ["H-1"]
+    assert plane.registry_active and plane.sagas == [] and plane.inserted == []
+    assert sources_off == [] and _links_emptied(plane) == []
+    held.clear()  # released
+    out = await admin.handle_code_repo_remove(remove)
+    assert out.registry_deactivated and out.erasure_id == "era-1"
+    assert out.namespace_under_legal_hold is False
+
+
+@pytest.mark.asyncio
+async def test_a_hold_landing_during_the_removal_keeps_the_namespace_and_erases_the_rest(
+    plane, monkeypatch
+) -> None:
+    """The removal's own check passed; a hold placed before its namespace delete refuses
+    that delete. The repository is retired, the namespace stays with its directory row,
+    and the erasure still starts over it, skipping the held documents."""
+    _holds(monkeypatch, [], [_HOLD])
+    out = await admin.handle_code_repo_remove(
+        CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
+    )
+    assert out.namespace_under_legal_hold is True
+    assert (out.registry_deactivated, out.directory_deactivated) == (True, False)
+    (req,) = plane.sagas
+    assert json.loads(req.scope_value)["namespaces"] == ["code-widgets"]
+    assert out.erasure_id == "era-1"
+    assert not any(table == "loom.namespaces" for table, _ in plane.inserted)
+
+
+@pytest.mark.asyncio
+async def test_holds_unread_at_the_namespace_delete_refuse_with_503(plane, monkeypatch) -> None:
+    from server.core.errors import HoldsUnreadableError
+    from server.knowledge.domain.legal_holds import HoldsUnreadable
+
+    _holds(monkeypatch, [], HoldsUnreadable("ValueError"))
+    with pytest.raises(HoldsUnreadableError) as ei:
+        await admin.handle_code_repo_remove(
+            CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
+        )
+    assert ei.value.status_code == 503
+    assert plane.sagas == [] and not any(t == "loom.namespaces" for t, _ in plane.inserted)
+
+
 @pytest.mark.asyncio
 async def test_ingest_skips_a_namespace_whose_directory_row_is_inactive(monkeypatch) -> None:
     import server.code.app.index.ingest_pass as ci

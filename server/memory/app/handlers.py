@@ -16,7 +16,7 @@ from fastapi import HTTPException
 
 from server.auth.context import current_auth
 from server.code.app.member_writes import assert_own_row
-from server.core import pg, tenant_slots
+from server.core import pg, request_work, tenant_slots
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -51,6 +51,7 @@ from server.memory.api.models_crud import (
     MemoryUnpinOutput,
 )
 from server.memory.api.models_instructions import InstructionRef
+from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.app import graph_write_marks, past_time, pg_admission, webhooks
 from server.memory.app.decision_trust import apply_trust, row_trust, wanted_trust_fields
@@ -73,6 +74,7 @@ from server.memory.domain.delete_marks import delete_version_trace
 from server.memory.domain.event_refs import EventRef
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.past_time import Verdict
+from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
 from server.memory.domain.served import served_totals
@@ -97,7 +99,11 @@ log = logging.getLogger(__name__)
 
 # Leaf module (no internal imports) shared with memory.app.retrieval to
 # avoid a circular import.
-from server.memory.domain.memory_types import is_embedded, is_searchable_type  # noqa: E402
+from server.memory.domain.memory_types import (  # noqa: E402
+    KIND_TYPES,
+    is_embedded,
+    is_searchable_type,
+)
 from server.memory.domain.sensitivity import reads_high, value_reads_high  # noqa: E402
 
 
@@ -1595,18 +1601,24 @@ async def _retire_derived(
                 existing.memory_key,
                 error_summary(e),
             )
-    # A decision's record is retired once its writer's row is gone, or decision.chain and
+    # A kind's record is retired once its writer's row is gone, or decision.chain and
     # decision.precedents keep serving the text the writer deleted; under Postgres the
-    # tombstone's publication retires it (`pg_publish.retire_decision_records`).
-    if existing.memory_type == "decision" and not pg.enabled():
+    # tombstone's publication retires it (`pg_publish.retire_kind_records`).
+    if existing.memory_type in KIND_TYPES and not pg.enabled():
         try:
-            await memory_repo.tombstone_decision_records(
-                existing.org, existing.namespace, [existing.memory_key], version=version, ch=ch
+            await memory_repo.tombstone_kind_records(
+                existing.org,
+                existing.namespace,
+                [existing.memory_key],
+                schema=KINDS[existing.memory_type].schema,
+                version=version,
+                ch=ch,
             )
         except Exception as e:  # noqa: BLE001 — the tombstone stands
             log.warning(
-                "%s: decision record not retired for %s: %s",
+                "%s: %s record not retired for %s: %s",
                 op,
+                existing.memory_type,
                 existing.memory_key,
                 error_summary(e),
             )
@@ -1889,6 +1901,7 @@ def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> Memo
         verification=_trust.verification_state(
             getattr(row, "verified_by", ""), getattr(row, "verified_sha256", ""), sha
         ),
+        kind_state=kind_state(row.memory_type, row.tags),
         **extra,
     )
 
@@ -1896,7 +1909,8 @@ def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> Memo
 async def _history_namespace_of_id(org: str, memory_id: str) -> str | None:
     """The one namespace whose history holds `memory_id` and that the caller reaches;
     None when it reaches none or several, or a grant could not be read. An id deleted
-    since has no live head, so a read of the past finds its namespace here."""
+    since has no live head, so a read of the past finds its namespace here and notes
+    it for the call's ledger row (`request_work.note_row_namespace`)."""
     from server.auth.authz import row_reach
     from server.auth.fail_closed import note_answered_unverified
     from server.memory.store import past_time as past_time_store
@@ -1909,7 +1923,10 @@ async def _history_namespace_of_id(org: str, memory_id: str) -> str | None:
             return None
         if verdict:
             reachable.append(ns)
-    return reachable[0] if len(reachable) == 1 else None
+    if len(reachable) != 1:
+        return None
+    request_work.note_row_namespace(org, reachable[0])
+    return reachable[0]
 
 
 async def _memory_get_by_id_at(
@@ -1923,6 +1940,8 @@ async def _memory_get_by_id_at(
     from server.memory.app.id_namespace import namespace_for_id
 
     def missing() -> MemoryGetByIdOutput:
+        # As an id no namespace holds answers, so the call's ledger row names none.
+        request_work.drop_row_namespace()
         blank = past_time.unresolved(instants)
         verdict: Verdict = "no_recorded_assertion" if instants.settled else "pending"
         return MemoryGetByIdOutput(found=False, verdict=verdict, coverage=blank.coverage)
@@ -2005,6 +2024,15 @@ async def _memory_get_by_id_at(
     return out
 
 
+def _not_served() -> MemoryGetByIdOutput:
+    """memory.get_by_id's answer for a row its namespace holds and the read does not serve
+    (outside the caller's read scope, or `high` and past its retention). It is the answer
+    for an id no namespace holds, so the call's ledger row names no namespace either
+    (`request_work.drop_row_namespace`)."""
+    request_work.drop_row_namespace()
+    return MemoryGetByIdOutput(found=False)
+
+
 async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOutput:
     """Resolve an opaque memory_id to the full memory row (latest version,
     non-tombstoned). Returns found=False if no row matches."""
@@ -2032,7 +2060,7 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         scope=request_scope(),
     )
     if row is None:
-        return MemoryGetByIdOutput(found=False)
+        return _not_served()
     # A 'high' row past its retention window is never served, as memory.bulk_get leaves it out.
     expires_at = row.expires_at
     if (
@@ -2040,7 +2068,7 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         and expires_at
         and expires_at.replace(tzinfo=None) <= naive_utc_now()
     ):
-        return MemoryGetByIdOutput(found=False)
+        return _not_served()
     high = str(getattr(row, "sensitivity", "") or "") == "high"
     # A caller that only names the row (the dashboard's conflict peer) never reads a
     # high value, so nothing sensitive was read and nothing is audited.

@@ -38,6 +38,7 @@ from uuid import UUID
 import numpy as np
 
 from server.core import (
+    election_fence,
     jobs,
     org_quota,
     org_registry,
@@ -68,7 +69,7 @@ from server.memory.domain.content_keys import (
     open_row,
 )
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
-from server.memory.domain.memory_types import is_embedded, is_namespace_definition
+from server.memory.domain.memory_types import KIND_TYPES, is_embedded, is_namespace_definition
 from server.memory.domain.pg_followers import (
     DELETE_CONTENT_KEYS_SQL,
     UNMARKED_CTE,
@@ -113,7 +114,7 @@ log = logging.getLogger(__name__)
 MEMORY_ROW = 1
 SEARCH_DOC = 2
 AUDIT_ROW = 4
-DECISION_RECORD = 8  # a deleted decision's record to retire, once its delete is visible
+DECISION_RECORD = 8  # a deleted kind row's record to retire, once its delete is visible
 OLD_VECTORS = 16  # the vectors of the version a revision that is not embedded replaced
 SEARCHED = MEMORY_ROW | SEARCH_DOC  # the targets a search reads
 
@@ -160,12 +161,9 @@ _FLOAT32_COLS = frozenset({"confidence", "temporal_confidence"})
 def encode_row(row: Mapping[str, Any]) -> dict[str, Any]:
     """A loom.memory row as JSON, at ClickHouse's precision. Postgres text and jsonb
     hold no NUL character, so a row carrying one is refused here, before the commit."""
+    pg.refuse_unstorable(row)
     out: dict[str, Any] = {}
     for col, val in row.items():
-        if pg.unstorable(val):
-            raise ValidationError(
-                f"{col} holds a NUL character or a lone surrogate, which Postgres cannot store"
-            )
         if isinstance(val, datetime):
             val = to_naive_utc_second(val).isoformat()
         elif isinstance(val, UUID):
@@ -1147,9 +1145,10 @@ async def check_policy(conn: Any, generations: Mapping[tuple[str, str], int]) ->
             raise AdmissionMoved(moved)
 
 
-def deleted_decision(row: Mapping[str, Any]) -> bool:
-    """A decision row's tombstone, whose record goes once it is visible."""
-    return row.get("memory_type") == "decision" and row.get("tombstoned_at") is not None
+def deleted_kind_record(row: Mapping[str, Any]) -> bool:
+    """The tombstone of a requirement, hypothesis, experiment or decision row, whose record
+    goes once it is visible."""
+    return row.get("memory_type") in KIND_TYPES and row.get("tombstoned_at") is not None
 
 
 def _batch_indexes(
@@ -1178,7 +1177,7 @@ def _version_delivery_targets(
 ) -> list[int]:
     per_row = [targets] * len(rows) if isinstance(targets, int) else list(targets)
     return [
-        target | (DECISION_RECORD if deleted_decision(row) else 0)
+        target | (DECISION_RECORD if deleted_kind_record(row) else 0)
         for target, row in zip(per_row, rows, strict=True)
     ]
 
@@ -1353,7 +1352,7 @@ async def commit_versions(
 ) -> Committed:
     """Commit `rows` (full loom.memory version rows): heads, revisions with
     `audits[i]` (row i's hash-only loom.audit_log row), deliveries (`targets`: one
-    for every row, or row i's; a deleted decision's also owes DECISION_RECORD), the
+    for every row, or row i's; a deleted kind row's also owes DECISION_RECORD), the
     idempotency key's committed state and the jobs the rows cause (`caused`, enqueued
     after the heads, the lock order), in one transaction.
 
@@ -2189,15 +2188,17 @@ _SETTLED = (
 async def sweep_settled(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:
     """Delete up to `limit` settled deliveries (`complete`) past the insert bound, oldest
     lease first from `after` (the retention worker's cursor). Returns how many, and the
-    latest lease deleted."""
+    latest lease deleted. Leader-only: fenced by the workers election's term."""
     row = await pg.fetchrow(
         "WITH gone AS (DELETE FROM loom.memory_deliveries WHERE ctid IN ("
         f"  SELECT ctid FROM loom.memory_deliveries WHERE {_SETTLED} "
+        f"  AND {election_fence.fence(4, 5)} "
         "  ORDER BY lease_until LIMIT $3 FOR UPDATE SKIP LOCKED) RETURNING lease_until) "
         "SELECT count(*), max(lease_until) FROM gone",
         pg.insert_bound_s(),
         after,
         limit,
+        *election_fence.fence_args(),
     )
     return int(row[0]), row[1]
 
@@ -2235,15 +2236,18 @@ _STAGE_LEFT = (
 async def sweep_staged(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:
     """Delete up to `limit` staged vectors no delivery owes any more, staged at least
     `STAGE_GRACE_S` ago, oldest first from `after` (the retention worker's cursor).
-    Returns how many, and the latest `staged_at` deleted."""
+    Returns how many, and the latest `staged_at` deleted. Leader-only: fenced by the
+    workers election's term."""
     row = await pg.fetchrow(
         "WITH gone AS (DELETE FROM loom.memory_vector_stage WHERE ctid IN ("
         f"  SELECT v.ctid FROM loom.memory_vector_stage v WHERE {_STAGE_LEFT} "
+        f"  AND {election_fence.fence(4, 5)} "
         "  ORDER BY v.staged_at LIMIT $3 FOR UPDATE SKIP LOCKED) RETURNING staged_at) "
         "SELECT count(*), max(staged_at) FROM gone",
         STAGE_GRACE_S,
         after,
         limit,
+        *election_fence.fence_args(),
     )
     return int(row[0]), row[1]
 
@@ -2323,15 +2327,15 @@ async def clear_payloads(horizon_s: float, held: Sequence[Clearable]) -> int:
     """Clear the payloads of `held`, revisions ClickHouse's history holds, that are still
     clearable; one a writer holds locked (a redaction, an erasure) is left for a later
     pass. Returns how many were cleared. The metadata stays in the typed columns
-    (`003_revision_metadata.sql`)."""
+    (`003_revision_metadata.sql`). Leader-only: fenced by the workers election's term."""
     if not held:
         return 0
     n = await pg.fetchval(
         "WITH c AS (SELECT r.org, r.namespace, r.seq FROM loom.memory_revisions r, "
         "unnest($2::text[], $3::text[], $4::bigint[]) AS k(org, namespace, seq) "
         f"WHERE (r.org, r.namespace, r.seq) = (k.org, k.namespace, k.seq) AND {CLEARABLE} "
-        f"AND {_PAST_HORIZON} ORDER BY r.org, r.namespace, r.seq "
-        "FOR NO KEY UPDATE OF r SKIP LOCKED), "
+        f"AND {_PAST_HORIZON} AND {election_fence.fence(5, 6)} "
+        "ORDER BY r.org, r.namespace, r.seq FOR NO KEY UPDATE OF r SKIP LOCKED), "
         "gone AS (UPDATE loom.memory_revisions r SET row = NULL FROM c "
         "WHERE (r.org, r.namespace, r.seq) = (c.org, c.namespace, c.seq) RETURNING 1) "
         "SELECT count(*) FROM gone",
@@ -2339,6 +2343,7 @@ async def clear_payloads(horizon_s: float, held: Sequence[Clearable]) -> int:
         [h.org for h in held],
         [h.namespace for h in held],
         [h.seq for h in held],
+        *election_fence.fence_args(),
     )
     return int(n)
 
@@ -2476,12 +2481,14 @@ async def sweep_erasure_evidence(
     """Delete up to `limit` erased memories' ids older than LOOM_PG_ERASURE_EVIDENCE_HOURS,
     oldest first from `after` (the retention worker's cursor), with the counter row of
     each that no head holds: a usage fold that raced the erasure can add one after it.
-    Returns how many ids, and the latest erasure time deleted."""
+    Returns how many ids, and the latest erasure time deleted. Leader-only: fenced by the
+    workers election's term."""
     row = await pg.fetchrow(
         "WITH gone AS (DELETE FROM loom.erased_memories WHERE ctid IN ("
         "  SELECT ctid FROM loom.erased_memories "
         "  WHERE erased_at < now() - make_interval(hours => $1) "
         "  AND erased_at >= coalesce($3::timestamptz, '-infinity') "
+        f"  AND {election_fence.fence(4, 5)} "
         "  ORDER BY erased_at LIMIT $2 FOR UPDATE SKIP LOCKED) "
         "  RETURNING org, namespace, memory_id, erased_at), "
         "counters AS (DELETE FROM loom.memory_usage_counters u USING gone g "
@@ -2492,6 +2499,7 @@ async def sweep_erasure_evidence(
         settings.pg_erasure_evidence_hours,
         limit,
         after,
+        *election_fence.fence_args(),
     )
     return int(row[0]), row[1]
 
@@ -3222,21 +3230,23 @@ async def erased_ids(org: str, namespace: str, memory_ids: Sequence[str]) -> set
     return {str(r["memory_id"]) for r in rows}
 
 
-async def live_decision_writers(
-    org: str, namespace: str, keys: Sequence[str], *, durable: bool = False
+async def live_kind_writers(
+    org: str, namespace: str, keys: Sequence[str], *, memory_type: str, durable: bool = False
 ) -> list[tuple[str, str, str, str]]:
-    """(memory_key, agent, user_id, session_id) of each live decision head of these keys.
-    `durable` for a record retirement, which acts on a writer's absence (`_read`)."""
+    """(memory_key, agent, user_id, session_id) of each live head of these keys typed
+    `memory_type`, a kind. `durable` for a record retirement, which acts on a writer's
+    absence (`_read`)."""
     keys = [k for k in keys if not pg.unstorable(k)]  # Postgres holds no such key
     if not keys or pg.unstorable(org) or pg.unstorable(namespace):
         return []
     rows = await _read(
         "SELECT memory_key, agent, user_id, session_id FROM loom.memory_current "
         "WHERE org = $1 AND namespace = $2 AND memory_key = ANY($3::text[]) "
-        "AND row->>'memory_type' = 'decision' AND row->>'tombstoned_at' IS NULL",
+        "AND row->>'memory_type' = $4 AND row->>'tombstoned_at' IS NULL",
         org,
         namespace,
         keys,
+        memory_type,
         durable=durable,
     )
     return [(r["memory_key"], r["agent"], r["user_id"], r["session_id"]) for r in rows]
@@ -3706,12 +3716,12 @@ async def fold_usage(
     (org, namespace, memory_id, evidence_count, recall_count, last_recalled_at), one entry
     per memory, since a duplicate fails the ON CONFLICT statement
     (docs/architecture/storage-authority.md#usage-counters). Returns the number of
-    counter rows written."""
+    counter rows written. Leader-only: fenced by the workers election's term."""
     targets = [t for t in targets if not pg.unstorable(t[:2])]
     if not targets:
         return 0
     done = await pg.execute(
-        """
+        f"""
         -- A MATERIALIZED CTE drops covered targets before any head is read: the fold
         -- re-reads its visibility window and the reconcile walk a day of totals, so most
         -- are covered, and ON CONFLICT would lock every row it reaches, even for no change.
@@ -3734,6 +3744,7 @@ async def fold_usage(
             SELECT 1 FROM loom.memory_current c
             WHERE c.org = s.org AND c.memory_id = s.memory_id AND c.namespace = s.namespace
               AND c.row->>'tombstoned_at' IS NULL)
+          AND {election_fence.fence(7, 8)}
         -- In the primary key's order, so two folds overlapping at a leader handover lock
         -- the counter rows alike and never deadlock.
         ORDER BY s.org COLLATE "C", s.namespace COLLATE "C", s.memory_id
@@ -3748,6 +3759,7 @@ async def fold_usage(
         [int(t[3]) for t in targets],
         [int(t[4]) for t in targets],
         [to_naive_utc_second(t[5]) if t[5] is not None else None for t in targets],
+        *election_fence.fence_args(),
     )
     return int(done.split()[-1])
 
@@ -4317,12 +4329,12 @@ def republish_targets(row: Mapping[str, Any], *, is_head: bool) -> int:
     """What a revision ClickHouse may have lost owes again (`loom reconcile`): its memory
     row and audit row; and for the key's head, its search document when it is embedded,
     else the retirement of whatever vectors ClickHouse holds below it (a delete, a
-    redaction, a sensitivity change), and a deleted decision's record."""
+    redaction, a sensitivity change), and a deleted kind row's record."""
     targets = MEMORY_ROW | AUDIT_ROW
     if is_head:
         live = row.get("tombstoned_at") is None and embedded(row)
         targets |= SEARCH_DOC if live else OLD_VECTORS
-        if deleted_decision(row):
+        if deleted_kind_record(row):
             targets |= DECISION_RECORD
     return targets
 

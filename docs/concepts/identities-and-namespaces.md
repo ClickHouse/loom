@@ -329,12 +329,14 @@ than `namespace`:
   request's scope with it and replays under that scope. `run.begin` with
   another user's `run_id` starts a new run under a fresh id, and `run.complete` on it
   answers `NOT_FOUND`. A begin with a caller-supplied id claims it in ClickHouse Keeper
-  (`loom.agent_run_claims`) and releases the claim once its run row is written, so of
-  two users' concurrent begins on one id exactly one keeps it. A begin that fails before
-  its row keeps the claim, so no other user's begin can take the id. While Keeper fails
-  a begin only checks the run row; then a narrowed token keeps a supplied id only to re-open
-  its own existing run, and a new one gets a server-made id, so a client that makes
-  the id itself must use the returned `run_id`.
+  (`loom.agent_run_claims`), or in Postgres (`loom.run_claims`) under the Postgres
+  authority, and releases the claim once its run row is written, so of two users' concurrent
+  begins on one id exactly one keeps it. A begin that fails before its row keeps the claim,
+  so no other user's begin can take the id. While Keeper fails a begin only checks the run
+  row; then a narrowed token keeps a supplied id only to re-open its own existing run, and a
+  new one gets a server-made id, so a client that makes the id itself must use the returned
+  `run_id`. While Postgres fails, a begin with a supplied id answers 503
+  `POSTGRES_UNAVAILABLE`.
 - Session briefs are kept per user (per session under `own_session`): two users saving
   the same `brief_key` get two briefs, each sees only its own, and a namespace-wide
   token lists them under keys prefixed `~<user>~` (or `~<user>~<session>~`).
@@ -343,8 +345,11 @@ than `namespace`:
 - `memory.search`'s term leg serves a governed definition under any read scope: an admin
   published it for every reader of the namespace ([governed definitions in
   search](#governed-definitions-in-search)).
-- A `context.pack` leg the scope cannot bound (conversations, which carry no user, and
-  the runs manifest, which reads every session of a user) answers nothing.
+- Among the `context.pack` legs the scope cannot bound, conversations, which carry no
+  user, the runs manifest, which reads every session of a user, and the mentor's section,
+  whose profile counts every user's calls under the agent, answer nothing. A response's
+  mentor hint comes from the call's own arguments and result, and its session's earlier
+  calls for the same user.
 - `context.pack` keeps its memories, decisions and procedures sections to the request's
   `session_id` under `own_session` only. Under `own_user`, as under `namespace`, the
   session names the reader (its working memory and the pack's ledger rows), and those

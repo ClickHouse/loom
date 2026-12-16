@@ -32,7 +32,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict
 
-from loom import _invisible, _person_only, cli_docs
+from loom import _checkout, _invisible, _person_only, cli_docs
 from loom.cli_curator import _plural
 from loom.cli_docs import (
     CLI_TEXT,
@@ -119,7 +119,7 @@ def add_parsers(actions: Any, common: argparse.ArgumentParser) -> None:
         )
         p.add_argument("target", nargs="?", help="the document: source_uri, address or path")
         p.add_argument("--prefix", help="an address prefix of the namespace or collection")
-        p.add_argument("--repo", help=REPO_HELP)
+        p.add_argument("--repo", type=_checkout.without_user_info, help=REPO_HELP)
     p = add_command(
         actions,
         common,
@@ -516,7 +516,8 @@ async def _address(args: argparse.Namespace, agent: Agent, cmd: str) -> tuple[st
     if args.row is not None:
         row = next((r for r in _saved(agent) if r["row"] == args.row), None)
         if row is None:
-            warn("cli.review.row_missing", cmd=cmd, n=args.row)
+            listing = shell_command(["loom", "docs", "drafts"], session_words(args))
+            warn("cli.review.row_missing", cmd=cmd, n=args.row, listing=listing)
             raise Stop(EXIT_FAILED)
         return row["namespace"], row["source_uri"], row["draft_id"]
     if not args.draft_id:

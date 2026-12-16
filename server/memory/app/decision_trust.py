@@ -21,7 +21,7 @@ import asyncio
 import json
 import time
 from collections.abc import Awaitable, Coroutine, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Final, NamedTuple, TypeGuard
 
 from pydantic import BaseModel
@@ -57,12 +57,15 @@ from server.memory.domain.quote_turns import (
 )
 from server.memory.domain.review_copy import refusal_text
 from server.memory.domain.review_state import (
+    CALLER_REVIEWS,
     DISCUSSION_ORIGINS,
+    CallerReview,
     ReviewRecord,
     RowFacts,
     adopted,
     allowed_actions,
     derive_confirmation,
+    own_reject,
     own_standing,
 )
 from server.memory.store import MemoryRow, decision_reviews, decision_sources
@@ -140,6 +143,7 @@ def review_offer(
     caller: str,
     aliases: Iterable[str],
     can_write: bool,
+    is_admin: bool,
     origin: str,
     facts: ItemFacts | None,
     row: RowFacts,
@@ -148,7 +152,8 @@ def review_offer(
     """The review actions `caller` (the folded deciding actor) may take on the decision:
     a person whose verified email (`aliases`, lower-cased) is among the recorded emails of
     the meeting or chat it was mined from (`facts`) took part, and confirms with read
-    access; a name never matches. `records` are the adopted records."""
+    access; a name never matches. `records` are the adopted records; `is_admin`: the
+    caller administers the decision's namespace."""
     emails = (
         facts.participant_emails
         if facts is not None and origin in DISCUSSION_ORIGINS
@@ -157,6 +162,7 @@ def review_offer(
     participant = caller.startswith(trust.HUMAN_PREFIX) and not emails.isdisjoint(aliases)
     actions, refusals = allowed_actions(
         can_write=can_write,
+        is_admin=is_admin,
         caller=caller,
         caller_participant=participant,
         item_has_emails=bool(emails),
@@ -165,6 +171,65 @@ def review_offer(
         records=records,
     )
     return ReviewOffer(participant, actions, refusals)
+
+
+class ReviewChoice(NamedTuple):
+    """The review fields one decision serves one caller."""
+
+    actions: list[str]
+    refusals: dict[str, str]  # action -> reason
+    refusal_text: dict[str, str]  # action -> its sentence
+    participant: bool
+    caller_review: CallerReview  # the action of the caller's standing review, or ''
+
+
+def review_choice(
+    *,
+    caller: str,
+    aliases: Sequence[str],
+    can_write: bool,
+    is_admin: bool,
+    origin: str,
+    facts: ItemFacts | None,
+    row: RowFacts,
+    records: Sequence[ReviewRecord],
+) -> ReviewChoice:
+    """`review_offer`, with the sentence of each refusal naming only the caller's own
+    emails (`aliases`), and the action of the caller's own standing review: their mark on
+    a rejected decision, else their confirmation."""
+    offer = review_offer(
+        caller=caller,
+        aliases=aliases,
+        can_write=can_write,
+        is_admin=is_admin,
+        origin=origin,
+        facts=facts,
+        row=row,
+        records=records,
+    )
+    mine = (
+        own_reject(records, caller) if row.status == "rejected" else own_standing(records, caller)
+    )
+    action = mine.action if mine is not None else ""
+    return ReviewChoice(
+        offer.actions,
+        offer.refusals,
+        {
+            a: refusal_text(a, why, origin=origin, participant=offer.participant, emails=aliases)
+            for a, why in offer.refusals.items()
+        },
+        offer.participant,
+        action if action in CALLER_REVIEWS else "",
+    )
+
+
+def check_flags_out(edge: LineageEdge, confirmation: Confirmation) -> list[CheckFlagOut]:
+    """The served check flags of a meeting decision's edge, checked once a person confirmed
+    or edited it at its current content; [] for any other origin."""
+    if edge.origin != "meeting":
+        return []
+    checked = confirmation.state in ("confirmed", "corrected")
+    return [CheckFlagOut(**asdict(f), reviewed=checked) for f in edge.check_flags]
 
 
 def cited_facts(
@@ -292,7 +357,7 @@ async def _reads(org: str, ns: str) -> bool:
     return bool(reach)
 
 
-class _Docs(NamedTuple):
+class CitedDocs(NamedTuple):
     """The cited document namespaces the caller may read, the facts read keyed by document
     address, and the namespaces whose facts could not be read."""
 
@@ -320,10 +385,10 @@ async def _document(
         return readable, None
 
 
-async def _documents(
+async def cited_documents(
     org: str, cited: Mapping[str, set[str]], page: set[str], *, with_facts: bool, for_emails: bool
-) -> _Docs:
-    """The cited namespaces' `_Docs`. A namespace of a row on the page is readable: the
+) -> CitedDocs:
+    """The cited namespaces' `CitedDocs`. A namespace of a row on the page is readable: the
     read served the caller that row."""
     found = await asyncio.gather(
         *(
@@ -331,7 +396,7 @@ async def _documents(
             for ns, uris in cited.items()
         )
     )
-    docs = _Docs(set(), {}, set())
+    docs = CitedDocs(set(), {}, set())
     for ns, (readable, facts) in zip(cited, found, strict=True):
         if readable:
             docs.readable.add(ns)
@@ -380,6 +445,7 @@ def row_facts(row: Row, *, current_sha256: str | None = None) -> RowFacts:
             else trust.row_content_sha256(row)
         )
     verified_at = _field(row, "verified_at")
+    updated_at = _field(row, "updated_at")
     return RowFacts(
         memory_id=str(_field(row, "memory_id")),
         memory_type=str(_field(row, "memory_type") or ""),
@@ -391,6 +457,8 @@ def row_facts(row: Row, *, current_sha256: str | None = None) -> RowFacts:
         verified_by=str(_field(row, "verified_by") or ""),
         verified_sha256=str(_field(row, "verified_sha256") or ""),
         verified_at=as_aware_utc(verified_at) if verified_at is not None else None,
+        updated_at=as_aware_utc(updated_at) if updated_at is not None else None,
+        rejection_reason=str(_field(row, "rejection_reason") or ""),
     )
 
 
@@ -402,11 +470,13 @@ def _lacks_facts(row: Row) -> TypeGuard[Mapping[str, Any]]:
 class _Reviews(NamedTuple):
     """What the review read found: memory_id -> the row its facts are read from, the
     records (None when unread), the namespaces the caller may write, and for a read with
-    actions the caller (the folded deciding actor) and their lower-cased spellings."""
+    actions those they administer, the caller (the folded deciding actor) and their
+    lower-cased spellings."""
 
     facts: dict[str, RowFacts]
     records: decision_reviews.RecordsRead | None
     writable: frozenset[str]
+    administered: frozenset[str] = frozenset()
     caller: str = ""
     aliases: Sequence[str] = ()
     roles_read: bool = True  # the write roles and spellings were read
@@ -466,7 +536,7 @@ async def trust_fields(
             timeout_s=timeout_s,
         )
         if mined
-        else skipped(({}, _Docs(set(), {}, set()))),
+        else skipped(({}, CitedDocs(set(), {}, set()))),
         _review_round(
             org, decisions, with_reviews=with_reviews, actions=actions, timeout_s=timeout_s
         )
@@ -533,9 +603,9 @@ async def _review_round(
     heads, records, writable, aliases = await asyncio.gather(
         _bounded(guidance_heads([(org, *_key(r)) for r in lacking]), timeout_s),
         _bounded(decision_reviews.records_of(org, pairs), timeout_s),
-        _bounded(_writable(org, namespaces), timeout_s)
+        _bounded(_roles(org, namespaces, admin=actions), timeout_s)
         if with_reviews or actions
-        else skipped((set[str](), True)),
+        else skipped((set[str](), set[str](), True)),
         _bounded(caller_aliases(org, actor), timeout_s),
         return_exceptions=True,
     )
@@ -549,11 +619,12 @@ async def _review_round(
     if isinstance(records, BaseException):
         degradations.partial("decision_trust", "review_records_unread", records)
         records = None
+    administered: set[str] = set()
     if isinstance(writable, BaseException):
         degradations.partial("decision_trust", "roles_unread", writable)
         writable, roles_read = set(), False
     else:
-        writable, complete = writable
+        writable, administered, complete = writable
         roles_read = roles_read and complete
     found: dict[str, RowFacts] = {}
     unfolded = False
@@ -571,18 +642,40 @@ async def _review_round(
         # folded from the columns it lacks, and the read says its records went unread.
         degradations.partial("decision_trust", "review_records_unread")
     caller = trust.fold_principal(actor)
-    return _Reviews(found, records, frozenset(writable), caller, aliases, roles_read)
+    return _Reviews(
+        found,
+        records,
+        frozenset(writable),
+        frozenset(administered),
+        caller,
+        aliases,
+        roles_read,
+    )
 
 
-async def _writable(org: str, namespaces: Sequence[str]) -> tuple[set[str], bool]:
+async def _roles(
+    org: str, namespaces: Sequence[str], *, admin: bool
+) -> tuple[set[str], set[str], bool]:
     """The namespaces the caller may write (a review's reason and note are theirs alone),
+    with `admin` those they administer (a namespace admin reopens another person's mark),
     and whether every grant was read. A grant that cannot be read answers no, named in
     `degraded`."""
-    reach = await asyncio.gather(*(row_reach(org, ns, Role.WRITER) for ns in namespaces))
-    unread = any(r is None for r in reach)
+
+    async def reach(role: Role) -> list[bool | None]:
+        return await asyncio.gather(*(row_reach(org, ns, role) for ns in namespaces))
+
+    not_admin: list[bool | None] = [False] * len(namespaces)
+    writes, admins = await asyncio.gather(
+        reach(Role.WRITER), reach(Role.ADMIN) if admin else skipped(not_admin)
+    )
+    unread = None in writes or None in admins
     if unread:
         degradations.partial("decision_trust", "roles_unread")
-    return {ns for ns, r in zip(namespaces, reach, strict=True) if r}, not unread
+    return (
+        {ns for ns, r in zip(namespaces, writes, strict=True) if r},
+        {ns for ns, r in zip(namespaces, admins, strict=True) if r},
+        not unread,
+    )
 
 
 async def _apply_reviews(
@@ -629,7 +722,15 @@ async def _apply_reviews(
             and reviews.roles_read
             and (mid in row_docs or t.origin not in DISCUSSION_ORIGINS)
         ):
-            _offer(t, reviews, records, facts, row_docs.get(mid), can_write=ns in reviews.writable)
+            _offer(
+                t,
+                reviews,
+                records,
+                facts,
+                row_docs.get(mid),
+                can_write=ns in reviews.writable,
+                is_admin=ns in reviews.administered,
+            )
 
 
 def _offer(
@@ -640,26 +741,24 @@ def _offer(
     facts: ItemFacts | None,
     *,
     can_write: bool,
+    is_admin: bool,
 ) -> None:
     """Set the review actions `reviews.caller` may take on the decision `t` serves, with
-    the sentence of each refusal naming only the caller's own emails."""
-    offer = review_offer(
+    the sentence of each refusal naming only the caller's own emails, and the caller's
+    own standing review."""
+    choice = review_choice(
         caller=reviews.caller,
         aliases=reviews.aliases,
         can_write=can_write,
+        is_admin=is_admin,
         origin=t.origin,
         facts=facts,
         row=row,
         records=records,
     )
-    mine = own_standing(records, reviews.caller)
-    t.review_actions, t.review_refusals = offer.actions, offer.refusals
-    t.review_refusal_text = {
-        action: refusal_text(action, reason, origin=t.origin, emails=reviews.aliases)
-        for action, reason in offer.refusals.items()
-    }
-    t.caller_participant = offer.participant
-    t.caller_review = mine.action if mine is not None else ""
+    t.review_actions, t.review_refusals = choice.actions, choice.refusals
+    t.review_refusal_text = choice.refusal_text
+    t.caller_participant, t.caller_review = choice.participant, choice.caller_review
 
 
 def _correction_hashes(records: Sequence[ReviewRecord]) -> list[str]:
@@ -711,9 +810,9 @@ async def _read_round(
     with_facts: bool,
     for_emails: bool,
     timeout_s: float | None,
-) -> tuple[dict[MemoryKey, list[LineageEdge]], _Docs]:
+) -> tuple[dict[MemoryKey, list[LineageEdge]], CitedDocs]:
     """The edges of the extractor's rows and, for their quotes and their participants, the
-    cited namespaces' `_Docs`, read side by side; a failed read answers empty."""
+    cited namespaces' `CitedDocs`, read side by side; a failed read answers empty."""
     cited: dict[str, set[str]] = {}
     for cite in cites.values():
         if cite is not None:
@@ -722,7 +821,7 @@ async def _read_round(
     edges, docs = await asyncio.gather(
         _bounded(decision_sources.edges_of_decisions(org, keys), timeout_s),
         _bounded(
-            _documents(org, cited, page, with_facts=with_facts, for_emails=for_emails),
+            cited_documents(org, cited, page, with_facts=with_facts, for_emails=for_emails),
             timeout_s,
         ),
         return_exceptions=True,
@@ -733,7 +832,7 @@ async def _read_round(
     if isinstance(docs, BaseException):
         # Unread is unreadable: a foreign document's facts and links are withheld.
         degradations.partial("decision_trust", "item_facts_unread", docs)
-        docs = _Docs(set(), {}, set(cited))
+        docs = CitedDocs(set(), {}, set(cited))
     return edges, docs
 
 
@@ -852,18 +951,23 @@ async def _row_trust(
 __all__ = [
     "ACTION_WIRE",
     "TRUST_WIRE",
+    "CitedDocs",
+    "ReviewChoice",
     "ReviewOffer",
     "TrustFields",
     "apply_head_trust",
     "apply_page_trust",
     "apply_trust",
     "caller_aliases",
+    "check_flags_out",
+    "cited_documents",
     "cited_facts",
     "declared_trust_fields",
     "fallback_origins",
     "is_mined",
     "own_edge",
     "quote_out",
+    "review_choice",
     "review_offer",
     "review_versions",
     "row_facts",

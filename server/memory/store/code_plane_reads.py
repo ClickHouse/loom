@@ -1,6 +1,7 @@
-"""The memory rows the code plane reads: the memories linked to a symbol card and
-the files a user's memories name. The code plane reaches them through
-`server.memory.app.code_plane_reads`, never with its own SQL over memory tables."""
+"""The memory rows the code plane reads: the memories linked to a symbol card, the files
+a user's memories name, and the decisions that touch a drafted document's files. The code
+plane reaches them through `server.memory.app.code_plane_reads`, never with its own SQL
+over memory tables."""
 
 from __future__ import annotations
 
@@ -9,8 +10,10 @@ from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
+from server.memory.domain.decision_schema import DECISION_TAG, SCHEMA_NAME
 from server.memory.domain.fact_scope import SCOPED_SQL
 from server.memory.domain.memory_stage import UNDECIDED_SQL
+from server.memory.domain.pr_block_select import SHOWABLE_SQL
 from server.memory.store.code_links import LinkedMemory
 from server.memory.store.sql import FILE_LISTING_VISIBLE, PROCEDURE_GUIDANCE_FIELDS
 
@@ -100,3 +103,81 @@ async def user_file_paths(
         params,
     )
     return [str(r["f"]) for r in rows]
+
+
+# A decision row (`decision_schema.is_decision`).
+_DECISION_ROW = f"(memory_type = '{SCHEMA_NAME}' OR has(tags, '{DECISION_TAG}'))"
+# The live decision rows of a trunk that a public description may show
+# (`pr_block_select.SHOWABLE_SQL`) and that name a file of a draft's scope: in `files`, the
+# scope's path, a path under it or an absolute path ending in either; or by a code link
+# of the trunk. A bare file name names none of a module's files for sure, so it is not
+# read. Both filters sit after FINAL, so they judge each key's merged row.
+_IN_SCOPE = f"""
+FROM loom.memory FINAL
+WHERE org = {{org:String}} AND namespace = {{ns:String}}
+  AND ({FILE_LISTING_VISIBLE})
+  AND status IN ('active', 'conflicted')
+  AND {_DECISION_ROW}
+  AND {SHOWABLE_SQL}
+  AND (arrayExists(f -> f = {{path:String}} OR startsWith(f, {{prefix:String}})
+                        OR (startsWith(f, '/') AND if({{exact:String}} = '',
+                            position(f, concat('/', {{prefix:String}})) > 0,
+                            endsWith(f, concat('/', {{exact:String}})))),
+                   files)
+       OR memory_id IN (
+           SELECT memory_id FROM loom.memory_code_links FINAL
+           WHERE org = {{org:String}} AND code_namespace = {{ns:String}}
+             AND (path = {{path:String}} OR startsWith(path, {{prefix:String}}))
+             AND namespace = {{ns:String}} AND tombstoned_at IS NULL))
+"""
+_SCOPE_DECIDED_SQL = f"""
+SELECT memory_key, memory_id, namespace, agent, user_id, session_id, version,
+       content_sha256, memory_type, tags, pinned, verified_by, verified_sha256,
+       sensitivity, files
+{_IN_SCOPE}
+  AND NOT {UNDECIDED_SQL}
+ORDER BY updated_at DESC
+LIMIT {{lim:UInt32}}
+"""
+_SCOPE_UNDECIDED_SQL = f"""
+SELECT uniqExact(memory_key) AS n
+{_IN_SCOPE}
+  AND {UNDECIDED_SQL}
+"""
+
+
+def _scope_params(org: str, trunk: str, path: str, exact: str, prefix: str) -> dict[str, Any]:
+    return {"org": org, "ns": trunk, "path": path, "exact": exact, "prefix": prefix}
+
+
+async def scope_decided(
+    org: str,
+    trunk: str,
+    *,
+    path: str,
+    exact: str,
+    prefix: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The decided decision rows of the trunk `_IN_SCOPE` reads for a draft's scope
+    (`draft_doc.Scope`'s `path`, `exact` and `prefix`), newest first, at most `limit`."""
+    params = {**_scope_params(org, trunk, path, exact, prefix), "lim": int(limit)}
+    return await (ch or _default_client()).query_all(_SCOPE_DECIDED_SQL, params)
+
+
+async def scope_undecided_count(
+    org: str,
+    trunk: str,
+    *,
+    path: str,
+    exact: str,
+    prefix: str,
+    ch: _CHClient | None = None,
+) -> int:
+    """How many keys hold an undecided decision row `_IN_SCOPE` reads; no limit, and one
+    key written under two identities counts once."""
+    rows = await (ch or _default_client()).query_all(
+        _SCOPE_UNDECIDED_SQL, _scope_params(org, trunk, path, exact, prefix)
+    )
+    return int(rows[0]["n"]) if rows else 0

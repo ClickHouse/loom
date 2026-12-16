@@ -29,7 +29,7 @@ _NOT_READS = {
     "pg_memory": {
         "encode_row", "sparse_row", "decode_row", "encode_audit", "decode_audit", "protection",
         "heads_unchanged", "write_recheck",
-        "unchanged", "policy_scopes", "policy_part", "deleted_decision",
+        "unchanged", "policy_scopes", "policy_part", "deleted_kind_record",
         "embedded", "newer_copy", "commit_versions", "complete", "complete_each", "hand_over",
         "claim_due", "defer_audits", "release", "renew", "sweep_settled", "claim_outbox",
         "drop_outbox", "fail_outbox", "sweep_erasure_evidence", "record_failure", "redact",
@@ -90,6 +90,9 @@ _CALLERS = {
     "server/knowledge/store/blobs.py": "keeps originals a commit owes; deletes none of them",
     "server/knowledge/store/datasets.py": "catalog rows to the caller; a write it decides "
     "(a carry, an approval) projects only its own commit",
+    "server/knowledge/store/document_purge.py": "a removed document's purge deletes in "
+    "Postgres before ClickHouse and sends ClickHouse only deletes; its residue check "
+    "counts what is left and sends nothing",
     "server/knowledge/store/documents.py": "reads beside the writer's own commit; "
     "the worker's sends are its durable claims; a read receipt of `knowledge.get` sends "
     "the served revision and version, never content, and may name a revision a failover "
@@ -103,6 +106,9 @@ _CALLERS = {
     "failover leaves unheld (a first version) or on the key's older revision, which it "
     "then reinforces",
     "server/memory/app/conflicts.py": "refuses a write before its commit",
+    "server/memory/app/decision_purge.py": "a decision purge deletes in Postgres before "
+    "ClickHouse and sends ClickHouse only deletes; a head its residue check reads keeps "
+    "its key unconfirmed for a later pass",
     "server/memory/app/curation.py": "scrubs delete; a row kept for a head a failover "
     "loses is residue the reconcile removes; the versions a history lists answer the "
     "caller and send nothing",
@@ -411,16 +417,16 @@ def test_a_decision_read_for_a_request_waits_for_no_standby(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Only a record retirement reads its writers durably: a request reading the live
-    decision writers stays up while the standby is down."""
+    writers of a kind stays up while the standby is down."""
     from server.memory.store import records
 
     seen: list[bool] = []
 
-    async def live_decision_writers(org, namespace, keys, *, durable=False):  # type: ignore[no-untyped-def]
+    async def live_kind_writers(org, namespace, keys, *, memory_type, durable=False):  # type: ignore[no-untyped-def]
         seen.append(durable)
         return []
 
-    monkeypatch.setattr(pg_memory, "live_decision_writers", live_decision_writers)
+    monkeypatch.setattr(pg_memory, "live_kind_writers", live_kind_writers)
     monkeypatch.setattr(pg, "enabled", lambda: True)
 
     class _CH:
@@ -501,14 +507,14 @@ def test_a_retirement_gives_back_claims_a_standby_wait_left_no_lease(
 
     clock = _lease_clock(monkeypatch)
 
-    async def live_decision_writers(org, namespace, keys, *, durable=False):  # type: ignore[no-untyped-def]
+    async def live_kind_writers(org, namespace, keys, *, memory_type, durable=False):  # type: ignore[no-untyped-def]
         assert durable
         clock.advance(100)  # the standby wait outlasts the lease
         return []
 
-    monkeypatch.setattr(pg_memory, "live_decision_writers", live_decision_writers)
-    owed = pg_publish.OwedRecord({"memory_key": "k"}, ("o", "n", 1), 1)
-    error = asyncio.run(pg_publish.retire_decision_records([owed], deadline=10.0, ch=None))  # type: ignore[arg-type]
+    monkeypatch.setattr(pg_memory, "live_kind_writers", live_kind_writers)
+    owed = pg_publish.OwedRecord({"memory_key": "k", "memory_type": "decision"}, ("o", "n", 1), 1)
+    error = asyncio.run(pg_publish.retire_kind_records([owed], deadline=10.0, ch=None))  # type: ignore[arg-type]
     # An outage: the pass releases its claims uncounted.
     assert isinstance(error, pg.PostgresUnavailableError)
 
@@ -538,21 +544,21 @@ def test_a_retirement_read_durably_within_its_lease_is_sent(
 
     sent: list[str] = []
 
-    async def live_decision_writers(org, namespace, keys, *, durable=False):  # type: ignore[no-untyped-def]
+    async def live_kind_writers(org, namespace, keys, *, memory_type, durable=False):  # type: ignore[no-untyped-def]
         return []
 
-    async def tombstone(org, namespace, keys, *, version, ch, live):  # type: ignore[no-untyped-def]
+    async def tombstone(org, namespace, keys, *, schema, version, ch, live):  # type: ignore[no-untyped-def]
         sent.append("retired")
 
     async def complete(*a: Any, **k: Any) -> None:
         sent.append("cleared")
 
-    monkeypatch.setattr(pg_memory, "live_decision_writers", live_decision_writers)
-    monkeypatch.setattr(pg_publish, "tombstone_decision_records", tombstone)
+    monkeypatch.setattr(pg_memory, "live_kind_writers", live_kind_writers)
+    monkeypatch.setattr(pg_publish, "tombstone_kind_records", tombstone)
     monkeypatch.setattr(pg_memory, "complete", complete)
-    owed = pg_publish.OwedRecord({"memory_key": "k"}, ("o", "n", 1), 1)
+    owed = pg_publish.OwedRecord({"memory_key": "k", "memory_type": "decision"}, ("o", "n", 1), 1)
     error = asyncio.run(
-        pg_publish.retire_decision_records([owed], deadline=_a_lease(), ch=None)  # type: ignore[arg-type]
+        pg_publish.retire_kind_records([owed], deadline=_a_lease(), ch=None)  # type: ignore[arg-type]
     )
     assert error is None and sent == ["retired", "cleared"]
 
@@ -564,14 +570,18 @@ def test_a_retirement_that_reads_its_own_writers_reads_them_durably(
 
     seen: list[bool] = []
 
-    async def live_decision_writers(org, namespace, keys, *, durable=False):  # type: ignore[no-untyped-def]
+    async def live_kind_writers(org, namespace, keys, *, memory_type, durable=False):  # type: ignore[no-untyped-def]
         seen.append(durable)
         raise RuntimeError("stop before ClickHouse")
 
-    monkeypatch.setattr(pg_memory, "live_decision_writers", live_decision_writers)
+    monkeypatch.setattr(pg_memory, "live_kind_writers", live_kind_writers)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     with pytest.raises(RuntimeError):
-        asyncio.run(records.tombstone_decision_records("o", "n", ["k"], version=1, ch=object()))  # type: ignore[arg-type]
+        asyncio.run(
+            records.tombstone_kind_records(
+                "o", "n", ["k"], schema="decision", version=1, ch=object()
+            )
+        )  # type: ignore[arg-type]
     assert seen == [True]
 
 
@@ -705,13 +715,16 @@ def test_a_retirement_stops_at_a_postgres_outage(monkeypatch: pytest.MonkeyPatch
 
     reads: list[str] = []
 
-    async def live_decision_writers(org, namespace, keys, *, durable=False):  # type: ignore[no-untyped-def]
+    async def live_kind_writers(org, namespace, keys, *, memory_type, durable=False):  # type: ignore[no-untyped-def]
         reads.append(namespace)
         raise pg.PostgresUnavailableError("the commit's answer was lost", outcome_unknown=True)
 
-    monkeypatch.setattr(pg_memory, "live_decision_writers", live_decision_writers)
-    owing = [pg_publish.OwedRecord({"memory_key": "k"}, ("o", ns, 1), 1) for ns in ("a", "b", "c")]
-    error = asyncio.run(pg_publish.retire_decision_records(owing, deadline=_a_lease(), ch=None))  # type: ignore[arg-type]
+    monkeypatch.setattr(pg_memory, "live_kind_writers", live_kind_writers)
+    owing = [
+        pg_publish.OwedRecord({"memory_key": "k", "memory_type": "decision"}, ("o", ns, 1), 1)
+        for ns in ("a", "b", "c")
+    ]
+    error = asyncio.run(pg_publish.retire_kind_records(owing, deadline=_a_lease(), ch=None))  # type: ignore[arg-type]
     assert isinstance(error, pg.PostgresUnavailableError)
     assert reads == ["a"]
 

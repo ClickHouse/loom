@@ -7,11 +7,13 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
+from itertools import groupby, islice
+from operator import itemgetter
 from typing import Any
 from uuid import UUID
 
 from server.core import pg, usage_counters
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.retention_stamps import STAMP_COLUMNS
@@ -22,15 +24,22 @@ from server.identity.domain.read_scope import (
     scope_and,
     scope_where,
 )
-from server.memory.domain import fact_scope, memory_stage
+from server.memory.domain import fact_scope, memory_stage, record_kinds
 from server.memory.domain.capture_review import SIBLING_SUFFIX
 from server.memory.domain.delete_marks import DELETE_VERSION_TRACE, TRACE_BODY_SQL
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
-from server.memory.domain.temporal_sql import LIVE_STATUSES, served_status_sql, served_statuses
+from server.memory.domain.temporal_sql import (
+    LIVE_STATUSES,
+    SERVED_STATUSES,
+    VALUE_STATUSES,
+    served_status_sql,
+    served_statuses,
+)
 from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL
+from server.memory.domain.upstream import claim_text
 from server.memory.store import pg_memory
 from server.memory.store.instructions import REF_STATE_IDS_SQL
 from server.memory.store.relocate import fetch_located
@@ -979,6 +988,108 @@ async def fact_ids_by_keys(
         },
     )
     return {str(r["memory_key"]): [str(i) for i in r["ids"]] for r in rows}
+
+
+# Live rows a key at most: one per identity that holds it.
+KIND_HEADS_PER_KEY = 100  # not a setting: the scale bound of one key's identities
+# The decoded value's characters a kind head carries, and the stored characters read for
+# them: a JSON-encoded value spends escapes on its text.
+KIND_HEAD_TEXT_CHARS = 400
+_KIND_HEADS_SQL = """
+SELECT agent, user_id, session_id, memory_key, toString(memory_id) AS memory_id,
+       memory_type, tags, actor, created_at, version, toString(sensitivity) AS sensitivity,
+       substringUTF8(value, 1, {chars:UInt32}) AS head_value
+FROM loom.memory FINAL
+WHERE org = {org:String} AND namespace = {ns:String}
+  AND memory_key IN {keys:Array(String)}
+  AND tombstoned_at IS NULL
+  AND status IN {statuses:Array(String)}/*current*//*scope*/
+ORDER BY memory_key, agent, user_id, session_id
+LIMIT {per:UInt32} BY memory_key
+LIMIT {lim:UInt32}"""
+# A served row has neither expired (a demoted one still serves) nor passed its validity.
+_CURRENT_SQL = """
+  AND (expires_at IS NULL OR expires_at > now() OR on_expire = 'demote')
+  AND (valid_to IS NULL OR valid_to > now())"""
+
+
+def _current(r: dict[str, Any], now: datetime) -> bool:
+    """The Python twin of `_CURRENT_SQL`, over a Postgres head; `now` is naive UTC."""
+    end, until = r.get("expires_at"), r.get("valid_to")
+    return (end is None or end > now or r.get("on_expire") == "demote") and (
+        until is None or until > now
+    )
+
+
+def _kind_head(namespace: str, r: dict[str, Any]) -> record_kinds.KindHead:
+    return record_kinds.KindHead(
+        namespace=namespace,
+        agent=str(r["agent"]),
+        user_id=str(r["user_id"]),
+        session_id=str(r["session_id"]),
+        memory_key=str(r["memory_key"]),
+        memory_id=str(r["memory_id"]),
+        memory_type=str(r["memory_type"]),
+        tags=tuple(r["tags"]),
+        actor=str(r["actor"] or ""),
+        created_at=as_aware_utc(r["created_at"]),
+        version=int(r["version"]),
+        sensitivity=str(r["sensitivity"] or ""),
+        # A value cut mid-escape is no JSON: claim_text keeps its raw text.
+        text=claim_text(str(r["head_value"]))[:KIND_HEAD_TEXT_CHARS],
+    )
+
+
+async def kind_heads(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    scope: ReadFilters,
+    held: bool = False,
+    ch: _CHClient | None = None,
+) -> list[record_kinds.KindHead]:
+    """The live, served rows at `keys` inside `scope`, of every identity, with their type,
+    tags, writer, creation time and the first 400 characters of their value. With `held`,
+    every row there that holds its value instead (`VALUE_STATUSES`: a duplicate or a
+    proposal too), expired or past its validity or not, as a worklist ranking lists them.
+    Under the Postgres authority, the heads it holds (`pg_memory.live_key_heads`), filtered
+    the same way. A caller that writes after reading wraps it in `sequential_reads()`."""
+    wanted = sorted({k for k in keys if k})
+    if not wanted:
+        return []
+    statuses = VALUE_STATUSES if held else SERVED_STATUSES
+    chars = KIND_HEAD_TEXT_CHARS * 3
+    if pg.enabled():
+        now = naive_utc_now()
+        kept = sorted(
+            (
+                {**r, "head_value": str(r["value"])[:chars]}
+                for r in await pg_memory.live_key_heads(org, namespace, wanted, scope=scope)
+                if r.get("status") in statuses and (held or _current(r, now))
+            ),
+            key=itemgetter("memory_key", "agent", "user_id", "session_id"),
+        )
+        rows = [
+            r
+            for _, at_key in groupby(kept, key=itemgetter("memory_key"))
+            for r in islice(at_key, KIND_HEADS_PER_KEY)
+        ]
+    else:
+        params: dict[str, Any] = {
+            "org": org,
+            "ns": namespace,
+            "keys": wanted,
+            "statuses": sorted(statuses),
+            "chars": chars,
+            "per": KIND_HEADS_PER_KEY,
+            "lim": KIND_HEADS_PER_KEY * len(wanted),
+        }
+        sql = _KIND_HEADS_SQL.replace("/*current*/", "" if held else _CURRENT_SQL).replace(
+            "/*scope*/", scope_and(scope, params)
+        )
+        rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")
+    return [_kind_head(namespace, r) for r in rows]
 
 
 async def rows_at_keys(

@@ -59,7 +59,7 @@ Breaking a lock and releasing one both rename it away under the claim
 directory `~/.loom/.credentials.lock.d.breaking`, so a break never renames a
 lock taken after a release.
 
-A blank or whitespace key counts as no key, so an exported-but-empty
+A blank or whitespace key counts as no key, so the next source is read and an exported-but-empty
 variable does not become `Authorization: Bearer `. The key is held in an
 ECMAScript private field: `JSON.stringify` shows `apiKey: "…1234"` and
 `util.inspect` shows no key at all.
@@ -437,13 +437,18 @@ the server sent):
   transport is built. A token that holds one, from a `tokenProvider`, a bot
   (`MachineLogin`), a stored login or the first line of `~/.loom/token`, raises an
   `AuthError`, not retryable, that names the provider, before the request is built; so
-  does a value a `tokenProvider` hands that is not a string. A token is sent with its
-  ends trimmed, and a provider that hands no value sends no `Authorization` header.
-  Neither message holds any part of the value. A key's or a token's ends lose what
-  `String.prototype.trim` removes. The Python client strips with `str.strip`, whose set
-  differs: U+FEFF at an end is removed here and kept there, and U+001C to U+001F and
-  U+0085 are kept here and removed there, so a key with one of them at an end is sent
-  by one client and refused by the other;
+  does a value a `tokenProvider` hands that is not a string. `whoami()` raises the same
+  `AuthError` for a profile's token that holds one, and sends a stored value that is not
+  a string as its text; a bot's request to its CI runner raises an `AuthError`, not
+  retryable, that names `ACTIONS_ID_TOKEN_REQUEST_TOKEN` when that variable holds one.
+  Each is raised before its request is built, and a blank variable counts as not
+  set. A token and the runner's request token are sent with their ends trimmed, and a
+  provider that hands no value sends no `Authorization` header. No message holds any
+  part of the value. A key's or a token's ends lose what `String.prototype.trim`
+  removes. The Python client strips with `str.strip`, whose set differs: U+FEFF at an
+  end is removed here and kept there, and U+001C to U+001F and U+0085 are kept here and
+  removed there, so a key or a token with one of them at an end is sent by one client
+  and refused by the other;
 - a request one of whose other headers the runtime's `Headers` refuses is not sent and
   raises an `input` `LoomError`, not retryable, that names the option to fix
   (`onBehalfOf`, `idempotencyKey`, `namespace`, else the `headers` option) and holds no

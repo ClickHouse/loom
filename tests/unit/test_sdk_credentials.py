@@ -3,12 +3,16 @@ its lock, and which credential an Agent picks. The server is a MockTransport."""
 
 from __future__ import annotations
 
+import ast
+import asyncio
 import errno
 import json
 import logging
 import os
+import re
 import stat
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -17,6 +21,7 @@ from loom import cli, credentials
 from loom.errors import AuthInvalid, BackendUnavailable, LoomError
 
 from tests.unit.clock_fake import ManualClock
+from tests.unit.sdk_signin_header import FAILED_LINE, Handler, Op, assert_refusal, blocking_get
 
 _SERVER = "https://loom.example"
 _META = {
@@ -1616,3 +1621,168 @@ def test_an_agent_given_a_profile_and_more_names_the_session_s_address_alone(
     with pytest.raises(ValueError) as refused:
         Agent("acme", "team", "a", profile="work", **other)
     assert str(refused.value) == f"profile 'work' is a session for {_SHOWN}; pass one or the other"
+
+
+# ---- a session's token on the Authorization header -------------------------
+
+
+def _signed_in(access_token: str) -> credentials.StoredLogin:
+    """The profile `work`, signed in to `_SERVER` with `access_token` and an hour to go."""
+    tokens = {"access_token": access_token, "refresh_token": "r0", "expires_in": 3600}
+    credentials._save("work", _SERVER, tokens, session="s")
+    return credentials.StoredLogin("work", _SERVER)
+
+
+async def _send(how: str, auth: httpx.Auth, op: Handler) -> None:
+    """One request authorized by `auth` to a server that answers with `op`: an operation
+    call, a raw request or a stream of a `Transport`, or httpx's blocking client."""
+    import loom.transport as tmod
+
+    if how == "blocking":
+        return await asyncio.to_thread(blocking_get, _SERVER, auth, op)
+    t = tmod.Transport(_SERVER, auth=auth)
+    # The transport alone: a new client would drop `auth`.
+    t._client._transport = httpx.MockTransport(op)
+    try:
+        if how == "post":
+            await t.post("/v1/memory.set", {"key": "k", "value": "v"})
+        elif how == "request":
+            await t.request("GET", "/v1/health")
+        else:
+            async with t.stream("/v1/assistant.chat", json={}):
+                pass
+    finally:
+        await t.close()
+
+
+@pytest.mark.parametrize(
+    ("how", "inside"),
+    [
+        ("post", "\n"),
+        ("request", "\n"),
+        ("stream", "\n"),
+        ("blocking", "\n"),
+        ("post", "\t"),
+        ("post", "\u00e9"),
+    ],
+    ids=["post", "request", "stream", "blocking", "post, a tab", "post, U+00E9"],
+)
+async def test_a_stored_login_s_token_that_is_not_printable_ascii_is_refused_before_any_request(
+    caplog, how: str, inside: str
+) -> None:
+    """Fails when a request is built on a stored token that holds a character outside
+    printable ASCII, when the refusal is another class, is retried or carries a cause,
+    or when the error, its traceback or a log record holds a part of the token."""
+    auth = _signed_in(f"sk-made{inside}up-key")
+    op = Op()
+    with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
+        await _send(how, auth, op)
+    assert_refusal(refused.value, "the token from login:work", caplog)
+    assert op.bearers == []
+    loud = [r for r in caplog.records if r.name == "loom" and r.levelno >= logging.WARNING]
+    assert [r.levelname for r in loud] == (["ERROR"] if how == "post" else [])
+    assert all(re.fullmatch(FAILED_LINE, r.getMessage()) for r in loud)
+
+
+def test_whoami_refuses_a_token_that_is_not_printable_ascii_before_any_request(
+    server, caplog
+) -> None:
+    """Fails when `whoami()` asks the server with a stored token that holds a character
+    outside printable ASCII, or when its refusal holds a part of the token."""
+    credentials._save(
+        "default", _SERVER, {**_TOKENS, "access_token": "sk-made\nup-key"}, session="s"
+    )
+    with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
+        credentials.whoami()
+    assert_refusal(refused.value, "the token from login:default", caplog)
+    assert server.sent == []
+
+
+def test_whoami_sends_a_stored_token_with_its_ends_stripped(server) -> None:
+    """Fails when `whoami()` puts a stored token on the header with the whitespace at its
+    ends."""
+    credentials._save(
+        "default", _SERVER, {**_TOKENS, "access_token": " sk-madeup-key\n"}, session="s"
+    )
+    assert credentials.whoami()["bearer"] == "Bearer sk-madeup-key"
+
+
+@pytest.mark.parametrize("how", ["post", "blocking"])
+async def test_a_stored_login_s_token_is_sent_with_its_ends_stripped_and_still_refreshed(
+    server, how: str
+) -> None:
+    """Fails when a stored token goes on the header with the whitespace at its ends, or
+    when the 401 that follows no longer leads to a refresh of the token as stored."""
+    auth = _signed_in(" sk-madeup-key\n")
+    op = Op(401)
+    await _send(how, auth, op)
+    assert op.bearers == ["Bearer sk-madeup-key", "Bearer a1"]
+    refreshes = [form for path, form in server.sent if path == "/oauth/token"]
+    assert [form.get("refresh_token") for form in refreshes] == ["r0"]
+
+
+@pytest.mark.parametrize("how", ["post", "blocking"])
+async def test_a_refreshed_token_that_is_not_printable_ascii_is_refused_after_the_401(
+    server, caplog, how: str
+) -> None:
+    """Fails when the request resent after a 401 is built on a refreshed token that holds
+    a character outside printable ASCII: only the first request reaches the server."""
+    auth = _signed_in("a0")
+    fresh = {"access_token": "sk-made\nup-key", "refresh_token": "r1", "expires_in": 3600}
+    server.queued["/oauth/token"] = [httpx.Response(200, json=fresh)]
+    op = Op(401)
+    with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
+        await _send(how, auth, op)
+    assert_refusal(refused.value, "the token from login:work", caplog)
+    assert op.bearers == ["Bearer a0"]
+
+
+@pytest.mark.parametrize(
+    "stored",
+    ["sk-madeup-key", " sk-madeup-key\n", "  sk-madeup-key  "],
+    ids=["clean", "a line feed after it", "spaces around it"],
+)
+def test_header_token_is_the_stored_login_s_bearer_without_its_scheme(stored: str) -> None:
+    """Fails when the token a client command of the server package puts on the header
+    differs from the one the SDK's stored login sends."""
+    bearer = credentials._bearer(stored, "the token from login:work")
+    assert f"Bearer {credentials.header_token('work', stored)}" == bearer == "Bearer sk-madeup-key"
+
+
+@pytest.mark.parametrize("inside", ["\n", "\t", "é"], ids=["a line feed", "a tab", "U+00E9"])
+def test_header_token_refuses_a_token_that_is_not_printable_ascii(caplog, inside: str) -> None:
+    """Fails when `header_token` answers a token that holds a character outside printable
+    ASCII, or refuses it other than as the stored login does: another class or text, a
+    cause, or a part of the token in the error, its traceback or a log record."""
+    token = f"sk-made{inside}up-key"
+    with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
+        credentials.header_token("work", token)
+    assert_refusal(refused.value, "the token from login:work", caplog)
+
+
+def _spells_the_header_test(tree: ast.Module) -> bool:
+    """Whether `tree` holds an `and` whose operands call both `isascii` and `isprintable`."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And):
+            called = {
+                call.func.attr
+                for call in ast.walk(node)
+                if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+            }
+            if {"isascii", "isprintable"} <= called:
+                return True
+    return False
+
+
+def test_one_function_spells_the_printable_ascii_test() -> None:
+    """Fails when a module of the SDK or of the server package's commands holds its own
+    copy of the test `_header_text` makes: two copies can come to disagree on what a
+    header carries."""
+    root = Path(__file__).resolve().parents[2]
+    spelled = {
+        path.relative_to(root).as_posix()
+        for folder in ("sdk/python/loom", "server/cli")
+        for path in sorted((root / folder).rglob("*.py"))
+        if _spells_the_header_test(ast.parse(path.read_text(encoding="utf-8")))
+    }
+    assert spelled == {"sdk/python/loom/credentials.py"}

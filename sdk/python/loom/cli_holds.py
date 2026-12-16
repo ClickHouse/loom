@@ -1,9 +1,9 @@
 """`loom holds`: a namespace's legal holds.
 
-  loom holds place --namespace eng --reason "Matter 2026-14" --source weekly-planning [--document ADDRESS]... [--dry-run]
-  loom holds update H-7 --namespace eng [--add-source N]... [--remove-source N]... [--add-document ADDRESS]... [--remove-document ADDRESS]... [--reason "..."] [--dry-run] [--confirm H-7 --preview-sha256 H]
+  loom holds place --namespace eng --reason "Matter 2026-14" --source weekly-planning [--document ADDRESS_OR_LINK]... [--dry-run]
+  loom holds update H-7 --namespace eng [--add-source N]... [--remove-source N]... [--add-document ADDRESS_OR_LINK]... [--remove-document ADDRESS_OR_LINK]... [--reason "..."] [--dry-run] [--confirm H-7 --preview-sha256 H]
   loom holds release H-7 --namespace eng [--dry-run] [--confirm H-7 --preview-sha256 H]
-  loom holds show H-7 --namespace eng [--documents] [--waiting] [--if-removed-source N]... [--if-removed-document ADDRESS]... [--limit N] [--cursor C]
+  loom holds show H-7 --namespace eng [--documents] [--waiting] [--if-removed-source N]... [--if-removed-document ADDRESS_OR_LINK]... [--limit N] [--cursor C]
   loom holds list --namespace eng [--all-namespaces] [--include-released] [--limit N] [--cursor C]
 
 A legal hold keeps a source's documents, or named documents, from being deleted or moved
@@ -12,7 +12,7 @@ erasures that waited start within 15 minutes, and they cannot be undone. When so
 waits, --dry-run prints what would run and the exact command that applies it, with the hold
 id and the preview's hash; at a terminal the command previews and asks for the hold id
 instead. When nothing waits, update and release apply at once. show --waiting lists the
-documents whose deletion waits on a hold, and with --if-removed-source or
+documents whose deletion or erasure waits on a hold, and with --if-removed-source or
 --if-removed-document, those that removing these targets lets go.
 The sources a hold can name, and adding one, are the server CLI's `loom knowledge source`
 (`loom knowledge source list --namespace eng`).
@@ -85,6 +85,7 @@ CAUSE_BY: Final[Mapping[str, str]] = MappingProxyType(
     }
 )
 
+_BY_LINK = "by its address or a Slack or Drive link to it"
 _PAIRED = "--confirm and --preview-sha256 go together; take both from --dry-run"
 _OFF_TERMINAL = "Nothing was changed. Preview with --dry-run, then run the command it prints."
 _STALE = (
@@ -178,9 +179,9 @@ def add_parser(sub: Any) -> None:
     _flag(
         place,
         "--document",
-        metavar="ADDRESS",
+        metavar="ADDRESS_OR_LINK",
         default=[],
-        help="hold this document, by its address (repeatable)",
+        help=f"hold this document, {_BY_LINK} (repeatable)",
     )
     _flag(place, "--dry-run", switch=True, help="print what it would cover; change nothing")
 
@@ -190,10 +191,10 @@ def add_parser(sub: Any) -> None:
     for flag, what in (
         ("--add-source", "add this source (repeatable)"),
         ("--remove-source", "remove this source (repeatable)"),
-        ("--add-document", "add this document, by its address (repeatable)"),
-        ("--remove-document", "remove this document, by its address (repeatable)"),
+        ("--add-document", f"add this document, {_BY_LINK} (repeatable)"),
+        ("--remove-document", f"remove this document, {_BY_LINK} (repeatable)"),
     ):
-        metavar = "ADDRESS" if flag.endswith("document") else "NAME"
+        metavar = "ADDRESS_OR_LINK" if flag.endswith("document") else "NAME"
         _flag(update, flag, metavar=metavar, default=[], help=what)
     _flag(update, "--reason", help="the new matter, 1-500 characters")
     _flag(update, "--dry-run", switch=True, help="print what the change lets run; change nothing")
@@ -213,7 +214,7 @@ def add_parser(sub: Any) -> None:
         show,
         "--waiting",
         switch=True,
-        help="only documents whose deletion waits on a legal hold (implies --documents)",
+        help="only documents whose deletion or erasure waits on a legal hold (implies --documents)",
     )
     _flag(
         show,
@@ -225,9 +226,9 @@ def add_parser(sub: Any) -> None:
     _flag(
         show,
         "--if-removed-document",
-        metavar="ADDRESS",
+        metavar="ADDRESS_OR_LINK",
         default=[],
-        help="list what removing this document from the hold lets go (repeatable)",
+        help=f"list what removing this document, {_BY_LINK}, from the hold lets go (repeatable)",
     )
     _flag(show, "--limit", type=int, metavar="N", default=100, help="documents per page (1-500)")
     _flag(show, "--cursor", metavar="C", help="the next page, as the last one printed it")
@@ -373,7 +374,43 @@ def render_hold(hold: Mapping[str, Any], namespace: str) -> list[str]:
     if waiting := _waiting(hold.get("deferred_deletions")):
         covers += f" · waiting deletions: {sum(waiting.values())} ({_counts(waiting)})"
     lines.append(covers)
+    if erasures := [e for e in hold.get("waiting_erasures") or [] if isinstance(e, Mapping)]:
+        lines.append("Waiting erasures: " + "; ".join(_erasure_text(e) for e in erasures))
+    if hold.get("state") == "active":
+        lines += conflicts_lines(hold)
     return lines
+
+
+def _erasure_text(erasure: Mapping[str, Any]) -> str:
+    """An erasure waiting on the hold: its reference (else its id) and what it waits on."""
+    text = f"{_line(erasure.get('reference') or erasure.get('erasure_id'))} ("
+    text += _plural(int(erasure.get("documents") or 0), "document")
+    if turns := int(erasure.get("turns") or 0):
+        text += f", {_plural(turns, 'turn')}"
+    return text + ")"
+
+
+def conflicts_lines(hold: Mapping[str, Any]) -> list[str]:
+    """What the hold keeps that its source's retention would delete, as a warning; none
+    at 0, unread, or from a server that does not count it."""
+    conflicts = hold.get("conflicts")
+    past = conflicts.get("past_retention") if isinstance(conflicts, Mapping) else None
+    if not isinstance(past, int) or isinstance(past, bool) or past <= 0:
+        return []
+    if past == 1 and hold.get("documents") == 1:
+        return [
+            "This document is past its source's retention. The hold keeps it until it is "
+            "released; then it is deleted."
+        ]
+    if past == 1:
+        return [
+            "1 of these documents is past its source's retention. The hold keeps it until it "
+            "is released; then it is deleted."
+        ]
+    return [
+        f"{past} of these documents are past their source's retention. The hold keeps them "
+        "until it is released; then they are deleted."
+    ]
 
 
 def _waiting(counts: object) -> dict[str, int]:
@@ -496,13 +533,15 @@ def list_line(hold: Mapping[str, Any]) -> str:
 
 
 def document_line(doc: Mapping[str, Any]) -> str:
-    """One held document: address, title, item time, then why its deletion waits and
-    the other holds that keep it after this one is released."""
+    """One held document: address, title, item time, then why its deletion waits, the
+    erasure waiting on it and the other holds that keep it after this one is released."""
     cells = [_line(doc.get("source_uri")), _line(doc.get("title") or "-")]
     if doc.get("item_time"):
         cells.append(_when(doc["item_time"]))
     if cause := doc.get("deferred_cause"):
         cells.append(_line(cause_words(str(cause))))
+    if erasure := doc.get("waiting_erasure"):
+        cells.append(f"erasure {_line(erasure)} waits")
     if also := [_line(h) for h in doc.get("also_held_by") or []]:
         cells.append(f"stays under {', '.join(also)}")
     return " · ".join(cells)
@@ -636,7 +675,8 @@ def _render(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
         return lines
     if cmd == "place":
         if args.dry_run:
-            return [f"Would cover {_cover_line(hold)}", *_dry_run_tail(args, None)]
+            cover = [f"Would cover {_cover_line(hold)}", *conflicts_lines(hold)]
+            return [*cover, *_dry_run_tail(args, None)]
         return [
             f"Placed legal hold {_line(hold.get('hold_id'))} in {namespace}. Covers "
             f"{_plural(hold.get('documents', 0), 'document')}."
@@ -646,7 +686,7 @@ def _render(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
         return [f"{hold_label(args)} in {namespace} was released already; nothing was changed."]
     if args.dry_run:
         if cmd == "update" and not (args.remove_source or args.remove_document):
-            lines = [f"Would cover {_cover_line(hold)}"]
+            lines = [f"Would cover {_cover_line(hold)}", *conflicts_lines(hold)]
         else:
             lines = [*preview_lines(args, hold, would_run), *_list_them(args, would_run)]
         return [*lines, *_dry_run_tail(args, would_run)]

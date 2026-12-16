@@ -61,6 +61,7 @@ from server.knowledge.api.models_covering import (
 )
 from server.memory.api.models_common import without_unscoped_fields
 from server.memory.api.models_crud import CodeLink
+from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.domain.code_change import CodeState
 from server.memory.domain.event_refs import EventFlag
@@ -118,7 +119,7 @@ class MemoryForFileInput(BaseModel):
     )
 
 
-class _MemoryForFileHit(DecisionTrustOptional):
+class _MemoryForFileHit(DecisionTrustOptional, KindStateOptional):
     memory_key: str
     memory_type: str
     # The stored JSON text, cut at 600 bytes (a decision or constraint at 48 bytes a token

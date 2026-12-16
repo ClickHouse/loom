@@ -1066,6 +1066,11 @@ class DocumentListRow(DocumentOwnerRow):
     # Internal, never served: what the row's parse record must match to be current.
     version: int
     content_sha256: str
+    # Internal, never served: the revision whose turn map names a transcript's topic.
+    revision: NotRequired[int]
+    # Internal, never served: a source's copy's `ingested_format` where it is stored; its
+    # `ingested_format` is '', as text no extraction checks.
+    stored_format: NotRequired[str]
 
 
 # What `DocumentOwnerRow` reads of loom.documents.
@@ -1084,7 +1089,7 @@ _LIST_COLUMNS = f"""{_OWNER_COLUMNS},
                content_preview, hidden_json,
                hidden_checked, hidden_visible, hidden_visible_by, hidden_reviewed,
                JSONExtractString(metadata, 'ingested_format') AS ingested_format,
-               version, content_sha256, protected_at"""
+               version, content_sha256, protected_at, revision"""
 
 # A hidden-text filter of a list: `holds` keeps the documents holding a detected hidden
 # passage, `not_checked` those of a checked format whose latest extraction did not check.
@@ -1379,7 +1384,9 @@ async def list_deleted(
                superseded_at AS deleted_at, toString(doc_id) AS doc_id,
                blob_path != '' AS has_blob, blob_size,
                toString(blob_content_type) AS blob_content_type, original_filename,
-               source_link, JSONExtractString(metadata, 'source_modified_at') AS source_modified_at
+               source_link, JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,
+               JSONExtractString(metadata, 'source_item_type') AS source_item_type,
+               JSONExtractString(metadata, 'ingested_format') AS ingested_format
         FROM loom.documents FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND superseded_at IS NOT NULL AND superseded_at >= {{window_start:DateTime}}

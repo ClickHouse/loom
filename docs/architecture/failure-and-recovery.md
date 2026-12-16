@@ -513,7 +513,12 @@ before its lease loop runs) stops at the pass's next `pass_context.check_stop()`
 long loops call between batches: the ingest legs, the SCIP delta rounds, `code_pr_history`,
 `code_graph_stats` and `entity_communities`. It raises once the pass was stopped or the
 lease is no longer fresh, so the pass sends no further write. A statement already sent still
-lands: a KeeperMap key has no fencing token, and no write checks the Postgres row's.
+lands, as every ClickHouse write does: a KeeperMap key has no fencing token. Under the
+Postgres authority the leader-only Postgres writes (`LEADER_WRITES` in
+`server/workers/registry.py`: the retention sweeps, the ledger backfill, the reader sweep,
+the org_delete job's records and batches, among others) carry the token of the term their
+pass or duty started in, and match nothing once a later term has taken the row
+(`server/core/election_fence.py`); a take waits for those still running.
 
 Under the Postgres authority each take draws a token from `loom.lease_tokens`, larger for
 every later term, and the holder passes it to its workers child. Takes and every process's
@@ -531,9 +536,12 @@ commit on the primary, so the row stays live and no other process can take it
 under `LOOM_PG_DURABILITY=synchronous` with an HA manager that keeps the synchronous set
 ([self-hosted Postgres](../operations/postgres.md#self-hosted-postgres)). Under `local`, or
 a manager that empties `synchronous_standby_names` when its standby drops, a failover can
-lose an acknowledged take, and two processes run the workers until the old holder's next
-renewal finds no row, at most 2T/3 after its last acknowledged one; so can `loom reconcile
---restored postgres --allow-live`, for up to T/6 plus the drain.
+lose an acknowledged take with the token it drew, so the next take can draw the same token.
+Two processes then run the workers until the old holder's next renewal finds no row, at most
+2T/3 after its last acknowledged one, and the fenced writes of both terms land. `loom
+reconcile --restored postgres --allow-live` also lets two processes run the workers, for up
+to T/6 plus the drain, but the old holder's fenced writes match nothing: its row is gone,
+and the next take draws a token above every earlier one.
 
 A process stands aside (the holder stops its workers and gives the key up; a contender
 does not ask) while:
@@ -852,6 +860,24 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   and a Memories search with no agent filter read the whole namespace, so past the line
   the header search says to filter the Memories list by agent and the Memories list shows
   the refusal's message; an agent filter on the Memories list narrows its search.
+- **`bm25_hybrid` in a large namespace.** The fact read of `bm25_hybrid` keeps a row that
+  holds a query token or lies within 0.6 of the query. A distance in its WHERE is the
+  exact distance of every row, so that read takes nothing from the codes: the vector
+  column whole. Past `LOOM_MEMORY_SEARCH_BM25_CODES_MIN_ROWS` vector rows (default
+  1,000,000; 0 = off), on the flag's count, a `bm25_hybrid` search that reads the whole
+  namespace asks its distance test of the nearest rows its own filters keep, in a second
+  read inside the first, and both reads are codes first. It does so where the fact read
+  is codes first: the switch on, codes on the column, no patch part at the last reading.
+  With exact distances the read returns the rows the test in the WHERE returns; codes
+  first it returns the rows the codes keep, as the fact reads of the other vector modes
+  do. Under a few hundred thousand rows the two reads can cost more time than the one
+  exact read, so the bound is a size. At its default it equals the scope ceiling's, so
+  the searches that reach this read are the ones inside `memory.ask`, `context.pack` and
+  `search.query`. The read still tests every row for the query's tokens,
+  and the lexical pool of the same search still computes the distance of every row that
+  holds one. A narrowed search, a search at another time and an exact read keep the
+  distance in the WHERE, and so does a process that has not counted the namespace yet or
+  whose last count failed.
 
 ### Measuring
 

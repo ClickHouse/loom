@@ -120,6 +120,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/org_quota.py::_limits": "per-org: an org's own limits, rebuilt from each override snapshot",
     "server/core/org_quota.py::_unusable": _CODE_KEYED,
     "server/core/pg_cursors.py::_done": "code-keyed: one entry per copy record the code names, never dropped",
+    "server/core/pg_listen.py::_warned": _CODE_KEYED,
     "server/core/readiness.py::_CHECKS": _CODE_KEYED,
     "server/core/rmt_carry.py::_TABLES": _CODE_KEYED,
     "server/core/rmt_carry.py::_WARNED": _CODE_KEYED,
@@ -157,6 +158,8 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/extractors.py::_declared": _CODE_KEYED,
     "server/knowledge/app/extractors.py::_unreadable": _CODE_KEYED,
     "server/knowledge/app/grep.py::_ORG_SLOTS": "in-flight: an org's running knowledge.grep calls, deleted when the count returns to 0",
+    "server/knowledge/app/hold_release.py::_EVALUATORS": "code-keyed: a (kind, cause) each module of EVALUATOR_MODULES registers at import",
+    "server/knowledge/app/hold_release.py::_loaded": "code-keyed: the names of EVALUATOR_MODULES",
     "server/knowledge/app/lexical_leg.py::_COUNTERS": _CODE_KEYED,
     "server/knowledge/workers/chunk_terms.py::_INSTRUMENTS": _CODE_KEYED,
     "server/llm/customer.py::_logged_at": _CODE_KEYED,
@@ -210,6 +213,8 @@ UNBOUNDED: dict[str, str] = {
     "server/tasks/workers/webhook_deliver.py::_warned_missing_secret": _CODE_KEYED,
     "server/tracker/app/similar.py::_BACKGROUND": _IN_FLIGHT,
     "server/tracker/domain/sources.py::_warned": _CODE_KEYED,
+    "server/workers/pg_publish_jobs.py::_after": "code-keyed: one org per publish kind",
+    "server/workers/pg_publish_jobs.py::_partitions": "code-keyed: one entry per projection",
     "source_worker/loom_source_worker/sync.py::_claim_failed_logged_at": _CODE_KEYED,
 }
 

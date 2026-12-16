@@ -322,6 +322,11 @@ _INSTEAD: dict[str, str] = {
         "to run `loom review show <memory_id>`, naming its memory_id. "
         f"{_NO_WORKAROUND}"
     ),
+    "knowledge.source.set_retention": (
+        "only a namespace admin changes a source's retention, with `loom sources retention` "
+        "(the SDK CLI), and cancels a pending deletion there or in the dashboard's Library → "
+        "Sources: tell the user, and read the retention with knowledge.source.inspect"
+    ),
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
     "memory.recall": "call conversation.search with phrase or thread_id, or loom_search",
     "namespace.list": "call namespace.list_mine",
@@ -363,6 +368,9 @@ _INSTEAD: dict[str, str] = {
     "knowledge.suites.list": "a maintainer keeps the suite from a file; nothing to call",
     "knowledge.suites.submit_results": "a runner records results; nothing to call",
     "knowledge.suites.dismiss_drafts": "a maintainer dismisses drafts in the dashboard",
+    "session.brief_close": (
+        f"{OPERATIONS_BY_NAME['session.brief_close'].refused_instead} Nothing to call."
+    ),
     # The dashboard places, as the op's HTTP role refusal names them.
     "entity.decide": (
         f"this needs the user. {OPERATIONS_BY_NAME['entity.decide'].refused_instead} Tell "
@@ -505,10 +513,6 @@ def invalid_request_id(req: dict[str, Any]) -> bool:
     UTF-8 within `_MAX_REQUEST_ID_BYTES` as escaped JSON, nor an integer of at most 128
     bits, or it is the transport's own (`_TRANSPORT_ERROR_ID`), which no request owns.
     Checked before routing or any refusal that repeats the ID."""
-    if "id" not in req:
-        # A request with no `id` member has no ID to bound.
-        return False
-
     request_id = req.get("id")
     if isinstance(request_id, str):
         return (

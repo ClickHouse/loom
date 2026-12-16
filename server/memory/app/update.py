@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import HTTPException
 
 from server.code.app.member_writes import assert_own_row
-from server.core import pg, pg_lease
+from server.core import pg, pg_lease, request_work
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, PreconditionFailedError
@@ -60,6 +60,7 @@ from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
+from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.trust import attests, row_content_sha256
@@ -227,9 +228,18 @@ async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpda
         scope=WHOLE_NAMESPACE,
     )
     if existing is None:
-        return MemoryUpdateByIdOutput(updated=False)
+        return _no_live_row()
     with _value_carried(input.value is not None), _sent_again_before_the_revision():
-        return await _update_live_row(input, existing, ch, op="memory.update_by_id")
+        out = await _update_live_row(input, existing, ch, op="memory.update_by_id")
+    return out if out.updated else _no_live_row()
+
+
+def _no_live_row() -> MemoryUpdateByIdOutput:
+    """memory.update_by_id's answer for an id whose namespace the caller writes and that
+    names no live row there. It is the answer for an id no namespace holds, so the call's
+    ledger row names no namespace either (`request_work.drop_row_namespace`)."""
+    request_work.drop_row_namespace()
+    return MemoryUpdateByIdOutput(updated=False)
 
 
 async def revise_fetched_row(
@@ -657,8 +667,11 @@ def revised_tags(tags: Iterable[Any]) -> list[str]:
 
 
 def _revised_tags(input: Any, existing: MemoryRow) -> list[str]:
-    """The revision's tags; the row's own when the input leaves them None."""
-    return list(existing.tags or []) if input.tags is None else revised_tags(input.tags)
+    """The revision's tags; the row's own when the input leaves them None. New tags keep
+    the head's kind status and set-aside tags (`carry_state`), in their case."""
+    if input.tags is None:
+        return list(existing.tags or [])
+    return carry_state(revised_tags(input.tags), existing.tags or ())
 
 
 def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, list[str], list[str]]:

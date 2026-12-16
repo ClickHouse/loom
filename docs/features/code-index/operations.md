@@ -471,7 +471,9 @@ definition's `symbol_id`. Use the nested definition's own line range to read
 its source within that body. `explain=true` returns each body separately.
 
 `code.read` reads exact indexed source lines in one file or across a batch of
-`ranges`. The reply includes lessons with verified links overlapping those
+`ranges`. Over MCP, a call in the built-in Read tool's words reads the range it names:
+`path` with `offset`, the first line (default 1), and `limit`, the line count (default
+2000); a file shorter than that window comes back whole, marked `partial`. The reply includes lessons with verified links overlapping those
 windows at the returned revision. File-wide lessons, decisions, constraints
 and pins remain eligible. A retained decision, constraint or pin with an
 unverified link is marked `unresolved`. Set `include_lessons=false`
@@ -775,6 +777,83 @@ A retrieved passage that names a symbol still needs an explicit code lookup and 
 or agent comparison. This workflow does not automatically join imported documents to
 symbols, verify their claims, or prove that a missing search result means no document
 exists. These call shapes are not captured output from a document/code qualification run.
+
+## Draft a document from code
+
+`code.draft_doc` drafts a cited document of a directory or a file from the code index,
+and `--tree` (`tree: true`) one per module (`code_files.module`) under a directory, then an
+index page. It is experimental and reached through `loom_op`, the SDKs or the CLI:
+
+```bash
+loom docs from-code services/upload --repo acme/shop
+loom docs from-code services --tree --repo acme/shop
+```
+
+The caller needs reader on the repository and writer on the namespace written to. That
+is the repository's trunk code namespace unless `namespace` (`--namespace`) names
+another; on the trunk, writing needs maintainer. An SDK `Agent` sends its own namespace on
+every call, so a call through one sends `namespace: ""` to write to the trunk. Every write
+is a draft, the first version included, whatever the namespace's review policy: no search
+returns it until a person publishes it from the Library or with `loom docs publish`. The
+drafts caps of [agent drafts](../living-documents.md#agent-drafts) apply, counted on the
+caller. With an `X-Loom-Code-Scope` MCP connection, a call that names no `repo` drafts
+from the scope's repository.
+
+A document has a Purpose, then Entry points (50 at most), Public symbols (60, or
+"Top-level symbols" where the language states no visibility), Called by (20), Calls into
+(20), Tests (20) and Decisions (20). A cut list ends "and N more", an empty one says
+"None found in the index.". Every fact line ends in its `path:line` or `path:start-end` at
+the indexed head, and is written only once the citation verifier resolves it there; a line
+whose citation fails is dropped and counted in `citations_dropped`. With a repository
+link template (`code.repo.set_documents`) each citation links to the indexed commit.
+
+Decisions lists the decided decisions of the trunk whose files or code links touch the
+scope, as a pull request's Loom block shows them: none kept for one person, session or
+branch, none of sensitivity `medium` or `high`, credentials masked. Each is listed with
+its scenario and outcome, and named in the frontmatter's `decisions`. Undecided decisions
+are counted in one sentence that links to the trunk's Memories page, and never named.
+
+The Purpose is the module's docstring or its README's first paragraph, cited. Without
+either, a model writes it from the facts when `code_draft_doc_model` (or the deployment's
+`llm_model`) is a configured, non-fake model, under the heading "Purpose (written by a
+model from the facts below)"; with no such model it reads "Purpose: not stated in the
+code.". A sentence that does not cite one of the facts sent to it is dropped; of the rest,
+the first five are verified and kept when the index resolves them, and any further ones are
+dropped unchecked. The namespace's daily cost cap skips the call, and a call that fails or
+runs past 30 seconds leaves the Purpose unstated: both report `purpose_model_skipped` in
+`degraded`, and the next run asks again. The answer's `cost_usd` is the model spend of the
+whole call, a document's whose write a drafts cap then refused included; a row's is its own
+draft's.
+
+A digest of a document's inputs (its facts, its files' blob hashes, the versions of the
+decisions it lists, how its purpose is written) is stored with each draft and compared
+before any model call or write. A run whose digest matches an open draft or the live
+document answers `unchanged` and writes nothing. A row answers `skipped` when a person
+rejected a draft at the same digest, and `edited_since_draft` when people edited the
+published text since its last draft. Its `command` drafts that one path anyway with
+`--again` or `--replace-edits`; both flags act on every document of a call, and an index
+page's `command` runs its whole tree again. See
+[documents drafted from code](../living-documents.md#documents-drafted-from-code).
+
+A tree call considers `max_documents` modules (10 by default, at most 20) and starts none
+after 90 seconds. Pass its `next_cursor` as `cursor` (`--resume`) to go on; the index page
+is written last, once every module was considered. `remaining` counts the modules left;
+when more than 2,000 lay past the cursor it counts no further, and `remaining_lower_bound`
+is true. The index page lists the first 500 modules, each with its first purpose sentence
+or `not drafted yet`, then how many more. A drafts cap stops a tree with `stopped` and the
+rows written so far. A document a person protected against agents' writes refuses an
+agent's call before any model is asked: a tree passes it over and reports
+`protected_skipped` in `degraded`, and a one-path call answers 423. A module whose path a
+document's `paths` entry cannot hold is passed over with `paths_refused_skipped`, and a
+one-path call on it answers 422.
+
+Refusals: a repository the caller cannot read answers as missing (404); a path that is
+not indexed answers 404 with `reason: path_not_indexed`, the head and the closest indexed
+paths; a repository with no indexed head answers 409 with `reason: index_not_ready`; a
+caller who may not write the target answers 403 with `reason: namespace_role`, in
+maintainer words on a trunk. Until every replica runs a build that reads drafts of new
+documents, the op answers 503 with `retry_after_s`
+([rolling upgrades](../../architecture/rolling-upgrades.md), rule 350).
 
 ## Structure and change
 

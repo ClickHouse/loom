@@ -1215,10 +1215,19 @@ export function httpFetch(url, { method = "GET", headers = {}, body, signal } = 
   });
 }
 
+/** The code of a failed request: a system error's, its cause's, the first of
+ *  an AggregateError's, "TIMEOUT" for an abort by the bound, else "". The
+ *  abort's DOMException has a numeric `code`, so only a string code counts. */
+function failureCode(e) {
+  for (const c of [e?.code, e?.cause?.code, e?.errors?.[0]?.code]) if (typeof c === "string" && c) return c;
+  return e?.name === "TimeoutError" || e?.name === "AbortError" ? "TIMEOUT" : "";
+}
+
 /**
- * One bounded JSON request: `{ status, body, error }`, status 0 when no
- * response arrived (refused, reset, timed out); body null when the response
- * was not JSON. The bound covers reading the body too.
+ * One bounded JSON request: `{ status, body, error, code }`, status 0 when no
+ * response arrived (refused, reset, timed out), with `error` and `code`
+ * (failureCode) saying why; body null when the response was not JSON. The
+ * bound covers reading the body too.
  */
 export async function requestJson(
   url,
@@ -1253,7 +1262,7 @@ export async function requestJson(
   } catch (e) {
     // A host whose every address refused fails with an error that has no message: its causes are in `errors`.
     const cause = e?.message || e?.errors?.map((one) => one.message).join(", ");
-    return { status: 0, body: null, error: String(cause || e) };
+    return { status: 0, body: null, error: String(cause || e), code: failureCode(e) };
   }
 }
 
@@ -1294,11 +1303,11 @@ export async function postBounded(opName, body, opts = {}) {
   return res.status >= 200 && res.status < 300 && res.body && typeof res.body === "object" ? res.body : null;
 }
 
-/** postBounded's answer with its status: 0 for no token, a timeout or a network error.
- *  `headers` are added to this one request (repoHeader). */
+/** postBounded's answer with its status: 0 for no token (code NO_TOKEN), a
+ *  timeout or a network error. `headers` are added to this one request (repoHeader). */
 export async function postBoundedResult(opName, body, { token, serverUrl, timeoutMs, headers } = {}) {
   const bearer = token || resolveToken();
-  if (!bearer) return { status: 0, body: null };
+  if (!bearer) return { status: 0, body: null, code: "NO_TOKEN" };
   const bound = Number(timeoutMs) > 0 ? Number(timeoutMs) : requestTimeoutMs();
   return requestJson(opUrl(opName, serverUrl), { body, token: bearer, timeoutMs: bound, headers });
 }
@@ -1547,9 +1556,12 @@ let shared = null;
  * running by then has no answer, and the others keep theirs. Each main is
  * called with a signal that is aborted then: a main that records what its
  * answer showed reads it, since it runs on while another holds the process.
- * Without `waits` every main runs to its end, or to the exit.
+ * Without `waits` every main runs to its end, or to the exit. `waitCapMs`
+ * caps every wait, for a host that kills a hook past its own timeout;
+ * `alongside`, a promise that never rejects, is work the caller runs beside
+ * the scripts, awaited before the exit grace starts, which would cut it.
  */
-export async function runHooksTogether(raw, urls, payload, waits) {
+export async function runHooksTogether(raw, urls, payload, waits, { alongside = null, waitCapMs = Infinity } = {}) {
   // Past any one hook's own bound: a settle of at most five seconds, then two requests.
   const exitMs = 2 * requestTimeoutMs() + 10000;
   scheduleExit(0, exitMs);
@@ -1559,7 +1571,7 @@ export async function runHooksTogether(raw, urls, payload, waits) {
   for (const [i, url] of urls.entries()) {
     shared.script = basename(url);
     // The exit prints nothing: the answers that have come are printed before it.
-    shared.waitMs = waits && (waits[i] || exitMs - 1000);
+    shared.waitMs = waits && Math.max(1, Math.min(waits[i] || exitMs - 1000, waitCapMs));
     try {
       await import(url);
     } catch (e) {
@@ -1589,6 +1601,7 @@ export async function runHooksTogether(raw, urls, payload, waits) {
   };
   const answers = await Promise.all(shared.mains.map(run));
   shared = null;
+  await alongside;
   scheduleExit(0); // the grace each hook gives its last fire-and-forget post
   return answers;
 }

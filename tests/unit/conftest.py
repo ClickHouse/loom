@@ -145,14 +145,19 @@ def _no_vector_index_state() -> Iterator[None]:
 def mirror_latch_world(monkeypatch):
     """A fresh control-plane store, separate from a test's business-domain client.
 
-    Admission uses its real store algorithm; this models the CH boundary and
-    makes no claim about native Keeper ordering or real checked HTTP sessions.
+    Admission uses its real store algorithm; this models the CH boundary and the Postgres
+    latch row, and makes no claim about native Keeper ordering, real checked HTTP sessions
+    or Postgres's own statements.
     """
     from server.knowledge.store import mirror_latch
     from tests.unit.mirror_latch_fake import KeeperWorld
 
     world = KeeperWorld()
     monkeypatch.setattr(mirror_latch, "get_client", lambda: world)
+    # Under a patched Postgres authority the proofs read the same latch. The real module
+    # stays as it is: a test of its statements hands it back (`pg_latch_fake.installed`).
+    fake = types.SimpleNamespace(read=world.pg_read, ensure=world.pg_ensure)
+    monkeypatch.setattr(mirror_latch, "pg_mirror_latch", fake)
     yield world
 
 
@@ -234,9 +239,12 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
     retention on and an admin's document or source read read the active legal holds
     (`server.knowledge.app.legal_holds`), and so does the funnel's backstop; an admin's
     source read and a source removal also read what waits on them, and a sync turn's
-    retirement reads what of its source already waits. The unit fakes hold no hold, so
-    each read finds none unless a test is marked `legal_holds` and answers it. No
-    `monkeypatch`, as above."""
+    retirement reads what of its source already waits. An erasure's document steps and
+    its census read the held namespaces of their scope, its status and list the
+    documents it skipped, and a hold's reads the erasures waiting on it. The unit fakes
+    hold no hold, so each read finds none unless a test is marked `legal_holds` and
+    answers it. No `monkeypatch`, as above."""
+    from server.erasure.store import hold_waits, steps_held
     from server.knowledge.app import document_removals
     from server.knowledge.store import legal_holds
 
@@ -247,9 +255,18 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         "active_namespaces",
         "deferred_counts",
         "held_count_of_source",
+        "waiting_erasure_counts",
+        "waiting_erasure_of",
+        "would_run_erasures",
+        "still_held_wait_addresses",
     )
     before = {name: getattr(legal_holds, name) for name in names}
     waiting_before = document_removals.deferred_uris
+    erasure_before = (
+        steps_held.held_namespaces,
+        hold_waits.hold_counts,
+        hold_waits.waiting_versions,
+    )
     if not request.node.get_closest_marker("legal_holds"):
 
         async def _none(*_args: Any, **_kwargs: Any) -> list[Any]:
@@ -270,11 +287,99 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         legal_holds.active_namespaces = _empty_set  # type: ignore[assignment]
         legal_holds.deferred_counts = _no_counts  # type: ignore[assignment]
         legal_holds.held_count_of_source = _zero  # type: ignore[assignment]
+        legal_holds.waiting_erasure_counts = _none  # type: ignore[assignment]
+        legal_holds.waiting_erasure_of = _no_counts  # type: ignore[assignment]
+        legal_holds.would_run_erasures = _none  # type: ignore[assignment]
+        legal_holds.still_held_wait_addresses = _none  # type: ignore[assignment]
         document_removals.deferred_uris = _empty_set  # type: ignore[assignment]
+        steps_held.held_namespaces = _none  # type: ignore[assignment]
+        hold_waits.hold_counts = _none  # type: ignore[assignment]
+        hold_waits.waiting_versions = _no_counts  # type: ignore[assignment]
     yield
     for name, read in before.items():
         setattr(legal_holds, name, read)
     document_removals.deferred_uris = waiting_before
+    (
+        steps_held.held_namespaces,
+        hold_waits.hold_counts,
+        hold_waits.waiting_versions,
+    ) = erasure_before
+
+
+@pytest.fixture(autouse=True)
+def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A sync turn reads its source's retention and its acting changes, and a source's
+    add, list, inspect and removal read or write its controls, changes and governance
+    row (`server.knowledge.store.source_controls`, `source_governance`), and list and
+    inspect read the namespace's documents retention beside it. The unit fakes hold none
+    of them: each read finds no row and no namespace retention and each write is dropped,
+    unless a test is marked `source_controls` or patches the statement it runs. No
+    `monkeypatch`, as above."""
+    from server.knowledge.app import source_controls as controls_app
+    from server.knowledge.store import source_controls as controls
+    from server.knowledge.store import source_governance as governance
+
+    async def _none(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    async def _no_rows(*_args: Any, **_kwargs: Any) -> list[Any]:
+        return []
+
+    async def _no_map(*_args: Any, **_kwargs: Any) -> dict[Any, Any]:
+        return {}
+
+    async def _no_keys(*_args: Any, **_kwargs: Any) -> set[Any]:
+        return set()
+
+    async def _zero(*_args: Any, **_kwargs: Any) -> int:
+        return 0
+
+    async def _first(*_args: Any, **_kwargs: Any) -> int:
+        return 1
+
+    async def _nothing_counted(*_args: Any, **_kwargs: Any) -> Any:
+        return governance.Counts(0, 0, 0)
+
+    async def _no_namespace_retention(*_args: Any, **_kwargs: Any) -> tuple[int, str]:
+        return 0, ""
+
+    stubs: dict[Any, dict[str, Any]] = {
+        controls: {
+            "read_controls": _no_map,
+            "read_controls_across": _no_map,
+            "read_changes": _no_rows,
+            "read_kept_items": _no_map,
+            "controls_in_force": _no_keys,
+            "due_changes": _no_keys,
+            "controls_version": _zero,
+            "controls_next_version": _first,
+            "change_next_version": _first,
+            "next_change_no": _first,
+            "insert_controls": _none,
+            "insert_changes": _none,
+            "insert_kept_items": _none,
+            "delete_namespaces": _none,
+        },
+        governance: {
+            "read_states": _no_map,
+            "read_states_across": _no_map,
+            "update_state": _no_map,
+            "update_states": _no_map,
+            "plan_items": _no_rows,
+            "retention_page": _no_rows,
+            "counts": _nothing_counted,
+            "pass_order": _no_map,
+        },
+        controls_app: {"namespace_retention": _no_namespace_retention},
+    }
+    before = {(m, n): getattr(m, n) for m, names in stubs.items() for n in names}
+    if not request.node.get_closest_marker("source_controls"):
+        for module, names in stubs.items():
+            for name, stub in names.items():
+                setattr(module, name, stub)
+    yield
+    for (module, name), real in before.items():
+        setattr(module, name, real)
 
 
 @pytest.fixture(autouse=True)
@@ -1725,6 +1830,18 @@ def _request_work_left_as_found() -> Iterator[None]:
     token = _current.set(None)
     yield
     _current.reset(token)
+
+
+@pytest.fixture(autouse=True)
+def _election_term_left_as_found() -> Iterator[None]:
+    """Start every test in no workers term, and put back what was there: a sync test that
+    begins a pass under a held or `on` lease binds its term in the main thread's context,
+    and every later test's leader-only write would then carry its token or none."""
+    from server.core.election_fence import NO_TERM, _term
+
+    token = _term.set(NO_TERM)
+    yield
+    _term.reset(token)
 
 
 @pytest.fixture(autouse=True)

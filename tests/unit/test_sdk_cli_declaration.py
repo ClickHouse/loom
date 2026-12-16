@@ -331,10 +331,18 @@ def test_every_command_that_builds_an_agent_passes_the_options() -> None:
 # each with why its output needs none.
 _NO_NOTES = {
     "cli_docs.text_out": "chooses the stream of one line and prints no answer",
+    "cli_docs_from_code.run_from_code": (
+        "words each degraded part in a line of its own and prints the fields not applied "
+        "with cli_output.ignored_line"
+    ),
     "cli_docs_hidden._say": "chooses the stream of a line that is not an answer",
     "cli_holds._text_out": "chooses the stream of a person's lines and prints no answer",
     "cli_instructions._check": "compares local files and holds no answer",
     "cli_instructions._sync": "reads and writes local files and holds no answer",
+    "cli_pr_decisions._run": (
+        "words each degraded part in its refusal line and prints the fields not applied "
+        "with cli_output.ignored_line"
+    ),
     "cli_questions._list": "prints the answer `QuestionsClient.list` composes, which holds no notes",
     "cli_questions._show": "prints the task `TasksClient.get` returns, which holds no notes",
     "cli_runs_active._failed_frame": "prints a poll that failed, which has no answer",
@@ -530,6 +538,7 @@ _NO_SESSION = {
     "cli_namespace.<module>": _SENTENCE,
     "cli_namespace._set": _SUBJECT,
     "cli_proposals._named": _SENTENCE,
+    "cli_review._review": _SENTENCE,
 }
 
 _PRINTERS = {
@@ -757,6 +766,27 @@ def test_every_printed_command_goes_through_the_one_printer() -> None:
     assert sorted(spaced) == [], "join the words with cli_output.printed_command"
     assert sorted(bare - set(_NO_SESSION)) == [], "print the command through cli_output"
     assert sorted(set(_NO_SESSION) - bare) == [], "gone, or it calls the printer: remove it"
+
+
+# A text that tells the person to run a command: `run loom <word>`, bare or after a
+# backtick. Case-sensitive: a docstring that begins `Run` tells nobody what to type.
+_RUN_COMMAND = re.compile(r"\brun `?loom [a-z]")
+
+
+def test_no_text_that_says_to_run_a_command_holds_the_command() -> None:
+    """Fails when a string constant of the SDK's CLI says `run loom <command>`: a line
+    that tells a person what to run takes the command from the printer as a field, with
+    the `--org`, `--server` and `--profile` of its run. The rule above reads function by
+    function and lists a module's own texts as sentences, so it cannot see a text kept at
+    module level. A text split over source lines is one constant."""
+    held = sorted(
+        f"{path.name}:{node.lineno}"
+        for path in sorted(Path(loom.__file__).parent.glob("cli*.py"))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        if _RUN_COMMAND.search(node.value)
+    )
+    assert held == [], "take the command from cli_output.shell_command, as a field"
 
 
 def _printed() -> str:

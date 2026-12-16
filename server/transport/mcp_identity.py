@@ -25,6 +25,8 @@ from server.identity.app.caller_home import default_and_readable, home_subject
 from server.operations.base import Operation, Role
 from server.transport import access_refusal as ar
 from server.transport import gates
+from server.transport._common import row_takes
+from server.transport.arg_check import shown_name
 from server.transport.assistant_call import assistant_call
 from server.transport.mcp_config import _DEFAULT_MCP_AGENT
 
@@ -86,19 +88,36 @@ def _agent_from_session_id(session_id: str) -> str | None:
     return slug if slugify(slug, max_len=64) == slug else None
 
 
+def session_id_of(header: str | None) -> str | None:
+    """The session an `Mcp-Session-Id` header names: the header when it is 1 to
+    `ROW_NAME_CHARS` visible ASCII characters (0x21 to 0x7E, the protocol's rule), which a
+    run row takes whole as its `session_id` (`row_takes`). None for any other value, which
+    is read as no header: a cut id would name another session."""
+    if not header or not row_takes("session_id", header):
+        return None
+    visible = header.isascii() and header.isprintable() and " " not in header
+    return header if visible else None
+
+
+def client_name_of(payload: Any) -> str | None:
+    """The client a request's `params.clientInfo.name` names: the name when it is a string
+    that can be listed (`shown_name`) and is not blank. None for any other value, which is
+    read as no name."""
+    params = payload.get("params") if isinstance(payload, dict) else None
+    info = params.get("clientInfo") if isinstance(params, dict) else None
+    # Bounded first, so a blank test or a slug never walks a name past the bound.
+    name = shown_name(info.get("name")) if isinstance(info, dict) else None
+    return name if name is not None and name.strip() else None
+
+
 def _resolve_client_name(payload: Any, session_id: str | None) -> str | None:
     """Resolve the MCP client name for a request. Priority: inline
-    `params.clientInfo.name`, else the value cached against `Mcp-Session-Id`
-    at handshake time, else the slug the server-assigned id carries (any
+    `params.clientInfo.name` (`client_name_of`), else the value cached against
+    `Mcp-Session-Id` at handshake time, else the slug the server-assigned id carries (any
     worker can read it). None when none is available."""
-    if isinstance(payload, dict):
-        params = payload.get("params")
-        if isinstance(params, dict):
-            client_info = params.get("clientInfo")
-            if isinstance(client_info, dict):
-                name = client_info.get("name")
-                if isinstance(name, str) and name.strip():
-                    return name
+    name = client_name_of(payload)
+    if name is not None:
+        return name
     if session_id:
         return _MCP_AGENT_BY_SESSION.get(session_id) or _agent_from_session_id(session_id)
     return None

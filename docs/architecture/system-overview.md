@@ -131,7 +131,7 @@ from the injected success response do not transfer to an error response.
 | Check body           | `_checked_body`                                   | 422 `VALIDATION_FAILED` naming an identity field that holds a lone surrogate, or when the unread argument names cannot all be listed; 422 `UNKNOWN_ARGUMENT` when a write op's unknown key is close to one of its fields.                                   |
 | Fill identity        | `gates.with_single_user_identity`                 | None. On a single-user server, for a call with no token: the install's org on every op but `code.*` and `tracker.*`, and its namespace and the op's agent on the everyday memory and search ops ([which ops](../reference/http-api.md#request)). HTTP only. |
 | Resolve branch       | `_resolve_branch_name` → `gates.with_branch_name` | 404 `UNKNOWN_BRANCH` when a code op names `<repository>@<branch>` and the caller can read no such branch; 403 `AUTH_INSUFFICIENT` when that read check could not run.                                                                                       |
-| Validate             | `gates.with_resolved_org`, `_validate_payload`    | 422 `VALIDATION_FAILED` naming the fields. A blank or `"-"` org is the org the call acts in, and a blank or `"-"` namespace is left out first, so an op that requires one is refused as missing on both transports.                                         |
+| Validate             | `gates.with_resolved_org`, `_validate_payload`    | 422 `VALIDATION_FAILED` naming the fields of its first 20 errors. A blank or `"-"` org is the org the call acts in, and a blank or `"-"` namespace is left out first, so an op that requires one is refused as missing on both transports.                  |
 | Authorize            | `_authorize` → `gates.authorize`                  | 400 `IDENTITY_INCOMPLETE` (no namespace or org), 403 `AUTH_INSUFFICIENT`.                                                                                                                                                                                   |
 | Rate limit           | `_rate_limit` → `gates.rate_limit`                | 429 `RATE_LIMITED` with `Retry-After` when the namespace's bucket or the actor's is empty. The `X-RateLimit-*` headers show whichever of this tier and the early charge has less room left.                                                                 |
 | Admitted             | `gates.admitted`                                  | None. Writes the `namespace.restricted_access` audit row of a restricted namespace and registers a namespace on its first write.                                                                                                                            |
@@ -178,7 +178,20 @@ naming its path), so a misspelt predicate cannot widen a filter.
 
 **After the handler.** The ledger row carries latency and the embedding and LLM spend of the
 call. Its `org` and `namespace` are the ones the gate admitted the call in, and the body is
-not read for them. Before admission the row takes an `org` or a `namespace` only where the
+not read for them. A call addressed by a row's id is filed in the namespace that holds the
+row once the handler has admitted the caller on it: `memory.get_by_id`,
+`memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by id, `memory.redact`,
+`decision.review`, `blacklist.remove` of a namespace's pattern, and `erasure.status` of the
+erasure of a namespace or of a session, read with a token. `memory.copy_to` and
+`memory.cross_promote` are filed in the namespace they write to. The check names the
+namespace of such a row and never its org, and only in the org the row is filed under. A
+call answered as for an id no namespace holds (a row outside the caller's read scope, past
+its retention or gone) is filed as the gate admitted it. Until a handler has named that
+namespace, the row of an op addressed by a row's id holds no text-class argument (the
+`value` of `memory.update_by_id`, the `reason` of `memory.redact`, `decision.review` and
+`blacklist.remove`): whether the namespace is restricted is not known there, and a
+restricted namespace's row holds none. Before admission the row takes an `org` or a
+`namespace` only where the
 op's input has the field, and takes no org the token may not act in; a namespace sent with
 an org the row does not take names nothing either. An org that stays absent is the token's
 own, or with no token the install's own on a single-user server. A row whose org is still
@@ -220,19 +233,22 @@ Every ClickHouse statement of the request carries `log_comment = "<op> <request_
 `POST /mcp` is JSON-RPC 2.0 (`server/transport/mcp.py`, `_dispatch_request`). It serves the
 protocol revisions in `MCP_SUPPORTED_PROTOCOL_VERSIONS` (`mcp_config.py`); `initialize`
 echoes the client's version when supported and the latest otherwise. There are no
-server-initiated events.
+server-initiated events. A message with no `id` member is a notification whatever its
+method: it runs nothing and gets no answer (`_gate_and_observe`), alone or as a batch
+entry.
 
-| Method                             | What it does                                                                                                                                                                                                                                                                                                                                                    |
-| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`                       | Negotiates the version and returns `instructions`: the primer, with the caller's profile sections and, on the `core`, `atomic`, `readonly` and `all` toolsets, the default namespace's pinned and newest memories the token may read. The same primer, without those memories, is the `loom://primer` resource, the `loom` prompt and the `loom_activate` tool. |
-| `tools/list`                       | The roster for the connection's toolset (depends on the URL, never the caller).                                                                                                                                                                                                                                                                                 |
-| `tools/call`                       | One op call through the same gates as HTTP.                                                                                                                                                                                                                                                                                                                     |
-| `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                                                                                                                                                                               |
+| Method                             | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `initialize`                       | Negotiates the version and returns `instructions`: the primer, with the caller's profile sections and, on the `core`, `atomic`, `readonly` and `all` toolsets, the default namespace's pinned and newest memories the token may read. The `loom://primer` resource, the `loom` prompt and the `loom_activate` tool return the full primer without those memories; on a toolset without `coding`, other than `assistant`, `initialize` carries a short form of its rules. |
+| `tools/list`                       | The roster for the connection's toolset (depends on the URL, never the caller).                                                                                                                                                                                                                                                                                                                                                                                          |
+| `tools/call`                       | One op call through the same gates as HTTP.                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 `LOOM_MCP_AUTH_MODE` decides which methods need a bearer: `required` (default, every method
-but notifications), `discovery_only` (only `tools/call`) or `open`. A refusal carries a
-`WWW-Authenticate` challenge pointing at the protected-resource metadata, so a native
-connector can find the OAuth server (`mcp_auth.py`).
+but the `notifications/…` ones, whether or not the message carries an `id`),
+`discovery_only` (only `tools/call`) or `open`. A refusal carries a `WWW-Authenticate`
+challenge pointing at the protected-resource metadata, so a native connector can find the
+OAuth server (`mcp_auth.py`).
 
 `tools/list` shows the roster chosen by `LOOM_MCP_TOOLSET` (default `core`) or `?toolset=`
 (`server/operations/toolsets.py`). A roster is visibility only: every op stays callable by
@@ -310,7 +326,9 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
    or binds the row, and `session.brief_save`, where it names the run whose summary the
    save fills. A read is labelled with it. A call that takes no run still carries
    the id the session's reads are labelled with (`session_label` in `mcp_runs.py`), which
-   `run.begin` records on the run it opens.
+   `run.begin` records on the run it opens. The header names a session only when it is 1
+   to 1,024 visible ASCII characters (`session_id_of` in `mcp_identity.py`); any other
+   value is read as no header, so it opens no run.
 4. **Idempotency key.** An idempotent tool takes `_idempotency_key` (or `idempotency_key`)
    in its arguments, popped before validation.
 5. **Arguments** (`_validated_input`). The misspelled-argument refusal, then validation. A

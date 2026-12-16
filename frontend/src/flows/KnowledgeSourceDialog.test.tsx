@@ -582,6 +582,108 @@ describe("AddSourceDialog's kinds", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
+  it("sends a Zoom source's recording links, on unless turned off, and warns when they were not added", async () => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "standups" } });
+    await typeInto(/^Meetings/, "81234567890");
+    fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
+    const links = screen.getByRole("switch", { name: "Recording links" });
+    expect(links).toBeChecked();
+    expect(
+      screen.getByText(/People outside your Zoom account may be asked for the recording's passcode/),
+    ).toBeInTheDocument();
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun ? addResult(true) : { ...addResult(false), ignored_args: ["recording_links"] },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/The credential reads the meetings/);
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(1)).toMatchObject({ kind: "recording", recording_links: true, dry_run: false });
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "Added without recording links: the server that answered does not support them yet. Turn them on once every replica runs this build.",
+        "info",
+      ),
+    );
+  });
+
+  it("adds a Zoom source with its links off and warns of nothing an older server ignored", async () => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "standups" } });
+    await typeInto(/^Meetings/, "81234567890");
+    fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
+    fireEvent.click(screen.getByRole("switch", { name: "Recording links" }));
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun ? addResult(true) : { ...addResult(false), ignored_args: ["recording_links"] },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/The credential reads the meetings/);
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(1)).toMatchObject({ recording_links: false });
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("Added without recording links"), "info");
+  });
+
+  // Fails when a retention switched on is not sent, sent off, or when a server that
+  // ignored it is not reported while the source keeps every document.
+  it("sends a retention switched on, and warns when the server did not apply it", async () => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "standups" } });
+    await typeInto(/^Meetings/, "81234567890");
+    fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
+    const retention = screen.getByRole("switch", { name: "Delete automatically" });
+    expect(retention).not.toBeChecked();
+    expect(screen.getByText("Transcripts are kept until someone deletes them in Loom.")).toBeInTheDocument();
+    fireEvent.click(retention);
+    expect(screen.getByRole("spinbutton", { name: /days after the meeting/ })).toHaveValue(30);
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun ? addResult(true) : { ...addResult(false), ignored_args: ["retention"] },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/The credential reads the meetings/);
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(0)).toMatchObject({ retention: { retention_days: 30 }, dry_run: true });
+    expect(sentBody(1)).toMatchObject({ retention: { retention_days: 30 }, dry_run: false });
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "This server can't apply retention yet. Open Privacy and retention… after the upgrade.",
+        "info",
+      ),
+    );
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("Retention 30 days"), expect.anything());
+  });
+
+  it("adds a source without retention and warns of nothing", async () => {
+    renderAdd();
+    await fill();
+    await checkAndAdd(/The key reads the folders/);
+    expect(sentBody(1)).not.toHaveProperty("retention");
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("can't apply retention"), "info");
+  });
+
+  // Fails when a Notion source's retention leaves out `all`, or a Slack source can turn on a
+  // retention this build does not apply.
+  it("names every document on a Notion source and keeps a Slack source's retention off", async () => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Notion" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Delete automatically" }));
+    expect(
+      screen.getByText(
+        "Every document. This source holds no meeting transcripts, so retention applies to every document.",
+      ),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "Slack channels" }));
+    expect(screen.getByRole("switch", { name: "Delete automatically" })).toBeDisabled();
+    expect(
+      screen.getByText("This Loom version does not apply retention or exclusion rules to Slack sources yet."),
+    ).toBeInTheDocument();
+  });
+
   it("routes Meet notes and transcripts through the shared folder form", async () => {
     renderAdd();
     fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
@@ -901,6 +1003,41 @@ describe("RetireSourceDialog", () => {
     expect(screen.queryByText(said)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("checkbox"));
     expect(await screen.findByText(said)).toBeInTheDocument();
+  });
+
+  // Fails when retiring a source without its documents leaves out that its retention ends
+  // and its pending deletion is cancelled, or says so when the documents go too.
+  it("says the retention ends and a pending deletion is cancelled when the documents stay", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValueOnce({} as Awaited<ReturnType<typeof inspectKnowledgeSource>>);
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="namespace"
+        retentionDays={30}
+        pendingChanges={[
+          {
+            id: "pc_31",
+            cause: "retention",
+            deletes_at: "2026-12-13T14:00:00Z",
+            documents: 214,
+            by_type: { meeting_transcript: 214 },
+          },
+        ]}
+        onRetired={vi.fn()}
+      />,
+    );
+    const ends = "Its retention ends with it: the documents you keep stay until someone deletes them.";
+    const cancelled =
+      "The pending deletion of 214 meeting transcripts is cancelled; they stay with the documents you keep.";
+    expect(screen.getByText(ends)).toBeInTheDocument();
+    expect(screen.getByText(cancelled)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Also retire the documents it wrote" }));
+    expect(screen.queryByText(ends)).toBeNull();
+    expect(screen.queryByText(cancelled)).toBeNull();
   });
 
   function renderRetire(enabled: boolean, onRetired: () => void, access: string) {

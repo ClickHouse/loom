@@ -23,13 +23,13 @@
           "default": 10.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Oldest grant watermark a process still trusts, seconds. Past it (polls keep failing) cached grants are not served and every request reads its own."
+          "description": "Oldest grant watermark a process still trusts, seconds. Past it (polls keep failing; under Postgres, nothing heard on the listen session or read by its poll) cached grants are not served and every request reads its own. Also the longest pause before a lost listen session is opened again."
         },
         "acl_watermark_poll_seconds": {
           "default": 1.0,
           "minimum": 0.1,
           "type": "number",
-          "description": "Seconds between each process's reads of the per-org grant watermark (loom.acl_versions): a revoke on one replica is enforced on every other within about this long."
+          "description": "Seconds between each process's reads of the per-org grant watermark (loom.acl_versions): a revoke on one replica is enforced on every other within about this long. Under Postgres a change is heard at once on each web process's listen session, which sends a ping after this long without a notice, and a process with no verified session reads loom.cache_generations this often instead."
         },
         "adaptive_thresholds": {
           "default": true,
@@ -1210,6 +1210,11 @@
           "type": "integer",
           "description": "Seconds an org's reconcile rests after a full cycle that re-parsed nothing; a crash-repair probe still runs every 10 minutes while it rests."
         },
+        "code_draft_doc_model": {
+          "default": "",
+          "type": "string",
+          "description": "code.draft_doc's Purpose paragraph, when no docstring or README states it. \"\" = the deployment's llm_model; with the fake provider or a provider without its key, no model writes a purpose and the document says it is not stated in the code."
+        },
         "code_edit_context_diff_reads": {
           "default": 64,
           "maximum": 64,
@@ -1797,10 +1802,16 @@
           "type": "number",
           "description": "Score at or above which a candidate is `related`."
         },
+        "code_pr_decisions_min_chars": {
+          "default": 280,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Characters of a merged PR's title and description, stripped of the Loom block, HTML comments, checkbox lines and CI blocks, below which read-back calls no model."
+        },
         "code_pr_history_enabled": {
           "default": false,
           "type": "boolean",
-          "description": "Merged-PR history sync (GitHub REST, or the REST API of a Forgejo host; cursor-resumable)."
+          "description": "Merged-PR history sync (GitHub REST, the REST API of a Forgejo host, or for an entry with `forge: git` the mirror's first-parent history; cursor-resumable)."
         },
         "code_pr_history_interval_seconds": {
           "default": 900,
@@ -2109,6 +2120,42 @@
           "default": "",
           "type": "string",
           "description": "GOPRIVATE and GONOSUMDB for the Go delta harness: module paths fetched directly, without the proxy or checksum database (a vanity import host). Empty = none."
+        },
+        "code_scip_java_path": {
+          "default": "scip-java",
+          "type": "string",
+          "description": "The scip-java launcher: a name looked up in code_scip_jvm_bin_dir, then on PATH; or a path."
+        },
+        "code_scip_jvm_bin_dir": {
+          "default": "",
+          "type": "string",
+          "description": "Directory holding java, javac, mvn and scip-java, searched before PATH; empty = PATH only."
+        },
+        "code_scip_jvm_cache": {
+          "default": "var/jvmcache",
+          "type": "string",
+          "description": "Root of the JVM tier's directories: one per entry beneath it (<root>/<org>/<namespace>), marked as the tier's and never shared between repositories. What a pass downloads and writes there is removed after the pass. Give it its own directory, not one that holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in code_scip_go_modcache."
+        },
+        "code_scip_jvm_delta_enabled": {
+          "default": false,
+          "type": "boolean",
+          "description": "JVM compiler-tier deltas: the repository's Maven build as one repository job (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for Scala), for an entry whose scip_producer is \"jvm\" (explicit, or inferred from a root pom.xml). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and scip-java (scripts/install-jvm-toolchain.sh; in the image)."
+        },
+        "code_scip_jvm_delta_interval_seconds": {
+          "default": 900,
+          "type": "integer",
+          "description": "Seconds between JVM delta passes."
+        },
+        "code_scip_jvm_delta_timeout_seconds": {
+          "default": 7200,
+          "type": "integer",
+          "description": "Seconds the JVM delta harness may run before it is killed; also the pass deadline."
+        },
+        "code_scip_jvm_heap_mb": {
+          "default": 4096,
+          "minimum": 512,
+          "type": "integer",
+          "description": "Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and scip-java's. Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets."
         },
         "code_scip_lock_dir": {
           "default": "var/cron/locks",
@@ -5342,7 +5389,7 @@
           "default": 30,
           "minimum": 0,
           "type": "integer",
-          "description": "Decisions already recorded from a document that a re-run lists and judges against the text; one past this many is never flagged or retired. 0 = none."
+          "description": "Decisions already recorded from a document that a re-run lists and judges against the text (one past this many is never flagged or retired), and the decisions a person deleted that it lists. 0 = none."
         },
         "memory_decision_extract_restatement_top_k": {
           "default": 20,
@@ -5729,6 +5776,12 @@
           "default": 0.03,
           "type": "number",
           "description": "Tie-break boost (cosine units) for a hand-asserted fact row (source_class 'asserted', not a hint:/procedure/summary:/obs: row) against derived rows; never a lever over a stronger match. 0 disables."
+        },
+        "memory_search_bm25_codes_min_rows": {
+          "default": 1000000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Vector rows a namespace holds past which a bm25_hybrid search that reads it whole takes its fact rows codes first, where that table's fact reads are codes first; 0 = off."
         },
         "memory_search_bm25_live_tail": {
           "default": true,
@@ -6382,7 +6435,7 @@
         "mentor_max_hints_per_session": {
           "default": 6,
           "type": "integer",
-          "description": "At most this many hints per session, each code once."
+          "description": "At most this many hints per session, each code once, counted in each namespace the session calls and for each user it names there."
         },
         "mentor_ttl_seconds": {
           "default": 3600,
@@ -6508,19 +6561,19 @@
           "default": 8,
           "exclusiveMinimum": 0,
           "type": "integer",
-          "description": "Vector row counts for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound running at once per process; a write or search that finds this many skips its refresh."
+          "description": "Vector row counts for the `namespace_scan_ceiling_rows` flag, the `search_scope_ceiling_rows` bound and the `memory_search_bm25_codes_min_rows` read running at once per process; a write or search that finds this many skips its refresh."
         },
         "namespace_scan_size_max_namespaces": {
           "default": 4096,
           "exclusiveMinimum": 0,
           "type": "integer",
-          "description": "Namespaces whose vector row count each process keeps for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound; past it the count read least recently goes."
+          "description": "Namespaces whose vector row count each process keeps for the `namespace_scan_ceiling_rows` flag, the `search_scope_ceiling_rows` bound and the `memory_search_bm25_codes_min_rows` read; past it the count read least recently goes."
         },
         "namespace_scan_size_ttl_s": {
           "default": 300,
           "exclusiveMinimum": 0,
           "type": "integer",
-          "description": "Seconds each process keeps a namespace's vector row count for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound before counting again."
+          "description": "Seconds each process keeps a namespace's vector row count for the `namespace_scan_ceiling_rows` flag, the `search_scope_ceiling_rows` bound and the `memory_search_bm25_codes_min_rows` read before counting again."
         },
         "namespace_taxonomy_ttl_s": {
           "default": 300.0,
@@ -7016,7 +7069,7 @@
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Deliveries one publication lane pass claims (a tenth in outage mode), the audit rows one delivery pass publishes, the rows one retention sweep batch deletes, and the revisions one payload clearing batch checks."
+          "description": "Deliveries one publication lane pass claims (a tenth in outage mode), the audit rows one delivery pass publishes, the jobs of each publish kind one round of its publish loop claims, the rows one retention sweep batch deletes, and the revisions one payload clearing batch checks."
         },
         "pg_delivery_enabled": {
           "default": true,
@@ -7043,7 +7096,7 @@
           "default": 10,
           "minimum": 1,
           "type": "integer",
-          "description": "Times a delivery is tried before it is parked: a search document it cannot build is published as a stub for the embedding worker; a memory row ClickHouse keeps refusing is left out of claims and of its namespace's watermark, and counted in /v1/health?include=postgres (`postgres.parked_deliveries`). An audit row waiting in the outbox (a row an erasure moved there, or one a claim deferred because the holder it replaced may still insert it) is parked the same way (`postgres.parked_audits`), and so is a knowledge document's row (`postgres.parked_knowledge_deliveries`). An unavailable ClickHouse counts no attempt."
+          "description": "Times a delivery is tried before it is parked: a search document it cannot build is published as a stub for the embedding worker; a memory row ClickHouse keeps refusing is left out of claims and of its namespace's watermark, and counted in /v1/health?include=postgres (`postgres.parked_deliveries`). An audit row waiting in the outbox (a row an erasure moved there, or one a claim deferred because the holder it replaced may still insert it) is parked the same way (`postgres.parked_audits`), and so is a knowledge document's row (`postgres.parked_knowledge_deliveries`). An unavailable ClickHouse counts no attempt. Publish jobs have no attempts cap and are never parked."
         },
         "pg_durability": {
           "default": "synchronous",
@@ -7118,6 +7171,12 @@
           "minimum": 0,
           "type": "integer",
           "description": "On a replicated ClickHouse, ms a publication lane waits for every replica to show its send before it clears the deliveries with unconfirmed markers, which a read in their namespace waits on (self-managed replicas) or reads sequentially past (shared)."
+        },
+        "pg_publish_insert_rows": {
+          "default": 20000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Rows of a projection that one insert of the delivery worker's publish loop sends at most; a round's rows go in as few inserts as it allows."
         },
         "pg_publish_interval_ms": {
           "default": 250,

@@ -1,16 +1,22 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
-import { inspectKnowledgeSource } from "../api/knowledgeSources";
+import { Link } from "@clickhouse/click-ui/Link";
+import { inspectKnowledgeSource, listKnowledgeSources, updateKnowledgeSource } from "../api/knowledgeSources";
 import type { LegalHold } from "../api/legalHolds";
 import { LegalHoldBadge } from "../components/LegalHoldBadge";
 import {
   absentHeldLine,
   accessRuleWords,
   ASSIGNED_ROWS,
+  BLOCKED_LINE,
+  canReadAgain,
   channelLabel,
+  channelName,
+  channelStatusWords,
   copiesWithheld,
   detailsHidden,
+  effectiveRetentionLine,
   DOCUMENTS_IN_LIBRARY,
   evidenceWords,
   EXCLUDE,
@@ -30,13 +36,23 @@ import {
   letInLabel,
   NO_DOCUMENT_LIMIT,
   NONE_EXCLUDED,
+  participantsUnavailableLine,
+  pendingChangeLine,
+  PRIVACY_AND_RETENTION,
+  PRIVACY_WORDS,
+  RECORDING_LINKS_LABEL,
+  retentionSummary,
   RETIREMENT_HELD,
   SHOW_ITS_DOCUMENTS,
   SIGN_IN_TO_EXCLUDE,
   slackChannelsOf,
+  slackFollowLine,
+  slackLimitLine,
   sourceConfigText,
   sourceItemText,
   syncBadge,
+  takesControls,
+  type KnowledgeSourceChannel,
   type KnowledgeSourceDetail,
   type PlaceNoun,
   type SourceCaller,
@@ -59,20 +75,133 @@ import { cascadeLine } from "../lib/deletedDocuments";
 import { heldWords } from "../views/admin/ProposalChecksCell";
 import { SlackNotice } from "./SlackNotice";
 
-/** A slack source's channels, each with when reading started, then its notice. */
-function SlackChannelsSection({ detail }: { detail: KnowledgeSourceDetail }) {
+const ReadAgainDialog = lazy(() => import("./ReadAgainDialog").then((m) => ({ default: m.ReadAgainDialog })));
+const SourcePrivacyDialog = lazy(() =>
+  import("./SourcePrivacyDialog").then((m) => ({ default: m.SourcePrivacyDialog })),
+);
+
+/** A served source's retention, read-only: what keeps or deletes its copies, the deletions
+ *  that wait, what removals did to the decisions mined from them, and who changes it. */
+function PrivacySummary({
+  detail,
+  admin,
+  onEdit,
+}: {
+  detail: KnowledgeSourceDetail;
+  admin: boolean;
+  onEdit: () => void;
+}) {
+  const pending = detail.pending_changes ?? [];
+  const summary = retentionSummary(detail);
+  const effective = effectiveRetentionLine(detail.effective_retention);
+  const cascade = cascadeLine(detail.cascade);
+  return (
+    <section>
+      <SectionHeading label={PRIVACY_WORDS.title} level={3} />
+      <div className="space-y-1 text-sm">
+        {detail.retention_unreadable ? <p>{BLOCKED_LINE.retention_unreadable}</p> : summary && <p>{summary}</p>}
+        {effective && <p className="text-text-muted">{effective}</p>}
+        {pending.map((c) => (
+          <p key={c.id}>{pendingChangeLine(c)}</p>
+        ))}
+        {cascade && <p className="text-text-muted">{cascade}</p>}
+        {admin ? (
+          <Link component="button" type="button" size="sm" onClick={onEdit}>
+            {PRIVACY_AND_RETENTION}
+          </Link>
+        ) : (
+          <p className="text-text-muted">{PRIVACY_WORDS.adminOnly}</p>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Under a Slack source's channels: what leaves Loom when Slack deletes it, and up to when
+ *  Slack's deletions and edits are reflected. */
+export const SLACK_DELETIONS_FOLLOWED = "Messages deleted in Slack are removed from Loom.";
+export const SLACK_NOT_YET_REREAD =
+  "Loom has not yet reread every channel; the time up to which deletions and edits are reflected shows here once it has.";
+
+/** A slack source's channels, each with when reading started and what its status means,
+ *  then how far Loom follows Slack's deletions and edits, and the notice. A namespace
+ *  admin reads a stopped channel again, and removes a deleted one from the source. */
+function SlackChannelsSection({
+  detail,
+  admin,
+  busy,
+  headingId,
+  rowRef,
+  onReadAgain,
+  onRemove,
+}: {
+  detail: KnowledgeSourceDetail;
+  admin: boolean;
+  /** The channel whose removal is in flight; every other button waits for it. */
+  busy: string | null;
+  headingId: string;
+  rowRef: (id: string, el: HTMLLIElement | null) => void;
+  onReadAgain: (c: KnowledgeSourceChannel) => void;
+  onRemove: (c: KnowledgeSourceChannel) => void;
+}) {
   const channels = slackChannelsOf(detail);
+  const follow = slackFollowLine(detail.sync);
+  const limit = slackLimitLine(detail.sync);
+  const old = detail.sync.slack_old_reply_edits_reflected_at;
   return (
     <section className="space-y-2">
-      <SectionHeading label="Channels" level={3} count={channels.length} />
+      <SectionHeading label="Channels" level={3} count={channels.length} id={headingId} focusable />
       <ul className="divide-y divide-border text-sm">
-        {channels.map((c) => (
-          <li key={c.id} className="py-1.5">
-            <div className="break-words">{channelLabel(c)}</div>
-            {c.read_from && <div className="text-xs text-text-muted">Reading since {listTimeTitle(c.read_from)}</div>}
-          </li>
-        ))}
+        {channels.map((c) => {
+          const words = channelStatusWords(c.status, channelName(c));
+          return (
+            <li key={c.id} ref={(el) => rowRef(c.id, el)} tabIndex={-1} className="flex items-start gap-2 py-1.5">
+              <div className="min-w-0 flex-1">
+                <div className="break-words">{channelLabel(c)}</div>
+                {c.read_from && (
+                  <div className="text-xs text-text-muted">Reading since {listTimeTitle(c.read_from)}</div>
+                )}
+                {words && <div className="text-xs text-text-muted break-words">{words}</div>}
+              </div>
+              {admin && canReadAgain(c.status) && (
+                <Button
+                  type="secondary"
+                  htmlType="button"
+                  className="shrink-0"
+                  aria-label={`Read ${channelName(c)} again`}
+                  disabled={busy !== null}
+                  onClick={() => onReadAgain(c)}
+                >
+                  Read again…
+                </Button>
+              )}
+              {admin && c.status === "channel_not_found" && (
+                <BusyButton
+                  type="secondary"
+                  htmlType="button"
+                  className="shrink-0"
+                  aria-label={`Remove ${channelName(c)} from this source`}
+                  busy={busy === c.id}
+                  disabled={busy !== null && busy !== c.id}
+                  onClick={() => onRemove(c)}
+                >
+                  Remove from this source
+                </BusyButton>
+              )}
+            </li>
+          );
+        })}
       </ul>
+      <div className="space-y-0.5 text-xs text-text-muted">
+        <p>{SLACK_DELETIONS_FOLLOWED}</p>
+        {follow ? (
+          <p className={follow.behind ? "text-warn" : undefined}>{follow.text}</p>
+        ) : (
+          <p>{SLACK_NOT_YET_REREAD}</p>
+        )}
+        {old && <p>Edits of replies in threads quiet for more than 7 days are reflected up to {listTimeTitle(old)}.</p>}
+        {limit && <p>{limit}</p>}
+      </div>
       <SlackNotice
         notice={detail.notice ?? ""}
         names={channels.map((c) => c.name || c.id)}
@@ -150,17 +279,21 @@ export function SourceDetailsDialog({
   onChanged,
   onShowDocuments,
   onClose,
+  focusChannels = false,
 }: {
   org: string;
   namespace: string;
   name: string;
+  /** Opened from a row's "Read a channel again…": the Channels heading takes the focus. */
+  focusChannels?: boolean;
   /** What the copy calls the place the source lives on. */
   noun: PlaceNoun;
   /** Who looks at the source: decides which exclusion buttons carry a reason. */
   caller: SourceCaller;
   /** The list's read of the namespace's holds, for the badge's tooltip. */
   holdFacts?: ReadonlyMap<string, LegalHold>;
-  /** The server took a change of the exclusion list. */
+  /** The server took a change of the source: its exclusion list, its channels, its
+   *  retention or its recording links. */
   onChanged: () => void;
   /** Lists an assigned source's documents where the dialog was opened; absent where no
    *  list of them is on the page. */
@@ -169,13 +302,16 @@ export function SourceDetailsDialog({
 }) {
   const [detail, setDetail] = useState<KnowledgeSourceDetail | null>(null);
   const [error, setError] = useState<unknown>(null);
+  // Bumped when Privacy and retention… changed the source: the details are read again.
+  const [nonce, setNonce] = useState(0);
+  const [privacyOpen, setPrivacyOpen] = useState(false);
   useAbortableEffect(
     (signal, live) => {
       inspectKnowledgeSource({ org, namespace }, name, { signal })
         .then((d) => live() && setDetail(d))
         .catch((e) => live() && setError(e));
     },
-    [org, namespace, name],
+    [org, namespace, name, nonce],
   );
   const expired = useStore((s) => s.sessionExpired);
   // The exclusion button whose call is in flight; every other one waits for it.
@@ -192,6 +328,52 @@ export function SourceDetailsDialog({
     const button = focusTo.key ? buttons.current.get(focusTo.key) : undefined;
     (button ?? document.getElementById(excludedId))?.focus();
   }, [focusTo, excludedId]);
+  // A Slack source's channels: the one Read again opened for, the one whose removal is
+  // in flight, and where the focus goes once the reloaded list renders (a channel's row,
+  // else the Channels heading).
+  const [readAgain, setReadAgain] = useState<KnowledgeSourceChannel | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [channelFocus, setChannelFocus] = useState<{ row: string | null } | null>(focusChannels ? { row: null } : null);
+  const channelsId = useId();
+  const channelRows = useRef(new Map<string, HTMLLIElement>());
+  const channelRow = (id: string, el: HTMLLIElement | null) => {
+    if (el) channelRows.current.set(id, el);
+    else channelRows.current.delete(id);
+  };
+  useEffect(() => {
+    if (!channelFocus || !detail) return;
+    const row = channelFocus.row ? channelRows.current.get(channelFocus.row) : undefined;
+    const target = row ?? document.getElementById(channelsId);
+    if (!target) return;
+    target.focus();
+    setChannelFocus(null);
+  }, [channelFocus, channelsId, detail]);
+  // The channels as the list answers them now: one list call, in place.
+  const reloadChannels = async (focus: string | null) => {
+    try {
+      const listed = await listKnowledgeSources({ org, namespace });
+      const fresh = listed.sources.find((src) => src.name === name);
+      if (fresh) setDetail((d) => (d ? { ...d, channels: fresh.channels, items: fresh.items ?? d.items } : d));
+    } catch (e) {
+      setError(e);
+      return;
+    }
+    setChannelFocus({ row: focus });
+    onChanged();
+  };
+  const removeChannel = async (c: KnowledgeSourceChannel) => {
+    if (removing) return;
+    setRemoving(c.id);
+    try {
+      await updateKnowledgeSource({ org, namespace }, name, { remove_items: [{ type: "channel", id: c.id }] });
+    } catch (e) {
+      setRemoving(null);
+      setError(e);
+      return;
+    }
+    await reloadChannels(null);
+    setRemoving(null);
+  };
   // "Show its documents" closed the dialog: the page that lists them takes the focus.
   const toLibrary = useRef(false);
   const okTurn = detail?.sync.status === "ok";
@@ -309,8 +491,14 @@ export function SourceDetailsDialog({
       {!error && detail === null && <Loading label="Loading the source" />}
       {detail && (
         <div className="space-y-4">
+          {detail.kind === "recording" && detail.participants === "unavailable" && (
+            <p className="text-sm">{participantsUnavailableLine(detail.missing_scope ?? "")}</p>
+          )}
           <MetaList>
             <MetaRow label="Kind">{kindLabel(detail.kind)}</MetaRow>
+            {detail.kind === "recording" && detail.recording_links !== undefined && (
+              <MetaRow label={RECORDING_LINKS_LABEL}>{detail.recording_links ? "On" : "Off"}</MetaRow>
+            )}
             {/* Answered to a namespace admin alone: the holds that name the source, and its
                 documents any hold preserves. */}
             {detail.on_hold || detail.documents_on_hold || waiting.total ? (
@@ -455,8 +643,22 @@ export function SourceDetailsDialog({
               </MetaRow>
             )}
           </MetaList>
-          {cascadeLine(detail.cascade) && <p className="text-sm text-text-muted">{cascadeLine(detail.cascade)}</p>}
-          {detail.kind === "slack" && !hidden && <SlackChannelsSection detail={detail} />}
+          {takesControls(detail) ? (
+            <PrivacySummary detail={detail} admin={caller.admin} onEdit={() => setPrivacyOpen(true)} />
+          ) : (
+            cascadeLine(detail.cascade) && <p className="text-sm text-text-muted">{cascadeLine(detail.cascade)}</p>
+          )}
+          {detail.kind === "slack" && !hidden && (
+            <SlackChannelsSection
+              detail={detail}
+              admin={caller.admin && !expired}
+              busy={removing}
+              headingId={channelsId}
+              rowRef={channelRow}
+              onReadAgain={setReadAgain}
+              onRemove={(c) => void removeChannel(c)}
+            />
+          )}
           {heldTotal > 0 && (
             <section>
               <SectionHeading label="Held by a required regression suite" level={3} count={heldTotal} />
@@ -593,6 +795,34 @@ export function SourceDetailsDialog({
           Close
         </Button>
       </ModalFooter>
+      {privacyOpen && detail && (
+        <Suspense fallback={null}>
+          <SourcePrivacyDialog
+            org={org}
+            namespace={namespace}
+            source={detail}
+            layer="confirm"
+            onChanged={() => {
+              setNonce((n) => n + 1);
+              onChanged();
+            }}
+            onClose={() => setPrivacyOpen(false)}
+          />
+        </Suspense>
+      )}
+      {readAgain && detail && (
+        <Suspense fallback={null}>
+          <ReadAgainDialog
+            org={org}
+            namespace={namespace}
+            source={name}
+            channel={readAgain}
+            backfillDays={detail.backfill_days ?? 0}
+            onDone={() => void reloadChannels(readAgain.id)}
+            onClose={() => setReadAgain(null)}
+          />
+        </Suspense>
+      )}
     </Modal>
   );
 }

@@ -140,9 +140,31 @@ export function decisionsPart(row: KnowledgeEntry): string {
   return (row.decisions_retired ?? 0) > 0 ? " · its decisions won't come back" : "";
 }
 
+/** The source whose retention the server judged for a row: its first `source:` tag, by
+ *  name, else the source its reason names. */
+export function retentionSource(row: Pick<KnowledgeEntry, "tags" | "deleted_source">): string {
+  const names = (row.tags ?? [])
+    .filter((t) => t.startsWith("source:"))
+    .map((t) => t.slice("source:".length))
+    .sort();
+  return names[0] ?? row.deleted_source ?? "";
+}
+
+/** Why a row past its source's retention can't be restored. */
+export function pastRetentionReason(row: Pick<KnowledgeEntry, "tags" | "deleted_source" | "retention_days">): string {
+  return `Past ${retentionSource(row)}'s ${row.retention_days ?? 0}-day retention: restoring it would delete it for good at the next retention pass`;
+}
+
 /** A Recently deleted row's line: when and why it was deleted, and by whom, and with a
- *  Restore what comes back of its decisions. */
+ *  Restore what comes back of its decisions. A row past its source's retention says so in
+ *  place of the decisions, which no restore brings back. */
 export function deletedLine(row: KnowledgeEntry): string {
+  if (row.past_retention)
+    return `${reasonLine({ ...row, decisions_restorable: 0, decisions_retired: 0 })} · ${pastRetentionReason(row)}`;
+  return reasonLine(row);
+}
+
+function reasonLine(row: KnowledgeEntry): string {
   const day = utcDate(row.deleted_at);
   const on = day ? ` ${day}` : "";
   const who = row.deleted_by ? ` by ${row.deleted_by}` : "";
@@ -165,15 +187,20 @@ export function deletedLine(row: KnowledgeEntry): string {
 
 /** A Recently deleted row's button: Restore, Restore… with a confirm first (its source may
  *  delete it again), or Let back in… for a copy its source's exclusion list names (a
- *  restored copy would be retired again at the source's next claim). */
+ *  restored copy would be retired again at the source's next claim). `disabled` keeps the
+ *  row's button, unavailable, with the reason: a restore past its source's retention
+ *  would be deleted for good at the next retention pass. */
 export type DeletedAction =
   | { kind: "restore" }
   | { kind: "confirm"; confirm: { title: string; message: string; confirmLabel: string } }
-  | { kind: "let-in"; source: string };
+  | { kind: "let-in"; source: string }
+  | { kind: "disabled"; reason: string; letIn: boolean };
 
 export function deletedAction(row: KnowledgeEntry): DeletedAction {
   const source = row.deleted_source ?? "";
   const label = labelOf(row);
+  if (row.past_retention)
+    return { kind: "disabled", reason: pastRetentionReason(row), letIn: row.deleted_reason === "excluded" && !!source };
   if (row.deleted_reason === "excluded" && source) return { kind: "let-in", source };
   if (row.deleted_reason === "store_retired") {
     return {
@@ -242,10 +269,14 @@ export function cascadeKind(sourceTrace: string | undefined): "privacy" | "retir
   return null;
 }
 
-/** The deleted document each restorable decision id maps to, from pages of `deleted_only`. */
+/** The deleted document each restorable decision id maps to, from pages of `deleted_only`.
+ *  A document past its source's retention maps none: its restore would be deleted for good. */
 export function documentsOfDecisions(rows: KnowledgeEntry[]): Map<string, KnowledgeEntry> {
   const out = new Map<string, KnowledgeEntry>();
-  for (const r of rows) for (const id of r.decisions_restorable_ids ?? []) if (!out.has(id)) out.set(id, r);
+  for (const r of rows) {
+    if (r.past_retention) continue;
+    for (const id of r.decisions_restorable_ids ?? []) if (!out.has(id)) out.set(id, r);
+  }
   return out;
 }
 

@@ -35,6 +35,7 @@ from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
 from server.knowledge.app import document_removals, legal_holds, private_sync, source_sync, writes
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.assigned_source import (
     AssignedSourceRefused,
@@ -55,6 +56,7 @@ from server.knowledge.domain.sources import (
 from server.knowledge.store import documents
 from server.knowledge.store import source_retirements as queue
 from server.knowledge.store import sources as store
+from server.knowledge.store.document_removals import WHERE_MAX
 from server.llm import customer
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import pipeline_actor
@@ -342,7 +344,6 @@ _DEFERRAL: Mapping[str, tuple[str, str]] = {
     queue.REVOKED: ("copy_expired", RETIREMENT_QUEUE),
     queue.REPORTED: ("store_retired", ""),
 }
-_DEFERRED_PAGE = 10_000  # not a setting: removals_where's longest page
 
 
 @dataclass(slots=True)
@@ -377,10 +378,10 @@ class Deferrals:
                 change_id=self.change_id,
                 source_name=item.name,
                 after=after,
-                limit=_DEFERRED_PAGE,
+                limit=WHERE_MAX,
             ):
                 self.known |= {r.source_uri for r in page}
-                if len(page) < _DEFERRED_PAGE:
+                if len(page) < WHERE_MAX:
                     break
                 after = (page[-1].address_sha256, page[-1].removal_id)
         todo = {u: nos for u, nos in held.items() if u not in self.known}
@@ -467,12 +468,12 @@ async def retire_listed(
 ) -> None:
     """Retire the copies at `uris`, each a live copy of the source `item` names,
     ASSIGNED_PAGE at most: one commit and one audit row, which names the source, the
-    count and `item.reason`, never a document. The caller holds the source's turn
-    lease, or retires what the source's exclusion list names, where the next claim
-    retires a copy an upload in flight writes back. A copy under legal hold is kept,
-    with a deferral through `records` when given, and unread holds keep every copy: the
-    queue retries until nothing holds a copy, and the release leg runs a reported
-    copy's deferral."""
+    count, `item.reason` and the sha256 of each address retired, never an address. The
+    caller holds the source's turn lease, or retires what the source's exclusion list
+    names, where the next claim retires a copy an upload in flight writes back. A copy
+    under legal hold is kept, with a deferral through `records` when given, and unread
+    holds keep every copy: the queue retries until nothing holds a copy, and the release
+    leg runs a reported copy's deferral."""
     try:
         held = await legal_holds.held_documents(item.org, item.namespace, uris)
     except HoldsUnreadable as e:
@@ -505,6 +506,7 @@ async def retire_listed(
             "source_name": item.name,
             "documents": len(uris),
             "reason": item.reason,
+            "address_sha256s": [address_sha256(uri) for uri in uris],
         },
     )
 

@@ -149,6 +149,9 @@ class NamespaceRegisterInput(BaseModel):
     # False records no user correction from this namespace's session captures; None keeps
     # the stored value (a fresh row counts them).
     user_corrections: bool | None = None
+    # False turns link and kind suggestions off for this namespace's coding captures; None
+    # keeps the stored value.
+    link_suggestions: bool | None = None
     consolidation_enabled: bool | None = None  # background memory.consolidate
     # 0.0 inherits the global cap.
     daily_cost_cap_usd: float | None = Field(default=None, ge=0.0)
@@ -344,6 +347,8 @@ class _NamespaceEntry(BaseModel):
     review_policy: str = "off"
     # False when user-correction counting is off here; None when never set.
     user_corrections: bool | None = None
+    # False when link and kind suggestions are off here; None when never set.
+    link_suggestions: bool | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -400,6 +405,8 @@ class NamespaceGetOutput(BaseModel):
     # False when an administrator turned user-correction counting off here; None when never
     # set (counted while the server setting is on).
     user_corrections: bool | None = None
+    # False when an administrator turned link and kind suggestions off here; None when never set.
+    link_suggestions: bool | None = None
     # True when background `memory.consolidate` runs on this namespace.
     consolidation_enabled: bool | None = None
     # Upstream spend cap over the current hour and the 24 before it, in USD; 0 inherits

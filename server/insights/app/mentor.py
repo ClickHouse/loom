@@ -24,6 +24,13 @@ with the evidence per hint. Every hint that reaches a response also reaches
 the ledger as `out_hint_code` through `hint_context`, so whether hints are
 followed is a query.
 
+A profile counts the calls every user made under the agent, and its hints quote
+a memory key, a key prefix, a repository name and counts from them. So it reaches
+only a call that reads the whole namespace. A call narrowed to one user or session
+gets no `mentor` section and only the hints fired by its own arguments and result,
+and its session's earlier calls for the same user. A token narrowed to one user or
+session gets no mentor line at the MCP handshake and is refused `mentor.brief`.
+
 Nothing here writes, refuses or rewrites a call. The rules are the checks a
 reviewer would run; when a rule is wrong it is edited, not re-prompted.
 """
@@ -41,6 +48,7 @@ from typing import Any
 from server.core.background import create_deferred_task
 from server.core.diagnostics import public_diagnostics
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.identity.app.request_scope import request_narrowed
 from server.insights.app.mentor_rules import (
     CALL_RULES,
     GETS,
@@ -92,9 +100,11 @@ class _Kept:
 _cache: TtlCache[tuple[str, str, str, int], _Kept] = TtlCache(
     lambda: settings.mentor_ttl_seconds, name="insights.mentor_profiles", maxsize=4096
 )
-# Session key -> the per-call channel's state: the codes shown, the hints sent and how
-# often each key was set.
-_sessions: TtlCache[str, dict[str, Any]] = TtlCache(
+# (org, namespace, user, session key) -> the per-call channel's state: the codes shown,
+# the hints sent and how often each key was set, for at most `SET_KEYS_MAX` keys. The
+# first three are the tenant part of the identity the call is filed under, so one session
+# id sent by two of them is two states.
+_sessions: TtlCache[tuple[str, str, str, str], dict[str, Any]] = TtlCache(
     6 * 3600.0, name="insights.mentor_sessions", maxsize=8192, fresh_s=RECENT_USE_S
 )
 _inflight: dict[tuple[str, str, str], asyncio.Task[Any]] = {}
@@ -172,11 +182,12 @@ def profile_read_applies(org: str, namespace: str) -> bool:
     return _ttl() > 0 and bool(org) and bool(namespace)
 
 
-def _session(session_key: str) -> dict[str, Any]:
-    st = _sessions.get(session_key)
+def _session(org: str, namespace: str, user_id: str, session_key: str) -> dict[str, Any]:
+    key = (org, namespace, user_id, session_key)
+    st = _sessions.get(key)
     if st is None:
         st = {"shown": set(), "count": 0, "set_keys": {}}
-        _sessions.put(session_key, st)
+        _sessions.put(key, st)
     return st
 
 
@@ -543,12 +554,18 @@ def call_hint(
     org: str,
     namespace: str,
     agent: str,
+    user_id: str = "-",
 ) -> tuple[str, str] | None:
     """(code, text) for this successful call, or None. One hint per call,
     each code at most once per session, at most `mentor_max_hints_per_session`
-    per session; a profile hint at most once per agent per profile TTL, and
-    only on a call about the agent's work. Cheap: the call's own arguments
-    and result, plus the cached profile — never a read. Never raises."""
+    per session, a session's state held in the org and namespace of the call
+    and for the user it is filed under (`user_id`, "-" for a call that names
+    none); a profile hint at most once per agent per profile TTL, and only on
+    a call about the agent's work. A call narrowed to one user or session
+    (`request_narrowed`) is handed no profile: no profile hint, no profile fact
+    for a per-call rule, and no profile read is started for it. Cheap: the
+    call's own arguments and result, plus the cached profile — never a read.
+    Never raises."""
     try:
         if not public_diagnostics():
             return None
@@ -560,16 +577,18 @@ def call_hint(
         # shown and never reach the agent.
         if startup_recall():
             return None
-        st = _session(session_key or f"{org}/{namespace}/{agent}")
+        st = _session(org, namespace, user_id, session_key or f"{org}/{namespace}/{agent}")
         res = (
             result.model_dump()
             if hasattr(result, "model_dump")
             else (result if isinstance(result, dict) else {})
         )
-        kept = _kept(org, namespace, agent)
+        # A profile counts every user's calls under the agent: a narrowed call reads none.
+        narrowed = request_narrowed()
+        kept = None if narrowed else _kept(org, namespace, agent)
         profile = kept.profile if kept is not None else None
         said = kept.shown if kept is not None else set()
-        if profile is None:
+        if profile is None and not narrowed:
             warm_profile(org, namespace, agent)
         facts = profile.facts if profile is not None else {}
         candidate: tuple[str, str] | None = None

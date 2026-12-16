@@ -7,6 +7,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+import pytest
+
 from server.clients.github import MergedPR
 from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.index.conventions_rules import category_of
@@ -131,20 +133,33 @@ def test_pr_history_row_writes_every_persisted_column() -> None:
     )["linked_issues"] == [116268, 118729]
 
 
-def test_html_comments_are_dropped_as_the_lazy_pattern_did() -> None:
-    import re
+@pytest.mark.parametrize(
+    ("body", "kept"),
+    [
+        ("a<!--x-->b<!--y-->c", "a b c"),
+        ("a<!---->b", "a b"),
+        ("a<!-->b-->c", "a b-->c"),
+        ("a<!--->b-->c", "a b-->c"),
+        ("a<!--x--!>b-->c", "a b-->c"),
+        ("a<!--x--!-y-->b", "a b"),
+        ("a<!---b", "a<!---b"),
+        ("a<!--x-->b<!--open", "a b<!--open"),
+    ],
+)
+def test_html_comments_are_dropped_where_html_ends_them(body: str, kept: str) -> None:
+    """`<!-->` and `<!--->` end at once and `--!>` ends a comment as `-->` does: GitHub
+    shows the text after them."""
+    assert strip_pr_template(body) == kept
 
-    lazy = re.compile(r"<!--.*?-->", re.S)
-    for body in (
-        "a<!--x-->b<!--y-->c",
-        "a<!-->b-->c",
-        "a<!---->b",
-        "a<!---b",
-        "a<!--x-->b<!--open",
-    ):
-        assert strip_pr_template(body) == "\n".join(
-            s for s in lazy.sub(" ", body).splitlines() if s.strip()
-        ), body
+
+def test_a_description_keeps_the_lines_after_a_bang_close() -> None:
+    body = "Intro\n<!-- note --!>\nThe retry loop backs off.\n<!-- template -->\n"
+    assert strip_pr_template(body) == "Intro\nThe retry loop backs off."
+
+
+def test_read_back_keeps_the_text_after_a_bang_close() -> None:
+    body = "Intro\n<!-- note --!>\nThe retry loop backs off.\n<!-- template -->\n"
+    assert strip_for_read_back("Retry", body) == "Retry\n\nIntro\n \nThe retry loop backs off."
 
 
 def test_the_linked_issue_pattern_reads_what_the_greedy_runs_did() -> None:

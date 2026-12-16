@@ -5,7 +5,7 @@
  */
 
 import { PROVIDER_LABELS } from "./connections";
-import { listTimeTitle } from "./format";
+import { listTimeTitle, momentAhead, relativeTime } from "./format";
 import { parseChTime } from "./chTime";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
@@ -75,8 +75,19 @@ export interface KnowledgeSourceSync {
    *  than the bound past which its copies are withheld or deleted; "" when neither. Absent
    *  from an older server. */
   outside_bound?: string;
-  /** Only on an assigned source: when its next turn is due; "" while it waits for a person. */
+  /** On an assigned source, when its next turn is due ("" while it waits for a person); on
+   *  a source whose last turn ended rate_limited (a Slack source), the earliest time its
+   *  next request goes out. */
   next_due_at?: string;
+  /** Slack only: every change Slack's history shows made before this time is reflected in
+   *  Loom; moves about once a day. "" until every channel was read again once; absent from
+   *  an older server. */
+  slack_changes_reflected_at?: string;
+  /** Slack only: every edit of a reply in a thread with a message in the last 7 days made
+   *  before this time is reflected; usually about 20 hours behind now. */
+  slack_reply_edits_reflected_at?: string;
+  /** Slack only: the same for threads quiet for more than 7 days. */
+  slack_old_reply_edits_reflected_at?: string;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -125,6 +136,53 @@ export interface KnowledgeSourceChannel {
   read_from: string;
 }
 
+/** Documents by item type, as a retention preview and a pending change count them. */
+export interface RetentionByType {
+  meeting_transcript?: number;
+  slack_thread?: number;
+  slack_channel_day?: number;
+  other_document?: number;
+}
+
+/** What a retention change deletes for good when it applies, counted as of `as_of`. */
+export interface WouldDelete {
+  documents: number;
+  by_type: RetentionByType;
+  decisions_deleted: number;
+  restorable: false;
+  decisions_kept: number;
+  /** False past 5,000 documents: the decision counts are then lower bounds. */
+  decisions_exact: boolean;
+  /** Counted documents under a legal hold: namespace admins only. */
+  documents_on_hold?: number | null;
+  unknown_time: number;
+  as_of: string;
+  expires_at: string;
+  preview_sha256: string;
+}
+
+/** A confirmed change that deletes a source's documents when its hour has passed.
+ *  `previous`, `next` and `confirmed_by` are answered to a namespace admin alone. */
+export interface PendingChange {
+  id: string;
+  /** retention, store_check, or rule:<rule id> (rule alone for a non-admin); a later
+   *  server may send another. */
+  cause: string;
+  deletes_at: string;
+  documents: number;
+  by_type: RetentionByType;
+  previous?: Record<string, unknown> | null;
+  next?: Record<string, unknown> | null;
+  confirmed_by?: string | null;
+}
+
+/** The retention that deletes a source's documents first. */
+export interface EffectiveRetention {
+  days: number;
+  owner: "source" | "namespace" | "org";
+  clock: "item_time" | "ingest_time";
+}
+
 export interface KnowledgeSource {
   /** Whether an active legal hold names the source, the holds that do, the source's
    *  documents any hold preserves, and per cause the deletions of its documents that wait
@@ -133,6 +191,29 @@ export interface KnowledgeSource {
   hold_ids?: string[];
   documents_on_hold?: number;
   deferred_deletions?: Record<string, number> | null;
+  /** Days after an item's own time its copy is deleted for good (0: none), and what that
+   *  reaches: "discussions" or "all", "" for a source whose copies live elsewhere. Absent
+   *  from an older server. */
+  retention_days?: number;
+  retention_scope?: string;
+  /** The retention that deletes its documents first; null for none. */
+  effective_retention?: EffectiveRetention | null;
+  /** Documents past retention not deleted yet, and documents in scope with no item time
+   *  (never deleted by retention), as of the source's last governance pass. */
+  retention_pending?: number;
+  retention_unknown_time?: number;
+  /** Confirmed changes that delete documents when their hour has passed. */
+  pending_changes?: PendingChange[];
+  /** True when Loom could not read the stored retention: the values above are then the
+   *  defaults, not what was saved. */
+  retention_unreadable?: boolean;
+  /** A recording source: whether citations of its transcripts carry the Zoom share link;
+   *  false for any other source, absent from an older server. */
+  recording_links?: boolean;
+  /** A recording source: whether its credential reads meeting participants, and when
+   *  "unavailable", the scope it lacks; "" for any other source. */
+  participants?: "" | "available" | "unavailable";
+  missing_scope?: string;
   name: string;
   kind: string;
   /** "shared", "connected", "crawl" or "worker"; a later build may write another, which
@@ -369,6 +450,8 @@ export interface KnowledgeSourceAddResult {
   channels?: KnowledgeSourceChannel[];
   backfill_days?: number | null;
   notice?: string;
+  /** A recording source's recording links as added; absent from an older server. */
+  recording_links?: boolean;
 }
 
 export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
@@ -743,13 +826,379 @@ export function cutLine(sync: KnowledgeSourceSync, credentialMode?: string): str
   return `${what}; ${then}.`;
 }
 
-/** Why an assigned source is `blocked`, by the reason its worker subject reported. */
-const BLOCKED_LINE: Record<string, string> = {
+/** Why a source is `blocked`: for an assigned source the reason its worker subject
+ *  reported, for another what Loom could not read, so the sync stops. */
+export const BLOCKED_LINE: Record<string, string> = {
   server_off: "The connection was turned off for this agent.",
   mapping_changed:
     "The connection's tools changed or are no longer allowed: check the connection's tool policy, then approve the mapping again.",
   tool_not_allowed: "This connection is not allowed for this agent.",
+  retention_unreadable:
+    "Sync stopped: Loom couldn't read this source's retention settings, so it reads and deletes nothing.",
+  exclusion_rules_unreadable:
+    "Sync stopped: Loom couldn't read the exclusion rules, so it reads nothing that a rule might exclude.",
+  holds_unreadable: "Sync stopped: Loom couldn't read this namespace's legal holds, so it deletes nothing.",
+  suppression_unreadable:
+    "Sync stopped: Loom couldn't read the words kept out after erasures, so it writes nothing that could bring them back.",
 };
+
+/** What an admin does about a source blocked by what Loom could not read: save its
+ *  retention or its exclusion rules again, or ask for a sync once the store reads. A map,
+ *  so a reason that names an object member has no action. */
+export const BLOCKED_ACTION: ReadonlyMap<string, "retention" | "rules" | "sync"> = new Map([
+  ["retention_unreadable", "retention"],
+  ["exclusion_rules_unreadable", "rules"],
+  ["holds_unreadable", "sync"],
+  ["suppression_unreadable", "sync"],
+]);
+
+/** The pending-deletion dialog's title and buttons, which no second "Cancel" sits beside. */
+export const STOP_DELETION_TITLE = "Stop the pending deletion?";
+export const STOP_DELETION = "Stop the deletion";
+export const KEEP_PENDING = "Keep it";
+
+/** The row's retention, "Retention 30 days"; "" for none. */
+export function retentionLine(s: Pick<KnowledgeSource, "retention_days">): string {
+  const days = s.retention_days ?? 0;
+  return days > 0 ? `Retention ${days} ${days === 1 ? "day" : "days"}` : "";
+}
+
+const TYPE_NOUNS: Record<string, [string, string]> = {
+  meeting_transcript: ["meeting transcript", "meeting transcripts"],
+  slack_thread: ["Slack thread", "Slack threads"],
+  slack_channel_day: ["Slack channel day", "Slack channel days"],
+  other_document: ["document", "documents"],
+};
+
+/** An item type's noun for `n` of it: "meeting transcript", "Slack threads"; an unknown
+ *  type reads as itself. */
+export function typeNoun(type: string, n: number): string {
+  const [one, many] = TYPE_NOUNS[type] ?? [type, type];
+  return n === 1 ? one : many;
+}
+
+/** "214 meeting transcripts and 3 documents": the counts of `byType` above 0; `documents`
+ *  documents when none is. */
+export function typedCounts(byType: RetentionByType | null | undefined, documents = 0): string {
+  const parts = Object.entries(byType ?? {})
+    .filter(([, n]) => typeof n === "number" && n > 0)
+    .map(([t, n]) => `${n} ${typeNoun(t, n as number)}`);
+  if (!parts.length) return documentsWord(documents);
+  return parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
+
+/** What stopping a pending change keeps, as the dialog's body says it. */
+export function stopDeletionBody(change: Pick<PendingChange, "cause" | "previous">): string {
+  if (change.cause === "store_check") return "Deleting what Zoom deleted stays off, and nothing is deleted.";
+  const days = change.previous?.retention_days;
+  const back = typeof days === "number" && days > 0 ? `${days} ${days === 1 ? "day" : "days"}` : "none";
+  return `Retention goes back to ${back}, and nothing is deleted.`;
+}
+
+/** The kinds whose sync checks every listed item against retention before it is fetched,
+ *  as the server's `source_controls.RETENTION_KINDS` says (tests/unit/test_source_retention_words.py
+ *  keeps the two equal): the server refuses retention on another kind (`kind_not_ready`). */
+export const RETENTION_KINDS: readonly string[] = ["recording", "gdrive", "notion", "linear"];
+
+/** Each kind by its product's name, as the server's refusals name it. */
+const PRODUCT_NAMES: Record<string, string> = {
+  recording: "Zoom",
+  slack: "Slack",
+  gdrive: "Google Drive",
+  notion: "Notion",
+  linear: "Linear",
+};
+
+/** Why a kind takes no retention yet, in the server's `kind_not_ready` words; "" for a kind
+ *  that takes it. */
+export function retentionNotReady(kind: string): string {
+  if (RETENTION_KINDS.includes(kind)) return "";
+  return `This Loom version does not apply retention or exclusion rules to ${PRODUCT_NAMES[kind] ?? kind} sources yet.`;
+}
+
+/** Whether a source takes retention: one whose copies live in the namespace, added with a
+ *  shared credential. The server refuses it on any other (`not_governable`). */
+export function takesControls(s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access">): boolean {
+  return s.credential_mode === "shared" && s.access === "namespace" && !isWorkerSource(s);
+}
+
+/** The reason the row menu's Privacy and retention… gives on a source that takes none. */
+export const NO_CONTROLS_REASON =
+  "Retention and exclusion rules apply to a source whose copies live in this namespace.";
+
+/** The dialog that sets a source's retention and recording links, by the menu item that opens it. */
+export const PRIVACY_AND_RETENTION = "Privacy and retention…";
+
+/** How long a source with no retention of its own keeps its documents, after "kept",
+ *  by kind; the SDK's `loom sources show` prints the same (`cli_sources.KEPT_WHILE`, tests/unit/test_source_retention_words.py). */
+export const KEPT_WHILE: Record<string, string> = {
+  recording: "until someone deletes them in Loom",
+  gdrive: "while Drive has them",
+  slack: "while Slack has them",
+  notion: "while Notion has them",
+  linear: "while Linear has them",
+};
+
+/** A source's row and details with no retention: "No retention: kept while Drive has them". */
+export function noRetentionLabel(kind: string): string {
+  const kept = KEPT_WHILE[kind];
+  return kept ? `No retention: kept ${kept}` : "No retention";
+}
+
+/** What turning retention off keeps, as one sentence: "Documents are kept while Drive has them." */
+export function keptWithoutRetention(kind: string): string {
+  const noun = kind === "recording" ? "Transcripts" : kind === "slack" ? "Threads" : "Documents";
+  return `${noun} are kept ${KEPT_WHILE[kind] ?? "until someone deletes them in Loom"}.`;
+}
+
+/** A source's retention scope as the dialog picks it: "" while none is picked. */
+export type RetentionScope = "" | "discussions" | "all";
+
+/** Whether a kind's retention scope is fixed to every document: it holds no meeting
+ *  transcripts, and the server takes retention there only with `all` named. */
+export function allDocumentsOnly(kind: string): boolean {
+  return kind === "notion" || kind === "linear";
+}
+
+/** The days field's words, around the number: "Delete meeting transcripts [30] days after
+ *  the meeting". */
+export function retentionSentence(kind: string, scope: RetentionScope): { lead: string; tail: string } {
+  if (kind === "recording") return { lead: "Delete meeting transcripts", tail: "days after the meeting" };
+  if (kind === "slack") return { lead: "Delete threads", tail: "days after their last message" };
+  return {
+    lead: kind === "gdrive" && scope !== "all" ? "Delete meeting transcripts" : "Delete documents",
+    tail: "days after the document's last change",
+  };
+}
+
+/** **Applies to** on a Drive source, and what each choice reaches. */
+export const APPLIES_TO_OPTIONS = [
+  { value: "discussions" as const, label: "Meeting transcripts only" },
+  { value: "all" as const, label: "Every document in this source" },
+];
+
+/** Under **Applies to**: what "Every document" deletes besides transcripts; under the days
+ *  field of a source that holds no transcripts, why it reaches every document. "" else. */
+export function scopeNote(kind: string, scope: RetentionScope, days: number): string {
+  if (allDocumentsOnly(kind))
+    return "Every document. This source holds no meeting transcripts, so retention applies to every document.";
+  if (kind === "gdrive" && scope === "all")
+    return `Specs, runbooks and other files nobody has edited for ${plural(days, "day")} will be deleted too.`;
+  return "";
+}
+
+/** "30 days after the meeting": a retention as Source details and the SDK's `loom sources
+ *  show` print it (`cli_sources.retention_clause`); "" for none. */
+export function retentionClause(days: number, scope: string, kind: string): string {
+  if (days <= 0) return "";
+  const span = plural(days, "day");
+  if (kind === "recording") return `${span} after the meeting`;
+  if (kind === "slack") return `${span} after the conversation`;
+  if (scope === "discussions") return `${span} after each document's last change, for meeting transcripts`;
+  return `${span} after each document's last change`;
+}
+
+/** The retention below the source's own that deletes its documents first, in words; "" when
+ *  it is the source's own or none applies. */
+export function effectiveRetentionLine(e: EffectiveRetention | null | undefined): string {
+  if (!e || e.owner === "source" || e.days <= 0) return "";
+  const who = e.owner === "org" ? "Your organization's retention" : "Namespace retention";
+  return `${who} deletes documents ${plural(e.days, "day")} after they were added.`;
+}
+
+/** "214 meeting transcripts", or with several types "214 documents (200 meeting
+ *  transcripts, 14 documents)". */
+function countedTypes(byType: RetentionByType, documents: number): string {
+  const parts = Object.entries(byType)
+    .filter(([, n]) => typeof n === "number" && n > 0)
+    .map(([t, n]) => `${n} ${typeNoun(t, n as number)}`);
+  if (parts.length === 1) return parts[0];
+  const total = documentsWord(documents);
+  return parts.length ? `${total} (${parts.join(", ")})` : total;
+}
+
+/** What a retention preview deletes and keeps, a sentence for each count above 0. Never a
+ *  clock time: the hour starts at the confirm, which comes later. */
+export function previewSentences(w: WouldDelete, kind: string, scope: RetentionScope, days: number): string[] {
+  const atLeast = w.decisions_exact ? "" : "at least ";
+  const transcriptsOnly = Object.entries(w.by_type).every(([t, n]) => !n || t === "meeting_transcript");
+  const lines: string[] = [];
+  if (w.documents > 0) {
+    const one = w.documents === 1;
+    const what = countedTypes(w.by_type, w.documents);
+    const decisions = w.decisions_deleted
+      ? `${one ? "It" : "They"} and ${atLeast}${plural(w.decisions_deleted, "decision")} mined only from ${one ? "it" : "them"}`
+      : one
+        ? "It"
+        : "They";
+    lines.push(
+      `${what} ${one ? "is" : "are"} older than ${plural(days, "day")}. ${decisions} will be deleted 1 hour after you confirm, and cannot be restored. Until then, Cancel on the source's row stops it.`,
+    );
+  }
+  if (w.decisions_kept > 0) {
+    const one = w.decisions_kept === 1;
+    const kept = plural(w.decisions_kept, "decision");
+    lines.push(
+      `${w.decisions_exact ? kept : `At least ${kept}`} a person kept (pinned, confirmed, edited or with an outcome) ${one ? "stays, with its quotes" : "stay, with their quotes"} from these ${transcriptsOnly ? "transcripts" : "documents"}, and ${one ? "is" : "are"} marked 'Source gone'.`,
+    );
+  }
+  const held = w.documents_on_hold ?? 0;
+  if (held > 0) {
+    const noun = kind === "recording" || scope === "discussions" ? "transcript" : "document";
+    lines.push(
+      `${plural(held, noun)} ${held === 1 ? "is" : "are"} on legal hold and will be deleted when the hold is released.`,
+    );
+  }
+  if (w.unknown_time > 0)
+    lines.push(
+      `${documentsWord(w.unknown_time)} ${w.unknown_time === 1 ? "has" : "have"} no date and ${w.unknown_time === 1 ? "is" : "are"} kept.`,
+    );
+  return lines;
+}
+
+/** Whether a preview asks for the typed confirm: it deletes at least one document, a held
+ *  one included. */
+export function previewDeletes(w: WouldDelete): boolean {
+  return w.documents + (w.documents_on_hold ?? 0) > 0;
+}
+
+/** A preview that deletes nothing now: "No meeting transcript is older than 30 days. They
+ *  will be deleted as they pass 30 days." */
+export function quietSentence(kind: string, scope: RetentionScope, days: number): string {
+  const noun =
+    kind === "slack"
+      ? "thread"
+      : kind === "recording" || (kind === "gdrive" && scope !== "all")
+        ? "meeting transcript"
+        : "document";
+  const span = plural(days, "day");
+  return `No ${noun} is older than ${span}. They will be deleted as they pass ${span}.`;
+}
+
+/** A retention change already waits: what it deletes, when, and what the person may do. */
+export function waitingLine(change: Pick<PendingChange, "by_type" | "documents" | "deletes_at">): string {
+  return `A deletion is pending: ${typedCounts(change.by_type, change.documents)} will be deleted ${momentAhead(change.deletes_at)}. Stop it, or wait until it applies.`;
+}
+
+/** The toast after a retention was saved: the days, and the deletion it opened, which the
+ *  row's Cancel stops. */
+export function retentionSavedToast(days: number, change: PendingChange | null | undefined): string {
+  const set = `Retention set to ${plural(days, "day")}.`;
+  if (!change) return set;
+  return `${set} ${typedCounts(change.by_type, change.documents)} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
+}
+
+/** What retiring a source keeps of its retention when its documents stay: the retention
+ *  ends, and each pending deletion is cancelled. */
+export function retireRetentionLines(days: number, changes: readonly PendingChange[]): string[] {
+  const lines = days > 0 ? ["Its retention ends with it: the documents you keep stay until someone deletes them."] : [];
+  if (!changes.length) return lines;
+  const byType: Record<string, number> = {};
+  let documents = 0;
+  for (const c of changes) {
+    documents += c.documents;
+    for (const [t, n] of Object.entries(c.by_type ?? {})) byType[t] = (byType[t] ?? 0) + (n ?? 0);
+  }
+  lines.push(
+    `The pending deletion of ${typedCounts(byType, documents)} is cancelled; they stay with the documents you keep.`,
+  );
+  return lines;
+}
+
+/** The answer of a server a release behind, which added a source without the retention it
+ *  was sent: no value is shown as saved. */
+export const RETENTION_NOT_APPLIED =
+  "This server can't apply retention yet. Open Privacy and retention… after the upgrade.";
+
+/** Privacy and retention…'s words, by step. */
+export const PRIVACY_WORDS = {
+  title: "Privacy and retention",
+  deleteAutomatically: "Delete automatically",
+  appliesTo: "Applies to",
+  unreadable:
+    "Loom couldn't read this source's saved retention, so it has stopped reading and deleting. The values below are defaults, not what was saved. Set the retention you want and save.",
+  changeUnreadable:
+    "Loom couldn't read a pending change of this source. Cancel it to go on: nothing it would delete is deleted.",
+  cancelUnreadable: "Cancel the unreadable change",
+  stale: "The documents changed since this preview. Review the new counts and confirm again.",
+  deleteAndSave: "Delete and save",
+  turnOff: "Turn off",
+  turnOnLinks: "Turn on links",
+  adminOnly: "Only a namespace admin can change these.",
+  retentionAdminOnly: "Only a namespace admin can change retention.",
+  linksAdminOnly: "Only a namespace admin can change recording links.",
+  fleet: "Not every Loom server runs this version yet. Try again in a minute.",
+  applied: "This change has already been applied.",
+  typeName: "Type the source's name to confirm.",
+  holds: "Loom couldn't read this namespace's legal holds. Try again in a minute.",
+  noUnreadable: "Loom found no unreadable change of this source.",
+  linksUnsupported: "Not changed: the server that answered does not support recording links yet. Try again.",
+} as const;
+
+/** The toast after turning retention off. */
+export function retentionOffToast(name: string): string {
+  return `Automatic deletion is off for ${name}.`;
+}
+
+/** What turning recording links on asks, after its title: the transcripts whose citations
+ *  gain a link, as the server counted them. */
+export function linksConfirmLine(transcripts: number): string {
+  return `Citations of ${transcripts.toLocaleString("en-US")} ${transcripts === 1 ? "transcript" : "transcripts"} will carry a Zoom link that agents may paste.`;
+}
+
+/** The toast after recording links were turned on or off, as the SDK's `loom sources
+ *  links` prints it. */
+export function linksToast(name: string, on: boolean): string {
+  return on
+    ? `Recording links are on for ${name}. Citations gain each meeting's Zoom share link, without its passcode, over the next sync passes.`
+    : `Recording links are off for ${name}. Citations stop carrying them now, and the next sync pass removes them from storage.`;
+}
+
+/** A pending change as Source details lists it: "214 meeting transcripts will be deleted
+ *  at 14:00 UTC (in 58 min)." */
+export function pendingChangeLine(change: Pick<PendingChange, "by_type" | "documents" | "deletes_at">): string {
+  return `${typedCounts(change.by_type, change.documents)} will be deleted ${momentAhead(change.deletes_at)}.`;
+}
+
+/** A source's retention as its row and its details state it, "" when the server answered
+ *  none or a source takes none: the days, else what keeps its documents. Values Loom could
+ *  not read are never shown as saved, and "No retention" is not said beside a pending
+ *  deletion, which would say two things at once. */
+export function retentionSummary(
+  s: Pick<
+    KnowledgeSource,
+    | "kind"
+    | "credential_mode"
+    | "access"
+    | "retention_days"
+    | "retention_scope"
+    | "retention_unreadable"
+    | "pending_changes"
+  >,
+): string {
+  if (s.retention_days === undefined || s.retention_unreadable || !takesControls(s)) return "";
+  const clause = retentionClause(s.retention_days, s.retention_scope ?? "", s.kind);
+  if (clause) return `Retention: ${clause}`;
+  return s.pending_changes?.length ? "" : noRetentionLabel(s.kind);
+}
+
+/** The server's bound on a source's retention (`source_controls.MAX_RETENTION_DAYS`). */
+export const MAX_RETENTION_DAYS = 36500;
+
+/** What keeps a typed day count from being sent; "" for a whole number from 1 to
+ *  MAX_RETENTION_DAYS. */
+export function retentionDaysProblem(text: string): string {
+  const t = text.trim();
+  const n = Number(t);
+  return /^[0-9]+$/.test(t) && n >= 1 && n <= MAX_RETENTION_DAYS
+    ? ""
+    : `Retention: a whole number of days from 1 to ${MAX_RETENTION_DAYS.toLocaleString("en-US")}.`;
+}
+
+/** "1 day", "30 days". */
+function plural(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+}
 
 /** Why an assigned source's turn `failed`, by the reason its worker subject reported. A
  *  map, so a reason that happens to name an object member (`toString`) has no sentence. */
@@ -872,6 +1321,7 @@ export function syncBadge(
   credentialMode?: string,
   maxDocuments = 0,
   withheld = "",
+  now: number = Date.now(),
 ): SyncBadge {
   if (withheld && ["", "ok", "importing"].includes(sync.status))
     return { text: "Copies withheld", tone: "warn", tip: withheld };
@@ -908,12 +1358,17 @@ export function syncBadge(
         tone: "warn",
         tip: "Add a Google Drive source for Meet transcripts and notes. Existing documents stay unless you ask to delete them.",
       };
-    case "rate_limited":
+    case "rate_limited": {
+      // A future end of the back-off is the time the next request goes out (a Slack
+      // source sets it); a past or empty one waits for the next pass.
+      const due = parseChTime(sync.next_due_at);
+      const future = !!due && due.getTime() > now;
       return {
         text: "Rate limited",
         tone: "warn",
-        tip: cutLine({ ...sync, cut_reason: "rate_limited", next_due_at: "" }),
+        tip: cutLine({ ...sync, cut_reason: "rate_limited", next_due_at: future ? sync.next_due_at : "" }),
       };
+    }
     case "credential_invalid":
       return {
         text: "Credential refused",
@@ -1079,6 +1534,13 @@ export interface SourceForm {
   mineDecisions: boolean;
   /** Shared credential only: the repository its documents describe (`repoValue`); "" none. */
   repo: string;
+  /** recording: whether citations carry each meeting's Zoom share link; on for a new source. */
+  recordingLinks: boolean;
+  /** Shared credential on a kind that takes retention (`RETENTION_KINDS`): Delete
+   *  automatically, the days as typed, and on gdrive what it reaches. Off for a new source. */
+  retentionOn: boolean;
+  retentionDays: string;
+  retentionScope: "discussions" | "all";
 }
 
 /** `include` with `kind` ticked or unticked, always in INCLUDE_OPTIONS order, so a box
@@ -1108,6 +1570,10 @@ export function emptySourceForm(): SourceForm {
     credential: "",
     mineDecisions: true,
     repo: "",
+    recordingLinks: true,
+    retentionOn: false,
+    retentionDays: "30",
+    retentionScope: "discussions",
   };
 }
 
@@ -1339,7 +1805,26 @@ export function sourceFormProblems(f: SourceForm): string[] {
   if (f.credentialMode === "shared" && !credential) problems.push(KIND_FORM[f.kind].noCredential);
   else if (f.kind === "slack" && !credential.startsWith("xoxb-"))
     problems.push("Paste a bot token: it starts with xoxb-.");
+  if (formRetention(f)) {
+    const days = retentionDaysProblem(f.retentionDays);
+    if (days) problems.push(days);
+  }
   return problems;
+}
+
+/** Whether the add form sends a retention: Delete automatically is on, the credential is
+ *  shared and the kind takes it. */
+function formRetention(f: SourceForm): boolean {
+  return f.retentionOn && f.credentialMode === "shared" && RETENTION_KINDS.includes(f.kind);
+}
+
+/** The retention an add sends, or null for none: notion and linear name `all`, which the
+ *  server needs there; gdrive names the scope picked; a recording source takes no scope. */
+function addRetention(f: SourceForm): { retention_days: number; retention_scope?: "discussions" | "all" } | null {
+  if (!formRetention(f)) return null;
+  const retention_days = Number(f.retentionDays.trim());
+  if (allDocumentsOnly(f.kind)) return { retention_days, retention_scope: "all" };
+  return f.kind === "gdrive" ? { retention_days, retention_scope: f.retentionScope } : { retention_days };
 }
 
 /** The chosen kind's config, in the keys the server reads for it. */
@@ -1372,6 +1857,7 @@ export function sourceLinks(text: string): string[] {
 }
 
 export function sourceAddBody(org: string, namespace: string, f: SourceForm, dryRun: boolean) {
+  const retention = addRetention(f);
   // A slack source: its channels as items, the bare token, the window and the person's
   // statement; the contact is the form's alone.
   if (f.kind === "slack")
@@ -1403,7 +1889,9 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
           credential: f.credential.trim(),
           ...(f.mineDecisions ? {} : { mine_decisions: false }),
           ...(f.repo ? { repo: f.repo } : {}),
+          ...(retention ? { retention } : {}),
         }),
+    ...(f.kind === "recording" ? { recording_links: f.recordingLinks } : {}),
     dry_run: dryRun,
   };
 }
@@ -1411,8 +1899,13 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
 /** A fingerprint of everything the check read: Add stays off until the form it would
  *  send is the one that passed. */
 export function sourceFormFingerprint(f: SourceForm): string {
-  // The statement is not what was checked: ticking the box keeps the check.
-  const { members_notified: _, ...checked } = sourceAddBody("", "", f, true) as Record<string, unknown>;
+  // Neither the statement nor the links switch is what was checked: changing them keeps
+  // the check.
+  const {
+    members_notified: _,
+    recording_links: __,
+    ...checked
+  } = sourceAddBody("", "", f, true) as Record<string, unknown>;
   return JSON.stringify(checked);
 }
 
@@ -1535,6 +2028,8 @@ export function missingScopeLine(probe: Pick<KnowledgeSourceProbe, "participants
     return "Without users:read, threads show member IDs instead of names, and people cannot be found by name or email.";
   if (probe.missing_scope === "users:read.email")
     return "Without users:read.email, people cannot be found by email address.";
+  if (probe.missing_scope?.startsWith("meeting:"))
+    return `Without ${probe.missing_scope}, meetings are stored with no participants.`;
   return "";
 }
 
@@ -1556,10 +2051,107 @@ export function slackRowLine(source: Pick<KnowledgeSource, "channels" | "items">
   return n === 1 ? "1 channel" : `${n} channels`;
 }
 
+/** What a channel's status means for its threads, worded for what is true while the
+ *  removal runs (a turn removes up to 500 threads, and a held thread waits for its hold's
+ *  end); "" for `ok`. A status of a later build is named as it is. */
+export function channelStatusWords(status: string, name: string): string {
+  const c = name.startsWith("#") || /^C[A-Z0-9]+$/.test(name) ? name : `#${name}`;
+  switch (status) {
+    case "ok":
+      return "";
+    case "channel_private":
+      return `${c} became private. Loom removes the threads it read from it and reads it no more.`;
+    case "channel_external":
+      return `${c} is now shared with another organisation. Loom removes the threads it read from it and reads it no more.`;
+    case "archived":
+      return `${c} is archived. Its threads stay, and nothing new is read.`;
+    case "not_in_channel":
+      return `The app was removed from ${c}. Nothing was deleted. Invite it back, then read the channel again.`;
+    case "channel_not_found":
+      return `${c} was deleted in Slack. Loom removes the threads it read from it.`;
+    default:
+      return `${c}: ${status}`;
+  }
+}
+
+/** Whether Read again serves a channel: one that became private or shared, or that the
+ *  app left. Not an archived one, which the server refuses, nor a deleted one, which has
+ *  nothing to read and is removed from the source instead. */
+export function canReadAgain(status: string): boolean {
+  return ["channel_private", "channel_external", "not_in_channel"].includes(status);
+}
+
+/** Past this a Slack source is behind Slack's deletions and edits (`LoomSlackFollowBehind`). */
+export const SLACK_BEHIND_MS = 26 * 3600 * 1000;
+
+/** How far a Slack source follows Slack's deletions and edits: the older of its walk's and
+ *  its recent reply round's times, a warning past `SLACK_BEHIND_MS`; null while either is
+ *  empty. */
+export function slackFollowLine(
+  sync: Pick<KnowledgeSourceSync, "slack_changes_reflected_at" | "slack_reply_edits_reflected_at">,
+  now: number = Date.now(),
+): { text: string; behind: boolean } | null {
+  const times = [sync.slack_changes_reflected_at, sync.slack_reply_edits_reflected_at];
+  const parsed = times.map((t) => ({ t: t ?? "", at: parseChTime(t) }));
+  if (parsed.some((p) => !p.at)) return null;
+  const oldest = parsed.reduce((a, b) => (b.at!.getTime() < a.at!.getTime() ? b : a));
+  const when = listTimeTitle(oldest.t);
+  if (now - oldest.at!.getTime() > SLACK_BEHIND_MS)
+    return { text: `Behind: messages deleted or edited in Slack since ${when} may still show in Loom.`, behind: true };
+  return { text: `Messages deleted or edited in Slack are reflected up to ${when}.`, behind: false };
+}
+
+/** When a rate-limited Slack source's next request goes out; "" unless that is ahead. */
+export function slackLimitLine(
+  sync: Pick<KnowledgeSourceSync, "status" | "next_due_at">,
+  now: number = Date.now(),
+): string {
+  const due = parseChTime(sync.next_due_at);
+  if (sync.status !== "rate_limited" || !due || due.getTime() <= now) return "";
+  return `Slack limited the requests; continues at ${listTimeTitle(sync.next_due_at)} (${relativeTime(sync.next_due_at)}).`;
+}
+
+/** Whether a Slack source's row shows its raw error: not the one a channel the app left
+ *  failed the turn with (`not_in_channel: #design`), which the row's channel line already
+ *  says. Any other error is shown. */
+export function slackErrorShown(
+  sync: Pick<KnowledgeSourceSync, "error">,
+  channels: readonly Pick<KnowledgeSourceChannel, "id" | "name" | "status">[],
+): boolean {
+  return !channels.some((c) => c.status === "not_in_channel" && sync.error === `not_in_channel: #${c.name || c.id}`);
+}
+
+/** Read again answered by an older build, which does not read `read_again` and refuses an
+ *  update that changes nothing else. */
+export const READ_AGAIN_NOT_APPLIED =
+  "The server that answered did not apply read_again: a Loom process runs an older build; retry once the rollout is done.";
+
 /** The answer a server that did not apply the members' statement gave: an older build
  *  names it in `ignored_args`. */
 export const MEMBERS_NOTIFIED_NOT_APPLIED =
   "The server that answered did not apply members_notified: a Loom process runs an older build; retry once the rollout is done.";
+
+/** The answer of a server that added a recording source without the links switch the form
+ *  sent on: a build a release behind names `recording_links` in `ignored_args`. */
+export const RECORDING_LINKS_NOT_APPLIED =
+  "Added without recording links: the server that answered does not support them yet. Turn them on once every replica runs this build.";
+
+/** The add form's Recording links switch: its label and its help. */
+export const RECORDING_LINKS_LABEL = "Recording links";
+export const RECORDING_LINKS_HELP =
+  "Citations carry each meeting's Zoom share link with no passcode, which agents may paste. Zoom's sharing settings decide who can open it. People outside your Zoom account may be asked for the recording's passcode. The link opens the recording at its start.";
+
+/** A Zoom transcript's row and turn list when its source's recording links are off. */
+export const RECORDING_LINKS_OFF = "No link: recording links are off for this source";
+
+/** Under a Zoom recording's link. */
+export const ZOOM_PASSCODE_LINE = "People outside the host's Zoom account may be asked for the recording's passcode.";
+
+/** The line a recording source whose credential cannot read participants shows, naming
+ *  the scope to add. */
+export function participantsUnavailableLine(scope: string): string {
+  return `Participants: unavailable. Add the scope ${scope || "meeting:read:list_past_participants:admin"} to the Zoom app and rotate the credential.`;
+}
 
 /** Under the members' checkbox, until it is ticked. */
 export const TICK_ONCE_POSTED = "Tick this box once the notice is posted in each channel.";

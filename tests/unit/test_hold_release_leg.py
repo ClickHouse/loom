@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import json
 import logging
 import random
 import subprocess
@@ -21,10 +22,10 @@ from typing import Any
 import pytest
 
 from server.core.errors import LegalHoldError, OverloadedError
-from server.knowledge.app import document_removals, hold_release, legal_holds
+from server.knowledge.app import document_removals, hold_release, legal_holds, slack_release
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import TRANSITIONS, Removal
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, source_tag
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, source_tag
 from server.knowledge.workers import source_governance
 from server.workers import pass_context
 from server.workers.registry import worker_spec
@@ -260,7 +261,7 @@ def test_the_three_causes_are_registered_after_importing_the_leg_alone() -> None
         "from server.knowledge.app import hold_release as h\n"
         "assert all(h.evaluator_for(None, c) for c in "
         "('source_retired', 'store_retired', 'copy_expired'))\n"
-        "assert h.evaluator_for(None, 'retention') is None\n"
+        "assert h.evaluator_for(None, 'optout') is None\n"
         "assert not hasattr(h, 'EVALUATORS')\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
@@ -397,7 +398,7 @@ def test_one_source_read_per_group(leg: Leg) -> None:
 def test_no_evaluator_keeps_the_records_and_logs_once(
     leg: Leg, caplog: pytest.LogCaptureFixture
 ) -> None:
-    leg.add(record("u1", "retention"), record("u2", "retention"))
+    leg.add(record("u1", "optout"), record("u2", "optout"))
     with caplog.at_level(logging.INFO, logger=hold_release.__name__):
         more, result = run_ns(leg)
     assert not more and result.kept == 2 and leg.privacy == []
@@ -447,9 +448,9 @@ def test_a_privacy_removal_with_a_live_head_goes_through_privacy_remove(
     _removing(monkeypatch)
     leg.holds[(ORG, NS)] = HeldSet({"other": (9,)}, {})
     leg.add(
-        record("u1", "retention", rule_id="r1"),
-        record("u2", "retention", rule_id="r1"),
-        record("u3", "retention", rule_id="r2"),
+        record("u1", "optout", rule_id="r1"),
+        record("u2", "optout", rule_id="r1"),
+        record("u3", "optout", rule_id="r2"),
     )
     for u in ("u1", "u2", "u3"):
         leg.head(u)
@@ -466,10 +467,44 @@ def test_a_privacy_removal_of_a_deleted_head_is_written_removed(
     leg: Leg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _removing(monkeypatch)
-    leg.add(record("u1", "retention"), record("u2", "retention"))
+    leg.add(record("u1", "optout"), record("u2", "optout"))
     leg.head("u1", superseded_at=DEFERRED_AT)
     run_ns(leg)
     assert leg.state("u1") == leg.state("u2") == "removed" and leg.privacy == []
+
+
+SLACK_URI = "slack://T0123ABCD/C0123ABCD/1764590000.000100"
+
+
+@pytest.mark.parametrize(
+    ("read_from", "state"),
+    [
+        ("2026-11-30T00:00:00+00:00", "removed"),  # still private: consent first
+        ("2026-12-01T09:00:00+00:00", "cancelled"),  # read again after it turned private
+    ],
+)
+def test_a_released_slack_channel_change_is_removed_unless_the_channel_was_read_again(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch, read_from: str, state: str
+) -> None:
+    stopped_at = "2026-12-01T06:00:00+00:00"
+    item = {"type": "channel", "id": "C0123ABCD", "read_from": read_from}
+    leg.sources["eng-slack"] = KnowledgeSource(ORG, NS, "eng-slack", "slack", "id-1", items=[item])
+    status = "channel_private" if state == "removed" else "ok"
+    entry = {"read_from": read_from, "status": status, "stopped_at": stopped_at}
+    detail = json.dumps({"slack_channels": {"C0123ABCD": entry}})
+
+    async def _states(org: str, ns: str, sources: dict[str, str]) -> dict[str, Any]:
+        return {"eng-slack": {"state_value": "", "detail": detail}}
+
+    monkeypatch.setattr(slack_release.sources_store, "read_states", _states)
+    leg.add(record(SLACK_URI, "channel_change", source="eng-slack"))
+    leg.head(SLACK_URI, "eng-slack")
+    _, result = run_ns(leg)
+    assert leg.state(SLACK_URI) == state
+    if state == "removed":
+        assert [c["uris"] for c in leg.privacy] == [[SLACK_URI]] and result.released == 1
+    else:
+        assert leg.privacy == [] and SLACK_URI in leg.heads and result.cancelled == 1
 
 
 def test_a_short_page_wraps_round_to_the_first_key(leg: Leg) -> None:
@@ -538,7 +573,7 @@ def test_a_namespace_drains_in_passes_of_a_thousand(leg: Leg) -> None:
 
 def test_records_every_evaluator_keeps_never_make_a_pass_behind(leg: Leg) -> None:
     for n in range(1000):
-        leg.add(record(f"u{n:04}", "retention"))
+        leg.add(record(f"u{n:04}", "optout"))
     r = _run_pass(leg)
     assert r.kept == 1000 and not r.behind
 
@@ -550,7 +585,7 @@ def test_with_no_stop_at_the_pass_stops_at_80_percent_of_its_deadline(
     from server.workers import registry
 
     for _org, ns in _keys(10):
-        leg.add(record(f"{ns}-u", "retention"), ns=ns)
+        leg.add(record(f"{ns}-u", "optout"), ns=ns)
     asked: list[str] = []
 
     def deadline_of(worker: str) -> float:
@@ -584,7 +619,7 @@ def test_a_random_start_reaches_the_runnable_records_behind_a_full_page(
         hold_release.secrets, "token_hex", lambda n: f"{seeded.getrandbits(8 * n):0{2 * n}x}"
     )
     for n in range(1500):
-        leg.add(record(f"kept{n:04}", "retention"))  # no evaluator: never runs
+        leg.add(record(f"kept{n:04}", "optout"))  # no evaluator: never runs
     runnable = [f"run{n}" for n in range(10)]
     for u in runnable:
         leg.add(record(u))
@@ -671,6 +706,108 @@ def test_a_failing_namespace_is_noted_and_the_others_are_released(
     assert hold_release.parse_cursor(r.cursor).since == 0
 
 
+# ---- the erasures waiting on released holds ----
+
+
+def _waits(monkeypatch: pytest.MonkeyPatch, answer: Any) -> list[str]:
+    """`hold_waits.run_released` answers `answer` (a `Released`, or an exception it
+    raises); the namespaces it ran."""
+    from server.erasure.app import hold_waits
+
+    ran: list[str] = []
+
+    async def run_released(_org: str, ns: str, *, stop_at: float | None = None) -> Any:
+        ran.append(ns)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(hold_waits, "run_released", run_released)
+    return ran
+
+
+def _walk(*, waits: bool = True) -> tuple[bool | None, hold_release.LegResult]:
+    result = hold_release.LegResult()
+    out = asyncio.run(
+        hold_release._walk_key((ORG, NS), pass_id="p_test", result=result, waits=waits)
+    )
+    return out, result
+
+
+def _released(finished: int, left: bool) -> Any:
+    from server.erasure.app.hold_waits import Released
+
+    return Released(finished=finished, left=left)
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (_released(0, False), False),
+        (_released(2, False), True),
+        # Progress with free waits left: the pass is behind, and the round stays dirty.
+        (_released(1, True), True),
+        # Free waits not run before the deadline, a runner's failure or residue left: the
+        # round stays dirty, so the namespace is walked again next round.
+        (_released(0, True), None),
+        (ConnectionError("down"), None),
+    ],
+    ids=["none", "finished", "finished-and-left", "left", "failed"],
+)
+def test_a_namespaces_waits_say_whether_it_finished(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch, answer: Any, expected: bool | None
+) -> None:
+    _noting(monkeypatch)
+    _waits(monkeypatch, answer)
+    out, result = _walk()
+    assert out is expected
+    assert result.erasures_finished == getattr(answer, "finished", 0)
+
+
+def test_failing_deferred_records_still_finish_the_waits(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noted = _noting(monkeypatch)
+    ran = _waits(monkeypatch, _released(1, False))
+    leg.add(record("u"))
+    leg.head("u")
+    leg.broken = {NS: ConnectionError("down")}
+    out, result = _walk()
+    assert ran == [NS] and result.erasures_finished == 1
+    # A wait finished: progress, so the pass is behind and the round stays dirty.
+    assert out is True and noted == ["release leg namespace"]
+
+
+def test_unread_holds_run_neither_the_records_nor_the_waits(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran = _waits(monkeypatch, _released(1, False))
+    leg.unreadable = {(ORG, NS)}
+    out, result = _walk()
+    assert out is None and ran == [] and result.held_unreadable == 1
+
+
+def test_a_release_that_finishes_part_of_its_waits_is_behind_and_keeps_the_round_dirty(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A large release finishes one slice of its waits a pass: the next pass comes at the
+    behind interval, and `since` stays until a round finds the namespace finished."""
+    from server.erasure.app import hold_waits
+
+    async def waiting_versions() -> dict[tuple[str, str], int]:
+        return {(ORG, NS): 1}
+
+    monkeypatch.setattr(hold_waits, "waiting_versions", waiting_versions)
+    _waits(monkeypatch, _released(1, True))
+    r = _run_pass(leg)
+    c = hold_release.parse_cursor(r.cursor)
+    assert r.erasures_finished == 1 and r.behind
+    assert c.since == 0 and c.round == 0  # the round closed dirty: `since` stays
+    _waits(monkeypatch, _released(0, False))
+    r = _run_pass(leg, r.cursor)
+    assert not r.behind and hold_release.parse_cursor(r.cursor).since > 0
+
+
 # ---- the cursor ----
 
 
@@ -712,7 +849,7 @@ def test_changed_keys_alone_go_fifty_then_ten() -> None:
 
 def test_a_round_over_finished_keys_moves_since(leg: Leg) -> None:
     for _org, ns in _keys(3):
-        leg.add(record(f"{ns}-u", "retention"), ns=ns)  # kept: nothing more can run
+        leg.add(record(f"{ns}-u", "optout"), ns=ns)  # kept: nothing more can run
     leg.versions = dict.fromkeys(_keys(3), 10**20)
     first = _run_pass(leg)
     c = hold_release.parse_cursor(first.cursor)
@@ -730,7 +867,7 @@ def test_an_unfinished_key_keeps_since(leg: Leg) -> None:
 def test_stop_at_resumes_after_the_last_changed_key(leg: Leg) -> None:
     keys = _keys(30)
     for _org, ns in keys:
-        leg.add(record(f"{ns}-u", "retention"), ns=ns)
+        leg.add(record(f"{ns}-u", "optout"), ns=ns)
     leg.versions = dict.fromkeys(keys, 10**20)
     calls = {"n": 0}
     real = hold_release._walk_key
@@ -764,7 +901,7 @@ def _walked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
 def _kept_in(leg: Leg, keys: Sequence[tuple[str, str]], version: int | None = None) -> None:
     """One record no evaluator runs in each key: every walk of it finishes it."""
     for org, ns in keys:
-        leg.add(record(f"{ns}-u", "retention"), org=org, ns=ns)
+        leg.add(record(f"{ns}-u", "optout"), org=org, ns=ns)
         if version is not None:
             leg.versions[(org, ns)] = version
 
@@ -872,6 +1009,17 @@ def _record(_worker: str) -> Iterator[SimpleNamespace]:
     yield SimpleNamespace(outcome={})
 
 
+def _sources_leg(
+    monkeypatch: pytest.MonkeyPatch, tally: Any, seen: list[float] | None = None
+) -> None:
+    async def run_once(*, stop_at: float) -> Any:
+        if seen is not None:
+            seen.append(stop_at)
+        return tally
+
+    monkeypatch.setattr(source_governance.source_governance, "run_once", run_once)
+
+
 def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[float] = []
 
@@ -879,6 +1027,7 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         seen.append(stop_at)
         return hold_release.LegResult(released=1000, behind=True)
 
+    _sources_leg(monkeypatch, source_governance.source_governance.Tally(removed=3), seen)
     monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
     monkeypatch.setattr(source_governance, "record_pass", _record)
     monkeypatch.setattr(source_governance.time, "monotonic", lambda: 100.0)
@@ -887,17 +1036,65 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         counts = asyncio.run(source_governance.run_pass())
     finally:
         pass_context.clear()
-    assert seen == [100.0 + 600.0 * 0.8] and counts["released"] == 1000
+    assert seen == [100.0 + 600.0 * 0.5, 100.0 + 600.0 * 0.8]  # the sources leg first
+    assert counts["released"] == 1000 and counts["removed"] == 3
     assert ctx.behind and ctx.behind_despite_failures and not ctx.idle
-    assert ctx.public_counts == {"released": 1000, "cancelled": 0, "held_unreadable": 0}
+    assert ctx.public_counts == {
+        "removed": 3,
+        "deferred": 0,
+        "candidates_cancelled": 0,
+        "sources": 0,
+        "blocked": 0,
+        "released": 1000,
+        "cancelled": 0,
+        "held_unreadable": 0,
+        "erasures_finished": 0,
+    }
     spec = worker_spec(source_governance.WORKER)
     assert next_interval_seconds(spec, ctx, partial=True) == 30
+
+
+def test_the_sources_leg_alone_marks_a_pass_behind(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult()
+
+    _sources_leg(monkeypatch, source_governance.source_governance.Tally(behind=True))
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    ctx = pass_context.begin(source_governance.WORKER)
+    try:
+        asyncio.run(source_governance.run_pass())
+    finally:
+        pass_context.clear()
+    assert ctx.behind and not ctx.idle
+
+
+def test_a_failed_sources_leg_is_noted_and_the_release_leg_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run_once(*, stop_at: float) -> Any:
+        raise OverloadedError("the active sources read failed")
+
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult(released=2)
+
+    monkeypatch.setattr(source_governance.source_governance, "run_once", run_once)
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    ctx = pass_context.begin(source_governance.WORKER)
+    try:
+        counts = asyncio.run(source_governance.run_pass())
+    finally:
+        pass_context.clear()
+    assert counts["released"] == 2 and counts["removed"] == 0
+    assert ctx.count == 1 and ctx.failures[0][:2] == ("source governance", "OverloadedError")
 
 
 def test_a_pass_that_did_nothing_is_idle(monkeypatch: pytest.MonkeyPatch) -> None:
     async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
         return hold_release.LegResult()
 
+    _sources_leg(monkeypatch, source_governance.source_governance.Tally())
     monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
     monkeypatch.setattr(source_governance, "record_pass", _record)
     ctx = pass_context.begin(source_governance.WORKER)

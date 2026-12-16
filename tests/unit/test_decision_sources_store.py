@@ -247,12 +247,12 @@ async def test_drop_edges_deletes_only_live_edges_by_key_and_version() -> None:
         _edge(uri=f"{state}.md", state=state, version=v)
         for v, state in enumerate(("live", "refused", "kept", "retired"), start=5)
     ]
-    await store.drop_edges("o", edges, ch=ch)
+    assert await store.drop_edges("o", edges, ch=ch) == edges[:1]
     (delete,) = ch.statements()
     assert delete.params["keys"] == [store.edge_key(edges[0])] and delete.params["vers"] == [5]
     assert "state" not in delete.sql.split("WHERE", 1)[1]
     ch = RecordingCH()
-    await store.drop_edges("o", edges[1:], ch=ch)
+    assert await store.drop_edges("o", edges[1:], ch=ch) == []
     assert ch.calls == []
 
 
@@ -260,7 +260,7 @@ async def test_a_live_edge_read_with_its_erasure_stamp_is_not_dropped() -> None:
     """Fails when a row's delete drops a live edge an erasure stamped: the stamp is the
     mark the cascade purges the key's versions by."""
     ch = RecordingCH()
-    await store.drop_edges("o", [_edge(cause="erasure", quotes=())], ch=ch)
+    assert await store.drop_edges("o", [_edge(cause="erasure", quotes=())], ch=ch) == []
     assert ch.calls == []
 
 
@@ -283,6 +283,41 @@ async def test_unbacked_keys_of_one_document_anti_join_its_address_alone() -> No
     assert "doc_namespace = {dns:String} AND source_uri = {uri:String}" in edges
     assert read.params["cited"] == "knowledge:docs/a.md#"
     assert (read.params["dns"], read.params["uri"]) == ("docs", "a.md")
+
+
+async def test_unbacked_keys_of_a_pr_match_its_citation_exactly() -> None:
+    """Fails when the PR backfill reads rows by prefix: `pr:a/b#7` would also name the rows
+    of `pr:a/b#70`."""
+    uri = "pr:github.com/a/b#7"
+    ch = RecordingCH().on("FROM loom.memory FINAL", [{"memory_key": "k"}])
+    assert await store.unbacked_keys("o", "trunk", 100, doc=("trunk", uri), exact=True, ch=ch) == [
+        "k"
+    ]
+    (read,) = ch.statements()
+    assert "source_resource_id = {cited:String}" in read.sql and "startsWith" not in read.sql
+    assert read.params["cited"] == uri
+    assert (read.params["dns"], read.params["uri"]) == ("trunk", uri)
+
+
+async def test_last_versions_reads_each_keys_newest_row_tombstone_and_trace() -> None:
+    ch = RecordingCH().on(
+        "FROM loom.memory_versions",
+        [{"memory_key": "k", "memory_id": "m1", "gone": 1, "trace": "decision_cascade:moved"}],
+    )
+    assert await store.last_versions("o", "ns", ["k", "k"], ch=ch) == {
+        "k": store.LastVersion("m1", True, "decision_cascade:moved")
+    }
+    (read,) = ch.statements()
+    assert "argMax(memory_id, version)" in read.sql and "FINAL" not in read.sql
+    assert "argMax(source_trace, version)" in read.sql
+    assert "agent = 'loom-decisions'" in read.sql and read.params["keys"] == ["k"]
+    many = [f"{LONG}{i}" for i in range(1000)]
+    ch = RecordingCH().on("FROM loom.memory_versions", [])
+    assert await store.last_versions("o", "ns", many, ch=ch) == {}
+    _bound_fits(ch)
+    assert len(ch.statements()) > 1
+    ch = RecordingCH()
+    assert await store.last_versions("o", "ns", [], ch=ch) == {} and ch.calls == []
 
 
 async def test_write_edges_lands_at_the_version_given() -> None:

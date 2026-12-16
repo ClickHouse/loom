@@ -23,6 +23,7 @@ from server.core.ch import class_timeout_s, own_write_reads, sequential_reads, s
 from server.core.ch_errors import error_code
 from server.core.ch_params import chunks, chunks_multi, fits, rendered_width
 from server.core.datetimes import naive_utc_now
+from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.preflight import ACCESS_DENIED, lacks
 from server.core.vectors.index.state import fill_wait_sql
@@ -31,8 +32,10 @@ from server.erasure.domain.step_claims import StepClaimBusy, step_holder
 from server.erasure.store.ledger import open_user_erasures
 from server.erasure.store.mutations import (
     count_then_mutate,
+    current_doc_filter,
     current_saga,
     delete_scoped,
+    doc_filter_sql,
     namespaces_of,
     ns_list_predicate,
     run_lightweight_delete,
@@ -41,6 +44,7 @@ from server.erasure.store.mutations import (
 from server.erasure.store.predicates import (
     CHUNK_KEYS_IN,
     CONSOLIDATED_IN,
+    JOB_PERSON,
     NS_EQ,
     NS_IN,
     ORG_NS,
@@ -48,6 +52,9 @@ from server.erasure.store.predicates import (
     PARENT_KEYS_IN,
     PROMOTED_FROM_USER,
     SHARED_VERSION_BEFORE,
+    SUGGESTION_ERASED,
+    SUGGESTION_FPS,
+    SUGGESTION_PERSON,
     SUMMARY_CHUNKS_IN,
     UID,
     USER_SUMMARY_IDS,
@@ -66,6 +73,8 @@ from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWE
 from server.memory.domain import spelling_rollup_sql
 from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY
 from server.memory.domain.entity_identity import PERSON_KINDS
+from server.memory.domain.link_suggestions import JOBS_TABLE, REJECTIONS_TABLE
+from server.memory.domain.link_suggestions import TABLE as SUGGESTIONS_TABLE
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -810,9 +819,10 @@ async def delete_namespace_chunk_terms(
         params={"ns": namespace},
         ch=ch,
     )
+    held, held_params = doc_filter_sql("loom.chunk_terms")
     left = await _term_rows_left(
-        f"org = {{org:String}} AND {NS_IN} AND {TERM_ROWS}",
-        {"org": org, "ns": namespaces_of(namespace)},
+        f"org = {{org:String}} AND {NS_IN} AND {TERM_ROWS}{held}",
+        {"org": org, "ns": namespaces_of(namespace), **held_params},
         ch=ch,
     )
     if left:
@@ -827,14 +837,18 @@ async def delete_namespace_chunk_terms(
     return term_rows + every, True
 
 
-# A user's chunk rows after the key bound as `after_*`, in key order: a chunk row alone
-# carries the writer, and names the chunk whose term rows leave with it.
-_USER_CHUNK_ROWS = (
-    "SELECT namespace, version_id, chunk_idx FROM loom.chunk_terms"
-    f" WHERE {ORG_UID} AND {CHUNK_ROWS} AND (namespace, version_id, chunk_idx)"
-    " > ({after_ns:String}, {after_id:UInt64}, {after_idx:UInt32})"
-    " ORDER BY namespace, version_id, chunk_idx LIMIT {page:UInt32}"
-)
+def _user_chunk_rows(kept: str = "") -> str:
+    """A user's chunk rows after the key bound as `after_*`, in key order, less those
+    `kept` (a legal-hold filter's fragment) leaves out: a chunk row alone carries the
+    writer, and names the chunk whose term rows leave with it."""
+    return (
+        "SELECT namespace, version_id, chunk_idx FROM loom.chunk_terms"
+        f" WHERE {ORG_UID} AND {CHUNK_ROWS} AND (namespace, version_id, chunk_idx)"
+        f" > ({{after_ns:String}}, {{after_id:UInt64}}, {{after_idx:UInt32}}){kept}"
+        " ORDER BY namespace, version_id, chunk_idx LIMIT {page:UInt32}"
+    )
+
+
 _CHUNKS_IN = "(version_id, chunk_idx) IN {pairs:Array(Tuple(UInt64, UInt32))}"
 # The most chunks one delete names; `ch_params.chunks` cuts a list to what one bound
 # parameter carries, which is fewer.
@@ -855,11 +869,13 @@ async def delete_chunk_terms_by_user(
     between the two deletes, or whose term rows stayed, finds the chunk rows again.
     Returns the chunks whose postings were deleted."""
     ch = ch or _default_client()
+    # A held document's versions are never read, so none of their rows is deleted.
+    kept, kept_params = doc_filter_sql("loom.chunk_terms")
     after: tuple[Any, Any, Any] = ("", 0, 0)
     total = 0
     while True:
         page = await ch.query_all(
-            _USER_CHUNK_ROWS,
+            _user_chunk_rows(kept),
             params={
                 "org": org,
                 "uid": user_id,
@@ -867,19 +883,23 @@ async def delete_chunk_terms_by_user(
                 "after_id": after[1],
                 "after_idx": after[2],
                 "page": _CHUNK_TERMS_PAGE,
+                **kept_params,
             },
         )
         for namespace, held in groupby(page, key=lambda r: r["namespace"]):
             for pairs in chunks([(r["version_id"], r["chunk_idx"]) for r in held]):
-                params = {"org": org, "ns": namespace, "pairs": pairs}
-                term_rows = f"{ORG_NS} AND {TERM_ROWS} AND {_CHUNKS_IN}"
+                params = {"org": org, "ns": namespace, "pairs": pairs, **kept_params}
+                term_rows = f"{ORG_NS} AND {TERM_ROWS} AND {_CHUNKS_IN}{kept}"
                 await run_lightweight_delete(
                     "loom.chunk_terms", where=term_rows, params=params, ch=ch
                 )
                 if await _term_rows_left(term_rows, params, ch=ch):
                     continue
                 await run_lightweight_delete(
-                    "loom.chunk_terms", where=f"{ORG_NS} AND {_CHUNKS_IN}", params=params, ch=ch
+                    "loom.chunk_terms",
+                    where=f"{ORG_NS} AND {_CHUNKS_IN}{kept}",
+                    params=params,
+                    ch=ch,
                 )
                 total += len(pairs)
         if len(page) < _CHUNK_TERMS_PAGE:
@@ -1233,6 +1253,106 @@ async def delete_raw_evidence_by_session(
     return total
 
 
+# Link and kind suggestions: jobs and rejections go by predicate, suggestions by fingerprint
+# (`_delete_suggestion_versions`).
+async def delete_link_suggestions_by_user(
+    org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Hard-delete the jobs of the user's captures, the suggestions naming a row of the user
+    at either end or that the user decided or captured, and the rejections naming a row of
+    the user. Returns rows deleted."""
+    return await _delete_link_suggestions(
+        org,
+        {"uid": user_id, "spellings": list(spellings)},
+        jobs=JOB_PERSON,
+        suggestions=SUGGESTION_ERASED,
+        rejections=SUGGESTION_PERSON,
+        ch=ch,
+    )
+
+
+async def delete_link_suggestions_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Hard-delete a namespace's suggestion jobs, suggestions and rejections. `namespace` is
+    in each sort key, so the predicate reaches every version. Returns rows deleted."""
+    total = 0
+    for table in (JOBS_TABLE, SUGGESTIONS_TABLE, REJECTIONS_TABLE):
+        total += await delete_scoped(
+            table, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+        )
+    return total
+
+
+async def delete_link_suggestions_by_session(
+    org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """Hard-delete one session's suggestion jobs and rejections, and every version of each
+    suggestion one of whose versions names the session. Returns rows deleted."""
+    match = session_pred("session_id")
+    return await _delete_link_suggestions(
+        org,
+        {"ns": namespace, "sid": session_id},
+        jobs=match,
+        suggestions=match,
+        rejections=match,
+        ch=ch,
+    )
+
+
+async def _delete_link_suggestions(
+    org: str,
+    params: dict[str, Any],
+    *,
+    jobs: str,
+    suggestions: str,
+    rejections: str,
+    ch: _CHClient | None,
+) -> int:
+    """The jobs and rejections each predicate matches, and every version of each suggestion
+    one of whose versions `suggestions` matches."""
+    n = await delete_scoped(JOBS_TABLE, org=org, scope_where=jobs, params=params, ch=ch)
+    n += await _delete_suggestion_versions(org, suggestions, params, ch=ch)
+    return n + await delete_scoped(
+        REJECTIONS_TABLE, org=org, scope_where=rejections, params=params, ch=ch
+    )
+
+
+async def _delete_suggestion_versions(
+    org: str, match: str, params: dict[str, Any], *, ch: _CHClient | None
+) -> int:
+    """Every version of each suggestion that has a version matching `match`. A version names
+    only the people and session of its own write: `decided_by` is set on the decided version
+    alone, a refresh keeps only the newest owners, and a refresh may bind ends of another
+    user or session. Deleting only the matching versions would let FINAL serve an older
+    pending version again, its reason and quote included; and a FINAL count sees 0 when
+    only an older version matches, while the census counts every version. So the
+    suggestions are read first, without FINAL, and deleted by fingerprint, as
+    `delete_corrections_by_user` deletes by id."""
+    client = ch or _default_client()
+    with sequential_reads():
+        found = await client.query_all(
+            f"SELECT DISTINCT namespace, fingerprint FROM {SUGGESTIONS_TABLE}"
+            f" WHERE org = {{org:String}} AND {match}",
+            params={**params, "org": org},
+        )
+        # Sorted: the mutation's tag hashes the values bound, so a rerun over the same
+        # suggestions matches its own pending mutation. A FixedString is read as bytes,
+        # whose str() would bind its repr.
+        pairs = sorted((str(r["namespace"]), hash_text(r["fingerprint"])) for r in found)
+        n = 0
+        for chunk in chunks(pairs):
+            # The pairs are bound: a mutation takes no subquery.
+            n += await delete_scoped(
+                SUGGESTIONS_TABLE,
+                org=org,
+                scope_where=SUGGESTION_FPS,
+                params={"pairs": chunk},
+                ch=ch,
+            )
+    return n
+
+
 async def delete_memory_chunks_by_user(
     org: str,
     user_id: str,
@@ -1559,8 +1679,9 @@ async def supersede_replaced_by_user(
     """Supersede another writer's versions that one of the user's replaced, so none reads
     as live again once the user's rows are deleted. With `stamped_before`, only where the
     user's version was superseded by then (`stamped.delete_stamped`)."""
-    newest = _USERS_DOCUMENTS
-    params: dict[str, Any] = {"org": org, "uid": user_id}
+    held, held_params = doc_filter_sql("loom.documents")
+    newest = _USERS_DOCUMENTS + held  # a held document's hash is never bound
+    params: dict[str, Any] = {"org": org, "uid": user_id, **held_params}
     if stamped_before is not None:
         newest += " AND superseded_at <= {cut:DateTime}"
         params["cut"] = stamped_before
@@ -1626,6 +1747,16 @@ _USERS_OWN_ORIGINALS = (
     " WHERE org = {org:String} AND user_id != {uid:String}"
     " AND state IN ('pending', 'processing'))"
 )
+
+
+def _users_own_originals() -> tuple[str, dict[str, Any]]:
+    """`_USERS_OWN_ORIGINALS` with the legal-hold filter of the block on its outer
+    WHERE, whose `sha` is the union's alias: the originals a hold keeps are never read,
+    so neither their objects nor their catalog rows are deleted."""
+    held, params = doc_filter_sql("loom.document_blobs", sha="sha")
+    return _USERS_OWN_ORIGINALS + held, params
+
+
 # The catalog rows of those originals, by the pairs bound: reading the subquery
 # again could name rows whose objects the step did not delete.
 _USERS_OWN_BLOBS = (
@@ -1905,10 +2036,11 @@ async def _still_own(
     parked) may name one; it is read before ClickHouse, so a row it publishes in
     between is read there."""
     owed = await _others_owed_originals(org, user_id, pairs)
+    sql, held_params = _users_own_originals()
     rows = await ch.query_all(
-        f"SELECT namespace, sha FROM ({_USERS_OWN_ORIGINALS})"
+        f"SELECT namespace, sha FROM ({sql})"
         " WHERE (namespace, sha) IN {pairs:Array(Tuple(String, String))}",
-        params={"org": org, "uid": user_id, "pairs": pairs},
+        params={"org": org, "uid": user_id, "pairs": pairs, **held_params},
     )
     return sorted(pair for r in rows if (pair := (str(r["namespace"]), str(r["sha"]))) not in owed)
 
@@ -1947,7 +2079,8 @@ async def _erase_user_originals_by_batch(org: str, user_id: str, ch: _CHClient) 
     With a bucket, its objects go before and after its rows, but for the writes other
     users' upload records locate, which keep their objects and rows; a row left naming
     a deleted object goes last."""
-    rows = await ch.query_all(_USERS_OWN_ORIGINALS, params={"org": org, "uid": user_id})
+    sql, held_params = _users_own_originals()
+    rows = await ch.query_all(sql, params={"org": org, "uid": user_id, **held_params})
     pairs = sorted((str(r["namespace"]), str(r["sha"])) for r in rows)
     n = 0
     # As many originals per statement as one bound parameter carries.
@@ -1990,10 +2123,17 @@ async def delete_document_blobs_by_namespace(
         bucket = await _erasure_bucket(scope, {"org": org, "ns": names}, ch)
     if bucket:
         own = set(names)
+        f = current_doc_filter()
+
+        def _kept(key: str) -> bool:
+            s = object_store.scope_of(key)
+            return f is not None and s is not None and f.keeps_object(s[1], s[2])
+
+        def _owned(key: str) -> bool:
+            return object_store.in_namespaces(key, org, own) and not _kept(key)
+
         await object_store.delete_under(
-            bucket,
-            [object_store.namespace_prefix(org, n) for n in names],
-            owned=lambda key: object_store.in_namespaces(key, org, own),
+            bucket, [object_store.namespace_prefix(org, n) for n in names], owned=_owned
         )
     return await delete_scoped(
         "loom.document_blobs", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
@@ -2064,12 +2204,16 @@ _KEEP_OTHERS_CANCELS = (
 
 async def delete_ingestions_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
     ch = ch or _default_client()
+    f = current_doc_filter()
     # Sequential: a replica behind the cancel or the job would copy nothing, and the
-    # delete below still takes the cancel.
-    with sequential_reads():
-        await ch.execute(
-            _KEEP_OTHERS_CANCELS, params={"org": org, "uid": user_id, "open": list(OPEN_STATES)}
-        )
+    # delete below still takes the cancel. A release runner or an erasable page deletes
+    # no cancel (the pending tables take ` AND 0` under its filter), so it copies none.
+    if f is None or f.mode != "include":
+        with sequential_reads():
+            await ch.execute(
+                _KEEP_OTHERS_CANCELS,
+                params={"org": org, "uid": user_id, "open": list(OPEN_STATES)},
+            )
     n = 0
     for table in _INGESTION_TABLES:
         n += await count_then_mutate(

@@ -18,8 +18,8 @@ grammar lanes get for free:
     when ambiguous or unknown.
 
 Outside the extractor stamp with the lane modules: neither `chunker.py` nor
-`edges_treesitter.py` changes for a new lane. That is why the Ruby, C#, Kotlin, Swift and
-PHP lanes, which have a grammar, take their chunks and edges from here too.
+`edges_treesitter.py` changes for a new lane. That is why the Ruby, C#, Kotlin, Swift, PHP
+and Scala lanes, which have a grammar, take their chunks and edges from here too.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ import heapq
 import importlib
 import io
 from bisect import bisect_left, bisect_right
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -162,7 +162,7 @@ def lane_leader(comment_leaders: Sequence[str]) -> str:
 
 # The lanes cut on their symbol spans and bound by their reference sites, by their module
 # under `server.code.domain.extract`: those without a grammar, and the grammar lanes that
-# stay out of the stamped chunker and edge walker (Ruby, C#, Kotlin, Swift, PHP)
+# stay out of the stamped chunker and edge walker (Ruby, C#, Kotlin, Swift, PHP, Scala)
 _LANE_MODULES: dict[str, str] = {
     "csharp": "lang_csharp",
     "gotemplate": "lang_gotemplate",
@@ -175,6 +175,7 @@ _LANE_MODULES: dict[str, str] = {
     "php": "lang_php",
     "proto": "lang_proto",
     "ruby": "lang_ruby",
+    "scala": "lang_scala",
     "swift": "lang_swift",
     "thrift": "lang_thrift",
 }
@@ -577,11 +578,22 @@ def bind_lane_sites(
     lane: Any,
     sites: Sequence[Site | OwnedSite],
     name_table: dict[str, list[tuple[str, str, str]]],
+    present: Collection[str] = frozenset(),
 ) -> list[Edge]:
     """`bind_sites` under the lane module's `SITE_RULES`, with the file's own unit for the
     sites outside every definition when the lane sets `TOP_LEVEL_UNIT`: what the ingest and
-    the lanes corpus both bind, so the two never drift."""
+    the lanes corpus both bind, so the two never drift. A lane with `type_origins` (F1)
+    keeps the repository candidates of the names its `TYPE_SITE_KINDS` sites read to the
+    files those names can come from, given the live path set `present`; a type the file
+    declares binds on the same-file rung before the table is read."""
     top = lane_file_unit(pf) if getattr(lane, "TOP_LEVEL_UNIT", False) else None
+    typed = {s[1] for s in sites if s[2] in getattr(lane, "TYPE_SITE_KINDS", ())}
+    if typed and hasattr(lane, "type_origins"):
+        origins = lane.type_origins(pf, sites, name_table, present)
+        name_table = {
+            **name_table,
+            **{n: origins.candidates(n, name_table.get(n, [])) for n in typed},
+        }
     return bind_sites(pf, sites, name_table, lane.SITE_RULES, top_level=top)
 
 

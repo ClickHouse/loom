@@ -422,6 +422,11 @@ settings:
   # File and module summary cards. [restart]
   # code_summary_model: ""
 
+  # code.draft_doc's Purpose paragraph, when no docstring or README states it. "" = the
+  # deployment's llm_model; with the fake provider or a provider without its key, no
+  # model writes a purpose and the document says it is not stated in the code. [restart]
+  # code_draft_doc_model: ""
+
   # --- tracker ---
 
   # tracker.duplicate_check's rerank call. [restart]
@@ -980,11 +985,15 @@ settings:
 
   # Seconds between each process's reads of the per-org grant watermark
   # (loom.acl_versions): a revoke on one replica is enforced on every other within about
-  # this long. [restart]
+  # this long. Under Postgres a change is heard at once on each web process's listen
+  # session, which sends a ping after this long without a notice, and a process with no
+  # verified session reads loom.cache_generations this often instead. [restart]
   # acl_watermark_poll_seconds: 1.0
 
-  # Oldest grant watermark a process still trusts, seconds. Past it (polls keep failing)
-  # cached grants are not served and every request reads its own. [restart]
+  # Oldest grant watermark a process still trusts, seconds. Past it (polls keep failing;
+  # under Postgres, nothing heard on the listen session or read by its poll) cached
+  # grants are not served and every request reads its own. Also the longest pause before
+  # a lost listen session is opened again. [restart]
   # acl_watermark_max_stale_seconds: 10.0
 
   # Sign-ins, sign-ups and workload-token exchanges one process counts at once (each
@@ -1927,14 +1936,54 @@ settings:
   # [restart]
   # code_scip_go_private: ""
 
+  # JVM compiler-tier deltas: the repository's Maven build as one repository job
+  # (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for
+  # Scala), for an entry whose scip_producer is "jvm" (explicit, or inferred from a root
+  # pom.xml). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and
+  # scip-java (scripts/install-jvm-toolchain.sh; in the image). [restart]
+  # code_scip_jvm_delta_enabled: false
+
+  # Seconds between JVM delta passes. [restart]
+  # code_scip_jvm_delta_interval_seconds: 900
+
+  # The scip-java launcher: a name looked up in code_scip_jvm_bin_dir, then on PATH; or
+  # a path. [restart]
+  # code_scip_java_path: "scip-java"
+
+  # Directory holding java, javac, mvn and scip-java, searched before PATH; empty = PATH
+  # only. [restart]
+  # code_scip_jvm_bin_dir: ""
+
+  # Seconds the JVM delta harness may run before it is killed; also the pass deadline.
+  # [restart]
+  # code_scip_jvm_delta_timeout_seconds: 7200
+
+  # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and
+  # scip-java's. Capped at three quarters of code_sandbox_memory_mb, which bounds each
+  # process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config
+  # sets. [restart]
+  # code_scip_jvm_heap_mb: 4096
+
+  # Root of the JVM tier's directories: one per entry beneath it
+  # (<root>/<org>/<namespace>), marked as the tier's and never shared between
+  # repositories. What a pass downloads and writes there is removed after the pass. Give
+  # it its own directory, not one that holds HOME, the Loom install or Loom's data, nor
+  # one that is, holds or sits in code_scip_go_modcache. [restart]
+  # code_scip_jvm_cache: "var/jvmcache"
+
   # --- PR history ---
 
-  # Merged-PR history sync (GitHub REST, or the REST API of a Forgejo host;
-  # cursor-resumable). [restart]
+  # Merged-PR history sync (GitHub REST, the REST API of a Forgejo host, or for an entry
+  # with `forge: git` the mirror's first-parent history; cursor-resumable). [restart]
   # code_pr_history_enabled: false
 
   # Seconds between PR-history sync passes. [restart]
   # code_pr_history_interval_seconds: 900
+
+  # Characters of a merged PR's title and description, stripped of the Loom block, HTML
+  # comments, checkbox lines and CI blocks, below which read-back calls no model.
+  # [restart]
+  # code_pr_decisions_min_chars: 280
 
   # --- the set-wide backport report ---
 
@@ -2929,7 +2978,8 @@ settings:
   # empty mentor.brief). [live]
   # mentor_ttl_seconds: 3600
 
-  # At most this many hints per session, each code once. [live]
+  # At most this many hints per session, each code once, counted in each namespace the
+  # session calls and for each user it names there. [live]
   # mentor_max_hints_per_session: 6
 
   # ===== Erasure: saga recovery, reclaim, purge and the external backends it cascades to =====
@@ -4455,18 +4505,20 @@ settings:
   # search_scope_ceiling_rows: 1000000
 
   # Seconds each process keeps a namespace's vector row count for the
-  # `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound before
-  # counting again. [live]
+  # `namespace_scan_ceiling_rows` flag, the `search_scope_ceiling_rows` bound and the
+  # `memory_search_bm25_codes_min_rows` read before counting again. [live]
   # namespace_scan_size_ttl_s: 300
 
   # Namespaces whose vector row count each process keeps for the
-  # `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound; past
-  # it the count read least recently goes. [live]
+  # `namespace_scan_ceiling_rows` flag, the `search_scope_ceiling_rows` bound and the
+  # `memory_search_bm25_codes_min_rows` read; past it the count read least recently
+  # goes. [live]
   # namespace_scan_size_max_namespaces: 4096
 
-  # Vector row counts for the `namespace_scan_ceiling_rows` flag and the
-  # `search_scope_ceiling_rows` bound running at once per process; a write or search
-  # that finds this many skips its refresh. [live]
+  # Vector row counts for the `namespace_scan_ceiling_rows` flag, the
+  # `search_scope_ceiling_rows` bound and the `memory_search_bm25_codes_min_rows` read
+  # running at once per process; a write or search that finds this many skips its
+  # refresh. [live]
   # namespace_scan_size_max_counts: 8
 
   # Label-propagation communities over the entity co-occurrence graph, per namespace,
@@ -4682,7 +4734,8 @@ settings:
   # --- decision extraction (loom decisions extract) ---
 
   # Decisions already recorded from a document that a re-run lists and judges against
-  # the text; one past this many is never flagged or retired. 0 = none. [live]
+  # the text (one past this many is never flagged or retired), and the decisions a
+  # person deleted that it lists. 0 = none. [live]
   # memory_decision_extract_known_max: 30
 
   # Characters one extraction read takes: a shorter document is read whole, a longer one
@@ -5551,6 +5604,11 @@ settings:
   # Over-fetch of the codes pass on the main leg; x1 is too low (it changes the top-10
   # on a quarter of queries). [live]
   # memory_search_fact_codes_fetch_multiplier: 3.0
+
+  # Vector rows a namespace holds past which a bm25_hybrid search that reads it whole
+  # takes its fact rows codes first, where that table's fact reads are codes first; 0 =
+  # off. [live]
+  # memory_search_bm25_codes_min_rows: 1000000
 
   # `max_threads` of the main fact statement and, under the Postgres authority, of every
   # statement under a scan slot. 0 = no pin (threads follow the marks); unpinned costs
@@ -6640,9 +6698,14 @@ settings:
   # pg_delivery_idle_interval_seconds: 10
 
   # Deliveries one publication lane pass claims (a tenth in outage mode), the audit rows
-  # one delivery pass publishes, the rows one retention sweep batch deletes, and the
-  # revisions one payload clearing batch checks. [restart]
+  # one delivery pass publishes, the jobs of each publish kind one round of its publish
+  # loop claims, the rows one retention sweep batch deletes, and the revisions one
+  # payload clearing batch checks. [restart]
   # pg_delivery_batch_rows: 500
+
+  # Rows of a projection that one insert of the delivery worker's publish loop sends at
+  # most; a round's rows go in as few inserts as it allows. [live]
+  # pg_publish_insert_rows: 20000
 
   # Seconds between a retention sweep's walks from the head of its index, which find the
   # rows left below its cursor (one a concurrent sweep skipped, a job saved with an
@@ -6677,7 +6740,8 @@ settings:
   # the outbox (a row an erasure moved there, or one a claim deferred because the holder
   # it replaced may still insert it) is parked the same way (`postgres.parked_audits`),
   # and so is a knowledge document's row (`postgres.parked_knowledge_deliveries`). An
-  # unavailable ClickHouse counts no attempt. [restart]
+  # unavailable ClickHouse counts no attempt. Publish jobs have no attempts cap and are
+  # never parked. [restart]
   # pg_delivery_max_attempts: 10
 
   # Hours an erased memory's id, or an erased knowledge document's `doc_id`, is kept as

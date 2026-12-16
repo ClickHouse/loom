@@ -12,6 +12,7 @@ from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
+from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.code_link_reads import guidance_code_states, unlinked
 from server.memory.app.decision_trust import (
@@ -238,11 +239,11 @@ async def _no_marks() -> dict[int, Mark]:
 
 
 def attach_stage(hit: _MemorySearchHit, row: dict[str, Any]) -> None:
-    """Set the hit's `said_by`, `stage` and scope (`fact_scope`, `fact_branch`, and the
-    tags they were read from, `_scope_tags`) from the head read (`row`), or, when no head
-    was read, from the tags the hit's leg read, and the head's writer (`_row_actor`).
-    Without a head the pin and the attestation are unknown, so an attested or pinned
-    assistant-only row reads undecided for that read."""
+    """Set the hit's `said_by`, `stage`, `kind_state` and scope (`fact_scope`,
+    `fact_branch`, and the tags they were read from, `_scope_tags`) from the head read
+    (`row`), or, when no head was read, from the tags the hit's leg read, and the head's
+    writer (`_row_actor`). Without a head the pin and the attestation are unknown, so an
+    attested or pinned assistant-only row reads undecided for that read."""
     if "actor" in row:
         hit._row_actor = str(row["actor"] or "")
     tags = row["tags"] if "tags" in row else hit._row_tags
@@ -250,6 +251,7 @@ def attach_stage(hit: _MemorySearchHit, row: dict[str, Any]) -> None:
         return
     hit.said_by = memory_stage.said_by_of(tags)
     hit.stage = memory_stage.row_stage(row | {"tags": tags, "memory_type": hit.memory_type})
+    hit.kind_state = kind_state(hit.memory_type, tags)
     hit._scope_tags = tuple(tags)
     hit.fact_scope, hit.fact_branch = fact_scope.wire_of(tags)
 

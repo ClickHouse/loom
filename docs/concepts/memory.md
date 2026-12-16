@@ -227,6 +227,12 @@ stored and found (`server/memory/domain/memory_types.py`):
 
 - **Reflections are hidden** from unfiltered search and `memory.ask`: a lesson about a
   process is not a claim about the world.
+- **Development knowledge.** A `requirement`, `hypothesis` or `experiment` row, and a
+  `decision` while it is set aside, is served with `kind_state` on `memory.get`,
+  `memory.get_by_id`, `memory.list`, `memory.search`, `memory.for_file`, `memory.stack`,
+  `context.pack` and `namespace.worklist`: its kind, its status (a hypothesis `open`,
+  `supported` or `refuted`, an experiment `planned` or `done`) and, while it is set aside,
+  the reason. A decision's stage stays in `stage`.
 - **A `procedural` write** whose value is not a procedure body (a non-empty `situation`
   and at least two `steps`) is stored as `semantic`, tagged `retyped_from:procedural`,
   and the response says so in `retyped_from`.
@@ -371,6 +377,11 @@ Every arrow is a new version; the old one stays in `loom.memory_versions`.
   case they were written in: `memory.list` and `knowledge.list` match them in any case,
   and every other tag filter, `memory.search` and `memory.apply` included, matches them
   exactly.
+- Tags under `kind-status:`, `kind-status-by:`, `kind-status-on:`, `set-aside:`,
+  `set-aside-on:` and `set-aside-note:` hold a development-knowledge row's state (see
+  [memory types](#memory-types)) and only the server writes them: every write keeps the
+  stored row's tags under those prefixes, and a caller's tag under one, in any case, is
+  dropped. `memory.move` carries the row's own to its new key.
 - A `kind:<name>` tag names the row's kind. `memory.search` can serve the named kinds
   first (`kinds_first`) and a `kind:summary` row by its head (`short_summaries`); see
   [kinds](../features/memory/search-and-ask.md#kinds).
@@ -1132,11 +1143,13 @@ A note is settled per edge or per row:
 
 - **Per edge.** Re-affirming the edge (`memory.link` with `reaffirm: true`, the entry's
   `keep_call`) says the resting memory still holds after the change. It reaches every row
-  at the resting key, other writers' rows included, and keeps the edge's declaring author.
+  at the resting key, other writers' rows included, and keeps the edge's declaring author
+  and the time it was first declared (`declared_at`).
   When the upstream was replaced at another key, adding `successor_key` moves the edge to
   the row that replaced it, so its next change is watched; while another writer's row at
   the old key is live, the old edge stays too (`kept_old_edge`). Re-linking the edge, or
-  removing it (`tombstone: true`), settles it as well.
+  removing it (`tombstone: true`), settles it as well; a re-link of a live edge keeps its
+  `declared_at`, as `decision.record` does when it writes a `depends_on` edge again.
 - **Per row.** Revising the resting row or verifying it (`memory.verify`) settles every
   note on that row and moves no edge, so an edge whose upstream was replaced at another key
   is re-pointed first. A change in whitespace only settles nothing.
@@ -1148,7 +1161,7 @@ A read in the next few seconds may still show the note while replicas catch up:
 where one did), and `upstream_unknown` (`memory.link`) or `depends_on_unknown`
 (`decision.record`) when no memory was ever written at the key, which is likely a typo. A
 `memory.move` without a new value carries the edges out of the old key to the new one with
-their write times, so it neither raises nor settles a note.
+their write and declaration times, so it neither raises nor settles a note.
 
 An agent that reads a note reads the upstream first and asks the user before keeping or
 changing the resting memory; it settles the edge with the entry's `keep_call` only when the

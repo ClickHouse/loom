@@ -22,6 +22,11 @@ _CODE = "derived from the code index, whose content tables the census reads (cod
 _TRACKER = "a public tracker record or its rollup; no private content"
 _CONFIG = "shapes or refuses writes; holds no content and names no outside target"
 _TRANSIENT = "a short-lived claim or projection in Keeper"
+_SOURCE_CONTROLS = (
+    "a source's retention controls, changes or kept items: settings, ids and counts, no "
+    "content; a row counts only for the source id it was written for, which a later "
+    "owner's source does not carry, and the namespace erasure deletes them"
+)
 
 EXEMPT: dict[str, str] = {
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
@@ -34,9 +39,17 @@ EXEMPT: dict[str, str] = {
         "removal records: an address, its hash and a cause, no content; a record acts only "
         "on the doc_ids it removed, and a later owner's documents carry new ones"
     ),
+    "loom.knowledge_source_controls": _SOURCE_CONTROLS,
+    "loom.knowledge_source_changes": _SOURCE_CONTROLS,
+    "loom.knowledge_source_kept_items": _SOURCE_CONTROLS,
     "loom.legal_holds": (
-        "a matter and its targets, no document text; the namespace erasure scrubs a "
-        "released hold to its number, and this build places no hold, so none is active"
+        "a matter and its targets, no document text; a namespace with an active hold is "
+        "never removed, and the namespace erasure scrubs a released hold to its number"
+    ),
+    "loom.erasure_hold_waits": (
+        "addresses an erasure waits on, no content; each row finishes when the release runs "
+        "the erasure's remaining steps, and a waiting row's document is a live row of the "
+        "name, which the check reads"
     ),
     # derived
     "loom.chunk_supersessions": _DERIVED,
@@ -72,6 +85,10 @@ EXEMPT: dict[str, str] = {
         "is that namespace's, naming only an address here"
     ),
     "loom.document_link_targets": "the reverse index of loom.document_links, filled by its view",
+    "loom.decision_sources": (
+        "an edge belongs to a decision with the matching memory id, whose rows the lookup "
+        "reads; the cited namespace identifies the document on that edge"
+    ),
     "loom.namespace_snapshots": "counts and the source name of a snapshot; its payload is never stored",
     "loom.llm_response_cache": _DERIVED,
     "loom.code_answers": "an answer cache kept with its index's retired registry row; the memory rows it quotes are read",
@@ -160,10 +177,14 @@ PG_EXEMPT: dict[str, str] = {
     "loom.graph_inflight": "the graph projections in flight; ids and start times, no content",
     "loom.graph_writes": "a graph-write counter per namespace; no content",
     "loom.suite_sends": "written by no build; tokens and deadlines, no content",
+    "loom.summary_deliveries": (
+        "a digest's send in flight; a user id, a random token and a lease end, no content"
+    ),
     "loom.suites_backfill": "the boot copy's one row: the last namespace its walk copied",
     "loom.erasure_ledger": "the erasures requested of an org; holds no content",
     "loom.authority_mover_scopes": "a pre-copy's progress per scope; holds no content",
     "loom.job_memories": "which memories a job names; its job's own namespace is read",
+    "loom.run_claims": "a run id claimed until its run row is written; ids, no content",
 }
 
 

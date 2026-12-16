@@ -295,8 +295,11 @@ flowchart LR
    `LOOM_CODE_INGEST_MAX_COMMITS_PER_PASS`.
 2. **Re-indexes exactly the changed files** of each commit (`ingest_file` in
    `code/app/index/ingest.py`): parse, chunk, symbols, edges, call guards, the file
-   row, and a context pack and review brief for the merged PR the commit names. Then it
-   advances `git_head`. A crash re-runs from the last complete commit. Across entries
+   row, and a context pack and review brief for the merged PR the commit names. A brief
+   not done in 60 seconds, or by the pass deadline (95% of
+   `LOOM_CODE_INGEST_MAX_PASS_SECONDS` from the pass start), is cut, ClickHouse stops its
+   reads, and it is built on its first read.
+   Then it advances `git_head`. A crash re-runs from the last complete commit. Across entries
    the pass takes one commit per entry per round, so a long backlog never holds another
    entry's new commits; a round the budget ends resumes next pass at the entry (org and namespace) it missed.
 3. **Walks** with the share `LOOM_CODE_INGEST_WALK_BUDGET_SHARE` leaves: reconciliation
@@ -398,9 +401,9 @@ Tree-sitter modules import lazily, so a server with the code workers off boots w
 Python search responses omit a prefixed class docstring when the skeleton already contains its text.
 
 Files without a tree fall back to whole-line windows; lanes without a grammar, Ruby, C#,
-Kotlin, Swift and PHP cut on their symbol spans (`lane_units.span_chunks`: one chunk per
-method for Ruby, C#, Kotlin, Swift and PHP, and one per C#, Kotlin, Swift or PHP type that
-holds no method). A chunk id is `uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`.
+Kotlin, Swift, PHP and Scala cut on their symbol spans (`lane_units.span_chunks`: one chunk
+per method for Ruby, C#, Kotlin, Swift, PHP and Scala, and one per C#, Kotlin, Swift, PHP or
+Scala type that holds no method). A chunk id is `uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`.
 It is content-addressed, so an unchanged chunk keeps its id and hash and the embed step
 skips it without a lookup. Identical chunks in one file get an ordinal suffix.
 
@@ -635,7 +638,7 @@ delta gives the same live set.
 | `scip-typescript` | TypeScript / JavaScript | `scip_commit_ts`  | `code_scip_ts_delta`                                   | Indexes named projects, or the members of an umbrella root tsconfig (including explicit tsconfig file references), one process per project of their reference closures, each project once; a delta indexes only the projects that contain the window's files unless a shared config or lockfile changed, or a TypeScript file no project contains changed beside one that selects a project; a window whose only changes are TypeScript files outside every project indexes none. A project whose indexer exits with an error leaves the others: its files keep their rows, marked stale. The converter still bounds the output to the TypeScript window. |
 | `scip-go`         | Go                      | `scip_commit_go`  | `code_scip_go_delta`                                   | One build per module (`run_go_monorepo_delta.sh`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `scip-python`     | Python                  | `scip_commit_py`  | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`); a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `scip-jvm`        | Java, Scala             | `scip_commit_jvm` | `code_scip_apply`                                      | Upload only: `run_jvm_delta.sh` builds each Maven module in a worktree of the indexed commit with scip-java (and the SemanticDB compiler plugin for Scala) and uploads one delta; no worker runs it.                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `scip-jvm`        | Java, Scala             | `scip_commit_jvm` | `code_scip_jvm_delta`, `code_scip_apply`               | Per-merge delta (`run_jvm_delta.sh` in job mode): one repository job builds, in the tier's own checkout, each Maven root the window touches once, with scip-java where its default reactor holds Java and plain Maven where it holds Scala alone (the SemanticDB compiler plugin writes Scala's documents); a first run indexes the tree. The worker is off by default; an upload of the same harness, run elsewhere, moves the watermark too.                                                                                                                                                                                                            |
 
 `code/domain/index/compiler_tiers.py` (`TIERS`) is the one table of watermark, label
 and workers per producer; status handlers and the dashboard read it. A delta worker
@@ -644,18 +647,57 @@ mirror, not the network), runs the producer in a subprocess and applies the delt
 through the same path `code.scip_ingest` uses. One pass covers every merge since the
 watermark.
 
-The JVM tier has no worker: an operator or a CI job runs its harness with a writer token,
-and `code_scip_apply` applies the upload. `scip_to_delta.py` writes `delta_version` 3 for
-any JVM producer (`scip-jvm`, `scip-java`, `jvm`), which a build that applies versions 1
-and 2 only refuses instead of applying it as the C++ tier's. A
-delta file that a worker or `loom code scip-full --apply-delta` reads applies as the
-reader's own tier, so it stays at versions 1 and 2. The JVM watermark's time is the second
-the fast tier reached the commit the build indexed (the delta's `indexed_at`), not the
-second the upload applied: a Java or Scala file row is current for the tier when the fast
+The JVM tier's worker, `code_scip_jvm_delta`, is off by default; an operator or a CI job
+can instead run its harness with a writer token, and `code_scip_apply` applies the
+upload. A pass of the worker is one repository job: the whole harness, every Maven build
+in it, runs in the tier's checkout, which the worker first moves to the target with a
+forced checkout and `git clean -ffdxq`, each a job of its own. Because that clean removes
+everything git does not track, the worker takes only a checkout it created, one its
+marker in `.git` names, or one at a path Loom derives for the entry, and refuses any other
+tree before touching it. What a pass writes outside the checkout (the delta, the Maven
+repository, the build's `HOME`) lives in the entry's directory under
+`LOOM_CODE_SCIP_JVM_CACHE`, marked as the tier's, and is removed after the pass.
+
+The harness builds each Maven root that owns a changed source (each root that owns a
+source, on a first run) once and whole, its default reactor, each in a directory of its
+own under the pass's work directory that holds its targetroot, its index and, in the
+worker's job mode or a run given `JVM_HEAP_MB`, its JVMs' temporary files. In upload and
+offline runs each build is a sandboxed job of its own, and that directory is the only
+path it writes beside the tree and the Maven repository, so no build reaches the pass's
+lists or another root's index; the index is taken out of it only as a regular file, never
+through a link. In the worker's job mode the whole pass is one repository job, and the
+sandbox around the pass is the boundary. A failed root does not stop the next one, so a
+pass names every failed root; it then publishes nothing, and the fixed line of each failed
+root, followed only by the closing line, ends the output, inside the tail the worker
+classifies. The harness picks each failed root's cause from the root's log
+(`jvm_roots.py failure`), whole in job mode and the last MiB of the build's output in
+upload and offline runs, where the build's repository job keeps only that: the class (a
+build that failed, or a download that did, kinds `jvm_build` and `jvm_dependency`), a why
+for the causes with words of their own (a sandbox limit, the heap, a JDK the tier does not
+have, an artifact the repository builds outside the root's default build) and the log line
+that says it, with the tree's path dropped, in a fixed line of at most 450 characters. The
+download lines print last, so the last fixed line has the record's kind. The record keeps
+the last 600 characters of the output, which hold that line, and it is the record's
+`error_line` and the source of its fix. A root whose nearest `.mvn/jvm.config` (the one
+the mvn launcher reads, at or above the root's directory) sets `-Xmx` keeps the
+repository's heap for Maven's JVM.
+
+`scip_to_delta.py` writes `delta_version` 3 for any JVM producer (`scip-jvm`,
+`scip-java`, `jvm`), which a build that applies versions 1 and 2 only refuses instead of
+applying it as the C++ tier's. The JVM worker reads its own delta file at version 3 only;
+every other delta file that a worker or `loom code scip-full --apply-delta` reads applies
+as the reader's own tier, so it stays at versions 1 and 2. The JVM watermark's time is the
+second the fast tier reached the commit the build indexed, not the second the delta
+applied: an upload names it as `indexed_at`, and the worker reads it from the `git_head`
+row as its pass begins. A Java or Scala file row is current for the tier when the fast
 tier wrote it before that second or at that commit, so a file it rewrote while the build
 ran is stale for compiler reads. A JVM batch without `indexed_at` therefore fails before
 the apply, with no row written and no watermark moved, and the converter refuses to
-upload one.
+upload one. When the harness reports that no build root builds the tree (its
+`>> jvm: no build root builds this tree:` line), the entry's `jvm` record gets a note
+(kind `jvm_not_built`), not a failure, and the watermark moves; when roots built and it
+left other sources out (`>> jvm: sources left out of the build:`), the note's kind is
+`jvm_partly_built`.
 
 An external producer such as a CI job can upload a delta in parts with
 `code.scip_ingest`; parts are staged in `code_scip_batches` / `code_scip_parts` and
@@ -846,15 +888,15 @@ What callers see is in [freshness](../features/code-index/freshness.md).
 
 ## PR history, backports and tracker links
 
-| Table                                                  | Writer                                                      | Holds                                                                                              |
-| ------------------------------------------------------ | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `code_pr_history`, `code_pr_reviews`, `code_gh_items`  | `code_pr_history` (GitHub or Forgejo REST)                  | Merged PRs with files, review comments, issues. A rate limit or 5xx leaves the cursor unmoved.     |
-| `code_context_packs`, `code_review_briefs`             | `code_ingest` at the merge commit, or on demand             | Per-PR context pack and reviewer's brief.                                                          |
-| `code_backport_gaps`                                   | `code_backport_gaps` (nightly; needs `code_pr_history`)     | Per backport-labelled trunk PR, one row per release-branch namespace: covered, owed, not affected. |
-| `code_test_map`, `code_symbol_stats`, `code_unit_risk` | `code_graph_stats` (weekly), `loom code crossref`           | Test↔source map, symbol fan-in, per-unit risk.                                                     |
-| `code_coverage_files`                                  | `code_coverage_import` (daily), `loom code coverage-import` | Per source file, the line ranges a per-test coverage run executed.                                 |
-| `qa_link_candidates`                                   | `tracker_links` (daily)                                     | Top merged PRs per recent issue, ranked by BM25F, stack frames in the diff and closing mentions.   |
-| `qa_item_embeddings`                                   | `tracker_embed`                                             | Vectors of tracker issues and PRs in the embedding window; keys and filter facts, no text.         |
+| Table                                                  | Writer                                                                  | Holds                                                                                              |
+| ------------------------------------------------------ | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `code_pr_history`, `code_pr_reviews`, `code_gh_items`  | `code_pr_history` (GitHub or Forgejo REST, or the mirror's git history) | Merged PRs with files, review comments, issues. A rate limit or 5xx leaves the cursor unmoved.     |
+| `code_context_packs`, `code_review_briefs`             | `code_ingest` at the merge commit, or on demand                         | Per-PR context pack and reviewer's brief.                                                          |
+| `code_backport_gaps`                                   | `code_backport_gaps` (nightly; needs `code_pr_history`)                 | Per backport-labelled trunk PR, one row per release-branch namespace: covered, owed, not affected. |
+| `code_test_map`, `code_symbol_stats`, `code_unit_risk` | `code_graph_stats` (weekly), `loom code crossref`                       | Test↔source map, symbol fan-in, per-unit risk.                                                     |
+| `code_coverage_files`                                  | `code_coverage_import` (daily), `loom code coverage-import`             | Per source file, the line ranges a per-test coverage run executed.                                 |
+| `qa_link_candidates`                                   | `tracker_links` (daily)                                                 | Top merged PRs per recent issue, ranked by BM25F, stack frames in the diff and closing mentions.   |
+| `qa_item_embeddings`                                   | `tracker_embed`                                                         | Vectors of tracker issues and PRs in the embedding window; keys and filter facts, no text.         |
 
 `code.repo.set_source` links a repository to its trackers, in order; the first is the
 primary, whose numbers are the repository's issue and PR numbers. The links are the
@@ -1751,8 +1793,8 @@ up reach for a changed class or module-level chunk (see Cost).
 - **These files keep the table's order.** SQL, a config file (YAML, JSON, TOML, XML,
   INI), a document (Markdown, reStructuredText, MDX, HTML), a style sheet, a Prisma
   schema, a FlatBuffers schema, an Angular component template, a file of Terraform
-  values (`.tfvars`), a file with no extension, and a language with no parser (Scala,
-  Dart, Elixir, Zig). A unit of such a file has no function of its own file to
+  values (`.tfvars`), a file with no extension, and a language with no parser (Dart,
+  Elixir, Zig, Clojure). A unit of such a file has no function of its own file to
   follow, so it stays where the table scores it, among the functions. A namespace
   whose main language has no parser is therefore ranked as for a shorter question. A
   CMake file is among them as a config file, although its functions and macros are

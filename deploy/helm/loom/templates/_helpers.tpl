@@ -130,7 +130,7 @@ pods that can lead the workers (loom.container). Mirrors COMPILER_TIER_SWITCHES 
 server/observability/problems.py; scripts/gates/helm_compiler_tiers.py fails when the
 two differ. A JSON array. */}}
 {{- define "loom.compilerTierNames" -}}
-["LOOM_CODE_SCIP_DELTA_ENABLED", "LOOM_CODE_SCIP_TS_DELTA_ENABLED", "LOOM_CODE_SCIP_PY_DELTA_ENABLED", "LOOM_CODE_SCIP_GO_DELTA_ENABLED", "LOOM_CODE_SCIP_FULL_ENABLED"]
+["LOOM_CODE_SCIP_DELTA_ENABLED", "LOOM_CODE_SCIP_TS_DELTA_ENABLED", "LOOM_CODE_SCIP_PY_DELTA_ENABLED", "LOOM_CODE_SCIP_GO_DELTA_ENABLED", "LOOM_CODE_SCIP_JVM_DELTA_ENABLED", "LOOM_CODE_SCIP_FULL_ENABLED"]
 {{- end -}}
 
 {{- /* Where a setting the chart guards is set instead: the root secret and its previous
@@ -417,14 +417,16 @@ pgDedicatedLongMax: {{ dig "pgDedicatedLongMax" 2 $w }}
 
 {{/* The Postgres connections the release's pods can open, from its values
 (docs/operations/postgres.md#connection-budget). One process opens at most its pool, its
-two session caps and one retirement proof session, and a web process 2 more for the pool's
-tenant reserve (server/core/pg.py RESERVED_CONNECTIONS). A web pod runs webWorkers processes
+two session caps and one retirement proof session, and a web process 4 more: 2 for the
+pool's tenant reserve, 1 for the latch proof connection (server/core/pg.py
+RESERVED_CONNECTIONS, LATCH_PROOF_CONNECTIONS) and its listen session
+(server/core/pg_listen.py). A web pod runs webWorkers processes
 (8 when the image sizes them itself: web_workers.MAX_WORKERS, which
 scripts/gates/helm_postgres.py pins), and with workers.enabled false one web pod also
 runs the workers child. `web` and `workers` are each Deployment's figure with one
 ReplicaSet running, `webPod` and `workersPod` one pod's, `jobs` the chart's Job pods (a
-hook at a time, and the analytics export), all at the web values without the reserved
-connections, which only a process serving requests opens. Only the lease holder
+hook at a time, and the analytics export), all at the web values without those 4, which
+only a process serving requests opens. Only the lease holder
 runs the child, so `webPod` leaves it out and `web` counts it once (`child`). `election`
 is the workers election's session, which the lease holder alone opens, so no pod's
 figure counts it and the budget counts it once. `pods` is
@@ -443,7 +445,7 @@ refuses (server/settings/catalog.py), which the figures would otherwise miscount
 {{- end }}
 {{- end -}}
 {{- $job := add (int $s.poolMaxSize) (int $s.dedicatedMax) (int $s.dedicatedLongMax) 1 -}}
-{{- $web := add $job 2 -}}
+{{- $web := add $job 4 -}}
 {{- $worker := add (int $s.pgPoolMaxSize) (int $s.pgDedicatedMax) (int $s.pgDedicatedLongMax) 1 -}}
 {{- $processes := int (.Values.webWorkers | default 8) -}}
 {{- $pods := int (ternary .Values.autoscaling.maxReplicas .Values.replicaCount .Values.autoscaling.enabled) -}}
