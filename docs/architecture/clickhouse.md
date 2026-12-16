@@ -1087,15 +1087,15 @@ into it.
 
 Under the Postgres authority the state is a row of Postgres's `loom.chunk_vector_state`
 instead, one row per slot updated in place (`server/core/vectors/index/pg_state.py`), and no
-process reads or writes the ClickHouse table but the boot's copy of the rows a
-ClickHouse-only deployment left and a namespace erasure's delete. A write is one
-`INSERT … ON CONFLICT DO UPDATE`: Postgres locks the slot's row and decides the version, a
-reset's condition, the times a build row keeps and a purge window's close on its latest
-committed version, and a version is a whole millisecond of Postgres's clock, at least one
-after the held row's. The read an org's writes and searches keep 30 s holds each row's
-namespace, slot and value alone. A state Postgres cannot answer is a state that cannot be
-read: no index, never a read of the ClickHouse table. The memory index's state,
-`memory_vector_state`, stays in ClickHouse in both modes.
+process reads or writes the ClickHouse table but a namespace erasure's delete and the boot's
+one-time step `state_copied:chunk_vector_state`, which copies the rows a ClickHouse-only
+deployment left. A write is one `INSERT … ON CONFLICT DO UPDATE`: Postgres locks the slot's
+row and decides the version, a reset's condition, the times a build row keeps and a purge
+window's close on its latest committed version, and a version is a whole millisecond of
+Postgres's clock, at least one after the held row's. The read an org's writes and searches
+keep 30 s holds each row's namespace, slot and value alone. A state Postgres cannot answer
+is a state that cannot be read: no index, never a read of the ClickHouse table. The memory
+index's state, `memory_vector_state`, stays in ClickHouse in both modes.
 
 **Setting the method.** `knowledge.vector_search_set`
 (`server/knowledge/app/vector_search_option.py`) writes the `method` row, for a

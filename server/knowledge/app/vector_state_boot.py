@@ -1,83 +1,63 @@
-"""The copy of the document vector index and postings state a ClickHouse-only deployment
-left, run before a process serves under the Postgres authority.
+"""The one-time step `state_copied:chunk_vector_state` of the first boot under the
+Postgres authority (`boot.MODE_STEPS`, `server/core/mode_steps.py`).
 
-Under the Postgres authority that state is Postgres's alone (`pg_state`). A deployment
-that kept it in ClickHouse (an upgrade from 1.4, or a move from the ClickHouse
-authority) holds it in `loom.chunk_vector_state` there. Every booting process makes the
-copy's marker row (`loom.chunk_vector_state_copy`) and reads it until the copy has
-ended. One process walks: the one that holds the copy's advisory lock, which the others
-try every `POLL_SECONDS`. The walk reads the ClickHouse table in key order, a page of
-`PAGE_ROWS` rows at a time, and inserts each page with the marker's cursor at its last
-copied key in one transaction, so a walk cut short (its session closed, which frees the
-lock) goes on after the last page it committed. A page shorter than `PAGE_ROWS` is the
-last: its transaction also records the end. Each row keeps its version to the
-millisecond, so a copied build row still names its reset and a terms row its
-terms_reset, and no build or postings sweep begins again. A row whose names Postgres
-cannot store is left out and never becomes the cursor. Nothing serves before the end,
-and no page commits after it: no process of a build that keeps the state in ClickHouse
-serves beside this one under the Postgres authority, the first release after 1.4 being
-a full stop (docs/architecture/rolling-upgrades.md, "The document vector index state in
-Postgres").
+Under the Postgres authority the document vector index and postings state is Postgres's
+alone (`pg_state`). A deployment that kept it in ClickHouse (an upgrade from 1.4, or a
+move from the ClickHouse authority) holds it in `loom.chunk_vector_state` there. The step
+reads that table in key order, `PAGE_ROWS` rows a page, and inserts each page's rows in
+the transaction that records its cursor, so a walk cut short goes on after the last page
+it committed. Each row keeps its version to the millisecond, so a copied build row still
+names its reset and a terms row its terms_reset, and no build or postings sweep begins
+again. A row whose names Postgres cannot store is left out. The cursor is the last key a
+page read, kept through `pg.keep_text`, so a page of such rows still moves the walk on. A
+page shorter than `PAGE_ROWS` ends the step. The step leaves the ClickHouse table as it
+is: no process writes it under the Postgres authority, and a namespace erasure deletes
+its rows in both stores.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from server.core import pg
-from server.core.ch import query_tag
+from server.core import mode_steps, pg
 from server.core.vectors.index import pg_state
 from server.knowledge.store import vector_state_copy
 
-log = logging.getLogger("loom.knowledge.vector_state_boot")
+if TYPE_CHECKING:
+    from server.erasure.domain.scopes import Unfinished
 
-PAGE_ROWS = 5000  # not a setting: a walk of a few hundred thousand rows is a few pages
-# How often a process that does not walk reads the marker and tries the lock.
-POLL_SECONDS = 0.1  # not a setting: what a booting process polls the migration lock at
+log = logging.getLogger(__name__)
 
-
-async def copy_at_boot(ch: Any) -> int:
-    """Under the Postgres authority, copy the state rows a ClickHouse-only deployment
-    left unless the copy has ended; the rows this process copied. Returns once the copy
-    has ended, whichever process walked."""
-    if not pg.enabled():
-        return 0
-    with query_tag("boot.vector_state_copy"):
-        # The boot's own session: no statement timeout, and the lock is held by it.
-        async with pg.migration_session() as conn:
-            await pg_state.open_copy(conn)
-            while await pg_state.copy_cursor(conn) is not None:
-                if await pg_state.try_copy_lock(conn):
-                    try:
-                        copied = await _walk(conn, ch)
-                    finally:
-                        await pg_state.copy_unlock(conn)
-                    if copied:
-                        log.info(
-                            "copied %d vector index state rows a ClickHouse-only deployment left",
-                            copied,
-                        )
-                    return copied
-                await asyncio.sleep(POLL_SECONDS)
-    return 0
+STEP = "state_copied:chunk_vector_state"
+PAGE_ROWS = 5000  # not a setting: at most seven rows a namespace, one walk per deployment
 
 
-async def _walk(conn: Any, ch: Any) -> int:
-    """The walk from the marker's cursor to the end; nothing when it has ended
-    since this process last read the marker."""
-    # Where the next page is read from: the last key read, which may be a row left out.
-    after = await pg_state.copy_cursor(conn)
-    if after is None:
-        return 0
-    copied = 0
-    while True:
-        page = await vector_state_copy.page(after, PAGE_ROWS, ch=ch)
-        rows = [row for r in page if (row := pg_state.copied_row(r)) is not None]
-        last = len(page) < PAGE_ROWS
-        copied += await pg_state.copy_page(conn, rows, last=last)
-        if last:
-            return copied
-        end = page[-1]
-        after = (str(end["org"]), str(end["namespace"]), str(end["slot"]))
+def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
+    """The step `boot.carry_moved_queues` runs. `unfinished` is not applied: the state is
+    keyed by namespace, not by user, and an unfinished user erasure's pending reset is how
+    its resumed drop finds the namespaces it was dropping. An unfinished namespace erasure
+    deletes the copied rows itself (`pg_vector_state.delete`)."""
+
+    async def page(after: Any) -> mode_steps.Page:
+        org, namespace, slot = ("", "", "") if after is None else pg.restore_text(after)
+        rows = await vector_state_copy.page((org, namespace, slot), PAGE_ROWS, ch=ch)
+        copied = [r for r in map(pg_state.copied_row, rows) if r is not None]
+        if len(copied) < len(rows):
+            log.warning(
+                "%s: %d row(s) whose names Postgres cannot store left out",
+                STEP,
+                len(rows) - len(copied),
+            )
+
+        async def insert(conn: Any) -> int:
+            return await pg_state.copy_rows(conn, copied)
+
+        if len(rows) < PAGE_ROWS:
+            return mode_steps.Page(insert, None)
+        end = rows[-1]
+        return mode_steps.Page(
+            insert, pg.keep_text([str(end["org"]), str(end["namespace"]), str(end["slot"])])
+        )
+
+    return mode_steps.Step(page)

@@ -27,12 +27,13 @@ from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import mode_steps, pg
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import pg_state
 from server.core.vectors.index import state as index_state
+from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import steps_memory
 from server.knowledge.app import vector_state_boot
 from server.knowledge.domain import chunk_terms as terms
@@ -691,7 +692,7 @@ async def test_booting_processes_copy_the_clickhouse_state_once(dsn: str, ch: An
     """Eight processes boot together on the state a ClickHouse-only deployment left: one
     walks, each copied row holds ClickHouse's newest version to the millisecond and its
     detail exactly, a row whose names Postgres cannot store is left out, every boot
-    returns once the copy has ended, and a later boot copies nothing."""
+    returns once the one-time step has passed, and a later boot copies nothing."""
     org, now = unique_org("cvs-copy"), int(time.time() * 1000)
     nul = "doc\x00one"
     build = {"reset": now - 4000, "cursor": [nul, 3], "rows": 2}
@@ -707,7 +708,11 @@ async def test_booting_processes_copy_the_clickhouse_state_once(dsn: str, ch: An
         params = {"org": org, "ns": ns, "slot": slot, "value": value, "ms": ms}
         await ch.execute(_CH_ROW, params | {"detail": json.dumps(detail)})
 
-    copied = await asyncio.gather(*(vector_state_boot.copy_at_boot(ch) for _ in range(8)))
+    async def copy() -> int:
+        step = vector_state_boot.mode_step(ch, Unfinished())
+        return await mode_steps.run_once(vector_state_boot.STEP, step)
+
+    copied = await asyncio.gather(*(copy() for _ in range(8)))
 
     assert len([n for n in copied if n]) == 1  # one walker; the others waited
     held, _now_ms = await pg_state.read_slots(
@@ -724,9 +729,8 @@ async def test_booting_processes_copy_the_clickhouse_state_once(dsn: str, ch: An
     # The copied build row still names its reset: the build does not begin again.
     state = await pg_state.build_state(org, "a")
     assert state.reset == build["reset"] and state.build == vi.READY
-    marker = await pg.fetchrow("SELECT ended_at FROM loom.chunk_vector_state_copy WHERE id")
-    assert marker["ended_at"] is not None
-    assert await vector_state_boot.copy_at_boot(ch) == 0
+    assert await mode_steps.open_steps([vector_state_boot.STEP]) == []
+    assert await copy() == 0
 
 
 # Chunks of one namespace whose every source_uri holds a NUL, ten to a document.

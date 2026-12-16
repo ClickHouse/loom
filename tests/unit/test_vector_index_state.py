@@ -153,7 +153,7 @@ def test_each_slot_has_its_writers() -> None:
         assert not any(f"'{other}'" in written for other in vi.SLOTS if other != slot)
     # Postgres: one statement per slot, and the postings' two (tests/unit/
     # test_chunk_terms_worker.py pins their slots); none takes the slot as a parameter.
-    # Beside them, the boot's copy inserts the rows ClickHouse held and its marker row.
+    # Beside them, the boot's copy inserts the rows ClickHouse held.
     pg_inserts = {
         pg_state.WRITE_METHOD: vi.METHOD,
         pg_state.WRITE_RESET: vi.RESET,
@@ -167,8 +167,8 @@ def test_each_slot_has_its_writers() -> None:
         for name, v in vars(pg_state).items()
         if not name.startswith("_") and isinstance(v, str) and v.startswith("INSERT INTO ")
     }
-    copy = {pg_state.COPY_ROWS, pg_state.OPEN_COPY}
-    assert statements == set(pg_inserts) | {pg_state.WRITE_TERMS, pg_state.WRITE_TERMS_RESET} | copy
+    layered = {pg_state.WRITE_TERMS, pg_state.WRITE_TERMS_RESET}
+    assert statements == set(pg_inserts) | layered | {pg_state.COPY_ROWS}
     for statement, slot in pg_inserts.items():
         written = statement.split(" FROM ")[0]
         assert f", '{slot}', " in written and "clock_timestamp()" in statement

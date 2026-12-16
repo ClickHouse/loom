@@ -26,8 +26,7 @@ The reads return the rows and Postgres's clock; `domain`'s functions compute fro
 what ClickHouse's statements compute in SQL, so every decision on the state is shared.
 
 Last, the module holds the Postgres side of the boot's copy of the ClickHouse table
-(`server/knowledge/app/vector_state_boot.py`): the insert of the copied rows and the
-statements on the copy's marker row in `loom.chunk_vector_state_copy`.
+(`server/knowledge/app/vector_state_boot.py`): the insert of the copied rows.
 """
 
 from __future__ import annotations
@@ -461,19 +460,8 @@ async def delete_build_row(org: str, namespace: str) -> None:
 
 # --- The boot copy of the ClickHouse table ---
 
-# The marker row: made by the first boot, then read for the walk's cursor and its end.
-OPEN_COPY = (
-    "INSERT INTO loom.chunk_vector_state_copy (id) VALUES (true) ON CONFLICT (id) DO NOTHING"
-)
-READ_COPY = (
-    "SELECT after_org, after_namespace, after_slot, ended_at "
-    "FROM loom.chunk_vector_state_copy WHERE id"
-)
-# One walker: the session that holds this lock.
-_COPY_KEY = "hashtextextended('loom.chunk_vector_state_copy', 0)"
-TRY_COPY_LOCK = f"SELECT pg_try_advisory_lock({_COPY_KEY})"
-COPY_UNLOCK = f"SELECT pg_advisory_unlock({_COPY_KEY})"
-# A page's rows, each version exactly the millisecond ClickHouse held.
+# A page's rows, each version exactly the millisecond ClickHouse held. A row a stopped walk
+# committed before is not inserted twice.
 COPY_ROWS = (
     _INSERT + "SELECT org, namespace, slot, value, detail::jsonb, actor, "
     "'epoch'::timestamptz + written_ms * interval '1 millisecond' "
@@ -481,11 +469,6 @@ COPY_ROWS = (
     "$7::bigint[]) AS r(org, namespace, slot, value, detail, actor, written_ms) "
     "ON CONFLICT (org, namespace, slot) DO NOTHING"
 )
-ADVANCE_COPY = (
-    "UPDATE loom.chunk_vector_state_copy "
-    "SET after_org = $1, after_namespace = $2, after_slot = $3 WHERE id"
-)
-END_COPY = "UPDATE loom.chunk_vector_state_copy SET ended_at = clock_timestamp() WHERE id"
 
 
 def copied_row(row: dict[str, Any]) -> tuple[str, str, str, str, str, str, int] | None:
@@ -512,37 +495,9 @@ def copied_row(row: dict[str, Any]) -> tuple[str, str, str, str, str, str, int] 
     )
 
 
-async def open_copy(conn: Any) -> None:
-    """Make the copy's marker row, unless a boot made it before."""
-    await conn.execute(OPEN_COPY)
-
-
-async def copy_cursor(conn: Any) -> tuple[str, str, str] | None:
-    """The key the copy's walk goes on after, or None once the copy has ended."""
-    marker = await conn.fetchrow(READ_COPY)
-    if marker["ended_at"] is not None:
-        return None
-    return (marker["after_org"], marker["after_namespace"], marker["after_slot"])
-
-
-async def try_copy_lock(conn: Any) -> bool:
-    """Whether the session now holds the walk's lock."""
-    return bool(await conn.fetchval(TRY_COPY_LOCK))
-
-
-async def copy_unlock(conn: Any) -> None:
-    """Give back the walk's lock."""
-    await conn.fetchval(COPY_UNLOCK)
-
-
-async def copy_page(conn: Any, rows: Sequence[tuple[Any, ...]], *, last: bool) -> int:
-    """Insert a page's copied rows and move the marker's cursor to the last of them, in
-    one transaction, and with `last` record the walk's end in it too; the rows new."""
-    async with conn.transaction():
-        status = "INSERT 0 0"
-        if rows:
-            status = await conn.execute(COPY_ROWS, *(list(col) for col in zip(*rows, strict=True)))
-            await conn.execute(ADVANCE_COPY, *rows[-1][:3])
-        if last:
-            await conn.execute(END_COPY)
+async def copy_rows(conn: Any, rows: Sequence[tuple[Any, ...]]) -> int:
+    """Insert `copied_row`'s rows in the caller's transaction; the rows new."""
+    if not rows:
+        return 0
+    status = await conn.execute(COPY_ROWS, *(list(col) for col in zip(*rows, strict=True)))
     return int(str(status).split()[-1])

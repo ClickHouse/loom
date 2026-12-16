@@ -1,7 +1,7 @@
 """An in-memory `loom.chunk_vector_state` in Postgres, answering `pg_state`'s statements
-as `pg.fetch` and `pg.execute` (`install`), and the boot copy's on a session of its own
-(`Session`). It keeps what a test reads back: one row per (org, namespace, slot) with
-its detail as Postgres's jsonb holds it, and every statement sent.
+as `pg.fetch` and `pg.execute` (`install`), and the boot copy's one-time step on a session
+of its own (`Session`). It keeps what a test reads back: one row per (org, namespace, slot)
+with its detail as Postgres's jsonb holds it, the step records, and every statement sent.
 
 It decides as the statements do: a version is the later of the clock and one millisecond
 after the held row's, a reset is not written over an erasure's pending drop unless it
@@ -25,7 +25,7 @@ from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import mode_steps, pg
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import pg_state as s
 from server.settings import settings
@@ -54,9 +54,10 @@ class FakePg:
         self.sent: list[tuple[str, tuple[Any, ...]]] = []
         self.clock = clock or (lambda: int(time.time() * 1000))
         self.later_ms = 0
-        # The copy's marker row, its advisory lock's holder, and a failure to raise.
-        self.marker: dict[str, Any] | None = None
-        self.lock_holder: object | None = None
+        # The one-time steps' records (`loom.mode_step_passes`), the step lock, and a
+        # failure to raise.
+        self.steps: dict[str, dict[str, Any]] = {}
+        self.step_lock = asyncio.Lock()
         self.fail: Exception | None = None
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> FakePg:
@@ -221,36 +222,38 @@ class FakePg:
 
 
 class Session:
-    """A booting process's migration session on `db`: the copy's statements alone."""
+    """A booting process's migration session on `db`: the one-time step's statements and
+    the copy's insert alone. A transaction's changes are undone when it raises."""
 
     def __init__(self, db: FakePg) -> None:
         self.db = db
         self.closed = False
+        self.locked = False
         self.sent: list[str] = []
 
     @asynccontextmanager
     async def transaction(self) -> Any:
-        rows, marker = dict(self.db.rows), dict(self.db.marker or {})
+        rows = dict(self.db.rows)
+        steps = {k: dict(v) for k, v in self.db.steps.items()}
         try:
             yield
         except BaseException:
-            self.db.rows, self.db.marker = rows, marker
+            self.db.rows, self.db.steps = rows, steps
             raise
 
-    async def execute(self, sql: str, *args: Any) -> str:
+    async def _send(self, sql: str) -> None:
         self.sent.append(sql)
         await asyncio.sleep(0)
         if self.closed:
             raise ConnectionError("the session closed")
-        if sql == s.OPEN_COPY:
-            if self.db.marker is None:
-                self.db.marker = {
-                    "after_org": "",
-                    "after_namespace": "",
-                    "after_slot": "",
-                    "ended_at": None,
-                }
-            return "INSERT 0 1"
+
+    async def execute(self, sql: str, *args: Any) -> str:
+        await self._send(sql)
+        if sql == mode_steps._LOCK:
+            # Held until the session ends, as a session advisory lock is.
+            await self.db.step_lock.acquire()
+            self.locked = True
+            return "SELECT 1"
         if sql == s.COPY_ROWS:
             new = 0
             for org, ns, slot, value, detail, actor, ms in zip(*args, strict=True):
@@ -265,43 +268,26 @@ class Session:
                         "written_ms": ms,
                     }
             return f"INSERT 0 {new}"
-        if sql == s.ADVANCE_COPY:
-            self.db._check(list(args))
-            assert self.db.marker is not None
-            self.db.marker.update(after_org=args[0], after_namespace=args[1], after_slot=args[2])
-            return "UPDATE 1"
-        if sql == s.END_COPY:
-            assert self.db.marker is not None
-            self.db.marker["ended_at"] = datetime.now(UTC)
-            return "UPDATE 1"
+        if sql == mode_steps._ADVANCE:
+            step, cursor = args
+            self.db._check(cursor)  # the cursor is jsonb
+            record = self.db.steps.setdefault(step, {"cursor": None, "passed_at": None})
+            record["cursor"] = json.loads(json.dumps(cursor))
+            return "INSERT 0 1"
+        if sql == mode_steps._PASS:
+            self.db.steps[args[0]] = {"cursor": None, "passed_at": datetime.now(UTC)}
+            return "INSERT 0 1"
         raise AssertionError(f"unexpected statement on the boot session: {sql}")
 
     async def fetchrow(self, sql: str, *args: Any) -> Any:
-        self.sent.append(sql)
-        await asyncio.sleep(0)
-        if self.closed:
-            raise ConnectionError("the session closed")
-        assert sql == s.READ_COPY and self.db.marker is not None
-        return dict(self.db.marker)
-
-    async def fetchval(self, sql: str, *args: Any) -> Any:
-        self.sent.append(sql)
-        await asyncio.sleep(0)
-        if self.closed:
-            raise ConnectionError("the session closed")
-        if sql == s.TRY_COPY_LOCK:
-            if self.db.lock_holder is None:
-                self.db.lock_holder = self
-            return self.db.lock_holder is self
-        if sql == s.COPY_UNLOCK:
-            held = self.db.lock_holder is self
-            if held:
-                self.db.lock_holder = None
-            return held
-        raise AssertionError(f"unexpected value read on the boot session: {sql}")
+        await self._send(sql)
+        assert sql == mode_steps._READ
+        record = self.db.steps.get(args[0])
+        return None if record is None else dict(record)
 
     def close(self) -> None:
         """The session ends: its lock is free."""
         self.closed = True
-        if self.db.lock_holder is self:
-            self.db.lock_holder = None
+        if self.locked:
+            self.locked = False
+            self.db.step_lock.release()

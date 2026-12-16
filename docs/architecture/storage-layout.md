@@ -1852,6 +1852,15 @@ only rows ClickHouse still holds, which a saga resumed later deletes from both s
 ClickHouse rows stay, so a Postgres restore to before the step finds it open and copies
 them again, and erasure still deletes them there.
 
+The step that copies the document vector index state
+(`server/knowledge/app/vector_state_boot.py`) leaves out no erasure's scope and empties
+nothing. The state is keyed by namespace, not by user, and an unfinished user saga's pending
+reset is how its resumed drop finds the namespaces it was dropping; an unfinished namespace
+saga deletes the copied rows itself. Its cursor is the last key a page read, kept through
+`pg.keep_text`, so a key Postgres cannot store moves the walk on like any other. The
+ClickHouse rows stay: no process writes them under the Postgres authority, and a namespace
+erasure deletes them in both stores.
+
 ### Restores
 
 The backup and restore work designs both restores, with the restore drill. This layout

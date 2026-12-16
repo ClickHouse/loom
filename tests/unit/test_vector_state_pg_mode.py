@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 
+from server import boot
 from server.cli import doctor
 from server.core import pg
 from server.core.vectors.index import domain as vi
@@ -31,7 +32,6 @@ from server.core.vectors.index import pg_state
 from server.core.vectors.index import state as index_state
 from server.erasure.app import replay, saga_steps
 from server.erasure.store import mutations, pg_ledger, steps_ledgers, steps_memory, steps_pg
-from server.knowledge.app import vector_state_boot
 from server.knowledge.domain import chunk_terms as terms
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunk_terms as terms_store
@@ -221,7 +221,7 @@ async def test_clickhouse_only_sends_its_statements_and_no_postgres_one(
     """With the ClickHouse authority each document state statement is ClickHouse's
     joined one, and no Postgres call is made by core's state module, the postings'
     store, the erasure's fill wait, the orphan read, the build row's sweep or the
-    boot's copy."""
+    boot's one-time steps."""
     await _every_statement(DOCUMENT_INDEX)
     assert _on_state_table(ch, DOCUMENT_INDEX.state_table) == _in_order(DOCUMENT_INDEX)
 
@@ -234,7 +234,7 @@ async def test_clickhouse_only_sends_its_statements_and_no_postgres_one(
     await terms_store.request_terms_reset(ORG, "a", actor="t")
     await steps_memory.chunk_terms_fill_wait_seconds(ORG, None)
     await repo.orphans()
-    assert await vector_state_boot.copy_at_boot(ch) == 0
+    await boot.carry_moved_queues(ch)
     assert await terms_store.whole(state) is state
     assert [st.sql for st in ch.calls] == [
         terms_store.STATES,

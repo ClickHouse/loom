@@ -1,14 +1,15 @@
-"""The boot's copy of the document vector index state a ClickHouse-only deployment left:
-under the Postgres authority, once, before the process serves, one walker under an
-advisory lock and a page at a time, resumable from the last key a page committed; under
-the ClickHouse authority, nothing (server/knowledge/app/vector_state_boot.py).
+"""The one-time step `state_copied:chunk_vector_state`, which copies the document vector
+index state a ClickHouse-only deployment left: under the Postgres authority, once, before
+the process serves, a page at a time under the step's lock, resumable from the last key a
+page committed; under the ClickHouse authority, nothing
+(server/knowledge/app/vector_state_boot.py, server/core/mode_steps.py).
 
 A defect these fail on: a row copied twice, left out, or copied with another version
 than ClickHouse's millisecond; a page read or inserted by more than one booting process;
-a process that serves before the copy ended; a walk cut short that starts over or skips
-rows; a row whose name, detail, value or actor Postgres cannot store failing every boot;
-a skipped row taken for the cursor; and the copy run after the process registers or
-starts its workers.
+a walk cut short that starts over or skips rows; a row whose name, detail, value or actor
+Postgres cannot store failing every boot; a cursor Postgres cannot store, or one that
+stays behind a page of rows left out; a page read without sequential reads; a row of an
+unfinished erasure's scope left out; and the step missing from the boot's steps.
 """
 
 from __future__ import annotations
@@ -24,12 +25,13 @@ from typing import Any
 import pytest
 
 from server import boot
-from server.core import pg
+from server.core import mode_steps, pg
+from server.core.ch import sequential_reads_active
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import pg_state
 from server.core.vectors.index import state as index_state
-from server.identity.app import transfers_boot
-from server.knowledge.app import suites_boot, vector_state_boot
+from server.erasure.domain.scopes import Unfinished, unfinished
+from server.knowledge.app import vector_state_boot
 from server.knowledge.domain.chunk_terms import TERMS
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_state_copy
@@ -40,6 +42,7 @@ from tests.unit.pg_state_fake import FakePg, Session
 Key = tuple[str, str, str]
 START: Key = ("", "", "")
 BASE_MS = 1_765_000_000_123
+STEP = vector_state_boot.STEP
 
 
 def row(org: str, ns: str, slot: str, value: str = "", detail: Any = None, **kw: Any) -> dict:
@@ -62,21 +65,21 @@ def key(r: dict[str, Any]) -> Key:
 class PagedCH:
     """The ClickHouse table, answering the copy's page read alone, as its statement
     does: the rows after the key in key order, at most `n`. `fail` is the read numbers
-    (from 0) that raise."""
+    (from 0) that raise; `sequential` records whether each read ran under sequential
+    reads."""
 
     def __init__(self, rows: list[dict[str, Any]], *, fail: tuple[int, ...] = ()) -> None:
         self.rows = sorted(rows, key=key)
         self.pages: list[Key] = []
+        self.sequential: list[bool] = []
         self.fail = fail
 
-    async def query_all(
-        self, sql: str, params: dict[str, Any], *, settings: dict[str, Any]
-    ) -> list[dict[str, Any]]:
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         assert sql == vector_state_copy.PAGE
-        assert settings == {"select_sequential_consistency": 1}
         after = (params["org"], params["ns"], params["slot"])
         read = len(self.pages)
         self.pages.append(after)
+        self.sequential.append(sequential_reads_active())
         await asyncio.sleep(0)
         if read in self.fail:
             raise ConnectionError("the replica went away")
@@ -86,7 +89,6 @@ class PagedCH:
 @pytest.fixture
 def db(monkeypatch: pytest.MonkeyPatch) -> FakePg:
     monkeypatch.setattr(vector_state_boot, "PAGE_ROWS", 2)
-    monkeypatch.setattr(vector_state_boot, "POLL_SECONDS", 0)
     return FakePg().install(monkeypatch)
 
 
@@ -108,13 +110,25 @@ def sessions(db: FakePg, monkeypatch: pytest.MonkeyPatch) -> list[Session]:
     return made
 
 
+async def copy(ch: PagedCH, left_out: Unfinished | None = None) -> int:
+    """One booting process's run of the step."""
+    step = vector_state_boot.mode_step(ch, left_out or Unfinished())
+    return await mode_steps.run_once(STEP, step)
+
+
 def _sent(sessions: list[Session], sql: str) -> int:
     return sum(s.sent.count(sql) for s in sessions)
 
 
 def _cursor(db: FakePg) -> Key:
-    assert db.marker is not None
-    return (db.marker["after_org"], db.marker["after_namespace"], db.marker["after_slot"])
+    """The step's recorded cursor, as the next walk reads it."""
+    org, namespace, slot = pg.restore_text(db.steps[STEP]["cursor"])
+    return (org, namespace, slot)
+
+
+def _passed(db: FakePg) -> bool:
+    record = db.steps.get(STEP)
+    return record is not None and record["passed_at"] is not None and record["cursor"] is None
 
 
 # In key order.
@@ -140,7 +154,7 @@ async def test_every_row_is_copied_once_with_its_millisecond(
     db: FakePg, sessions: list[Session], rows: list[dict[str, Any]], pages: list[Key]
 ) -> None:
     ch = PagedCH(rows)
-    assert await vector_state_boot.copy_at_boot(ch) == len(rows)
+    assert await copy(ch) == len(rows)
     assert ch.pages == pages
     assert db.rows == {
         key(r): {
@@ -151,23 +165,30 @@ async def test_every_row_is_copied_once_with_its_millisecond(
         }
         for r in rows
     }
-    assert db.marker is not None and db.marker["ended_at"] is not None
-    assert _cursor(db) == key(rows[-1])
+    assert _passed(db)
     assert _sent(sessions, pg_state.COPY_ROWS) == (len(rows) + 1) // 2
-    assert db.lock_holder is None
+    assert not db.step_lock.locked()
     # The copied build row still names its reset: the build does not begin again.
     state = await index_state.build_state(DOCUMENT_INDEX, "a", "n1")
     assert state.reset == BASE_MS + 1 == state.detail["reset"]
 
 
-async def test_a_boot_after_the_copy_ended_reads_one_marker(
+async def test_every_page_is_read_with_sequential_reads(
     db: FakePg, sessions: list[Session]
 ) -> None:
     ch = PagedCH(FIVE)
-    await vector_state_boot.copy_at_boot(ch)
+    await copy(ch)
+    assert ch.sequential == [True, True, True]
+
+
+async def test_a_boot_after_the_step_passed_reads_its_record_alone(
+    db: FakePg, sessions: list[Session]
+) -> None:
+    ch = PagedCH(FIVE)
+    await copy(ch)
     ch.pages.clear()
-    assert await vector_state_boot.copy_at_boot(ch) == 0
-    assert sessions[-1].sent == [pg_state.OPEN_COPY, pg_state.READ_COPY]
+    assert await copy(ch) == 0
+    assert sessions[-1].sent == [mode_steps._LOCK, mode_steps._READ]
     assert ch.pages == []
 
 
@@ -176,33 +197,34 @@ async def test_a_walk_cut_short_goes_on_after_its_last_committed_page(
 ) -> None:
     ch = PagedCH(FIVE, fail=(1,))
     with pytest.raises(ConnectionError):
-        await vector_state_boot.copy_at_boot(ch)
+        await copy(ch)
     assert set(db.rows) == {key(FIVE[0]), key(FIVE[1])}
     assert _cursor(db) == key(FIVE[1])
-    assert db.marker is not None and db.marker["ended_at"] is None
-    assert db.lock_holder is None
-    assert await vector_state_boot.copy_at_boot(ch) == 3
+    assert db.steps[STEP]["passed_at"] is None
+    assert not db.step_lock.locked()
+    assert await copy(ch) == 3
     assert ch.pages == [START, key(FIVE[1]), key(FIVE[1]), key(FIVE[3])]
     assert set(db.rows) == {key(r) for r in FIVE}
+    assert _passed(db)
 
 
 async def test_booters_together_read_and_insert_each_page_once(
     db: FakePg, sessions: list[Session]
 ) -> None:
     """Eight processes boot at once: one walks, each page is read and inserted once,
-    and none returns before the copy ended."""
+    and none returns before the step passed."""
     ch = PagedCH(FIVE)
 
-    async def boot() -> int:
-        copied = await vector_state_boot.copy_at_boot(ch)
-        assert db.marker is not None and db.marker["ended_at"] is not None
+    async def boot_one() -> int:
+        copied = await copy(ch)
+        assert _passed(db)
         return copied
 
-    copied = await asyncio.gather(*(boot() for _ in range(8)))
+    copied = await asyncio.gather(*(boot_one() for _ in range(8)))
     assert sorted(copied) == [0] * 7 + [5]
     assert ch.pages == [START, key(FIVE[1]), key(FIVE[3])]
     assert _sent(sessions, pg_state.COPY_ROWS) == 3
-    assert _sent(sessions, pg_state.END_COPY) == 1
+    assert _sent(sessions, mode_steps._PASS) == 1
     assert len(db.rows) == 5
 
 
@@ -212,51 +234,21 @@ async def test_a_dead_walker_s_successor_goes_on_from_the_cursor(
     """The walker's second read fails and its session ends, which frees the lock; a
     process that waited takes it and walks on from the last committed page."""
     ch = PagedCH(FIVE, fail=(1,))
-    first, second = await asyncio.gather(
-        vector_state_boot.copy_at_boot(ch),
-        vector_state_boot.copy_at_boot(ch),
-        return_exceptions=True,
-    )
+    first, second = await asyncio.gather(copy(ch), copy(ch), return_exceptions=True)
     assert isinstance(first, ConnectionError) or isinstance(second, ConnectionError)
     assert 3 in (first, second)
     assert ch.pages == [START, key(FIVE[1]), key(FIVE[1]), key(FIVE[3])]
     assert {key(r) for r in FIVE} == set(db.rows)
-    assert db.marker is not None and db.marker["ended_at"] is not None
+    assert _passed(db)
 
 
-async def test_a_process_that_takes_the_lock_after_the_end_reads_no_page(
-    db: FakePg, sessions: list[Session], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The copy ends between this process's marker read and its lock: it reads the
-    marker again and returns, and frees the lock."""
-    fetchval = Session.fetchval
-
-    async def lock_after_the_end(self: Session, sql: str, *args: Any) -> Any:
-        if sql == pg_state.TRY_COPY_LOCK and db.marker is not None:
-            db.marker["ended_at"] = datetime.now(UTC)
-        return await fetchval(self, sql, *args)
-
-    monkeypatch.setattr(Session, "fetchval", lock_after_the_end)
-    ch = PagedCH(FIVE)
-    assert await vector_state_boot.copy_at_boot(ch) == 0
-    assert ch.pages == []
-    assert sessions[0].sent == [
-        pg_state.OPEN_COPY,
-        pg_state.READ_COPY,
-        pg_state.TRY_COPY_LOCK,
-        pg_state.READ_COPY,
-        pg_state.COPY_UNLOCK,
-    ]
-    assert db.lock_holder is None
-
-
-async def test_an_empty_table_ends_the_copy(db: FakePg, sessions: list[Session]) -> None:
+async def test_an_empty_table_passes_the_step(db: FakePg, sessions: list[Session]) -> None:
     ch = PagedCH([])
-    assert await vector_state_boot.copy_at_boot(ch) == 0
+    assert await copy(ch) == 0
     assert ch.pages == [START]
-    assert db.marker is not None and db.marker["ended_at"] is not None
-    assert _cursor(db) == START
+    assert _passed(db)
     assert _sent(sessions, pg_state.COPY_ROWS) == 0
+    assert _sent(sessions, mode_steps._ADVANCE) == 0
 
 
 # A row whose names Postgres cannot store, between storable ones: the first page ends on
@@ -270,34 +262,47 @@ SKIPPED = [
 ]
 
 
-async def test_a_row_postgres_cannot_name_is_left_out_and_never_the_cursor(
+async def test_a_row_postgres_cannot_name_is_left_out_and_the_walk_goes_past_it(
     db: FakePg, sessions: list[Session]
 ) -> None:
+    """Each page is read after the last key read, left out or not: a page of rows left
+    out still moves the cursor, which holds their names as Postgres can store them."""
     ch = PagedCH(SKIPPED)
-    assert await vector_state_boot.copy_at_boot(ch) == 2
+    assert await copy(ch) == 2
     rows = sorted(SKIPPED, key=key)
-    # Each page is read after the last key read, skipped or not.
     assert ch.pages == [START, key(rows[1]), key(rows[3])]
     assert set(db.rows) == {("a", "n1", vi.METHOD), ("b", "n5", vi.METHOD)}
-    advanced = [a for s in sessions for a in s.sent if a == pg_state.ADVANCE_COPY]
-    assert len(advanced) == 2  # the page of skipped rows alone moves no cursor
-    assert _cursor(db) == ("b", "n5", vi.METHOD)
+    assert _sent(sessions, mode_steps._ADVANCE) == 2
+    assert _passed(db)
 
 
-async def test_a_walker_after_a_skipped_tail_reads_it_again(
+async def test_a_walk_cut_after_a_page_of_rows_left_out_goes_on_after_them(
     db: FakePg, sessions: list[Session]
 ) -> None:
-    """The cursor stays at the last copied key, so a walk cut after a page of skipped
-    rows reads them again, and skips them again."""
     rows = sorted(SKIPPED, key=key)
     ch = PagedCH(SKIPPED, fail=(2,))
     with pytest.raises(ConnectionError):
-        await vector_state_boot.copy_at_boot(ch)
-    assert _cursor(db) == key(rows[0])
-    assert await vector_state_boot.copy_at_boot(ch) == 1
-    resumed = [key(rows[0]), key(rows[2]), key(rows[4])]
-    assert ch.pages == [START, key(rows[1]), key(rows[3]), *resumed]
+        await copy(ch)
+    assert _cursor(db) == key(rows[3])
+    assert await copy(ch) == 1
+    assert ch.pages == [START, key(rows[1]), key(rows[3]), key(rows[3])]
     assert set(db.rows) == {("a", "n1", vi.METHOD), ("b", "n5", vi.METHOD)}
+
+
+async def test_an_unfinished_erasure_s_rows_are_copied(db: FakePg, sessions: list[Session]) -> None:
+    """The state is keyed by namespace, and a user erasure's pending reset is how its
+    resumed drop finds the namespaces it was dropping: no scope is left out."""
+    pending = {"reason": vi.RESET_ERASURE, "drop": vi.DROP_PENDING}
+    left_out = unfinished(
+        [
+            {"org": "a", "scope_type": "user_id", "scope_value": "erased"},
+            {"org": "a", "scope_type": "namespace", "scope_value": "n1"},
+            {"org": "b", "scope_type": "something new", "scope_value": "x"},
+        ]
+    )
+    ch = PagedCH([row("a", "n1", vi.RESET, "", pending), row("b", "n", vi.METHOD, vi.HNSW)])
+    assert await copy(ch, left_out) == 2
+    assert await index_state.pending_drops(DOCUMENT_INDEX, "a") == ["n1"]
 
 
 async def test_a_detail_postgres_cannot_store_is_copied_exactly(
@@ -314,7 +319,7 @@ async def test_a_detail_postgres_cannot_store_is_copied_exactly(
             row("a", "n", TERMS, "filling", json.dumps(terms)),
         ]
     )
-    assert await vector_state_boot.copy_at_boot(ch) == 3
+    assert await copy(ch) == 3
     state = await index_state.build_state(DOCUMENT_INDEX, "a", "n")
     assert state.detail == build
     held, _now_ms = await pg_state.read_slots((TERMS,), org="a", namespace="n")
@@ -328,7 +333,7 @@ async def test_a_detail_that_is_no_object_or_has_a_bad_key_is_copied_as_empty(
     db: FakePg, sessions: list[Session], detail: str
 ) -> None:
     ch = PagedCH([row("a", "n", vi.BUILD, vi.READY, detail)])
-    assert await vector_state_boot.copy_at_boot(ch) == 1
+    assert await copy(ch) == 1
     assert db.rows[("a", "n", vi.BUILD)]["detail"] == {}
 
 
@@ -341,29 +346,10 @@ async def test_a_value_or_actor_postgres_cannot_store_is_copied_as_empty(
             row("a", "n", vi.BUILD, vi.READY, actor="process:\udc80"),
         ]
     )
-    assert await vector_state_boot.copy_at_boot(ch) == 2
+    assert await copy(ch) == 2
     assert db.rows[("a", "n", vi.METHOD)]["value"] == ""
     assert db.rows[("a", "n", vi.BUILD)]["actor"] == ""
     assert db.rows[("a", "n", vi.BUILD)]["value"] == vi.READY
-
-
-async def test_the_walker_reads_no_clock_and_waits_for_nothing(
-    db: FakePg, sessions: list[Session], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The lone walker sends ClickHouse its page reads alone (the client answers no
-    other statement) and never sleeps: it returns once its last page commits."""
-    waits: list[float] = []
-    sleep = asyncio.sleep
-
-    async def recorded(delay: float, *args: Any) -> Any:
-        if delay:
-            waits.append(delay)
-        return await sleep(delay, *args)
-
-    monkeypatch.setattr(vector_state_boot, "POLL_SECONDS", 0.1)
-    monkeypatch.setattr(asyncio, "sleep", recorded)
-    assert await vector_state_boot.copy_at_boot(PagedCH(FIVE)) == 5
-    assert waits == []
 
 
 async def test_clickhouse_only_copies_nothing_and_sends_nothing(
@@ -376,36 +362,23 @@ async def test_clickhouse_only_copies_nothing_and_sends_nothing(
 
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
     monkeypatch.setattr(pg, "migration_session", refused)
+    monkeypatch.setattr(pg, "fetch", refused)
     ch = PagedCH(FIVE)
-    assert await vector_state_boot.copy_at_boot(ch) == 0
+    await boot.carry_moved_queues(ch)
     assert ch.pages == []
 
 
-async def test_the_copy_runs_before_the_process_registers_or_starts_its_workers(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_the_step_runs_before_the_process_registers_or_starts_its_workers() -> None:
     """The orphan sweep of a worker this process leads drops the partitions of a
     namespace whose method row is not copied yet."""
     calls = lifespan_calls()
     carry = calls.index("boot.carry_clickhouse_only_rows")
     assert carry < calls.index("register_process")
     assert carry < calls.index("_workers_child.worker_runner")
-
-    copied: list[Any] = []
-
-    async def copy(ch: Any) -> int:
-        copied.append(ch)
-        return 0
-
-    async def nothing(_: Any) -> int:
-        return 0
-
-    monkeypatch.setattr(vector_state_boot, "copy_at_boot", copy)
-    monkeypatch.setattr(suites_boot, "copy_at_boot", nothing)
-    monkeypatch.setattr(transfers_boot, "carry_at_boot", nothing)
-    ch = object()
-    await boot.carry_clickhouse_only_rows(ch)
-    assert copied == [ch]
+    # The boot's step reads the client it is given; a short page is the last.
+    ch = PagedCH(FIVE)
+    read = await boot.MODE_STEPS[STEP](ch, Unfinished()).page(None)
+    assert ch.pages == [START] and read.last is None
 
 
 def _ms(at: str) -> int:
