@@ -145,7 +145,7 @@ async function recordedTurns(post, sessionId, maxTurns) {
   return { found: true, messages, total, capped: want < total };
 }
 
-async function resolveKey(args, post, scope, key) {
+async function resolveKey(args, post, scope, defaultKey) {
   if (args.key && !isListNumber(args.key)) return { key: args.key };
   if (args.key) {
     const r = await post("session.brief_list", { project: args.all ? "" : scope.project, limit: LIST_LIMIT });
@@ -156,7 +156,7 @@ async function resolveKey(args, post, scope, key) {
     return { key: b.brief_key };
   }
   if (args.session) return { fromSession: args.session };
-  return { key };
+  return { key: defaultKey };
 }
 
 async function transcriptBlock(post, sessions, turns) {
@@ -255,7 +255,7 @@ async function main() {
   const base = { org: scope.org, namespace: handoff?.namespace || scope.namespace, agent: scope.agent };
   const post = (op, body) => postBounded(op, { ...base, ...body }, { token, serverUrl, timeoutMs: TIMEOUT_MS });
   const branch = briefBranch(process.cwd());
-  const key = resolveBriefKey({ view: here.view, scope, branch });
+  const defaultKey = resolveBriefKey({ view: here.view, scope, branch });
 
   if (args.cmd === "list") {
     const r = await post("session.brief_list", { project: args.all ? "" : scope.project, limit: LIST_LIMIT });
@@ -276,7 +276,7 @@ async function main() {
     }
     const head = git(["rev-parse", "--verify", "HEAD"]);
     const r = await post("session.brief_save", {
-      brief_key: args.key || key,
+      brief_key: args.key || defaultKey,
       project: scope.project,
       branch,
       head_sha: head,
@@ -290,7 +290,7 @@ async function main() {
     return;
   }
 
-  const sel = handoff ?? (await resolveKey(args, post, scope, key));
+  const sel = handoff ?? (await resolveKey(args, post, scope, defaultKey));
   if (sel.error) return void process.stdout.write(`${sel.error}\n`);
   const r = await post("session.brief_get", {
     brief_key: sel.key || "",
