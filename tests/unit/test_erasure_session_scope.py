@@ -8,7 +8,7 @@ namespace's open session saga keeps in use. CH-free but for the clickhouse-local
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -625,8 +625,8 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
     receipt and the completed row, with the checkpoint's census time, so the turns stay,
     and under the Postgres authority, as after `loom authority migrate` of such a copy,
     the Postgres ledger row recorded and completed. A run listed with the checkpoint
-    before that completed row runs none either, and so does one that listed the backup's
-    checkpoint before the apply wrote its own. A run from another checkpoint, the saga's
+    before that completed row writes nothing, and one that listed the backup's checkpoint
+    before the apply wrote its own writes the apply's rows. A run from another checkpoint, the saga's
     latest row, runs its steps: the backup's own, one whose census found rows, one naming
     fewer steps, another saga's of the session, and the apply's own run."""
     from server.core import pg
@@ -678,7 +678,8 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
                 return None
             census = held[-1].get("verified_at")
             text = census.isoformat(sep=" ") if census else ""
-            return {"status": "in_progress", **held[-1], "verified_at": text}
+            asked = held[-1]["requested_at"].isoformat(sep=" ")
+            return {"status": "in_progress", **held[-1], "verified_at": text, "requested_at": asked}
 
     noted: list[str] = []
     monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
@@ -709,22 +710,27 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
     assert result.completed == 0 and not result.errors and noted == ["erasure.carried"]
     failing.clear()
     # The next pass, which listed the backup's own checkpoint before the apply wrote its
-    # own, then one listed with the apply's before that pass's completed row.
-    backup = _ledger_row(erasure_id, asked, steps_completed=STEP_NAMES)
-    for n, listed in ((1, backup), (2, applied)):
-        events.clear()
-        await recovery._resume_one(row=listed, cfg=recovery.RecoveryConfig(), result=result)
-        assert ran == [] and events == ["erasure.completed"] and result.completed == n
-        assert receipts[-1]["verified_at"] == "2026-01-02T03:04:05+00:00"
-        assert receipts[-1]["steps"] == []
-        done = rows[-1]
-        assert len(rows) == 1 + n and done["status"] == "completed" and done["actor"] == applier
-        assert done["verified_at"] == verified and done["residue_count"] == 0
-        assert done["steps_completed"] == sorted([*STEP_NAMES, "verify.residue"])
-        assert done["current_step"] == 99
+    # own: the apply's receipt and completed row, at the apply's request time.
+    backup = _ledger_row(erasure_id, asked - timedelta(days=3), steps_completed=STEP_NAMES)
+    events.clear()
+    await recovery._resume_one(row=backup, cfg=recovery.RecoveryConfig(), result=result)
+    assert ran == [] and events == ["erasure.completed"] and result.completed == 1
+    (receipt,) = receipts[-1:]
+    assert receipt["verified_at"] == "2026-01-02T03:04:05+00:00" and receipt["steps"] == []
+    assert receipt["requested_at"] == asked.replace(tzinfo=UTC).isoformat()
+    done = rows[-1]
+    assert len(rows) == 2 and done["status"] == "completed" and done["actor"] == applier
+    assert done["requested_at"] == asked
+    assert done["verified_at"] == verified and done["residue_count"] == 0
+    assert done["steps_completed"] == sorted([*STEP_NAMES, "verify.residue"])
+    assert done["current_step"] == 99
+    # One listed with the apply's checkpoint before that completed row writes nothing.
+    events.clear()
+    await recovery._resume_one(row=applied, cfg=recovery.RecoveryConfig(), result=result)
+    assert ran == [] and events == [] and len(rows) == 2 and result.completed == 1
     if authority == "postgres":
         record, complete = ("record", erasure_id), ("complete", erasure_id)
-        assert pg_rows == [record, record, complete, record, complete]
+        assert pg_rows == [record, record, complete, record]
         return
     found = json.dumps({"loom.memory_evidence": 1})
     other = "00000000-0000-0000-0000-000000000004"
@@ -742,7 +748,7 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
         await recovery._resume_one(row=resumed, cfg=recovery.RecoveryConfig(), result=result)
         assert events[0] == "erasure.started", (resumed, events)
         assert ran == steps_run, (resumed, ran)
-    assert result.completed == 2 + len(runs)
+    assert result.completed == 1 + len(runs)
     ran.clear()
     out = await saga.run_saga(
         input=input,
@@ -758,8 +764,8 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
 async def test_the_carried_census_is_the_saga_s_latest_row_the_apply_wrote(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`carried_census` reads the census time and actor on the saga's latest ledger row
-    when an apply wrote it, in progress or completed, with one: none when a run's row follows it,
+    """`carried_census` reads the saga's latest ledger row when an apply wrote it, in
+    progress or completed, with a census time: none when a run's row follows it,
     for an apply's run of the saga, whose checkpoints carry no census time, for one that is
     not an apply's, a failed one, or a saga with no row."""
     ch = KeptCH(tmp_path, ddl("erasure_requests"))
@@ -790,10 +796,12 @@ async def test_the_carried_census_is_the_saga_s_latest_row_the_apply_wrote(
     await write("e", "failed", verified)
     await write("f", "in_progress", verified, actor="human:admin")
 
-    async def census(name: str) -> tuple[datetime, str] | None:
+    async def census(name: str) -> erasure_ledger.CarriedHead | None:
         return await erasure_ledger.carried_census(ORG, ids[name], ch=ch)
 
-    assert [await census(n) for n in "ac"] == [(verified, applier)] * 2
+    asked_s = asked.replace(microsecond=0)
+    assert await census("a") == (verified, applier, asked_s, False)
+    assert await census("c") == (verified, applier, asked_s, True)
     assert [await census(n) for n in "bdefg"] == [None] * 5
 
 

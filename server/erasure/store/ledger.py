@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import time
 from datetime import datetime
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 from server.core import org_registry
 from server.core.ch import sequential_reads
@@ -446,25 +446,34 @@ async def open_session_sagas(
         )
 
 
-# The saga's latest ledger row, its census time as text ('' for none).
+# The saga's latest ledger row, its times as text (a census time '' for none).
 _HEAD_ROW = (
-    "SELECT toString(status) AS status, actor, "
+    "SELECT toString(status) AS status, actor, toString(requested_at, 'UTC') AS requested_at, "
     "ifNull(toString(verified_at, 'UTC'), '') AS verified_at "
     "FROM loom.erasure_requests WHERE org = {org:String} AND id = {id:UUID} "
     "ORDER BY version DESC LIMIT 1"
 )
 
 
+class CarriedHead(NamedTuple):
+    """A session saga's latest ledger row `loom restore-carry apply` wrote: its census
+    time, actor and request time, and whether it is the completed row."""
+
+    verified_at: datetime
+    actor: str
+    requested_at: datetime
+    completed: bool
+
+
 async def carried_census(
     org: str, erasure_id: str, *, ch: _CHClient | None = None
-) -> tuple[datetime, str] | None:
-    """The census time and the actor on the saga's latest ledger row, under
-    `APPLY_ACTOR_PREFIX`: the `in_progress` checkpoint `loom restore-carry apply` writes
-    for a session saga it completes with no step run (`saga.complete_session_carried`),
-    with a `verified_at` no run of a saga writes before its terminal row, or any completed
-    row of an apply, which a run listed before it reads. None otherwise, a failed row too.
-    Read with sequential consistency: the apply may have written it through another
-    replica."""
+) -> CarriedHead | None:
+    """The saga's latest ledger row, under `APPLY_ACTOR_PREFIX`: the `in_progress`
+    checkpoint `loom restore-carry apply` writes for a session saga it completes with no
+    step run (`saga.complete_session_carried`), with a `verified_at` no run of a saga
+    writes before its terminal row, or any completed row of an apply, which a run listed
+    before it reads. None otherwise, a failed row too. Read with sequential consistency:
+    the apply may have written it through another replica."""
     ch = ch or _default_client()
     with sequential_reads():
         row = await ch.query_one(_HEAD_ROW, params={"org": org, "id": erasure_id})
@@ -475,7 +484,12 @@ async def carried_census(
         or not row["verified_at"]
     ):
         return None
-    return datetime.fromisoformat(str(row["verified_at"])), str(row["actor"])
+    return CarriedHead(
+        verified_at=datetime.fromisoformat(str(row["verified_at"])),
+        actor=str(row["actor"]),
+        requested_at=datetime.fromisoformat(str(row["requested_at"])),
+        completed=row["status"] == "completed",
+    )
 
 
 _LEDGER_ROW = (

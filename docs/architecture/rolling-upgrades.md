@@ -6406,8 +6406,8 @@ full stop covers it.
      erasure one of whose receipts names none. An apply that runs no step writes a
      checkpoint of every step with the census time it carries, then the receipt. When the
      receipt or its completed row did not land, N's run of the saga from that checkpoint,
-     while it is the saga's latest row or once a run from it completed, writes them and
-     runs no step. N-1's recovery worker
+     while it is the saga's latest row, writes them and runs no step, and after a
+     completed row of the apply writes nothing. N-1's recovery worker
      reads no census time on an `in_progress` row and runs the steps, which delete the
      turns the copy kept, so a copy the apply wrote to is started on N.
      `loom restore-carry export` refuses while the ledger no longer holds a session saga whose

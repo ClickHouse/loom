@@ -491,9 +491,9 @@ class _Run:
     resumes_abandoned: bool = False
     # Its `erasure.started` row is written (`run_saga`).
     started: bool = False
-    # A session saga's census time on the checkpoint `complete_session_carried` wrote:
-    # the run writes the receipt and the completed row and runs no step (`_run_steps`).
-    carried: datetime | None = None
+    # The session saga's latest row, the checkpoint `complete_session_carried` wrote or a
+    # completed row of an apply: the run runs no step (`_run_steps`).
+    carried: erasure_ledger.CarriedHead | None = None
     steps: list[_ErasureStepResult] = field(default_factory=list)
     # Filled by the verify step, or by the census tail after a step failed.
     verify: dict[str, Any] = field(default_factory=dict)
@@ -607,11 +607,13 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
         # here, reopening the steps. The checkpoint stands while it is the saga's latest
         # row: a restore of another backup replaces it, and a run of the saga writes over
         # it. So does a completed row under the apply's actor, a run's from it or the
-        # apply's own run's: the saga is done, and a run listed before that row writes its
-        # receipt and completed row again, with no step. They are the apply's, as the
-        # checkpoint is: a run listed with an older row of the saga writes them too.
+        # apply's own run's: the saga is done, and a run listed before that row writes
+        # nothing. The receipt and completed row are the apply's, as the checkpoint is,
+        # whichever row of the saga the run listed.
         if (head := await erasure_ledger.carried_census(input.org, erasure_id)) is not None:
-            run.carried, row["actor"] = head
+            run.carried = head
+            row["actor"], row["requested_at"] = head.actor, head.requested_at
+            run.requested_at = head.requested_at
             return None
     run.completed = await _reopen_checkpointed_steps(
         input.org, erasure_id, run.completed, residue, census_scope
@@ -892,12 +894,17 @@ async def _complete_carried(
     return completed_at
 
 
-async def _record_carried(run: _Run, verified_at: datetime) -> ErasureRequestOutput:
+async def _record_carried(run: _Run, head: erasure_ledger.CarriedHead) -> ErasureRequestOutput:
     """The terminal rows of a run from a checkpoint `complete_session_carried` wrote: the
     receipt, the completed row and the Postgres ledger row, with no step, census or event.
     One not written leaves that checkpoint the saga's latest row, which the recovery
     worker's next pass runs from again: `carried_census` takes no failed row, and a run
-    from one would count the session again and reopen the steps."""
+    from one would count the session again and reopen the steps. After a completed row of
+    the apply, none: the run is left to the one that wrote it."""
+    if head.completed:
+        log.info("erasure %s: an apply's completed row stands; nothing to write", run.erasure_id)
+        return _in_progress(run)
+    verified_at = head.verified_at
     try:
         completed_at = await _complete_carried(run.input, run.row, run.erasure_id, verified_at)
     except Exception as e:  # noqa: BLE001 — run again from the checkpoint
