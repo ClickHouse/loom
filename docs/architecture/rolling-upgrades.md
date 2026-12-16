@@ -6755,10 +6755,19 @@ full stop covers it.
      with rows), and N's harness applies the files a removed module hands to the module
      above it; a window N-1 runs keeps those rows, which then read as current on both
      builds, as they do on N-1 alone, until N's next full run or a window N runs that
-     changes the file again. A rollback leaves the marks, which read stale as above.
+     changes the file again. N's TypeScript harness likewise lists as deleted, in a window
+     whose config change rebuilds projects, each tracked file that no project left out of
+     the rebuild owns and that the rebuilt index holds no document for, and rebuilds every
+     member for a change to an umbrella
+     tsconfig the member list is read from, a nested one included; a window N-1 runs keeps
+     those rows, which then read as current on both builds, as they do on N-1 alone, until
+     N's next full run or a window N runs that rebuilds the file's project for a config
+     change (any such window, for a file no member owns). A rollback leaves the marks,
+     which read stale as above.
      `tests/integration/test_code_scip_tier_watermark.py` checks N's writes and ends of
-     the marks, and `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key;
-     the mixed-version gate does not check this rule.
+     the marks, `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key, and
+     `tests/unit/test_run_typescript_delta_umbrella.py` the TypeScript harness's
+     deletions; the mixed-version gate does not check this rule.
 
 346. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
