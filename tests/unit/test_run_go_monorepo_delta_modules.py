@@ -224,3 +224,43 @@ def test_a_failed_go_file_listing_fails_the_run_where_an_empty_one_skips(
         assert proc.returncode != 0
         assert "svc/api: git ls-files of its Go files failed" in proc.stderr, proc.stderr
         assert "go files)" not in proc.stdout
+
+
+@pytest.mark.parametrize("listing", ["no go.mod", "failed"])
+def test_a_failed_go_mod_listing_fails_the_run_where_none_runs_no_module(
+    tmp_path: Path, listing: str
+) -> None:
+    """A checkout without a `go.mod` runs no module. A listing of them git could not read
+    (here a git that fails that call alone) fails the run instead: read as no module, the
+    harness ran the checkout as one root module, and the worker took each of its modules
+    as built with none of them run."""
+    import shutil
+
+    if listing == "no go.mod":
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / "main.go").write_text("package main\n")
+        _git(tmp_path, "init", "-q", str(repo))
+        _git(repo, "add", "-A")
+        _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    else:
+        repo = _repo(tmp_path, ["svc/api", "svc/web"])
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_git = bin_dir / "git"
+    fake_git.write_text(
+        "#!/usr/bin/env bash\n"
+        '[[ "$*" == *"**/go.mod"* && -n "${GIT_FAILS_GO_MODS:-}" ]] && exit 128\n'
+        f'exec {shutil.which("git")} "$@"\n'
+    )
+    fake_git.chmod(0o755)
+    fails = {"GIT_FAILS_GO_MODS": "1"} if listing == "failed" else {}
+    proc, indexed = _run(tmp_path, repo, fails)
+    assert _indexed_dirs(indexed, repo) == []
+    assert not list((tmp_path / "deltas").glob("*.json"))
+    if listing == "failed":
+        assert proc.returncode != 0
+        assert "git ls-files of the checkout's go.mod files failed" in proc.stderr, proc.stderr
+    else:
+        assert proc.returncode == 0, proc.stderr
+        assert "done" not in proc.stdout

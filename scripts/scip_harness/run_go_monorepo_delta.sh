@@ -72,13 +72,17 @@ if [[ -n "${MODULES_FILE:-}" ]]; then
 elif [[ -n "${MODULES:-}" ]]; then
   mapfile -t DIRS <<<"$MODULES"
 else
-  mapfile -t -d '' DIRS < <(cd "$CHECKOUT" && git_paths ls-files -z -- '**/go.mod' 'go.mod' \
-    | while IFS= read -r -d '' m; do
-      case "$m" in
-        */*) printf '%s\0' "${m%/*}" ;;
-        *) printf '%s\0' . ;;
-      esac
-    done | sort -zu)
+  # Read as no module, a failed listing would run the checkout as one root module.
+  (cd "$CHECKOUT" && git_paths ls-files -z -- '**/go.mod' 'go.mod') >"$WORK/go_mods.txt" || {
+    echo "git ls-files of the checkout's go.mod files failed" >&2
+    exit 1
+  }
+  mapfile -t -d '' DIRS < <(while IFS= read -r -d '' m; do
+    case "$m" in
+      */*) printf '%s\0' "${m%/*}" ;;
+      *) printf '%s\0' . ;;
+    esac
+  done <"$WORK/go_mods.txt" | sort -zu)
 fi
 
 # A module directory is written to the harness output as a token that holds only
@@ -193,4 +197,6 @@ run_module() {
 }
 export -f run_module dir_token literal_pathspec git_paths path_count window_files convert_delta
 export CHECKOUT SCIP_GO PYTHON HARNESS_DIR HEAD_SHA BASE LOOM_BASE_URL ORG NS MIN_GO_FILES DELTA_OUT_DIR LOOM_API_KEY EXCLUDE_GENERATED
+# no module: printf would hand xargs one empty name, which runs the checkout as the root
+((${#DIRS[@]})) || exit 0
 printf '%s\0' "${DIRS[@]}" | xargs -0 -P "$JOBS" -I{} bash -c 'run_module "$@"' _ {}
