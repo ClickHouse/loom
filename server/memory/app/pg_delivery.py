@@ -182,7 +182,7 @@ async def _publish_audits(rows: list[dict[str, Any]], start_by: float) -> Except
 async def _publish(claims: list[Claimed], *, stub: bool = False, confirm: bool = False) -> int:
     """Claims of any namespaces in one send: memory rows and audit rows
     (`pg_publish.publish_rows`), then the search documents still owed, the old vectors'
-    retirements, then the deleted decisions' records. Each insert into a partitioned table
+    retirements, then the deleted kind rows' records. Each insert into a partitioned table
     goes in blocks of at most 100 partitions (`split_sends`).
 
     `confirm` (a lane's send) on a replicated ClickHouse: the memory rows and the search
@@ -235,7 +235,7 @@ async def _publish(claims: list[Claimed], *, stub: bool = False, confirm: bool =
     old_vectors = await _retire_old_vectors(
         [c for c in claims if c.targets & pg_memory.OLD_VECTORS], deadline, ch=ch
     )
-    unretired = await pg_publish.retire_decision_records(
+    unretired = await pg_publish.retire_kind_records(
         [
             pg_publish.OwedRecord(c.row, (c.org, c.namespace, c.seq), c.lease_token)
             for c in claims

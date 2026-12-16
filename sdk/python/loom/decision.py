@@ -10,6 +10,7 @@ prior = await agent.decision.precedents("rollback vs hotfix on a bad image", cat
 chain = await agent.decision.chain(d["memory_key"])
 await agent.decision.outcome(d["memory_key"], "rollback took 90s; no user impact", success=True)
 await agent.decision.review(memory_id, "confirm", if_match_sha256=content_sha256)
+waiting = await agent.decision.review_queue(origin="meeting", participant_mine=True)
 """
 
 from __future__ import annotations
@@ -238,3 +239,57 @@ class DecisionClient:
         if note:
             payload["note"] = note
         return await self._agent.transport.post("/v1/decision.review", payload)
+
+    async def review_queue(
+        self,
+        *,
+        origin: Literal["meeting", "chat"] | None = None,
+        source: str = "",
+        has_check_flags: bool | None = None,
+        needs_evidence: bool | None = None,
+        participant_mine: bool = False,
+        window_days: int = 30,
+        source_uri: str = "",
+        memory_key: str = "",
+        marked_wrong: bool = False,
+        include_quotes: bool = False,
+        limit: int = 20,
+        cursor: str = "",
+    ) -> dict[str, Any]:
+        """The meeting and Slack decisions of the agent's namespace that wait for a person,
+        newest meeting or conversation first. `origin` keeps one kind; `source` one
+        source's items; `source_uri` one meeting or conversation; `memory_key` one
+        decision. `has_check_flags` and `needs_evidence` keep the rows with (True) or
+        without (False) words to check or a request for evidence; `participant_mine` keeps
+        the items you took part in. `window_days` (0: every date) bounds the item's date.
+        `marked_wrong` lists the decisions whose mark stands instead, newest mark first,
+        filtered by `origin` or `memory_key` only. `include_quotes` serves each row's
+        other supporting quotes. Pass the answer's `next_cursor` back with the same
+        filters for the next page.
+
+        Returns {rows, total, participant_items, older_total, next_cursor, degraded};
+        each row has the decision's memory_id, content_sha256 (what `review` names),
+        outcome, item, quote, confirmation, check_flags and the review actions it offers
+        you. `total` is an upper bound: a page drops the rows its reviews settle."""
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "window_days": window_days,
+            "limit": limit,
+        }
+        if has_check_flags is not None:
+            payload["has_check_flags"] = has_check_flags
+        if needs_evidence is not None:
+            payload["needs_evidence"] = needs_evidence
+        optional: dict[str, Any] = {
+            "origin": origin,
+            "source": source,
+            "participant_mine": participant_mine,
+            "source_uri": source_uri,
+            "memory_key": memory_key,
+            "marked_wrong": marked_wrong,
+            "include_quotes": include_quotes,
+            "cursor": cursor,
+        }
+        payload.update({k: v for k, v in optional.items() if v not in (None, "", False)})
+        return await self._agent.transport.post("/v1/decision.review_queue", payload)

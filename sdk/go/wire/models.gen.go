@@ -5925,6 +5925,14 @@ type DecisionChainOutput struct {
 	Nodes        []ChainNodeRow        `json:"nodes"`
 }
 
+// DecisionChangeOut is a model used by Loom operations.
+type DecisionChangeOut struct {
+	Key       *string         `json:"key,omitempty"`
+	Kind      json.RawMessage `json:"kind,omitempty"`
+	Successor *string         `json:"successor,omitempty"`
+	Readable  bool            `json:"readable"`
+}
+
 // DecisionOutcomeInput is the request to decision.outcome.
 type DecisionOutcomeInput struct {
 	Org             string         `json:"org"`
@@ -5944,6 +5952,25 @@ type DecisionOutcomeOutput struct {
 	MemoryKey        string             `json:"memory_key"`
 	Updated          bool               `json:"updated"`
 	MemoriesCredited *int64             `json:"memories_credited,omitempty"`
+}
+
+// DecisionPartOut is a model used by Loom operations.
+type DecisionPartOut struct {
+	Readable          bool             `json:"readable"`
+	Unread            *bool            `json:"unread,omitempty"`
+	Namespace         *string          `json:"namespace,omitempty"`
+	Key               *string          `json:"key,omitempty"`
+	ChangeKind        json.RawMessage  `json:"change_kind,omitempty"`
+	ChangedAt         Optional[string] `json:"changed_at,omitempty"`
+	Scenario          *string          `json:"scenario,omitempty"`
+	Outcome           *string          `json:"outcome,omitempty"`
+	Worked            Optional[bool]   `json:"worked,omitempty"`
+	Successor         *string          `json:"successor,omitempty"`
+	SuccessorReadable *bool            `json:"successor_readable,omitempty"`
+	SuccessorScenario *string          `json:"successor_scenario,omitempty"`
+	VersionSeen       *int64           `json:"version_seen,omitempty"`
+	VersionNow        *int64           `json:"version_now,omitempty"`
+	ChangedBy         *string          `json:"changed_by,omitempty"`
 }
 
 // DecisionPrBlockInput is the request to decision.pr_block.
@@ -6088,6 +6115,37 @@ type DecisionReviewOutput struct {
 	Participant        *bool              `json:"participant,omitempty"`
 	Reopened           *bool              `json:"reopened,omitempty"`
 	AsAdmin            *bool              `json:"as_admin,omitempty"`
+}
+
+// DecisionReviewQueueInput is the request to decision.review_queue.
+type DecisionReviewQueueInput struct {
+	Org             string           `json:"org"`
+	Namespace       string           `json:"namespace"`
+	Origin          Optional[string] `json:"origin,omitempty"`
+	Source          *string          `json:"source,omitempty"`
+	HasCheckFlags   Optional[bool]   `json:"has_check_flags,omitempty"`
+	NeedsEvidence   Optional[bool]   `json:"needs_evidence,omitempty"`
+	ParticipantMine *bool            `json:"participant_mine,omitempty"`
+	WindowDays      *int64           `json:"window_days,omitempty"`
+	SourceURI       *string          `json:"source_uri,omitempty"`
+	MemoryKey       *string          `json:"memory_key,omitempty"`
+	MarkedWrong     *bool            `json:"marked_wrong,omitempty"`
+	IncludeQuotes   *bool            `json:"include_quotes,omitempty"`
+	Limit           *int64           `json:"limit,omitempty"`
+	Cursor          *string          `json:"cursor,omitempty"`
+}
+
+// DecisionReviewQueueOutput is the response from decision.review_queue.
+type DecisionReviewQueueOutput struct {
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	Rows             []QueueRow         `json:"rows"`
+	Total            int64              `json:"total"`
+	ParticipantItems int64              `json:"participant_items"`
+	OlderTotal       *int64             `json:"older_total,omitempty"`
+	NextCursor       *string            `json:"next_cursor,omitempty"`
 }
 
 // DecisionRow is a model used by Loom operations.
@@ -7419,6 +7477,7 @@ type GuidanceFreshness struct {
 	Code     string  `json:"code"`
 	Event    *string `json:"event,omitempty"`
 	Upstream *string `json:"upstream,omitempty"`
+	Decision *string `json:"decision,omitempty"`
 }
 
 // GuidanceLifecycle is a model used by Loom operations.
@@ -8918,6 +8977,7 @@ type KnowledgeGetOutput struct {
 	DerivedFrom      Optional[[]DerivedFromOut]           `json:"derived_from,omitempty"`
 	ReplacedBy       Optional[ReplacedByOut]              `json:"replaced_by,omitempty"`
 	Replaces         Optional[[]ReplacesOut]              `json:"replaces,omitempty"`
+	RestsOn          Optional[[]RestsOnOut]               `json:"rests_on,omitempty"`
 	Protected        Optional[bool]                       `json:"protected,omitempty"`
 	ProtectedBy      Optional[string]                     `json:"protected_by,omitempty"`
 	ProtectedAt      Optional[string]                     `json:"protected_at,omitempty"`
@@ -16636,25 +16696,27 @@ type OwnerUsageRow struct {
 
 // PartOut is a model used by Loom operations.
 type PartOut struct {
-	Key            string                   `json:"key"`
-	Kind           string                   `json:"kind"`
-	Channel        *string                  `json:"channel,omitempty"`
-	Declared       *string                  `json:"declared,omitempty"`
-	DeclaredIn     *string                  `json:"declared_in,omitempty"`
-	State          string                   `json:"state"`
-	Repo           *string                  `json:"repo,omitempty"`
-	ChangeReadable *bool                    `json:"change_readable,omitempty"`
-	ChangeKind     *string                  `json:"change_kind,omitempty"`
-	AnchoredCommit *string                  `json:"anchored_commit,omitempty"`
-	FirstCommit    *string                  `json:"first_commit,omitempty"`
-	LatestCommit   *string                  `json:"latest_commit,omitempty"`
-	LatestAuthor   *string                  `json:"latest_author,omitempty"`
-	Place          Optional[PlaceOut]       `json:"place,omitempty"`
-	Was            Optional[PlaceOut]       `json:"was,omitempty"`
-	OpenedAt       string                   `json:"opened_at"`
-	ReturnedAt     Optional[string]         `json:"returned_at,omitempty"`
-	Closed         Optional[CloseOut]       `json:"closed,omitempty"`
-	Source         Optional[DerivedFromOut] `json:"source,omitempty"`
+	Key            string                    `json:"key"`
+	Kind           string                    `json:"kind"`
+	Channel        *string                   `json:"channel,omitempty"`
+	Declared       *string                   `json:"declared,omitempty"`
+	DeclaredIn     *string                   `json:"declared_in,omitempty"`
+	State          string                    `json:"state"`
+	Repo           *string                   `json:"repo,omitempty"`
+	ChangeReadable *bool                     `json:"change_readable,omitempty"`
+	ChangeKind     *string                   `json:"change_kind,omitempty"`
+	AnchoredCommit *string                   `json:"anchored_commit,omitempty"`
+	FirstCommit    *string                   `json:"first_commit,omitempty"`
+	LatestCommit   *string                   `json:"latest_commit,omitempty"`
+	LatestAuthor   *string                   `json:"latest_author,omitempty"`
+	Place          Optional[PlaceOut]        `json:"place,omitempty"`
+	Was            Optional[PlaceOut]        `json:"was,omitempty"`
+	OpenedAt       string                    `json:"opened_at"`
+	ReturnedAt     Optional[string]          `json:"returned_at,omitempty"`
+	Closed         Optional[CloseOut]        `json:"closed,omitempty"`
+	Source         Optional[DerivedFromOut]  `json:"source,omitempty"`
+	Decision       Optional[DecisionPartOut] `json:"decision,omitempty"`
+	Note           *string                   `json:"note,omitempty"`
 }
 
 // PathEdge is a model used by Loom operations.
@@ -17888,6 +17950,63 @@ type QuestionSummary struct {
 	Answer         Optional[QuestionAnswer] `json:"answer,omitempty"`
 }
 
+// QueueItem is a model used by Loom operations.
+type QueueItem struct {
+	Title      string           `json:"title"`
+	Topic      *string          `json:"topic,omitempty"`
+	ItemTime   Optional[string] `json:"item_time,omitempty"`
+	SourceURI  string           `json:"source_uri"`
+	SourceName *string          `json:"source_name,omitempty"`
+	Link       *string          `json:"link,omitempty"`
+}
+
+// QueueQuote is a model used by Loom operations.
+type QueueQuote struct {
+	Text               string               `json:"text"`
+	TurnID             Optional[int64]      `json:"turn_id,omitempty"`
+	Speaker            *string              `json:"speaker,omitempty"`
+	OffsetStartMs      Optional[int64]      `json:"offset_start_ms,omitempty"`
+	OffsetEndMs        Optional[int64]      `json:"offset_end_ms,omitempty"`
+	SaidAt             Optional[string]     `json:"said_at,omitempty"`
+	Permalink          *string              `json:"permalink,omitempty"`
+	RecordingFile      *int64               `json:"recording_file,omitempty"`
+	RecordingFiles     *int64               `json:"recording_files,omitempty"`
+	OffsetText         *string              `json:"offset_text,omitempty"`
+	Link               *string              `json:"link,omitempty"`
+	LinkKind           *string              `json:"link_kind,omitempty"`
+	TimePrecision      *string              `json:"time_precision,omitempty"`
+	SectionWindow      *string              `json:"section_window,omitempty"`
+	CheckSpans         *[][2]int64          `json:"check_spans,omitempty"`
+	LowConfidenceSpans *[]LowConfidenceSpan `json:"low_confidence_spans,omitempty"`
+	TurnBefore         *string              `json:"turn_before,omitempty"`
+	TurnAfter          *string              `json:"turn_after,omitempty"`
+}
+
+// QueueRow is a model used by Loom operations.
+type QueueRow struct {
+	Origin            *string              `json:"origin,omitempty"`
+	Confirmation      *Confirmation        `json:"confirmation,omitempty"`
+	CheckFlags        *[]CheckFlagOut      `json:"check_flags,omitempty"`
+	MemoryID          string               `json:"memory_id"`
+	Namespace         string               `json:"namespace"`
+	MemoryKey         string               `json:"memory_key"`
+	Sensitivity       *string              `json:"sensitivity,omitempty"`
+	ContentSHA256     string               `json:"content_sha256"`
+	Version           int64                `json:"version"`
+	Outcome           string               `json:"outcome"`
+	Category          string               `json:"category"`
+	Scenario          string               `json:"scenario"`
+	Item              QueueItem            `json:"item"`
+	Quote             Optional[QueueQuote] `json:"quote,omitempty"`
+	MoreQuotesCount   *int64               `json:"more_quotes_count,omitempty"`
+	MoreQuotes        *[]QuoteOut          `json:"more_quotes,omitempty"`
+	ReviewActions     *[]string            `json:"review_actions,omitempty"`
+	ReviewRefusals    *map[string]string   `json:"review_refusals,omitempty"`
+	ReviewRefusalText *map[string]string   `json:"review_refusal_text,omitempty"`
+	CallerParticipant *bool                `json:"caller_participant,omitempty"`
+	CallerReview      *string              `json:"caller_review,omitempty"`
+}
+
 // QuoteOut is a model used by Loom operations.
 type QuoteOut struct {
 	Text           string           `json:"text"`
@@ -18133,6 +18252,25 @@ type RequirementView struct {
 type ResourceIdentity struct {
 	Type string `json:"type"`
 	ID   string `json:"id"`
+}
+
+// RestsOnOut is a model used by Loom operations.
+type RestsOnOut struct {
+	State             string           `json:"state"`
+	Readable          bool             `json:"readable"`
+	Namespace         *string          `json:"namespace,omitempty"`
+	Key               *string          `json:"key,omitempty"`
+	Declared          *string          `json:"declared,omitempty"`
+	Scenario          *string          `json:"scenario,omitempty"`
+	Stage             json.RawMessage  `json:"stage,omitempty"`
+	ChangedKind       json.RawMessage  `json:"changed_kind,omitempty"`
+	ChangedAt         Optional[string] `json:"changed_at,omitempty"`
+	Successor         *string          `json:"successor,omitempty"`
+	SuccessorScenario *string          `json:"successor_scenario,omitempty"`
+	KeptBy            *string          `json:"kept_by,omitempty"`
+	KeptAt            Optional[string] `json:"kept_at,omitempty"`
+	Reason            *string          `json:"reason,omitempty"`
+	Message           string           `json:"message"`
 }
 
 // RetentionByType is a model used by Loom operations.
@@ -19139,6 +19277,7 @@ type SearchHit struct {
 	StaleAnchors       *[]PartOut                           `json:"stale_anchors,omitempty"`
 	DerivedFromChanges *[]DerivedFromOut                    `json:"derived_from_changes,omitempty"`
 	ReplacedBy         Optional[ReplacedByOut]              `json:"replaced_by,omitempty"`
+	DecisionChanges    *[]DecisionChangeOut                 `json:"decision_changes,omitempty"`
 	TextOwner          Optional[TextOwner]                  `json:"text_owner,omitempty"`
 	StaleNote          *string                              `json:"stale_note,omitempty"`
 	DocVersion         Optional[int64]                      `json:"doc_version,omitempty"`

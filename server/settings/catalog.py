@@ -1712,8 +1712,8 @@ class CodeSettings(BaseModel):
     code_scip_jvm_cache: str = "var/jvmcache"
 
     # --- PR history ---
-    # Merged-PR history sync (GitHub REST, or the REST API of a Forgejo host;
-    # cursor-resumable).
+    # Merged-PR history sync (GitHub REST, the REST API of a Forgejo host, or for an
+    # entry with `forge: git` the mirror's first-parent history; cursor-resumable).
     code_pr_history_enabled: bool = False
     # Seconds between PR-history sync passes.
     code_pr_history_interval_seconds: int = 900
@@ -7587,6 +7587,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # meetings), measured p50 287 ms and p99 330 ms; her 200 withdraws p50 297 ms and p99
     # 363 ms; 200 repeat confirms, which write nothing, p50 139 ms and p99 176 ms.
     "decision.review": 2000,
+    # The fleet-version check (cached), the caller's spellings, one key-page statement
+    # over the namespace's edges, heads and turn participants, one round of reads side by
+    # side (the edges, the heads, the decision records, the review records, the cited
+    # documents' facts, the write and admin grants), and the turn maps and texts of the
+    # quoted revisions. Against a local server, timed over HTTP after 20 warm-up calls,
+    # 200 first pages of 20 in a namespace of 150,000 extractor decisions (75,000 mined
+    # from 25,000 meetings and Slack conversations) measured p50 207 ms and p99 235 ms
+    # with the default 30-day window, and p50 316 ms and p99 403 ms with window_days 0.
+    "decision.review_queue": 2000,
     # A strict identity read of the names (150 ms), the preview counts in the 150 ms
     # left; a commit adds the audit row, the identity key and the decision's rows.
     "entity.decide": 300,

@@ -45,6 +45,8 @@ KEYS = {
     "cli.label.back",
     "cli.label.back_source",
     "cli.stale_by",
+    "cli.stale_by_decision",
+    "cli.stale_by_decision_undated",
     "cli.stale_confirm",
     "cli.stale_confirm_source",
     "cli.stale_confirm_decision",

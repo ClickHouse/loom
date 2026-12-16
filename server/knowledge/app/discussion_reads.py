@@ -1,5 +1,6 @@
-"""What another plane reads of a meeting or chat document beside its text: its turn maps,
-the facts a decision mined from it shows, and where its words were said.
+"""What another plane reads of a meeting or chat document: its turn maps and the text of
+the revision they index, the facts a decision mined from it shows, and where its words
+were said.
 
 The one app-layer wrapper of the turn-map store (`server.memory.app` and
 `server.erasure.app` never import a knowledge store). No role is checked here: a caller
@@ -100,6 +101,22 @@ async def item_facts(org: str, namespace: str, uris: Sequence[str]) -> dict[str,
     return facts
 
 
+async def turn_texts(
+    org: str, namespace: str, pairs: Sequence[tuple[str, int]]
+) -> dict[tuple[str, int], str]:
+    """The text of each live document whose head is at the given revision, keyed
+    `(source_uri, revision)`: one `documents.get_many_by_uris` read. A document revised
+    since, or gone, is absent: the char ranges of a turn map belong to the text of its own
+    revision."""
+    wanted = set(pairs)
+    if not wanted:
+        return {}
+    heads = await documents_repo.get_many_by_uris(org, namespace, sorted({u for u, _ in wanted}))
+    return {
+        (h.source_uri, h.revision): h.content for h in heads if (h.source_uri, h.revision) in wanted
+    }
+
+
 async def document_origins(
     org: str, namespace: str, uris: Sequence[str]
 ) -> dict[str, tuple[str, str, datetime | None]]:
@@ -113,4 +130,4 @@ async def document_origins(
     }
 
 
-__all__ = ["ItemFacts", "document_origins", "item_facts", "turn_maps"]
+__all__ = ["ItemFacts", "document_origins", "item_facts", "turn_maps", "turn_texts"]
