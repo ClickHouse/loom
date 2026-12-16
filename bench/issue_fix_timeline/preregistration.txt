@@ -1,0 +1,116 @@
+Loom issue-fix timeline benchmark: what was fixed before any session ran
+
+Scenario: a repository's issues are worked through in the order they were really fixed, as a team does, with Loom
+installed on the repository for the whole time. 153 single-prompt issue fixes in eight public repositories. Each task
+is a real issue whose fix was merged in 2026. Inside a repository the tasks are ordered by base commit, and each
+task's base commit comes after the merge of the fix of the task before it: a task's checkout already holds the fixes
+of the earlier tasks, and no session works on a commit later than the commit of a session that follows it.
+
+The question: does Loom, used for every issue of a repository in turn, lower the dollars and the seconds of fixing the
+next issue, against the same agent without it?
+
+Why this design. The long-task issue-fix benchmark (bench/issue_fix_long) gave tasks of one repository a shared
+memory namespace in an order drawn at random, so a session could be handed rows that a session on a later commit had
+stored; where that mattered most it gave each task a namespace of its own, which removes what a team's memory of a
+repository is for. Here the order is the repository's own history: every row a session is handed was stored by a
+session on an earlier commit, about an issue that was fixed before the session's checkout was cut.
+
+Tasks (tasks.json: id, repository, position in the repository's order, graded, multi_file, long)
+- The pool is the one the long-task benchmark's harness holds: issues of public repositories with the merged fix, the
+  tests the fix came with and a frozen environment. Taken: every task of every repository that has nine or more,
+  less three tasks no run of the harness uses. pylint-dev/pylint 30, sympy/sympy 27, pydata/xarray 21, django/django
+  19, pytest-dev/pytest 18, python/mypy 16, psf/black 13, astropy/astropy 9. No task was chosen or dropped by what a
+  session did on it.
+- Graded: 149. The four tasks the long-task benchmark does not grade are not graded here either
+  (astropy__astropy-18914, python__mypy-12358, sympy__sympy-16498, sympy__sympy-23983): they run for dollars and
+  seconds and are in no per-resolved figure.
+- multi_file: the merged fix changes two or more source files (90 tasks). long: the task is one of the 23 of the
+  long-task benchmark, where an earlier session without Loom made 15 or more model requests. Both marks were made
+  before any session of this benchmark.
+- The repositories are in the model's training data and the model may have met some of the fixes. Both arms share
+  that.
+
+Arms
+- N: the agent with no plugin and no Loom.
+- L: the Loom plugin of the pinned commit, installed with the product's defaults and no install option beside the
+  server's address. No variable of the plugin is set: conversation capture and the working-memory note are at their
+  defaults, which the long-task benchmark switched off. The product's setup command is not run.
+- Both: one agent CLI version and the model claude-sonnet-5-5, no other model; the same prompt, the issue text with
+  no hint; the same container image and checkout for a task.
+- The pin is a commit of the main branch that holds this file. The session images, the server and the code index are
+  built from it. The pin, the plugin version, the agent CLI version and every server setting that differs from the
+  product's default are printed by the run before its first session and published with the result.
+
+Loom in arm L
+- Memory: one memory namespace a repository in a repetition, empty at the start of the repetition. Every session of
+  the repository in that repetition reads and writes it. Nothing is carried between repetitions and there is no
+  warm-up: the first session of a repository meets an empty namespace, as on the day of an install.
+- Code index: each task's repository at the task's base commit. It holds no row of the code host's history (merged
+  pull requests, issues). A real install indexes those too; this benchmark does not measure them.
+- Server: started from the pinned commit with no model of its own, so it makes no model call. Caches that could
+  serve one session what another left are off, and nothing re-indexes during the run, as in the long-task benchmark.
+
+Order and pairing
+- Step i of a repetition runs the i-th task of every repository that has one: 30 steps, 8 tasks in the first, fewer
+  as the shorter repositories end. The two sessions of a task (N and L) run in the same step.
+- A step starts only when every session of the step before it has ended and the server has stored what those
+  sessions handed over. So the sessions of a repository in arm L run one after another in commit order.
+- At most five sessions run at once. The arm that starts a task alternates from task to task and is swapped in the
+  second repetition. No step starts while the host's 1-minute load is above 48 (32 cores); each session's
+  record holds the load at its start and end.
+- Two repetitions: 612 sessions. A session that is not valid (the agent did not run to its end, or the harness
+  failed) is run once more; a second failure leaves the task-repetition out of every figure, and the result names it.
+
+What is measured, a session
+- Dollars: the agent's bill for the session plus, in arm L, every model dollar the server spent for it.
+- Seconds from the agent's start to its end. Model requests the agent made.
+- Resolved: the task's hidden tests pass on the session's patch in a fresh install of the repository at the base
+  commit.
+
+Sessions set aside. Before any figure is read, a session is set aside, with the other arm's session of the same task
+and repetition, when its record shows one of: a read of the code host's history, or a command naming a pull request,
+an issue or a commit of the task's repository; a commit later than the base commit in the checkout; a web tool; a
+request to a code host that was not blocked; a request to a package index that names the task's own project. The
+result prints how many sessions each reason set aside, by arm.
+
+Readings and rules
+- Primary: dollars per resolved issue, arm L over arm N, on the graded tasks: the arm's dollars on every counted
+  session of a graded task divided by the issues it resolved. It is "shown lower" when all three hold: the figure is
+  10% lower or more; the 95% interval of a bootstrap over tasks (10,000 draws, tasks drawn inside their repository,
+  both repetitions of a drawn task together) lies below zero; and a one-sided sign-flip test over the eight
+  repositories gives p below 0.025. "Shown higher" is the same rule with the signs turned. Anything else is "not
+  shown".
+- Beside it, with the same interval and test and no verdict word: dollars a session, seconds a session, requests a
+  session, seconds per resolved issue, and the issues each arm resolved.
+- Along the timeline: each repository's order cut into thirds by position. Dollars a session and issues resolved,
+  arm L over arm N, in the first, middle and last third. "Loom's reading improves along the timeline" is shown when
+  the last third's dollars a session, L over N, is five points or more below the first third's and the bootstrap
+  interval of that difference lies below zero.
+- Two subsets, marked before the run: the 90 multi_file tasks and the 23 long tasks, each with the primary figure
+  and the figures beside it. And each repository alone.
+- No figure is read before the last session is graded. Whatever the figures are, the rows, the reader that prints
+  every figure from them, and the reader's output are published.
+
+Sessions of arm L in one repository depend on each other: a later session reads what an earlier one stored. The
+bootstrap over tasks therefore understates the spread of a repository's whole timeline, which is why the rule also
+asks for the test over repositories. With eight repositories that test has little power, and a true effect near the
+bar can read "not shown".
+
+Predictions, made before any session
+- Dollars per resolved issue: 3% lower with Loom (between 12% lower and 6% higher): not shown.
+- Dollars a session: 2% higher (between 4% lower and 8% higher). Seconds a session: 6% lower (between 15% lower and
+  3% higher). Requests a session: 6% lower.
+- Issues resolved: arm L resolves more, by 2 to 12 of the 298 graded task-repetitions.
+- Along the timeline: the last third reads about 4 points better than the first in dollars a session: not shown.
+- The 23 long tasks: dollars a session 5% lower, seconds 15% lower.
+
+Spend: about 75 dollars for the two repetitions by the dollars earlier sessions of these tasks cost. No session
+starts once the agents and the server together have spent 84 dollars; the cap is 85.
+
+Limits stated now
+- Single-prompt sessions: no follow-up turn, no review round, no work spread over several sessions of one task.
+- Eight Python repositories, one model, one agent CLI version.
+- Most of these issues are short for this model (the median session without Loom makes four to seven model requests
+  in five of the eight repositories). That is the mix a repository's issue list has; the long subset is read apart.
+- The server runs with no model of its own, and the code index holds no history of the code host.
+- A correction to this file after it merges is an errata file beside it, never an edit.

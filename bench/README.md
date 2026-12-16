@@ -266,6 +266,10 @@ External harnesses with loom plugged in live in their own folders:
   `results/issue_fix_long_hook_text.tsv` counts what the plugin's hooks put into each session.
   `results/issue_fix_long.txt` is the result as the run's own reader printed it.
   [Protocol](../docs/benchmarks/issue-fix-long.md).
+- **`issue_fix_timeline/preregistration.txt`** — what a paired issue-fix comparison over repository
+  timelines fixed before its first session: 153 real issues of eight repositories, each repository's
+  in the order of their base commits, one memory namespace a repository, the rules and the
+  predictions. `issue_fix_timeline/tasks.json` is the task list.
 
 - **`op_planning.py`** — did the agent pick the right loom operation (tool,
   required args, literal args, no extras), and does the gold plan leave the
