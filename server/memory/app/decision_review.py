@@ -58,6 +58,7 @@ from server.core.errors import (
 from server.core.hashing import served_content_sha256
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import ERASED, may_cover
+from server.identity.app.policy_gate import gate_row
 from server.knowledge.app import discussion_reads
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.memory.api.models_decision import (
@@ -634,6 +635,7 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
     if not await review_fleet_ready():
         raise OverloadedError(_ROLLOUT, retry_after_s=30)
     row = await _reviewed_row(input.org, input.memory_id)
+    await gate_row("decision.review")
     actor = trust.fold_principal(deciding_actor())
     if not actor:
         reason = PERSON_REQUIRED

@@ -701,7 +701,10 @@ Enforcement is off unless `LOOM_POLICY_MODE` turns it on. `policy.set`, `policy.
 
 A policy rule restricts what a caller may do based on its own recent history in
 `loom.agent_events`, evaluated at call time after the role check. Rules are per
-`(org, namespace)` and can only take permission away.
+`(org, namespace)` and can only take permission away. They judge a call addressed by a
+row's id, and a copy into the namespace, as they judge a call that names the namespace:
+once the handler has found the row and admitted the caller on its namespace
+([history policies](../features/tasks-and-decisions.md#history-policies)).
 
 - `effect: "forbid"` denies when the condition holds (`count_within 1h memory.set gte 200`
   is a durable, cross-replica per-agent rate limit).

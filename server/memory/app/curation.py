@@ -32,6 +32,7 @@ from server.core.errors import ChecksRequiredError, QuotaExceededError, caller_t
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
+from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -803,6 +804,7 @@ async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:
 
     if not await row_in_scope(input.org, target.namespace, _Role.ADMIN, files_row=True):
         return MemoryRedactOutput(redacted=False)
+    await gate_row("memory.redact")
 
     return await redact_version(
         input.org,

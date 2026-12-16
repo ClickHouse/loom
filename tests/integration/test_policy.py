@@ -5,6 +5,7 @@ ledger are exercised in every mode."""
 
 from __future__ import annotations
 
+import time
 import uuid
 
 import httpx
@@ -198,3 +199,75 @@ def test_gate_behaviour_matches_the_reported_mode(client: httpx.Client, ns: str)
         assert denied[0]["enforced"] is (mode == "enforce")
         assert denied[0]["operation"] == "memory.set"
     _post(client, "policy.delete", {"org": ORG, "namespace": ns, "policy_id": "read-before-write"})
+
+
+def _decisions_of(client: httpx.Client, ns: str, operation: str) -> list[dict]:
+    """The decisions the namespace's ledger lists for `operation`. A decision row is
+    written after its call is answered, so the read waits for one, up to a deadline."""
+    until = time.monotonic() + 20.0
+    while True:
+        r = _post(client, "policy.decisions", {"org": ORG, "namespace": ns})
+        rows = r.json()["rows"] if r.status_code == 200 else []
+        found = [d for d in rows if d["operation"] == operation]
+        if found or time.monotonic() >= until:
+            return found
+        time.sleep(0.5)
+
+
+def test_an_update_by_id_is_judged_by_the_rules_of_the_rows_namespace(
+    client: httpx.Client, ns: str
+) -> None:
+    """`memory.update_by_id` names a row's id and no namespace: the rules of the namespace
+    that holds the row judge it. In `enforce`, a rule that denies it answers a structured
+    403, the row keeps its version and the decision lands in that namespace's ledger
+    under the op's name; in `shadow`, the update is served and the would-be denial lands
+    there; in `off`, nothing is recorded."""
+    rule = {
+        "policy_id": "no-update-by-id",
+        "effect": "forbid",
+        "actions": ["memory.update_by_id"],
+        # A count is never below zero: the rule denies every call it applies to.
+        "condition": {
+            "op": "count_within",
+            "within": "1h",
+            "operation": ["memory.update_by_id"],
+            "cmp": "gte",
+            "value": 0,
+        },
+    }
+    # The rule is stored before the namespace's first call, so every replica reads it.
+    r = _post(client, "policy.set", {"org": ORG, "namespace": ns, **rule})
+    assert r.status_code == 200, r.text
+    mode = _post(client, "policy.list", {"org": ORG, "namespace": ns}).json()["mode"]
+    r = _post(
+        client,
+        "memory.set",
+        {"org": ORG, "namespace": ns, "agent": "a", "memory_key": "k", "value": "as written"},
+    )
+    assert r.status_code == 200, r.text
+    memory_id, written = r.json()["memory_id"], r.json()["version"]
+
+    r = _post(client, "memory.update_by_id", {"org": ORG, "memory_id": memory_id, "value": "new"})
+    head = _post(client, "memory.get_by_id", {"org": ORG, "memory_id": memory_id}).json()
+    assert head["found"] is True, head
+    if mode == "enforce":
+        assert r.status_code == 403, r.text
+        detail = r.json()["detail"]
+        assert detail["code"] == "POLICY_FORBIDDEN"
+        assert detail["decision"] == "deny"
+        assert detail["determining_rules"] == ["no-update-by-id"]
+        assert detail["errors"] == []
+        assert (head["version"], head["value"]) == (written, "as written")
+    else:
+        assert r.status_code == 200 and r.json()["updated"] is True, r.text
+        assert head["version"] > written and head["value"] == "new"
+
+    if mode == "off":
+        dec = _post(client, "policy.decisions", {"org": ORG, "namespace": ns}).json()["rows"]
+        assert dec == []
+    else:
+        (denied,) = _decisions_of(client, ns, "memory.update_by_id")
+        assert (denied["decision"], denied["mode"]) == ("deny", mode)
+        assert denied["enforced"] is (mode == "enforce")
+        assert denied["determining_rules"] == ["no-update-by-id"]
+    _post(client, "policy.delete", {"org": ORG, "namespace": ns, "policy_id": "no-update-by-id"})

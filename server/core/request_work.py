@@ -104,6 +104,9 @@ class RequestWork:
     # of the row the call acts on (`note_row_namespace`); None again once the call
     # answers that the row is not there (`drop_row_namespace`).
     row_namespace: tuple[str, str] | None = None
+    # The call as the history policy gate judged it (`keep_policy_call`), for the handler
+    # that finds the namespace of the row the call acts on and asks the gate there.
+    policy_call: object | None = None
     # The call was answered from a stored idempotent result: no handler ran, so the usage
     # meter does not bill it again (`server.observability.usage_meter`).
     replayed: bool = False
@@ -322,6 +325,20 @@ def row_namespace() -> tuple[str, str] | None:
     noted one, when `drop_row_namespace` dropped it, or outside a request."""
     bag = _current.get()
     return bag.row_namespace if bag is not None else None
+
+
+def keep_policy_call(call: object) -> None:
+    """Keep the call as the history policy gate judged it, for this request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.policy_call = call
+
+
+def policy_call() -> object | None:
+    """What `keep_policy_call` kept for this request, also when diagnostics hide the bag;
+    None when the gate kept no call, or outside a request."""
+    bag = _current.get()
+    return bag.policy_call if bag is not None else None
 
 
 def mark_replayed() -> None:
@@ -558,6 +575,7 @@ __all__ = [
     "begin",
     "current",
     "drop_row_namespace",
+    "keep_policy_call",
     "mark_stage",
     "next_query_seq",
     "note_ch_refused",
@@ -572,5 +590,6 @@ __all__ = [
     "note_served_hits",
     "note_share_held",
     "note_share_wait",
+    "policy_call",
     "row_namespace",
 ]

@@ -58,6 +58,7 @@ from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import AuthInsufficientError, PreconditionFailedError
 from server.core.hashing import served_content_sha256
+from server.identity.app.policy_gate import gate_row
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
 from server.memory.app import decision_review, id_namespace
@@ -204,6 +205,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
     row = await _resolve_row(input)
     if row is None:
         return _not_found()
+    await gate_row("memory.verify")
 
     sha = _matched_sha(row, input.if_match_sha256)
     before = trust.verification_state(row.verified_by, row.verified_sha256, sha)

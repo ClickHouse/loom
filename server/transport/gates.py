@@ -44,7 +44,9 @@ detail, an `isError` tool result); the decisions in between are made here, once:
 - `admitted`: after the namespace rate tier, the restricted-access audit row and the
   first-write registration, so a call the limiter refuses leaves neither.
 - `policy`: the history policy gate on the authorized identity (raises
-  PolicyForbiddenError).
+  PolicyForbiddenError). It keeps the call for the handler that finds the namespace
+  of the row it acts on, which asks the gate for that namespace
+  (`policy_gate.gate_row`).
 - `read_scope`: the read scope (token ceiling and pin, narrowed by the
   request), resolved once and bound for the handler's store reads.
 - `traffic_class` and `rate_limit`: availability controls. Both FAIL OPEN on
@@ -554,16 +556,32 @@ async def policy(
     the handler reads: the authorized org, the namespace the request names, and the
     validated input's agent / user / session. Raises PolicyForbiddenError when an enforcing
     rule denies; a no-op with `LOOM_POLICY_MODE=off` or no rule. Its reads are a wait the
-    op's budget does not price (`request_work.gate_wait`)."""
-    from server.identity.app.policy_gate import gate
+    op's budget does not price (`request_work.gate_wait`).
+
+    Unless the mode is `off`, the call is kept with the pair asked here and the agent,
+    user and session its ledger row is filed under (`ledger_identity`): a handler that
+    finds the namespace of the row the call acts on asks the gate for that namespace
+    (`policy_gate.gate_row`)."""
+    from server.identity.app import policy_gate
 
     identity = {
         "org": target.org or "-",
         "namespace": target.register_namespace or "-",
         **{k: str(getattr(input_obj, k, None) or "-") for k in ("agent", "user_id", "session_id")},
     }
+    if policy_gate.keeps_calls():
+        from server.transport._common import ledger_identity
+
+        filed = ledger_identity(op.name, raw_args)
+        policy_gate.keep_call(
+            op,
+            {k: filed[k] for k in ("agent", "user_id", "session_id")},
+            raw_args,
+            request_id=request_id,
+            asked=(identity["org"], identity["namespace"]),
+        )
     with request_work.gate_wait():
-        await gate(op, identity, raw_args, request_id=request_id)
+        await policy_gate.gate(op, identity, raw_args, request_id=request_id)
 
 
 def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:

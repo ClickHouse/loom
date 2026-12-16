@@ -1287,7 +1287,9 @@ jobs:
         env:
           LOOM_BASE_URL: http://localhost:7779
           LOOM_POLICY_MODE: enforce
-        run: pytest -q tests/integration/test_usage_meter_requests.py
+        run: >-
+          pytest -q tests/integration/test_usage_meter_requests.py
+          tests/integration/test_policy.py::test_an_update_by_id_is_judged_by_the_rules_of_the_rows_namespace
       # The statement corpus: every builder's shapes through
       # EXPLAIN QUERY TREE on the migrated service, and shapes.txt in step
       # with the builders. ~10 s; a rejection here is a statement that would

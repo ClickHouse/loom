@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from server.core.datetimes import naive_utc_now
+from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_lifecycle import (
     MemoryCopyToInput,
@@ -267,6 +268,7 @@ async def handle_memory_cross_promote(
                 input.from_org,
                 ns,
             )
+    await gate_row("memory.cross_promote")
 
     # In from_namespace, the one the ADMIN check above covered: a row of the id in any
     # other namespace reads as not found, so the answer doesn't confirm it exists.
@@ -388,6 +390,7 @@ async def handle_memory_copy_to(
             input.from_org,
             input.to_namespace,
         )
+    await gate_row("memory.copy_to")
 
     identity = memory_repo.Identity(
         org=input.from_org,

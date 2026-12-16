@@ -1318,6 +1318,14 @@ verdict = await agent.policy.check(
 # verdict: {decision, would_enforce, mode, write_shaped, determining_rules, errors, rules, latency_ms}
 ```
 
+A namespace's rules judge every call that acts in it. A call that names the namespace is judged before its handler
+runs. A call addressed by a row's id (`memory.get_by_id`, `memory.update_by_id`, `memory.apply_everywhere` and
+`memory.verify` by `memory_id`, `memory.redact`, `decision.review`, `blacklist.remove` of a namespace's pattern,
+`erasure.status` of a namespace's or a session's erasure) and a copy into the namespace (`memory.copy_to`,
+`memory.cross_promote`) are judged by the same rules once the handler has found the row and admitted the caller on its
+namespace, before it writes or serves. An id the caller cannot read answers as a missing one, and no rule is read for
+it. The leaves read the agent, user and session the call is recorded under in the trace.
+
 ### Modes
 
 `LOOM_POLICY_MODE` sets the deployment's mode:
@@ -1354,6 +1362,10 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
   make the result write idempotent.
 - `decision.chain` stops at 4 hops; `decision.precedents` returns at most 25.
 - Policy evaluation is past-only: the current call is not in the trace yet, so a witness is always an earlier event.
+- `$args.<field>` reads the call's own arguments. A call addressed by a row's id carries `memory_id` and no
+  `memory_key`, so a rule for such an op references `$args.memory_id`. A leaf that references a field the call does
+  not carry is unresolved and does not hold: a `require` rule over it denies the call and a `forbid` rule does not.
+- A stored answer replayed for a retried call (the same idempotency key) is not judged again.
 - A `breadth_within` `fraction` reads the namespace's live-row count only when the actor was shown at least one key, and
   may divide by a count up to twice `LOOM_POLICY_NAMESPACE_ROWS_TTL_SECONDS` old, so a namespace that grows or shrinks
   shifts the ratio by the rows written in that window. A count of 0 with keys shown makes the fraction 1, so a count

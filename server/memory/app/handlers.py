@@ -28,6 +28,7 @@ from server.core.errors import (
 from server.core.hashing import served_content_sha256
 from server.core.past_time import Instants
 from server.embedding import get_embedder
+from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, narrower
 from server.memory.api.models_crud import (
@@ -1959,6 +1960,7 @@ async def _memory_get_by_id_at(
     row = answer.row
     if answer.dropped:
         return missing()
+    await gate_row("memory.get_by_id")
     if row is not None and str(row.memory_id) != memory_id:
         # The version that decides belongs to another id of the same key.
         return MemoryGetByIdOutput(
@@ -2053,6 +2055,7 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         and expires_at.replace(tzinfo=None) <= naive_utc_now()
     ):
         return _not_served()
+    await gate_row("memory.get_by_id")
     high = str(getattr(row, "sensitivity", "") or "") == "high"
     # A caller that only names the row (the dashboard's conflict peer) never reads a
     # high value, so nothing sensitive was read and nothing is audited.

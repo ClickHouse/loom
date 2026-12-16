@@ -21,6 +21,7 @@ from server.auth.fail_closed import note_answered_unverified
 from server.core import request_work
 from server.core.ch import get_client, sequential_reads
 from server.core.errors import ValidationError
+from server.identity.app.policy_gate import gate_row
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import (
     MemoryApplyEverywhereInput,
@@ -177,6 +178,7 @@ async def handle_memory_apply_everywhere(
     head = await _resolve(input)
     if head is None:
         return _not_found()
+    await gate_row("memory.apply_everywhere")
     scope, branch = fact_scope.wire_of(head.tags)
     unchanged = MemoryApplyEverywhereOutput(
         applied=False,

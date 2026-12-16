@@ -18,6 +18,7 @@ import asyncio
 import contextlib
 import contextvars
 import dataclasses
+import importlib
 import inspect
 import json
 from collections import Counter
@@ -1138,16 +1139,24 @@ def _filed_as(row: Any, memory_id: str) -> tuple[Any, ...]:
 
 
 _NOTE_CALLS = ("note_row_namespace", "drop_row_namespace")
+# The calls that find the namespace of the row a call acts on, beside a check that
+# passes `files_row`.
+_FINDS_THE_NAMESPACE = ("namespace_for_id", "_history_namespace_of_id")
 
 
 class _Sites(ast.NodeVisitor):
     """The call sites of one file that decide the namespace of a ledger row: each call of
     a `_NOTE_CALLS` function and each call that passes `files_row`, under the function
-    that encloses it, with how many such calls that function makes."""
+    that encloses it, with how many such calls that function makes. And each call of
+    `gate_row`, which asks the history rules of that namespace, under the op its literal
+    argument names; `finders` are the functions that find the namespace."""
+
+    finders: set[tuple[str, str]]
 
     def __init__(self, file: str, found: Counter[tuple[str, str, str]]) -> None:
         self.file, self.found = file, found
         self.enclosing: list[str] = []
+        self.finders = set()
 
     def _function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         self.enclosing.append(node.name)
@@ -1160,11 +1169,32 @@ class _Sites(ast.NodeVisitor):
         func = node.func
         called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
         where = (self.file, ".".join(self.enclosing))
+        files_row = any(keyword.arg == "files_row" for keyword in node.keywords)
         if called in _NOTE_CALLS:
             self.found[(called, *where)] += 1
-        if any(keyword.arg == "files_row" for keyword in node.keywords):
+        if files_row:
             self.found[("files_row", *where)] += 1
+        if called == "gate_row":
+            (op,) = node.args
+            assert isinstance(op, ast.Constant), where  # the op's name, written out
+            self.found[(f"gate_row {op.value}", *where)] += 1
+        if files_row or called in _FINDS_THE_NAMESPACE:
+            self.finders.add(where)
         self.generic_visit(node)
+
+
+def _sites() -> tuple[Counter[tuple[str, str, str]], set[tuple[str, str]]]:
+    """Every site of `server/` that `_Sites` counts, and the functions that find the
+    namespace of the row a call acts on."""
+    found: Counter[tuple[str, str, str]] = Counter()
+    finders: set[tuple[str, str]] = set()
+    for path in sorted(_SERVER.rglob("*.py")):
+        text = path.read_text()
+        if any(name in text for name in ("files_row", "gate_row", *_NOTE_CALLS)):
+            sites = _Sites(path.relative_to(_SERVER.parent).as_posix(), found)
+            sites.visit(ast.parse(text))
+            finders |= sites.finders
+    return found, finders
 
 
 def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
@@ -1176,12 +1206,9 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
     `request_work.drop_row_namespace` is called where a call by id answers that the row
     is not there. A site outside the list would file a ledger row in a namespace no check
     admitted its caller on, or in the namespace that holds an id the call answered as
-    missing."""
-    found: Counter[tuple[str, str, str]] = Counter()
-    for path in sorted(_SERVER.rglob("*.py")):
-        text = path.read_text()
-        if "files_row" in text or any(name in text for name in _NOTE_CALLS):
-            _Sites(path.relative_to(_SERVER.parent).as_posix(), found).visit(ast.parse(text))
+    missing. `policy_gate.gate_row` is called once by each handler of `_ASKS_THE_RULES`,
+    with its op's name."""
+    found, _ = _sites()
     assert dict(found) == {
         ("note_row_namespace", "server/auth/authz.py", "row_in_scope"): 1,
         ("note_row_namespace", "server/memory/app/handlers.py", "_history_namespace_of_id"): 1,
@@ -1197,7 +1224,80 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
         ("drop_row_namespace", "server/memory/app/handlers.py", "_not_served"): 1,
         ("drop_row_namespace", "server/memory/app/update.py", "_no_live_row"): 1,
         ("drop_row_namespace", "server/memory/app/verify.py", "_not_found"): 1,
+        **{(f"gate_row {op}", *where): 1 for where, op in _ASKS_THE_RULES.items()},
     }
+
+
+# The function in which each op asks the history rules of the namespace its check noted
+# (`policy_gate.gate_row`), once it has the row: (file, function) and the op.
+_ASKS_THE_RULES = {
+    ("server/memory/app/update.py", "handle_memory_update_by_id"): "memory.update_by_id",
+    ("server/memory/app/handlers.py", "handle_memory_get_by_id"): "memory.get_by_id",
+    ("server/memory/app/handlers.py", "_memory_get_by_id_at"): "memory.get_by_id",
+    (
+        "server/memory/app/apply_everywhere.py",
+        "handle_memory_apply_everywhere",
+    ): "memory.apply_everywhere",
+    ("server/memory/app/verify.py", "handle_memory_verify"): "memory.verify",
+    ("server/memory/app/decision_review.py", "handle_decision_review"): "decision.review",
+    ("server/memory/app/curation.py", "handle_memory_redact"): "memory.redact",
+    ("server/memory/app/blacklist.py", "handle_blacklist_remove"): "blacklist.remove",
+    ("server/erasure/app/handlers.py", "handle_erasure_status"): "erasure.status",
+    ("server/memory/app/copy_ops.py", "handle_memory_copy_to"): "memory.copy_to",
+    ("server/memory/app/copy_ops.py", "handle_memory_cross_promote"): "memory.cross_promote",
+}
+# A function that finds the row's namespace for one of those functions of its file,
+# which calls it before it asks.
+_FINDS_IT_FOR = {
+    ("server/memory/app/apply_everywhere.py", "_resolve"): "handle_memory_apply_everywhere",
+    ("server/memory/app/verify.py", "_resolve_row"): "handle_memory_verify",
+    ("server/memory/app/decision_review.py", "_reviewed_row"): "handle_decision_review",
+    ("server/memory/app/handlers.py", "_history_namespace_of_id"): "_memory_get_by_id_at",
+    ("server/erasure/app/handlers.py", "_authorize_status_read"): "handle_erasure_status",
+}
+# The other ops marked `row_scoped`: the handler authorizes the namespaces the call names
+# or lists, and notes the namespace of no row.
+_NOTES_NO_ROW = {
+    "audit.list",
+    "code.catch_up",
+    "code.why",
+    "erasure.list",
+    "extraction_policy.get",
+    "knowledge.source.worker.claim",
+    "memory.instructions_plan",
+    "memory.instructions_sync",
+}
+
+
+def test_every_op_that_finds_a_rows_namespace_asks_that_namespaces_history_rules() -> None:
+    """Fails when a function of `server/` finds the namespace of the row a call acts on
+    (`namespace_for_id`, the past-time lookup, or a check that passes `files_row`) and
+    neither is one of the functions of `_ASKS_THE_RULES` nor finds it for one of them
+    (`_FINDS_IT_FOR`): the history rules of that namespace would not judge its call. Or
+    when the ops those functions ask for are not the ten whose handler notes a row's
+    namespace, or an op marked `row_scoped` is neither one of them nor listed in
+    `_NOTES_NO_ROW`: whoever adds an op addressed by a row's id places it."""
+    _, finders = _sites()
+    for where in sorted(finders):
+        file, function = where
+        asker = where if where in _ASKS_THE_RULES else (file, _FINDS_IT_FOR.get(where, ""))
+        assert asker in _ASKS_THE_RULES, where
+        if asker != where:
+            assert f"await {function}(" in inspect.getsource(_function_of(asker)), where
+    judged = set(_ASKS_THE_RULES.values())
+    assert judged <= set(OPERATIONS_BY_NAME)
+    assert len(judged) == 10
+    row_scoped = {op.name for op in ALL_OPERATIONS if op.row_scoped}
+    # A copy names the namespace it writes to, which its handler's check notes.
+    assert judged - row_scoped == {"memory.copy_to", "memory.cross_promote"}
+    assert row_scoped - judged == _NOTES_NO_ROW
+
+
+def _function_of(where: tuple[str, str]) -> Any:
+    """The function `where` names: a file of `server/` and a function of its module."""
+    file, function = where
+    module = importlib.import_module(file.removesuffix(".py").replace("/", "."))
+    return inspect.unwrap(getattr(module, function))
 
 
 # The function of its handler's module in which an op finds the namespace of the row it

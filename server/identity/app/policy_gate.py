@@ -1,4 +1,6 @@
-"""The policy gate — runs after the role check, before the handler.
+"""The policy gate — runs after the role check, before the handler. A call whose handler
+finds the namespace of the row it acts on is asked there too, after the handler's check
+(`gate_row`).
 
 Three modes (`LOOM_POLICY_MODE`):
 
@@ -30,8 +32,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from typing import Any
 
+from server.core import request_work
 from server.core.background import TaskSet
 from server.core.errors import LoomServerError, caller_text, unverified_class
 from server.identity.app import history_policy as _policy
@@ -259,4 +263,63 @@ async def gate(
     return decision
 
 
-__all__ = ["PolicyForbiddenError", "context_for", "drain", "gate", "is_write_shaped"]
+@dataclass(slots=True)
+class _HeldCall:
+    """A call as the transport's gate judged it, kept for the request."""
+
+    op: Operation
+    labels: dict[str, str]  # the agent, user and session its ledger row is filed under
+    raw_args: dict[str, Any] | None
+    request_id: str
+    asked: set[tuple[str, str]]  # the (org, namespace) pairs asked for this call
+
+
+def keeps_calls() -> bool:
+    """Whether the mode judges calls at all: with `off` no call is kept and none asked."""
+    return _mode() != "off"
+
+
+def keep_call(
+    op: Operation,
+    labels: dict[str, str],
+    raw_args: dict[str, Any] | None,
+    *,
+    request_id: str,
+    asked: tuple[str, str],
+) -> None:
+    """Keep the call the transport's gate is about to judge for `asked`, so the handler
+    that finds the namespace of the row it acts on asks for that one (`gate_row`)."""
+    request_work.keep_policy_call(_HeldCall(op, labels, raw_args, request_id, {asked}))
+
+
+async def gate_row(op_name: str) -> None:
+    """Judge the call by the rules of the namespace its handler's check noted
+    (`request_work.note_row_namespace`), as `gate` judges a call that names its namespace.
+    The handler of `op_name` calls it once it has the row and has admitted the caller on
+    the row's namespace, before it writes, audits or serves.
+
+    Nothing is asked without a kept call of this op (a handler reached from another op's
+    handler, a pipeline or a worker), without a noted namespace, or for a pair the call
+    was already asked for. Its reads are a wait the op's budget does not price."""
+    call = request_work.policy_call()
+    noted = request_work.row_namespace()
+    if not isinstance(call, _HeldCall) or call.op.name != op_name or noted is None:
+        return
+    if noted in call.asked:
+        return
+    call.asked.add(noted)
+    identity = {**call.labels, "org": noted[0], "namespace": noted[1]}
+    with request_work.gate_wait():
+        await gate(call.op, identity, call.raw_args, request_id=call.request_id)
+
+
+__all__ = [
+    "PolicyForbiddenError",
+    "context_for",
+    "drain",
+    "gate",
+    "gate_row",
+    "is_write_shaped",
+    "keep_call",
+    "keeps_calls",
+]

@@ -1,0 +1,732 @@
+"""A namespace's history rules judge a call addressed by a row's id, and a copy into the
+namespace, as they judge a call that names it: once the handler has the row and has
+admitted the caller on the row's namespace, before it writes, audits or serves.
+
+The real ops run behind the real router and MCP dispatch (`tests.unit.nesting_transports`)
+with their own handlers over stand-in stores. The policy side is real: the mode, the rule
+cache, the evaluator, the decision row and the refusal, over a stand-in rule store and
+trace. The token reads namespace `n` of org `o`; `(o, n)` is restricted and holds one rule
+that denies every call it applies to, unless a case says otherwise."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import dataclasses
+import json
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+import server.auth.bearer as bearer_mod
+import server.memory.store as memory_repo
+from server.auth import authz
+from server.auth.context import set_current_auth
+from server.core import request_work
+from server.core.errors import register_exception_handler
+from server.erasure.app import handlers as erasure_handlers
+from server.identity.app import history_policy, policy_gate
+from server.identity.store import policy as policy_repo
+from server.insights.app import mentor
+from server.memory.api.models_crud import MemoryRedactOutput, MemoryUpdateByIdOutput
+from server.memory.api.models_decision import DecisionReviewOutput
+from server.memory.app import apply_everywhere, curation, decision_review
+from server.memory.app import blacklist as blacklist_app
+from server.memory.app import handlers as memory_handlers
+from server.memory.app import update as memory_update
+from server.memory.app import verify as memory_verify
+from server.memory.domain.review_state import Confirmation
+from server.memory.store import past_time as past_time_store
+from server.memory.store.rows import MemoryRow
+from server.observability import event_args
+from server.observability.event_args import TEXT_KEYS
+from server.operations.base import Role
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+from server.settings import settings
+from server.transport import gates
+from server.transport.mcp_op import is_hidden
+from tests.unit.nesting_transports import Transports, wire
+from tests.unit.test_ledger_row_handler_namespace import (
+    _MID,
+    _THEN,
+    _UNHELD,
+    _a_key_first_written_after_the_time_asked,
+    _a_row_past_its_retention,
+    _another_users_row,
+    _Directory,
+    _held_row,
+)
+
+_TEXT = "text-canary"
+_PATTERN = "p1"
+_ERASURE = "e1"
+_RULE = "no-calls-here"
+# A count is never below zero, so a `forbid` rule on this leaf denies every call it
+# applies to, and a `require` rule on it denies none.
+_ALWAYS = {
+    "op": "count_within",
+    "within": "1h",
+    "operation": ["memory.set"],
+    "cmp": "gte",
+    "value": 0,
+}
+_NEVER = {**_ALWAYS, "cmp": "lt"}
+
+
+def _rule(condition: dict[str, Any] = _ALWAYS, *, effect: str = "forbid") -> dict[str, Any]:
+    """A stored rule on every op, in the deployment's mode."""
+    return {
+        "policy_id": _RULE,
+        "effect": effect,
+        "actions": ["*"],
+        "condition": json.dumps(condition),
+        "description": "",
+        "enabled": True,
+        "mode": "inherit",
+    }
+
+
+@dataclasses.dataclass
+class _Rules:
+    """The stand-in rule store and trace, and what the gate asked of them."""
+
+    stored: dict[tuple[str, str], list[dict[str, Any]]]
+    read: list[tuple[str, str]] = dataclasses.field(default_factory=list)
+    decisions: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    leaves: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    unreadable: bool = False
+    protected: int = 0
+
+    async def query_all(self, _sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        self.leaves.append(dict(params or {}))
+        return [{"protected_history": self.protected, "n": 0}]
+
+    def decided(self) -> list[tuple[str, str, str, bool]]:
+        """Each decision row as (operation, namespace, decision, enforced)."""
+        return [
+            (row["operation"], row["namespace"], row["decision"], row["enforced"])
+            for row in self.decisions
+        ]
+
+
+@pytest.fixture
+def rules(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Rules]:
+    """The deployment enforces, and `(o, n)` holds one rule that denies every call."""
+    held = _Rules(stored={("o", "n"): [_rule()]})
+
+    async def _list(org: str, namespace: str, **_: Any) -> list[dict[str, Any]]:
+        held.read.append((org, namespace))
+        if held.unreadable:
+            raise RuntimeError("the rule store does not answer")
+        return held.stored.get((org, namespace), [])
+
+    async def _insert(row: dict[str, Any], **_: Any) -> None:
+        held.decisions.append(row)
+
+    async def _flushed() -> None:
+        return None
+
+    monkeypatch.setattr(settings, "policy_mode", "enforce")
+    monkeypatch.setattr(policy_repo, "list_rules", _list)
+    monkeypatch.setattr(policy_repo, "insert_decision", _insert)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: held)
+    monkeypatch.setattr(
+        "server.observability.events.get_emitter", lambda: SimpleNamespace(flush_now=_flushed)
+    )
+    history_policy.invalidate()
+    yield held
+    history_policy.invalidate()
+
+
+@dataclasses.dataclass
+class _Answer:
+    refused: bool  # HTTP: another status than 200; MCP: `isError`
+    body: dict[str, Any]  # the HTTP body's `detail` or answer; MCP: the structured content
+    status: int | None  # the HTTP status; over MCP the body's `status`, None without one
+    text: str = ""  # the text line of the MCP result
+    headers: dict[str, str] = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass
+class _Served:
+    """The ops behind both transports with their own handlers, over stand-in stores:
+    namespace `holder` holds `held` under `_MID`, a pattern, an erasure and a version."""
+
+    wired: Transports
+    rows: list[Any]  # the ledger rows the transports filed
+    held: MemoryRow | None
+    holder: str = "n"
+    # Each write, audit or served answer a handler reached after its check, and whether
+    # the request held a kept call there.
+    reached: list[str] = dataclasses.field(default_factory=list)
+    kept: list[bool] = dataclasses.field(default_factory=list)
+
+    def send(self, transport: str, op: str, body: dict[str, Any], key: str = "") -> _Answer:
+        operation = OPERATIONS_BY_NAME[op]
+        if transport == "http":
+            response = self.wired.post(operation, body, key)
+            said = response.json()
+            refused = response.status_code != 200
+            headers = {k: v for k, v in response.headers.items() if k != "content-length"}
+            return _Answer(
+                refused, said["detail"] if refused else said, response.status_code, "", headers
+            )
+        result = self.wired.call(operation, body, key)
+        content = result.get("structuredContent") or {}
+        return _Answer(
+            result["isError"], content, content.get("status"), result["content"][0]["text"]
+        )
+
+    def row(self) -> Any:
+        """The one ledger row the last call left."""
+        (row,) = self.rows
+        self.rows.clear()
+        return row
+
+
+@pytest.fixture
+def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
+    rows: list[Any] = []
+
+    async def _holders(_org: str, memory_id: str, **_: Any) -> list[str]:
+        return [out.holder] if memory_id == _MID else []
+
+    async def _reach(_org: str, namespace: str, _role: Role = Role.VIEWER) -> bool:
+        return namespace in ("n", "source", "mine")  # the namespaces the caller acts in
+
+    async def _head(memory_id: str, *, namespace: str, scope: Any, **_: Any) -> MemoryRow | None:
+        from server.identity.domain.read_scope import row_in_read_scope
+
+        if namespace == "source":  # the source read of a copy by id
+            out.reached.append("source read")
+            return None
+        row = out.held
+        inside = row is not None and row_in_read_scope(scope, row.user_id, row.session_id)
+        return row if memory_id == _MID and inside else None
+
+    async def _source(*_a: Any, **_k: Any) -> None:
+        out.reached.append("source read")
+
+    async def _no_history(_org: str, _memory_id: str) -> list[str]:
+        return []
+
+    async def _version(_org: str, memory_id: str, _version: int) -> Any:
+        return SimpleNamespace(namespace=out.holder) if memory_id == _MID else None
+
+    async def _pattern(pattern_id: str) -> dict[str, Any] | None:
+        held = {"org": "o", "namespace": out.holder, "scope": "namespace"}
+        return held if pattern_id == _PATTERN else None
+
+    async def _erasure(erasure_id: str) -> dict[str, Any] | None:
+        held = {"org": "o", "scope_type": "namespace", "scope_value": out.holder}
+        return held if erasure_id == _ERASURE else None
+
+    def reaches(name: str, answer: Any = None) -> Callable[..., Any]:
+        async def _reached(*_a: Any, **_k: Any) -> Any:
+            out.reached.append(name)
+            out.kept.append(request_work.policy_call() is not None)
+            return answer
+
+        return _reached
+
+    def _served_row(*_a: Any, **_k: Any) -> None:
+        out.reached.append("served")
+
+    def _scope_shown(*_a: Any, **_k: Any) -> str:
+        out.reached.append("served")
+        return "n"
+
+    async def _ready() -> bool:
+        return True
+
+    @contextlib.asynccontextmanager
+    async def _lease(*_a: Any, **_k: Any) -> AsyncIterator[None]:
+        out.reached.append("lease")
+        yield
+
+    async def _nothing_upstream(*_a: Any, **_k: Any) -> tuple[list[Any], bool]:
+        return [], False
+
+    updated = MemoryUpdateByIdOutput(updated=True, new_version=8, content_sha256="abc")
+    reviewed = DecisionReviewOutput(
+        changed=False,
+        memory_id=_MID,
+        namespace="n",
+        version=7,
+        content_sha256="abc",
+        status="active",
+        confirmation=Confirmation(),
+    )
+    monkeypatch.setattr(memory_repo, "namespaces_of_id", _holders)
+    monkeypatch.setattr(memory_repo, "get_by_id", _head)
+    monkeypatch.setattr(memory_repo, "get_by_key", _source)
+    monkeypatch.setattr(memory_repo, "find_history_target", _version)
+    monkeypatch.setattr(past_time_store, "namespaces_of_id", _no_history)
+    monkeypatch.setattr(authz, "row_reach", _reach)
+    monkeypatch.setattr(event_args, "directory", lambda: _Directory(("o", "n")))
+    monkeypatch.setattr(memory_update, "get_client", lambda: object())
+    monkeypatch.setattr(memory_update, "_update_live_row", reaches("write", updated))
+    monkeypatch.setattr(apply_everywhere, "revise_fetched_row", reaches("write", updated))
+    monkeypatch.setattr(memory_verify, "write_attestation", reaches("write", 8))
+    monkeypatch.setattr(
+        curation, "redact_version", reaches("write", MemoryRedactOutput(redacted=True))
+    )
+    monkeypatch.setattr(decision_review, "review_fleet_ready", _ready)
+    monkeypatch.setattr(decision_review, "review_lease", _lease)
+    monkeypatch.setattr(decision_review, "_review", reaches("write", reviewed))
+    monkeypatch.setattr(blacklist_app.blacklist_repo, "find_active_pattern", _pattern)
+    monkeypatch.setattr(blacklist_app.blacklist_repo, "tombstone_pattern", reaches("write"))
+    monkeypatch.setattr(blacklist_app, "_bump_version", reaches("version marker"))
+    monkeypatch.setattr(erasure_handlers.erasure_ledger, "fetch_request_status", _erasure)
+    monkeypatch.setattr(erasure_handlers, "_scope_for_reader", _scope_shown)
+    monkeypatch.setattr("server.memory.app.read_receipts.note_row", _served_row)
+    monkeypatch.setattr("server.memory.app.instructions.instruction_refs_of", reaches("refs", []))
+    monkeypatch.setattr(memory_handlers, "upstream_changes", _nothing_upstream)
+    monkeypatch.setattr(memory_handlers, "row_trust", reaches("trust"))
+    monkeypatch.setattr(mentor, "call_hint", lambda *_a, **_k: None)
+    wired = wire(monkeypatch, [op for op in ALL_OPERATIONS if op.name in _OPS], rows)
+    register_exception_handler(wired.app)
+    out = _Served(wired=wired, rows=rows, held=_held_row())
+    return out
+
+
+_BY_ID = {"org": "o", "memory_id": _MID}
+_BY_KEY = {"org": "o", "namespace": "n", "memory_key": "k", "agent": "a"}
+_COPY = {"from_org": "o", "from_namespace": "source", "to_namespace": "n"}
+_DECISION = {"memory_type": "decision"}
+_SCOPED = {"tags": ["scope:session", "lineage:s1"]}
+
+# Each call a namespace's rules judge in its handler: the op, the call addressed by the
+# row's id (a copy: into `n`), and the columns of the head it acts on.
+_CALLS: dict[str, tuple[str, dict[str, Any], dict[str, Any]]] = {
+    "memory.update_by_id": ("memory.update_by_id", {**_BY_ID, "value": _TEXT}, {}),
+    "memory.apply_everywhere": ("memory.apply_everywhere", _BY_ID, _SCOPED),
+    "memory.verify": ("memory.verify", _BY_ID, {}),
+    "memory.redact": ("memory.redact", {**_BY_ID, "version": 3, "reason": _TEXT}, {}),
+    "decision.review": (
+        "decision.review",
+        {**_BY_ID, "namespace": "mine", "action": "withdraw"},
+        _DECISION,
+    ),
+    "blacklist.remove": ("blacklist.remove", {"org": "o", "pattern_id": _PATTERN}, {}),
+    "memory.copy_to": ("memory.copy_to", {**_COPY, "memory_key": "k"}, {}),
+    "memory.cross_promote": ("memory.cross_promote", {**_COPY, "from_memory_id": _MID}, {}),
+    "memory.get_by_id": ("memory.get_by_id", _BY_ID, {}),
+    "memory.get_by_id at another time": ("memory.get_by_id", {**_BY_ID, "known_as_of": _THEN}, {}),
+    "erasure.status": ("erasure.status", {"erasure_id": _ERASURE}, {}),
+}
+# The same row named by its namespace and key, for the ops that take both forms.
+_NAMED: dict[str, tuple[str, dict[str, Any]]] = {
+    "memory.update_by_id": ("memory.update", {**_BY_KEY, "value": _TEXT}),
+    "memory.apply_everywhere": ("memory.apply_everywhere", _BY_KEY),
+    "memory.verify": ("memory.verify", _BY_KEY),
+}
+_OPS = {op for op, _body, _columns in _CALLS.values()} | {op for op, _body in _NAMED.values()}
+_COPIES = ("memory.copy_to", "memory.cross_promote")  # they name the namespace they write to
+_TRANSPORTS = ["http", "mcp"]
+
+
+def _over(calls: Iterable[str]) -> list[tuple[str, str]]:
+    """Each of `calls` on each transport that serves its op: MCP serves no hidden op."""
+    return [
+        (call, transport)
+        for call in calls
+        for transport in _TRANSPORTS
+        if transport == "http" or not is_hidden(_CALLS[call][0])
+    ]
+
+
+def _ids(cases: list[tuple[Any, ...]]) -> list[str]:
+    return ["-".join(getattr(part, "__name__", str(part)) for part in case) for case in cases]
+
+
+def _by_id(
+    served: _Served, monkeypatch: pytest.MonkeyPatch, call: str
+) -> tuple[str, dict[str, Any]]:
+    """The op and body of `call`, with the head it acts on in place."""
+    op, body, columns = _CALLS[call]
+    served.held = _held_row(**columns)
+    if call.endswith("at another time"):
+        _a_key_first_written_after_the_time_asked(served, monkeypatch)  # type: ignore[arg-type]
+    return op, body
+
+
+def _is_refusal(answer: _Answer, op: str, transport: str) -> None:
+    """The answer is the rule's refusal of `op`, as `transport` renders it."""
+    assert answer.refused
+    assert answer.body["code"] == "POLICY_FORBIDDEN"
+    assert op in answer.body["message"] and _RULE in answer.body["message"]
+    assert answer.body["decision"] == "deny"
+    assert answer.body["determining_rules"] == answer.body["enforcing_rules"] == [_RULE]
+    assert answer.body["errors"] == []
+    assert answer.status == 403 if transport == "http" else answer.status in (None, 403)
+
+
+def _refused_row(served: _Served, op: str, transport: str) -> None:
+    """The refused call left one row, filed in the row's namespace, with no text."""
+    row = served.row()
+    assert (row.operation, row.transport) == (op, transport)
+    assert (row.org, row.namespace) == ("o", "n")
+    assert (row.success, row.error_code) == (False, "POLICY_FORBIDDEN")
+    assert TEXT_KEYS & set(row.args) == set()
+
+
+_EVERY_CALL = _over(sorted(_CALLS))
+
+
+@pytest.mark.parametrize(("call", "transport"), _EVERY_CALL, ids=_ids(_EVERY_CALL))
+def test_a_call_by_id_is_refused_by_the_rule_of_the_rows_namespace(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch, call: str, transport: str
+) -> None:
+    """Fails when a call addressed by a row's id, or a copy into the namespace, whose
+    handler admitted the caller on a namespace with a rule that denies it, writes, leaves
+    an audit row or serves; leaves no decision row in that namespace; or files its ledger
+    row outside it or with a text-class entry. The ops that also take a namespace and a
+    key are answered the same by key."""
+    op, body = _by_id(served, monkeypatch, call)
+    _is_refusal(served.send(transport, op, body), op, transport)
+    assert served.reached == []
+    assert rules.decided() == [(op, "n", "deny", True)]
+    _refused_row(served, op, transport)
+    if call in _NAMED:
+        named, named_body = _NAMED[call]
+        _is_refusal(served.send(transport, named, named_body), named, transport)
+        assert served.reached == []
+        assert rules.decided()[1:] == [(named, "n", "deny", True)]
+
+
+@pytest.mark.parametrize("transport", _TRANSPORTS)
+@pytest.mark.parametrize("call", ["memory.update_by_id", "memory.get_by_id"])
+@pytest.mark.parametrize(
+    ("mode", "condition", "decided"),
+    [("enforce", _NEVER, "allow"), ("shadow", _ALWAYS, "deny")],
+)
+def test_a_call_by_id_no_rule_blocks_is_served_and_its_decision_recorded(
+    served: _Served,
+    rules: _Rules,
+    monkeypatch: pytest.MonkeyPatch,
+    call: str,
+    transport: str,
+    mode: str,
+    condition: dict[str, Any],
+    decided: str,
+) -> None:
+    """Fails when a call by id whose namespace holds a rule that applies and does not
+    deny, or that denies while the deployment only measures (`shadow`), is not served, or
+    leaves no decision row in the row's namespace: `allow`, or `deny` and not enforced."""
+    monkeypatch.setattr(settings, "policy_mode", mode)
+    rules.stored[("o", "n")] = [_rule(condition)]
+    op, body = _by_id(served, monkeypatch, call)
+    answer = served.send(transport, op, body)
+    assert not answer.refused
+    assert served.reached[0] == ("write" if call == "memory.update_by_id" else "served")
+    assert rules.decided() == [(op, "n", decided, False)]
+    row = served.row()
+    assert (row.org, row.namespace, row.success) == ("o", "n", True)
+
+
+_DECIDED = ("code", "decision", "determining_rules", "enforcing_rules", "errors", "rules")
+
+
+@pytest.mark.parametrize("transport", _TRANSPORTS)
+@pytest.mark.parametrize("call", sorted(_NAMED))
+def test_the_refusal_by_id_carries_what_the_refusal_by_key_carries(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch, call: str, transport: str
+) -> None:
+    """Fails when the refusal of a call by id differs from the refusal of the same row by
+    key in its code, its decision, its rules or its errors; over HTTP in its status, the
+    keys of its body or its headers; or when over MCP the refusal by id lacks `status`
+    403 or a text line that starts with the code."""
+    op, body = _by_id(served, monkeypatch, call)
+    by_id = served.send(transport, op, body)
+    named, named_body = _NAMED[call]
+    by_key = served.send(transport, named, named_body)
+    assert by_id.refused and by_key.refused
+    assert {k: by_id.body[k] for k in _DECIDED} == {k: by_key.body[k] for k in _DECIDED}
+    if transport == "http":
+        assert (by_id.status, by_key.status) == (403, 403)
+        assert sorted(by_id.body) == sorted(by_key.body)
+        assert sorted(by_id.headers) == sorted(by_key.headers)
+        assert by_id.headers["link"] == by_key.headers["link"]
+    else:
+        assert by_id.status == 403
+        assert sorted(by_id.body) == sorted([*by_key.body, "status"])
+        assert by_id.text == f"POLICY_FORBIDDEN: {by_id.body['message']}"
+
+
+_HEAD_READERS = (
+    "memory.update_by_id",
+    "memory.apply_everywhere",
+    "memory.verify",
+    "decision.review",
+    "memory.get_by_id",
+)
+
+
+def _on_a_namespace_out_of_reach(served: _Served, _monkeypatch: pytest.MonkeyPatch) -> None:
+    """The id is held by a namespace the token has no role on."""
+    served.holder = "other"
+
+
+def _head_gone(served: _Served, _monkeypatch: pytest.MonkeyPatch) -> None:
+    """The namespace holds the id and no live head of it."""
+    served.held = None
+
+
+_NOT_THERE: list[tuple[str, str, Callable[..., Any]]] = [
+    *((*case, _on_a_namespace_out_of_reach) for case in _over(sorted(set(_CALLS) - set(_COPIES)))),
+    *((*case, _head_gone) for case in _over(_HEAD_READERS)),
+    *((*case, _another_users_row) for case in _over(["memory.get_by_id"])),
+    *((*case, _a_row_past_its_retention) for case in _over(["memory.get_by_id"])),
+]
+
+
+@pytest.mark.parametrize(("call", "transport", "not_there"), _NOT_THERE, ids=_ids(_NOT_THERE))
+def test_a_call_answered_as_for_a_missing_row_reads_no_rule(
+    served: _Served,
+    rules: _Rules,
+    monkeypatch: pytest.MonkeyPatch,
+    call: str,
+    transport: str,
+    not_there: Callable[..., Any],
+) -> None:
+    """Fails when a call by id that its handler answers as for an id no namespace holds
+    (the id is held by a namespace the token has no role on, the head is gone when it is
+    read, the row is another user's under a narrowed read scope or `high` and past its
+    retention) reads a rule of the namespace that holds the id, leaves a decision row, or
+    is answered otherwise than the same call of an id no namespace holds."""
+    rules.stored[("o", "other")] = [_rule()]
+    op, body = _by_id(served, monkeypatch, call)
+    not_there(served, monkeypatch)
+    answer = served.send(transport, op, body)
+    unheld = served.send(transport, op, {k: _UNHELD_IDS.get(k, v) for k, v in body.items()})
+    assert _without_ids(answer) == _without_ids(unheld)
+    # `decision.review` names the namespace its caller works in, which the gate asked.
+    assert set(rules.read) <= {("o", "mine")}
+    assert rules.decisions == []
+
+
+_UNHELD_IDS = {"memory_id": _UNHELD, "pattern_id": "p0", "erasure_id": "e0"}
+
+
+def _without_ids(answer: _Answer) -> tuple[bool, int | None, str]:
+    """The answer, but for the id the call named."""
+    said = json.dumps(answer.body, sort_keys=True, default=str)
+    for named in (_MID, _PATTERN, _ERASURE, *_UNHELD_IDS.values()):
+        said = said.replace(f'"{named}"', '"<id>"').replace(f"'{named}'", "'<id>'")
+    return answer.refused, answer.status, said
+
+
+@pytest.mark.parametrize("transport", _TRANSPORTS)
+def test_rules_that_cannot_be_read_refuse_a_write_by_id_and_serve_a_read(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when, under `enforce`, `memory.update_by_id` into a namespace whose rules
+    cannot be read is served or writes, or its refusal names no error or is not classed
+    as a dependency's; or when `memory.get_by_id` there is refused, or its decision row
+    records no error."""
+    rules.unreadable = True
+    op, body = _by_id(served, monkeypatch, "memory.update_by_id")
+    answer = served.send(transport, op, body)
+    assert answer.refused and answer.body["code"] == "POLICY_FORBIDDEN"
+    assert answer.body["errors"] == ["policy gate: RuntimeError"]
+    assert answer.body["enforcing_rules"] == []
+    assert (answer.body["category"], answer.body["retryable"]) == ("dependency", True)
+    assert served.reached == []
+    assert rules.decided() == [(op, "n", "deny", True)]
+    _refused_row(served, op, transport)
+    op, body = _by_id(served, monkeypatch, "memory.get_by_id")
+    history_policy.invalidate()
+    assert not served.send(transport, op, body).refused
+    assert served.reached[0] == "served"
+    (_, read) = rules.decisions
+    assert (read["operation"], read["namespace"], read["decision"]) == (op, "n", "allow")
+    assert (read["enforced"], read["errors"]) == (False, ["policy gate: RuntimeError"])
+
+
+@pytest.mark.parametrize("transport", _TRANSPORTS)
+def test_protected_history_refuses_a_read_by_id(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when `memory.get_by_id` of a row whose namespace holds an enforcing rule over
+    history the leaf may not read is served, or its refusal names a rule."""
+    rules.protected = 1
+    op, body = _by_id(served, monkeypatch, "memory.get_by_id")
+    answer = served.send(transport, op, body)
+    assert answer.refused and answer.body["code"] == "POLICY_FORBIDDEN"
+    assert answer.body["message"] == f"{op} denied: protected history unavailable"
+    assert answer.body["enforcing_rules"] == []
+    assert _RULE not in answer.body["message"]
+    assert served.reached == []
+    assert rules.decided() == [(op, "n", "deny", True)]
+
+
+def test_a_namespace_is_asked_once_for_a_call(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `decision.review` whose body names the namespace that holds the decision
+    leaves two decision rows there; or when, with another namespace in its body, the
+    rules of that namespace or of the decision's are not asked."""
+    applies = _rule(_NEVER)
+    rules.stored = {("o", "n"): [applies], ("o", "mine"): [applies]}
+    op, body = _by_id(served, monkeypatch, "decision.review")
+    assert not served.send("http", op, {**body, "namespace": "n"}).refused
+    assert rules.decided() == [(op, "n", "allow", False)]
+    rules.decisions.clear()
+    assert not served.send("http", op, body).refused
+    assert rules.decided() == [(op, "mine", "allow", False), (op, "n", "allow", False)]
+    assert served.reached == ["lease", "write"] * 2
+
+
+@pytest.mark.parametrize("transport", _TRANSPORTS)
+def test_the_leaves_read_the_agent_and_user_the_calls_row_is_filed_under(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when the leaf of a rule keyed by user, asked for a call by id that sends an
+    agent with a token pinned to a user, is bound to another agent or user than the
+    call's ledger row and its decision row are filed under."""
+    pinned = dataclasses.replace(served.wired.auth, read_scope="own_user", read_user_id="u1")
+    served.wired.auth = pinned
+    monkeypatch.setattr(bearer_mod, "authenticate_token", AsyncMock(return_value=pinned))
+    rules.stored[("o", "n")] = [_rule({**_ALWAYS, "key": "user"})]
+    op, body = _by_id(served, monkeypatch, "memory.get_by_id")
+    served.held = _held_row(user_id="u1")  # the pinned user's own row
+    _is_refusal(served.send(transport, op, {**body, "agent": "bot"}), op, transport)
+    (leaf,) = rules.leaves
+    assert (leaf["p_org"], leaf["p_ns"], leaf["p_agent"], leaf["p_user"]) == ("o", "n", "bot", "u1")
+    (decision,) = rules.decisions
+    assert (decision["agent"], decision["user_id"], decision["session_id"]) == ("bot", "u1", "-")
+    row = served.row()
+    assert (row.namespace, row.agent, row.user_id) == ("n", "bot", "u1")
+
+
+@pytest.mark.parametrize("transport", _TRANSPORTS)
+def test_a_leaf_resolves_the_arguments_the_call_by_id_sent(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when `$args.memory_id` does not resolve to the id a call by id sent; when a
+    `require` rule over `$args.memory_key`, which such a call does not carry, serves it;
+    or when a `forbid` rule over it refuses the call."""
+    op, body = _by_id(served, monkeypatch, "memory.update_by_id")
+
+    def over(field: str, effect: str) -> None:
+        leaf = {**_ALWAYS, "args_equal": {field: f"$args.{field}"}}
+        rules.stored[("o", "n")] = [_rule(leaf, effect=effect)]
+        history_policy.invalidate()
+        rules.leaves.clear()
+
+    over("memory_id", "forbid")
+    _is_refusal(served.send(transport, op, body), op, transport)
+    (leaf,) = rules.leaves
+    assert (leaf["p_ak0"], leaf["p_av0"]) == ("memory_id", _MID)
+    over("memory_key", "require")
+    answer = served.send(transport, op, body)
+    _is_refusal(answer, op, transport)
+    assert answer.body["rules"][0]["leaves"][0]["skipped"] == "args reference unresolved"
+    assert served.reached == []
+    over("memory_key", "forbid")
+    assert not served.send(transport, op, body).refused
+    assert served.reached[0] == "write"
+
+
+@pytest.mark.parametrize("transport", _TRANSPORTS)
+def test_a_replayed_call_by_id_runs_no_handler_and_asks_no_rule(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when a keyed call by id answered from its stored result runs its handler or
+    leaves a second decision row in the row's namespace."""
+    rules.stored[("o", "n")] = [_rule(_NEVER)]
+    op, body = _by_id(served, monkeypatch, "memory.update_by_id")
+    first = served.send(transport, op, body, key=f"key-{transport}")
+    again = served.send(transport, op, body, key=f"key-{transport}")
+    assert not first.refused and not again.refused
+    assert served.reached == ["write"]
+    assert rules.decided() == [(op, "n", "allow", False)]
+
+
+@pytest.mark.parametrize("transport", _TRANSPORTS)
+def test_with_the_mode_off_a_call_by_id_reads_no_rule_and_keeps_no_call(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when, with `LOOM_POLICY_MODE=off`, a served call by id reads a rule, leaves a
+    decision row, or has its call kept for the handler."""
+    monkeypatch.setattr(settings, "policy_mode", "off")
+    op, body = _by_id(served, monkeypatch, "memory.update_by_id")
+    assert not served.send(transport, op, body).refused
+    assert (served.reached, served.kept) == (["write"], [False])
+    assert (rules.read, rules.decisions) == ([], [])
+
+
+def _asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
+    """Stand in the gate: each (op, identity) it is asked with."""
+    asked: list[tuple[str, dict[str, Any]]] = []
+
+    async def _gate(op: Any, identity: dict[str, Any], _raw: Any, *, request_id: str) -> None:
+        asked.append((op.name, dict(identity)))
+
+    monkeypatch.setattr(policy_gate, "gate", _gate)
+    return asked
+
+
+def test_the_handlers_ask_needs_a_kept_call_of_its_op_and_a_noted_namespace(
+    rules: _Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `gate_row` asks the gate with no kept call (a worker, a pipeline), for a
+    kept call of another op (a handler reached from another op's handler), with no noted
+    namespace or one the handler dropped, or twice for one pair; or when it does not ask
+    for a namespace noted in another org than the gate asked, with the kept labels."""
+    asked = _asked(monkeypatch)
+    update = OPERATIONS_BY_NAME["memory.update_by_id"]
+    labels = {"agent": "bot", "user_id": "u1", "session_id": "-"}
+
+    async def calls() -> None:
+        set_current_auth(None)
+        request_work.begin()
+        request_work.note_row_namespace("o", "n")
+        await policy_gate.gate_row("memory.update_by_id")  # no kept call
+        policy_gate.keep_call(update, labels, {"memory_id": _MID}, request_id="r", asked=("o", "-"))
+        await policy_gate.gate_row("memory.verify")  # another op's kept call
+        request_work.drop_row_namespace()
+        await policy_gate.gate_row("memory.update_by_id")  # the note was dropped
+        assert asked == []
+        request_work.note_row_namespace("elsewhere", "n")
+        await policy_gate.gate_row("memory.update_by_id")
+        await policy_gate.gate_row("memory.update_by_id")  # once a pair
+        request_work.note_row_namespace("o", "-")
+        await policy_gate.gate_row("memory.update_by_id")  # the pair the gate asked
+
+    asyncio.run(calls())
+    assert asked == [("memory.update_by_id", {**labels, "org": "elsewhere", "namespace": "n"})]
+
+
+@pytest.mark.parametrize("mode", ["shadow", "enforce", "off"])
+def test_the_gate_keeps_every_call_it_judges_with_the_pair_it_asked(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """Fails when, under `shadow` or `enforce`, `gates.policy` judges a call of an op and
+    keeps no call for its handler, or keeps another pair than it asked: the rules of the
+    namespace a handler's check notes would judge nothing. With `off` none is kept."""
+    monkeypatch.setattr(settings, "policy_mode", mode)
+    asked = _asked(monkeypatch)
+    target = gates.Target(org="o", namespace=None, named_namespace=None, register_namespace="n")
+
+    async def judged() -> None:
+        set_current_auth(None)
+        for op in ALL_OPERATIONS:
+            request_work.begin()
+            await gates.policy(op, target, SimpleNamespace(), {"agent": "bot"}, request_id="r")
+            kept = request_work.policy_call()
+            if mode == "off":
+                assert kept is None, op.name
+                continue
+            assert isinstance(kept, policy_gate._HeldCall), op.name
+            name, identity = asked[-1]
+            assert (kept.op, name, kept.request_id) == (op, op.name, "r"), op.name
+            assert kept.asked == {(identity["org"], identity["namespace"])} == {("o", "n")}
+            assert sorted(kept.labels) == ["agent", "session_id", "user_id"], op.name
+
+    asyncio.run(judged())
+    assert len(asked) == len(ALL_OPERATIONS)
