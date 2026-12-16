@@ -104,7 +104,15 @@ def main(data: Path) -> None:
 
     copy = data.with_name(f"{data.name}-restored")
     copy.mkdir(mode=0o700)  # On Windows the copied files inherit access from this directory.
-    shutil.copytree(data, copy, symlinks=True, dirs_exist_ok=True)
+    if sys.platform == "win32":
+        # A directory link copied before its target exists can become a file link.
+        tool = Path(os.environ["SystemRoot"]) / "System32" / "robocopy.exe"
+        done = subprocess.run(
+            [tool, data, copy, "/E", "/SL", "/SJ", "/R:1", "/W:1", "/NFL", "/NDL"], check=False
+        )
+        assert done.returncode == 1, f"robocopy to a fresh directory returned {done.returncode}"
+    else:
+        shutil.copytree(data, copy, symlinks=True, dirs_exist_ok=True)
     restore_cleanup(copy)
     restore_cleanup(copy, "--apply")
     os.environ["LOOM_BACKGROUND_WORKERS"] = "off"  # the re-issue pass of the restore

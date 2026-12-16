@@ -908,11 +908,21 @@ local embedding model in `~/.loom/models` does not: a start fetches it again.
    running. Stop any process it lists and check again. `loom lite --path <dir>` is not
    that check: it waits for a start in progress, and on a free directory it starts Lite,
    which writes to it.
-3. Copy the directory with its modes, and the settings with it, to storage off the
-   machine:
+3. Copy the whole directory and its settings to private storage off the machine.
+   Preserve links to the table directories under `store/`. On Linux and macOS use
 
    ```bash
    cp -a ~/.loom/lite ~/loom-lite-backup-$(date +%F)
+   ```
+
+   On Windows, prepare an empty destination that only your account, administrators
+   and the system can access. Copy the links themselves with
+   [Robocopy](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/robocopy).
+   In PowerShell, with `$backup` set to that directory, run
+
+   ```powershell
+   robocopy "$HOME/.loom/lite" $backup /E /SL /SJ /R:1 /W:1
+   if ($LASTEXITCODE -ne 1) { throw "Check the backup before using it" }
    ```
 
    `lite.json`, `lite.lock`, the logs and `tmp/` may come along: a start ignores a
@@ -963,8 +973,9 @@ removed since. The restore ends both before any client reaches it:
 
    Move the directory aside. On Linux and macOS, copy the backup to its path with
    `cp -a`. On Windows create a private destination with access limited to your account,
-   administrators and the system. Copy the contents of the backup into it, including
-   the key and coordination directory. Put the settings back.
+   administrators and the system. Use the same Robocopy command with the backup as
+   the source and the empty directory as the destination. Include the key and
+   coordination directory. Put the settings back.
 
 3. With Lite still stopped, run the restore cleanup, then the same with `--apply`. The
    `loom lite` command takes the same flags:
