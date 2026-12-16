@@ -149,6 +149,18 @@ def test_a_field_without_a_proof_is_named_not_applied(monkeypatch: pytest.Monkey
     check_applied("knowledge.list", sent, {"ignored_args": []})
 
 
+def test_set_pr_decisions_read_back_not_applied() -> None:
+    """Fails when a read-back switch an older replica answered without (it stores offers
+    alone) reaches the caller as stored; an answer that carries `read_back` passes."""
+    n1 = {"org": "acme", "namespace": "code-shop", "offers": False, "previous_offers": True}
+    with pytest.raises(NotAppliedError) as raised:
+        _post("code.repo.set_pr_decisions", {"offers": False, "read_back": True}, n1)
+    assert raised.value.fields == ("read_back",)
+    n = n1 | {"read_back": True, "previous_read_back": False}
+    assert _post("code.repo.set_pr_decisions", {"offers": False, "read_back": True}, n) == n
+    assert _post("code.repo.set_pr_decisions", {"offers": False}, n1) == n1
+
+
 def test_not_applied_keeps_sent_order() -> None:
     answer = {"ignored_args": ["b", "z", "a"]}
     assert not_applied(answer, ["a", "b", "c"]) == ["a", "b"]
