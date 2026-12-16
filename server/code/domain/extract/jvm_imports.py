@@ -244,35 +244,41 @@ def wanted_paths(from_path: str, specs: list[str], lang: str) -> list[str]:
 
 def resolve_imports(from_path: str, specs: list[str], present: set[str], lang: str) -> list[str]:
     """The indexed files the imports name: per specifier, the first of its candidates
-    `present` holds, unless that is the importing file itself or a package object the
-    name rules out (`_names_package`); a class of a library resolves to nothing."""
-    out: dict[str, None] = {}
+    `present` holds, unless that is the importing file itself or a Scala package object
+    the name rules out (`_package_specs`); a class of a library resolves to nothing."""
+    hits: dict[str, str] = {}
     for spec in specs:
         hit = next((c for c in candidates(from_path, spec, lang) if c in present), None)
         if hit and hit != from_path:
-            if lang != "scala" or not _names_package(from_path, spec, hit, specs, present):
-                out[hit] = None
-    return list(out)
+            hits[spec] = hit
+    ruled_out = _package_specs(specs, hits, present) if lang == "scala" else set()
+    return list(dict.fromkeys(hit for spec, hit in hits.items() if spec not in ruled_out))
 
 
-def _names_package(
-    from_path: str, spec: str, hit: str, specs: list[str], present: Collection[str]
-) -> bool:
-    """Whether a Scala name imported by name whose first present candidate is its package's
-    object (`hit`) is a package instead: a directory of its name that one of the file's
-    specifiers names, under any root they try, holds an indexed file. Scala lets no package
-    object declare a member named like a package beside it, so the include would be the
-    wrong file. The live set is scanned only on that hit."""
-    parent, _, name = spec.rpartition("/")
-    if spec.endswith(WILDCARD) or hit != f"{parent}/{_PACKAGE_OBJECT}":
-        return False
-    dirs = tuple(
-        f"{d}/"
-        for s in specs
-        for d in _spec_dirs(from_path, s.removesuffix(WILDCARD))
-        if d.rpartition("/")[2] == name
-    )
-    return any(p.startswith(dirs) for p in present)
+def _package_specs(specs: list[str], hits: Mapping[str, str], present: Collection[str]) -> set[str]:
+    """The Scala specifiers imported by name whose hit is their package's object but whose
+    name is a package: a directory `<segment>/<name>/` holds an indexed file anywhere in the
+    live set, another sbt subproject included, `<segment>/<name>` being the last two
+    segments of any of the file's specifiers that ends in the name. Scala lets no package
+    object declare a member named like a package, so the include would be the wrong file.
+    One pass over the live set, and none without such a hit."""
+    by_name: dict[str, str] = {}
+    for spec, hit in hits.items():
+        parent, _, name = spec.rpartition("/")
+        if not spec.endswith(WILDCARD) and hit == f"{parent}/{_PACKAGE_OBJECT}":
+            by_name[spec] = name
+    if not by_name:
+        return set()
+    names = set(by_name.values())
+    dirs: dict[str, str] = {}
+    for spec in specs:
+        tail = spec.removesuffix(WILDCARD).removeprefix(ANY_ROOT).split("/")[-2:]
+        if tail[-1] in names:
+            dirs[f"/{'/'.join(tail)}/"] = tail[-1]
+    # every path `/`-led, so a directory matches at a path's start as inside it
+    listing = "/" + "\n/".join(present)
+    packages = {name for d, name in dirs.items() if d in listing}
+    return {spec for spec, name in by_name.items() if name in packages}
 
 
 def _spec_dirs(from_path: str, spec: str) -> list[str]:

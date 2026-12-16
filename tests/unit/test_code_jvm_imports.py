@@ -311,12 +311,20 @@ def test_package_object_and_wildcard_candidates() -> None:
     assert jvm_imports.resolve_imports(SCALA, [f"{pkg}/*"], present, "scala") == [
         f"{pkg}/package.scala"
     ]
-    # a lower-case name that is a package (`import com.acme.model`, its directory holding a
-    # file under any root the file's specifiers try) never resolves to the package object
-    # around it; a member of that object still does
+
+
+def test_a_lower_case_name_that_is_a_package_resolves_to_no_package_object() -> None:
+    # `import com.acme.model`, its directory holding a file under the file's own roots or
+    # another sbt subproject's, never resolves to the package object around it; a member of
+    # that object still does
+    pkg = "src/main/scala/com/acme/billing"
     acme = "src/main/scala/com/acme"
     model = [f"{acme}/model", "src/main/java/com/acme/model", "src/main/kotlin/com/acme/model"]
-    for item in (f"{acme}/model/Item.scala", "src/main/java/com/acme/model/Item.java"):
+    for item in (
+        f"{acme}/model/Item.scala",
+        "src/main/java/com/acme/model/Item.java",
+        "lib/src/main/scala/com/acme/model/Item.scala",
+    ):
         present = {f"{acme}/package.scala", item, f"{pkg}/package.scala"}
         assert jvm_imports.resolve_imports(SCALA, model, present, "scala") == []
         assert jvm_imports.resolve_imports(SCALA, [*model, f"{pkg}/toPence"], present, "scala") == [
@@ -324,6 +332,16 @@ def test_package_object_and_wildcard_candidates() -> None:
         ]
     present = {f"{acme}/package.scala", f"{pkg}/package.scala"}
     assert jvm_imports.resolve_imports(SCALA, model, present, "scala") == [f"{acme}/package.scala"]
+    # a file whose directories leave out its package's head: the rooted specifiers end in
+    # `scala/model`, the `?` one in `acme/model`, and each counts
+    flat = "src/main/scala/billing/Use.scala"
+    specs = jvm_imports.import_specs(flat, "com.acme.billing", "com.acme.model")
+    present = {"src/main/scala/package.scala"}
+    assert jvm_imports.resolve_imports(flat, specs, present, "scala") == [
+        "src/main/scala/package.scala"
+    ]
+    present.add("lib/src/main/scala/com/acme/model/Item.scala")
+    assert jvm_imports.resolve_imports(flat, specs, present, "scala") == []
 
 
 def test_platform_imports_name_nothing() -> None:

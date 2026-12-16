@@ -289,9 +289,9 @@ Kotlin roots beside it and, from a test source set, the main roots, so Scala cod
 imports a Java or Kotlin class has an include edge to its file. An imported name resolves to
 the file named after it, a member of an object (`import com.acme.billing.Folio.blank`) to
 the object's file, and a lower-case name with neither (`import com.acme.billing.toPence`)
-to its package's `package.scala`, unless a directory of that name holds files: the name is
-then a package (`import com.acme.model`) and resolves to no file. A wildcard
-(`import com.acme.billing._`) resolves to the file of the object it opens or to the
+to its package's `package.scala`, unless a directory of that name holds files in any
+subproject: the name is then a package (`import com.acme.model`) and resolves to no file. A
+wildcard (`import com.acme.billing._`) resolves to the file of the object it opens or to the
 package's `package.scala`. An import of a class declared in a file named otherwise or in
 another sbt subproject resolves to no file, so the type name it imports binds nothing, and
 no import resolves in a script outside every source root, such as `scripts/report.sc`.
