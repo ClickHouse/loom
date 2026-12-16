@@ -898,7 +898,16 @@ memory the workers process has. The full index of such a tree takes about an hou
   change to an umbrella tsconfig the member list is read from, the root's or a
   nested one's (`files: []` with references, which no member owns), or to a link to one
   or on the way to one, rebuilds every member: it can drop a member, or turn one into an
-  umbrella, whose files no member owns then. An
+  umbrella, whose files no member owns then. So does a change to a config that was an
+  umbrella at the window's base, or to a link the base held that is no TypeScript file: a
+  hub that turns into a project drops the members it named, and a member whose directory
+  holds their files owns them then without compiling them. The member list follows
+  references as tsc 5.9.3 does, from the path a reference reached a config by: a nested
+  umbrella reached by two paths, such as a directory link and its target, names the
+  members each path's `../` reaches, and a directory link back into a hub's own
+  directory is followed until the kernel's limit of 40 links in one path refuses it. A
+  discovery that needs more than 10,000 readings of umbrella configs, as two such links
+  in one directory do, fails the pass. An
   `imports` target that names a package rather than a `./`
   path can resolve to any file, and the harness does not follow it: while a config
   extends an entry that can reach one, every window that changes a path other than a

@@ -2127,6 +2127,72 @@ def test_a_member_a_retargeted_hub_link_drops_has_its_files_retired(tmp_path: Pa
     assert delta["deleted_files"] == ["a/a.ts"]
 
 
+def test_a_discovery_that_fails_fails_the_pass(tmp_path: Path) -> None:
+    """Two links back to the hub's own directory make discovery fail past its bound on
+    hub readings (`MAX_HUB_READINGS`): the pass fails before any indexer runs, where a
+    discovery that printed nothing would index the umbrella root as one workspace."""
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "hubs"}]}),
+            "hubs/tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "s1"}, {"path": "s2"}, {"path": "../a"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"include": ["."]}),
+            "a/a.ts": "export function a() {}\n",
+        },
+    )
+    for link in ("s1", "s2"):
+        (repo / "hubs" / link).symlink_to(".")
+    head = _commit(repo, "two links back to the hub")
+    proc, log = _run_status(tmp_path, repo, "--full", head)
+    assert proc.returncode == 2, proc.stderr
+    assert "discover: more than" in proc.stderr
+    assert _runs(log) == []
+    assert not (tmp_path / "delta.json").exists()
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["file", "link"])
+def test_a_hub_that_turns_into_a_member_rebuilds_the_member_that_owns_its_members_files(
+    tmp_path: Path, linked: bool
+) -> None:
+    """The root names `pkg`, which compiles root.ts, and the hub `hubs`, which names
+    `../pkg/a`, which compiles x.ts. The window turns hubs/tsconfig.json into a project
+    that compiles own.ts, by an edit or by retargeting it as a link: `pkg/a` is no member
+    then, and `pkg` owns x.ts but does not compile it. The config was a hub at the base,
+    so the change rebuilds every member, and x.ts is retired."""
+    hub = json.dumps({"files": [], "references": [{"path": "../pkg/a"}]})
+    project = json.dumps({"files": ["own.ts"]})
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "pkg"}, {"path": "hubs"}]}
+            ),
+            "pkg/tsconfig.json": json.dumps({"files": ["root.ts"]}),
+            "pkg/root.ts": "export function r() {}\n",
+            "pkg/a/tsconfig.json": json.dumps({"files": ["x.ts"]}),
+            "pkg/a/x.ts": "export function x() {}\n",
+            "hubs/own.ts": "export function o() {}\n",
+            **({"hubs/hub.json": hub, "hubs/project.json": project} if linked else {}),
+            **({} if linked else {"hubs/tsconfig.json": hub}),
+        },
+    )
+    config = repo / "hubs/tsconfig.json"
+    if linked:
+        config.symlink_to("hub.json")
+        base = _commit(repo, "the hub link names a hub")
+        config.unlink()
+        config.symlink_to("project.json")
+    else:
+        config.write_text(project)
+    head = _commit(repo, "the hub turns into a project")
+    assert _git(repo, "diff", "--name-only", base, head) == "hubs/tsconfig.json"
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    assert [f["path"] for f in delta["files"]] == ["hubs/own.ts", "pkg/root.ts"]
+    assert delta["deleted_files"] == ["pkg/a/x.ts"]
+
+
 def test_a_member_that_turns_into_a_hub_has_its_own_files_retired(tmp_path: Path) -> None:
     """`m`'s tsconfig becomes a hub that names `sub`: tsc 5.9.3 `--showConfig` lists no
     file of `m` then, and `sub` takes `m`'s place among the members. The change rebuilds

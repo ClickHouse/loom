@@ -62,16 +62,20 @@ if [[ -n "${SCIP_TS_PROJECTS:-}" ]]; then
   read -r -a PROJECTS <<<"$SCIP_TS_PROJECTS"
   WORKSPACES=""   # every target below has a tsconfig; inference would write one into the tree
   SCIP_TS_PATHS=0 # the dist-export rewrite is for an unbuilt workspace, not named projects
-elif "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover "$CHECKOUT" >"$WORK/discovered" \
-  && [[ -s "$WORK/discovered" ]]; then
-  # umbrella root tsconfig: index member projects instead of loading the root.
-  # One NUL-terminated path per record (a member directory may contain a space, a tab
-  # or a newline, and none of them is a record break). SCIP_TS_PATHS stays as
-  # configured: the rewrite lands in the config each member is indexed through, and in
-  # an unbuilt workspace it resolves imports between members.
-  mapfile -t -d '' PROJECTS <"$WORK/discovered"
-  WORKSPACES=""
-  UMBRELLA=(--umbrella)
+else
+  # A discovery that fails (one past the hub readings it bounds) fails the pass: read as
+  # no member list, it would index the umbrella root whole.
+  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover "$CHECKOUT" >"$WORK/discovered"
+  if [[ -s "$WORK/discovered" ]]; then
+    # umbrella root tsconfig: index member projects instead of loading the root.
+    # One NUL-terminated path per record (a member directory may contain a space, a tab
+    # or a newline, and none of them is a record break). SCIP_TS_PATHS stays as
+    # configured: the rewrite lands in the config each member is indexed through, and in
+    # an unbuilt workspace it resolves imports between members.
+    mapfile -t -d '' PROJECTS <"$WORK/discovered"
+    WORKSPACES=""
+    UMBRELLA=(--umbrella)
+  fi
 fi
 # Ownership uses the full discovered set even when a delta indexes a subset,
 # so a root-level tsconfig cannot keep documents a more specific member owns.
@@ -485,8 +489,9 @@ if [[ "$BASE" != "--full" ]]; then
       CONFIG_ONLY_REBUILD=1
     fi
   else
+    # `--base`: a change to a config that was a hub at the base keeps every member too
     "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter --checkout "$CHECKOUT" "${UMBRELLA[@]}" \
-      "${filter_args[@]}" -- "${PROJECTS[@]}" >"$WORK/filtered"
+      --base "$BASE" "${filter_args[@]}" -- "${PROJECTS[@]}" >"$WORK/filtered"
     if [[ -s "$WORK/filtered" ]]; then
       mapfile -t -d '' PROJECTS <"$WORK/filtered"
     else

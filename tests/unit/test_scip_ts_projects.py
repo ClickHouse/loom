@@ -103,6 +103,33 @@ def test_the_umbrella_configs_are_the_root_and_each_nested_hub(tmp_path: Path) -
     assert _MOD.umbrella_configs(tmp_path) == frozenset()
 
 
+def test_the_hubs_at_a_base_are_its_umbrella_configs_and_links(tmp_path: Path) -> None:
+    """Of the window's paths, those that held an umbrella config at the base, under any
+    name and with comments, or a link that is not a TypeScript file: a regular config, a
+    JSON blob past the read limit, a file that is no JSON object, a TypeScript file and a
+    path the base lacks are none."""
+    hub = '{"files": [], // a hub\n "references": [{"path": "../a"}]}'
+    _write(tmp_path, "hubs/tsconfig.json", hub)
+    _write(tmp_path, "hubs/one.json", hub)
+    _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["."]}))
+    _write(tmp_path, "big.json", json.dumps({"files": [], "references": ["a"], "x": "y" * 2**20}))
+    _write(tmp_path, "notes.txt", "[1, 2]")
+    _write(tmp_path, "a/x.ts", "export const x = 1;\n")
+    (tmp_path / "linked").symlink_to("hubs")
+    (tmp_path / "a/y.ts").symlink_to("x.ts")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    base = _git(tmp_path, "rev-parse", "HEAD").strip()
+    paths = ["hubs/tsconfig.json", "./hubs/one.json", "a/tsconfig.json", "big.json"]
+    paths += ["notes.txt", "a/x.ts", "linked", "a/y.ts", "gone/tsconfig.json"]
+    assert _MOD.hubs_at(tmp_path, base, paths) == {
+        "hubs/tsconfig.json",
+        "hubs/one.json",
+        "linked",
+    }
+
+
 def test_a_change_to_a_nested_hub_keeps_the_full_set(tmp_path: Path) -> None:
     """No member owns `libs/tsconfig.json`, and dropping a reference from it drops a
     member whose files no member owns then: the change keeps the full set, so every
@@ -214,6 +241,93 @@ def test_a_hub_reached_by_two_paths_names_the_members_of_each(tmp_path: Path, fi
     assert discover_umbrella_projects(tmp_path) == (
         ["a", "deep/a"] if first == "hubs" else ["deep/a", "a"]
     )
+
+
+@pytest.mark.parametrize("first", ["hubs", "deep/x"])
+def test_a_hub_reached_through_a_directory_link_and_by_its_own_path_names_both_members(
+    tmp_path: Path, first: str
+) -> None:
+    """`hubs` links to `deep/x`, the root names `hubs` and `deep/x`, and the hub names
+    `../a`: the two readings share the real config and the real directory, and tsc 5.9.3
+    `-b --dry --verbose` still builds `a` and `deep/a`, in either order of the
+    references, reading the hub's references from the path it reached the hub by."""
+    second = "deep/x" if first == "hubs" else "hubs"
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": first}, {"path": second}]}),
+    )
+    _write(
+        tmp_path,
+        "deep/x/tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "../a"}]}),
+    )
+    for project in ("a", "deep/a"):
+        _write(tmp_path, f"{project}/tsconfig.json", json.dumps({"include": ["."]}))
+    (tmp_path / "hubs").symlink_to("deep/x")
+    assert discover_umbrella_projects(tmp_path) == (
+        ["a", "deep/a"] if first == "hubs" else ["deep/a", "a"]
+    )
+
+
+def test_a_member_two_hubs_name_is_listed_once(tmp_path: Path) -> None:
+    """The root names the hubs `h1` and `h2`, and each names `../a` and its own member:
+    `a` is one member, listed where the first hub named it."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "h1"}, {"path": "h2"}]}),
+    )
+    for hub, own in (("h1", "b"), ("h2", "c")):
+        references = [{"path": "../a"}, {"path": f"../{own}"}]
+        _write(
+            tmp_path, f"{hub}/tsconfig.json", json.dumps({"files": [], "references": references})
+        )
+    for project in ("a", "b", "c"):
+        _write(tmp_path, f"{project}/tsconfig.json", json.dumps({"include": ["."]}))
+    assert discover_umbrella_projects(tmp_path) == ["a", "b", "c"]
+
+
+def test_a_directory_link_loop_is_read_as_far_as_the_kernel_follows_it(tmp_path: Path) -> None:
+    """`hubs/sub` links to `.`, and the hub names `sub` and `../a`: tsc 5.9.3 reads the hub
+    at `hubs`, `hubs/sub`, `hubs/sub/sub` and on until the kernel's 40 links refuse the
+    path (TS5083), and builds `a` and `hubs/a`, the real directory each deeper `../a`
+    names. Discovery reads it as far, and names each member once."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": [{"path": "hubs"}]}))
+    _write(
+        tmp_path,
+        "hubs/tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "sub"}, {"path": "../a"}]}),
+    )
+    for project in ("a", "hubs/a"):
+        _write(tmp_path, f"{project}/tsconfig.json", json.dumps({"include": ["."]}))
+    (tmp_path / "hubs/sub").symlink_to(".")
+    hubs: set[Path] = set()
+    assert sorted(discover_umbrella_projects(tmp_path, hubs=hubs)) == ["a", "hubs/a"]
+    deepest = max(len(hub.parts) for hub in hubs) - len(tmp_path.parts)
+    assert deepest == 42  # the root, hubs, 40 links, tsconfig.json
+    assert {"hubs/sub", "hubs/tsconfig.json"} <= _MOD.umbrella_configs(tmp_path)
+
+
+def test_a_discovery_past_its_bound_on_hub_readings_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two links back to the hub's own directory give 2^40 paths to it within the kernel's
+    link limit, which tsc 5.9.3 does not finish walking: discovery fails past
+    `MAX_HUB_READINGS` readings, and `discover` and `filter --umbrella` exit 2, where an
+    empty list would read as no umbrella."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": [{"path": "hubs"}]}))
+    references = [{"path": "s1"}, {"path": "s2"}, {"path": "../a"}]
+    _write(tmp_path, "hubs/tsconfig.json", json.dumps({"files": [], "references": references}))
+    _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["."]}))
+    for link in ("s1", "s2"):
+        (tmp_path / "hubs" / link).symlink_to(".")
+    monkeypatch.setattr(_MOD, "MAX_HUB_READINGS", 64)
+    with pytest.raises(_MOD.DiscoveryUnbounded, match="more than 64 readings"):
+        discover_umbrella_projects(tmp_path)
+    assert _MOD.main(["discover", str(tmp_path)]) == 2
+    _git(tmp_path, "init", "-q")
+    assert _MOD.main(["filter", "--checkout", str(tmp_path), "--umbrella", "--", "a"]) == 2
 
 
 def test_a_member_config_that_is_a_link_is_the_member_by_its_own_name(tmp_path: Path) -> None:

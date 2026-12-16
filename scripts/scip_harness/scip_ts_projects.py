@@ -123,12 +123,11 @@ def strip_jsonc(text: str) -> str:
     return "".join(out)
 
 
-def _read_text(path: Path) -> str:
-    """The text of the file at `path` as TypeScript's `sys.readFile` reads a config or a
-    `package.json`: a UTF-16 byte order mark, big- or little-endian, selects that
-    encoding, a UTF-8 one is dropped, and the rest is UTF-8, a byte that is none read as
-    U+FFFD, as Node decodes it."""
-    data = path.read_bytes()
+def _decoded(data: bytes) -> str:
+    """A file's bytes as TypeScript's `sys.readFile` reads a config or a `package.json`: a
+    UTF-16 byte order mark, big- or little-endian, selects that encoding, a UTF-8 one is
+    dropped, and the rest is UTF-8, a byte that is none read as U+FFFD, as Node decodes
+    it."""
     if data[:2] in (b"\xfe\xff", b"\xff\xfe"):
         codec = "utf-16-be" if data[:2] == b"\xfe\xff" else "utf-16-le"
         # Node drops an odd last byte and keeps an unpaired surrogate, as a JavaScript
@@ -137,10 +136,10 @@ def _read_text(path: Path) -> str:
     return data.removeprefix(b"\xef\xbb\xbf").decode("utf-8", "replace")
 
 
-def load_tsconfig(path: Path) -> dict:
-    """The JSON object in the file at `path`, read as TypeScript reads it (`_read_text`),
-    with comments and trailing commas."""
-    text = _read_text(path)
+def load_tsconfig(path: Path, raw: bytes | None = None) -> dict:
+    """The JSON object in the file at `path`, or in `raw`, the file's bytes at a commit,
+    read as TypeScript reads it (`_decoded`), with comments and trailing commas."""
+    text = _decoded(path.read_bytes() if raw is None else raw)
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
@@ -162,6 +161,18 @@ def is_umbrella_tsconfig(data: dict) -> bool:
     if files is None and include == []:
         return True
     return False
+
+
+# not a setting: the readings of umbrella configs one discovery makes before it fails. A
+# hub is read once per path it is reached by (`_expand_references`), and two directory
+# links back to its own directory give 2^40 paths before the kernel's link limit ends
+# them, which tsc 5.9.3 does not finish walking either.
+MAX_HUB_READINGS = 10_000
+
+
+class DiscoveryUnbounded(RuntimeError):
+    """Discovery read more umbrella configs than `MAX_HUB_READINGS`: the pass fails
+    instead of indexing a member list cut short."""
 
 
 def _reference_path(entry: object) -> str | None:
@@ -189,7 +200,9 @@ def discover_umbrella_projects(
         return []
     if not is_umbrella_tsconfig(data):
         return []
-    return _expand_references(checkout, root, data, seen=set(), hubs=hubs)
+    # one entry per member, the first reading's: hubs reached by several paths, or two
+    # hubs, can name one member
+    return list(dict.fromkeys(_expand_references(checkout, root, data, seen=set(), hubs=hubs)))
 
 
 def umbrella_configs(checkout: Path) -> frozenset[str]:
@@ -205,6 +218,63 @@ def umbrella_configs(checkout: Path) -> frozenset[str]:
     return frozenset(name for hub in hubs for name in _reported_names(hub, root, root))
 
 
+# not a setting: the largest blob a config is read from at a window's base; a tsconfig is
+# a few KB, and a JSON blob past this is data, not a project's config
+_BASE_CONFIG_LIMIT = 1 << 20
+
+
+def hubs_at(checkout: Path, commit: str, paths: Iterable[str]) -> set[str]:
+    """Of `paths`, the names that held an umbrella config at `commit`, or a link that is
+    not a TypeScript file. A hub that turns into a project, by an edit or a link's
+    retarget, drops the members it named, and a member that does not run can own their
+    files then (one whose directory holds theirs); no hub at the head names the change
+    (`umbrella_configs`). A config of that shape no reference reached, and a link to
+    anything else, count too: the full set rebuilds where a narrower one would do."""
+    wanted = {posix_path(p) for p in paths if not is_typescript_path(p)}
+    if not wanted:
+        return set()
+    git = ["git", "-C", str(checkout)]
+    listed = subprocess.run(
+        [*git, "ls-tree", "-r", "-l", "-z", "--full-tree", commit], capture_output=True, check=True
+    ).stdout
+    held: set[str] = set()
+    blobs: dict[bytes, list[str]] = {}
+    for record in filter(None, listed.split(b"\0")):
+        meta, _, raw = record.partition(b"\t")
+        try:
+            name = raw.decode()
+        except UnicodeDecodeError:
+            continue  # no window lists it (`_read_lines`)
+        if name not in wanted:
+            continue
+        mode, kind, oid, size = meta.split()
+        if mode == b"120000":
+            held.add(name)
+        elif kind == b"blob" and int(size) <= _BASE_CONFIG_LIMIT:
+            blobs.setdefault(oid, []).append(name)
+    oids = list(blobs)
+    if not oids:
+        return held
+    out = subprocess.run(
+        [*git, "cat-file", "--batch"],
+        input=b"".join(o + b"\n" for o in oids),
+        capture_output=True,
+        check=True,
+    ).stdout
+    at = 0
+    for oid in oids:
+        end = out.index(b"\n", at)
+        size = int(out[at:end].split()[2])  # "<oid> blob <size>": ls-tree listed the blob
+        data, at = out[end + 1 : end + 1 + size], end + 2 + size
+        try:
+            config = load_tsconfig(Path(blobs[oid][0]), data)
+        except ValueError:  # not JSON, or not an object: no config TypeScript loads
+            continue
+        if is_umbrella_tsconfig(config):
+            held.update(blobs[oid])
+    return held
+
+
 def _expand_references(
     checkout: Path,
     tsconfig: Path,
@@ -216,14 +286,20 @@ def _expand_references(
     if hubs is not None:
         hubs.add(tsconfig)  # a link on the path a reference named it by moves it too
     # tsc 5.9.3 reads a config's references from the path it reached the config by, with
-    # `..` collapsed before a link on the way resolves. Discovery reads a config once per
-    # real directory it reaches it in, where tsc reads it once per path: a directory link
-    # beside the path it names gives one reading here and two in tsc.
+    # `..` collapsed before a link on the way resolves, so discovery reads a config once
+    # per directory path it reaches it in: a directory link beside the path it names reads
+    # the hub twice, and `../a` names a different member from each.
     # `os.path.realpath`, not `Path.resolve`, which raises on a link loop.
     base = tsconfig.parent
-    read = (Path(os.path.realpath(tsconfig)), Path(os.path.realpath(base)))
+    read = (Path(os.path.realpath(tsconfig)), base)
     if read in seen:
         return []
+    if len(seen) >= MAX_HUB_READINGS:
+        raise DiscoveryUnbounded(
+            f"more than {MAX_HUB_READINGS} readings of umbrella configs, the last at "
+            f"{tsconfig}: links that lead back to a hub's directory make each path to it "
+            "a new reading"
+        )
     seen.add(read)
     out: list[str] = []
     for entry in data.get("references") or []:
@@ -248,7 +324,11 @@ def _expand_references(
             except (OSError, ValueError, json.JSONDecodeError):
                 member = {}
             if is_umbrella_tsconfig(member):
-                out.extend(_expand_references(checkout, named, member, seen, hubs))
+                # tsc reads the hub by the name it reached it by, which the kernel opens
+                # only within the links one lookup follows: a directory-link loop ends
+                # there, as tsc's walk does (TS5083)
+                if os.path.isfile(named):
+                    out.extend(_expand_references(checkout, named, member, seen, hubs))
                 continue
         try:
             rel_proj = str(project.relative_to(checkout))
@@ -1252,6 +1332,11 @@ def main(argv: list[str] | None = None) -> int:
         help="the projects are the checkout's umbrella members (`discover`): a change to "
         "an umbrella config they are read from keeps the full set",
     )
+    filt.add_argument(
+        "--base",
+        help="with --umbrella, the window's base commit: a change to a config that was an "
+        "umbrella config there keeps the full set too (`hubs_at`)",
+    )
     filt.add_argument("--changed-file-list", type=Path)
     filt.add_argument("--deleted-file-list", type=Path)
     filt.add_argument("projects", nargs="*")
@@ -1288,7 +1373,11 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     if args.cmd == "discover":
-        projects = discover_umbrella_projects(args.checkout)
+        try:
+            projects = discover_umbrella_projects(args.checkout)
+        except DiscoveryUnbounded as e:  # exit 0 with no member would read as no umbrella
+            print(f"discover: {e}", file=sys.stderr)
+            return 2
     elif args.cmd == "plan":
         # The plan's fields are NUL-terminated: see `write_plan`.
         for record in write_plan(args.checkout, list(args.targets), args.known_project or None):
@@ -1315,7 +1404,15 @@ def main(argv: list[str] | None = None) -> int:
         extended = (
             extended_configs(args.checkout, args.projects) if args.checkout else _NOTHING_EXTENDED
         )
-        hubs = umbrella_configs(args.checkout) if args.umbrella and args.checkout else frozenset()
+        hubs: frozenset[str] = frozenset()
+        try:
+            if args.umbrella and args.checkout:
+                hubs = umbrella_configs(args.checkout)
+                if args.base:
+                    hubs |= hubs_at(args.checkout, args.base, changed)
+        except (DiscoveryUnbounded, subprocess.CalledProcessError) as e:
+            print(f"filter: {e}", file=sys.stderr)
+            return 2
         projects = select_projects_for_delta(list(args.projects), changed, extended, hubs)
     # One NUL-terminated path per record: a member directory is a path, so a space, a
     # tab or a newline in it is a byte of the name, not a record break. The shell loads
