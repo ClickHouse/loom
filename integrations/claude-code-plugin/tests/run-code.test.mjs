@@ -96,8 +96,11 @@ test("a cd is followed to the one directory it names, a Git Bash drive path as W
   assert.equal(cdTarget(["cd", "/c/work/api"], "win32"), "C:/work/api");
   assert.equal(cdTarget(["cd", "/c/work/api"], "linux"), "/c/work/api");
   assert.equal(cdTarget(["cd", "C:/Users/RUNNER~1/app"], "win32"), "C:/Users/RUNNER~1/app");
-  // A directory the shell works out, an option and no directory: not followed.
-  for (const dir of ["~/api", "a/$X", "`pwd`/x", "-", "-P"]) assert.equal(cdTarget(["cd", dir]), null, dir);
+  assert.equal(cdTarget(["cd", "D:\\work\\api"], "win32"), "D:\\work\\api");
+  // A directory the shell works out, an option and no directory: not followed. A drive-relative
+  // path and a PowerShell drive go where the shell's own location on that drive is.
+  for (const dir of ["~/api", "a/$X", "`pwd`/x", "-", "-P", "D:", "d:src", "env:", "HKLM:\\Software", "Repo:/api"])
+    assert.equal(cdTarget(["cd", dir]), null, dir);
   assert.equal(cdTarget(["cd"]), null);
   assert.equal(cdTarget(["cd", "-P", "pkg"]), null);
 });

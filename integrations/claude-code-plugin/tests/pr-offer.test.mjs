@@ -159,7 +159,7 @@ test("a gh pr create or gh pr edit that ran is a PR call; anything else is not",
   // A move it does not follow places nothing after it: the call may run in another checkout.
   assert.equal(call("Set-Location api; gh pr edit 12 --title x", { tool_name: "PowerShell" }), null);
   assert.equal(call("CD api; gh pr edit 12 --title x", { tool_name: "PowerShell" }), null);
-  for (const move of ["cd..", "cd\\", "CD~", "D:"])
+  for (const move of ["cd..", "cd\\", "CD~", "D:", "cd D:", "cd env:"])
     assert.equal(call(`${move}; gh pr create --fill`, { tool_name: "PowerShell" }), null, move);
   assert.equal(call("pushd ../wt2 && gh pr create --fill"), null);
   // A drive function exists only in PowerShell: in Bash, a heredoc line such as `A: yes` moves nothing.
