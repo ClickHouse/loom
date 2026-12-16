@@ -44,6 +44,7 @@ import {
   getMemory,
   isSingleUser,
   setMemory,
+  setMemoryTags,
   pinMemory,
   rowIdentity,
   unpinMemory,
@@ -965,8 +966,9 @@ export function MemoryInspector({
       }
     }
     // A row whose tags read undecided changes stage on a pin or an unpin, and a pin writes
-    // its kept tags: read it again to show both.
-    if (detail.kept_tags?.length) await reread();
+    // its kept tags; a pin restates the value, which confirms a recheck time: read it again
+    // to show them.
+    if (detail.kept_tags?.length || (!wasPinned && detail.recheck_at)) await reread();
     else onChanged();
   };
 
@@ -1361,17 +1363,27 @@ export function MemoryInspector({
     // onStartEdit reads the row this render holds.
   }, [editAsked, detail]);
 
-  // Persist a tag list outside Edit mode — each click is its own commit.
+  // Persist a tag list outside Edit mode — each click is its own commit. A tags-only update
+  // leaves a recheck time as it is, where memory.set's restatement would confirm it. A
+  // read_only lock refuses that update as a revision, so a locked row's tags go through
+  // memory.set, whose lock refuses a restatement that would move the time.
   const persistTags = async (nextTags: string[]) => {
     if (!detail) return;
     const prev = detail.tags || [];
     setDetail({ ...detail, tags: nextTags });
     try {
-      await setMemory(rowIdentity(identity, detail), memoryKey, detail.value, {
-        memoryType: detail.memory_type || "semantic",
-        tags: nextTags,
-        charLimit: detail.char_limit ?? undefined,
-      });
+      if (valueLocked) {
+        await setMemory(rowIdentity(identity, detail), memoryKey, detail.value, {
+          memoryType: detail.memory_type || "semantic",
+          tags: nextTags,
+          charLimit: detail.char_limit ?? undefined,
+        });
+      } else {
+        const r = await setMemoryTags(rowIdentity(identity, detail), memoryKey, nextTags, {
+          charLimit: detail.char_limit,
+        });
+        if (!r.updated) throw new Error(r.reason || "tags were not saved");
+      }
     } catch (e) {
       if (!committedAnyway("Tag update failed", e)) {
         setDetail((d) => (d ? { ...d, tags: prev } : d));

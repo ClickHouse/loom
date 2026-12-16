@@ -1015,7 +1015,11 @@ drawer shows without revoking a verification it already has, which confirms the 
 time; the drawer then reads "Marked still true; it is no longer due for a recheck."
 **Verify** (or **Re-verify**) under **More actions** confirms the recheck time too, and the
 drawer then reads the memory again to show it: a cadence moves on, and a one-off date that
-passed goes. A memory an event also makes out of date shows the recheck line in its
+passed goes. **Pin** restates the value, which confirms the time as well, and the drawer
+reads the memory again after it. Adding or removing a tag is a tags-only update
+(`memory.update`), which leaves the time as it is; on a memory locked read only, which
+refuses such an update, the tag goes through `memory.set`, whose lock refuses a change that
+would move the time. A memory an event also makes out of date shows the recheck line in its
 **Out of date** row, whose one **Still true** settles both. The worklist's
 **Due for a recheck** group opens these memories.
 

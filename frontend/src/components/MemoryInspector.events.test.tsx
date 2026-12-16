@@ -59,6 +59,9 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     getMemory: vi.fn(),
     verifyMemory: vi.fn(),
+    pinMemory: vi.fn(async () => ({ version: 4, pinned: true })),
+    setMemory: vi.fn(async () => ({ version: 4, pinned: false })),
+    setMemoryTags: vi.fn(async () => ({ updated: true, reason: "", new_version: 4 })),
     deleteMemory: vi.fn(async () => ({ tombstoned: true, version: 4 })),
     isSingleUser: vi.fn(() => false),
     conflictKeys: vi.fn(async (): Promise<string[]> => []),
@@ -329,6 +332,44 @@ describe("MemoryInspector recheck due", () => {
     );
     await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
     expect(api.getMemory).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads a due memory with no kept tags again after More actions → Pin, so the banner goes", async () => {
+    await openDrawer(DUE);
+    expect(due()).toBeVisible();
+    vi.mocked(api.getMemory).mockResolvedValue({
+      ...DUE,
+      pinned: true,
+      recheck_at: "2026-12-17 08:00:00",
+      recheck_due: false,
+    });
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    const menu = await screen.findByRole("menu", { name: "More actions" });
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Pin" }));
+    await waitFor(() => expect(api.pinMemory).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
+    expect(api.getMemory).toHaveBeenCalledTimes(2);
+  });
+
+  it("adds a tag to a due memory with a tags-only update, which leaves it due", async () => {
+    await openDrawer({ ...DUE, tags: ["release"] });
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() =>
+      expect(api.setMemoryTags).toHaveBeenCalledWith(row, "release/blocker", ["release", "ops"], {
+        charLimit: undefined,
+      }),
+    );
+    expect(api.setMemory).not.toHaveBeenCalled();
+    expect(due()).toBeVisible();
+  });
+
+  it("puts back the tags when the tags-only update finds no live row", async () => {
+    vi.mocked(api.setMemoryTags).mockResolvedValue({ updated: false, reason: "not_found", new_version: 0 });
+    await openDrawer({ ...DUE, tags: ["release"] });
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() => expect(api.setMemoryTags).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove ops" })).toBeNull());
+    expect(screen.getByRole("button", { name: "Remove release" })).toBeInTheDocument();
   });
 
   it("says it in the Out of date row of a memory an event also marks, with one Still true", async () => {

@@ -1248,6 +1248,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "memory.update": (
         "sdk_method",
         "sdk_example",
+        "dashboard",
     ),
     "memory.update_by_id": (
         "sdk_method",
