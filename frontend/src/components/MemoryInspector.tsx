@@ -1365,10 +1365,11 @@ export function MemoryInspector({
   // A tag or expiry change restates the value, which would confirm a recheck time nobody
   // checked: it sends the row's own time back, which keeps it where it is. The time is read
   // again first, so a confirmation or a clear made since the drawer read it stands; the
-  // drawer's read stands in when that read fails. A cadence always has a time.
+  // drawer's read stands in when that read fails or finds another row of the key. A cadence
+  // always has a time.
   const keptRecheck = async (d: MemoryDetail) => {
     const now = d.recheck_at ? await readMemory().catch(() => d) : d;
-    const row = now.found ? now : d;
+    const row = now.found && now.memory_id === d.memory_id ? now : d;
     return {
       recheckAt: row.recheck_at,
       recheckAfterSeconds: row.recheck_at ? row.recheck_after_seconds : undefined,
