@@ -6,8 +6,9 @@ A defect these fail on: a supersede that leaves the named decision live, names n
 successor or closes nothing; an answer that lists no resting document, or one in a
 namespace the caller cannot read; a backlinks read that lists none for a decision key.
 
-The `rests_on` edge is written in-process as a later build writes it. Skips without
-LOOM_BASE_URL and LOOM_CH_HOST.
+The `rests_on` edge is written in-process, as the link effects write one for a
+`decisions:` entry once the fleet gate opens, so the test does not wait on the gate. Skips
+without LOOM_BASE_URL and LOOM_CH_HOST.
 """
 
 from __future__ import annotations
