@@ -7299,7 +7299,39 @@ full stop covers it.
      `tests/unit/test_sdk_not_applied.py` and the card's tests check N's side. The
      mixed-version gate does not check this rule.
 
-378. **The restricted-access audit row of a call addressed by a row's id** (no migration,
+378. **History rules for a call addressed by a row's id** (no migration): N asks the
+     rules of the namespace that holds the row, or that a copy writes to, in the op's
+     handler. For `code.why`, `code.catch_up` and `code.draft_targets` N asks, in the
+     handler, the rules of the code namespace the call reads, which for a call that
+     names a repository and no branch namespace of it is its trunk; for `audit.list` N
+     asks those of the namespace the call names. N-1 asks only for the namespace the
+     request names: for a code read that names a repository and no namespace, the
+     deployment's code namespace or none. The rules hold for these calls, and
+     `policy.decisions` lists them, once every replica runs N. Nothing is stored in a
+     new shape, and a rollback needs no step. `tests/unit/test_policy_row_namespace.py`
+     checks N's side; the mixed-version gate does not check this rule.
+
+379. **A repository's documents follow its id** (no migration): N's ingest pass retires
+     the documents it wrote at `repo-doc:<id>:<path>` in a repository's trunk code
+     namespace under an id the entry does not hold, and records the id it brought the
+     documents under as `repo_id` in the detail of the `repo_documents_head` row. An N-1
+     replica ignores the key, writes the row without it and retires nothing under
+     another id. N reads a row that names no id as not brought over: its next pass
+     repeats the comparison, which writes and retires nothing where nothing changed, so
+     each entry that holds the option is compared once after the upgrade and once more
+     after each comparison an N-1 replica completes for it (a new commit, a changed
+     option or rules). An entry whose remote names no host, owner and name has no id: N
+     retires its documents at its first pass, and N-1 leaves them and writes no head row
+     for such an entry. While replicas derive different
+     ids for one entry, as when a changed remote has not reached every replica, each
+     pass writes the files under the id its replica derives; a pass of N retires the
+     copies under any other id and a pass of N-1 retires none. A file can so be served
+     twice, or written again at each pass, until every replica derives one id; from the
+     next pass of N on, each file has one document. A rollback leaves the `repo_id` key,
+     which N-1 ignores, and the documents as they are. The mixed-version gate does not
+     check this rule.
+
+380. **The restricted-access audit row of a call addressed by a row's id** (no migration,
      no stored form, no statement): on N a call addressed by a row's id that
      [tokens and grants](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted)
      lists writes the `namespace.restricted_access` audit row of the namespace that holds
