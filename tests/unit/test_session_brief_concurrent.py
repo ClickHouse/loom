@@ -150,6 +150,20 @@ def test_a_state_section_the_other_save_changed_survives_a_save_that_left_it_alo
     assert [d.what for d in stored.decisions] == ["ours decision"]
 
 
+def test_a_rebased_save_keeps_out_the_files_its_written_list_left_out(
+    mem: _MemCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def files(*paths: str) -> list[sb.BriefFile]:
+        return [sb.BriefFile(path=p) for p in paths]
+
+    _claim(monkeypatch)
+    _save(sections=sb.BriefSections(files=files("a.py", "b.py")))
+    # The other save leaves the files alone, so the head still lists a.py and b.py.
+    _claim(monkeypatch, meanwhile=_another_save(session_id="s2", sections=_sections("theirs")))
+    _save(sections=sb.BriefSections(files=files("x.py")))
+    assert [f.path for f in _stored(mem).files] == ["x.py"]
+
+
 def test_if_revision_is_checked_against_the_head_under_the_claim(
     mem: _MemCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:

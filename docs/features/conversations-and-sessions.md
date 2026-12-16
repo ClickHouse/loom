@@ -470,8 +470,8 @@ repeats the previous save's session and `event_cursor` is a retry and writes not
 insert, a save reads the brief again under a claim on that brief, and checks
 `if_revision` and the retry against that read; when another save landed since its first
 read, it is merged onto that save: history sections keep both saves' items, files,
-constraints and pointers merge (a file this save's `sections` left out of the list stays
-out), and a state section this save changed replaces the other's.
+constraints and pointers merge (a file this save's written `sections.files` left out
+stays out), and a state section this save changed replaces the other's.
 
 **A run's summary.** A save that names a `run_id` adds the done items and dead ends it
 added to the brief to that run's change summary, unless `run.complete` sent the summary

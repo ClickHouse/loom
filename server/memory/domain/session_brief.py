@@ -838,15 +838,15 @@ def overlay_sections(prev: BriefSections | None, given: BriefSections) -> BriefS
 
 
 def rebase_sections(
-    head: BriefSections, base: BriefSections | None, ours: BriefSections
+    head: BriefSections, base: BriefSections | None, ours: BriefSections, *, files_written: bool
 ) -> BriefSections:
     """Our revision of `base`, replayed onto `head`, which another save wrote meanwhile.
     Ours repeats every part of base the save left alone, and that stale copy must not
     undo the head's change, so only what ours changed or added counts: history sections
     keep the head's items and add ours'; the files, constraints and pointers ours added
-    go ahead of the head's, and a file ours removed from base leaves the head's too; a
-    state section and the client summary take ours where it changed from base (emptied
-    too), else the head's."""
+    go ahead of the head's, and when the save wrote `files`, a file it left out of base
+    leaves the head's too; a state section and the client summary take ours where it
+    changed from base (emptied too), else the head's."""
     b = base or BriefSections()
 
     def history(attr: str, key: str) -> list[Any]:
@@ -862,9 +862,14 @@ def rebase_sections(
         return mine if mine != getattr(b, attr) else getattr(head, attr)
 
     # A file whose role ours rewrote counts as added, and replaces the head's entry; a
-    # path ours removed from base (a written `files` replaces the list) leaves the head's.
+    # path a written `files` left out of base leaves the head's (a merge drops only past
+    # the cap, and the head may have named that file again).
     files = [f for f in ours.files if f not in b.files]
-    dropped = {_norm_path(f.path) for f in b.files} - {_norm_path(f.path) for f in ours.files}
+    dropped = (
+        {_norm_path(f.path) for f in b.files} - {_norm_path(f.path) for f in ours.files}
+        if files_written
+        else set()
+    )
     kept = [f for f in head.files if _norm_path(f.path) not in dropped]
     summary = ours if ours.client_summary != b.client_summary else head
     return BriefSections(

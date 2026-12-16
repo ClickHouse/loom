@@ -423,6 +423,7 @@ def _next_row(
             sb_render.sections_from_json(live["sections"]),
             sb_render.sections_from_json(live_base["sections"]) if live_base else None,
             rev.sections,
+            files_written=bool(inp.sections and inp.sections.files),
         )
 
     events_in = len(inp.events)

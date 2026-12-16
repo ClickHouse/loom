@@ -6539,6 +6539,7 @@ full stop covers it.
      `document_open_marks`, `document_marks` and `document_mark_events`. Loom
      ships no statement that deletes those rows: they hold documents' declared links and
      their mark history. The mixed-version gate does not check this rule.
+
 337. **Brief saves commit under a claim per brief** (`session.brief_save`; no migration):
      N reads the brief's head again under a claim on the brief, checks `if_revision`
      against it, and rebases its revision onto a head another save wrote since its first
