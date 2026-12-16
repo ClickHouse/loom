@@ -245,3 +245,34 @@ async def test_a_module_failure_clear_leaves_a_batch_that_published_since_the_re
         assert kept == ["a" * 40] and cleared == 6
         assert state.rows[go_w.WATERMARK] == ("", "module failure", 6)
         await el.claim_tier_rows(state, cfg.org, cfg.namespace)  # the row it wrote
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("published", [False, True], ids=["unmoved", "published"])
+async def test_a_jvm_note_clear_leaves_a_batch_that_published_since_the_read(
+    published: bool,
+) -> None:
+    """A JVM pass read the watermark at A, and a note whose inputs changed clears it before
+    the pass builds (`_rebuild_every_root`). A batch that published C since the read keeps
+    C: the clear reads the row again and gives the pass up, writing nothing. Without one,
+    the clear lands one version past the row read, and the pass builds from the row it
+    wrote."""
+    from server.code.app.index import entry_lock as el
+    from server.code.workers import scip_jvm_delta as jvm_w
+
+    state = _State(**{jvm_w.WATERMARK: "a" * 40})
+    cfg = _Cfg(namespace="n", scip_producer="jvm")
+    async with el.tier_rows(jvm_w.WATERMARK, cfg.org, cfg.namespace):
+        read = await shared.read_watermark(state, cfg, jvm_w.WATERMARK)
+        if published:
+            state.publish(jvm_w.WATERMARK, "c" * 40)
+        noted: Any = {jvm_w.WATERMARK: {"value": read.commit, "updated_at": None}}
+        clear = jvm_w._rebuild_every_root(state, cfg, noted, read.version)
+        if published:
+            with pytest.raises(el.BuildSuperseded):
+                await clear
+            assert state.writes == [] and state.rows[jvm_w.WATERMARK][0] == "c" * 40
+            return
+        assert await clear == 6
+        assert state.rows[jvm_w.WATERMARK] == ("", "note inputs changed", 6)
+        await el.claim_tier_rows(state, cfg.org, cfg.namespace)  # the row it wrote
