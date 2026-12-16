@@ -589,7 +589,7 @@ async def test_a_give_up_paused_at_its_drop_does_not_end_a_new_build() -> None:
     state = {"second": False}
     original = seed._drop_carried
 
-    async def dropping_drop(repo_arg: Any, cfg_arg: Any) -> None:
+    async def dropping_drop(repo_arg: Any, cfg_arg: Any, **kw: Any) -> None:
         if not state["second"]:
             state["second"] = True
             # the second pass settles this reservation and starts a full build
@@ -597,7 +597,7 @@ async def test_a_give_up_paused_at_its_drop_does_not_end_a_new_build() -> None:
             await seed_state.advance(
                 _ORG, "code-feat", seed.HEAL, expect=("done",), head="e" * 40, base="code-main"
             )
-        await original(repo_arg, cfg_arg)
+        await original(repo_arg, cfg_arg, **kw)
 
     seed._drop_carried = dropping_drop  # type: ignore[assignment]
     try:
@@ -652,6 +652,133 @@ async def test_a_finish_undo_undoes_only_its_own_head_value(
         "re-publication, they never read another head"
     )
     assert _doc()["phase"] == seed_state.DONE, "the settled document is not the undo's to touch"
+
+
+async def test_a_give_up_drop_clears_no_rows_of_a_new_build() -> None:
+    """QA D5: pause the old give-up inside `_carry`'s first state-row write. A second
+    pass settles this reservation, starts a full build and carries from the base again;
+    the resumed drop must clear none of the new build's rows and clear no marker from
+    its document: every write of the drop rechecks ownership and is a compare-and-set
+    on the row it read, and the marker clear is pinned to the document the recheck read."""
+    import inspect
+
+    h1, h2 = "c" * 40, "e" * 40
+    _hold(seed.HEAL, base="code-main", carried_from="code-main")
+    repo = _Repo(
+        {
+            "code-feat": {
+                "git_head": {"value": h1, "detail": "seeded"},
+                "dependents_pending": {"value": '["a.rb"]'},
+                "extractor_stamp:py": {"value": "v1"},
+            }
+        }
+    )
+    state = {"second": False}
+
+    async def second_pass() -> None:
+        if state["second"]:
+            return
+        state["second"] = True
+        # the second pass settles this reservation and starts a full build, carrying again
+        await seed._give_up(_Repo(), _cfg(), "the base is no longer an index here")
+        await seed_state.advance(
+            _ORG, "code-feat", seed.HEAL, expect=("done",), head=h2, base="code-main"
+        )
+        await seed_state.note(_ORG, "code-feat", carried_from="code-main")
+        await repo.set_state(_ORG, "code-feat", "dependents_pending", '["new.rb"]')
+
+    if "hold_ownership" in inspect.getsource(seed._carry):
+        original = repo.set_state_if
+
+        async def dropping_write(
+            org: str, ns: str, key: str, expect: str, value: str, detail: str = ""
+        ) -> bool:
+            if key == "dependents_pending":
+                await second_pass()  # the new row lands while this clear is in flight
+            return await original(org, ns, key, expect, value, detail)
+
+        repo.set_state_if = dropping_write  # type: ignore[method-assign]
+    else:  # the unowned write: the pause lands inside the drop's first row write
+        original = repo.set_state
+
+        async def dropping_set_state(
+            org: str, ns: str, key: str, value: str, detail: str = ""
+        ) -> None:
+            if key == "dependents_pending":
+                await second_pass()
+            await original(org, ns, key, value, detail)
+
+        repo.set_state = dropping_set_state  # type: ignore[method-assign]
+    with pytest.raises(seed_state.SeedMoved, match="lost the row it read"):
+        await seed._give_up(repo, _cfg(), "a full build is under way", expect=(seed.HEAL,))
+    assert await repo.get_state(_ORG, "code-feat", "dependents_pending") == '["new.rb"]', (
+        "the old drop clears no row of the new build"
+    )
+    assert await repo.get_state(_ORG, "code-feat", "extractor_stamp:py") == "v1"
+    assert _doc()["phase"] == seed.HEAL
+    assert _doc().get("carried_from") == "code-main", "the new build keeps its carried marker"
+
+
+async def test_a_give_up_cursor_clear_blanks_no_new_builds_cursor() -> None:
+    """The sibling of the drop: the give-up's slice-cursor blank was a recheck then an
+    unowned write. Pause inside the blank, let a second pass settle the reservation and
+    start a full build that wrote its own cursor, and the resumed blank must move it
+    not a row: the blank is a compare-and-set on the cursor the give-up read."""
+    import inspect
+
+    from server.code.app.index import bootstrap
+
+    h1, h2 = "c" * 40, "e" * 40
+    _hold(seed.HEAL, base="code-main")
+    repo = _Repo(
+        {
+            "code-feat": {
+                "git_head": {"value": h1, "detail": "seeded"},
+                bootstrap.CURSOR_KEY: {"value": "slice:3"},
+            }
+        }
+    )
+    state = {"second": False}
+
+    async def second_pass() -> None:
+        if state["second"]:
+            return
+        state["second"] = True
+        await seed._give_up(_Repo(), _cfg(), "the base is no longer an index here")
+        await seed_state.advance(
+            _ORG, "code-feat", seed.HEAL, expect=("done",), head=h2, base="code-main"
+        )
+        await repo.set_state(_ORG, "code-feat", bootstrap.CURSOR_KEY, "7")
+
+    if "set_state_if" in inspect.getsource(seed._give_up):
+        original = repo.set_state_if
+
+        async def blanking_write(
+            org: str, ns: str, key: str, expect: str, value: str, detail: str = ""
+        ) -> bool:
+            if key == bootstrap.CURSOR_KEY:
+                await second_pass()
+            return await original(org, ns, key, expect, value, detail)
+
+        repo.set_state_if = blanking_write  # type: ignore[method-assign]
+        match = "lost the cursor it read"
+    else:  # the recheck-then-write shape: the pause lands inside the blank
+        original = repo.set_state
+
+        async def blanking_set_state(
+            org: str, ns: str, key: str, value: str, detail: str = ""
+        ) -> None:
+            if key == bootstrap.CURSOR_KEY and value == "":
+                await second_pass()
+            await original(org, ns, key, value, detail)
+
+        repo.set_state = blanking_set_state  # type: ignore[method-assign]
+        match = "ended the give-up"
+    with pytest.raises(seed_state.SeedMoved, match=match):
+        await seed._give_up(repo, _cfg(), "a full build is under way", expect=(seed.HEAL,))
+    assert await repo.get_state(_ORG, "code-feat", bootstrap.CURSOR_KEY) == "7", (
+        "the old give-up blanks no cursor of the resumed build"
+    )
 
 
 async def test_a_give_up_settles_only_the_document_its_recheck_read(
