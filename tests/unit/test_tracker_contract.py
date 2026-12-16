@@ -55,7 +55,9 @@ async def test_the_facts_filter_and_fact_of_read_the_same_backport_relation(monk
 
 def test_the_served_note_the_page_and_the_editor_name_the_contract_relations() -> None:
     assert rc.REL_BACKPORTS in rc.REL_TYPES
-    assert re.findall(r"\w+", rc.COLUMN_NOTES["rel_type"]) == list(rc.REL_TYPES)
+    (edges,) = [t for t in rc.catalogue()["tables"] if t["table"] == "edges"]
+    (note,) = [c["note"] for c in edges["columns"] if c["name"] == "rel_type"]
+    assert re.findall(r"\w+", note) == list(rc.REL_TYPES)
 
     page = (REPO_ROOT / "docs/features/tracker/record-contract.md").read_text()
     (row,) = [line for line in page.splitlines() if line.startswith("| `rel_type`")]
