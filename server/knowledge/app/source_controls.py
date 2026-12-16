@@ -97,9 +97,9 @@ from server.storage import retention_overrides
 
 log = logging.getLogger(__name__)
 
-# Addresses one preview counts decisions for (5 calls of removal_effects, at most 30
-# statements); past it the counts are lower bounds and `decisions_exact` false.
-# not a setting: a bound on one preview's statements
+# Addresses one preview counts decisions for (5 calls of removal_effects); past it the
+# counts are lower bounds and `decisions_exact` false.
+# not a setting: it holds one preview to at most 30 statements
 DECISION_COUNT_MAX = 5_000
 CANDIDATE_PAGE = document_removals.MAX_CANDIDATES
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)

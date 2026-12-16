@@ -119,8 +119,9 @@ async def _finish_the_write(
     return rows, bool(older)
 
 
-# The clients say when a check reached this many.
-# not a setting: a recording source holds a few dozen meetings a day at most
+# The documents one day's deletion check reads: a recording source holds a few dozen
+# meetings a day at most.
+# not a setting: sdk/python/loom/cli_audit.py holds the same cap to say a check reached it
 MAX_DAY_DOCUMENTS = 100
 
 

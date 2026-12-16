@@ -10,8 +10,9 @@ namespace their handler authorizes.
 and `blacklist.remove` carry no `namespace` field: the id names the row, and
 the handler finds the row's namespace and checks it (`row_in_scope`);
 `memory.apply_everywhere` and `memory.verify` read their `namespace` only with
-a key, and `decision.review` names a decision by id alone. The transport's gate must not answer a scoped (ns_roles) token
-IDENTITY_INCOMPLETE before the handler runs — these are the ops the MCP core
+a key, and `decision.review` names a decision by id alone. The transport's
+gate must not answer a scoped (ns_roles) token IDENTITY_INCOMPLETE before the
+handler runs — these are the ops the MCP core
 roster hands a conflict-resolution flow (`loom_memory_update_by_id`). A
 scoped token must reach the handler, and the
 handler's check must stay the only thing that decides: a token scoped to

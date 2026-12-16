@@ -162,7 +162,7 @@ NOT_DOCUMENT_CONTENT: Final = {
     "loom.document_removals": "the removal's own record: an address and a cause, no text",
     "loom.erasure_hold_waits": (
         "an erasure's wait on a held document: an address and hold numbers, no text; the"
-        " release leg finishes the wait and deletes it"
+        " release leg marks it done, and a done row is deleted 90 days after it finished"
     ),
 }
 # The floor of a whole purge: every version. Fits UInt64 and a Postgres bigint.

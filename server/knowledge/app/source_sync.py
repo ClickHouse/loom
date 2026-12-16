@@ -189,6 +189,7 @@ from server.knowledge.domain.sources import (
 from server.knowledge.store import documents
 from server.knowledge.store import source_requests as request_markers
 from server.knowledge.store import sources as store
+from server.knowledge.store.document_removals import WHERE_MAX
 from server.llm import customer
 from server.memory.domain.provenance import pipeline_actor
 from server.observability import audit
@@ -212,8 +213,8 @@ _BUDGET_FRACTION = 0.75  # not a setting: the shape every cursor-resumed worker 
 _MIRROR_SHARE = 1 / 3  # not a setting: the design's split of a pass
 # A source's lease outlives a stalled renewal by this much; it is renewed while held.
 _LEASE_TTL_S = 120.0  # not a setting: the entry-lease shape
-# Deferred removal records one read pages.
-_DEFERRED_PAGE = 10_000  # not a setting: removals_where's longest page
+# Deferred removal records one read pages: removals_where's longest page.
+_DEFERRED_PAGE = WHERE_MAX
 # Passes one file's failure that may pass (a 5xx, a timeout, its extractor call, its
 # write) holds the turn before the file counts as unconverted: about 45 minutes at
 # the default interval, past a restart or a redeploy of the service it needs, and
