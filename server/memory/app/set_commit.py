@@ -780,7 +780,7 @@ async def _set_conflict_verdict(
         input.tags or (),
         pinned=input.pinned,
         person_attested=_head_attested(w),
-        source_trace=input.source_trace or "",
+        source_trace=str(w.memory_row.get("source_trace") or ""),
     )
     # The rows the verdict was reached against ride the response so the caller can act on
     # the verdict without a second read.

@@ -222,8 +222,10 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     test: the event's own `conflict` or `refines` answers `clear` with no peers in
     `memory_stage.undisputed`, so it marks neither itself nor a peer `conflicted` and its
     `refines` retires no row; its revision probes no restatement (`restates._disputes`,
-    `set_retired_text`, `bulk_retired_texts`, `update` with `is_distilled_event`); and
-    it owes the resolver no judgement (`same_key_mark`). The test reads the source
+    `set_retired_text`, `bulk_retired_texts`, `update` with `is_distilled_event`); in a
+    bulk it retires no templated sibling and no value-update neighbour
+    (`_bulk_intra_batch_pairs`, `_value_update_rows`); and it owes the resolver no
+    judgement (`same_key_mark`, `_bulk_mark_same_key`). The test reads the source
     trace, not the tags: only the distiller writes that trace, while an extracted fact
     may carry an `observation` tag; a writer that sets the trace opts only its own row
     out, as `decision:proposed` does. A decided write still disputes an event peer:

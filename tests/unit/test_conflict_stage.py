@@ -216,8 +216,9 @@ def test_a_peer_row_reads_the_committed_rows_stage() -> None:
     assert cf.peer_row({**committed, "tags": RULE_TAGS})["undecided"] is False
 
 
-async def test_same_key_mark_skips_an_undecided_row(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Another session holds the key: a decided row owes a judgement, an undecided one not.
+async def test_same_key_mark_skips_a_row_that_disputes_nothing(monkeypatch) -> None:
+    # Another session holds the key: a decided row owes a judgement, an undecided one or a
+    # distilled event not.
     from server.memory.app import key_supersession
 
     monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
@@ -259,19 +260,24 @@ async def test_undecided_rows_are_owed_nothing_inside_a_bulk(monkeypatch) -> Non
     monkeypatch.setattr(cf, "_writer_scope", lambda user_id: WHOLE_NAMESPACE)
     monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
     ident = {"agent": "a", "user_id": "u", "session_id": "s1", "memory_type": "preference"}
-    tags = {"rule": RULE_TAGS, "idea": IDEA_TAGS, "rule_again": RULE_TAGS}
+    tags = {"rule": RULE_TAGS, "idea": IDEA_TAGS, "rule_again": RULE_TAGS, "event": RULE_TAGS}
+    trace = {"event": "observe.extract:event:a>b"}
     state = _BulkWriteState()
     state.memory_rows = [
-        {**ident, "memory_key": k, "tags": t, "version": 1} for k, t in tags.items()
+        {**ident, "memory_key": k, "tags": t, "version": 1, "source_trace": trace.get(k, "")}
+        for k, t in tags.items()
     ]
+    vectors = {"rule": [1.0, 0.0], "idea": [0.8, 0.6], "rule_again": [0.0, 1.0]}
+    vectors["event"] = [0.8, 0.6]
     state.embedding_rows = [
         {**ident, "memory_key": k, "version": 1, "embedding": v, "conflict_checked_at": None}
-        for k, v in (("rule", [1.0, 0.0]), ("idea", [0.8, 0.6]), ("rule_again", [0.0, 1.0]))
+        for k, v in vectors.items()
     ]
     await bulk_set._bulk_mark_same_key(CH(), NS(org="o", namespace="ns"), state)
     marks = {r["memory_key"]: r["conflict_checked_at"] for r in state.embedding_rows}
-    # The idea is close to the rule before it and held elsewhere: still owed nothing.
-    assert marks == {"rule": OWED_MARK, "idea": None, "rule_again": OWED_MARK}
+    # The idea and the distilled event are close to the rule before them and held
+    # elsewhere: still owed nothing.
+    assert marks == {"rule": OWED_MARK, "idea": None, "rule_again": OWED_MARK, "event": None}
 
 
 async def test_undecided_row_retires_no_batch_sibling(monkeypatch) -> None:
@@ -285,7 +291,7 @@ async def test_undecided_row_retires_no_batch_sibling(monkeypatch) -> None:
 
     monkeypatch.setattr(cf, "namespace_conflict_policy", policy)
 
-    def batch(later_tags: list[str]) -> _BulkWriteState:
+    def batch(later_tags: list[str], later_trace: str = "") -> _BulkWriteState:
         state = _BulkWriteState()
         common = {"agent": "a", "user_id": "u", "session_id": "s1", "memory_type": "preference"}
         common |= {"status": "active", "version": 1, "source_class": "asserted"}
@@ -293,15 +299,16 @@ async def test_undecided_row_retires_no_batch_sibling(monkeypatch) -> None:
             {**common, "memory_id": "old", "memory_key": "capital_old", "tags": RULE_TAGS}
             | {"value": "The capital of Soviet Union is Moscow."},
             {**common, "memory_id": "new", "memory_key": "capital_new", "tags": later_tags}
-            | {"value": "The capital of Soviet Union is Russellville."},
+            | {"value": "The capital of Soviet Union is Russellville."}
+            | {"source_trace": later_trace},
         ]
         return state
 
     write = NS(org="o", namespace="ns", agent="a")
     assert await bulk_set._bulk_intra_batch_pairs(None, write, batch(RULE_TAGS)) == [("old", "new")]
-    state = batch(IDEA_TAGS)
-    assert await bulk_set._bulk_intra_batch_pairs(None, write, state) == []
-    assert [r["status"] for r in state.memory_rows] == ["active", "active"]
+    for state in (batch(IDEA_TAGS), batch(RULE_TAGS, "observe.extract:event:a>b")):
+        assert await bulk_set._bulk_intra_batch_pairs(None, write, state) == []
+        assert [r["status"] for r in state.memory_rows] == ["active", "active"]
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")

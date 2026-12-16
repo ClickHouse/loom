@@ -114,9 +114,9 @@ def is_distilled_event(source_trace: Any) -> bool:
 
 
 def disputes_nothing(row: Any) -> bool:
-    """Whether a row (as `row_stage` takes it) is left out of what its write disputes: an
-    undecided row, or a distilled event. Its conflict lands clear (`undisputed`), it
-    probes no restatement and owes the conflict resolver no judgement."""
+    """Whether a row (as `row_stage` takes it) disputes nothing: an undecided row or a
+    distilled event. Its conflict lands clear (`undisputed`), it retires no row, probes
+    no restatement and owes the conflict resolver no judgement."""
     return is_distilled_event(_field(row, "source_trace")) or row_stage(row) == "undecided"
 
 

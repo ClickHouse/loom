@@ -192,7 +192,7 @@ def revision_probe(
 
 
 def _disputes(successor: Mapping[str, Any]) -> bool:
-    """Whether the row a replacement built disputes other rows: served, decided, no
+    """Whether the row a replacement built disputes other rows: served, decided, not a
     distilled event (`memory_stage.disputes_nothing`), and of a type with vectors that is
     not judged alone, nor `high`. A row with no vector is never compared with another, as
     memory.set's plain insert compares it with none."""

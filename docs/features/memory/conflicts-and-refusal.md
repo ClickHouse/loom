@@ -97,7 +97,8 @@ value-update pass retires it behind a later-dated row. A pinned row is decided.
 An event the observation worker distils from a run (source trace
 `observe.extract:event:…`) disputes nothing either. Events of one run read alike, and
 none is a claim another contradicts, so an event's own `conflict` or `refines` verdict
-answers `clear` with no peers, and its `refines` retires no row. A revision of an event
+answers `clear` with no peers, and it retires no row: not through `refines`, a
+templated batch sibling or the value-update pass. A revision of an event
 (a session distilled again) probes no restatement, and an event owes the conflict
 resolver no judgement. A merge, a duplicate and a pinned peer's refusal still apply. A
 row tagged `event` or `observation` by its writer is judged as any other; only the
