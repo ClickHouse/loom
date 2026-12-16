@@ -2171,22 +2171,23 @@ changed the module's own `go.mod` or `go.sum`, each file of the module that does
 stale, as a skipped document is, and answers name it in `scip_stale_files`. The mark ends
 when a delta of the module applies the file, or when a later run from the same base builds
 the module (a retry, including one whose window reverted the change). A window that changes
-a module's own `go.mod` or `go.sum` builds the module and applies every file of it, even
-with no Go file changed, since a dependency's version can move any of its edges. A
-changed Go file with compiler rows that its module's build leaves out of the module's
-index (a build constraint excludes it from this host's build, as one for another platform
-or behind a build tag, or the entry drops it as generated), and in a full run each file
-with compiler rows that a module the run builds does not index, is marked stale as a
-skipped document is. Its rows stay, as a producer that uploads from another platform or
-with other tags may compile it, and the mark ends when a delta applies the file; one the
-branch head no longer holds has its rows retired instead, as a deleted file's are. A file
-with no compiler rows, such as one of a vendor tree, gets no mark. A Go file of the
-window that no module holds once the window removed the `go.mod` above it is in no build,
-and its compiler rows are retired with its mark (in a full run, each Go file with
-compiler rows that no module holds). The files of a removed module that a module above it now holds
-build against that module's `go.mod`: the window runs that module and applies them, also
-those it left as they were, and when the module does not build they are marked as its
-changed files are. An
+a module's own `go.mod` or `go.sum` builds the module and applies every file its index
+holds, even with no Go file changed, since a dependency's version can move any of its
+edges. A changed Go file with compiler rows that its module's build leaves out of the
+module's index (a build constraint excludes it from this host's build, as one for another
+platform or behind a build tag, or the entry drops it as generated), each such file of a
+module whose own `go.mod` or `go.sum` the window changed, changed or not, and in a full
+run each file with compiler rows that a module the run builds does not index, is marked
+stale as a skipped document is. Its rows stay, as a producer that uploads from another
+platform or with other tags may compile it, and the mark ends when a delta applies the
+file; one the branch head no longer holds has its rows retired instead, as a deleted
+file's are. A file with no compiler rows, such as one of a vendor tree, gets no mark. A
+Go file of the window that no module holds once the window removed the `go.mod` above it
+is in no build, and its compiler rows are retired with its mark (in a full run, each Go
+file with compiler rows that no module holds). The files of a removed module that a
+module above it now holds build against that module's `go.mod`: the window runs that
+module and applies them, also those it left as they were, and when the module does not
+build they are marked as its changed files are. An
 unreachable module that no failed or held module keeps owed is not retried, so once its
 dependency can be fetched, the files it left marked stay so until each changes again or a
 full run of the tier applies it. The next pass runs in full once the watermark is gone:

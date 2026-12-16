@@ -960,14 +960,16 @@ async def _apply_run(
 ) -> set[str]:
     """Apply the module deltas a run from `base` to `target` wrote (`deltas`, of its
     `selected` modules) and return the modules they are of. Each also answers for the
-    files of its module that the run answers for (`_answered`) and that it holds no
-    document, skip or deletion for, those with compiler rows (`_left_out`): it deletes
-    the ones git deleted at `target`, and lists the others as skipped documents, so their
-    rows stay, marked at `target` until a delta applies the file. Their rows describe bytes
-    this build did not compile, which the watermark's move, or a run that ends their
-    unbuilt marks (`_end_unbuilt`), would read as current. A full run answers for every
-    file with rows: those of each module with nothing to build (`skipped`) go the same
-    way, and those no module holds, which no build compiles, are retired."""
+    files of its module that the run answers for (`_answered`, and every tracked Go file
+    of a module whose own `go.mod` or `go.sum` the window changed, which the harness builds
+    whole) and that it holds no document, skip or deletion for, those with compiler rows
+    (`_left_out`): it deletes the ones git deleted at `target`, and lists the others as
+    skipped documents, so their rows stay, marked at `target` until a delta applies the
+    file. Their rows describe bytes this build did not compile, which the watermark's
+    move, or a run that ends their unbuilt marks (`_end_unbuilt`), would read as current.
+    A full run answers for every file with rows: those of each module with nothing to
+    build (`skipped`) go the same way, and those no module holds, which no build
+    compiles, are retired."""
     from server.code.app.index.scip_delta import apply_delta
 
     base, target = window
@@ -978,6 +980,12 @@ async def _apply_run(
     answered = await asyncio.to_thread(_by_module, reached, dirs)  # a full run's every path
     # only a module this run selected answers for its files, whatever the output names
     asked = {m: answered.get(m, set()) for m in selected}
+    if base and (whole := {m for m in selected if _module_file_changed(m, reached)}):
+        # a window that changed the module's own go.mod or go.sum built it whole
+        tracked = await _tracked_files(checkout, whole)
+        for m, files in (await asyncio.to_thread(_by_module, tracked, dirs)).items():
+            if m in whole:
+                asked[m] |= files
     del reached
     built: set[str] = set()
     for path in deltas:
@@ -1052,9 +1060,11 @@ async def _end_unbuilt(
     run from that base has just built at `target`. Each marked file this run did not apply
     holds what it held at `base`, which the module's rows describe: a window that reverts a
     change to a module that would not build names none of its files, one that changes the
-    module's `go.mod` or `go.sum` applies every file of it (`run_go_monorepo_delta.sh`),
-    and the module's delta marked a changed file the build left out in place of its
-    unbuilt mark, a mark that ends only when a delta applies the file (`_apply_run`).
+    module's `go.mod` or `go.sum` builds it whole and applies every file its index holds
+    (`run_go_monorepo_delta.sh`), and the module's delta marked each file the run answers
+    for that the build left out (a changed one, or in such a window any of the module's)
+    in place of its unbuilt mark, a mark that ends only when a delta applies the file
+    (`_apply_run`).
     One whose fast-tier row holds other bytes (`uncovered_of`) is marked as a build marks
     a row it did not compile (`REVISION_MARK`), a mark the unbuilt one may have replaced.
     The pass claims the tier's rows first, also when the run applied nothing

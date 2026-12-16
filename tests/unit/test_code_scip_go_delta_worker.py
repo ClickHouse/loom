@@ -1302,6 +1302,48 @@ async def test_a_changed_file_a_built_module_leaves_out_stays_marked_until_a_del
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("run", ["window", "retry"])
+async def test_a_run_that_changes_a_module_s_go_mod_answers_for_every_file_of_it(
+    monkeypatch, tmp_path: Path, run: str
+) -> None:
+    """The window changes only `svc/go.mod`, which can move any edge of `svc`: the harness
+    builds `svc` whole, and its delta holds `svc/a.go` but not `svc/x_windows.go`, whose
+    rows a batch built for another platform wrote against the module's old graph. The
+    run answers for every tracked Go file of `svc`, so its delta marks `svc/x_windows.go`
+    at the target, its rows kept, as a full run would. In a retry from the base `svc`
+    failed at, that mark takes the place of the unbuilt one its failure wrote for the
+    whole module, which the build would otherwise end while the old edges read as
+    current. `svc/README.md` is no Go file, and `lib` is not `svc`."""
+    a, b, c = "a" * 40, "b" * 40, "c" * 40
+    state = {"git_head": c, "scip_commit_go": b}
+    if run == "retry":
+        unbuilt = f"unbuilt:{a}"
+        state |= {
+            "scip_commit_go": c,
+            "scip_commit_go_retry": json.dumps({"svc": a}),
+            "scip_stale:go:svc/a.go": unbuilt,
+            "scip_stale:go:svc/x_windows.go": unbuilt,
+        }
+    tracked = ["lib/l.go", "svc/README.md", "svc/a.go", "svc/go.mod", "svc/x_windows.go"]
+    rows = {"lib/l.go", "svc/a.go", "svc/x_windows.go"}
+    _, applies, calls = await _retiring_pass(
+        monkeypatch,
+        tmp_path,
+        state,
+        dirs=["lib", "svc"],
+        changed=["svc/go.mod"],
+        tracked=tracked,
+        rows=rows,
+        outputs={"svc": {"files": ["svc/a.go"]}},
+    )
+    assert calls == [(a if run == "retry" else b, ["svc"])]
+    assert applies == [(c, ["svc/a.go"], [], ["svc/x_windows.go"])]
+    assert state["scip_stale:go:svc/x_windows.go"] == c and "svc/x_windows.go" in rows
+    assert state.get("scip_stale:go:svc/a.go", "") == ""
+    assert state["scip_commit_go"] == c
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("clone", [True, False], ids=["clone holds the target", "clone lacks it"])
 async def test_a_full_run_marks_the_files_with_rows_a_module_it_built_does_not_index(
     monkeypatch, tmp_path: Path, clone: bool

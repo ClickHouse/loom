@@ -6746,12 +6746,13 @@ full stop covers it.
      before the full run that clears it. N-1 neither writes nor reads the key, so a full
      run N-1 makes from the cleared watermark leaves them until N's next pass. N's
      harness builds a module whose own `go.mod` or `go.sum` a window changed and applies
-     every file of it; N-1's skips the module when no Go file changed, so its files keep
+     every file its index holds; N-1's skips the module when no Go file changed, so its files keep
      the edges of the module's last build, as they do on N-1 alone. N's pass also marks
      a changed Go file with compiler rows that its module's build leaves out of the index,
-     and in a full run each Go file with rows that a module it builds does not index, as
-     its delta's skipped document (`scip_stale:go:<path>`, value the target commit),
-     keeping the rows, or retires them when the branch head no longer holds the file; it
+     any such file of a module whose own `go.mod` or `go.sum` the window changed, and in a
+     full run each Go file with rows that a module it builds does not index, as its
+     delta's skipped document (`scip_stale:go:<path>`, value the target commit), keeping
+     the rows, or retires them when the branch head no longer holds the file; it
      tombstones, as a deletion does, the compiler rows of each Go file of a window that no
      module holds once the window removed the `go.mod` above it (in a full run, of each
      such file with rows), and N's harness applies the files a removed module hands to
