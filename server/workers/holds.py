@@ -94,6 +94,12 @@ class Outage:
     def down(self) -> bool:
         return self.run - self.since >= OUTAGE_STOP
 
+    @property
+    def down_again(self) -> bool:
+        """Down once more after a `restart`, with no answer since: the calls that followed
+        it went unanswered too, wherever the count of each of them started."""
+        return self.down and self.since > 0
+
     def answered(self) -> None:
         self.run = self.since = 0
 

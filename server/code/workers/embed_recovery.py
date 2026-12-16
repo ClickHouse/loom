@@ -629,8 +629,7 @@ async def _group_vectors(
     if result.provider_down or org in result.unanswered:  # earlier this pass
         result.provider_unavailable += len(todo)
         return _only_reused(group, reused)
-    was_down = result.outage.down
-    if was_down:
+    if result.outage.down:
         # Another org's calls went unanswered: this org's count for themselves, so a text
         # the provider never answers, in a batch it then sends per text, does not stand
         # for the provider being down.
@@ -665,7 +664,7 @@ async def _group_vectors(
             "code_embed_recovery: the provider did not answer for %s/%s (%s)", org, ns, unanswered
         )
         result.unanswered.add(org)
-        result.provider_down = was_down
+        result.provider_down = result.outage.down_again
         pass_context.note_failure(unanswered, f"embed:{org}")
     return _rows_at(group, vectors, failures, [i for i in range(len(group)) if i not in left])
 

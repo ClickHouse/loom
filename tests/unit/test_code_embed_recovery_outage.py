@@ -130,6 +130,18 @@ def test_a_second_org_unanswered_in_a_row_stops_the_pass() -> None:
     assert result.provider_unavailable == 9 and result.failed == 0
 
 
+def test_a_second_org_whose_calls_span_groups_stops_the_pass_too() -> None:
+    """The second org's unanswered calls are split between its namespaces: its second
+    group reaches the stop, and the provider is down all the same."""
+    second = [_stub("globex", i) for i in range(2)]
+    second += [{**_stub("globex", i), "namespace": "team-b"} for i in range(2, 4)]
+    rows = [_stub("acme", i) for i in range(3)] + second + [_stub("initech", i) for i in range(3)]
+    emb, result = _Down(), w.CodeEmbedRecoveryResult()
+    asyncio.run(_embed(rows, emb, result))
+    assert emb.calls == {"acme": 1 + OUTAGE_STOP, "globex": 2 + OUTAGE_STOP}
+    assert result.unanswered == {"acme", "globex"} and result.provider_down
+
+
 def test_the_outage_is_a_failed_leg_of_the_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.workers import pass_context
 
