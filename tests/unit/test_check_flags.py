@@ -133,6 +133,16 @@ def test_a_word_close_to_a_term_suggests_it(word: str, suggestion: str) -> None:
     assert near == ([(word, suggestion)] if suggestion else [])
 
 
+def test_a_long_term_is_close_at_three_edits_at_most() -> None:
+    # Past three edits the distance is not counted: a 21-letter term would allow five.
+    term = ["LoomSlackFollowBehind"]
+    assert marked(flags("Ship the link to legal later", terms=term), "term_near") == []
+    found = flags("Use LoomSlackFolowBehind there", terms=term)
+    assert [(f.text, f.suggestion) for f in found if f.category == "term_near"] == [
+        ("LoomSlackFolowBehind", "LoomSlackFollowBehind")
+    ]
+
+
 @pytest.mark.parametrize("word", ["caching", "cached", "caches", "cache's"])
 def test_an_inflection_of_a_term_is_no_near_term(word: str) -> None:
     assert marked(flags(f"Turn on {word} now", terms=["cache"]), "term_near") == []

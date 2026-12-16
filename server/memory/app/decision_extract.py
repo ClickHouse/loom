@@ -88,7 +88,7 @@ import functools
 import logging
 import secrets
 import time
-from collections.abc import Callable, Coroutine, Mapping
+from collections.abc import Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, Literal
@@ -193,7 +193,9 @@ class RecordReport:
     # row_changed (the reconcile read or a tag write found its row gone or moved on) is
     # reported in `races`; the caller keeps it out of `records`.
     action: Action
-    # The decision.record body, with the identity the write goes (or would go) under.
+    # The decision.record body, with the identity the write goes (or would go) under; for
+    # a row the run writes, revises or leaves unchanged, in the words the row then holds,
+    # which its edge's check flags are found in.
     body: dict[str, Any]
     # One line per mention looked up in the code index: name, signal, what it resolved to.
     signals: list[str] = field(default_factory=list)
@@ -770,12 +772,14 @@ async def _wanted_edges(
     source: ExtractSource,
     state: _Kept,
     cands: dict[str, dx.Candidate],
-    bodies: Mapping[str, Mapping[str, Any]],
+    bodies: Mapping[str, dict[str, Any]],
 ) -> list[tuple[MemoryRow, LineageEdge]]:
-    """Each row of `bodies` (key -> the decision.record body it was reconciled with) citing
-    this source, paired with the edge just mined for it, a meeting decision's with its
-    check flags, where `edge_wanted` says the edge read before the writes is to be
-    written."""
+    """Each row of `bodies` (key -> the decision.record body it was reconciled with, in
+    the words the row holds) citing this source, paired with the edge just mined for it,
+    a meeting decision's with its check flags, where `edge_wanted` says the edge read
+    before the writes is to be written. A run whose flag inputs were not all read
+    (`_MeetingFlags.whole`) leaves a stored edge that differs in its flags alone as it is:
+    its flags were found with every input."""
     idents = [(org, t.rows_namespace, EXTRACTOR_AGENT, "-", "-", k) for k in bodies]
     rows = await memory_rows_by_identity_keys(idents, sequential=True)
     cited: list[tuple[MemoryRow, str, tuple[Quote, ...]]] = []
@@ -802,32 +806,47 @@ async def _wanted_edges(
             doc_revision=source.revision,
             doc_metadata=source.metadata,
             quotes=quotes,
-            check_flags=flags.get(row.memory_key, ()),
+            check_flags=flags.by_key.get(row.memory_key, ()),
         )
-        if decision_lineage.edge_wanted(state.edges.get(row.memory_key), row, fresh):
+        stored = state.edges.get(row.memory_key)
+        if flags.whole or stored is None:
+            judged = fresh
+        else:
+            judged = replace(fresh, check_flags=stored.check_flags)
+        if decision_lineage.edge_wanted(stored, row, judged):
             mined.append((row, fresh))
     return mined
+
+
+@dataclass(frozen=True)
+class _MeetingFlags:
+    """The check flags of a run's meeting decisions."""
+
+    by_key: Mapping[str, tuple[CheckFlag, ...]]  # key -> its decision's flags
+    # The glossary and the entity graph were both read: flags found without one are fewer
+    # than an edge found with it holds.
+    whole: bool = True
 
 
 async def _meeting_flags(
     org: str,
     t: Target,
     loc: Located | None,
-    said: Mapping[str, tuple[Mapping[str, Any], tuple[Quote, ...]]],
-) -> dict[str, tuple[CheckFlag, ...]]:
-    """key -> the check flags of each decision of a meeting transcript (`said`: key -> its
+    said: Mapping[str, tuple[dict[str, Any], tuple[Quote, ...]]],
+) -> _MeetingFlags:
+    """The check flags of each decision of a meeting transcript (`said`: key -> its
     decision.record body and located quotes), matched against the speakers and
     participants of the turn map, the target namespace's glossary and the names its
     entity graph types: one glossary read and one entity read for the run. A read that
     fails flags without its words and is named in `degraded`; another origin carries no
     flags (chat is typed, a document was not heard)."""
     if loc is None or loc.origin != "meeting" or not said:
-        return {}
-    texts = {key: _flag_fields(body) for key, (body, _q) in said.items()}
+        return _MeetingFlags({})
+    texts = {key: (_flag_fields(body), quotes) for key, (body, quotes) in said.items()}
     candidates = sorted(
-        {c for key, (_b, quotes) in said.items() for c in entity_candidates(texts[key], quotes)}
+        {c for fields, quotes in texts.values() for c in entity_candidates(fields, quotes)}
     )
-    (terms, entities) = await asyncio.gather(
+    terms, entities = await asyncio.gather(
         _flag_words(glossary_terms(org, t.rows_namespace), "glossary_unread"),
         _flag_words(entity_names(org, t.rows_namespace, candidates), "entity_names_unread"),
     )
@@ -835,32 +854,52 @@ async def _meeting_flags(
     speakers = (
         [turn.speaker for turn in tmap.turns] + [p.name for p in tmap.participants] if tmap else []
     )
+    # Off the loop: a full glossary over a long transcript's decisions is a few hundred
+    # milliseconds of matching.
+    by_key = await asyncio.to_thread(
+        _flags_of,
+        texts,
+        speakers=speakers,
+        entities=entities or (),
+        terms=terms or (),
+    )
+    return _MeetingFlags(by_key, whole=terms is not None and entities is not None)
+
+
+def _flags_of(
+    texts: Mapping[str, tuple[dict[str, str], tuple[Quote, ...]]],
+    *,
+    speakers: Sequence[str],
+    entities: Sequence[str],
+    terms: Sequence[str],
+) -> dict[str, tuple[CheckFlag, ...]]:
+    """key -> the check flags of its decision's fields and quotes (`texts`)."""
     return {
-        key: tuple(
-            check_flags(texts[key], quotes, speakers=speakers, entities=entities, terms=terms)
-        )
-        for key, (_body, quotes) in said.items()
+        key: tuple(check_flags(fields, quotes, speakers=speakers, entities=entities, terms=terms))
+        for key, (fields, quotes) in texts.items()
     }
 
 
-def _flag_fields(body: Mapping[str, Any]) -> dict[str, str]:
-    """The decision fields a check flag is found in, as the record body holds them."""
-    alts = body.get("alternatives") or []
+def _flag_fields(body: dict[str, Any]) -> dict[str, str]:
+    """The decision fields a check flag is found in, as decision.record stores them from
+    the record body, so a flag's characters index the stored text."""
     return {
-        "outcome": str(body.get("outcome") or ""),
-        "reasoning": str(body.get("reasoning") or ""),
-        "scenario": str(body.get("scenario") or ""),
-        "alternatives": "\n".join(str(a) for a in alts) if isinstance(alts, list) else "",
+        "outcome": str(body.get("outcome") or "").strip(),
+        "reasoning": str(body.get("reasoning") or "").strip(),
+        "scenario": str(body.get("scenario") or "").strip(),
+        "alternatives": "\n".join(svc.clean_alternatives(alternatives(body))),
     }
 
 
-async def _flag_words(read: Coroutine[Any, Any, tuple[str, ...]], note: str) -> tuple[str, ...]:
-    """The words one read gives check flags; none, named in `degraded`, when it fails."""
+async def _flag_words(
+    read: Coroutine[Any, Any, tuple[str, ...]], note: str
+) -> tuple[str, ...] | None:
+    """The words one read gives check flags; None, named in `degraded`, when it fails."""
     try:
         return await read
     except Exception as e:  # noqa: BLE001 — a flag input degrades flags, never mining
         degradations.partial("decisions.extract", note, e)
-        return ()
+        return None
 
 
 async def _document_owner(org: str, namespace: str, source_uri: str) -> str:
@@ -2114,7 +2153,14 @@ async def _reconcile(
         frozen = _frozen_reason(row, record, state) if ours else ""
         stale_row = ours and not frozen and not _same_row(row, inp)
         left = await _left_by_review(
-            rec, row, t, state, ours=ours, frozen=bool(frozen), dry_run=dry_run
+            rec,
+            row,
+            t,
+            state,
+            _in_stored_words(inp, record, row),
+            ours=ours,
+            frozen=bool(frozen),
+            dry_run=dry_run,
         )
         if left is not None:
             return left
@@ -2174,12 +2220,14 @@ async def _unjudged(
     state: _Kept,
 ) -> DecisionRecordInput | None:
     """The extractor's row the support check gave no verdict on: None when it is left as
-    it is (`rec` unchanged, linked to the repository as the retire step links a row it
-    keeps), else the input to record again, in the stored words when only the row's fields
-    changed. Either way its `source-changed` tag stays: no verdict clears nothing."""
+    it is (`rec` unchanged, its body in the stored words, linked to the repository as the
+    retire step links a row it keeps), else the input to record again, in the stored words
+    when only the row's fields changed. Either way its `source-changed` tag stays: no
+    verdict clears nothing."""
     if _left_unjudged(row, record, inp, state=state):
         rec.action = "unchanged"
         rec.note = "the support check gave no verdict on the row; left as it is"
+        rec.body = record_body(_in_stored_words(inp, record, row))
         await _reconcile_tags(rec, row, dry_run, t.row_tag, judged=False)
         return None
     if _same_words(record, inp):
@@ -2228,6 +2276,7 @@ async def _left_by_review(
     row: MemoryRow,
     t: Target,
     state: _Kept,
+    stored: DecisionRecordInput,
     *,
     ours: bool,
     frozen: bool,
@@ -2237,7 +2286,7 @@ async def _left_by_review(
     person's Contract, which a re-mine never revives); the extractor's own row whose
     current text a person's correction wrote (no source change: it keeps its text and
     loses a `source-changed` tag); and a frozen own row whose review records were not
-    read, left as it is."""
+    read, left as it is, its body `stored`, the input in the row's words."""
     mid = str(row.memory_id)
     if row.status == "rejected":
         rec.action = "rejected"
@@ -2250,6 +2299,7 @@ async def _left_by_review(
     elif ours and frozen and mid in state.reviews.unread:
         rec.action = "unchanged"
         rec.note = "its review records could not be read; left as it is"
+        rec.body = record_body(stored)
     else:
         return None
     return rec

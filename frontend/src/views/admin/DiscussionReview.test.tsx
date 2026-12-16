@@ -178,15 +178,14 @@ describe("DiscussionReviewPanel", () => {
     const item = await screen.findByRole("listitem", {}, WAIT);
     expect(within(item).getByText("From a meeting transcript")).toBeInTheDocument();
     expect(within(item).getByText("Weekly planning")).toBeInTheDocument();
-    expect(item.querySelector("#flag-m-1-0")?.textContent).toBe("Russia (check flag: name, may be Rusk)");
-    expect(item.querySelector("#flag-m-1-1")?.textContent).toBe("18 (check flag: number)");
-    expect(item.querySelector("#flag-m-1-2")).toBeNull();
-    // Each chip names its span's mark; the outcome's term has no span on screen and names none.
+    // Each chip names its span's mark; the outcome's term, whose words the quote lacks, names none.
+    const described = (chip: HTMLElement) => item.querySelector(`[id="${chip.getAttribute("aria-describedby")}"]`);
     const number = within(item).getByRole("button", { name: "18 · number · 0:05 into recording 2 of 2" });
-    expect(number).toHaveAttribute("aria-describedby", "flag-m-1-1");
+    expect(described(number)?.textContent).toBe("18 (check flag: number)");
     expect(number).toHaveAccessibleDescription(/check flag: number/);
     const name = within(item).getByRole("button", { name: "Russia · name · may be 'Rusk'" });
-    expect(name).toHaveAttribute("aria-describedby", "flag-m-1-0");
+    expect(described(name)?.textContent).toBe("Russia (check flag: name, may be Rusk)");
+    expect(item.querySelectorAll("[id^='flag-m-1']")).toHaveLength(2);
     expect(within(item).getByRole("button", { name: "Rollout · term" })).not.toHaveAttribute("aria-describedby");
     expect(await axeViolations(item)).toEqual([]);
     const before = within(item).getByText("Ana Ruiz: Where do we start?");

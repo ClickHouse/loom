@@ -3,7 +3,14 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import type { DecisionQuote } from "../../api";
 import { listReviewQueue, type QueueQuote, type QueueRow, type ReviewQueueFilters } from "../../api/reviewQueue";
-import { CheckFlagChips, ConfirmationLabel, OriginBadge, QuoteWords, SaidBy } from "../../components/DecisionTrust";
+import {
+  CheckFlagChips,
+  ConfirmationLabel,
+  OriginBadge,
+  QuoteWords,
+  SaidBy,
+  useQuoteIds,
+} from "../../components/DecisionTrust";
 import { DecisionReviewActions } from "../../components/DecisionReviewActions";
 import { TableSkeleton } from "../../components/Skeleton";
 import { Chip } from "../../components/ui";
@@ -348,8 +355,9 @@ function QueueRowView({
   const mark = row.confirmation.marked_wrong;
   const when = marked ? (mark?.at ?? null) : row.item.item_time;
   const uri = row.item.source_uri;
+  const ids = useQuoteIds(row.memory_id);
   const quoted = row.quote && row.sensitivity !== "high" ? row.quote.text : "";
-  const spans = flagSpans(row.memory_id, row.check_flags, Array.from(quoted).length);
+  const spans = flagSpans(ids.flags, row.check_flags, quoted);
   return (
     <li className="rounded border border-border p-3">
       <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
@@ -382,9 +390,9 @@ function QueueRowView({
         (row.sensitivity === "high" ? (
           <SaidBy quote={row.quote} origin={row.origin} />
         ) : (
-          <QuoteView row={row} quote={row.quote} spans={spans} />
+          <QuoteView row={row} quote={row.quote} spans={spans} quoteId={ids.quote} />
         ))}
-      <CheckFlagChips flags={row.check_flags} spans={spans} quoteId={quoteId(row)} />
+      <CheckFlagChips flags={row.check_flags} spans={spans} quoteId={ids.quote} />
       <MoreQuotes row={row} marked={marked} />
       {onShowAll && uri && (
         <Button type="secondary" htmlType="button" className="mt-2" onClick={() => onShowAll(uri)}>
@@ -416,24 +424,30 @@ function QueueRowView({
   );
 }
 
-/** The quote's words, each check-flag span marked in the wrapper its chip names
- *  (`flag-<memory_id>-<index>`), each low-confidence span marked elsewhere; the turns before
- *  and after it dimmed; then who said it and its link. */
-function QuoteView({ row, quote, spans }: { row: QueueRow; quote: QueueQuote; spans: FlagSpan[] }) {
+/** The quote's words (in `quoteId`), each check-flag span marked in the wrapper its chip
+ *  names (`flagSpans`), each low-confidence span marked elsewhere; the turns before and
+ *  after it dimmed; then who said it and its link. */
+function QuoteView({
+  row,
+  quote,
+  spans,
+  quoteId,
+}: {
+  row: QueueRow;
+  quote: QueueQuote;
+  spans: FlagSpan[];
+  quoteId: string;
+}) {
   return (
     <figure className="m-0 mt-2 text-sm">
       {quote.turn_before && <p className="m-0 text-xs text-text-muted [overflow-wrap:anywhere]">{quote.turn_before}</p>}
-      <blockquote id={quoteId(row)} className="m-0 my-1 border-l-2 border-border pl-3 [overflow-wrap:anywhere]">
+      <blockquote id={quoteId} className="m-0 my-1 border-l-2 border-border pl-3 [overflow-wrap:anywhere]">
         <QuoteWords text={quote.text} spans={spans} lowConfidence={quote.low_confidence_spans} />
       </blockquote>
       {quote.turn_after && <p className="m-0 text-xs text-text-muted [overflow-wrap:anywhere]">{quote.turn_after}</p>}
       <SaidBy quote={quote} origin={row.origin} />
     </figure>
   );
-}
-
-function quoteId(row: QueueRow): string {
-  return `quote-${row.memory_id}`;
 }
 
 /** "Show 3 more quotes": reads this row alone with its other quotes, so the list's filters

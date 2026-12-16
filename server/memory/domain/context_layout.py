@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.memory.domain import served_label
+from server.memory.domain.check_flags import CHECK_LINE_START
 from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, BOTH_STAND, NOTE_KEY
 
 # The pack's first line. Recalled text can come from anyone who writes to the namespace, so
@@ -271,7 +272,7 @@ def _trim(text: str, char_budget: int) -> tuple[str, bool]:
 
 # A check line a decision's line is followed by (`check_flags.check_lines`), as the decisions
 # section prints it or, indented under its item, an evidence list.
-_CHECK_LINE = re.compile(r"(?:  )?Check the (?:number|name|term) ")
+_CHECK_LINE = re.compile(rf"(?:  )?{CHECK_LINE_START}")
 
 
 def item_safe_cut(text: str, cut: int) -> int:

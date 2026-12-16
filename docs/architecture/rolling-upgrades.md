@@ -7167,17 +7167,23 @@ full stop covers it.
      `tests/integration/test_learnings_boot.py` checks it on a live ClickHouse and
      Postgres; the mixed-version gate does not check this rule.
 
-371. **Check flags on meeting decisions** (no migration): only N's extractor writes check
+371. **Check flags on meeting decisions** (no migration): only N's extractor finds check
      flags, into the `check_flags` column the lineage edge already has; an edge an older
-     build wrote reads `[]` until its transcript is mined again, and N-1 writes `[]` when it
-     mines. N serves the flags with `recording_file` and `offset_text`, additive fields,
-     prints a `Check …` line under the decision in agent text, and cuts a section never
-     between a decision and its check lines; N-1 serves `check_flags: []` and prints no
-     check line, so the same decision reads with or without its flags by replica. A
-     flag's `reviewed` is read from the review records both builds write, and a confirm on
-     either build reviews every flag. A rollback leaves the flags on the edges, which N-1
-     reads and does not serve; erasure empties them with the edge's quotes on both builds.
-     The mixed-version gate does not check this rule.
+     build wrote reads `[]` until N mines its transcript again. N-1 writes `[]` when it
+     writes a meeting edge: a new one, or a stored one it rewrites because its quotes,
+     section, revision or source name changed. N-1 never rewrites an edge for its flags
+     alone, so the flags an N mine found stay through N-1's mines of the same text. N
+     serves the flags with `recording_file` and `offset_text`, additive fields, prints a
+     `Check …` line under the decision in agent text, and cuts a section never between a
+     decision and its check lines. N-1's memory reads and agent text serve no flags and
+     print no check line, while its `decision.review_queue` serves the stored flags
+     without `recording_file` and `offset_text`, as do its dashboard's queue rows and
+     `loom review list` read from it, and its `decision.review` counts them in
+     `check_flags_reviewed`. So the same decision reads with or without its flags by
+     replica and surface. A flag's `reviewed` is read from the review records both builds
+     write, and a confirm on either build reviews every flag. A rollback leaves the flags
+     on the edges, which N-1 serves as above; erasure empties them with the edge's quotes
+     on both builds. The mixed-version gate does not check this rule.
 
 ## What checks them
 

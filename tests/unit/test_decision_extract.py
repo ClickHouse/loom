@@ -5903,6 +5903,52 @@ async def test_a_live_meeting_edge_without_flags_is_rewritten_with_them(monkeypa
     assert [(f.category, f.text) for f in edge.check_flags] == [("name", "ORDER BY")]
 
 
+@pytest.mark.asyncio
+async def test_a_failed_glossary_read_leaves_a_stored_edges_flags_as_they_are(monkeypatch) -> None:
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    _meeting(monkeypatch, world)
+    _flag_reads(monkeypatch, terms=("sorted runs",))
+    world.record(_key(c), _same_fields(c), files=[HEADER])
+    await _run()
+    ((located, _over),) = world.edge_rewrites
+    assert ("term", "sorted runs") in [(f.category, f.text) for f in located.check_flags]
+    world.edge_rewrites.clear()
+    world.edges = [located]
+
+    async def down(org, namespace):
+        raise RuntimeError("glossary unreachable")
+
+    monkeypatch.setattr(de, "glossary_terms", down)
+    with degradations.scoped() as noted:
+        report = await _run()
+    assert [r.action for r in report.records] == ["unchanged"]
+    # The flags found without the glossary are fewer: the stored edge keeps its own.
+    assert world.edge_rewrites == [] and world.edge_writes == []
+    assert any("decisions.extract: glossary_unread" in n for n in noted)
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_row_the_check_left_out_is_flagged_in_its_stored_words(monkeypatch) -> None:
+    c = _candidate(outcome="spill into 20 sorted runs")
+    world = _World(monkeypatch, [c])
+    _meeting(monkeypatch, world)
+    _flag_reads(monkeypatch)
+    stored = {**_same_fields(c), "outcome": "spill into 18 sorted runs"}
+    world.record(_key(c), stored, files=[HEADER], pinned=True)
+    # The reply judges the claims but leaves the stored row out: no verdict.
+    world.support_replies = [
+        json.dumps({"claims": [{"id": i, "supported": True} for i in ("0.o", "0.r0", "0.x0")]})
+    ]
+    report = await _run()
+    (rec,) = report.records
+    assert rec.action == "unchanged" and world.recorded == []
+    assert rec.body["outcome"] == "spill into 18 sorted runs"
+    ((edge, _over),) = world.edge_rewrites
+    numbers = [(f.text, f.field, f.char_start) for f in edge.check_flags if f.category == "number"]
+    assert numbers == [("18", "outcome", stored["outcome"].index("18"))]
+
+
 # ------------------------------------------------------------------ people's reviews
 
 

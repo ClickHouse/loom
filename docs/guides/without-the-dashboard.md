@@ -1009,7 +1009,7 @@ Decided Drop the Redis session cache.
 From a meeting transcript · unconfirmed
 Quote, Ben · 12:34 into the recording · 2026-11-03 14:12 UTC:
   so let's drop the Redis session cache and keep the in-process one at 18 MB
-Check the number 18 at 12:34 into the recording
+Check the number 18 MB at 12:34 into the recording
 content_sha256 c97ace4c8fef2cee8fa0f3c9f52aab18dbd4f42438afe362ffb8f75ce4c04b84
 Saved d.json. Confirm with: loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply
 ```

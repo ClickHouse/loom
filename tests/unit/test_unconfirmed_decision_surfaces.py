@@ -115,6 +115,24 @@ def test_a_loom_search_hit_line_prints_its_open_check_flags_under_it() -> None:
     assert not any("Check the " in line for line in checked)
 
 
+def test_the_reader_block_prints_a_decisions_open_check_flags_under_its_paragraph() -> None:
+    from server.memory.app.ask.reader_render import render_reader_block
+    from server.transport.mcp_tools import _memory_section_lines
+
+    hit = _hit(**UNCONFIRMED, check_flags=_FLAGS)
+    block = render_reader_block([hit])
+    head, *checks = block.split("\n\n")[-1].splitlines()
+    assert (
+        head == "[2026-11-03] [store] (decision) (unconfirmed meeting) pick a store => ClickHouse"
+    )
+    assert checks == [f"  {c}" for c in _CHECKS]
+    # loom_search's first page prints the block, check lines and all.
+    lines = _memory_section_lines({"reader_block": block}, [hit], 10)
+    assert lines[-1] == block
+    reviewed = [{**f, "reviewed": True} for f in _FLAGS]
+    assert "Check the " not in render_reader_block([_hit(**CONFIRMED, check_flags=reviewed)])
+
+
 def test_the_reader_block_and_the_cli_label_an_unconfirmed_chat_decision() -> None:
     from server.cli.shell import _hit_label
     from server.memory.app.ask.reader_render import render_reader_block

@@ -172,9 +172,17 @@ export function CheckFlagChips({
   );
 }
 
+/** The ids of one rendering of a decision's quote and its flagged spans (`flagSpans`),
+ *  unique to it (`useId`): a chip's `aria-describedby` and its scroll find this rendering's
+ *  words, never those of the queue row under an open drawer. */
+export function useQuoteIds(memoryId: string): { quote: string; flags: string } {
+  const own = useId();
+  return { quote: `quote-${memoryId}${own}`, flags: `flag-${memoryId}${own}` };
+}
+
 /** Who said a mined decision's outcome and when, with the link to the words. A meeting
  *  decision with check flags also shows the quote's words with the flagged spans marked,
- *  then the Check flags row; without flags the words stay in Provenance alone. */
+ *  then the Check flags row; one without flags shows who said it and the link alone. */
 export function DecisionQuoteView({
   memoryId,
   quote,
@@ -186,20 +194,20 @@ export function DecisionQuoteView({
   origin: DecisionOrigin;
   flags: DecisionCheckFlag[];
 }) {
+  const ids = useQuoteIds(memoryId);
   if (flags.length === 0) return <SaidBy quote={quote} origin={origin} />;
-  const spans = flagSpans(memoryId, flags, Array.from(quote.text).length);
-  const quoteId = `quote-${memoryId}`;
+  const spans = flagSpans(ids.flags, flags, quote.text);
   return (
     <>
       <figure className="m-0 mt-2 text-sm">
         {quote.text && (
-          <blockquote id={quoteId} className="m-0 my-1 border-l-2 border-border pl-3 [overflow-wrap:anywhere]">
+          <blockquote id={ids.quote} className="m-0 my-1 border-l-2 border-border pl-3 [overflow-wrap:anywhere]">
             <QuoteWords text={quote.text} spans={spans} />
           </blockquote>
         )}
         <SaidBy quote={quote} origin={origin} />
       </figure>
-      <CheckFlagChips flags={flags} spans={spans} quoteId={quoteId} />
+      <CheckFlagChips flags={flags} spans={spans} quoteId={ids.quote} />
     </>
   );
 }

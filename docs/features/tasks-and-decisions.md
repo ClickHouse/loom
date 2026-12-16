@@ -628,12 +628,15 @@ A confirm or an edit of the decision at its current content reviews every flag: 
 `decision.review` answer counts them in `check_flags_reviewed`, and `use_guidance` no longer names
 `check_flags_open`. A new version of the decision opens them again. A Slack decision has none, since its words were
 typed, and neither does a document or a recorded decision. A meeting decision an older build mined gets its flags the
-next time its transcript is mined. When the glossary or the entity graph cannot be read, the run flags without those
-words and names `decisions.extract: glossary_unread` or `entity_names_unread` in `degraded`.
+next time its transcript is mined. When the glossary or the entity graph cannot be read, the run names
+`decisions.extract: glossary_unread` or `entity_names_unread` in `degraded` and keeps the flags a stored edge holds;
+a new edge, or one the run rewrites for its quotes or section, gets the flags found without those words. A decision
+the run leaves as it is, such as a pinned one, is flagged in the words it keeps.
 
 Agent text prints one line for each flagged text that no person reviewed, under the decision's line: the decisions
-section and evidence lists of `context.pack`, the hit lines of `loom_search`, and the `memory.for_file` block. A name
-and the near term on the same words make one line:
+section and evidence lists of `context.pack`, the hit lines and reader block of `loom_search`, the reader block of
+`memory.search` with `render="reader"`, and the `memory.for_file` block. A name and the near term on the same words make
+one line:
 
 ```text
 Check the number 18% at 12:34 into the recording
@@ -642,7 +645,8 @@ Check the name Russia at 12:34 into the recording, it may be Rusk
 
 A cut of a section or of the whole pack never prints a decision's line without its check lines: it leaves out both.
 
-In the dashboard, a meeting decision's quote marks the flagged words, and under it the **Check flags** row holds one
+In the dashboard, a meeting decision's quote marks the flagged words, a flag on the outcome or another field where the
+quote holds the same words, and under it the **Check flags** row holds one
 button per flagged text, as in the Review queue's rows and the memory drawer: "18 · number", "Russia · name · may be
 'Rusk'", with where to listen ("0:05 into recording 2 of 2"). A button brings the marked words into view. A reviewed
 flag reads "checked". **Confirm** on a decision with open flags first asks: "Confirming marks 2 check flags as

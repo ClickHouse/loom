@@ -27,8 +27,11 @@ export interface FlagSpan {
   id: string;
 }
 
+/** A flag's text as the server and the CLI tell texts apart (`check_flags.fold`): whitespace
+ *  runs as one space, case folded. Upper then lower case folds as Python's `casefold` does
+ *  where `toLowerCase` alone does not: "ß" and "SS" both read "ss". */
 function textKey(text: string): string {
-  return text.split(/\s+/).filter(Boolean).join(" ").toLowerCase();
+  return text.split(/\s+/).filter(Boolean).join(" ").toUpperCase().toLowerCase();
 }
 
 /** The flags grouped by their text, in the order the server serves them. */
@@ -68,26 +71,45 @@ export function flagNote(flags: DecisionCheckFlag[]): string {
   return `check flag: ${kind}${suggestion ? `, may be ${suggestion}` : ""}`;
 }
 
-/** The flagged spans of quote `quoteIndex`'s words (`length` code points), by start, an
- *  overlapping span dropped, each in the wrapper `flag-<memory_id>-<n>`. */
-export function flagSpans(memoryId: string, flags: DecisionCheckFlag[], length: number, quoteIndex = 0): FlagSpan[] {
-  const on = flags.filter((f) => f.field === "quote" && f.quote_index === quoteIndex);
+/** The flagged spans of quote `quoteIndex`'s words (`text`), by start, an overlapping span
+ *  dropped, each in the wrapper `<idPrefix>-<n>`. A flag on that quote marks its own
+ *  characters; any other marks the first place the quote holds its text as whole words,
+ *  case and whitespace aside, since a text the outcome repeats is flagged on the outcome
+ *  alone. Offsets count code points, as the server's do. */
+export function flagSpans(idPrefix: string, flags: DecisionCheckFlag[], text: string, quoteIndex = 0): FlagSpan[] {
+  const length = Array.from(text).length;
+  const byRange = new Map<string, Omit<FlagSpan, "id">>();
+  for (const f of flags) {
+    const own = f.field === "quote" && f.quote_index === quoteIndex;
+    const [start, end] = own ? [f.char_start, f.char_end] : (wordsAt(text, f.text) ?? [0, 0]);
+    if (start >= end || end > length) continue;
+    const key = `${start}:${end}`;
+    const span = byRange.get(key) ?? { start, end, flags: [] };
+    span.flags.push(f);
+    byRange.set(key, span);
+  }
   const spans: FlagSpan[] = [];
   let at = 0;
-  const starts = [...new Map(on.map((f) => [`${f.char_start}:${f.char_end}`, f])).values()]
-    .filter((f) => f.char_start < f.char_end && f.char_end <= length)
-    .sort((a, b) => a.char_start - b.char_start);
-  for (const f of starts) {
-    if (f.char_start < at) continue;
-    spans.push({
-      start: f.char_start,
-      end: f.char_end,
-      flags: on.filter((g) => g.char_start === f.char_start && g.char_end === f.char_end),
-      id: `flag-${memoryId}-${spans.length}`,
-    });
-    at = f.char_end;
+  for (const s of [...byRange.values()].sort((a, b) => a.start - b.start)) {
+    if (s.start < at) continue;
+    spans.push({ ...s, id: `${idPrefix}-${spans.length}` });
+    at = s.end;
   }
   return spans;
+}
+
+/** Where `text` first holds `words` as whole words, in any case, a whitespace run matching
+ *  any other: [start, end) in code points; undefined when it does not. */
+function wordsAt(text: string, words: string): [number, number] | undefined {
+  const parts = words
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  if (parts.length === 0) return undefined;
+  const found = new RegExp(`(?<![\\p{L}\\p{N}_])${parts.join("\\s+")}(?![\\p{L}\\p{N}_])`, "iu").exec(text);
+  if (!found) return undefined;
+  const start = Array.from(text.slice(0, found.index)).length;
+  return [start, start + Array.from(found[0]).length];
 }
 
 /** The span on screen that holds one of the group's flags; undefined when none does. */

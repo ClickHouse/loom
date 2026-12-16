@@ -82,8 +82,15 @@ _SENTENCE_END: Final = (".", "!", "?", "\n")
 # A quote's leading speaker label (`Ben: `), skipped when it names a speaker.
 _LABEL: Final = re.compile(r"\s*([^:\n]{1,80}):\s")
 _OSA_CAP: Final = 3
-# Words of a flag's category, as a check line names them.
+# Words of a flag's category, as a check line names them; a category this build does not
+# know (a later build's) reads as _OTHER_WORD.
 _CATEGORY_WORDS: Final = {"number": "number", "name": "name", "term": "term", "term_near": "term"}
+_OTHER_WORD: Final = "word"
+# How every check line starts, whatever its flag's category: a cut that keeps a decision
+# with its check lines matches it (`context_layout.item_safe_cut`).
+CHECK_LINE_START: Final = (
+    f"Check the (?:{'|'.join(sorted({*_CATEGORY_WORDS.values(), _OTHER_WORD}))}) "
+)
 
 
 class _Text(NamedTuple):
@@ -121,12 +128,14 @@ def check_flags(
     entity_set = frozenset(entities)
     names = _name_pattern(tuple(sorted({s.strip() for s in speakers if s.strip()})))
     term_pattern, near = _glossary(tuple(dict.fromkeys(t.strip() for t in terms if t.strip())))
+    # A word's near term, once per word: a decision's words repeat.
+    suggested: dict[str, str] = {}
     found: list[tuple[tuple[int, int, int, int], _Text, _Span]] = []
     for t in _texts(fields, quotes, speakers):
         spans = [
             *_numbers(t),
             *_names(t, names, entity_set),
-            *_near_terms(t, near),
+            *_near_terms(t, near, suggested),
             *_terms(t, term_pattern),
         ]
         for s in spans:
@@ -196,7 +205,8 @@ def check_line(flags_of_text: Sequence[FlagWords], at: str) -> str:
     first flag's served `offset_text`, built from its own quote's recording file, so no
     offset is formatted here."""
     lead = next((f for f in flags_of_text if f.category != "term_near"), flags_of_text[0])
-    line = f"Check the {_CATEGORY_WORDS.get(lead.category, 'word')} {' '.join(lead.text.split())}"
+    word = _CATEGORY_WORDS.get(lead.category, _OTHER_WORD)
+    line = f"Check the {word} {' '.join(lead.text.split())}"
     if at:
         line += f" at {at}"
     near = next((f.suggestion for f in flags_of_text if f.category == "term_near"), "")
@@ -331,40 +341,66 @@ class _Near(NamedTuple):
     """The glossary as near-term matching reads it."""
 
     folded: frozenset[str]  # every single-word term, case-folded
-    by_letter: Mapping[str, tuple[tuple[str, str], ...]]  # first letter -> (folded, written)
+    # (first letter, length) -> (glossary position, folded, written, its letters) of each
+    # single-word term of four or more letters: a word is measured against the terms of
+    # its first letter and a length _OSA_CAP or fewer letters from its own, the only ones
+    # in reach.
+    by_shape: Mapping[tuple[str, int], tuple[tuple[int, str, str, frozenset[str]], ...]]
 
 
-def _near_terms(t: _Text, near: _Near) -> list[_Span]:
+def _near_terms(t: _Text, near: _Near, suggested: dict[str, str]) -> list[_Span]:
     """Each word close to a single-word term of four or more letters but not that term or
-    an inflection of it (`_near_term`), suggesting the term as written."""
+    an inflection of it (`_near_term`), suggesting the term as written. `suggested`
+    holds each word's answer, folded, across the decision's texts."""
     out = []
     for m in _WORD.finditer(t.text, t.start):
-        if suggestion := _near_term(m.group(), near):
+        w = m.group().casefold()
+        if w not in suggested:
+            suggested[w] = _near_term(w, near)
+        if suggestion := suggested[w]:
             out.append(_Span("term_near", m.start(), m.end(), suggestion))
     return out
 
 
-def _near_term(word: str, near: _Near) -> str:
-    """The term `word` may be a mishearing of, as written, or ''. A word of three or more
-    letters that is no stop word, no term and no inflection of a term with its first
-    letter (`inflected`, either way round) is close to a term `t` of four or more letters
-    with its first letter when their distance (`_osa`) is at most max(1, len(t) // 4), or
-    when they share a prefix of three letters, differ in length by two at most and are at
-    most three apart."""
-    w = word.casefold()
-    if len(w) < 3 or w in _STOP or w in near.folded:
+def _near_term(w: str, near: _Near) -> str:
+    """The term the folded word `w` may be a mishearing of, as written, or ''. A word of
+    three or more letters that is no stop word, no term and no inflection of a term with
+    its first letter (`inflected`, either way round) is close to a term `t` of four or
+    more letters with its first letter when their distance (`_osa`) is at most
+    max(1, len(t) // 4), or when they share a prefix of three letters, differ in length
+    by two at most and are at most three apart; of the close terms, the glossary's first.
+    A limit past _OSA_CAP, where `_osa` stops counting, is _OSA_CAP: a term of 16 or more
+    letters is close at three edits, never four."""
+    if len(w) < 3 or w in _STOP or w in near.folded or _inflects(w, near.folded):
         return ""
-    bucket = near.by_letter.get(w[0], ())
-    if any(inflected(w, t) or inflected(t, w) for t, _written in bucket):
-        return ""
-    for t, written in bucket:
-        if len(t) < 4:
-            continue
-        d = _osa(w, t)
-        close = d <= max(1, len(t) // 4)
-        if close or (w[:3] == t[:3] and abs(len(w) - len(t)) <= 2 and d <= _OSA_CAP):
+    letters = frozenset(w)
+    reach = range(len(w) - _OSA_CAP, len(w) + _OSA_CAP + 1)
+    for _position, t, written, t_letters in sorted(
+        term for n in reach for term in near.by_shape.get((w[0], n), ())
+    ):
+        if w[:3] == t[:3] and abs(len(w) - len(t)) <= 2:
+            cap = _OSA_CAP
+        else:
+            cap = min(max(1, len(t) // 4), _OSA_CAP)
+        # Each edit adds or removes two letters at most among those one word holds and the
+        # other lacks: a cheap bound that leaves most terms unmeasured.
+        if len(letters ^ t_letters) <= 2 * cap and _osa(w, t, cap) <= cap:
             return written
     return ""
+
+
+def _inflects(w: str, folded: frozenset[str]) -> bool:
+    """Whether a term with `w`'s first letter is `w` inflected or `w` is that term
+    inflected (`inflected`): only the words one inflection from `w` are looked up."""
+    one_off = {
+        *(w + s for s in INFLECTIONS),
+        *(w.removesuffix(s) for s in INFLECTIONS),
+        *(w[:-1] + s for s in E_DROP_INFLECTIONS),
+        *(w.removesuffix(s) + "e" for s in E_DROP_INFLECTIONS),
+    }
+    return any(
+        t in folded and t[:1] == w[:1] and (inflected(w, t) or inflected(t, w)) for t in one_off
+    )
 
 
 def inflected(a: str, b: str) -> bool:
@@ -376,24 +412,26 @@ def inflected(a: str, b: str) -> bool:
     return b.endswith("e") and a.startswith(stem) and a[len(stem) :] in E_DROP_INFLECTIONS
 
 
-def _osa(a: str, b: str) -> int:
+def _osa(a: str, b: str, cap: int) -> int:
     """The optimal string alignment distance of `a` and `b` (an adjacent swap costs one),
-    or _OSA_CAP + 1 once it is past _OSA_CAP."""
-    if abs(len(a) - len(b)) > _OSA_CAP:
-        return _OSA_CAP + 1
+    or cap + 1 once it is past `cap`. Only the cells within `cap` of the diagonal are
+    counted: an alignment through any other is past it."""
+    past = cap + 1
+    if abs(len(a) - len(b)) > cap:
+        return past
     before: list[int] = []
-    prev = list(range(len(b) + 1))
+    prev = [min(j, past) for j in range(len(b) + 1)]
     for i in range(1, len(a) + 1):
-        cur = [i] + [0] * len(b)
-        for j in range(1, len(b) + 1):
-            cost = 0 if a[i - 1] == b[j - 1] else 1
-            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+        cur = [min(i, past)] + [past] * len(b)
+        for j in range(max(1, i - cap), min(len(b), i + cap) + 1):
+            d = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] != b[j - 1]))
             if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
-                cur[j] = min(cur[j], before[j - 2] + 1)
-        if min(cur) > _OSA_CAP:
-            return _OSA_CAP + 1
+                d = min(d, before[j - 2] + 1)
+            cur[j] = min(d, past)
+        if min(cur) == past:
+            return past
         before, prev = prev, cur
-    return min(prev[-1], _OSA_CAP + 1)
+    return prev[-1]
 
 
 @lru_cache(maxsize=16)
@@ -421,10 +459,12 @@ def _glossary(terms: tuple[str, ...]) -> tuple[re.Pattern[str] | None, _Near]:
     """The glossary's exact-term pattern (whole words, any case, the longest first) and
     its near-term buckets: built once per run, whose decisions share it."""
     single = [(t.casefold(), t) for t in terms if " " not in t and t.isalpha()]
-    by_letter: dict[str, list[tuple[str, str]]] = {}
-    for folded, written in single:
-        by_letter.setdefault(folded[0], []).append((folded, written))
-    near = _Near(frozenset(f for f, _w in single), {k: tuple(v) for k, v in by_letter.items()})
+    by_shape: dict[tuple[str, int], list[tuple[int, str, str, frozenset[str]]]] = {}
+    for position, (folded, written) in enumerate(single):
+        if len(folded) >= 4:
+            term = (position, folded, written, frozenset(folded))
+            by_shape.setdefault((folded[0], len(folded)), []).append(term)
+    near = _Near(frozenset(f for f, _w in single), {k: tuple(v) for k, v in by_shape.items()})
     if not terms:
         return None, near
     alternatives = "|".join(
@@ -435,6 +475,7 @@ def _glossary(terms: tuple[str, ...]) -> tuple[re.Pattern[str] | None, _Near]:
 
 __all__ = [
     "CATEGORY_ORDER",
+    "CHECK_LINE_START",
     "E_DROP_INFLECTIONS",
     "FIELDS_ORDER",
     "INFLECTIONS",

@@ -164,10 +164,10 @@ describe("MemoryInspector decision trust", () => {
     });
     await open();
     expect(screen.getByText("We ship the beta on", { exact: false })).toBeInTheDocument();
-    const wrapper = `flag-${DECISION.memory_id}-0`;
-    expect(document.getElementById(wrapper)?.textContent).toBe("Friday (check flag: name)");
     const chip = screen.getByRole("button", { name: "Friday · name · 12:34 into the recording" });
-    expect(chip).toHaveAttribute("aria-describedby", wrapper);
+    const wrapper = chip.getAttribute("aria-describedby") ?? "";
+    expect(wrapper).toMatch(new RegExp(`^flag-${DECISION.memory_id}`));
+    expect(document.getElementById(wrapper)?.textContent).toBe("Friday (check flag: name)");
   });
 
   it("shows the banner of a decision whose source is gone", async () => {

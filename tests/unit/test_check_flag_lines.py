@@ -119,3 +119,10 @@ def test_trim_never_leaves_a_flagged_line_without_its_check_lines() -> None:
         if any(line.startswith("- [ns/d1") for line in lines):
             assert CHECK_1 in lines and CHECK_2 in lines, budget
         assert ITEM_A in lines, budget
+
+
+def test_a_category_this_build_does_not_name_reads_as_a_word_and_a_cut_keeps_it() -> None:
+    line = check_line([words("unit", "MB")], AT)
+    assert line == f"Check the word MB at {AT}"
+    text = "\n".join([ITEM_A, ITEM_B, line, "- [ns/d2 by=cy] last"])
+    assert item_safe_cut(text, text.index(line) + 12) == text.index(ITEM_B)
