@@ -629,7 +629,8 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "tags": carry_state(input.tags or (), existing.tags if existing is not None else ()),
         "created_at": preserved_created_at,
         "updated_at": now_naive,
-        "content_sha256": new_sha,
+        # An identical restatement keeps the digest SQL and older readers attest.
+        "content_sha256": (existing.content_sha256 or new_sha) if w.restated else new_sha,
         "reinforcement_count": reinforcement_count_for_insert,
         "last_reinforced_at": last_reinforced_at_for_insert,
         "mentioned_at": mentioned_at_for_insert,

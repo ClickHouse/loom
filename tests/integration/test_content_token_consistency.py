@@ -44,8 +44,8 @@ def api(control_plane_url, mint_test_token):
 
 
 @pytest.mark.parametrize("person", [False, True])
-def test_repeat_set_keeps_the_current_verification(api, person):
-    _scope, call = api
+def test_repeat_set_keeps_the_current_verification(api, person, ch_client):
+    scope, call = api
     value = {"keep": 1, "omitted": None}
     call("memory.set", memory_key="k", value=value, memory_type="definition", classify=False)
     first = call("memory.get", memory_key="k")
@@ -56,9 +56,22 @@ def test_repeat_set_keeps_the_current_verification(api, person):
     assert after["value"] == before["value"]
     assert after["content_sha256"] == before["content_sha256"]
     assert after["verification"] == before["verification"] == ("human" if person else "process")
+    (stored,) = ch_client.query(
+        "SELECT content_sha256=verified_sha256, content_sha256={token:FixedString(64)} "
+        "FROM loom.memory FINAL "
+        "WHERE org={org:String} AND namespace={ns:String} AND memory_key='k'",
+        parameters={
+            "org": scope["org"],
+            "ns": scope["namespace"],
+            "token": before["content_sha256"],
+        },
+    ).result_rows
+    assert stored == (1, 1)
     by_id = call("memory.get_by_id", memory_id=after["memory_id"])
     bulk = call("memory.bulk_get", memory_keys=["k"])["results"]["k"]
     (listed,) = call("memory.list")["entries"]
+    (scored,) = call("memory.list", sort_by="score")["entries"]
+    assert scored["verification"] == after["verification"]
     for answer in (by_id, bulk, listed):
         assert answer["content_sha256"] == after["content_sha256"]
         assert answer["verification"] == after["verification"]

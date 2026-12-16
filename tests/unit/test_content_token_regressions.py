@@ -7,16 +7,60 @@ from types import SimpleNamespace
 
 import pytest
 
+from server.core.errors import PreconditionFailedError
 from server.core.hashing import sha256_value
+from server.memory.api.models_crud import MemorySetInput
 from server.memory.app.curation import _served_sha256
 from server.memory.app.get_output import row_output
 from server.memory.app.promote import _shared_vector_row
+from server.memory.app.set_commit import _head_attested, _SetWrite
+from server.memory.app.update import _refuse_stood_behind
+from server.memory.app.write import _set_build_memory_row
 from server.memory.domain import suite_gate
+from server.memory.domain.trust import row_verification
 from server.memory.store import content_tokens, reads
 from server.memory.store.history import HistoryVersion
+from server.memory.store.rows import _hydrate
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_memory_verify import _NOW, _row
+
+
+@pytest.mark.parametrize("mode", ["projection", "complete"])
+@pytest.mark.parametrize("restated", [False, True])
+def test_restatement_keeps_the_digest_old_readers_and_sql_attest(monkeypatch, mode, restated):
+    monkeypatch.setattr(settings, "memory_content_hash_mode", mode)
+    full = {"keep": 1, "omitted": None}
+    token = sha256_value({"keep": 1} if mode == "projection" else full)
+    old = _row(value=full, content_sha256=token, verified_by="human:reader", verified_sha256=token)
+    value = full if restated else {"keep": 2, "omitted": None}
+    digest = sha256_value(value)
+    w = _SetWrite(
+        input=MemorySetInput(
+            org=old.org,
+            namespace=old.namespace,
+            agent=old.agent,
+            memory_key=old.memory_key,
+            memory_type=old.memory_type,
+            value=value,
+            classify=False,
+        ),
+        version=old.version + 1,
+        retyped_from="",
+        existing=old,
+        expires_at=None,
+        serialized_value=json.dumps(value),
+        new_sha=digest,
+        restated=restated,
+    )
+    _set_build_memory_row(w)
+    assert w.memory_row["content_sha256"] == (token if restated else digest)
+    assert w.new_sha == digest
+    assert _head_attested(w) == restated
+    assert row_verification(w.memory_row) == ("human" if restated else "stale")
+    if restated:
+        with pytest.raises(PreconditionFailedError):
+            _refuse_stood_behind(_hydrate(w.memory_row))
 
 
 @pytest.mark.parametrize("mode", ["projection", "complete"])

@@ -1283,7 +1283,7 @@ def _head_attested(w: _SetWrite) -> bool:
     """Whether the live row's attestation, which a revision carries, binds the new text."""
     head = w.existing
     return head is not None and memory_stage.person_attested(
-        head.verified_by, head.verified_sha256, w.new_sha
+        head.verified_by, head.verified_sha256, w.memory_row["content_sha256"]
     )
 
 
