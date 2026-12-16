@@ -6097,11 +6097,11 @@ full stop covers it.
      the window is uploaded again by its next run; `loom code scip-retry <batch_id>`
      applies the failed batch once N runs the workers, as long as no later JVM batch has
      applied. N-1 neither reads nor writes `scip_commit_jvm` or `scip_stale:jvm:` marks.
-     Its `scip_stale_paths` reads the JVM tier's `.java` and `.scala` compiler rows
-     against `scip_commit`: in a namespace with both a C++ tier and a JVM tier, a Java or
-     Scala file the fast tier rewrote reads as current once the C++ watermark passes
-     its file row, so N-1 serves that file's older JVM edges as current; in a
-     JVM-only namespace `scip_commit` is unset and those rows read as stale. N appends
+     Its `scip_stale_paths` reads the JVM tier's `.java`, `.kt` and `.scala` compiler
+     rows against `scip_commit`: in a namespace with both a C++ tier and a JVM tier, a
+     Java, Kotlin or Scala file the fast tier rewrote reads as current once the C++
+     watermark passes its file row, so N-1 serves that file's older JVM edges as current;
+     in a JVM-only namespace `scip_commit` is unset and those rows read as stale. N appends
      `scip_commit_jvm` to the counts fingerprint only once it is set, so the builds agree
      on the shared `coverage` row of every namespace without a JVM tier; in one with a
      JVM tier each build computes and publishes that row again after the other
@@ -6367,18 +6367,34 @@ full stop covers it.
      worker, which is on by default, so an operator stops host runs of the upload harness
      before the upgrade. N's harness yields where N's worker runs the entry, and N's
      `loom code entry-lock --tier` records nothing for a yielding run; N-1's records it
-     as ok. N's worker keeps the entry's dependency caches in `code_scip_jvm_cache` and
-     its note's inputs in `scip_commit_jvm_note`, which N-1 neither reads, writes nor
-     clears: a note N-1 left without a key gets one full pass from N, and a key of N's
-     that N-1 leaves in place, after a pass of it that left nothing out, costs at most
-     one full pass more. Builds from this release on rebuild every root of an entry only
-     for a key written under lower root rules, or without a build tool they find,
-     whatever record stands, so a roll between two such builds that moves an entry (its
-     shard between pods, or the workers lease) rebuilds it only when the older build
-     wrote the key and the newer one builds more. N's mirror round sweeps the compiler
-     tiers' cache roots and removes only directories whose marker names the root's tier;
-     N-1 sweeps none, so a removed repository's caches stay on a host that runs N-1 until
-     N runs there. N's Go worker marks its module cache entries `tier=go`, adopting one
+     as ok. N's worker keeps the entry's dependency caches in `code_scip_jvm_cache` and,
+     after each pass that succeeds, that pass's inputs in `scip_commit_jvm_note`: the
+     root rules, the build tools, the commit it moved `scip_commit_jvm` to and whether it
+     left sources out (`left_out`). N-1 neither reads, writes nor clears the key. N gives
+     an entry whose `scip_commit_jvm` is set one full pass, whatever its roots, when the
+     key is missing, empty or unreadable, names another commit than `scip_commit_jvm`,
+     or says nothing was left out while a note stands, and that pass writes the key.
+     The writer that moved the watermark may have skipped sources, so N clears it dated
+     `1970-01-01 00:00:01`, and N reads every Java, Kotlin and Scala file as stale until
+     the full pass moves it. This covers a Kotlin-only Gradle root under a build that
+     builds no Gradle: the root owns no source that build reads, so it writes no note,
+     while it moves `scip_commit_jvm` past Kotlin edits it does not read. It covers
+     every writer that keeps no key the same way: an N-1 upload, and a worker build
+     before this one, which writes the key empty, writes it without the commit or
+     leaves it alone. Each upload that applies and each pass of such a worker build that
+     succeeds costs N one more full pass of the entry, repeated at every pass while the
+     entry's build fails; a pass that finds the tier current, fails or skips costs
+     nothing. Builds from this release on rebuild every root of an entry whose key
+     says its pass left sources out only for a key written under lower root rules, or
+     without a build tool they find, whatever record stands, so a roll between two such
+     builds that moves an entry (its shard between pods, or the workers lease) rebuilds
+     it only when the older build wrote the key and the newer one builds more. A worker
+     build before this one reads N's key as a note's key under rules no lower than its
+     own, so it rebuilds nothing for it unless it finds a build tool N did not. N's mirror
+     round sweeps the compiler tiers' cache roots and removes only directories whose
+     marker names the root's tier; N-1 sweeps none, so a removed repository's caches
+     stay on a host that runs N-1 until N runs there. N's Go worker marks its module
+     cache entries `tier=go`, adopting one
      an earlier build left unmarked, and N-1's Go worker uses a marked entry as before.
      N's Go worker skips each entry under a module cache root that is not a directory of
      its own (the JVM cache root's rule, `tier_caches.unsafe_root`), where N-1's ran it.

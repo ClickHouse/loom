@@ -336,8 +336,8 @@ from the commit's `gradle.properties`, then `-Xmx<JVM_HEAP_MB>m` when that value
 `-Xmx`, `-Duser.home` and `-Djava.io.tmpdir`) and, with the sandbox's relay, its
 `systemProp.http(s).proxyHost` and `proxyPort`. `GRADLE_OPTS` carries the relay,
 `user.home` and `java.io.tmpdir` for the client JVM, which downloads the wrapper's
-distribution. Without the sandbox `jvm_env.sh` does not run and no `gradle.properties` is
-written.
+distribution. An upload or offline run without the sandbox runs no `jvm_env.sh` and writes
+no `gradle.properties`; the worker's repository job runs it either way.
 
 Each root build gets a directory of its own, `<rw>` (`mktemp -d` under the pass's
 temporary directory), which holds its targetroot, its index and, in job mode, its
