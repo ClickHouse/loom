@@ -50,7 +50,7 @@ class FakeControlState:
         self.writes.append((key, rev + 1, copy.deepcopy(body)))
         return True
 
-    async def delete_if(self, key: str, rev: int, gen: str) -> bool:
+    async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
         if self.fail_writes:
             raise RuntimeError("keeper down")
         hit = self.docs.get(key)

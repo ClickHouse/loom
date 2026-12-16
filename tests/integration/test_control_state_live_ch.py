@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from server.core import election_fence
 from server.core.control_state import (
     TOMBSTONE_BODY,
     Change,
@@ -129,7 +130,7 @@ async def test_two_writers_that_read_one_value_one_lands_and_the_other_decides_a
     store: ControlStore,
 ) -> None:
     key = _key()
-    assert await store.create(key, {"n": 0})
+    assert await store.create(key, {"n": 0, "ids": [], "results": {}})
     both_read = asyncio.Barrier(2)
     decided = {"a": 0, "b": 0}
 
@@ -139,7 +140,19 @@ async def test_two_writers_that_read_one_value_one_lands_and_the_other_decides_a
             decided[who] += 1
             if decided[who] == 1:
                 await both_read.wait()  # both have read rev 1 before either writes
-            return write({**cur.body, "n": cur.body["n"] + 1}, cur.body["n"])
+            ids = list(cur.body["ids"])
+            if who in ids:
+                return keep(cur.body["results"][who])  # this writer's write already landed
+            n = cur.body["n"]
+            return write(
+                {
+                    **cur.body,
+                    "n": n + 1,
+                    "ids": [*ids, who],
+                    "results": {**cur.body["results"], who: n},
+                },
+                n,
+            )
 
         return decide
 
@@ -148,8 +161,10 @@ async def test_two_writers_that_read_one_value_one_lands_and_the_other_decides_a
     )
     got = await store.read(key)
     assert got is not None and got.body["n"] == 2, "no update was lost"
-    assert got.rev == 3, "two writes landed, one revision each"
-    assert sorted(decided.values()) == [1, 2], "the one that lost decided again"
+    assert got.rev == 3, "two distinct writes landed, one revision each"
+    assert sorted(got.body["ids"]) == ["a", "b"], "each writer recorded its ID in the body"
+    assert sorted(got.body["results"].values()) == [0, 1], "each writer recorded its own result"
+    assert min(decided.values()) >= 1, "each writer decided at least once (a retry may re-decide)"
     assert {a.result, b.result} == {0, 1}, "the loser decided from the winner's value"
 
 
@@ -239,7 +254,10 @@ async def test_a_feature_sweeps_the_keys_it_lets_die(store: ControlStore) -> Non
         original = cs.control_state
         cs.control_state = lambda _ch=None: store  # type: ignore[assignment]
         try:
-            assert await sweep_dead() >= 1
+            # the sweep is leader-only code: the Postgres backend fences its deletes
+            # by the term, so this test elects the unfenced shape explicitly (the
+            # production default stays the fail-closed NO_TERM).
+            assert await sweep_dead(term=election_fence.UNFENCED) >= 1
         finally:
             cs.control_state = original
     finally:
@@ -285,7 +303,7 @@ async def test_a_sweep_continues_past_a_live_page_into_the_next_prefix(
     cs.register_dead(prefix1, is_dead)
     cs.register_dead(prefix2, is_dead)
     for _ in range(6):
-        await cs.sweep_dead(max_docs=2, budget_s=30.0)
+        await cs.sweep_dead(max_docs=2, budget_s=30.0, term=election_fence.UNFENCED)
     assert await store.read(dead1) is None and await store.read(dead2) is None
     for key in live:
         assert await store.read(key) is not None

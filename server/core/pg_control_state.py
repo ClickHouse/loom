@@ -5,9 +5,10 @@ The Postgres authority's backend of `server/core/control_state.py`, imported onl
 Postgres connection. A write is one statement whose WHERE tests the version and incarnation,
 so it lands or it does not and says which: `UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3
 RETURNING` for a compare-and-set, `INSERT … ON CONFLICT DO NOTHING RETURNING` for a create,
-and an `UPDATE` that writes the reserved tombstone body at `rev + 1` (same `gen`) for a
-delete. A row is never physically deleted: `read`/`read_prefix` skip tombstones, `create`
-revives a tombstone by `UPDATE` from its revision and generation with a new `gen` and
+and an `UPDATE` that writes the reserved tombstone body at `rev + 1` (same `gen`, keeping
+the replaced value's `by`) for a delete. A row is never physically deleted:
+`read`/`read_prefix` skip tombstones, `create` revives a tombstone by `UPDATE` from its
+revision and generation with a new `gen` and
 `rev = tombstone rev + 1`, and `cas`/`delete_if` never match a tombstone, so a key's revision
 never restarts. Each statement is its own short transaction on the pool (`pg.fetchrow`), and no
 ClickHouse call waits inside one. Every write (the insert, the revive, a compare-and-set and a
@@ -21,7 +22,7 @@ import json
 import secrets
 from typing import Any, Literal
 
-from server.core import pg, write_deadline
+from server.core import election_fence, pg, write_deadline
 from server.core.control_state import TOMBSTONE_BODY, Versioned, is_tombstone
 
 READ = "SELECT key, rev, by, gen, body FROM loom.control_state"
@@ -37,9 +38,22 @@ REVIVE = (
     "UPDATE loom.control_state SET rev = rev + 1, by = $4, gen = $5, body = $6 "
     "WHERE key = $1 AND rev = $2 AND gen = $3 AND body = $7::jsonb RETURNING rev"
 )
+# delete_if writes the tombstone at rev + 1 with the same generation; never over a tombstone.
 TOMBSTONE_UPDATE = (
-    "UPDATE loom.control_state SET rev = rev + 1, by = $4, body = $5 "
-    "WHERE key = $1 AND rev = $2 AND gen = $3 AND body <> $6::jsonb RETURNING rev"
+    "UPDATE loom.control_state SET rev = rev + 1, body = $4 "
+    "WHERE key = $1 AND rev = $2 AND gen = $3 AND body <> $5::jsonb RETURNING rev"
+)
+# The sweep's delete additionally carries the leader's captured term in the same
+# statement's WHERE (form (a) of the election-fence contract): the fence's FOR KEY SHARE
+# lock and the deletion share one transaction, so a delete whose term ended matches no
+# row — a former leader's detached sweep cannot tombstone a key its successor holds live.
+# `fence(6, 7)` is true for an unfenced term; $6/$7 are the term's (unfenced, token) pair —
+# `fence_args()`'s shape, drawn from the sweep's captured term, after the five value args.
+# A feature's delete (no captured term) stays unfenced: it is not leader-only code.
+TOMBSTONE_UPDATE_FENCED = (
+    "UPDATE loom.control_state SET rev = rev + 1, body = $4 "
+    "WHERE key = $1 AND rev = $2 AND gen = $3 AND body <> $5::jsonb "
+    f"AND {election_fence.fence(6, 7)} RETURNING rev"
 )
 
 
@@ -122,17 +136,21 @@ class PgControlState:
             is not None
         )
 
-    async def delete_if(self, key: str, rev: int, gen: str) -> bool:
+    async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+        """Tombstone while the row is at `rev` and `gen`. A sweep's delete (a captured
+        `term`) is additionally fenced by that term in the same statement: when the term
+        has ended, the fence matches no row and the read-back decides — a live key (the
+        new leader's) answers False, the row stays live. A feature's delete is not
+        leader-only code: no captured term (None) sends the unfenced statement, and
+        `election_fence.UNFENCED` (`on` mode's term) rides the fenced statement with
+        its unfenced arg true — true for every term, so it deletes without reading a
+        token. `NO_TERM` is neither: fenced with no token, it matches no row."""
         write_deadline.check("a control-state delete")
-        row = await pg.fetchrow(
-            TOMBSTONE_UPDATE,
-            key,
-            rev,
-            gen,
-            secrets.token_hex(8),
-            TOMBSTONE_BODY,
-            TOMBSTONE_BODY,
-        )
+        args: tuple[Any, ...] = (key, rev, gen, TOMBSTONE_BODY, TOMBSTONE_BODY)
+        if term is None:
+            row = await pg.fetchrow(TOMBSTONE_UPDATE, *args)
+        else:
+            row = await pg.fetchrow(TOMBSTONE_UPDATE_FENCED, *args, not term.fenced, term.token)
         if row is not None:
             return True
         return await self.read(key) is None

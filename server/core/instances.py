@@ -447,7 +447,7 @@ async def _prune(ch: Any, term: Term) -> None:
     if pg.enabled():
         # In a task of its own, as the reader sweep: a pool wait holds no beat.
         create_deferred_task(_sweep_cell_rows(term), name="cell-heartbeat-sweep")
-    _start_dead_sweep(ch)  # the same clock, its own task, bounded per pass
+    _start_dead_sweep(ch, term)  # the same clock, its own task, bounded per pass
 
 
 async def _sweep_cell_rows(term: Term) -> None:
@@ -458,23 +458,26 @@ async def _sweep_cell_rows(term: Term) -> None:
         log.warning("cell heartbeat sweep failed: %s", e)
 
 
-async def _sweep_dead_keys(ch: Any) -> None:
+async def _sweep_dead_keys(ch: Any, term: Term) -> None:
     with query_tag(QUERY_TAG):
         try:
-            await control_state.sweep_dead(ch)
+            # The beat's captured term travels into the sweep: its Postgres deletes are
+            # fenced by it in their own statement, so a sweep that outlives its term —
+            # this process lost the election while its detached pass ran — writes nothing.
+            await control_state.sweep_dead(ch, term=term)
         except Exception as e:  # noqa: BLE001 — a later sweep retries
             log.warning("control state sweep failed: %s", e)
 
 
-def _start_dead_sweep(ch: Any) -> None:
+def _start_dead_sweep(ch: Any, term: Term) -> None:
     """Bound the dead-key sweep off the heartbeat: its own task, no overlap, started on
-    the leader's ten-minute prune clock (`_prune`)."""
+    the leader's ten-minute prune clock (`_prune`), in the beat's captured `term`."""
     global _dead_sweep
     if not control_state.dead_prefixes():
         return
     if _dead_sweep is not None and not _dead_sweep.done():
         return
-    _dead_sweep = detached_task(_sweep_dead_keys(ch), name="loom-control-state-sweep")
+    _dead_sweep = detached_task(_sweep_dead_keys(ch, term), name="loom-control-state-sweep")
 
 
 async def tick(ch: Any, *, term: Term | None) -> None:
@@ -556,6 +559,9 @@ async def start(
 
 # A shutdown's stop write gets this long: past it the row ages out instead.
 STOP_S = 5.0
+# Shutdown's drain window for the sweep task: past it `stop` writes the stop row
+# whatever the sweep is still doing (a cancelled sweep stuck in its read).
+SWEEP_DRAIN_S = 5.0
 # The lifespan's shutdown drains (supervisor, write drains, judge, scores,
 # emitter, HTTP pool) together get at most this, counted from before the stop
 # write; participant retirement and the client close run after it whatever
@@ -566,26 +572,35 @@ SHUTDOWN_DRAIN_BUDGET_S = 40.0
 
 async def _drain_dead_sweep() -> None:
     """Cancel and await the sweep task this process started, so shutdown does not run it
-    into a closed pool."""
+    into a closed pool — and drain the deletes it abandoned alive at a page bound: they
+    are separate tasks, so cancelling the sweep task alone would leave them running."""
     global _dead_sweep
     task, _dead_sweep = _dead_sweep, None
-    if task is None or task.done():
-        return
-    task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        pass
-    except Exception as e:  # noqa: BLE001 — shutdown goes on
-        log.warning("control state sweep not drained: %s: %s", type(e).__name__, e)
+    if task is not None and not task.done():
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:  # noqa: BLE001 — shutdown goes on
+            log.warning("control state sweep not drained: %s: %s", type(e).__name__, e)
+    await control_state.drain_dead_deletes()
 
 
 async def stop(ch: Any) -> None:
     """Mark this process's row stopped, so it stops counting at once; best effort,
-    within `STOP_S`."""
+    within `STOP_S`. The sweep task gets `SWEEP_DRAIN_S` to drain: past that the stop
+    write goes on whatever the sweep is still awaiting."""
     from server.core.ch import statement_timeout
 
-    await _drain_dead_sweep()
+    # `wait` bounds the drain without cancelling it: a sweep stuck in an
+    # uninterruptible read swallows a cancel, so a cancel would never land and the
+    # bound would never fire. A drain still pending at the deadline is left to
+    # finish on its own; the stop write goes on.
+    drain = asyncio.create_task(_drain_dead_sweep(), name="loom-sweep-drain")
+    done, _ = await asyncio.wait({drain}, timeout=SWEEP_DRAIN_S)
+    if not done:  # shutdown goes on: the stop write is not held by the sweep
+        log.warning("control state sweep not drained in %ss: the stop write goes on", SWEEP_DRAIN_S)
     try:
         async with asyncio.timeout(STOP_S):
             with query_tag(QUERY_TAG), statement_timeout(STOP_S), heartbeat_slot():

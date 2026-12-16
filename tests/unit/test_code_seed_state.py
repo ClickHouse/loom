@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from server.code.app.index import seed_state
-from server.core import control_state as cs
+from server.core import control_state as cs, election_fence
 
 pytestmark = pytest.mark.asyncio
 
@@ -132,7 +132,7 @@ async def test_the_sweep_takes_a_done_document_of_a_namespace_with_no_head(
     seed_control.seed(ORG, "code-young", phase="done", chunk_id_seed="b", at=int(time.time()))
     seed_control.seed(ORG, "code-live", phase="heal", at=old)
 
-    assert await cs.sweep_dead() == 1
+    assert await cs.sweep_dead(term=election_fence.UNFENCED) == 1
     assert seed_control.doc(ORG, "code-gone") == {}
     for kept in ("code-built", "code-young", "code-live"):
         assert seed_control.doc(ORG, kept), kept
@@ -222,14 +222,14 @@ async def test_the_sweep_caches_live_heads_and_bounds_head_reads(
     monkeypatch.setattr("server.code.store.index.CodeRepo", _Repo)
     old = int(time.time()) - 2 * 3600
     seed_control.seed(ORG, "code-live", phase="done", chunk_id_seed="b", at=old)
-    assert await cs.sweep_dead() == 0
+    assert await cs.sweep_dead(term=election_fence.UNFENCED) == 0
     assert calls == ["code-live"]
-    assert await cs.sweep_dead() == 0
+    assert await cs.sweep_dead(term=election_fence.UNFENCED) == 0
     assert calls == ["code-live"], "a live head is cached across sweeps"
     for i in range(40):
         seed_control.seed(ORG, f"code-many-{i}", phase="done", chunk_id_seed="b", at=old)
     before = len(calls)
-    assert await cs.sweep_dead() == 0
+    assert await cs.sweep_dead(term=election_fence.UNFENCED) == 0
     fresh = calls[before:]
     assert "code-live" not in fresh
     assert 0 < len(fresh) <= seed_state._HEAD_QUERY_BUDGET
@@ -264,11 +264,11 @@ async def test_the_sweep_resumes_at_the_key_the_head_budget_deferred(
     cs._sweep_cursor = (0, None)
     cs._sweep_registry = cs._DEAD
 
-    assert await sweep_dead() == 0
+    assert await sweep_dead(term=election_fence.UNFENCED) == 0
     assert seed_control.doc(ORG, "code-33"), "the unchecked key was not passed as live"
 
     clock["now"] += 601.0
-    assert await sweep_dead() == 1
+    assert await sweep_dead(term=election_fence.UNFENCED) == 1
     assert seed_control.doc(ORG, "code-33") == {}
     seed_state.reset()
 
