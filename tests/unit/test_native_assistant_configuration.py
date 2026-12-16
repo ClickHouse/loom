@@ -1,9 +1,9 @@
-"""Configuration refuses before spend reads; routed aliases retain explicit prices."""
+"""Configuration refuses before spend reads; routed aliases retain explicit prices; the
+architecture page names every assistant provider and streaming model module."""
 
 import asyncio
 import importlib.util
 import re
-from pathlib import Path
 from typing import get_args
 from unittest.mock import AsyncMock
 
@@ -14,9 +14,9 @@ from server.core.errors import AssistantUnavailableError, AssistantUpstreamError
 from server.llm import agent as models
 from server.observability import cost_accumulator
 from server.settings import Settings, settings
-from tests.unit._docs_tables import section
+from tests.unit._docs_tables import ROOT, section
 
-ARCHITECTURE = Path(__file__).resolve().parents[2] / "docs/architecture/assistant.md"
+ARCHITECTURE = ROOT / "docs/architecture/assistant.md"
 
 
 @pytest.fixture
@@ -174,9 +174,11 @@ def test_the_architecture_page_describes_every_assistant_provider():
 
 def test_the_architecture_page_lists_every_streaming_model_module():
     entry_points = section(ARCHITECTURE, "## Source entry points")
-    modules = sorted(ARCHITECTURE.parents[2].joinpath("server/llm").glob("agent*.py"))
+    modules = sorted(m.name for m in (ROOT / "server/llm").glob("agent*.py"))
     assert [
-        m.name for m in modules if not re.search(rf"`(server/llm/)?{m.name}`", entry_points)
+        m
+        for m in modules
+        if f"`{m}`" not in entry_points and f"`server/llm/{m}`" not in entry_points
     ] == []
 
 
