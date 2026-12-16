@@ -110,17 +110,23 @@ ROWS: list[dict[str, Any]] = [
 ]
 
 
+async def _unsent(org: str, seqs: list[int]) -> None:
+    return None
+
+
 @pytest.fixture
 async def dsn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     async with own_database() as target:
         monkeypatch.setattr(settings, "pg_dsn", target)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(pg_mirrors, "_mirrors", {pg_registry.TABLE: pg_registry.MIRROR})
+        # The database has no sender: a write owes its delivery and does not wait for it.
+        monkeypatch.setattr(pg_mirrors, "landed", _unsent)
         grant_cache.clear()
         namespace_kinds.reset_cache()
         namespace_visibility.reset()
         try:
-            await pg_registry.write(ROWS, wait=False)
+            await pg_registry.write(ROWS)
             yield target
         finally:
             grant_cache.clear()
@@ -278,9 +284,8 @@ async def test_the_auth_off_bootstrap_provisions_only_a_missing_or_inactive_row(
 ) -> None:
     provisioned: list[str] = []
 
-    async def provision(**row: Any) -> pg_registry.Written:
+    async def provision(**row: Any) -> None:
         provisioned.append(row["namespace"])
-        return pg_registry.Written()
 
     monkeypatch.setattr(self_signup, "provision_account", provision)
     monkeypatch.setattr(settings, "self_signup_org", ORG)
