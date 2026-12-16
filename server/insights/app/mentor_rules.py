@@ -1076,7 +1076,8 @@ CALL_RULES: tuple[Callable[..., _Call], ...] = (
     _rule_run_over_budget,
 )
 # Per-call hint codes and the ops that count as following them (the profile
-# codes carry their own `ops`); read by mentor.brief's adoption.
+# codes carry their own `ops`); read by mentor.brief's adoption, and by `call_hint`
+# for a call narrowed to one user or session.
 CALL_HINT_OPS: dict[str, tuple[str, ...]] = {
     "get_miss": ("memory.search", "memory.list", "search.query"),
     "search_identifier_query": ("code.symbol", "code.callers", "code.grep", "code.search"),

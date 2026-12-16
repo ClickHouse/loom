@@ -5,7 +5,8 @@ plugin's Stop hook) without being asked for.
 The service runs only the four cheap, decisive audit checks over the two
 summary reads they need, caches per (org, namespace) by TTL, returns None on
 a failure and never raises; the pack renders a capped block for an unhealthy
-namespace, nothing for a healthy one, and survives the service failing.
+namespace, nothing for a healthy one, and survives the service failing. A pack
+narrowed to one user or session has no block and starts no audit.
 """
 
 from __future__ import annotations
@@ -15,12 +16,17 @@ from typing import Any
 
 import pytest
 
+import tests.unit.test_mentor_narrowed_caller as callers
 from server.core import ttl_cache
 from server.identity.app import namespace_audit as na
+from server.identity.domain.read_scope import read_filters_bound, resolve_read_filters
+from server.memory.api.models_context import ContextPackInput
+from server.memory.app import context_pack
 from server.memory.app import namespace_health as nh
 from server.observability import degradations
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
+from tests.unit.principals import acting_as, principal
 
 
 class _CH:
@@ -479,3 +485,126 @@ def test_pack_ttl_zero_means_no_section(monkeypatch: pytest.MonkeyPatch) -> None
     out = _pack(monkeypatch)
     assert "namespace_health" not in out.sections
     assert ch.sqls == []
+
+
+# --- the pack section under a read scope -------------------------------------------
+#
+# The audit counts every user's rows and calls in the namespace, so its section reaches
+# only a pack that reads the whole namespace. The callers are those of
+# `tests.unit.test_mentor_narrowed_caller`.
+
+_narrowed = pytest.mark.parametrize("caller", callers._NARROWED)
+_whole_namespace = pytest.mark.parametrize("caller", callers._WHOLE_NAMESPACE)
+
+
+def _health_section(caller: str) -> dict[str, tuple[str, dict[str, Any]]]:
+    """What the pack's health producer puts for `caller`: section name to body and meta."""
+    put: dict[str, tuple[str, dict[str, Any]]] = {}
+
+    def _put(name: str, body: str, **meta: Any) -> None:
+        put[name] = (body, meta)
+
+    with callers._caller(caller):
+        asyncio.run(
+            context_pack._advisory_health(
+                ContextPackInput(org="o", namespace="ns", agent="a"), lambda _name: True, _put
+            )
+        )
+    return put
+
+
+@_narrowed
+def test_a_narrowed_packs_producer_puts_no_health_section_and_sends_no_statement(
+    monkeypatch: pytest.MonkeyPatch, caller: str
+) -> None:
+    ch = _wire(monkeypatch, _SICK)
+    assert _health_section(caller) == {}
+    assert ch.sqls == [] and ("o", "ns") not in nh._cache
+
+
+@_whole_namespace
+def test_the_producer_of_a_pack_that_reads_the_whole_namespace_puts_the_health_section(
+    monkeypatch: pytest.MonkeyPatch, caller: str
+) -> None:
+    ch = _wire(monkeypatch, _SICK)
+    body, meta = _health_section(caller)["namespace_health"]
+    assert body.startswith("Namespace ns: 2 critical, 2 warning")
+    assert meta["extra_meta"]["criticals"] == 2
+    assert len(ch.sqls) == 6
+
+
+@_narrowed
+def test_a_narrowed_pack_is_not_served_the_summary_kept_for_the_namespace(
+    monkeypatch: pytest.MonkeyPatch, caller: str
+) -> None:
+    ch = _wire(monkeypatch, _SICK)
+    assert asyncio.run(nh.namespace_health("o", "ns")) is not None
+    kept = len(ch.sqls)
+    assert _health_section(caller) == {}
+    assert len(ch.sqls) == kept
+
+
+# token claims, and what the body adds
+_NARROWED_PACKS: dict[str, tuple[dict[str, str], dict[str, str]]] = {
+    "pinned_token": ({"read_user_id": "user-a"}, {}),
+    "own_user_token_naming_its_user": ({"read_scope": "own_user"}, {"user_id": "user-a"}),
+    "request_that_narrows_itself": ({}, {"read_scope": "own_user", "user_id": "user-a"}),
+    "request_that_narrows_itself_to_one_session": (
+        {},
+        {"read_scope": "own_session", "user_id": "user-a", "session_id": "s1"},
+    ),
+}
+
+
+def _served_pack(
+    monkeypatch: pytest.MonkeyPatch, claims: dict[str, str], body: dict[str, str]
+) -> Any:
+    """The pack a token holding `claims` is served for `body`, under the read scope the
+    gate binds for the two."""
+    auth = principal(org="o", namespaces=("ns",), **claims)
+    scope = resolve_read_filters(
+        requested=body.get("read_scope"),
+        user_id=body.get("user_id"),
+        session_id=body.get("session_id"),
+        auth=auth,
+    )
+    with acting_as(auth), read_filters_bound(auth, scope):
+        return _pack(monkeypatch, **body)
+
+
+@pytest.mark.parametrize("case", sorted(_NARROWED_PACKS))
+def test_a_pack_narrowed_to_one_user_or_session_has_no_health_section(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    ch = _wire(monkeypatch, _SICK)
+    out = _served_pack(monkeypatch, *_NARROWED_PACKS[case])
+    assert "namespace_health" not in out.sections
+    assert "namespace_health" not in out.section_meta
+    assert "namespace_health" not in [b.section for b in out.blocks]
+    assert "namespace_health" not in out.stable_sections
+    assert "exact_key_store" not in out.rendered and "namespace.audit" not in out.rendered
+    assert ch.sqls == []
+
+
+def test_a_namespace_wide_tokens_pack_that_names_a_user_has_the_health_section(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `user_id` in the body of a namespace-wide token names the user the pack is for;
+    it does not narrow the read."""
+    ch = _wire(monkeypatch, _SICK)
+    out = _served_pack(monkeypatch, {}, {"user_id": "user-a"})
+    assert out.sections["namespace_health"].startswith("Namespace ns: 2 critical, 2 warning")
+    assert out.section_meta["namespace_health"]["criticals"] == 2
+    assert len(ch.sqls) == 6
+
+
+@pytest.mark.parametrize(
+    ("caller", "noted"), [("pinned_token", False), ("namespace_wide_token", True)]
+)
+def test_a_failed_audit_is_noted_only_on_a_pack_that_reads_the_whole_namespace(
+    monkeypatch: pytest.MonkeyPatch, caller: str, noted: bool
+) -> None:
+    _wire(monkeypatch, {M_LIVE: RuntimeError("ch down")})
+    degradations.begin()
+    assert _health_section(caller) == {}
+    assert ("context.pack: namespace_health_dropped" in str(degradations.current())) is noted
