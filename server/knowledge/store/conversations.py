@@ -7,6 +7,7 @@ or page through recent threads.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import json
@@ -18,7 +19,7 @@ from typing import Any, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict
 
-from server.core import org_registry, pg, pg_mirrors, pg_registry
+from server.core import org_registry, pg, pg_registry
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.ch_errors import WIDTH_MISMATCH_CODE, error_code
 from server.core.ch_params import chunks
@@ -786,25 +787,43 @@ async def namespace_logging_enabled(
     return bool(r["e"])
 
 
+# The registry columns session reach reads.
+_REACH_COLUMNS = ("namespace", "owner_email", "conversation_logging_enabled", "retention_days")
+
+
 async def session_reach_rows(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The directory facts session reach reads for each of `namespaces` that has a row:
-    its owner, its Record conversations switch and its retention days, with the org's
-    retention days beside them. Primary-key lookups on (org, namespace)."""
+    """The directory facts session reach reads for each of `namespaces` that has a row: its
+    owner, its Record conversations switch and its retention days, with the org's retention
+    days beside them. Primary-key lookups on (org, namespace). Under the Postgres authority
+    the registry's head answers the rows, and ClickHouse, side by side, the org's retention
+    days."""
     ch = ch or _default_client()
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        return await ch.query_all(
-            """
-            SELECT namespace, owner_email, conversation_logging_enabled, retention_days,
-                   (SELECT any(retention_days) FROM loom.org_retention FINAL
-                    WHERE org = {org:String}) AS org_retention_days
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace IN {nss:Array(String)}
-            LIMIT {n:UInt32}
-            """,
-            params={"org": org, "nss": list(namespaces), "n": len(namespaces)},
+    if pg.enabled():
+        rows, org_days = await asyncio.gather(
+            pg_registry.select(
+                _REACH_COLUMNS, "org = $1 AND namespace = ANY($2::text[])", org, list(namespaces)
+            ),
+            ch.query_one(
+                "SELECT any(retention_days) AS days FROM loom.org_retention FINAL "
+                "WHERE org = {org:String}",
+                params={"org": org},
+            ),
         )
+        days = org_days["days"] if org_days else 0
+        return [{**row, "org_retention_days": days} for row in rows]
+    return await ch.query_all(
+        """
+        SELECT namespace, owner_email, conversation_logging_enabled, retention_days,
+               (SELECT any(retention_days) FROM loom.org_retention FINAL
+                WHERE org = {org:String}) AS org_retention_days
+        FROM loom.namespaces FINAL
+        WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+        LIMIT {n:UInt32}
+        """,
+        params={"org": org, "nss": list(namespaces), "n": len(namespaces)},
+    )
 
 
 async def insert_thread(

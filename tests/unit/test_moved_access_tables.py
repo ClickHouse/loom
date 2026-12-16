@@ -7,14 +7,15 @@ with what it is:
 
 - `orgs`, `patch`, `skip`: a mirror read under that scope (`server.core.pg_mirrors`), with
   what its caller answers when the barrier gives up (503 MIRROR_BEHIND) and, after a `;`,
-  why it reads the mirror and not the head: the ClickHouse tables it reads beside, or a
-  request-path read left to its own change; a `skip` scan never waits, and an org owing a
-  delivery waits for a later pass;
+  why it reads the mirror and not the head: `beside` the ClickHouse tables its statement
+  reads, or, for the two `REQUEST_PATH` reads alone, that it waits for its own change; a
+  `skip` scan never waits, and an org owing a delivery waits for a later pass;
 - `pg`: a Postgres statement on the head; `copy`: the boot copy's read of its source;
 - `ch_only`: run only under ClickHouse-only, the head's writer or reader standing in for it
   under Postgres (`BRANCHED_BY` names the caller that branches when the function does not);
 - `gauge`: the gauges' client, outside the guard; `builder`: a statement another listed
-  function runs; `mention`: a table list or a view's text, no read of the rows.
+  function runs, after a `;` the tables it reads beside when that function reads the mirror;
+  `mention`: a table list or a view's text, no read of the rows.
 
 A new site fails until it is listed, and `skip` is a closed list (`SKIP`)."""
 
@@ -22,12 +23,21 @@ from __future__ import annotations
 
 import ast
 import functools
+import importlib
 import re
 from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TABLE = "loom.namespaces"
+
+# The request-path reads that stay on the mirror until each is a cached Postgres point read,
+# and the reason their entries give.
+REQUEST_PATH = {
+    "server/identity/app/traffic_class_registry.py::registry_class",
+    "server/observability/capture_consent.py::_read",
+}
+_POINT_READ = "a request-path identity read, on the mirror until it is a cached Postgres point read"
 
 SITES = {
     "server/auth/agents.py::_made": "ch_only: the head's writer or reader under Postgres",
@@ -57,7 +67,7 @@ SITES = {
     "server/auth/self_signup.py::_provision_agent": "ch_only: the head's writer or reader under Postgres",
     "server/auth/self_signup.py::email_in_use": "ch_only: the head's writer or reader under Postgres",
     "server/auth/self_signup.py::provision_account": "ch_only: the head's writer or reader under Postgres",
-    "server/auth/self_signup.py::refuse_empowered": "orgs: 503; beside namespace_grants, service_accounts and the task tables",
+    "server/auth/self_signup.py::refuse_empowered": "orgs: 503; beside namespace_grants, service_accounts, task_inboxes, task_poster_policies and tasks",
     "server/auth/sso_links.py::_passwordless": "ch_only: the head's writer or reader under Postgres",
     "server/auth/sso_links.py::link_live": "ch_only: the head's writer or reader under Postgres",
     "server/auth/sso_links.py::reached_by_sso": "patch: 503; beside sso_links",
@@ -133,12 +143,12 @@ SITES = {
     "server/identity/app/collections.py::_write_new": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/conversation_logging.py::set_conversation_logging": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/grants.py::_enforce_code_ceiling": "ch_only: the head's writer or reader under Postgres",
-    "server/identity/app/identity_reindex.py::reconcile_org": "builder: _pages, beside sso_links and namespace_grants",
+    "server/identity/app/identity_reindex.py::reconcile_org": "builder: _pages; beside sso_links and namespace_grants",
     "server/identity/app/me_routes.py::me_sharing_summary": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace.py::delete_namespace": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace.py::handle_namespace_browse": "orgs: 503; beside namespace_grants",
-    "server/identity/app/namespace.py::handle_namespace_get": "orgs: 503; beside org_retention",
     "server/identity/app/namespace.py::_listed_in_clickhouse": "ch_only: the head's writer or reader under Postgres",
+    "server/identity/app/namespace.py::_registry_row": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace.py::_write_registered": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace_autoregister.py::ensure_registered": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace_classification.py::restricted_set": "pg: the head, by name (_restricted_in_head)",
@@ -151,7 +161,7 @@ SITES = {
     "server/identity/app/password_link.py::set_password": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/password_link.py::sso_accounts": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/registration.py::_write": "ch_only: the head's writer or reader under Postgres",
-    "server/identity/app/traffic_class_registry.py::registry_class": "orgs: no class (a hint); a request-path identity read, on the mirror until it is a cached Postgres point read",
+    "server/identity/app/traffic_class_registry.py::registry_class": f"orgs: no class (a hint); {_POINT_READ}",
     "server/identity/store/grants.py::member_count": "orgs: 503; beside namespace_grants",
     "server/identity/store/grants.py::pending_to_decide": "orgs: 503; beside namespace_grants",
     "server/identity/store/grants.py::people_page": "orgs: 503; beside namespace_grants",
@@ -181,11 +191,11 @@ SITES = {
     "server/insights/store/sql_access.py::restricted": "patch: 503; beside code_repos",
     "server/knowledge/store/connected_accounts.py::account_active": "orgs: 503; beside namespace_grants",
     "server/knowledge/store/conversations.py::namespace_logging_enabled": "ch_only: the head's writer or reader under Postgres",
-    "server/knowledge/store/conversations.py::session_reach_rows": "orgs: 503; beside org_retention",
+    "server/knowledge/store/conversations.py::session_reach_rows": "ch_only: the head's writer or reader under Postgres",
     "server/knowledge/store/conversations.py::titler_candidates": "skip: waits for a later pass; beside conversations and conversation_threads",
     "server/knowledge/store/legal_holds.py::namespace_retention_days": "ch_only: the head's writer or reader under Postgres",
     "server/knowledge/store/sources.py::_failing_sources_sql": "ch_only: _pg_failing_sources under Postgres",
-    "server/knowledge/store/sources.py::_served_sources_sql": "builder: _pg_failing_sources, beside knowledge_sources",
+    "server/knowledge/store/sources.py::_served_sources_sql": "builder: _pg_failing_sources; beside knowledge_sources",
     "server/knowledge/store/sources.py::directory_row": "ch_only: the head's writer or reader under Postgres",
     "server/knowledge/store/sources.py::inactive_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/knowledge/store/sources.py::is_agent_home": "ch_only: the head's writer or reader under Postgres",
@@ -212,8 +222,9 @@ SITES = {
     "server/memory/store/review_gate.py::read": "ch_only: the head's writer or reader under Postgres",
     "server/memory/store/sweeps.py::find_expired_candidates": "ch_only: no retention TTL under Postgres",
     "server/memory/workers/profile_consolidation.py::run_pass": "skip: waits for a later pass; beside memory",
+    "server/observability/budget.py::_spend": "builder: spend_sql",
     "server/observability/budget.py::spend_sql": "ch_only: the head's caps and the spend apart under Postgres (_read)",
-    "server/observability/capture_consent.py::_read": "orgs: consent read as off; a request-path identity read, on the mirror until it is a cached Postgres point read",
+    "server/observability/capture_consent.py::_read": f"orgs: consent read as off; {_POINT_READ}",
     "server/observability/integrity_census.py::slice_sql": "gauge: the census reads it twice (_registered_again)",
     "server/observability/otel_probes.py::_agent_marks": "patch: read again the next period",
     "server/observability/otel_probes.py::_probe_agent_trusts": "gauge: a deployment total",
@@ -439,15 +450,67 @@ def test_each_mirror_read_declares_its_scope() -> None:
         assert declared, f"{site} is listed as {kind} but declares no such scope"
 
 
+def _strings(value: object) -> list[str]:
+    """A constant's text: a string, or the strings a dict, list or tuple holds."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        value = list(value.values())
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list | tuple) else []
+
+
+def _read_text(site: str) -> str:
+    """What a site's statements are built from: its source and that of the functions of its
+    module it calls, and the text of the constants these name, their module's own or
+    imported."""
+    path = site.split("::")[0]
+    module = importlib.import_module(_module_name(path))
+    fn = _sites()[site]
+    called = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)}
+    texts: list[str] = []
+    for f in [fn, *(f for f in _functions(_modules()[path]) if f.name in called)]:
+        texts.append(ast.unparse(f))
+        scope = dict(vars(module))
+        for n in ast.walk(f):
+            if isinstance(n, ast.ImportFrom) and n.module and not n.level:
+                source = importlib.import_module(n.module)
+                scope.update({a.asname or a.name: getattr(source, a.name, None) for a in n.names})
+        for n in ast.walk(f):
+            if isinstance(n, ast.Name):
+                texts += _strings(scope.get(n.id))
+            elif isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name):
+                texts += _strings(getattr(scope.get(n.value.id), n.attr, None))
+    return "\n".join(texts)
+
+
+def _beside(reason: str) -> list[str]:
+    """The tables a `beside ...` reason names, its parenthesised notes left out."""
+    listed = re.sub(r"\s*\([^)]*\)", "", reason).removeprefix("beside ")
+    return [t for t in re.split(r",\s*|\s+and\s+", listed) if t]
+
+
 def test_each_mirror_read_says_why_it_is_not_on_the_head() -> None:
     for site, entry in SITES.items():
         kind, _, rest = entry.partition(":")
+        answer, _, reason = (part.strip() for part in rest.partition(";"))
         if kind in ("orgs", "patch", "skip"):
-            answer, _, reason = rest.partition(";")
-            assert answer.strip() and reason.strip(), (
+            assert answer and reason, (
                 f"{site} reads the mirror: a read of loom.namespaces alone reads the head, "
                 "so its entry says what keeps it on the mirror after a ';'"
             )
+        if site in REQUEST_PATH:
+            assert reason == _POINT_READ, site
+        elif reason:
+            assert reason.startswith("beside "), (
+                f"{site}: only the REQUEST_PATH reads stay on the mirror for a reason other "
+                "than the ClickHouse tables they read beside"
+            )
+            text = _read_text(site)
+            for table in _beside(reason):
+                assert re.search(rf"\bloom\.{table}(?!\w)", text), (
+                    f"{site} says it reads beside {table}, but no statement of it names "
+                    f"loom.{table}"
+                )
 
 
 def test_the_skip_list_is_closed() -> None:

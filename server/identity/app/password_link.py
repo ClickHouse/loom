@@ -49,10 +49,10 @@ async def sso_accounts(email: str, org: str = "") -> list[dict[str, Any]]:
     if pg.enabled():
         return await pg_registry.select(
             ("org", "namespace"),
-            "contact_email = $1 AND active AND password_hash = '' AND ($2 = '' OR org = $2) "
-            "ORDER BY org, namespace",
+            "contact_email = $1 AND active AND password_hash = '' AND ($2 = '' OR org = $2)",
             email,
             org,
+            order=("org", "namespace"),
         )
     return await get_client().query_all(_SSO_ACCOUNTS, params={"email": email, "org": org})
 
