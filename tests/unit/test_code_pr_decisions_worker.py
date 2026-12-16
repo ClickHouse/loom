@@ -27,6 +27,7 @@ from server.code.store.index import pr_decision_reads as store
 from server.code.store.index.pr_decision_reads import Head, ReadRow
 from server.code.workers import pr_decisions as worker
 from server.core import leases, org_registry
+from server.core.ch import sequential_reads_active
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_text
 from server.llm import customer
@@ -54,7 +55,8 @@ def _entry(ns: str = TRUNK) -> Any:
 
 
 class Queue:
-    """The queue's rows by (PR, body sha, requeue), every mark in order, and the reads."""
+    """The queue's rows by (PR, body sha, requeue), every mark in order, the reads, and
+    whether each read ran with sequential consistency."""
 
     def __init__(self) -> None:
         self.rows: dict[tuple[int, str, int], ReadRow] = {}
@@ -62,6 +64,7 @@ class Queue:
         self.today = 0
         self.due_answer: list[ReadRow] | None = None
         self.due_calls: list[dict[str, Any]] = []
+        self.sequential: dict[str, bool] = {}
 
     def add(self, n: int, body: str = BODY, *, days_ago: float = 0.0, **kw: Any) -> ReadRow:
         at = naive_utc_now() - timedelta(days=days_ago)
@@ -90,12 +93,14 @@ class Queue:
 
     async def due(self, ch: Any, org: str, ns: str, *, now_ns: int, limit: int) -> list[ReadRow]:
         self.due_calls.append({"now_ns": now_ns, "limit": limit})
+        self.sequential["due"] = sequential_reads_active()
         if self.due_answer is not None:
             return list(self.due_answer)
         rows = [r for r in self.rows.values() if r.state == "queued" and r.attempts == 0]
         return sorted(rows, key=lambda r: (r.merged_at, r.pr_number, r.queued_at))[:limit]
 
     async def heads(self, ch: Any, org: str, ns: str, prs: list[int]) -> dict[int, list[Head]]:
+        self.sequential["heads"] = sequential_reads_active()
         out: dict[int, list[Head]] = {}
         for r in self.rows.values():
             if r.pr_number in prs:
@@ -104,6 +109,7 @@ class Queue:
         return out
 
     async def read_today(self, ch: Any, org: str, ns: str, *, since: datetime) -> int:
+        self.sequential["read_today"] = sequential_reads_active()
         return self.today
 
     async def mark(self, ch: Any, row: ReadRow, **changes: Any) -> ReadRow:
@@ -268,6 +274,36 @@ async def test_twenty_per_pass(world: World) -> None:
     assert all(world.queue.marks_of(n) == [] for n in range(21, 26))
 
 
+async def test_failed_reads_count_against_the_twenty_per_pass(world: World) -> None:
+    """Fails when a read that failed after its model calls is not counted against the
+    pass's 20: a provider outage would let one trunk call the model for 100 PRs a pass."""
+    world.answer = lambda n: _report(error="no window read")
+    for n in range(1, 26):
+        world.queue.add(n)
+    await worker.run_pass()
+    assert world.read == list(range(1, 21))
+    assert all(world.queue.marks_of(n) == [] for n in range(21, 26))
+
+
+async def test_a_failed_read_counts_against_the_daily_cap_in_its_pass(world: World) -> None:
+    world.queue.today = settings.code_pr_decisions_max_per_day - 1
+    world.answer = lambda n: _report(error="no window read")
+    for n in (1, 2):
+        world.queue.add(n)
+    result = await worker.run_pass()
+    assert world.read == [1] and result.prs_skipped_daily_cap == 1
+    assert world.queue.marks_of(2) == [{"reason": "daily_cap"}]
+
+
+async def test_the_queue_reads_see_this_worker_s_marks(world: World) -> None:
+    """Fails when a read of the queue may miss a mark this worker wrote a moment ago on
+    another replica: the daily cap would miss the PRs it read, and a row it marked would
+    come due again."""
+    world.queue.add(1)
+    await worker.run_pass()
+    assert world.queue.sequential == {"due": True, "read_today": True, "heads": True}
+
+
 async def test_cost_cap_flushes_then_waits(world: World) -> None:
     """Fails when the cap is read before the spend so far is flushed, a capped PR is read,
     or the cap is read again for each PR once it is reached."""
@@ -402,6 +438,45 @@ async def test_a_raising_read_counts_an_attempt_and_the_next_pr_is_read(
     assert world.queue.row(7).state == "queued" and world.queue.row(8).state == "read"
     assert result.errors == [f"{world.entries[0].label}#7: RuntimeError"]
     assert "quote of the body" not in caplog.text and "RuntimeError" in caplog.text
+
+
+async def test_a_raise_after_the_report_fails_the_read(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a read whose writes raised after the extractor reported success is
+    marked read: the PR would never be read again, and what its writes left would never
+    be reconciled."""
+
+    async def finish(writes: Any) -> None:
+        raise RuntimeError("quote of the body")
+
+    monkeypatch.setattr(worker, "finish_writes", finish)
+    world.queue.add(7)
+    with caplog.at_level(logging.DEBUG):
+        result = await worker.run_pass()
+    assert world.read == [7] and world.queue.marks_of(7) == [{"attempts": 1}]
+    assert world.queue.row(7).state == "queued" and result.prs_read == 0
+    assert result.errors == [f"{world.entries[0].label}#7: RuntimeError"]
+    assert "quote of the body" not in caplog.text
+
+
+async def test_a_trunk_error_records_no_pr_text(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a trunk's failure, such as a mark of a queued row that still holds its
+    text, puts the error's message, which may quote the description, in the pass's errors
+    or the log."""
+
+    async def mark(ch: Any, row: ReadRow, **changes: Any) -> ReadRow:
+        raise RuntimeError(f"cannot insert {row.body}")
+
+    monkeypatch.setattr(store, "mark", mark)
+    world.switch = replace(world.switch, read_back=False)
+    world.queue.add(1)
+    with caplog.at_level(logging.DEBUG):
+        result = await worker.run_pass()
+    assert result.errors == [f"{world.entries[0].label}: RuntimeError"]
+    assert "fixed delay" not in caplog.text
 
 
 async def test_a_raising_read_ages_out_retries_over(world: World) -> None:

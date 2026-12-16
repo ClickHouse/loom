@@ -5,8 +5,9 @@ The PR history pass queues each PR merged into a trunk whose read-back is on
 (`loom.code_pr_decision_reads`, `server.code.app.pr_decision_queue`); this worker reads
 the queue, trunk by trunk under the trunk's lease, oldest merge first, through the
 decision extractor's PR profile (`pr_decision_extract.extract_pr`). Per trunk and pass
-it reads at most `PER_PASS` PRs, and per UTC day `code_pr_decisions_max_per_day`; it
-stops at the namespace's daily cost cap and while no model is configured. A PR that
+it starts at most `PER_PASS` reads, failed ones included; per UTC day it reads at most
+`code_pr_decisions_max_per_day` PRs, and within a pass a failed read counts against that
+too. It stops at the namespace's daily cost cap and while no model is configured. A PR that
 waits for one of those, or for read-back turned back on, stays queued for `RETRY_DAYS`,
 then is skipped with that reason. A read that fails, raises or leaves a lineage edge
 unwritten counts an attempt and waits a backoff doubling from `RETRY_BASE_S` to
@@ -154,7 +155,8 @@ async def _run(result: PassResult) -> None:
         except customer.HOLDS:
             continue  # the org's model calls are held: its PRs wait for the next pass
         except Exception as e:  # noqa: BLE001 — one trunk's failure must not stop the others
-            result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
+            # The type only: a failed mark of a queued row may quote its title and body.
+            result.errors.append(f"{cfg.label}: {type(e).__name__}")
             pass_context.note_failure(e, cfg.namespace)
 
 
@@ -169,19 +171,19 @@ async def _trunk(
     pass_context.set_namespace(ns)
     async with leases.cluster_lease(f"{WORKER}:{org}:{ns}", ttl_s=LEASE_TTL_S) as lease:
         ch = get_client()
-        with own_write_reads():  # a mark this worker wrote a moment ago
-            due = await pr_decision_reads.due(ch, org, ns, now_ns=time.time_ns(), limit=DUE_READ)
-        if not due:
-            return
-        result.trunks += 1
         now = naive_utc_now()
+        with own_write_reads():  # the marks this worker wrote a moment ago
+            due = await pr_decision_reads.due(ch, org, ns, now_ns=time.time_ns(), limit=DUE_READ)
+            if not due:
+                return
+            today = await pr_decision_reads.read_today(
+                ch, org, ns, since=now.replace(hour=0, minute=0, second=0, microsecond=0)
+            )
+        result.trunks += 1
         queue, tried = await _newest_per_pr(ch, org, ns, due, result)
         no_model = not pr_decisions_state.model_ok()
-        today = await pr_decision_reads.read_today(
-            ch, org, ns, since=now.replace(hour=0, minute=0, second=0, microsecond=0)
-        )
         over_cap = False  # once reached, the cap stays reached for the rest of the pass
-        read = 0
+        reads = 0  # reads started this pass, failed ones too: each may have called the model
         for row in queue:
             pass_context.check_stop()
             if not lease.held:
@@ -199,19 +201,19 @@ async def _trunk(
                 "no_model"
                 if no_model
                 else "daily_cap"
-                if today + read >= settings.code_pr_decisions_max_per_day
+                if today + reads >= settings.code_pr_decisions_max_per_day
                 else None
             )
             if gap is None:
-                if read >= PER_PASS or budget.exhausted():
+                if reads >= PER_PASS or budget.exhausted():
                     break  # left queued, unmarked, for the next pass
                 over_cap = over_cap or await _over_cap(org, ns)
                 gap = "cost_cap" if over_cap else None
             if gap is not None:
                 await _wait(ch, row, gap, now, result)
                 continue
-            if await _read_one(cfg, row, lease, result):
-                read += 1
+            reads += 1
+            await _read_one(cfg, row, lease, result)
 
 
 async def _newest_per_pr(
@@ -267,11 +269,12 @@ async def _over_cap(org: str, ns: str) -> bool:
     return await namespace_over_cap(org, ns, operation=OPERATION, fail_open=False)
 
 
-async def _read_one(cfg: Any, row: ReadRow, lease: Any, result: PassResult) -> bool:
-    """Read one PR. True when it was read and marked; False when it stays queued: a read
-    that failed or raised counts an attempt and waits its backoff, or past RETRY_DAYS is
-    skipped `retries_over`, and one the lease or the pass stopped counts nothing. A held
-    org's calls (`customer.HOLDS`) and a lost lease are raised to the trunk's handlers."""
+async def _read_one(cfg: Any, row: ReadRow, lease: Any, result: PassResult) -> None:
+    """Read one PR and mark it read. A read that failed or raised, its writes included,
+    stays queued with an attempt counted and waits its backoff, or past RETRY_DAYS is
+    skipped `retries_over`; one the lease or the pass stopped stays queued with nothing
+    counted. A held org's calls (`customer.HOLDS`) and a lost lease are raised to the
+    trunk's handlers."""
     started = time.monotonic()
     acc = cost_accumulator.begin_op()
     writes = TaskSet()
@@ -307,8 +310,10 @@ async def _read_one(cfg: Any, row: ReadRow, lease: Any, result: PassResult) -> b
     if report is not None and report.held is not None:
         raise report.held  # the org's calls are held: the trunk stops, nothing counted
     if (report is not None and report.write_stopped) or pass_context.stop_requested():
-        return False  # the lease or the pass ended: the next holder reads it again
-    failed = raised if report is None else _failure(report)
+        return  # the lease or the pass ended: the next holder reads it again
+    # A raise after the report came back, such as from its writes, fails the read too:
+    # the retry reconciles what they left.
+    failed = raised or ("" if report is None else _failure(report))
     if report is None or failed:
         if naive_utc_now() - row.queued_at >= timedelta(days=RETRY_DAYS):
             await pr_decision_reads.mark(
@@ -327,7 +332,7 @@ async def _read_one(cfg: Any, row: ReadRow, lease: Any, result: PassResult) -> b
         log.warning(
             "%s: %s#%d not read: %s", WORKER, log_value(cfg.namespace), row.pr_number, failed
         )
-        return False
+        return
     if standing := _standing_refusals(report):
         log.info(
             "%s: %s#%d read; refusals stand: %s",
@@ -354,7 +359,6 @@ async def _read_one(cfg: Any, row: ReadRow, lease: Any, result: PassResult) -> b
     result.decisions_already_in_block += tally["already_in_block"]
     result.decisions_already_recorded += tally["already_recorded"]
     result.decisions_retired += len(report.retired) + len(report.replaced)
-    return True
 
 
 def _failure(report: ExtractReport) -> str:

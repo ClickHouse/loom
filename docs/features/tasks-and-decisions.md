@@ -1295,8 +1295,9 @@ A fake model an operator chose on purpose counts as configured, as it does for `
 
 The `code_pr_decisions` worker reads the queue every `LOOM_CODE_PR_DECISIONS_INTERVAL_SECONDS` (default 300) while
 `LOOM_CODE_PR_HISTORY_ENABLED` is on, trunk by trunk under the trunk's lease, oldest merge first, with the extractor
-`loom decisions extract-pr` runs and the namespace's model. Per trunk it reads at most 20 PRs a pass and
-`LOOM_CODE_PR_DECISIONS_MAX_PER_DAY` (default 200) a UTC day. A PR it does not read stays queued, with the reason, while
+`loom decisions extract-pr` runs and the namespace's model. Per trunk it starts at most 20 reads a pass, failed ones
+included, and reads at most `LOOM_CODE_PR_DECISIONS_MAX_PER_DAY` (default 200) PRs a UTC day, a failed read counting
+against that number for the rest of its pass. A PR it does not read stays queued, with the reason, while
 the day's reads are spent (`daily_cap`), the namespace's daily cost cap is reached or cannot be read (`cost_cap`), no
 model is configured (`no_model`) or read-back is off (`switch_off`), and is skipped with that reason 7 days after it was
 queued. A text too short to read is skipped (`too_short`) with no model call, unless the worker read an earlier text of
