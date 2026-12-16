@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, NamedTuple, TypedDict, cast
+from typing import Any, NamedTuple, NotRequired, TypedDict, cast
 
 from server.core.key_range import after_key_params, after_key_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -245,7 +245,8 @@ async def sections_of_many(
 
 class SectionIndexRow(TypedDict):
     """What a read of marks needs of one live record: what decides its currency, its
-    repository scope and how the document names it, and its sections."""
+    repository scope and how the document names it, and its sections; with `links`, its
+    frontmatter links and link warnings too (a get's Rests on list)."""
 
     content_sha256: str
     doc_version: int
@@ -253,22 +254,29 @@ class SectionIndexRow(TypedDict):
     scope_via: str
     scope_ref: str
     sections: list[SectionCol]
+    fm_links: NotRequired[list[tuple[str, str]]]  # (frontmatter key, address)
+    link_warnings: NotRequired[str]  # JSON (`document_links.decode_link_warnings`)
 
 
 async def section_index(
-    org: str, docs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+    org: str,
+    docs: Sequence[tuple[str, str]],
+    *,
+    links: bool = False,
+    ch: _CHClient | None = None,
 ) -> dict[tuple[str, str], SectionIndexRow]:
     """(namespace, source_uri) -> the live record of each of `docs` that has one, in point
-    reads of a form field's worth of documents a statement; no properties, warnings or
-    links are read."""
+    reads of a form field's worth of documents a statement; no properties or anchor
+    warnings are read, and the frontmatter links and link warnings only with `links`."""
     wanted = sorted(set(docs))
     if not wanted:
         return {}
+    linked = ", fm_links, link_warnings" if links else ""
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""
         SELECT namespace, source_uri, content_sha256, doc_version, repo_ids, scope_via,
-               scope_ref, sections
+               scope_ref, sections{linked}
         FROM {TABLE} FINAL
         WHERE org = {{org:String}}
           AND (namespace, source_uri) IN {{docs:Array(Tuple(String, String))}}
@@ -278,17 +286,22 @@ async def section_index(
         {"org": org, "docs": wanted, "n": len(wanted)},
         "docs",
     )
-    return {
-        (str(r["namespace"]), str(r["source_uri"])): SectionIndexRow(
-            content_sha256=str(r["content_sha256"]),
-            doc_version=int(r["doc_version"]),
-            repo_ids=list(r["repo_ids"]),
-            scope_via=str(r["scope_via"]),
-            scope_ref=str(r["scope_ref"]),
-            sections=[SectionCol(**c) for c in r["sections"]],
-        )
-        for r in rows
-    }
+    return {(str(r["namespace"]), str(r["source_uri"])): _section_index(r) for r in rows}
+
+
+def _section_index(r: dict[str, Any]) -> SectionIndexRow:
+    out = SectionIndexRow(
+        content_sha256=str(r["content_sha256"]),
+        doc_version=int(r["doc_version"]),
+        repo_ids=list(r["repo_ids"]),
+        scope_via=str(r["scope_via"]),
+        scope_ref=str(r["scope_ref"]),
+        sections=[SectionCol(**c) for c in r["sections"]],
+    )
+    if "fm_links" in r:
+        out["fm_links"] = [(str(link["kind"]), str(link["address"])) for link in r["fm_links"]]
+        out["link_warnings"] = str(r["link_warnings"])
+    return out
 
 
 class Currency(TypedDict):

@@ -2112,7 +2112,7 @@ full stop covers it.
      too; it does not run every recorded redaction again. N-1 needs nothing for a
      record N deleted: its record reads no longer find it. After a rollback N-1
      leaves the records of the redactions it serves.
-     `tests/unit/test_redact_decision_records.py` checks the purge and the replay
+     `tests/unit/test_redact_kind_records.py` checks the purge and the replay
      of a recorded redaction; the mixed-version gate does not check this rule.
 
 113. **The copies a turn names** (`document_ids` on `knowledge.source.worker.stored`):
@@ -6716,6 +6716,76 @@ full stop covers it.
      state with Retry. The op reads existing tables and writes nothing: a rollback leaves
      nothing behind, and no erasure is affected. The mixed-version gate does not check
      this rule.
+
+346. **Kind state carries through every write** (migration
+     `257_operator_edges_declared_at.sql`, `KINDS_MIGRATION` in
+     `server/memory/domain/record_kinds.py`): the migration adds the nullable
+     `operator_edges.declared_at` column, which N neither writes nor reads and N-1
+     ignores. N keeps a head's tags under `kind-status:`, `kind-status-by:`,
+     `kind-status-on:`, `set-aside:`, `set-aside-on:` and `set-aside-note:` in exact case
+     through `memory.set`, `memory.update`, `memory.update_by_id`, `memory.bulk_set` and
+     `memory.import`, and drops a caller's tag under one of them in any case: a lowercase
+     tag a client stored there on an older build stays on its row, and a mixed-case one is
+     dropped at the row's next write that sets its tags. A `memory.move` writes the
+     destination with the source's tags under those prefixes when the source is a
+     requirement, hypothesis, experiment or decision row, and with none otherwise, so a
+     row its writer already held at the new key keeps none of its own. A move whose
+     source holds such a tag waits for `fleet_at(ch, KINDS_MIGRATION)`: while a live
+     replica predates the migration it answers 503 `OVERLOADED` with `retry_after_s` 30
+     and `retryable` true, and writes nothing. Every later writer of those tags waits for
+     the same gate, since an N-1 write that names tags replaces the row's whole list. N
+     deletes a kind row's record under the row's own schema, on a delete, a tombstone by
+     id and a Postgres delivery (the `DECISION_RECORD` target covers every kind), and
+     `memory.redact` deletes the record of any kind's redacted version; N-1 does both for
+     decisions only. A record under a schema named `requirement`, `hypothesis`,
+     `experiment` or `decision` is that kind's record, whether Loom or a caller
+     registered the schema (`memory.schema.register`): N retires it once a row of that
+     kind at its key is deleted and its own writer has no live row of that kind left
+     there, whoever deleted the row. Loom writes no record of the other three kinds until
+     the gate opens, so N-1 leaves active only the records of a schema a caller
+     registered under one of those names, as before. `memory.consolidate` on N leaves a
+     decision with an active record or such a tag, which an N-1 replica's pass can still
+     merge. **Rollback**: the column stays and is ignored; reserved tags stay and an older
+     build serves them as plain tags, and its `memory.set`, bulk set or update with tags
+     replaces the whole list, so the set-aside tags and note on each kind row it rewrites
+     are lost for good, and a status returns only at the next recompute after the roll
+     forward. `tests/unit/test_kind_state_carry.py` checks each writer and the move, and
+     `tests/unit/test_kinds_migration_constant.py` the gate's migration; the
+     mixed-version gate does not check this rule.
+
+347. **Link and kind suggestions wait for the whole fleet** (migration
+     `258_memory_suggestions.sql`: `loom.memory_suggestion_jobs`, `loom.memory_suggestions`,
+     `loom.memory_suggestion_rejections` and `loom.namespaces.link_suggestions`): N-1
+     neither reads nor writes the three tables, and its erasure saga and census do not know
+     them, so no row is written to them until every live replica runs the migration
+     (`link_suggestions.MIGRATION`). N-1's `namespace.register` rewrites a registry row
+     without the `link_suggestions` column, which resets a stored `false` to `NULL`
+     (on), so N refuses turning the switch off with 503 `OVERLOADED` and
+     `retry_after_s` 30 until `fleet_at` says every replica runs the migration, as rule 242
+     does for `user_corrections`; a `true` it takes at once. N-1 names `link_suggestions` of
+     a register in `ignored_args` and serves none on `namespace.get` or `namespace.list`. A
+     rollback leaves the tables: suggestions and jobs expire by their TTL, and rejections,
+     which have none, stay until an erasure N runs. An erasure N-1 runs leaves all three
+     behind; file it again once N serves alone. A `namespace.register` N-1 serves during
+     the rollback resets a stored `false` to `NULL`: after rolling forward, check
+     `namespace.get`'s `link_suggestions` on the namespaces that turned suggestions off and
+     set it again. `tests/unit/test_namespace_link_suggestions_switch.py` checks N's side,
+     and the mixed-version gate does not check this rule.
+
+348. **Cache generations and their listener** (`loom.cache_generations`, Postgres migration
+     `060_cache_generations.sql`): under the Postgres authority N records a grant, group or
+     collection change as a bump of its org's generation in Postgres and sends the new
+     generation as a notice once the change committed; each web process of N hears it on one
+     listen session, and reads every generation at boot, after each reconnect and on a poll
+     while its session is unverified. N neither writes nor polls `loom.acl_versions` there;
+     N-1 writes and polls it, so neither build would hear the other's changes before a
+     cached entry's `grant_cache_ttl_seconds`. N is the first release after 1.4, whose
+     upgrade is a full stop, so no N-1 process serves beside N. Nothing is copied: the table
+     starts empty, every generation at 0, and a process of N starts with empty caches. A web
+     process of N opens one Postgres connection more, which the chart's figure counts. Under
+     the ClickHouse authority N writes and polls `loom.acl_versions` as N-1 does. A rollback
+     is the full stop's restore; N-1 starts with empty caches and does not read the table.
+     The mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -74,16 +74,16 @@ sign-flip p beside each verdict.
 
 ## Files
 
-| File                                              | What it holds                                                                                           |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `bench/issue_fix_long/preregistration.txt`        | What was fixed before any session ran, byte for byte                                                    |
-| `bench/issue_fix_long/preregistration-errata.txt` | Sentences of it that its last check found wrong                                                         |
-| `bench/issue_fix_long/preregistration-full.txt`   | The full text, with the prediction made before the run                                                  |
-| `bench/issue_fix_long/tasks.json`                 | The 23 tasks: repository, group, graded or not, source                                                  |
-| `bench/results/issue_fix_long_hook_text.tsv`      | The same sessions: first-request prompt tokens, each hook's runs and output characters, Loom tool calls |
-| `bench/results/issue_fix_long_sessions.tsv`       | One row a counted session: arm, repetition, dollars, seconds, requests, grade                           |
-| `bench/results/issue_fix_long.txt`                | The result as the run's own reader printed it                                                           |
-| `bench/issue_fix_long/read.py`                    | Reads the rows and prints every figure and verdict                                                      |
+| File                                              | What it holds                                                                                                                                                             |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bench/issue_fix_long/preregistration.txt`        | What was fixed before any session ran, byte for byte                                                                                                                      |
+| `bench/issue_fix_long/preregistration-errata.txt` | Sentences of it that its last check found wrong                                                                                                                           |
+| `bench/issue_fix_long/preregistration-full.txt`   | The full text, with the prediction made before the run                                                                                                                    |
+| `bench/issue_fix_long/tasks.json`                 | The 23 tasks: repository, group, graded or not, source                                                                                                                    |
+| `bench/results/issue_fix_long_hook_text.tsv`      | The same sessions: first-request prompt tokens, each hook's runs and the characters of context it gave, the pre-tool hook's answers and rewritten inputs, Loom tool calls |
+| `bench/results/issue_fix_long_sessions.tsv`       | One row a counted session: arm, repetition, dollars, seconds, requests, grade                                                                                             |
+| `bench/results/issue_fix_long.txt`                | The result as the run's own reader printed it                                                                                                                             |
+| `bench/issue_fix_long/read.py`                    | Reads the rows and prints every figure and verdict                                                                                                                        |
 
 Read the rows:
 

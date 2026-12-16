@@ -253,7 +253,7 @@
       "category": "delivery",
       "reason": "Delegates transcript ingestion to the separately scanned CLI entry point."
     },
-    "integrations/generic/ingest.sh:<shell-entry>:37c1b16a6ec07322c448:0": {
+    "integrations/generic/ingest.sh:<shell-entry>:10ada43d701e1f3121a4:0": {
       "category": "delivery",
       "reason": "Delegates transcript ingestion to the separately scanned CLI entry point."
     },
@@ -552,7 +552,7 @@
     "integrations/codex-plugin/lib/tracker-shunt.mjs": "3f78e1c71805c5a009d01684e26821d4cb6cb107cc9a5cb7050fce7fcf70875a",
     "integrations/codex-plugin/lib/user-corrections.mjs": "925bcd8fd0e146450dab8a1f688ea270627b7d4ca127493880d326d4ad352f05",
     "integrations/cursor/cursor-session-hook.sh": "5f8cf2787f839b5ebc245cbbfffd63a51dd6d5971d0ae36b8ae9692ae93c6ce0",
-    "integrations/generic/ingest.sh": "23b2410ce557114d83598ebd603431bd387f6af0ee9f1a7f4decb347d89b3e12",
+    "integrations/generic/ingest.sh": "83f3d4d93ee040abf97a2be79812457d83c24a9cab0b4f1b1222f754a8e2b5ec",
     "sdk/python/loom/integrations/agno.py": "74aa83737e754b5fa65cbd568bb4d18abbf401aa21f56ababaa20b1f099fc4cc",
     "sdk/python/loom/integrations/claude_memory.py": "034a068ab5d044478b0497678883d657f9563feb1a8d0a8c42ef7b3ae564aa43",
     "sdk/python/loom/integrations/google_adk.py": "176d6f1fa9469f7d4318d42df42a18b4422533aac94447a6246d23dde4e6cf96",
@@ -561,7 +561,7 @@
     "sdk/python/loom/integrations/llamaindex.py": "ab722cff3a182cf35548e24bcb26cd15a918171732dc2562e4803066596f0e1a",
     "sdk/python/loom/integrations/openai_agents.py": "143fe1df060b96550a33f77fa44416e291c2154552e433f8309275f61c8fca2a",
     "sdk/python/loom/memory.py": "484c6fc35ee23357fcc6efd00d071cd2174b074449fa58196969f9d8e0ea06b7",
-    "sdk/python/loom/run.py": "69d99a17cd5616a49f0167a7b97259c94f7e2f127e255a8b9b0fe3e6b020070c",
+    "sdk/python/loom/run.py": "938285dc616b210331837f4a5cc464dbe6fb90a649255f904ab889052bc0d070",
     "sdk/python/loom/session.py": "2f09ea7fe5dbc7f3b78ce50006c197a3271d939baeb310fe43c7e322906a72ba",
     "sdk/typescript/src/integrations/claude-memory.ts": "c846f0011d7cf1ba4b30e99fbfd8adb6b29abff56856d0dbe14fba620007f6bc",
     "sdk/typescript/src/integrations/google-adk.ts": "26035863d6a81630e1a10c2045128b4483151ad9e4d13e9202d9c90054cf62d6",

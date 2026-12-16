@@ -28,6 +28,7 @@ REVIEW_SETTINGS: dict[str, Any] = {
     "reminder_inbox": "",
     "proposal_policy": {"mode": "auto", "min_passes": 2, "max_fails": 0, "reject_after_fails": 3},
     "user_corrections": False,
+    "link_suggestions": False,
     "coverage_sweep": True,
 }
 

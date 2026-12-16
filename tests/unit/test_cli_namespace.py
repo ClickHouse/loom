@@ -80,6 +80,7 @@ STORED: dict[str, Any] = {
     "reminder_inbox": "",
     "proposal_policy": MANUAL,
     "user_corrections": None,
+    "link_suggestions": None,
     "coverage_sweep": None,
 }
 READ_AT, SEEN_AT, APPLIES_BY = "2027-02-01T10:02:11Z", "2027-02-01T10:02:11", "2027-02-03T00:00:00Z"
@@ -480,7 +481,7 @@ def test_show_prints_the_policy_fields_first_then_the_rest(
     code, out, err = _run(capsys, "show", "support")
     assert (code, err) == (0, "")
     lines = out.split("\n")
-    assert lines[:14] == [
+    assert lines[:15] == [
         "support",
         _shown("owner_email", "alice@example.com"),
         _shown("tags", '["team"]'),
@@ -491,6 +492,7 @@ def test_show_prints_the_policy_fields_first_then_the_rest(
         _shown("reminder_inbox", '""'),
         _shown("proposal_policy", json.dumps(MANUAL)),
         _shown("user_corrections", "null"),
+        _shown("link_suggestions", "null"),
         _shown("coverage_sweep", "null"),
         "",
         _shown("kind", "memory"),
@@ -500,7 +502,7 @@ def test_show_prints_the_policy_fields_first_then_the_rest(
     (served,) = server.answers
     rest = [name for name in served if name not in cli_namespace.POLICY_FIELDS]
     rest = [name for name in rest if name not in ("found", "namespace")]
-    assert [line.split()[0] for line in lines[12:-1]] == rest
+    assert [line.split()[0] for line in lines[13:-1]] == rest
     assert lines[-1] == ""
     assert server.calls == [(GET, SUPPORT)]
 
@@ -516,7 +518,7 @@ def test_show_prints_no_line_for_a_field_the_server_does_not_serve(
     assert (code, err) == (0, "degraded: guide_unread\n")
     names = [line.split()[0] for line in out.split("\n") if line.startswith("  ")]
     assert "user_corrections" not in names and "degraded" not in names
-    assert names[:9] == [n for n in cli_namespace.POLICY_FIELDS if n != "user_corrections"]
+    assert names[:10] == [n for n in cli_namespace.POLICY_FIELDS if n != "user_corrections"]
     code, out, err = _run(capsys, "show", "support", "--json")
     assert (code, err) == (0, "")
     assert json.loads(out) == server.answers[-1]

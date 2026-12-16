@@ -334,7 +334,10 @@ def _fenced(text: str) -> str:
 async def _profile_section(auth: Any, defaults: dict[str, Any] | None) -> str:
     """The caller's authored profile sections, fenced, for the end of the primer; ""
     when the default workspace has none or the render fails. Inlined because a "call
-    profile.render at conversation start" nudge does not fire reliably."""
+    profile.render at conversation start" nudge does not fire reliably. The render runs
+    as the caller, under the token's read scope: a token pinned to one user gets that
+    user's sections and the namespace's own, and one whose scope needs a user or a
+    session the handshake cannot name gets none."""
     if not (defaults and defaults["namespace"]):
         return ""
     try:
@@ -344,10 +347,12 @@ async def _profile_section(auth: Any, defaults: dict[str, Any] | None) -> str:
         from server.memory.api.models_profile import ProfileRenderInput
         from server.memory.app.profile import handle_profile_render
 
-        # fills the snapshot the row reads; no gate classified this default
-        if auth is not None and await is_restricted(defaults["org"], defaults["namespace"]):
-            bound = current_auth_var.set(auth)  # the row's token_id column
-            try:
+        # The render resolves its read scope from the bound token, as `profile.render`
+        # does, and the note's row reads its token_id column.
+        bound = current_auth_var.set(auth)
+        try:
+            # fills the snapshot the row reads; no gate classified this default
+            if auth is not None and await is_restricted(defaults["org"], defaults["namespace"]):
                 await note_restricted_access(
                     auth,
                     op="mcp.primer",
@@ -355,17 +360,17 @@ async def _profile_section(auth: Any, defaults: dict[str, Any] | None) -> str:
                     namespace=defaults["namespace"],
                     transport="mcp",
                 )
-            finally:
-                current_auth_var.reset(bound)
-        rendered_out = await handle_profile_render(
-            ProfileRenderInput(
-                org=defaults["org"],
-                namespace=defaults["namespace"],
-                agent=defaults.get("agent", "claude-desktop"),
-                format="xml",
-                scope="namespace",
+            rendered_out = await handle_profile_render(
+                ProfileRenderInput(
+                    org=defaults["org"],
+                    namespace=defaults["namespace"],
+                    agent=defaults.get("agent", "claude-desktop"),
+                    format="xml",
+                    scope="namespace",
+                )
             )
-        )
+        finally:
+            current_auth_var.reset(bound)
     except Exception:  # noqa: BLE001 — the primer ships without the profile when the classification or the render fails
         return ""
     if rendered_out.section_count == 0:
@@ -874,10 +879,18 @@ async def _mentor_line(
 ) -> str:
     """The top mentor hint for the caller's default workspace, naming ops as the
     ``toolset`` listing does, only when its profile is already cached — never a
-    ledger read on the handshake. "" otherwise, and on any failure."""
+    ledger read on the handshake. "" otherwise, on any failure, and for a token
+    narrowed to one user or session, which starts no profile read either: the
+    profile counts every user's calls under the agent."""
     try:
+        from server.identity.domain.read_scope import resolve_read_filters
         from server.insights.app import mentor as _mentor
 
+        # The handshake binds no request, so the token alone answers. A token whose
+        # scope does not resolve raises here and gets no line.
+        token_scope = resolve_read_filters(requested=None, user_id=None, session_id=None, auth=auth)
+        if token_scope.narrowed:
+            return ""
         defaults = defaults or await _caller_defaults(auth, None)
         if not defaults:
             return ""

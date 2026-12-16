@@ -175,8 +175,9 @@ class CodeIndexStatusOutput(BaseModel):
     # tiers and the weekly C++ full run): a failing tier names its error kind, since
     # when, and the fix.
     tier_health: list[CodeTierHealth] = Field(default_factory=list)
-    # The PR-history poller's cursor: the newest `updated_at` (ISO-8601) of the merged PRs it
-    # fetched; '' before its first pass.
+    # The PR-history poller's cursor, the newest `updated_at` (ISO-8601) of the merged PRs it
+    # fetched from GitHub or a Forgejo host ('' before its first pass), which an entry read
+    # from its git history (`forge: git`) never moves.
     pr_cursor: str = ""
     # Set when the request named a `commit`.
     commit_coverage: CodeCommitCoverage | None = None
