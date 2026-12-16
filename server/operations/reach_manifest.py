@@ -1601,6 +1601,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "session.brief_close": (
         "sdk_method",
         "sdk_example",
+        "plugin_hook",
     ),
     "session.brief_delete": (
         "sdk_method",

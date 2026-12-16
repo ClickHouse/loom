@@ -214,12 +214,10 @@ NOT_READS: dict[str, frozenset[str]] = {
             "failed",
             "hold_for_republish",
             "hold_heads",
-            "keep_text",
             "locked_floors",
             "refuse_unstorable_keys",
             "release",
             "release_held",
-            "restore_text",
             "sweep_erasure_evidence",
             "sweep_settled",
         }

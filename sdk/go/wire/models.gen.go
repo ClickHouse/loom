@@ -6230,11 +6230,13 @@ type DecisionRow struct {
 
 // DecisionStage is a model used by Loom operations.
 type DecisionStage struct {
-	Total         int64 `json:"total"`
-	Confirmed     int64 `json:"confirmed"`
-	Unconfirmed   int64 `json:"unconfirmed"`
-	SourceChanged int64 `json:"source_changed"`
-	OutcomeKnown  int64 `json:"outcome_known"`
+	Total          int64  `json:"total"`
+	Confirmed      int64  `json:"confirmed"`
+	Pinned         *int64 `json:"pinned,omitempty"`
+	Unconfirmed    int64  `json:"unconfirmed"`
+	ProcessChecked *int64 `json:"process_checked,omitempty"`
+	SourceChanged  int64  `json:"source_changed"`
+	OutcomeKnown   int64  `json:"outcome_known"`
 }
 
 // DecisionTotals is a model used by Loom operations.
@@ -6256,6 +6258,13 @@ type DecisionView struct {
 	RevokedBy    Optional[string] `json:"revoked_by,omitempty"`
 	RevokedAt    Optional[string] `json:"revoked_at,omitempty"`
 	RevokeReason Optional[string] `json:"revoke_reason,omitempty"`
+}
+
+// DecisionWarningOut is a model used by Loom operations.
+type DecisionWarningOut struct {
+	Key     string `json:"key"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 
 // DecisionsNotRestored is a model used by Loom operations.
@@ -8485,6 +8494,7 @@ type KnowledgeAddInput struct {
 	ExpectedRevision    Optional[int64]             `json:"expected_revision,omitempty"`
 	DerivedFrom         Optional[[]DerivedFromIn]   `json:"derived_from,omitempty"`
 	Replaces            Optional[[]string]          `json:"replaces,omitempty"`
+	Decisions           *[]string                   `json:"decisions,omitempty"`
 	ChangeNote          *string                     `json:"change_note,omitempty"`
 	ExpectedDraftSHA256 Optional[string]            `json:"expected_draft_sha256,omitempty"`
 }
@@ -8515,6 +8525,7 @@ type KnowledgeAddOutput struct {
 	AnchorWarnings    *[]AnchorWarningOut       `json:"anchor_warnings,omitempty"`
 	PropertiesSkipped *[]string                 `json:"properties_skipped,omitempty"`
 	LinkWarnings      *[]LinkWarningOut         `json:"link_warnings,omitempty"`
+	DecisionWarnings  *[]DecisionWarningOut     `json:"decision_warnings,omitempty"`
 }
 
 // KnowledgeBulkAddInput is the request to knowledge.bulk_add.
@@ -9381,6 +9392,7 @@ type KnowledgeListEntry struct {
 	SourceLink               Optional[string]            `json:"source_link,omitempty"`
 	SourceModifiedAt         Optional[string]            `json:"source_modified_at,omitempty"`
 	AnchorWarnings           *int64                      `json:"anchor_warnings,omitempty"`
+	DecisionWarnings         *int64                      `json:"decision_warnings,omitempty"`
 	Properties               Optional[map[string]string] `json:"properties,omitempty"`
 	Protected                Optional[bool]              `json:"protected,omitempty"`
 	ProtectedBy              Optional[string]            `json:"protected_by,omitempty"`
@@ -11055,6 +11067,7 @@ type KnowledgeUpsertInput struct {
 	ExpectedRevision    Optional[int64]             `json:"expected_revision,omitempty"`
 	DerivedFrom         Optional[[]DerivedFromIn]   `json:"derived_from,omitempty"`
 	Replaces            Optional[[]string]          `json:"replaces,omitempty"`
+	Decisions           *[]string                   `json:"decisions,omitempty"`
 	ChangeNote          *string                     `json:"change_note,omitempty"`
 	ExpectedDraftSHA256 Optional[string]            `json:"expected_draft_sha256,omitempty"`
 }
@@ -11088,6 +11101,7 @@ type KnowledgeUpsertOutput struct {
 	AnchorWarnings      *[]AnchorWarningOut       `json:"anchor_warnings,omitempty"`
 	PropertiesSkipped   *[]string                 `json:"properties_skipped,omitempty"`
 	LinkWarnings        *[]LinkWarningOut         `json:"link_warnings,omitempty"`
+	DecisionWarnings    *[]DecisionWarningOut     `json:"decision_warnings,omitempty"`
 }
 
 // KnowledgeVectorSearchSetInput is the request to knowledge.vector_search_set.
@@ -12693,6 +12707,7 @@ type MemoryGetByIDOutput struct {
 	ReviewRefusalText   Optional[map[string]string] `json:"review_refusal_text,omitempty"`
 	CallerParticipant   Optional[bool]              `json:"caller_participant,omitempty"`
 	CallerReview        Optional[string]            `json:"caller_review,omitempty"`
+	UseGuidance         Optional[UseGuidance]       `json:"use_guidance,omitempty"`
 }
 
 // MemoryGetInput is the request to memory.get.
@@ -12775,6 +12790,7 @@ type MemoryGetOutput struct {
 	ReviewRefusalText   Optional[map[string]string] `json:"review_refusal_text,omitempty"`
 	CallerParticipant   Optional[bool]              `json:"caller_participant,omitempty"`
 	CallerReview        Optional[string]            `json:"caller_review,omitempty"`
+	UseGuidance         Optional[UseGuidance]       `json:"use_guidance,omitempty"`
 	SupersededBy        *string                     `json:"superseded_by,omitempty"`
 	DuplicateOf         *string                     `json:"duplicate_of,omitempty"`
 	ConflictVerdict     *string                     `json:"conflict_verdict,omitempty"`
@@ -15097,6 +15113,7 @@ type ModelMemoryGetOutput struct {
 	ReviewRefusalText   Optional[map[string]string] `json:"review_refusal_text,omitempty"`
 	CallerParticipant   Optional[bool]              `json:"caller_participant,omitempty"`
 	CallerReview        Optional[string]            `json:"caller_review,omitempty"`
+	UseGuidance         Optional[UseGuidance]       `json:"use_guidance,omitempty"`
 	SupersededBy        *string                     `json:"superseded_by,omitempty"`
 	DuplicateOf         *string                     `json:"duplicate_of,omitempty"`
 	ConflictVerdict     *string                     `json:"conflict_verdict,omitempty"`
@@ -18102,27 +18119,28 @@ type QueueQuote struct {
 
 // QueueRow is a model used by Loom operations.
 type QueueRow struct {
-	Origin            *string              `json:"origin,omitempty"`
-	Confirmation      *Confirmation        `json:"confirmation,omitempty"`
-	CheckFlags        *[]CheckFlagOut      `json:"check_flags,omitempty"`
-	MemoryID          string               `json:"memory_id"`
-	Namespace         string               `json:"namespace"`
-	MemoryKey         string               `json:"memory_key"`
-	Sensitivity       *string              `json:"sensitivity,omitempty"`
-	ContentSHA256     string               `json:"content_sha256"`
-	Version           int64                `json:"version"`
-	Outcome           string               `json:"outcome"`
-	Category          string               `json:"category"`
-	Scenario          string               `json:"scenario"`
-	Item              QueueItem            `json:"item"`
-	Quote             Optional[QueueQuote] `json:"quote,omitempty"`
-	MoreQuotesCount   *int64               `json:"more_quotes_count,omitempty"`
-	MoreQuotes        *[]QuoteOut          `json:"more_quotes,omitempty"`
-	ReviewActions     *[]string            `json:"review_actions,omitempty"`
-	ReviewRefusals    *map[string]string   `json:"review_refusals,omitempty"`
-	ReviewRefusalText *map[string]string   `json:"review_refusal_text,omitempty"`
-	CallerParticipant *bool                `json:"caller_participant,omitempty"`
-	CallerReview      *string              `json:"caller_review,omitempty"`
+	Origin            *string               `json:"origin,omitempty"`
+	Confirmation      *Confirmation         `json:"confirmation,omitempty"`
+	CheckFlags        *[]CheckFlagOut       `json:"check_flags,omitempty"`
+	MemoryID          string                `json:"memory_id"`
+	Namespace         string                `json:"namespace"`
+	MemoryKey         string                `json:"memory_key"`
+	Sensitivity       *string               `json:"sensitivity,omitempty"`
+	ContentSHA256     string                `json:"content_sha256"`
+	Version           int64                 `json:"version"`
+	Outcome           string                `json:"outcome"`
+	Category          string                `json:"category"`
+	Scenario          string                `json:"scenario"`
+	Item              QueueItem             `json:"item"`
+	Quote             Optional[QueueQuote]  `json:"quote,omitempty"`
+	MoreQuotesCount   *int64                `json:"more_quotes_count,omitempty"`
+	MoreQuotes        *[]QuoteOut           `json:"more_quotes,omitempty"`
+	ReviewActions     *[]string             `json:"review_actions,omitempty"`
+	ReviewRefusals    *map[string]string    `json:"review_refusals,omitempty"`
+	ReviewRefusalText *map[string]string    `json:"review_refusal_text,omitempty"`
+	CallerParticipant *bool                 `json:"caller_participant,omitempty"`
+	CallerReview      *string               `json:"caller_review,omitempty"`
+	UseGuidance       Optional[UseGuidance] `json:"use_guidance,omitempty"`
 }
 
 // QuoteOut is a model used by Loom operations.

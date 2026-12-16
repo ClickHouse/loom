@@ -51,10 +51,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
-    # `replaces_linked`. `change_note` and `expected_draft_sha256` change no answer field
-    # of every answer: `ignored_args` alone tells.
+    # `replaces_linked`. `change_note`, `decisions` and `expected_draft_sha256` change no
+    # answer field of every answer: `ignored_args` alone tells.
     "knowledge.add": {
         "change_note": "",
+        "decisions": "",
         "derived_from": "",
         "expected_draft_sha256": "",
         "expected_revision": "outcome",
@@ -121,10 +122,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "replaces": "",
         "protected": "protected",
     },
-    # `change_note` and `expected_draft_sha256` change no answer field of every answer:
-    # `ignored_args` alone tells.
+    # `change_note`, `decisions` and `expected_draft_sha256` change no answer field of
+    # every answer: `ignored_args` alone tells.
     "knowledge.upsert": {
         "change_note": "",
+        "decisions": "",
         "derived_from": "",
         "expected_draft_sha256": "",
         "expected_revision": "outcome",

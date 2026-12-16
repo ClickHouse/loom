@@ -51,6 +51,16 @@ def _text(metadata: Mapping[str, Any], key: str) -> str:
     return value if isinstance(value, str) else ""
 
 
+def owned_outside_loom(source_uri: str, tags: Sequence[str], actor: str) -> bool:
+    """Whether the text of a document is changed outside Loom and copied in, by the first
+    two rules of `text_owner`: a repository's own document, or a source's copy."""
+    return (
+        repo_document_of(source_uri, tags) is not None
+        or actor == SYNC_WORKER_ACTOR
+        or resource_address(source_uri) is not None
+    )
+
+
 def text_owner(
     *,
     source_uri: str,

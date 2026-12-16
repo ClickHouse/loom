@@ -92,6 +92,16 @@ HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
 }
 
 
+# On every text that serves decisions: a meeting or chat decision no person confirmed is a
+# lead, and the person confirms it from the decision itself (a queue page of the default
+# 30 days need not hold it).
+UNCONFIRMED_LEADS = (
+    "Present unconfirmed meeting and chat decisions as leads to check, cite the speaker and "
+    "time, and suggest that the person confirm each one in Loom from the decision itself (its "
+    "Unconfirmed label) or with `loom review show <memory_id>`."
+)
+
+
 TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.set": (
         "Save a durable fact to Loom, which teammates and the user's other tools share.\n\n"
@@ -1048,7 +1058,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "semantic search over past decisions (optionally within a category), "
         "each with its reasoning, rejected alternatives, and — when known — "
         "what actually happened afterwards. Set with_outcome_only to see only "
-        "precedents whose outcome was later recorded."
+        "precedents whose outcome was later recorded. " + UNCONFIRMED_LEADS
     ),
     "decision.chain": (
         "Trace a decision's chain: upstream (what caused or influenced it, and "
@@ -1530,7 +1540,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "(goal, outcome, tool calls, files) — shortlist there "
         "before opening one with memory.evidence or memory.digests. For one "
         "fact, prefer loom_search; for activation only, "
-        "loom_activate."
+        "loom_activate. " + UNCONFIRMED_LEADS
     ),
     "memory.outline": (
         "Table of contents of a namespace from structure alone, no model call: row "

@@ -464,7 +464,10 @@ The answer is printed as JSON on standard output. After it, on standard error, c
 `not applied by the server: <field>, ...` for a field the server served the call without.
 The exit code is 0 when the server answered, 1 when it refused the call or the call
 failed (one line `loom call: <message>` and the refusal's detail lines on standard
-error), and 2 for a usage error, which is refused before any request.
+error), and 2 for a usage error, which is refused before any request. The detail lines
+of a [validation refusal](./errors.md#the-error-envelope-over-http) are the errors it
+lists, one a line as `<field>: <message>`, then `and <n> more not listed` when the
+server left errors out.
 
 ### Operation fields
 

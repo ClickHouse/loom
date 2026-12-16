@@ -2582,6 +2582,11 @@ fn memory_get_by_id() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:caller_review"
     );
+    assert_eq!(
+        encoded["use_guidance"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:use_guidance"
+    );
 }
 #[test]
 fn memory_update() {
@@ -4232,6 +4237,11 @@ fn knowledge_add() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.add:link_warnings"
     );
+    assert_eq!(
+        encoded["decision_warnings"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.add:decision_warnings"
+    );
 }
 #[test]
 fn knowledge_reads() {
@@ -4346,6 +4356,11 @@ fn knowledge_upsert() {
         encoded["link_warnings"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.upsert:link_warnings"
+    );
+    assert_eq!(
+        encoded["decision_warnings"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.upsert:decision_warnings"
     );
 }
 #[test]

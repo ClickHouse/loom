@@ -60,8 +60,9 @@ def test_legend_has_no_bare_separator() -> None:
     for p in served_label.LEGEND_PARTS:
         assert "; " not in p.sentence and not p.sentence.endswith(".")
         assert "; " not in p.writer_clause and not p.writer_clause.endswith(".")
-        word = p.marker.strip("( ").split("=")[0]
-        assert word in p.sentence, p.marker
+        # A part with several markers (`unconfirmed meeting`, `unconfirmed chat`) names one.
+        markers = p.marker if isinstance(p.marker, tuple) else (p.marker,)
+        assert any(m.strip("( ").split("=")[0] in p.sentence for m in markers), p.marker
 
 
 def test_out_of_date_part_and_clause(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -538,3 +539,86 @@ def test_upstream_label_prints_set_aside_as_words() -> None:
     assert served_label.upstream_label("hyp:ledger-latency", "refuted", at) == (
         "(upstream changed: hyp:ledger-latency refuted 15 Dec)"
     )
+
+
+# ------------------------------------------------------------------ unconfirmed leads
+
+
+def test_an_unconfirmed_meeting_or_chat_decision_is_labelled_a_lead() -> None:
+    """Fails when a meeting or chat decision no person confirmed prints no label, or a
+    label the plugin's lead and the legend do not read."""
+    label = served_label.label
+    assert label("decided", "", not_current="", unconfirmed="meeting") == "(unconfirmed meeting)"
+    assert label("", "", not_current="", unconfirmed="chat") == "(unconfirmed chat)"
+    assert (
+        label("undecided", "", not_current="", unconfirmed="meeting")
+        == "(undecided, unconfirmed meeting)"
+    )
+    assert label("undecided", "assistant", not_current="", unconfirmed="chat") == (
+        "(undecided, said=assistant, unconfirmed chat)"
+    )
+    here = served_label.scope_label("session", here=True)
+    assert label("decided", "", not_current="", unconfirmed="meeting", scope=here) == (
+        "(unconfirmed meeting, this session only)"
+    )
+    assert served_label.legend(["(unconfirmed meeting)"]) == f"{served_label.UNCONFIRMED_PART}."
+    assert served_label.legend(["(unconfirmed chat, this session only)"]) == (
+        f"{served_label.UNCONFIRMED_PART}."
+    )
+
+
+def test_out_of_date_and_contradicted_absorb_the_unconfirmed_words() -> None:
+    label = served_label.label
+    assert label(
+        "decided", "", not_current="", out_of_date="PR #12 merged", unconfirmed="meeting"
+    ) == ("(out of date: PR #12 merged)")
+    out = label("decided", "", not_current="", out_of_date="PR #12 merged", unconfirmed="meeting")
+    assert served_label.UNCONFIRMED_PART not in served_label.legend([out])
+    assert label(
+        "decided", "", not_current="", contradicted_on="2026-12-01", unconfirmed="chat"
+    ).startswith("(contradicted")
+
+
+def test_unconfirmed_of_reads_a_model_or_its_dump() -> None:
+    from types import SimpleNamespace
+
+    of = served_label.unconfirmed_of
+    assert of({"origin": "meeting", "confirmation": {"state": "unconfirmed"}}) == "meeting"
+    assert of({"origin": "chat", "confirmation": {"state": "unconfirmed"}}) == "chat"
+    # confirmed or corrected: a person stands behind it
+    assert of({"origin": "meeting", "confirmation": {"state": "confirmed"}}) == ""
+    assert of({"origin": "meeting", "confirmation": {"state": "corrected"}}) == ""
+    # a recorded or document decision is no lead from a discussion
+    assert of({"origin": "recorded", "confirmation": {"state": "unconfirmed"}}) == ""
+    assert of({"origin": "document", "confirmation": {"state": "unconfirmed"}}) == ""
+    # a row that is no decision carries neither field
+    assert of({"memory_key": "k"}) == ""
+    assert of(SimpleNamespace(memory_key="k")) == ""
+    hit = SimpleNamespace(origin="meeting", confirmation=SimpleNamespace(state="unconfirmed"))
+    assert of(hit) == "meeting"
+
+
+def test_lead_parts_print_before_the_turn_parts() -> None:
+    """Fails when the unconfirmed or source-gone part prints after ws-turns' parts, which
+    stay last, or when a turn part prints for a label no kept line carries."""
+    turn = " speaker=Ana%20Ruiz at=14:20Z offset=2/0:05 link=https://zoom.us/rec/share/x"
+    out = served_label.legend(["(unconfirmed meeting)" + turn + served_label.SOURCE_GONE_LABEL])
+    parts = [
+        served_label.UNCONFIRMED_PART,
+        served_label.SOURCE_GONE_PART,
+        served_label.SPEAKER_PART,
+        served_label.AT_PART,
+        served_label.OFFSET_PART,
+    ]
+    assert out == "; ".join(parts) + "."
+    alone = served_label.legend(["(unconfirmed meeting) speaker=Ben"])
+    assert alone == f"{served_label.UNCONFIRMED_PART}; {served_label.SPEAKER_PART}."
+    assert served_label.legend([served_label.SOURCE_GONE_LABEL]) == (
+        f"{served_label.SOURCE_GONE_PART}."
+    )
+
+
+def test_legend_once_keeps_one_unconfirmed_part_per_reply() -> None:
+    first = f"{served_label.legend(['(unconfirmed meeting)'])}\n- [a] (unconfirmed meeting) x"
+    second = f"{served_label.legend(['(unconfirmed chat)'])}\n- [b] (unconfirmed chat) y"
+    assert served_label.legend_once([first, second]) == [first, "- [b] (unconfirmed chat) y"]

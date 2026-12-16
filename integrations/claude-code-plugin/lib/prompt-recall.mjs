@@ -463,10 +463,15 @@ const EXPLAINED = {
   // `(refuted by <key>, <day>)` and `(set aside: <reason>, <day>)`, the same kind of label.
   refuted: /\(refuted by\b/,
   "set aside": /\(set aside:/,
+  // A meeting or chat decision no person confirmed: words in the same label,
+  // `(unconfirmed meeting)` or `(undecided, unconfirmed chat)`.
+  unconfirmed: /\((?:[^()]*, )?unconfirmed (?:meeting|chat)\b/,
   // Who said a line cited from a meeting or chat, and when: bracket labels.
   "speaker=": / speaker=/,
   "at=": / at=/,
   "offset=": / offset=/,
+  // A kept decision whose document was removed: a bracket label.
+  "source_gone=": / source_gone=true\b/,
 };
 // The words above whose label is looked for in the whole line, not in its brackets.
 const WHOLE_LINE_WORDS = new Set([
@@ -477,9 +482,10 @@ const WHOLE_LINE_WORDS = new Set([
   "upstream changed",
   "refuted",
   "set aside",
+  "unconfirmed",
 ]);
 const EXPLAINED_WORDS =
-  /\b(?:unlinked|changed_in|code_state|undecided|said=assistant|out of date|contradicted|upstream changed|refuted|set aside)\b|\b(?:speaker|at|offset)=/g;
+  /\b(?:unlinked|changed_in|code_state|undecided|said=assistant|out of date|contradicted|upstream changed|refuted|set aside|unconfirmed)\b|\b(?:speaker|at|offset|source_gone)=/g;
 // A line's labels: its brackets and, on a decision, the day and the code state
 // after them (`- [ns/key by=x] 2026-01-02 (code_state=changed rev=…)`). The
 // server escapes `=` and brackets in a key or a name, so the record's own text
