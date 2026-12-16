@@ -30,20 +30,28 @@ def test_haiku_default_is_priced_across_the_long_context_boundary(model: str) ->
 
 
 @pytest.mark.parametrize(
-    ("model", "key", "dollars"),
+    ("model", "dollars"),
     [
-        # 300,000 in and 1,000 out at the list rates past 272K: $5 and $22.50 per M,
-        ("gpt-5.4", "gpt-5.4", 1.5225),
-        # and $4 and $15 per M.
-        ("gpt-6-sol", "gpt-6-sol", 1.215),
-        ("openai/gpt-6-sol", "gpt-6-sol", 1.215),
+        # $5 in and $22.50 out per M
+        ("gpt-5.4", 1.5225),
+        # $10 in and $45 out per M
+        ("gpt-5.5", 3.045),
+        # $0.20 in and $0.75 out per M
+        ("gpt-6-luna", 0.06075),
+        # $4 in and $15 out per M
+        ("gpt-6-sol", 1.215),
+        # $4 in and $15 out per M
+        ("gpt-6.1-sol", 1.215),
+        # $20 in and $75 out per M
+        ("gpt-6-astra", 6.075),
+        # gpt-6-sol behind its provider prefix
+        ("openai/gpt-6-sol", 1.215),
     ],
 )
-def test_gpt_long_context_rates_apply_past_272k_input_tokens(
-    model: str, key: str, dollars: float
-) -> None:
-    threshold, in_mult, out_mult = cost._LONG_CONTEXT[key]
-    base_in, base_out = cost.price_per_1k_tokens(key)
+def test_gpt_long_context_rates_apply_past_272k_input_tokens(model: str, dollars: float) -> None:
+    """300,000 in and 1,000 out bill at each model's list rates past 272K input tokens."""
+    threshold, in_mult, out_mult = cost._LONG_CONTEXT[cost._price_key(model)]
+    base_in, base_out = cost.price_per_1k_tokens(model)
     assert threshold == 272_000
     assert cost.llm_cost_usd(model, 272_000, 1000) == pytest.approx(272 * base_in + base_out)
     assert cost.llm_cost_usd(model, 272_001, 1000) == pytest.approx(
@@ -79,7 +87,9 @@ def test_a_model_without_a_long_context_tier_keeps_its_base_rate() -> None:
 
 
 def test_every_long_context_tier_names_a_priced_completion_model() -> None:
-    assert all(cost.is_priced_for(model, embedding=False) for model in cost._LONG_CONTEXT)
+    """A tier is looked up by the resolved key, so it must name a table key exactly: an
+    alias such as `claude-haiku-5.5` would resolve to a price and never apply."""
+    assert cost._LONG_CONTEXT.keys() <= cost._COMPLETION_PRICE_PER_1K_TOKENS.keys()
 
 
 @pytest.mark.parametrize(

@@ -26,7 +26,7 @@ from typing import Any
 
 import httpx
 
-from server.observability.cost_accumulator import PRICE_PER_1K_TOKENS
+from server.observability.cost_accumulator import PRICE_PER_1K_TOKENS, llm_cost_usd
 
 # The input estimate of the cap check: one token per three characters, a padded count.
 CHARS_PER_TOKEN_WORST = 3
@@ -45,10 +45,10 @@ def price(model: str) -> tuple[float, float] | None:
 
 
 def cost_usd(model: str, tokens_in: int, tokens_out: int) -> float:
-    p = price(model)
-    if p is None:
+    """USD for one call at the server's rates, a long-context tier's included."""
+    if price(model) is None:
         raise CapReached(f"model {model!r} has no price: the spend cap cannot be enforced")
-    return tokens_in / 1000 * p[0] + tokens_out / 1000 * p[1]
+    return llm_cost_usd(model, tokens_in, tokens_out)
 
 
 def write_atomic(path: Path, text: str) -> None:

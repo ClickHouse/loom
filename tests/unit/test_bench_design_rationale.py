@@ -412,6 +412,14 @@ def test_the_ledger_refuses_a_call_that_could_cross_the_cap(tmp_path):
         Model("unlisted-model", complete, ledger)("answer", "s", "u", 1)
 
 
+def test_the_ledger_prices_a_long_context_call_at_its_tier_rate(tmp_path):
+    """300,000 in and 1,000 out on gpt-5.4 bill $5 and $22.50 per M past 272K input
+    tokens, so a $1 cap refuses the call the $2.50 and $15 base rates would admit."""
+    assert cost_usd("gpt-5.4", 300_000, 1000) == pytest.approx(1.5225)
+    with pytest.raises(CapReached):
+        Ledger(tmp_path / "ledger.jsonl", max_usd=1.0).check("gpt-5.4", 300_000, 1000)
+
+
 async def test_every_provider_request_is_checked_and_recorded(tmp_path):
     ledger = Ledger(tmp_path / "ledger.jsonl", max_usd=0.01)
     client = ProviderComplete("gpt-4o-mini", ledger)

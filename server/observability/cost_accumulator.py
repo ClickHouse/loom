@@ -174,9 +174,10 @@ def _long_context_mults(model: str, input_tokens: int) -> tuple[float, float]:
     """The input and output multipliers on `model`'s base rates for a request of
     `input_tokens`: its long-context tier's past the threshold, else 1."""
     tier = _LONG_CONTEXT.get(model)
-    if tier is None or input_tokens <= tier[0]:
+    if tier is None:
         return 1.0, 1.0
-    return tier[1], tier[2]
+    threshold, in_mult, out_mult = tier
+    return (in_mult, out_mult) if input_tokens > threshold else (1.0, 1.0)
 
 
 def _llm_rates(model: str, input_tokens: int) -> tuple[float, float]:
@@ -258,7 +259,8 @@ def cache_read_price_per_1k(model: str, *, input_tokens: int = 0) -> float:
     model = _price_key(model)
     override = CACHE_READ_PER_1K_OVERRIDE.get(model)
     if override is not None:
-        return override * _long_context_mults(model, input_tokens)[0]
+        in_mult, _ = _long_context_mults(model, input_tokens)
+        return override * in_mult
     in_price, _ = _llm_rates(model, input_tokens)
     mult = OPENAI_CACHE_READ_MULT if is_openai_model(model) else CACHE_READ_MULT
     return in_price * mult
