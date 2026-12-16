@@ -1,0 +1,232 @@
+"""decision.record `supersedes`: the decisions a caller names leave `superseded`, the new
+decision their successor. Same-key supersession's steps
+(`key_supersession.supersede_same_key_rows`) over other keys, with the caller's authority:
+team rows and the caller's own rows retire; another person's row, a pinned or locked one,
+or one that outranks the new row is reported and stays live, and a new decision stored as
+a proposal retires nothing. The same call sent again answers a key whose rows already
+left behind its decision as superseded, so a call that failed after rows retired closes
+their records when it is sent again."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+import server.memory.store as memory_repo
+from server.core.ch import get_client
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    IdentityIncompleteError,
+)
+from server.core.naming import named
+from server.identity.app.request_scope import request_scope
+from server.memory.api.models_decision import DecisionRecordInput, SupersedeSkipped
+from server.memory.app import key_supersession
+from server.memory.app import standing as row_standing
+from server.memory.app.auto_resolution import (
+    DECISION_SUPERSEDES,
+    Follow,
+    RetirementTracker,
+    kept_entries,
+    owe_retirements,
+    refuse_outranked,
+    settle_retirements,
+)
+from server.memory.domain import lock
+from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision_key
+from server.memory.domain.temporal_sql import LIVE_STATUSES, PROPOSED_STATUS
+from server.memory.store import MemoryRow, next_version, tombstone_kind_records
+
+_PINNED_OR_LOCKED = (
+    "pinned or locked; an admin unpins it with memory.unpin or unlocks it with memory.unlock"
+)
+_OUTRANKED = (
+    "it stands above this decision (attested, or from a more trusted source); both are "
+    "flagged for review"
+)
+_OTHERS = "a decision of another person or session; its writer supersedes it"
+_AWAITS_REVIEW = (
+    "this decision waits for review; once a person accepts it, record it again with the "
+    "same fields and supersedes"
+)
+_UNKNOWN = "no live decision you can read at this key in {namespace}"
+_SAME = "this is the key this call records"
+
+
+@dataclass(frozen=True)
+class SupersedeResult:
+    superseded_keys: list[str]
+    skipped: list[SupersedeSkipped]
+
+
+class _Tracker(RetirementTracker):
+    """A retirement tracker over rows of other keys that also keeps the live rows a pin or
+    a lock held (`outranked` keeps those of higher standing)."""
+
+    def __init__(self, behind: Mapping[str, float]) -> None:
+        super().__init__(lock.refuses_cross_key_retirement, behind=behind)
+        self.held: set[str] = set()
+
+    def skip(self, row: MemoryRow) -> bool:
+        refused = super().skip(row)
+        if refused and row.status in LIVE_STATUSES and (row.pinned or lock.effective_mode(row)):
+            self.held.add(str(row.memory_id))
+        return refused
+
+
+def _may_retire(row: Mapping[str, Any], user_id: str, session_id: str) -> bool:
+    """A team row, or one of the caller's own: its user, in no session or the caller's."""
+    user, session = named(str(row["user_id"])), named(str(row["session_id"]))
+    team = user is None and session is None
+    return team or (user == named(user_id) and session in (None, named(session_id)))
+
+
+def named_keys(supersedes: Iterable[str], new_key: str) -> list[str]:
+    """The decision keys of `supersedes` other than `new_key`, stripped, each once, in
+    order: the keys a call reads and may retire."""
+    keys = dict.fromkeys(s.strip() for s in supersedes)
+    return [k for k in keys if k != new_key and is_decision_key(k)]
+
+
+async def supersede_keys(
+    input: DecisionRecordInput,
+    *,
+    new_key: str,
+    new_row: Mapping[str, Any],
+    follows: list[Follow],
+) -> SupersedeResult:
+    """Retire the live decision rows of `input.supersedes` the caller may retire behind
+    `new_row`, the row of the decision `new_key` this call wrote (as stored, so it ranks
+    with no read), and close the records of the keys left with no live row; each key not
+    superseded is answered with why. The retired pairs go to `follows`. A key whose rows
+    already left behind `new_row` (the same call, sent again after it failed) answers as
+    superseded, and its record closes too. A retirement no read confirmed raises
+    BackendUnavailableError before any record closes. A key outside the caller's read
+    scope answers as one that holds no live decision. A new row the namespace's review
+    rule stored as a proposal retires nothing: each decision key named other than its own
+    answers `not_permitted`."""
+    new_memory_id = str(new_row["memory_id"])
+    keys = list(dict.fromkeys(k.strip() for k in input.supersedes))
+    wanted = named_keys(keys, new_key)
+    # Served to no one until a person accepts it, so nothing may leave behind it: no key
+    # is read, so none is planned, retired or closed.
+    proposal = new_row.get("status") == PROPOSED_STATUS
+    unknown = _UNKNOWN.format(namespace=input.namespace)
+    rows = [] if proposal else await _decision_rows(input, wanted, new_memory_id)
+    done = {r["memory_key"] for r in rows if r["status"] == "superseded"}
+    live = [r for r in rows if r["status"] != "superseded"]
+    planned = [
+        {**key_supersession.victim(r, new_memory_id), "superseded_by_key": new_key}
+        for r in live
+        if _may_retire(r, input.user_id, input.session_id) and not r.get("pinned")
+    ]
+    retired, held, outranked = await _retire(input, planned, new_row, follows)
+    superseded: list[str] = []
+    skipped: list[SupersedeSkipped] = []
+    for key in keys:
+        at = [r for r in live if r["memory_key"] == key]
+        mine = [r for r in at if _may_retire(r, input.user_id, input.session_id)]
+        ids = {str(r["memory_id"]) for r in mine}
+        if key == new_key:
+            skipped.append(SupersedeSkipped(key=key, reason="same_key", message=_SAME))
+        elif proposal and key in wanted:
+            skipped.append(_not_permitted(key, _AWAITS_REVIEW))
+        elif any(r.get("pinned") for r in mine) or ids & held:
+            skipped.append(_not_permitted(key, _PINNED_OR_LOCKED))
+        elif ids & outranked:
+            skipped.append(_not_permitted(key, _OUTRANKED))
+        elif len(mine) < len(at):
+            skipped.append(_not_permitted(key, _OTHERS))
+        elif ids & retired or key in done:
+            superseded.append(key)
+        else:  # nothing live, or every row retired since the read
+            skipped.append(SupersedeSkipped(key=key, reason="unknown", message=unknown))
+    if superseded:
+        await tombstone_kind_records(
+            input.org,
+            input.namespace,
+            superseded,
+            schema=SCHEMA_NAME,
+            version=next_version(),
+            status="superseded",
+        )
+    return SupersedeResult(superseded, skipped)
+
+
+def _not_permitted(key: str, message: str) -> SupersedeSkipped:
+    return SupersedeSkipped(key=key, reason="not_permitted", message=message)
+
+
+async def _decision_rows(
+    input: DecisionRecordInput, keys: list[str], new_memory_id: str
+) -> list[dict[str, Any]]:
+    """The decision rows of `keys` inside the caller's read scope that are live or already
+    superseded behind `new_memory_id`; none when that scope does not resolve."""
+    if not keys:
+        return []
+    try:
+        scope = request_scope()
+    except (AuthInsufficientError, IdentityIncompleteError):
+        return []
+    rows = await key_supersession.live_rows(
+        input.org, input.namespace, keys, ch=get_client(), scope=scope, superseded_by=new_memory_id
+    )
+    return [r for r in rows if r["memory_type"] == "decision"]
+
+
+async def _retire(
+    input: DecisionRecordInput,
+    planned: list[dict[str, Any]],
+    new_row: Mapping[str, Any],
+    follows: list[Follow],
+) -> tuple[set[str], set[str], set[str]]:
+    """Retire `planned` behind `new_row` as same-key supersession does: the ids whose
+    retirement the re-read confirmed, those left live as pinned or locked, and those left
+    live as outranking their successor (both rows flagged for review). A retirement the
+    re-read could not confirm raises BackendUnavailableError once it is recorded: the
+    same call sent again finds the row behind the new one, or retires it again."""
+    if not planned:
+        return set(), set(), set()
+    org, ns, ch = input.org, input.namespace, get_client()
+    # Ranked as stored: a read back of the row this call wrote that missed would rank it
+    # lowest, below every row it names.
+    tracker = _Tracker(await row_standing.behind(org, ns, planned, ch=ch, known=[new_row]))
+    intent = await owe_retirements(
+        org=org, namespace=ns, victims=planned, reason=DECISION_SUPERSEDES, agent=input.agent
+    )
+    try:
+        # Read-your-writes: a lagging replica's row would be rebuilt over a revision.
+        await memory_repo.supersede_duplicates(
+            org,
+            planned,
+            namespace=ns,
+            ch=ch,
+            skip=tracker.skip,
+            strong=True,
+            on_written=tracker.written,
+            on_unconfirmed=tracker.unconfirmed,
+        )
+    finally:
+        # What reached loom.memory is recorded even when the embeddings mirror failed.
+        await settle_retirements(
+            org=org,
+            namespace=ns,
+            retired=tracker.retired(planned),
+            reason=DECISION_SUPERSEDES,
+            follows=follows,
+            agent=input.agent,
+            intent=intent,
+        )
+        await refuse_outranked(
+            org=org,
+            namespace=ns,
+            kept=kept_entries(tracker.outranked, planned),
+            path=DECISION_SUPERSEDES,
+        )
+    if tracker.unconfirmed_ids:
+        raise BackendUnavailableError(
+            "no read confirmed the retirement of " + ", ".join(sorted(tracker.unconfirmed_ids))
+        )
+    return tracker.ids, tracker.held, {str(r.memory_id) for r in tracker.outranked}

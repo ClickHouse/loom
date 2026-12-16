@@ -5,14 +5,16 @@
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 
-/** Why Loom retired a memory (`server/memory/app/auto_resolution.py`): on its own, or because
- *  a person kept a session memory in review that replaces it (`kept_in_review`). */
+/** Why Loom retired a memory (`server/memory/app/auto_resolution.py`): on its own, because
+ *  a person kept a session memory in review that replaces it (`kept_in_review`), or because
+ *  a decision.record named it in `supersedes` (`decision_supersedes`). */
 export type AutoResolveReason =
   | "conflict_resolver"
   | "same_key_newest_wins"
   | "newest_wins_contradiction"
   | "value_update"
-  | "kept_in_review";
+  | "kept_in_review"
+  | "decision_supersedes";
 
 /** One retired row of a `memory.auto_supersede` audit row: ids, keys and identity, no value. */
 export interface AutoResolvedRow {

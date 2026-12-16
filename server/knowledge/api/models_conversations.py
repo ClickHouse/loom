@@ -36,7 +36,8 @@ class ConversationCreateInput(BaseModel):
     thread_id: str
     # Display title shown in thread lists; empty = untitled.
     title: str = ""
-    # Free-form JSON stored on the thread row; `conversation.get` returns it.
+    # Free-form JSON stored on the thread row and returned by `conversation.get`; NaN, an
+    # infinity, a lone surrogate or a value deeper than 1024 levels is refused (422).
     metadata: dict[str, Any] = Field(default_factory=dict)
     run_id: str = "-"
     user_id: str = "-"
@@ -247,7 +248,8 @@ class ConversationUpdateInput(BaseModel):
     thread_id: str
     # Handler raises 400 if all three are absent (no-op signals a caller bug).
     title: str | None = None
-    # New metadata JSON, replacing the old object whole; None leaves it unchanged.
+    # New metadata JSON, replacing the old object whole and refused (422) as in
+    # `conversation.create`; None leaves it unchanged.
     metadata: dict[str, Any] | None = None
     # The thread's new run; None or "-" leaves it unchanged, "" detaches it from its run.
     run_id: str | None = None

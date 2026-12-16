@@ -676,6 +676,16 @@ classification cannot be read, access is denied.
 - `grants.pending_for_me` never lists a request on a restricted namespace with no admin to
   an org admin, and `namespace.join` refuses a request on a restricted namespace with no admin
   ([let people join](#let-people-join-a-namespace)).
+- A [bot](../operations/sso.md#bots-and-ci) can be registered with a role on a restricted
+  namespace. Its token then names the namespace, and reads or writes there only while the
+  token's own subject (`sa:<name>`, or `sa:<name>:<agent>` for an agent of a trust) holds a
+  live direct grant that reaches the op's role; on a restricted repository a member also
+  writes its own team rows with a viewer grant
+  ([restricted namespaces](../architecture/security.md#restricted-namespaces)). The bot
+  listing (`/v1/admin/bots.list`, `loom bot list`) shows a platform admin, and an operator
+  on the host, every registered role, this one included, and no grant: unlike the
+  memberships `admin.users` leaves out, a registration is the operator's configuration and
+  admits no bot there by itself.
 - `LOOM_RESTRICTED_SERVE=false` refuses every restricted read while ingest continues.
 
 > **Warning:** `loom mint-token` signs locally and is not checked against grants. Whoever

@@ -7104,7 +7104,20 @@ full stop covers it.
      the rows where they are. `tests/unit/test_ledger_row_unchecked_namespace.py` checks
      N's rows and buckets. The mixed-version gate does not check this rule.
 
-368. **History rules for a call addressed by a row's id** (no migration): N asks the
+368. **`decision.record` supersedes the decisions it names** (no migration): N retires
+     the rows of each key in `supersedes` through the same steps as same-key supersession
+     and closes a key's record `superseded` once no row of it stands. N-1 names
+     `supersedes` in `ignored_args` and supersedes nothing; `APPLIED_FIELDS` names the
+     field, so the Python SDK raises `NotAppliedError` on such an answer. N-1 reads a
+     superseded record and a row with the audit reason `decision_supersedes` as it reads
+     any other: the record as closed, the reason as stored. N's answers carry
+     `superseded_keys`, `supersedes_skipped`, `resting_documents` and
+     `resting_documents_total` on `decision.record`, the two resting fields on
+     `decision.outcome` and `memory.backlinks`; N-1's answers lack them, which a reader
+     takes as none. **Rollback** is safe: the rows and records N retired are ordinary
+     superseded rows and records. The mixed-version gate does not check this rule.
+
+369. **History rules for a call addressed by a row's id** (no migration): N asks the
      rules of the namespace that holds the row, or that a copy writes to, in the op's
      handler. For `code.why`, `code.catch_up` and `code.draft_targets` N asks, in the
      handler, the rules of the code namespace the call reads, which for a call that
