@@ -199,8 +199,8 @@ def _publication(monkeypatch: pytest.MonkeyPatch, published: Any) -> list[tuple]
 
     waits: list[tuple] = []
 
-    async def admit(org: str, namespaces: list[str], owed: int, *, stamps: bool) -> bool:
-        waits.append((org, namespaces, owed, stamps))
+    async def admit(org: str, namespaces: list[str], owed: int) -> bool:
+        waits.append((org, namespaces, owed))
         published()
         return True
 
@@ -221,7 +221,7 @@ async def test_a_lagging_history_is_read_again_once_published(
     found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE)
     assert found[DEP].state == "changed"
     assert [c.row.content_sha256 for n in found[DEP].notes for c in n.changes] == ["u3"]
-    assert waits == [("o", [NS], pg_memory.MEMORY_ROW, False)]
+    assert waits == [("o", [NS], pg_memory.MEMORY_ROW)]
     assert store.ladder_reads == 2 and degraded == []
 
 

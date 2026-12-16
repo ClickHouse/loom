@@ -199,7 +199,7 @@ async def _published(org: str, namespaces: list[str]) -> bool:
     from server.memory.store import pg_memory
 
     try:
-        await pg_validation.admit(org, namespaces, owed=pg_memory.MEMORY_ROW, stamps=False)
+        await pg_validation.admit(org, namespaces, owed=pg_memory.MEMORY_ROW)
     except Exception as e:  # noqa: BLE001 — an unpublished upstream answers unknown
         log.debug("upstream notes: writes not published: %s", type(e).__name__)
         return False
