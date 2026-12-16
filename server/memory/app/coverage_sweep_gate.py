@@ -10,7 +10,8 @@ a property of the namespace, so the switch lives on `loom.namespaces`:
 
 Resolved once per ingest (not per segment) and TTL-cached like the capture
 consent; fails OPEN to "inherit" — a lookup failure must not silently change
-what an ingest extracts.
+what an ingest extracts. Under the Postgres authority the switch is read from the
+registry's head, and a registry notice drops the entry it names.
 """
 
 from __future__ import annotations
@@ -19,7 +20,8 @@ import logging
 import time
 from typing import Any
 
-from server.core import pg_mirrors
+from server.core import pg, pg_registry
+from server.core.registry_snapshots import NamedEntries
 from server.core.ttl_cache import MISS, TtlCache
 from server.settings import settings
 
@@ -29,6 +31,7 @@ log = logging.getLogger(__name__)
 _cache: TtlCache[tuple[str, str], bool | None] = TtlCache(
     lambda: settings.memory_coverage_sweep_gate_ttl_s, name="memory.coverage_sweep", maxsize=5000
 )
+_entries = NamedEntries(_cache)
 
 
 def effective(
@@ -64,8 +67,9 @@ async def resolve(org: str, namespace: str) -> bool | None:
     if hit is not MISS:
         return hit
     started = time.monotonic()
+    heard = _entries.heard(org)
     override = await _load(org, namespace)
-    _cache.put(key, override, started=started)
+    _entries.put(key, override, heard, started=started)
     return override
 
 
@@ -73,7 +77,9 @@ async def _load(org: str, namespace: str) -> bool | None:
     try:
         from server.core.ch import get_client
 
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        if pg.enabled():
+            row = await pg_registry.row(org, namespace, ("coverage_sweep",))
+        else:
             row = await get_client().query_one(
                 """
                 SELECT coverage_sweep

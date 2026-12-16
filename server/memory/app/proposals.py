@@ -40,10 +40,11 @@ from typing import Any, Literal
 
 from fastapi import HTTPException
 
-from server.core import pg_mirrors
+from server.core import pg, pg_registry
 from server.core.ch import sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.hashing import hash_text, sha256_value
+from server.core.registry_snapshots import NamedEntries
 from server.core.repo_base import query_all_sliced
 from server.core.ttl_cache import TtlCache
 from server.identity.app.reviewers import NotAReviewer, Reviewer, reviewer_subjects, reviews_own
@@ -153,10 +154,11 @@ def _gate(decision: Decision, decider: Decider) -> None:
 
 
 # (org, namespace) -> (read's start, its policy); the reader checks the start against the
-# live TTL too.
+# live TTL too. Under the Postgres authority a registry notice drops the entry it names.
 _POLICY_CACHE: TtlCache[tuple[str, str], tuple[float, ProposalPolicy]] = TtlCache(
     lambda: settings.memory_proposals_policy_ttl_s, name="memory.proposal_policies", maxsize=50_000
 )
+_POLICIES = NamedEntries(_POLICY_CACHE)
 
 
 async def policy_for(
@@ -173,8 +175,11 @@ async def policy_for(
         from server.core.ch import get_client
 
         ch = get_client()
+    heard = _POLICIES.heard(org)
     try:
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        if pg.enabled():
+            row = await pg_registry.row(org, namespace, ("proposal_policy",))
+        else:
             row = await ch.query_one(
                 """
                 SELECT proposal_policy FROM loom.namespaces FINAL
@@ -187,7 +192,7 @@ async def policy_for(
         log.warning("proposals: policy read failed for %s/%s: %s", org, namespace, e)
         return ProposalPolicy()
     policy = parse_policy((row or {}).get("proposal_policy"))
-    _POLICY_CACHE.put(key, (now, policy), started=now)
+    _POLICIES.put(key, (now, policy), heard, started=now)
     return policy
 
 
