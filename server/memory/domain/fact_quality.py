@@ -26,8 +26,8 @@ A session's hint note (`hint:<session>`, the environment facts and pitfalls the
 distiller wrote for the next agent in the same place) is a note of several claims, not
 one: no class applies to it ("command 'pytest' was not found" is a pitfall there, a
 tool outcome in a fact), and no fact is tested as its restatement, nor it as a fact's.
-A pool keeps one hint (`search.evidence.keep_one_hint`): sessions that worked in one
-place write hints that restate each other in different words.
+A pool keeps one hint from the vector legs (`search.evidence.keep_one_hint`): sessions
+that worked in one place write hints that restate each other in different words.
 """
 
 from __future__ import annotations

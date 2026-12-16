@@ -191,7 +191,7 @@ def test_junk_facts_and_question_echo_chunks_leave():
 
 
 _HINT_ROW = {"tags": ["hint", "from_observation"], "source_trace": "observe.extract:hint"}
-_ENV_HINT = "Black repo: use /opt/venvs/3.10 Python\n- The default python has no pytest."
+_ENV_HINT = "Project checkout: use /opt/venvs/3.10 Python\n- The default python has no pytest."
 
 
 @pytest.mark.parametrize(
@@ -199,7 +199,7 @@ _ENV_HINT = "Black repo: use /opt/venvs/3.10 Python\n- The default python has no
     [
         "pytest notes\n- command 'pytest' was not found; run /opt/venvs/3.10/bin/pytest",
         "Test environment\n- 12 tests failed under 3.8; the 3.10 virtualenv passes them",
-        "Where things are\n- `is_generator` is defined in src/black/nodes.py:667",
+        "Where things are\n- `is_generator` is defined in src/pkg/nodes.py:667",
     ],
 )
 def test_a_hint_note_is_no_junk_class(value):
@@ -216,18 +216,18 @@ def test_a_hint_note_and_a_fact_never_restate_each_other(hint_first):
     assert kept == hits and dropped == {}
 
 
-_OTHER_HINT = "Black checkout notes\n- Run tests with the 3.10 pytest."
+_OTHER_HINT = "Checkout notes\n- Run tests with the 3.10 pytest."
 
 
-def _keep_one_hint(hits):
+def _keep_one_hint(hits, top_k=10):
     from server.memory.app.search.evidence import keep_one_hint
 
-    return keep_one_hint(hits, "n")
+    return keep_one_hint(hits, top_k)
 
 
-def test_the_hint_kept_is_the_closest_of_a_kind():
+def test_the_hint_kept_is_the_closest_inside_the_window():
     # An entity boost ranks the first above the second; the noise floor (0.64) after the
-    # cap reads similarity and would take it, leaving no hint.
+    # cut reads similarity and would take it, leaving no hint.
     boosted = _hit("hint:aa", _ENV_HINT, sim=0.60, rank=0.80)
     fact = _hit("user_coffee_type", "User's coffee type is espresso", sim=0.7, rank=0.75)
     closer = _hit("hint:bb", _OTHER_HINT, sim=0.68, rank=0.72)
@@ -238,21 +238,26 @@ def test_the_hint_kept_is_the_closest_of_a_kind():
     assert _keep_one_hint([boosted, fact]) == ([boosted, fact], 0)
 
 
-def test_the_hint_kept_is_the_one_the_window_serves():
-    pooled = _hit("hint:aa", _ENV_HINT, sim=0.66)
-    # The anchor pool's rows rank below every pooled row: the tail, outside a full window.
-    anchor = _hit("hint:bb", _OTHER_HINT, source="anchor", sim=0.70)
-    chunk = _hit("chunk:1", "hint:cc", source="chunk", sim=0.9)  # no stored row
-    assert _keep_one_hint([pooled, anchor, chunk]) == ([pooled, chunk], 1)
-    assert _keep_one_hint([anchor, chunk]) == ([anchor, chunk], 0)
-    # A row naming the query's identifier is pinned first and never floored.
-    named = _hit("hint:dd", _OTHER_HINT, sim=0.40)
+def test_the_hint_kept_is_one_the_window_serves():
+    # A reranker put the less similar hint in the window and the closer one past it.
+    reranked_in = _hit("hint:aa", _ENV_HINT, sim=0.62, rank=0.9)
+    fact = _hit("user_coffee_type", "User's coffee type is espresso", sim=0.7, rank=0.8)
+    past_window = _hit("hint:bb", _OTHER_HINT, sim=0.70, rank=0.3)
+    assert _keep_one_hint([reranked_in, fact, past_window], top_k=2) == ([reranked_in, fact], 1)
+    # Inside the window, a row the floor does not judge (the query's identifier) first.
+    named = _hit("hint:dd", _OTHER_HINT, sim=0.40, rank=0.85)
     named.score_components = {"identifier_match": 1.0}
-    assert _keep_one_hint([pooled, named]) == ([named], 1)
-    # loom_search holds a row of another namespace to a higher floor.
-    foreign = _hit("hint:ee", _OTHER_HINT, sim=0.70)
-    foreign.namespace = "other"
-    assert _keep_one_hint([foreign, pooled]) == ([pooled], 1)
+    assert _keep_one_hint([reranked_in, named, fact], top_k=3) == ([named, fact], 1)
+
+
+def test_an_anchor_pool_hint_is_never_capped():
+    # The anchor pool's hints passed on main; the cap keeps one of the vector legs' alone.
+    pooled = _hit("hint:aa", _ENV_HINT, sim=0.66)
+    anchor = _hit("hint:bb", _OTHER_HINT, source="anchor", sim=0.70)
+    other_anchor = _hit("hint:cc", _OTHER_HINT, source="anchor", sim=0.5)
+    chunk = _hit("chunk:1", "hint:dd", source="chunk", sim=0.9)  # no stored row
+    hits = [pooled, anchor, other_anchor, chunk]
+    assert _keep_one_hint(hits) == (hits, 0)
 
 
 def test_an_anchor_pool_hint_is_no_restated_evidence():

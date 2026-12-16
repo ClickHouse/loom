@@ -111,7 +111,7 @@ async def _maybe_iterative_retry(ctx: SearchContext) -> None:
                 from server.memory.app.search.evidence import keep_one_hint
 
                 # each pass kept its own hint
-                final_hits, extra_hints = keep_one_hint(final_hits, input.namespace)
+                final_hits, extra_hints = keep_one_hint(final_hits, int(input.top_k))
                 if extra_hints:
                     dropped = ctx.actual_work.setdefault("quality_dropped", {})
                     dropped["hint"] = dropped.get("hint", 0) + extra_hints
