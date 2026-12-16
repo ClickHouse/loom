@@ -1795,13 +1795,13 @@ lock a digest's checking transaction shares. A write's own ClickHouse copies of 
 after its publish (a delete's or expiry's vector retirement, a fence, a lift, a status or
 expiry mirror) and the embedding worker's fills are content sends, which the step waits for
 as well (below). What else is derived from a write (the graph projection, conflict judging,
-the other background workers) is a write like any other: one racing an erasure of its
-scope is the race it is under the ClickHouse authority, and the erasure's ClickHouse steps
-and residue census cover what lands before the census. A delivery another holder took over
-and finished is kept settled until that bound has passed after both its lease and its `fenced_until`,
-since the publisher it replaced may still be sending, so the erasure waits for it too;
-a parked delivery is waited for by its `fenced_until`, the last moment a holder that no
-longer holds it may send (the lease of its last holder when a claim parks it, or the
+the other background workers) is a write like any other: one racing an erasure of its scope
+is the race it is under the ClickHouse authority, and the erasure's ClickHouse steps and
+residue census cover what lands before the census. A delivery another holder took over and
+finished is kept settled until that bound has passed after both its lease and its
+`fenced_until`, since the publisher it replaced may still be sending, so the erasure waits
+for it too; a parked delivery is waited for by its `fenced_until`, the last moment a holder
+that no longer holds it may send (the lease of its last holder when a claim parks it, or the
 time of a failed publish). The ClickHouse steps run after that wait, which is part of
 `erasure.request`'s answer when it runs the saga: about 80 s past the latest such lease
 with the default settings. The step also reads, once and before its pages, the [content
