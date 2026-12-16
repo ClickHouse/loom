@@ -391,6 +391,11 @@ def _send_fence(check: Callable[[], None] | None) -> Iterator[None]:
         yield
 
 
+class SweepDeferred(Exception):
+    """A dead-document predicate could not judge this document now (its read budget is
+    spent): the sweep stops at the key before it so the next pass resumes there."""
+
+
 @dataclass(frozen=True)
 class Change[T]:
     """What a decision hands back: the new body (None writes nothing; a body equal to the one
@@ -508,7 +513,9 @@ async def sweep_dead(
     index, last key examined) across calls: a page
     of live documents does not restart the next pass at the first key, and an exhausted
     prefix moves the sweep to the next registered prefix, wrapping around. A document whose
-    predicate or delete raises is skipped and the cursor moves past it."""
+    predicate or delete raises is skipped and the cursor moves past it. A predicate that
+    defers (`SweepDeferred`) stops the page at the key before it, so the next sweep resumes
+    at the first key the budget prevented checking."""
     global _sweep_cursor, _sweep_registry
     if _DEAD is not _sweep_registry:
         _sweep_registry = _DEAD
@@ -544,6 +551,7 @@ async def sweep_dead(
                 _sweep_cursor = (i, last)
                 return deleted
             seen += 1
+            before = last
             last = doc.key
             try:
                 if not await asyncio.wait_for(is_dead(doc), timeout=left):
@@ -554,6 +562,11 @@ async def sweep_dead(
                     return deleted
                 if await asyncio.wait_for(state.delete_if(doc.key, doc.rev, doc.gen), timeout=left):
                     deleted += 1
+            except SweepDeferred:
+                # The predicate spent its budget before judging this key: leave the cursor
+                # at the key before it so the next sweep resumes at this first unchecked key.
+                _sweep_cursor = (i, before)
+                return deleted
             except Exception:  # noqa: BLE001 — one bad document must not starve later keys
                 continue
         if len(docs) < remaining:
@@ -570,6 +583,7 @@ __all__ = [
     "ControlStore",
     "Done",
     "KeeperControlState",
+    "SweepDeferred",
     "Versioned",
     "control_state",
     "dead_prefixes",

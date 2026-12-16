@@ -395,7 +395,9 @@ async def _is_dead(doc: cs.Versioned) -> bool:
         return False
     now = time.monotonic()
     if not _head_query_allowed(now):
-        return False
+        # The head-read budget for this window is spent: this key was not judged. Defer so
+        # the sweep resumes at it next time instead of advancing past it as live.
+        raise cs.SweepDeferred(f"{ns}: head read budget spent")
     from server.code.store.index import CodeRepo
 
     if await CodeRepo().get_state(org, ns, "git_head"):

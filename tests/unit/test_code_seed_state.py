@@ -235,6 +235,44 @@ async def test_the_sweep_caches_live_heads_and_bounds_head_reads(
     assert 0 < len(fresh) <= seed_state._HEAD_QUERY_BUDGET
 
 
+async def test_the_sweep_resumes_at_the_key_the_head_budget_deferred(
+    seed_control: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first 32 done documents consume the head-read budget; the 33rd missing its head
+    is deferred, not passed as live, and the next sweep after the cache expires resumes
+    at it and takes it."""
+    import time
+
+    from server.core.control_state import sweep_dead
+
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(time, "monotonic", lambda: clock["now"])
+    heads: dict[str, str] = {}
+
+    class _Repo:
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            return heads.get(ns, "")
+
+    monkeypatch.setattr("server.code.store.index.CodeRepo", _Repo)
+    old = int(time.time()) - 2 * 3600
+    for i in range(32):
+        ns = f"code-{i:02d}"
+        seed_control.seed(ORG, ns, phase="done", chunk_id_seed="b", at=old)
+        heads[ns] = "a" * 40
+    seed_control.seed(ORG, "code-33", phase="done", chunk_id_seed="b", at=old)
+    seed_state.reset()
+    cs._sweep_cursor = (0, None)
+    cs._sweep_registry = cs._DEAD
+
+    assert await sweep_dead() == 0
+    assert seed_control.doc(ORG, "code-33"), "the unchecked key was not passed as live"
+
+    clock["now"] += 601.0
+    assert await sweep_dead() == 1
+    assert seed_control.doc(ORG, "code-33") == {}
+    seed_state.reset()
+
+
 async def test_offer_does_not_move_a_running_build_back_to_choose(seed_control: Any) -> None:
     await seed_state.offer(ORG, "code-feat", ["code-main"])
     await seed_state.advance(
