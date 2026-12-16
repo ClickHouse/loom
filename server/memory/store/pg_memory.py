@@ -4682,20 +4682,19 @@ _SLIM_REVISION = (
     f"({_REVISION_SOURCE} - '{{{','.join(TYPED_HEAD_FIELDS)}}}'::text[]) "
     f"|| jsonb_build_object('tags', coalesce({_REVISION_SOURCE}->'tags', '[]'::jsonb))"
 )
-# Each delivery an older build wrote (`committed_at` NULL) pointed at a journal copy of its
-# revision, written now. A revision whose payload was cleared copies its key's head when
-# the head is that revision; one cleared and since superseded has nothing to send, and its
-# delivery points at no row, so its claim parks it (`PAYLOAD_CLEARED`). Up to $4 of them
-# after ($1, $2, $3) in key order are locked first, by a statement of their own: a redaction
-# holding one is waited out, so the copy, read by a later statement on a snapshot taken
-# after that wait, holds the scrubbed text; and a second process booting at once waits, then
-# finds them pointed.
+# Up to $4 deliveries an older build wrote (`committed_at` NULL), after ($1, $2, $3) in key
+# order, locked by a statement of their own: a redaction holding one is waited out, so the
+# copy, read by a later statement on a snapshot taken after that wait, holds the scrubbed
+# text; and a second process booting at once waits, then finds them pointed.
 _LOCK_OLD_DELIVERIES = """
 SELECT d.org, d.namespace, d.seq FROM loom.memory_deliveries d
 WHERE d.committed_at IS NULL AND (d.org, d.namespace, d.seq) > ($1, $2, $3)
 ORDER BY d.org, d.namespace, d.seq LIMIT $4 FOR UPDATE OF d
 """
-# Then those deliveries ($1, $2, $3: their keys), pointed at their copies.
+# Then those deliveries ($1, $2, $3: their keys), each pointed at a journal copy of its
+# revision, written now. A revision whose payload was cleared copies its key's head when the
+# head is that revision; one cleared and since superseded has nothing to send, and its
+# delivery points at no row, so its claim parks it (`PAYLOAD_CLEARED`).
 _POINT_AT_JOURNAL = f"""
 WITH due AS (
     SELECT * FROM unnest($1::text[], $2::text[], $3::bigint[]) AS due(org, namespace, seq)

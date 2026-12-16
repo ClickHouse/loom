@@ -28,9 +28,9 @@ def lock_markers_sql(where_r: str) -> str:
     `where_r` (aliased `r.`) selects, after the deliveries' lock and before the journal's
     delete (`delete_followers_sql`) or a redaction's scrub (`pg_memory.redact`). A drop
     copies a marked revision that has no delivery left under a share lock on its markers
-    (`pg_journal._lock_marked`), so the copy either commits before the delete or the scrub
-    reads the journal, which then reaches it too, or waits for that commit and copies what
-    it left."""
+    (`pg_journal._lock_marked`). A copy that commits first is found by the delete or the
+    scrub, which reads the journal after this lock. A copy that starts later waits for that
+    commit and copies what it left."""
     return (
         "SELECT 1 FROM loom.memory_unconfirmed u WHERE (u.org, u.namespace, u.seq) IN ("
         f"SELECT r.org, r.namespace, r.seq FROM loom.memory_journal r WHERE {where_r}) "
