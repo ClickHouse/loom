@@ -109,13 +109,13 @@ REJECTION_COLS: Final = (
 )
 _JOB_SELECT: Final = ", ".join(JOB_COLS)
 _SELECT: Final = ", ".join(COLS)
-# Not a setting: the newest suggestions one key read answers for each key.
+# not a setting: the newest suggestions one key read answers for each key.
 _PER_KEY: Final = 20
-# Not a setting: the most suggestions one key read answers.
+# not a setting: the most suggestions one key read answers.
 _KEYS_READ_CAP: Final = 2000
-# Not a setting: the most suggestions one read of rows' suggestions answers.
+# not a setting: the most suggestions one read of rows' suggestions answers.
 _ROWS_READ_CAP: Final = 10_000
-# Not a setting: the pending kind suggestions a pass shows the model beside its candidates.
+# not a setting: the pending kind suggestions a pass shows the model beside its candidates.
 _PENDING_KINDS: Final = 10
 
 

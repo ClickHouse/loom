@@ -53,7 +53,10 @@ TRANSIENT_TABLES = {
     "run_state": "a run's live state, rewritten on every report; the run row keeps its record",
     "run_intents": "advisory intents of active runs, expire 30 days after last seen",
     "memory_suggestion_jobs": "the suggestion pass's queue of captures (ids only)",
-    "memory_suggestions": "advisory suggestions a person accepts or rejects; a rejection stays",
+    "memory_suggestions": (
+        "advisory suggestions; every state ages out by retain_until, and a refusal stays in"
+        " memory_suggestion_rejections"
+    ),
 }
 
 # Objects that are gone and must not come back.

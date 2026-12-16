@@ -1253,10 +1253,8 @@ async def delete_raw_evidence_by_session(
     return total
 
 
-# Link and kind suggestions hold a model's reason and quote about two rows and a decider's
-# note. The jobs and the rejections name the people of every version alike (a job's
-# versions keep its principals, and a rejection is written once), so a predicate reaches
-# every version; a suggestion's versions do not (`_delete_suggestion_versions`).
+# Link and kind suggestions: jobs and rejections go by predicate, suggestions by fingerprint
+# (`_delete_suggestion_versions`).
 async def delete_link_suggestions_by_user(
     org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:

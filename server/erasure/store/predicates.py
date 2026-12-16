@@ -314,9 +314,8 @@ SUGGESTION_PERSON = "(user_id = {uid:String} OR target_user_id = {uid:String})"
 # a team row (a plugin capture names no user) no other column names them.
 SUGGESTION_ACTOR = f"({names_user('decided_by')} OR arrayExists(o -> {names_user('o')}, owners))"
 SUGGESTION_ERASED = f"({SUGGESTION_PERSON} OR {SUGGESTION_ACTOR})"
-# The suggestions a step read and deletes whole, each by its namespace and fingerprint: a
-# version names only the people and session of its own write, and a mutation takes no
-# subquery.
+# Every version of the suggestions a step read, by namespace and fingerprint: a mutation
+# takes no subquery.
 SUGGESTION_FPS = "(namespace, fingerprint) IN {pairs:Array(Tuple(String, FixedString(64)))}"
 # A suggestion job of the user's capture: filed under their user id, or replaying their
 # principal (`owner`, `enqueued_by`).

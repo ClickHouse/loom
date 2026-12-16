@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.memory.domain import link_suggestions as domain
@@ -70,13 +71,19 @@ async def test_a_new_version_replaces_the_old() -> None:
         pending, state="rejected", now=later, decided_by="human:ana", decided_at=later
     )
     await store.put_suggestions([rejected])
-    await store.put_rejections([store.rejection_row(pending, now=later)])
+    refusal = store.rejection_row(pending, now=later)
+    await store.put_rejections([refusal])
     [row] = (await store.by_fingerprints(org, "team", [pending["fingerprint"]])).values()
     assert (row["state"], row["reason"], row["quote"]) == ("rejected", "", "")
     assert (row["decided_by"], row["decided_at"]) == ("human:ana", later)
     assert row["first_seen_at"] == pending["first_seen_at"]
     assert row["retain_until"] == later + domain.DECIDED_KEEP
     assert await store.rejected(org, "team", [pending["fingerprint"]]) == {pending["fingerprint"]}
+    [kept] = await get_client().query_all(
+        "SELECT * FROM loom.memory_suggestion_rejections WHERE org = {org:String}",
+        params={"org": org},
+    )
+    assert kept | {"fingerprint": hash_text(kept["fingerprint"])} == refusal
     assert await store.pending_count(org, "team", now=NOW) == 0
 
 

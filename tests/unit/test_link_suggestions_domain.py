@@ -6,6 +6,7 @@ forward."""
 from __future__ import annotations
 
 import hashlib
+import json
 from datetime import datetime, timedelta
 from typing import Any, get_args
 
@@ -18,16 +19,25 @@ EXPIRES = NOW + ls.EXPIRY
 STATES = get_args(ls.SuggestionState)
 
 
+def _sha256_json(parts: list[str]) -> str:
+    return hashlib.sha256(
+        json.dumps(parts, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
 def test_fingerprint_link_is_the_hld_hash() -> None:
     fp = ls.fingerprint_link("o", "n", "hyp:a", "supports", "dec:b")
-    assert fp == hashlib.sha256(b"o|n|link|hyp:a|supports|dec:b").hexdigest()
+    assert fp == _sha256_json(["o", "n", "link", "hyp:a", "supports", "dec:b"])
     assert fp != ls.fingerprint_link("o", "n", "dec:b", "supports", "hyp:a")
     assert fp != ls.fingerprint_link("o", "m", "hyp:a", "supports", "dec:b")
+    # A key may hold the characters that would separate the parts of a joined string.
+    joined = ls.fingerprint_link("o", "n", "a|depends_on|b", "supports", "c")
+    assert joined != ls.fingerprint_link("o", "n", "a", "depends_on", "b|supports|c")
 
 
 def test_fingerprint_kind_is_the_hld_hash() -> None:
     fp = ls.fingerprint_kind("o", "n", "ledger_rows", "hypothesis")
-    assert fp == hashlib.sha256(b"o|n|kind|ledger_rows|hypothesis").hexdigest()
+    assert fp == _sha256_json(["o", "n", "kind", "ledger_rows", "hypothesis"])
     assert fp != ls.fingerprint_kind("o", "n", "ledger_rows", "experiment")
 
 

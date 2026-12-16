@@ -278,9 +278,7 @@ _CENSUS: tuple[Substrate, ...] = (
         session_step="raw_evidence.delete",
     ),
     # Suggestions hold a model's reason and quote about two rows and a decider's note: erased
-    # with either end's writer, the decider and the capture writers. The suggestions' census
-    # counts every version that matches; the step deletes every version of each suggestion
-    # with one, so it reads 0 after it.
+    # with either end's writer, the decider and the capture writers.
     Substrate(
         "loom.memory_suggestion_jobs",
         JOB_PERSON,

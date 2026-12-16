@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final, Literal
 
-from server.core.hashing import sha256_text
+from server.core.hashing import sha256_text, sha256_value
 from server.memory.domain import prompt_fence
 from server.memory.domain.decision_extract import MIN_SPAN_CHARS, document_span
 from server.memory.domain.decision_statement import collapse_ws
@@ -78,13 +78,14 @@ _REVIEWED: Final = (
 
 def fingerprint_link(org: str, namespace: str, from_key: str, relation: str, to_key: str) -> str:
     """The identity of a link suggestion in its namespace: neither owner nor text, so a
-    rejection holds for the pair whoever captured it."""
-    return sha256_text(f"{org}|{namespace}|link|{from_key}|{relation}|{to_key}")
+    rejection holds for the pair whoever captured it. A JSON array, since a key may hold
+    any separator."""
+    return sha256_value([org, namespace, "link", from_key, relation, to_key])
 
 
 def fingerprint_kind(org: str, namespace: str, memory_key: str, kind: str) -> str:
     """The identity of a kind suggestion in its namespace (`fingerprint_link`)."""
-    return sha256_text(f"{org}|{namespace}|kind|{memory_key}|{kind}")
+    return sha256_value([org, namespace, "kind", memory_key, kind])
 
 
 def wire_id(fingerprint: str) -> str:
