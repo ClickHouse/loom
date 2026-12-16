@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.knowledge.app import document_state
+from server.knowledge.app import copy_freshness, document_state
 from server.knowledge.domain import source_fields
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.sources import json_object
@@ -70,9 +70,9 @@ def _facts(uri: str, head: dict[str, Any], turn: dict[str, Any] | None) -> ItemF
 
 async def item_facts(org: str, namespace: str, uris: Sequence[str]) -> dict[str, ItemFacts]:
     """The facts of each live document among `uris` (at most 1,000 a call); a uri with no
-    live head is absent. Two statements side by side: the newest turn maps' headers and
-    the heads' labels."""
-    wanted = sorted(set(uris))
+    live head, or a copy the namespace's reads withhold, is absent. Two statements side by
+    side: the newest turn maps' headers and the heads' labels."""
+    wanted = await copy_freshness.served(org, namespace, sorted(set(uris)))
     if not wanted:
         return {}
     turns, heads = await asyncio.gather(

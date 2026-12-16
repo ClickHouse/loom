@@ -217,6 +217,29 @@ def test_the_table_has_no_ttl() -> None:
     assert schema_ddl.ttl("document_removals") is None
 
 
+def test_a_new_record_and_a_rewrite_carry_every_column_but_the_version() -> None:
+    """FINAL serves a key's newest row whole: a column a row leaves out lands its DEFAULT
+    over the stored value. `insert` adds the version."""
+    from server.knowledge.app.document_removals import _new_row
+
+    schema = set(schema_ddl.column_names("document_removals", materialized=False))
+    row = _new_row(
+        ORG,
+        NS,
+        "doc://a",
+        removal_id="r",
+        kind="privacy",
+        cause="retention",
+        state="removed",
+        head=None,
+        source_name="",
+        hold_ids=(),
+        pass_id="p",
+        actor="system:test",
+    )
+    assert set(row) == set(store._STORED) == schema - {"version"}
+
+
 def _within_a_field(ch: RecordingCH) -> None:
     from clickhouse_connect.driver.binding import format_bind_value
 

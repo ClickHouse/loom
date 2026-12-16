@@ -32,6 +32,7 @@ SESSION_ERASURE_MIGRATION = 205
 # under legal hold from this build on, so an erasure whose scope holds a held document,
 # and the placement of a hold, wait until every live replica runs it (rolling-upgrade
 # rule 327). tests/unit/test_hold_waits_migration.py ties it to the file.
+# not a setting: a migration's number
 HOLD_WAITS_MIGRATION = 253
 
 # The tables a session saga empties, and the column each keys the session by. The census

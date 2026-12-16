@@ -86,6 +86,7 @@ server/code/app/index/scip_delta.py::_declaration_line_test::2                  
 server/code/app/index/scip_delta.py::_gone_at::1                                       logged_only_nonanswer  # the SCIP apply's stale marks, a worker pass: a failed read keeps every mark
 server/code/app/index/scip_delta.py::_indexable_prefixes::1                            logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
 server/code/app/index/scip_delta.py::_path_refusal::1                                  logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
+server/code/app/index/shards.py::_keep_presence::1                                     logged_only_nonanswer  # a workers pod's presence loop: a failed take or release is logged and tried again at the next check
 server/code/app/index/tier_lags.py::publish::1                                         write  # the tier_lags row a gauge reads; the ingest pass it follows is whole
 server/code/app/index/tier_health.py::forget::1                                        write  # dropping a tier-health record of a tier the entry no longer runs
 server/code/app/index/tier_health.py::note_unavailable::1                              write  # a tier-health record write; the pass it describes is whole
@@ -134,6 +135,7 @@ server/code/app/watches.py::notify_once::1                                      
 server/core/vectors/index/build.py::_count_build::1                                    telemetry  # the restart counter; a failed count never fails a build
 server/core/vectors/index/build.py::run_once::1                                        logged_only_nonanswer  # the index build worker's pass; one namespace's failure is counted and its index gets no stamp
 server/core/vectors/index/state.py::_state::1                                          write  # the index state a write reads: unreadable means no index row is written; the chunk write answers whole
+server/core/vectors/index/state.py::request_purge_within::1                            write  # a delete's purge window: an unread state writes a `purge` row instead, which the next audit answers
 server/core/vectors/index/state.py::verified_states::1                                 noted_by_caller  # the state a search reads before it trusts an index: unreadable means the scan answers in full, and `vector_index_read.record` names the namespace `unverified`
 server/knowledge/app/anchor_lag.py::refresh::1                                         telemetry  # the anchor lag gauges and the health problem keep their last reading until the next refresh
 server/knowledge/app/anchor_pass.py::follow_all.one::timeout::1                        logged_only_nonanswer  # the anchor worker's pass budget: the repository resumes from its cursors next pass
@@ -179,16 +181,25 @@ server/knowledge/app/move.py::handle_knowledge_move.one::1                      
 server/knowledge/app/pg_delivery.py::_focus_anchors::1                                 write  # the anchor focus after a delivery; the reconcile's own paging reaches the documents later
 server/knowledge/app/pg_delivery.py::publish_due::1                                    logged_only_nonanswer  # the delivery worker's and restore CLI's pass; the delivery is retried
 server/knowledge/app/restore.py::_erasure_found::1                                     write  # the undo after a failed restore; the row goes back retired and the failure answers
+server/knowledge/app/slack_release.py::_heads_checked::1                               logged_only_nonanswer  # the release leg's Slack evaluator: unread heads keep the would-be cancels deferred, asked again next pass
+server/knowledge/app/slack_release.py::channel_change::1                               logged_only_nonanswer  # the release leg's Slack evaluator: an unread sync state keeps the records deferred, asked again next pass
 server/knowledge/app/slack_sources.py::_title::1                                       noted_by_caller  # _attested_title refuses an attested add or update without the title; a read answers notice '', which the wire field says means it could not be built
 server/knowledge/app/source_access.py::ReadPlan.check::1                               fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_access.py::_eligible_sources::1                            fail_closed  # an unverifiable crawl authority admits no mirror leg, as a refused one
 server/knowledge/app/source_access.py::_eligible_sources::2                            fail_closed  # an unverifiable connection admits no private leg, as a refused one
 server/knowledge/app/source_access.py::_reader_own_subject::1                          fail_closed  # a reader without standing owns no worker source, so no copy is admitted
 server/knowledge/app/source_access.py::_worker_copy_eligible::1                        fail_closed  # unverifiable worker authority admits no copy, as a refused one
+server/knowledge/app/source_controls.py::_after_controls_change::1                     write  # the governance row's counts after knowledge.source.set_retention, whose answer carries none; the next governance pass writes them
 server/knowledge/app/source_corpus.py::load::1                                         fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_documents.py::chunks::1                                    fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_documents.py::get::1                                       fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_documents.py::refresh::1                                   fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
+server/knowledge/app/source_gate.py::_known_items::1                                   cache_fallback  # the sync turn's kept-items list: unread, each item is fetched and judged again
+server/knowledge/app/source_gate.py::flush::1                                          write  # the sync turn's new kept-items rows: a lost row costs one more fetch
+server/knowledge/app/source_governance.py::_govern_namespace::1                        logged_only_nonanswer  # the governance worker's pass; one source's failure is noted on the pass
+server/knowledge/app/source_governance.py::retention_verdicts::1                       logged_only_nonanswer  # the release leg's retention evaluator: unread heads keep the records deferred for the next pass
+server/knowledge/app/source_governance.py::run_once::1                                 logged_only_nonanswer  # the governance worker's pass; one namespace's failure is noted on the pass
+server/knowledge/app/source_governance.py::run_once::2                                 logged_only_nonanswer  # the governance worker's pass; one orphan row's failure is noted on the pass and the row settled at a later one
 server/knowledge/app/source_listing.py::_Selection.flush::1                            fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_listing.py::_Selection.stage::1                            fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_listing.py::_Selection.take::1                             fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
@@ -225,6 +236,15 @@ server/knowledge/app/source_sync_notion.py::_write::1                           
 server/knowledge/app/source_sync_notion.py::turn::timeout::1                           logged_only_nonanswer  # the sync worker's Notion turn; recorded as credential_invalid
 server/knowledge/app/source_sync_recording.py::_fetch_and_write::1                     logged_only_nonanswer  # the sync worker's transcript fetch; it waits for a later pass
 server/knowledge/app/source_sync_recording.py::_fetch_and_write::2                     logged_only_nonanswer  # the sync worker's transcript write; it waits for a later pass
+server/knowledge/app/source_sync_slack.py::_legs::1                                    logged_only_nonanswer  # the sync worker's Slack turn; recorded as the turn's failure, and its state is written
+server/knowledge/app/source_sync_slack.py::_legs::2                                    logged_only_nonanswer  # the sync worker's Slack turn; the next walk finds the removals again, and the turn's state is written
+server/knowledge/app/source_sync_slack.py::_live::1                                    logged_only_nonanswer  # the sync worker's Slack turn; unread heads hand the stopped channel's documents to removal next turn
+server/knowledge/app/source_sync_slack.py::_owed_stopped::1                            logged_only_nonanswer  # the sync worker's Slack turn; an unread owed list keeps the channel's removal pending
+server/knowledge/app/source_sync_slack.py::_purge_below::1                             logged_only_nonanswer  # the sync worker's purge of older versions; the queue stays for a later turn
+server/knowledge/app/source_sync_slack.py::_purge_whole::1                             logged_only_nonanswer  # the sync worker's purge of moved days; the queue stays for a later turn
+server/knowledge/app/source_sync_slack.py::_queue_purge::1                             logged_only_nonanswer  # the sync worker's Slack rewrite: the write stands, its older versions are not queued for purge
+server/knowledge/app/source_sync_slack.py::_stored_ts::1                               logged_only_nonanswer  # the sync worker's Slack turn; an unread turn map decides nothing, the day is asked again at its next listing
+server/knowledge/app/source_sync_slack.py::_write::1                                   logged_only_nonanswer  # the sync worker's thread or channel-day write; it waits for a later pass
 server/knowledge/app/source_titles.py::collect::1                                      fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_worker_turns.py::_record::1                                write  # the source's record of a put a required suite holds; the put answers its refusal or its status either way
 server/knowledge/app/source_worker_turns.py::_release::1                               write  # release of a turn lease after the commit's write or a lost claim; a failed one expires by its TTL
@@ -234,6 +254,7 @@ server/knowledge/app/sources.py::_Caller.owner::1                               
 server/knowledge/app/sources.py::_WorkerViewer._role::1                                fail_closed  # an unverifiable grant shows no worker binding, owner or listing state, as for a reader without the role
 server/knowledge/app/sources.py::_source_access::1                                     fail_closed  # unverifiable crawl selectors stay private, as for a non-operator
 server/knowledge/app/sources.py::_source_access::2                                     fail_closed  # unverifiable personal-source details stay private, as for another owner
+server/knowledge/app/sources.py::handle_knowledge_source_remove::1                     write  # cancelling a removed source's retention candidates after the removal is committed; governance's orphan settle cancels what is left
 server/knowledge/app/sources_queue.py::queued::timeout::1                              write  # the wait for a namespace's sources lease ran out: sources_lease refuses the write as OVERLOADED, nothing smaller is served
 server/knowledge/app/vector_index_read.py::page::1                                     noted_by_caller  # a failed read of a vector index: the scan answers in full, and `vector_index_read.record` names the namespace `failed`
 server/knowledge/app/vector_search_option.py::_read::1                                 noted_by_caller  # a fact that decides whether `hnsw` may be set: unreadable refuses it, and the status answers the sentence that names the unread fact as `refusal`
@@ -309,7 +330,7 @@ server/memory/app/code_link_lag.py::refresh::1                                  
 server/memory/app/code_link_policy.py::_revise::1                                      logged_only_nonanswer
 server/memory/app/code_link_policy.py::apply_policies::2                               logged_only_nonanswer
 server/memory/app/code_link_recheck.py::recheck_all::1                                 logged_only_nonanswer
-server/memory/app/code_links.py::_link_repository::1                                   logged_only_nonanswer
+server/memory/app/code_links.py::_build::1                                             logged_only_nonanswer  # the code-link worker's pass: one repository's failure is counted, and its memories wait behind the marker
 server/memory/app/code_links.py::sweep_unlinkable::1                                   logged_only_nonanswer
 server/memory/app/code_renames.py::revise::1                                           logged_only_nonanswer
 server/memory/app/conflict_resolver.py::_act_on_verdicts::2                            logged_only_nonanswer
@@ -355,14 +376,23 @@ server/memory/app/decision.py::_link_causes::1                                  
 server/memory/app/decision.py::_link_depends_on::1                                     noted_by_caller  # returns each failed key with its error: handle_decision_record raises DependsOnNotLinkedError naming them in depends_on_failed
 server/memory/app/decision.py::_write_decision::1                                      write
 server/memory/app/decision.py::handle_decision_outcome::1                              write
+server/memory/app/decision_cascade.py::_fingerprints::1                                logged_only_nonanswer  # the lineage worker's pass: an unread fingerprint sweeps every namespace of the org
 server/memory/app/decision_cascade.py::_namespaces::1                                  logged_only_nonanswer  # the lineage worker's discovery: the namespaces found before stand
+server/memory/app/decision_cascade.py::_review_leg::1                                  logged_only_nonanswer  # the lineage worker's review leg: unread review orgs leave the ring's orgs alone, noted on the pass
+server/memory/app/decision_cascade.py::_review_leg::2                                  logged_only_nonanswer  # the lineage worker's review leg: one org's failure is noted on the pass and the next org goes on
 server/memory/app/decision_cascade.py::sweep_namespace::1                              logged_only_nonanswer  # the lineage worker's pass: the namespace is retried at the next
+server/memory/app/decision_cascade_acts.py::act::1                                     logged_only_nonanswer  # the lineage worker's cascade: one key's failure is noted on the pass and the key left for the next
+server/memory/app/decision_cascade_acts.py::act_deletes::1                             logged_only_nonanswer  # the lineage worker's purge: the keys keep their mark, the failure is noted on the pass and they are purged later
+server/memory/app/decision_cascade_acts.py::retire_for_privacy::1                      logged_only_nonanswer  # the lineage worker's privacy retire: one key's failure is noted on the pass and the key left for the next
 server/memory/app/decision_extract.py::_call::timeout::1                               logged_only_nonanswer  # the extract run (CLI, source sync): a lost window is a dropped line in its report
 server/memory/app/decision_extract.py::_drop_edge::1                                   write
 server/memory/app/decision_extract.py::_may::1                                         logged_only_nonanswer
 server/memory/app/decision_extract.py::_readable_names::1                              logged_only_nonanswer
 server/memory/app/decision_extract.py::_record_edges::1                                write
 server/memory/app/decision_extract.py::symbol_definitions::1                           logged_only_nonanswer
+server/memory/app/decision_purge.py::_purge_group::1                                   write  # a purged key's summaries' downgrade, best effort: the purge goes on to its residue check
+server/memory/app/decision_review.py::_erasure_reaching::1                             fail_closed  # an unread erasure ledger stores no upgrade record, as a running namespace erasure: persist_adopted refuses 503 or stores nothing
+server/memory/app/decision_review.py::_repair_pairs::1                                 logged_only_nonanswer  # the lineage worker's review leg: one decision's failed repair stays pending for the next run
 server/memory/app/digest_chain.py::link_digest::1                                      write
 server/memory/app/drops.py::_count::1                                                  telemetry
 server/memory/app/drops.py::_flush_and_rearm::1                                        telemetry
@@ -472,6 +502,11 @@ server/memory/app/pipeline.py::_conflict_policy::1                              
 server/memory/app/pipeline.py::_reinforce_restated::1                                  write
 server/memory/app/pipeline.py::_review_rule_holds::1                                   fail_closed
 server/memory/app/pipeline.py::_step_fetch_namespace_categories::1                     write
+server/memory/app/pr_block.py::_each_namespace::gather::1                              noted_by_caller  # None for a failed read: handle_decision_pr_block counts it in the op's own degraded as decisions_unread:<n>
+server/memory/app/pr_block.py::_pr_paths::1                                            noted_by_caller  # appends files_unread to the op's own degraded (DecisionPrBlockOutput.degraded)
+server/memory/app/pr_block.py::_run_prs::1                                             noted_by_caller  # appends links_unread to the op's own degraded (DecisionPrBlockOutput.degraded)
+server/memory/app/pr_block.py::_runs::1                                                noted_by_caller  # sets unread: _runs appends runs_unread to the op's own degraded (DecisionPrBlockOutput.degraded)
+server/memory/app/pr_block.py::_runs::2                                                noted_by_caller  # sets unread: _runs appends runs_unread to the op's own degraded (DecisionPrBlockOutput.degraded)
 server/memory/app/precedents.py::fast_reuse::1                                         cache_fallback
 server/memory/app/precedents.py::reuse::1                                              cache_fallback
 server/memory/app/precedents.py::schedule_store._bg::1                                 cache_fallback

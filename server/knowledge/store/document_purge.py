@@ -160,6 +160,10 @@ NOT_DOCUMENT_CONTENT: Final = {
         " purged document, and purge_decisions scrubs their edges"
     ),
     "loom.document_removals": "the removal's own record: an address and a cause, no text",
+    "loom.erasure_hold_waits": (
+        "an erasure's wait on a held document: an address and hold numbers, no text; the"
+        " release leg finishes the wait and deletes it"
+    ),
 }
 # The floor of a whole purge: every version. Fits UInt64 and a Postgres bigint.
 FULL: Final = pg_documents.WHOLE
@@ -706,7 +710,8 @@ async def unfinished_mutations(*, postings: bool = True, ch: _CHClient | None = 
     caller sent its own unwaited postings delete."""
     tables = [*_MUTATED, "chunk_terms"] if postings else list(_MUTATED)
     row = await (ch or _default_client()).query_one(
-        "SELECT count() AS n FROM system.mutations WHERE database = 'loom' AND is_done = 0"
+        "SELECT count() AS n FROM system.mutations WHERE database = currentDatabase()"
+        " AND is_done = 0"
         " AND table IN {tables:Array(String)}",
         {"tables": tables},
     )

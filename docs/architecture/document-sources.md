@@ -920,7 +920,8 @@ a list and every answer ranked from the chunks leave the copy out. A read of one
 `GET /v1/knowledge.download`, a citation check, `knowledge.dataset_get`,
 `knowledge.dataset_approve` and `knowledge.query`) answers what it answers at an address
 that holds nothing. `knowledge.dedup_list`, the documents `knowledge.inspect` names and
-the documents a draft of `namespace.tune` names leave it out. `knowledge.reads` counts the
+the documents a draft of `namespace.tune` names leave it out, and so do the facts a
+decision shows of the document it was mined from. `knowledge.reads` counts the
 `knowledge.get` calls of the event log at any address, so it reports those at a withheld
 address as it reports those at an address that holds nothing. `namespace.worklist` lists
 an open report about a withheld copy with no address, as for a document the namespace no

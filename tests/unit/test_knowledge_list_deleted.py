@@ -26,6 +26,7 @@ from server.knowledge.store import deletions, documents, source_exclusions
 from server.knowledge.store import sources as source_store
 from server.memory.app import decision_lineage
 from server.memory.app.decision_lineage import RestorableCounts
+from server.observability import degradations
 
 NOW = datetime.now(UTC).replace(microsecond=0)
 AT = (NOW - timedelta(days=2)).replace(tzinfo=None)
@@ -288,3 +289,12 @@ async def test_a_copy_past_its_sources_retention_says_so(
     rows = {r["source_uri"]: r for r in (await world.page()).rows}
     assert (rows["old.md"]["past_retention"], rows["old.md"]["retention_days"]) == (True, 30)
     assert not rows["young.md"]["past_retention"]
+
+    async def down(org: str, ns: str, names: Any) -> dict[str, Any]:
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(controls_store, "read_controls", down)
+    with degradations.scoped() as notes:
+        rows = {r["source_uri"]: r for r in (await world.page()).rows}
+    assert not rows["old.md"]["past_retention"]
+    assert notes == ["knowledge.list: retention_unread (RuntimeError)"]
