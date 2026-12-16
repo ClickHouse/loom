@@ -990,6 +990,31 @@ def test_an_exclude_of_every_member_file_drops_the_member(tmp_path: Path) -> Non
     assert discover_umbrella_projects(tmp_path) == ["packages/lib", "."]
 
 
+def test_an_exclude_of_a_subdirectory_keeps_the_file_outside_it(
+    tmp_path: Path,
+) -> None:
+    """`exclude: ["packages/app/*/"]` (a trailing-slash glob naming the
+    member's subdirectory) removes the files under that subdirectory from
+    the root's program; the member survives through the file outside it —
+    and the member whose every reached file sits under it drops out."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"include": ["packages/**/*.ts"], "exclude": ["packages/app/*/"]}),
+    )
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "packages/app/src/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "packages/app/index.ts", "export const i = 1;\n")
+    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "packages/lib/src/b.ts", "export const b = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["packages/app", "packages/lib", "."]
+    _write(tmp_path, "packages/app/index.ts", "export const i = 1;\n")
+    (tmp_path / "packages/app/index.ts").unlink()
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["packages/lib", "."]
+
+
 def test_a_trailing_slash_glob_names_a_whole_subtree(tmp_path: Path) -> None:
     """`packages/*/` and `packages/**/` name subtrees, as the matcher's own
     rule says for an entry ending in `/`: a literal trailing slash would
