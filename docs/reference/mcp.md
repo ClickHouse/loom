@@ -16,10 +16,10 @@ and others) with `loom install` or by hand is in
 
 ## Endpoint
 
-| Request                          | Does                                                                                                                                                                                                                                                                                                                                                            |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /mcp`                      | One JSON-RPC request or a batch of 1 to 64. The answer is a JSON body, not an event stream. A message with no `id` is a notification whatever its method: it runs nothing and answers `202` with no body, or has no entry in a batch's answer. A `notifications/initialized` or `notifications/cancelled` message is answered that way with or without an `id`. |
-| `DELETE /mcp` + `Mcp-Session-Id` | Ends the session and closes its implicit run. Rate-limited as `run.complete`, per caller within the org's budget: past the cap it answers `429` with `Retry-After`.                                                                                                                                                                                             |
+| Request                          | Does                                                                                                                                                                                                                                                                                                                                                                         |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /mcp`                      | One JSON-RPC request or a batch of 1 to 64. The answer is a JSON body, not an event stream. A message with no `id` is a notification whatever its method: it runs nothing and answers `202` with no body, or has no entry in a batch's answer. A `notifications/initialized` or `notifications/cancelled` message that is not refused is answered that way with an `id` too. |
+| `DELETE /mcp` + `Mcp-Session-Id` | Ends the session and closes its implicit run. Rate-limited as `run.complete`, per caller within the org's budget: past the cap it answers `429` with `Retry-After`.                                                                                                                                                                                                          |
 
 Query parameters on the URL select what `tools/list` shows for that connection:
 
@@ -755,8 +755,8 @@ arguments."` followed by each field error, every unknown key with the field
   `id` is outside this rule runs nothing and answers invalid request `-32600` under the
   id `loom-transport`, the id a parse error also carries. A batch's answers keep the order
   of the entries that get one: every entry but an object with no `id` and a
-  `notifications/initialized` or `notifications/cancelled` message. A refusal under that id
-  is paired with its request by its position among them. An error
+  `notifications/initialized` or `notifications/cancelled` message that is not refused. A
+  refusal under that id is paired with its request by its position among them. An error
   names a method, tool, op, org, prompt, resource or protocol version the caller sent only
   when the name is not empty, is valid UTF-8 and is at most 2,046 bytes (the bound of
   [unknown fields](./http-api.md#unknown-and-removed-fields)). A name that cannot be
