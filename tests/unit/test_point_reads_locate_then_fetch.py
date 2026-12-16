@@ -180,11 +180,7 @@ async def test_history_reads_the_version_list_then_the_listed_values() -> None:
     listing, values = ch.sqls
     assert _select_list(listing).startswith("memory_id, version, confidence")
     assert not re.search(r"\bvalue(?:_json)?\b", listing), "listing has no value column"
-    assert (
-        not _selects_value(listing)
-        and "memory_versions" in listing
-        and "LIMIT {limit:UInt32}" in listing
-    )
+    assert "memory_versions" in listing and "LIMIT {limit:UInt32}" in listing
     assert (
         "version IN {vs:Array(UInt64)}" in values
         and "toString(value_json) AS value_json" in values
@@ -239,8 +235,7 @@ async def test_get_by_key_stays_one_statement() -> None:
 
 
 def test_bulk_and_history_statements_never_select_value_under_final() -> None:
-    """The statements themselves: the bulk read's FINAL statement selects the
-    key columns, its fetch has no FINAL; the history listing has no value."""
+    """Only the bulk key lookup uses FINAL. The bulk fetch and history read omit it."""
     from server.memory.store import history, reads
 
     text = open(reads.__file__, encoding="utf-8").read()
