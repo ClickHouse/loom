@@ -8253,10 +8253,12 @@ async def test_a_records_retirement_copies_only_records_below_its_version(
     await ch.connect()
     try:
         # Written at the version the retirement drew: not older, so kept.
-        await records.tombstone_decision_records(org, ns, [key], version=version, ch=ch, live=[])
+        await records.tombstone_kind_records(
+            org, ns, [key], schema="decision", version=version, ch=ch, live=[]
+        )
         assert [s for s, _ in _record_rows(ch_client, org, ns, key)] == ["active"]
-        await records.tombstone_decision_records(
-            org, ns, [key], version=version + 1, ch=ch, live=[]
+        await records.tombstone_kind_records(
+            org, ns, [key], schema="decision", version=version + 1, ch=ch, live=[]
         )
         assert [s for s, _ in _record_rows(ch_client, org, ns, key)] == ["tombstoned"]
     finally:
@@ -8284,8 +8286,8 @@ async def test_a_records_retirement_past_its_start_deadline_copies_nothing(
     await ch.connect()
     try:
         with pytest.raises(BackendUnavailableError, match="too late"):
-            await records.tombstone_decision_records(
-                org, ns, [key], version=version + 1, ch=ch, live=[]
+            await records.tombstone_kind_records(
+                org, ns, [key], schema="decision", version=version + 1, ch=ch, live=[]
             )
     finally:
         await ch.disconnect()

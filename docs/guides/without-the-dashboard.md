@@ -141,6 +141,7 @@ are on `agent.account` and `agent.deployment`.
 | Library: collections              | `collection.list`, `collection.create`, `collection.move`, `collection.delete`, `collection.budget_set` ([collections](../concepts/identities-and-namespaces.md#collections))                                                                    | `agent.client.collection.create(...)`, `.move(...)`, `.delete(...)`, `.budget_set(...)`                                                                  |
 | Library: index state              | `loom knowledge vector-search status --namespace <ns>`, `loom knowledge vector-search set <method>` (a dry run until `--apply`), `loom call knowledge.inspect namespace=<ns>`                                                                    | `agent.client.knowledge.vector_search_status(...)`, `.vector_search_set(...)`, `.inspect(...)`                                                           |
 | A decision's confirmation         | `loom review show <memory_id> --namespace <ns>`, `--history` for its review records; `memory.get_by_id include_reviews:=true` ([check a decision](#check-a-decisions-confirmation))                                                              | `agent.client.memory.get_by_id(memory_id=memory_id, include_reviews=True)`                                                                               |
+| Decisions that wait for review    | `loom review list --namespace <ns> --mine`, `--marked-wrong`; `decision.review_queue` ([list them](#list-the-decisions-that-wait-for-review))                                                                                                    | `agent.decision.review_queue(participant_mine=True)`                                                                                                     |
 | Review a decision                 | `loom review confirm\|correct\|reject <memory_id> --namespace <ns> --from d.json --apply`, `loom review withdraw`; `decision.review` ([review a decision](#confirm-correct-or-mark-wrong-a-decision))                                            | `agent.decision.review(memory_id, "correct", if_match_sha256=sha, outcome=...)`, `"reject"` with `reason=`, `"withdraw"`                                 |
 | Library: recently deleted         | `knowledge.list deleted_only:=true`, `knowledge.restore source_uri=<address>`; `loom docs deleted` ([restoring](../features/knowledge.md#restoring-a-deleted-document))                                                                          | `agent.knowledge.list(deleted_only=True)`, `.restore(source_uri)`                                                                                        |
 | Library: what a delete retires    | `knowledge.inspect decisions_of:='["<address>"]'`                                                                                                                                                                                                | `agent.client.knowledge.inspect({"decisions_of": [...]})`                                                                                                |
@@ -947,6 +948,47 @@ operation's answer, and so do the two calls the command makes:
 ```bash
 loom call namespace.worklist namespace=<ns> kinds:='[]'                      # the totals by kind
 loom call namespace.worklist namespace=<ns> kinds:='["conflict"]' limit:=20  # one kind's rows
+```
+
+## List the decisions that wait for review
+
+`loom review list` prints the meeting and Slack decisions of a namespace that no person
+has confirmed, newest meeting or conversation first, from `decision.review_queue`. Each
+decision takes two lines. The first holds six fields separated by two spaces: the
+`memory_id`, the confirmation, the origin, the meeting's title and date, who said the quote
+and where in the recording, and the open check flags; an empty field prints `-`. The second
+is the outcome, indented four spaces. A sensitive decision's outcome and check flags are
+left out of the list: its check flags field prints `-`, and its second line is the
+`loom review show` command that reads it.
+
+```console
+$ loom review list --namespace eng --mine
+6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11  unconfirmed  meeting  Weekly planning 2026-11-03  Ben 12:34 into the recording  check flags: none
+    Drop the Redis session cache
+Next page: loom review list --namespace eng --mine --cursor eyJ0Ijo
+```
+
+The list prints no hash: a confirm names the hash `loom review show --save` writes, or the
+`content_sha256` of `--json`. `--mine` keeps the decisions from conversations you took part
+in; `--origin meeting` or `--origin chat`, `--source`, `--with-check-flags` and
+`--needs-evidence` narrow the list, and `--quotes` adds each decision's other quotes to
+`--json`. The list holds the last 30 days (`--window-days`), and `--all-dates` lists every
+date. An empty page says where the rest wait:
+
+```console
+$ loom review list --namespace eng
+None from the last 30 days. 214 older decisions wait: loom review list --namespace eng --all-dates
+```
+
+`--key <memory_key>` reads one decision and `--source-uri <uri>` the decisions of one
+meeting or Slack conversation; add `--all-dates` to find them at any date.
+`--marked-wrong` lists the decisions whose mark stands, newest mark first, from every
+origin, with who marked each and when:
+
+```console
+$ loom review list --namespace eng --marked-wrong
+6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11  marked wrong by cy@acme.com 2026-11-05  meeting  Weekly planning
+    Drop the Redis session cache
 ```
 
 ## Check a decision's confirmation

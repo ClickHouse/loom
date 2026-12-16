@@ -59,6 +59,7 @@ from server.memory.domain.graph_quality import (
     fits_entity,
 )
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
+from server.memory.domain.review_state import CallerReview
 from server.memory.domain.search_text import canonicalize_verb
 from server.memory.domain.sensitivity import Sensitivity
 from server.operations.base import MCP_HIDDEN
@@ -310,8 +311,8 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     # attendees or of the people in the Slack conversation the decision was mined from.
     caller_participant: bool | None = None
     # Your own standing review of this decision: confirm, correct (your edit, which you
-    # confirmed), or '' when none of yours stands.
-    caller_review: Literal["", "confirm", "correct"] | None = None
+    # confirmed) or reject (your mark); '' when none of yours stands.
+    caller_review: CallerReview | None = None
     # For a `status='superseded'` row, the memory_id of the row
     # that replaced it ('' otherwise) — the bundle turns it into a
     # `supersedes` edge on the newer row.
@@ -1373,8 +1374,8 @@ class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional
     # attendees or of the people in the Slack conversation the decision was mined from.
     caller_participant: bool | None = None
     # Your own standing review of this decision: confirm, correct (your edit, which you
-    # confirmed), or '' when none of yours stands.
-    caller_review: Literal["", "confirm", "correct"] | None = None
+    # confirmed) or reject (your mark); '' when none of yours stands.
+    caller_review: CallerReview | None = None
 
 
 class MemoryUpdateByIdInput(BaseModel):
@@ -1701,8 +1702,9 @@ class MemoryRedactOutput(BaseModel):
     # redact reached or a shared copy's key, deleted with it, across the org for a
     # profile key.
     precedent_rows_deleted: int = 0
-    # The typed records of a decision deleted with the redacted versions they were
-    # written with: records, not rows. 0 for any other memory and on a repeat.
+    # The typed records of a decision, requirement, hypothesis or experiment deleted with the
+    # redacted versions they were written with: records, not rows. 0 for any other memory
+    # and on a repeat.
     records_deleted: int = 0
 
 

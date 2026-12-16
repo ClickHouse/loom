@@ -647,7 +647,7 @@ async def _publish(group: list[_Entry]) -> None:
 
 async def _publish_owed(group: list[_Entry], *, ch: _CHClient) -> None:
     """What published commits owe besides their rows, for all of them at once: the old
-    vectors' retirement, then the deleted decisions' records (left owed when it fails,
+    vectors' retirement, then the deleted kind rows' records (left owed when it fails,
     without a word). A retirement ClickHouse refused is tried again commit by commit, as a
     refused row is; an entry whose retirement fails is left to the delivery worker."""
     retiring = [e for e in group if any(t & pg_memory.OLD_VECTORS for t in e.committed.targets)]
@@ -660,10 +660,10 @@ async def _publish_owed(group: list[_Entry], *, ch: _CHClient) -> None:
         (e.committed, pg_publish.OwedRecord(row, seq, pg_memory.COMMIT_TOKEN))
         for e in group
         for row, seq in zip(e.committed.rows, e.committed.seqs, strict=True)
-        if pg_memory.deleted_decision(row)
+        if pg_memory.deleted_kind_record(row)
     ]
     if records:
-        await pg_publish.retire_decision_records(
+        await pg_publish.retire_kind_records(
             [r for _, r in records], deadline=min(c.deadline for c, _ in records), ch=ch
         )
 

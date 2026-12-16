@@ -1951,7 +1951,8 @@ settings:
 
   # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and
   # scip-java's. Capped at three quarters of code_sandbox_memory_mb, which bounds each
-  # process's data memory. [restart]
+  # process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config
+  # sets. [restart]
   # code_scip_jvm_heap_mb: 4096
 
   # Root of the JVM tier's directories: one per entry beneath it
@@ -1963,8 +1964,8 @@ settings:
 
   # --- PR history ---
 
-  # Merged-PR history sync (GitHub REST, or the REST API of a Forgejo host;
-  # cursor-resumable). [restart]
+  # Merged-PR history sync (GitHub REST, the REST API of a Forgejo host, or for an entry
+  # with `forge: git` the mirror's first-parent history; cursor-resumable). [restart]
   # code_pr_history_enabled: false
 
   # Seconds between PR-history sync passes. [restart]
