@@ -239,7 +239,7 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.repo.remove_all`](operations/code.md#codereporemove_all) | Retire the listed `namespaces`, branches of one repository, in one call. | admin | idempotent | hidden | yes |
 | [`code.repo.set_access`](operations/code.md#codereposet_access) | A maintainer sets a repository's access — its classification (`standard` \| `restricted`) and join policy (`open` \| `approval` \| `closed`). | admin | idempotent | hidden | yes |
 | [`code.repo.set_documents`](operations/code.md#codereposet_documents) | A maintainer turns a repository's Markdown files into documents, or off again. | admin | idempotent | no | yes |
-| [`code.repo.set_pr_decisions`](operations/code.md#codereposet_pr_decisions) | A maintainer turns decision offers on or off for one repository. | admin | idempotent | no | yes |
+| [`code.repo.set_pr_decisions`](operations/code.md#codereposet_pr_decisions) | A maintainer turns decision offers or read-back on or off for one repository. | admin | idempotent | no | yes |
 | [`code.repo.set_source`](operations/code.md#codereposet_source) | A maintainer sets the trackers this repository reads (records of issues, PRs, tests and incidents registered with `tracker.source.add`), in order. | admin | idempotent | no | yes |
 | [`code.repo_group.delete`](operations/code.md#coderepo_groupdelete) | A maintainer (admin) of every member deletes a repository group. | viewer | idempotent | hidden | yes |
 | [`code.repo_group.list`](operations/code.md#coderepo_grouplist) | The repository groups the caller can see: those with a member the caller reads. | viewer | read | no |  |
@@ -742,7 +742,7 @@ Fields for every `namespace` op: [operations/namespace.md](operations/namespace.
 | [`namespace.inventory`](operations/namespace.md#namespaceinventory) | What one namespace holds and who appears in it, with what was not counted. | viewer | read | no |  |
 | [`namespace.join`](operations/namespace.md#namespacejoin) | Self-join a namespace or ask its admins for a role, writer unless role names another. | viewer | idempotent | no | yes |
 | [`namespace.leave`](operations/namespace.md#namespaceleave) | Drop the caller's grant on a namespace. | viewer | idempotent | no | yes |
-| [`namespace.list`](operations/namespace.md#namespacelist) | Enumerate every namespace the caller can see (own + granted + public). | org_admin | idempotent | hidden |  |
+| [`namespace.list`](operations/namespace.md#namespacelist) | List the org's namespaces with their settings, but for the collections and the restricted namespaces the caller cannot read. | org_admin | idempotent | hidden |  |
 | [`namespace.list_categories`](operations/namespace.md#namespacelist_categories) | Enumerate registered categories with item counts. | viewer | read | no |  |
 | [`namespace.list_mine`](operations/namespace.md#namespacelist_mine) | List namespaces the caller is a member of (own + granted). | viewer | read | yes |  |
 | [`namespace.list_ontology`](operations/namespace.md#namespacelist_ontology) | List the ontology terms (entity and relation kinds) registered for a namespace. | viewer | read | no |  |

@@ -167,6 +167,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     await refresh_db_repos()
     auth = current_auth()
     out: list[CodeRepoSummary] = []
+    switched: list[_Switched] = []  # the rows that carry their trunk's PR decision switches
     # input.org is the transport's authz identity, not a filter: a code plane
     # is a deployment-level asset, and a caller whose own org differs (dev
     # mode's "dev", a federated login) may still hold a grant on it. Every
@@ -188,37 +189,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
         if readable is not None:
             gated.append((cfg, readable))
     readable_entries = [c for c, readable in gated if readable]
-    # Warm every readable entry's status concurrently (cache misses
-    # only), and beside them its mirror's default branch; the loop below then
-    # reads both without a round trip each.
-    # Every namespace's state — the shared counts
-    # row included — in one statement, handed to each status computation,
-    # so a cold listing issues one read for the table instead of two per
-    # namespace (74 statements → a handful).
-    cold = [c for c in readable_entries if (c.org, c.namespace) not in _status_cache]
-    states: dict[tuple[str, str], dict[str, Any]] = {}
-    if cold:
-        try:
-            states = await CodeRepo().all_state_many([(c.org, c.namespace) for c in cold])
-        except Exception as e:  # noqa: BLE001 — each status then reads its own state
-            logger.debug("code.repos: batched state read failed, per-namespace reads follow: %s", e)
-    # The rows below read the warmed statuses from here, not the cache: a listing of more
-    # entries than the cache holds would otherwise miss every one of them again, in order. A
-    # warm-up that raised leaves none, and its row asks again.
-    statuses: dict[tuple[str, str], CodeIndexStatusOutput] = {}
-
-    async def warm(c: Any) -> None:
-        key = (c.org, c.namespace)
-        statuses[key] = await _repo_status_cached(c, state=states.get(key), listing=True)
-
-    async def status_of(c: Any) -> CodeIndexStatusOutput:
-        st = statuses.get((c.org, c.namespace))
-        return st if st is not None else await _repo_status_cached(c)
-
-    _, branches = await asyncio.gather(
-        asyncio.gather(*(warm(c) for c in readable_entries), return_exceptions=True),
-        _default_branches(readable_entries),
-    )
+    status_of, branches = await _warm_statuses(readable_entries)
     every = list(configured_repos())  # every entry, not only the listed ones
     readable_keys = {(c.org, c.namespace) for c in readable_entries}
     bound = await _bound_trackers()
@@ -247,55 +218,53 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
             )
             my_role = _my_role(auth, state, key, readable=True)
             maintains = trunk_state is not None and await can_enable((cfg.org, trunk_ns))
-            out.append(
-                CodeRepoSummary(
-                    org=st.org,
-                    namespace=st.namespace,
-                    repo=st.repo,
-                    repo_key=repo_key(cfg.repo, cfg.git_remote),
-                    branch=st.branch,
-                    default_branch=branches.get(key, ""),
-                    git_head=st.git_head,
-                    clone_head=st.clone_head,
-                    clone_fetched_at=str(getattr(st, "clone_fetched_at", "") or ""),
-                    fetch_overdue=bool(getattr(st, "fetch_overdue", False)),
-                    fast_tier_lag=st.fast_tier_lag,
-                    scip_lag=st.scip_lag,
-                    scip_py_lag=st.scip_py_lag,
-                    scip_producer=str(getattr(st, "scip_producer", "") or ""),
-                    tier_health=list(st.tier_health),
-                    indexed_at=(st.state.get("git_head") or {}).get("updated_at", ""),
-                    last_refresh_at=st.last_refresh_at,
-                    counts=st.counts,
-                    join_policy=state.policies.get(key, "approval"),
-                    classification="restricted" if restricted else "standard",
-                    my_status=_my_status(auth, state, key),
-                    my_role=my_role,
-                    source=cfg.source,
-                    indexer=cfg.indexer,
-                    stage=_s(stage.get("value")),
-                    stage_detail=shown_detail(STAGE_KEY, _s(stage.get("detail"))),
-                    chunks_total=st.chunks_total,
-                    chunks_embedded=st.chunks_embedded,
-                    embedding_coverage=st.embedding_coverage,
-                    searchable=is_searchable(st.embedding_coverage),
-                    has_maintainer=has_maintainer,
-                    docs_namespace=trunk_ns,
-                    primary_namespace=trunk_ns,
-                    documents=_documents(
-                        trunk_ns,
-                        trunk_state,
-                        repo_id=repo_documents.repo_id(cfg.git_remote, cfg.repo),
-                        can_enable=maintains,
-                    ),
-                    # The links as they are, said only to the maintainer
-                    bound_trackers=bound(cfg.org, cfg.namespace) if my_role == "admin" else None,
-                    # The trunk's switches, only to whoever may set them
-                    pr_decisions=_pr_decisions(members[0], trunk_ns, trunk_state)
-                    if maintains and trunk_state is not None
-                    else None,
-                )
+            row = CodeRepoSummary(
+                org=st.org,
+                namespace=st.namespace,
+                repo=st.repo,
+                repo_key=repo_key(cfg.repo, cfg.git_remote),
+                branch=st.branch,
+                default_branch=branches.get(key, ""),
+                git_head=st.git_head,
+                clone_head=st.clone_head,
+                clone_fetched_at=str(getattr(st, "clone_fetched_at", "") or ""),
+                fetch_overdue=bool(getattr(st, "fetch_overdue", False)),
+                fast_tier_lag=st.fast_tier_lag,
+                scip_lag=st.scip_lag,
+                scip_py_lag=st.scip_py_lag,
+                scip_producer=str(getattr(st, "scip_producer", "") or ""),
+                tier_health=list(st.tier_health),
+                indexed_at=(st.state.get("git_head") or {}).get("updated_at", ""),
+                last_refresh_at=st.last_refresh_at,
+                counts=st.counts,
+                join_policy=state.policies.get(key, "approval"),
+                classification="restricted" if restricted else "standard",
+                my_status=_my_status(auth, state, key),
+                my_role=my_role,
+                source=cfg.source,
+                indexer=cfg.indexer,
+                stage=_s(stage.get("value")),
+                stage_detail=shown_detail(STAGE_KEY, _s(stage.get("detail"))),
+                chunks_total=st.chunks_total,
+                chunks_embedded=st.chunks_embedded,
+                embedding_coverage=st.embedding_coverage,
+                searchable=is_searchable(st.embedding_coverage),
+                has_maintainer=has_maintainer,
+                docs_namespace=trunk_ns,
+                primary_namespace=trunk_ns,
+                documents=_documents(
+                    trunk_ns,
+                    trunk_state,
+                    repo_id=repo_documents.repo_id(cfg.git_remote, cfg.repo),
+                    can_enable=maintains,
+                ),
+                # The links as they are, said only to the maintainer
+                bound_trackers=bound(cfg.org, cfg.namespace) if my_role == "admin" else None,
             )
+            # The trunk's switches, only to whoever may set them
+            if maintains and trunk_state is not None:
+                switched.append((row, members[0], trunk_ns, trunk_state))
+            out.append(row)
         else:
             out.append(
                 CodeRepoSummary(
@@ -318,15 +287,71 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     else _unreadable_reason(auth, cfg, restricted, state.roles.get(key, "")),
                 )
             )
+    await _fill_pr_decisions(switched)
     await _count_undecided(out)
     return out
 
 
-def _pr_decisions(trunk_cfg: Any, trunk: str, state: Mapping[str, Any]) -> CodeRepoPrDecisions:
-    """The trunk's PR decision switches as the listing read its state rows; `undecided`
+_StatusOf = Callable[[Any], Awaitable[CodeIndexStatusOutput]]
+
+
+async def _warm_statuses(entries: list[Any]) -> tuple[_StatusOf, dict[tuple[str, str], str]]:
+    """Every entry's status warmed concurrently (cache misses only), and beside them its
+    mirror's default branch, so the listing's rows read both without a round trip each:
+    (the reader of an entry's status, the default branches by (org, namespace)). Every
+    namespace's state, the shared counts row included, is read in one statement, handed to
+    each status computation, so a cold listing issues one read for the table instead of two
+    per namespace (74 statements → a handful)."""
+    cold = [c for c in entries if (c.org, c.namespace) not in _status_cache]
+    states: dict[tuple[str, str], dict[str, Any]] = {}
+    if cold:
+        try:
+            states = await CodeRepo().all_state_many([(c.org, c.namespace) for c in cold])
+        except Exception as e:  # noqa: BLE001 — each status then reads its own state
+            logger.debug("code.repos: batched state read failed, per-namespace reads follow: %s", e)
+    # The rows read the warmed statuses from here, not the cache: a listing of more entries
+    # than the cache holds would otherwise miss every one of them again, in order. A warm-up
+    # that raised leaves none, and its row asks again.
+    statuses: dict[tuple[str, str], CodeIndexStatusOutput] = {}
+
+    async def warm(c: Any) -> None:
+        key = (c.org, c.namespace)
+        statuses[key] = await _repo_status_cached(c, state=states.get(key), listing=True)
+
+    async def status_of(c: Any) -> CodeIndexStatusOutput:
+        st = statuses.get((c.org, c.namespace))
+        return st if st is not None else await _repo_status_cached(c)
+
+    _, branches = await asyncio.gather(
+        asyncio.gather(*(warm(c) for c in entries), return_exceptions=True),
+        _default_branches(entries),
+    )
+    return status_of, branches
+
+
+_Switched = tuple[CodeRepoSummary, Any, str, Mapping[str, Any]]
+
+
+async def _fill_pr_decisions(rows: list[_Switched]) -> None:
+    """The PR decision switches of each maintained trunk, as the listing read its state
+    rows, on the trunk's row and its branches' rows: one view per trunk, whose cost cap
+    read runs a few trunks at a time."""
+    trunks = {(row.org, ns): (cfg, ns, state) for row, cfg, ns, state in rows}
+    views = dict(
+        zip(trunks, await _a_few_at_a_time(_pr_decisions, list(trunks.values())), strict=True)
+    )
+    for row, _cfg, ns, _state in rows:
+        row.pr_decisions = views[(row.org, ns)]
+
+
+async def _pr_decisions(trunk: tuple[Any, str, Mapping[str, Any]]) -> CodeRepoPrDecisions:
+    """The trunk's switches (`trunk`: its entry, namespace and state rows); `undecided`
     stays None until `_count_undecided` reads it."""
+    cfg, ns, state = trunk
     switch = pr_decisions_state.switches_of(state.get(pr_decisions_state.STATE_KEY))
-    return pr_decisions_state.view(trunk_cfg, trunk, switch, undecided=None)
+    return await pr_decisions_state.view(
+        cfg, ns, switch, has_head=pr_decisions_state.has_head(state), undecided=None
+    )
 
 
 async def _count_undecided(rows: list[CodeRepoSummary]) -> None:

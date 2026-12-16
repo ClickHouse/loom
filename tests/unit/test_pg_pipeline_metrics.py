@@ -43,7 +43,7 @@ def _fake_completion(
 ) -> list[tuple[float, dict[str, str]]]:
     from contextlib import asynccontextmanager
 
-    from server.core import pg, write_stamps
+    from server.core import pg
     from server.memory.store import pg_memory
 
     lag = _Instrument()
@@ -51,7 +51,7 @@ def _fake_completion(
 
     class _Conn:
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-            assert "clock_timestamp() - r.committed_at" in sql
+            assert "clock_timestamp() - d.committed_at" in sql
             return locked
 
         async def execute(self, sql: str, *args: Any) -> str:
@@ -59,8 +59,7 @@ def _fake_completion(
 
     @asynccontextmanager
     async def transaction() -> Any:
-        with write_stamps.collecting():  # a clear notes its namespaces' stamps
-            yield _Conn()
+        yield _Conn()
         if not commits:
             raise pg.PostgresUnavailableError("the commit failed")
 

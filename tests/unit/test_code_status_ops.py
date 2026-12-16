@@ -420,9 +420,9 @@ async def test_the_jvm_card_names_both_workers_that_move_its_watermark(
     assert card.workers == ["code_scip_jvm_delta", "code_scip_apply"]
     assert card.label == "Java / Kotlin / Scala"
     assert card.note == (
-        "Per-merge delta in the tier's working tree, one build per Maven or Gradle root the "
-        "window touches; a first run indexes the tree. Uploads through code.scip_ingest move "
-        "it too."
+        "Per-merge delta in the tier's working tree, one build per Maven, Gradle or sbt root "
+        "the window touches; a first run indexes the tree. Uploads through code.scip_ingest "
+        "move it too."
     )
     assert [w for w in out.quality_warnings if w.startswith("scip-java")] == [_JVM_NOT_RUN]
 

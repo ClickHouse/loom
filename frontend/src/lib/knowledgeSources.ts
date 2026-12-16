@@ -2778,6 +2778,138 @@ export function letBackInRuleConfirm(title: string, source: string, kind: string
   };
 }
 
+/** Exclude from its source…'s choices on a source that takes exclusion rules, and the
+ *  group that holds them. */
+export const EXCLUDE_CHOICES_LABEL = "How to exclude it";
+export const RESTORABLE_CHOICE = "Keep a restorable copy for 89 days";
+export const DELETE_FOR_GOOD = "Delete for good now";
+/** The button that confirms Delete for good now. */
+export const DELETE_FOR_GOOD_BUTTON = "Delete for good";
+/** The choice of a Zoom transcript's meeting rule. */
+export function neverReadSeries(meetingId: string): string {
+  return `Never read this meeting series (meeting ${meetingId})`;
+}
+/** Why a copy a legal hold covers offers no restorable exclusion: excluding retires the
+ *  copy, which the hold refuses, while a document rule's deletion waits for the hold. */
+export const HELD_NOT_RESTORABLE =
+  "It's on legal hold, so it can't be excluded now. Deleting for good waits until no hold covers it.";
+
+/** A rule an add asked for that a stored rule already says, as its dry run names it. */
+export function ruleAlreadySays(ruleId: string): string {
+  return `Rule ${ruleId} already says this.`;
+}
+
+/** Delete for good now on a copy a stored document rule already deletes: the copy is still
+ *  listed, so a legal hold keeps it. */
+export function heldByRuleBody(ruleId: string): string {
+  return `${ruleAlreadySays(ruleId)} It's on legal hold: Loom deletes it for good once no hold covers it.`;
+}
+
+/** The title of Exclude from its source… on a source that takes exclusion rules, and the
+ *  line under it. */
+export function excludeTitle(title: string, source: string): string {
+  return `Exclude '${title}' from ${source}?`;
+}
+export function excludeDescription(source: string): string {
+  return `${source} won't write it again.`;
+}
+
+/** While the series choice's dry run counts. */
+export function countingSeries(meetingId: string): string {
+  return `Counting the stored transcripts of meeting ${meetingId}`;
+}
+
+/** The toast after a document rule deleted its document. */
+export function deletedForGoodToast(title: string, source: string): string {
+  return `Excluded ${title} and deleted it for good. ${source} won't read it again.`;
+}
+
+/** The toast after a document rule was added on a document a legal hold keeps. */
+export function heldDeletedToast(title: string): string {
+  return `Excluded ${title}. It stays under its legal hold and is deleted for good when the hold is released.`;
+}
+
+/** The toast after a meeting rule was added from a transcript: when its stored
+ *  transcripts are deleted, which the row's Cancel stops; `change` absent when it matched
+ *  none. */
+export function seriesRuleToast(source: string, meetingId: string, change: PendingChange | undefined): string {
+  const never = `${source} never reads meeting ${meetingId} again.`;
+  if (!change) return never;
+  return `${never} Its ${typedCounts(change.by_type, change.documents)} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
+}
+
+/** "2 decisions a person kept stay, marked 'Source gone'." */
+function keptDecisions(n: number, exact: boolean): string {
+  return `${exact ? "" : "At least "}${plural(n, "decision")} a person kept ${n === 1 ? "stays" : "stay"}, marked 'Source gone'.`;
+}
+
+/** The restorable choice: the copy leaves search and comes back with Let back in, and the
+ *  decisions mined from it, once `knowledge.inspect` counted them (null: not yet, or the
+ *  read failed). */
+export function restorableChoiceBody(effects: { unfrozen: number; frozen: number } | null): string {
+  const lines = ["It leaves search now, and you can let it back in from the source's details (Excluded)."];
+  if (effects && effects.unfrozen > 0)
+    lines.push(
+      `${plural(effects.unfrozen, "decision")} mined from it will be retired. Restoring it within 14 days also brings ${effects.unfrozen === 1 ? "it" : "them"} back; after that, only the document comes back.`,
+    );
+  if (effects && effects.frozen > 0) lines.push(keptDecisions(effects.frozen, true));
+  return lines.join(" ");
+}
+
+/** Delete for good now: what the document rule deletes at once, by its dry run. A meeting
+ *  transcript is read again only with its meeting. */
+export function deleteForGoodBody(would: WouldDelete, transcript: boolean): string {
+  const atLeast = would.decisions_exact ? "" : "at least ";
+  const mined =
+    would.decisions_deleted > 0
+      ? ` and ${atLeast}${plural(would.decisions_deleted, "decision")} mined only from it`
+      : "";
+  const lines = [
+    `Loom deletes this ${transcript ? "transcript" : "document"}${mined} now, and never reads ${transcript ? "this meeting" : "it"} again. This cannot be undone.`,
+  ];
+  if (would.decisions_kept > 0) lines.push(keptDecisions(would.decisions_kept, would.decisions_exact));
+  return lines.join(" ");
+}
+
+/** Delete for good now on a copy a legal hold covers: the rule applies now, the deletion
+ *  when no hold covers the copy. `decisions`: those mined only from it, once counted. */
+export function heldDeleteBody(source: string, transcript: boolean, decisions: number | null): string {
+  const mined = decisions ? ` and ${plural(decisions, "decision")} mined only from it` : "";
+  return `This ${transcript ? "transcript" : "document"} is under a legal hold. Loom keeps it until no hold covers it, then deletes it${mined}. ${source} never reads ${transcript ? "this meeting" : "it"} again from now.`;
+}
+
+/** "This transcript", "Its 12 stored transcripts, this one included,", "2 other stored
+ *  transcripts": a count of a series' stored transcripts, with or without the one Exclude
+ *  from its source… opened on. */
+function seriesTranscripts(n: number, withThis: boolean): string {
+  if (!withThis) return `${n} other stored ${n === 1 ? "transcript" : "transcripts"}`;
+  return n === 1 ? "This transcript" : `Its ${n} stored transcripts, this one included,`;
+}
+
+/** Never read this meeting series: what the meeting rule's dry run counts. `thisHeld`: a
+ *  legal hold covers the transcript the dialog opened on, so it waits with the held ones. */
+export function seriesBody(meetingId: string, would: WouldDelete | null, thisHeld: boolean): string[] {
+  const lines = [`Loom stops reading meeting ${meetingId} now: none of its meetings is downloaded again.`];
+  if (!would) return lines;
+  if (would.documents > 0) {
+    const atLeast = would.decisions_exact ? "" : "at least ";
+    const mined =
+      would.decisions_deleted > 0
+        ? ` and ${atLeast}${plural(would.decisions_deleted, "decision")} mined only from ${would.documents === 1 ? "it" : "them"}`
+        : "";
+    lines.push(
+      `${seriesTranscripts(would.documents, !thisHeld)}${mined} will be deleted for good 1 hour after you confirm.`,
+    );
+  }
+  if (would.decisions_kept > 0) lines.push(keptDecisions(would.decisions_kept, would.decisions_exact));
+  const held = would.documents_on_hold ?? 0;
+  if (held > 0)
+    lines.push(
+      `${seriesTranscripts(held, thisHeld)} ${held === 1 ? "is" : "are"} on legal hold and will be deleted when the hold is released.`,
+    );
+  return lines;
+}
+
 /** What a refused change of an exclusion list says, by what the server refused. */
 export const EXCLUSION_REFUSALS = {
   behind: {

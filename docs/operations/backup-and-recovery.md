@@ -582,10 +582,11 @@ Postgres, names them. `loom reconcile` names, in its dry run too, each source wi
 catalog row written after the point, to upload and ingest again; that includes a row
 an approval or a metadata edit wrote over rows that survived.
 
-Knowledge ingestion jobs need no step of their own: a job's reads take the newer of
-Postgres's row and ClickHouse's, and a job Postgres holds is projected again when a
-queue offers it. A job that ended after a ClickHouse restore point is not offered again,
-so `knowledge.inspect`, which reads ClickHouse, does not list it until its row expires.
+Knowledge ingestion jobs need no step of their own: a job's status, cancel and run read
+Postgres's row, and an open job's next save projects it into ClickHouse again. The
+projection of a job that ended after the restore point stays behind until the job
+expires: `knowledge.inspect`, which reads ClickHouse, shows it at its restored state or
+not at all, and its `ingestions.projection` line counts it.
 
 A replay that did not finish leaves its ClickHouse row `failed` with "replay after a
 restore pending"; run `loom reconcile` again until it exits 0 before starting the
@@ -704,15 +705,22 @@ brings the scope back until `erasure.request` is sent again with the same scope.
 
 ## The Postgres journal and a ClickHouse restore
 
-Under the Postgres authority, `loom.memory_revisions` holds every revision. After a
-ClickHouse restore, the versions committed since the backup are in the journal and not
-in the restored `memory_versions`; their content survives only while their payload
-(`row`) is still in the journal. With `LOOM_PG_PAYLOAD_CLEAR_ENABLED`, the
-`pg_payload_clear` worker clears the payloads of the versions every usable backup holds
+Under the Postgres authority, the journal (`loom.memory_journal`) holds each revision for
+at least the horizon below after its commit, and every revision that still owes
+ClickHouse a delivery
+([the journal](../architecture/storage-authority.md#the-journal-and-the-vector-stage)).
+After a ClickHouse restore, the versions committed since the backup are in the journal
+and not in the restored `memory_versions`, and `loom reconcile` publishes them again from
+the journal. The journal's partition worker stops with the deployment at step 1 of
+[restoring one store](#restoring-one-store), so choose a backup that started less than the
+horizon minus 60 minutes before that stop. Older history is in ClickHouse alone.
+
+`loom.memory_revisions` holds every revision too, which no restore reads. With
+`LOOM_PG_PAYLOAD_CLEAR_ENABLED`, the `pg_payload_clear` worker clears the payloads of the
+versions every usable backup holds
 ([payload clearing](../architecture/storage-authority.md#payload-clearing)). Leave it off
 when ClickHouse is not backed up, or keeps only its newest backup (ClickHouse Cloud's
-default): when that backup fails, no backup holds the cleared versions. The journal then
-keeps every payload.
+default): when that backup fails, no backup holds the cleared versions.
 
 **The horizon.** Set `LOOM_CH_BACKUP_INTERVAL_MINUTES` to how often a ClickHouse
 backup starts. The pass clears a version only once it was delivered to ClickHouse more
@@ -887,21 +895,34 @@ local embedding model in `~/.loom/models` does not: a start fetches it again.
 
 ### Backing up Lite
 
-1. Stop Lite: Ctrl-C in the terminal that runs `loom lite`, or, for a Lite an
-   application started with `loom.lite.start`, SIGTERM to the `pid` in
-   `<dir>/lite.json`. Wait for `lite.json` to go: Lite removes it once its server and
-   extractor have exited.
-2. Check that no process holds the directory: `lsof +D ~/.loom/lite` prints nothing. The
+1. Press Ctrl-C in the terminal that runs `loom lite`. If an application started Lite
+   with `loom.lite.start`, send SIGTERM to the `pid` in `<dir>/lite.json` on Linux or
+   macOS. On Windows create an empty `lite.stop` beside `lite.json`. For the default
+   directory, run `New-Item -ItemType File "$HOME/.loom/lite/lite.stop"` in PowerShell.
+   Wait for `lite.json` to disappear. Lite removes it after the server and extractor exit.
+2. Check that no process holds the directory. On Linux and macOS, `lsof +D ~/.loom/lite`
+   prints nothing. On Windows search for the directory path under Associated Handles
+   in the CPU tab of Resource Monitor. The
    engine keeps its files open while it runs, so this also finds a server still
    starting, which has no `lite.json` yet, and one that a killed `loom lite` left
    running. Stop any process it lists and check again. `loom lite --path <dir>` is not
    that check: it waits for a start in progress, and on a free directory it starts Lite,
    which writes to it.
-3. Copy the directory with its modes, and the settings with it, to storage off the
-   machine:
+3. Copy the whole directory and its settings to private storage off the machine.
+   Preserve links to the table directories under `store/`. On Linux and macOS use
 
    ```bash
    cp -a ~/.loom/lite ~/loom-lite-backup-$(date +%F)
+   ```
+
+   On Windows, prepare an empty destination that only your account, administrators
+   and the system can access. Copy the links themselves with
+   [Robocopy](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/robocopy).
+   In PowerShell, with `$backup` set to that directory, run
+
+   ```powershell
+   robocopy "$HOME/.loom/lite" $backup /E /SL /SJ /R:1 /W:1
+   if ($LASTEXITCODE -ne 1) { throw "Check the backup before using it" }
    ```
 
    `lite.json`, `lite.lock`, the logs and `tmp/` may come along: a start ignores a
@@ -926,9 +947,10 @@ removed since. The restore ends both before any client reaches it:
    read the org's erasures (`erasure.list`) and its audit since the backup (`audit.list`
    with `since`, every page). Read as the caller that sees the whole org: with sign-in
    off, any caller; with it on, an org admin whose namespace claim is `*`. Another
-   member sees only its own namespaces, and a restricted namespace the admin holds no
-   grant for is not listed: its own admin reads it by name. The audit names the
-   memories and documents an op removed, but it keeps a refusal's pattern and an
+   member sees only its own namespaces. A restricted namespace is listed to an org
+   admin only when the token names it and its subject holds a direct grant there, so a
+   token whose claim is `*` lists none: its own admin reads it by name. The audit names
+   the memories and documents an op removed, but it keeps a refusal's pattern and an
    erasure's scope value only as digests, and its rows are written best effort, so the
    values come from the current state and from the writer's own record of what it
    removed; the audit is a cross-check. When the current directory is lost, the writer's
@@ -949,8 +971,11 @@ removed since. The restore ends both before any client reaches it:
    loom bot list
    ```
 
-   Move the directory aside, copy the backup to its path with `cp -a`, and put its
-   settings back.
+   Move the directory aside. On Linux and macOS, copy the backup to its path with
+   `cp -a`. On Windows create a private destination with access limited to your account,
+   administrators and the system. Use the same Robocopy command with the backup as
+   the source and the empty directory as the destination. Include the key and
+   coordination directory. Put the settings back.
 
 3. With Lite still stopped, run the restore cleanup, then the same with `--apply`. The
    `loom lite` command takes the same flags:

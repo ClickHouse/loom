@@ -7,7 +7,8 @@ namespace.validate and memory.health read the memory as out of date until its wr
 keeps it with memory.verify, again after a reopen and a second close, and every read that
 serves it labels it: search, the loom_search text, context.pack, memory.stack and
 memory.for_file. Without sign-in the session start lists the one user's memory in slot 1
-until a keep over MCP that names actor "process:you" clears it.
+until a keep over MCP that names actor "process:you" clears it. The session start of a
+caller pinned to one user lists that user's memories only.
 
 Handlers run in-process; skips without LOOM_CH_HOST (house rule).
 """
@@ -541,3 +542,90 @@ async def test_single_user_keep_over_mcp_clears(env, monkeypatch, posture: str) 
     kept = (await call("loom_memory_verify", keep | {"actor": "process:you"}))["structuredContent"]
     assert kept["found"] and kept["changed"] and kept["verification"] == "process"
     assert await slot_keys() == []
+
+
+# --- the session start's slot under a read scope -----------------------------------------
+
+
+async def test_the_slot_of_a_caller_pinned_to_one_user_lists_that_users_memories(env) -> None:
+    """Two memories written under tokens of one subject, each pinned to its user: the
+    worker's refs carry each memory's user, so once both PRs merge the session start of
+    each pinned caller lists and counts its own memory, names no keep operation, and
+    holds nothing of the other's; a namespace-wide caller of that subject lists both."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.code.domain.index.remote import repo_tag
+    from server.identity.domain.read_scope import read_filters_bound, resolve_read_filters
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+    from server.memory.domain import request_repo
+    from server.operations.base import Role
+
+    def backend(**claims: Any) -> AuthInfo:
+        return AuthInfo(
+            subject="backend",
+            org=ORG,
+            namespaces=(env["mem"], env["trunk"]),
+            roles=(Role.WRITER,),
+            is_service_account=True,
+            **claims,
+        )
+
+    async def acting(auth: AuthInfo, call: Any) -> Any:
+        """`call()` by `auth`, under the read scope the admission gate resolves for it."""
+        scope = resolve_read_filters(requested=None, user_id=None, session_id=None, auth=auth)
+        set_current_auth(auth)
+        try:
+            with read_filters_bound(auth, scope):
+                return await call()
+        finally:
+            set_current_auth(None)
+
+    async def start(auth: AuthInfo) -> Any:
+        """The session-start pack from the repository's checkout, as the gate hands it to
+        the handler: naming the user a pinned token binds."""
+        token = request_repo.set_request_repo(repo_tag(REMOTE))
+        user = {"user_id": auth.read_user_id} if auth.read_user_id else {}
+        try:
+            return await acting(
+                auth,
+                lambda: handle_context_pack(
+                    ContextPackInput(
+                        org=ORG,
+                        namespace=env["mem"],
+                        agent="claude-code",
+                        mode="startup",
+                        attention_slot=True,
+                        **user,
+                    )
+                ),
+            )
+        finally:
+            request_repo._REQUEST_REPO.reset(token)
+
+    texts = {
+        "user-a": ("a-status", "Visa renewal form in progress in PR #4501."),
+        "user-b": ("b-status", "Cache change in progress in PR #4502."),
+    }
+    for user, (key, text) in texts.items():
+        pinned = backend(read_user_id=user)
+        await acting(pinned, lambda k=key, t=text, u=user: _remember(env["mem"], k, t, user_id=u))
+    await _pass(env["start"])
+    await asyncio.sleep(1.1)
+    for number in (4501, 4502):
+        await _item(env["trunk"], number, closed=True, is_pr=True)
+
+    for user, other in (("user-a", "user-b"), ("user-b", "user-a")):
+        out = await start(backend(read_user_id=user))
+        slot = out.out_of_date
+        assert slot is not None
+        assert [i.memory_key for i in slot.items] == [texts[user][0]]
+        assert slot.total == 1
+        assert slot.instruction and "memory.verify" not in slot.instruction
+        answer = out.model_dump_json()
+        assert texts[other][0] not in answer and texts[other][1] not in answer
+
+    whole = (await start(backend())).out_of_date
+    assert whole is not None
+    assert sorted(i.memory_key for i in whole.items) == ["a-status", "b-status"]
+    assert whole.total == 2 and "memory.verify" in whole.instruction

@@ -35,10 +35,16 @@ def test_the_reply_limits_leave_a_margin_under_the_size_hint():
     assert set(units.LARGE_REPLY_TOOLS) == {"loom_code_read", "loom_code_rename_plan", "loom_op"}
 
 
-def test_reply_chars_is_the_length_of_the_text_block_the_transport_writes():
-    payload = {"path": "src/ü.py", "body": 'def f():\n    return "x"\n', "count": 3, "ok": True}
-    assert lean_result(payload, {}) == payload, "nothing here for the transport to lean"
-    assert reply_chars(payload) == len(tool_text(None, payload))
+def test_reply_chars_bounds_the_text_block_the_transport_writes():
+    """Fails when the text block of a payload is longer than `reply_chars`, in characters
+    or in UTF-8 bytes: the code ops fit their replies to it."""
+    ascii_ = {"path": "src/a.py", "body": 'def f():\n    return "x"\n', "count": 3, "ok": True}
+    wide = {**ascii_, "path": "src/ü.py", "body": "# 日本 \U0001f600\u202e\n"}
+    for payload in (ascii_, wide):
+        assert lean_result(payload, {}) == payload, "nothing here for the transport to lean"
+    assert reply_chars(ascii_) == len(tool_text(None, ascii_))
+    text = tool_text(None, wide)
+    assert len(text.encode()) < reply_chars(wide) and len(text) < reply_chars(wide)
 
 
 def test_fill_budget_skips_what_does_not_fit_and_goes_on():

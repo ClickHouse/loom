@@ -32,6 +32,7 @@ from server.core.errors import ChecksRequiredError, QuotaExceededError, caller_t
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
+from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
@@ -559,9 +560,9 @@ async def _lost_versions(
     input: MemoryHistoryInput, rows: Sequence[HistoryVersion]
 ) -> list[tuple[str, int]]:
     """The (memory_id, version) of each of `rows`, read from ClickHouse's history, that
-    the Postgres authority's journal does not hold: a commit a failover lost, which the
-    history lists no more than a read of the key serves it. No version is lost on the
-    ClickHouse authority."""
+    the Postgres authority lost (`pg_memory.held_revisions`): a commit a failover lost,
+    which the history lists no more than a read of the key serves it. No version is lost
+    on the ClickHouse authority."""
     from server.core import pg
     from server.memory.store import pg_memory
 
@@ -582,7 +583,7 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     loom.memory_versions; the RMT rows in loom.memory are not a history — a merge keeps only
     the head. Under Postgres it waits until ClickHouse holds the namespace's committed rows,
     a write that answered at its commit among them, reads sequentially when the barrier
-    says so, and lists only the versions the authority's journal holds (`_lost_versions`).
+    says so, and leaves out the versions the authority lost (`_lost_versions`).
 
     `since` and `until` keep the revisions recorded in that period, and `cursor`
     continues below the last revision the page before covered. Every page passes the
@@ -820,6 +821,7 @@ async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:
 
     if not await row_in_scope(input.org, target.namespace, _Role.ADMIN, files_row=True):
         return MemoryRedactOutput(redacted=False)
+    await gate_row("memory.redact")
 
     return await redact_version(
         input.org,
@@ -905,6 +907,7 @@ async def redact_version(
         when=now,
         reason_blob=f"{reason_blob}|{by_blob}",
         head=(str(head.memory_id), head.version) if head is not None else None,
+        profiles=[(p.session_id, p.memory_key) for p in profiles],
     )
     # The key's embedding and chunk rows are per key, not per version: scrub every one
     # whose text is not the live head's, the head read again now (every older one once

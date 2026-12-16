@@ -379,7 +379,8 @@ async def host_round() -> None:
             async with _host_lock(f"{git_dir}.gc-lock") as held:
                 if held:
                     await gc_if_due(git_dir)
-    await sweep()  # derives the entries itself: it reads the errors of that derivation
+    # Each sweep derives the entries itself: it reads the errors of that derivation.
+    await sweep()
     await sweep_caches()
     await _publish_mirror_bytes(entries)
 

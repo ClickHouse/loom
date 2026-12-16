@@ -645,7 +645,9 @@ classification cannot be read, access is denied.
   names a namespace with no members. Every call runs the listing again, a call repeated
   with one idempotency key included, so each call that names one the caller can read
   writes its audit row. When the restricted set cannot be read it lists no user, and
-  `degraded` names `identity: restricted_unread`.
+  `degraded` names `identity: restricted_unread`. `namespace.list` leaves out each
+  restricted namespace the caller cannot read; when the restricted set cannot be read it
+  lists no namespace, and `degraded` names `identity: restricted_unread`.
   `code.repos` returns readable metadata only when its authorization
   gate admits the repository. It can also return permitted join, access-request or adoption
   metadata with `readable: false`, and one for each repository with an active directory
@@ -720,7 +722,11 @@ Enforcement is off unless `LOOM_POLICY_MODE` turns it on. `policy.set`, `policy.
 
 A policy rule restricts what a caller may do based on its own recent history in
 `loom.agent_events`, evaluated at call time after the role check. Rules are per
-`(org, namespace)` and can only take permission away.
+`(org, namespace)` and can only take permission away. They judge a call addressed by a
+row's id, a copy into the namespace, and `code.why`, `code.catch_up` and
+`code.draft_targets` of a repository whose trunk the namespace is, as they judge a call
+that names the namespace: once the handler has found the row and admitted the caller on
+its namespace ([history policies](../features/tasks-and-decisions.md#history-policies)).
 
 - `effect: "forbid"` denies when the condition holds (`count_within 1h memory.set gte 200`
   is a durable, cross-replica per-agent rate limit).
