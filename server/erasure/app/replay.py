@@ -67,6 +67,7 @@ from server.erasure.app.saga_steps import (
     PG_AUTHORITY_STEPS,
     PG_ONLY_STEPS,
     ErasureStepError,
+    census_spellings,
     erased_scope,
     steps_for,
 )
@@ -163,7 +164,13 @@ async def _written_after(entry: Mapping[str, Any]) -> int:
         return 0
     after = as_aware_utc(entry["completed_at"]) + timedelta(seconds=1)
     if scope_type == "user_id":
-        return await steps_pg.pg_written_after(org, "user_id", value, after, steps)
+        # A step that finds the user's rows by who wrote them needs the user's spellings.
+        spellings: list[str] = []
+        if steps & steps_pg.BY_ACTOR_STEPS:
+            spellings = await census_spellings(org, "user_id", value)
+        return await steps_pg.pg_written_after(
+            org, "user_id", value, after, steps, spellings=spellings
+        )
     scope = parse_namespace_list(value) if scope_type == "namespace_list" else value
     async with erased_scope(org, "namespace", scope) as expanded:
         names = sorted(set(erasure_mutations.namespaces_of(expanded)))

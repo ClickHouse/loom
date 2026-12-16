@@ -309,11 +309,15 @@ def test_later_writes_counts_from_the_second_after_an_erasure_completed(
     async def pg_steps(org: str, erasure_id: str) -> set[str]:
         return marked[erasure_id]
 
-    async def written_after(*args: Any) -> int:
-        asked.append(args)
+    async def written_after(*args: Any, **kwargs: Any) -> int:
+        asked.append((args, kwargs))
         return 4
 
+    async def census_spellings(org: str, scope_type: str, value: str) -> list[str]:
+        return [value, "u1@example.com"]
+
     monkeypatch.setattr(replay, "completed_since", completed_since)
+    monkeypatch.setattr(replay, "census_spellings", census_spellings)
     monkeypatch.setattr(pg_ledger, "pg_steps", pg_steps)
     monkeypatch.setattr(steps_pg, "pg_written_after", written_after)
     found = asyncio.run(_LATER_WRITES(_now()))
@@ -321,7 +325,10 @@ def test_later_writes_counts_from_the_second_after_an_erasure_completed(
     kind, scope = ("user_id", "u1") if scope_type == "user_id" else ("namespace", ["ns-a", "ns-b"])
     after = done.replace(tzinfo=UTC) + timedelta(seconds=1)
     left = (PG_ONLY_STEPS & _names(steps)) - {"pg_memory.delete"}
-    assert asked == [("o", kind, scope, after, left)]
+    # A user's schema checks are found by who wrote them, so the user scope passes the
+    # user's spellings.
+    by_actor = {"spellings": ["u1", "u1@example.com"]} if scope_type == "user_id" else {}
+    assert asked == [(("o", kind, scope, after, left), by_actor)]
 
 
 def test_pg_written_after_counts_only_the_tables_the_steps_delete(

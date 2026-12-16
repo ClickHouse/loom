@@ -477,6 +477,12 @@ def _carry_knowledge_uploads(ch: Any, unfinished: Unfinished) -> Step:
     return uploads_boot.mode_step(ch, unfinished)
 
 
+def _knowledge_schema_checks(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import schema_checks_boot
+
+    return schema_checks_boot.mode_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order they run:
 # each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -486,15 +492,17 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     # The run-id claims Keeper holds, then the KeeperMap emptied.
     "run_claims_copied": _run_claims_copied,
     "queue_carried:knowledge_uploads": _carry_knowledge_uploads,
+    "heads_copied:knowledge_schema_checks": _knowledge_schema_checks,
 }
 
 
 async def carry_moved_queues(ch: Any) -> None:
     """Under the Postgres authority, each step of `MODE_STEPS` that has not passed, before
     this process or a workers child it starts serves: a step carries the rows still owed of
-    a table this build moved to Postgres, and may then empty that table. The erasure
-    ledger's sagas not completed are read once and handed to each step, which leaves their
-    scopes' rows out unless it orders itself against erasure another way. Under the
+    a table this build moved to Postgres, and may then empty that table or leave its rows
+    frozen. The erasure ledger's sagas not completed are read once and handed to each
+    step, which leaves their scopes' rows out unless it orders itself against erasure
+    another way or says why it copies them. Under the
     ClickHouse authority, nothing."""
     from server.core import mode_steps, pg
     from server.core.ch import query_tag
