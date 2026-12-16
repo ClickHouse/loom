@@ -5279,6 +5279,125 @@ export interface ErasureRequestOutput {
   ignored_args?: string[];
 }
 
+export interface SpeakerIdentifiersInput {
+  /** Email addresses of the person, the most precise identifier: they match Zoom participants and Slack members. */
+  emails?: string[];
+  /** Slack member ids (U…); usually not needed, since Loom finds them from the email when the Slack app may read emails. */
+  slack_user_ids?: string[];
+  /** Names exactly as transcripts show them; a name can match other people of the same name. */
+  speaker_names?: string[];
+}
+
+export interface ErasureSpeakerPreviewInput {
+  org: string;
+  /** Namespaces to search; ["*"] searches the first 500 namespaces, by name, that hold meetings or chats (org admin) and lists the rest in unchecked_namespaces. */
+  namespaces: string[];
+  identifiers: SpeakerIdentifiersInput;
+  /** From an earlier preview: per namespace and address, the speaker names to erase; [] deselects the document. */
+  selection?: Record<string, Record<string, string[]>>;
+  /** From an earlier preview: per namespace and address, its turn_sha256s; the answer's changes compare with them. */
+  earlier?: Record<string, Record<string, string[]>>;
+  /** From an earlier preview: per namespace and address, its revision. */
+  earlier_revisions?: Record<string, Record<string, number>>;
+}
+
+export interface SpeakerPreviewNamespace {
+  namespace: string;
+  documents: SpeakerPreviewDocument[];
+  documents_more?: number;
+  unchecked: SpeakerUnchecked[];
+  resolved: SpeakerResolved[];
+  name_suggestions: SpeakerNameSuggestion[];
+  titles_naming: SpeakerTitle[];
+  held: SpeakerHeld[];
+  decisions_quoting: SpeakerQuotingDecision[];
+  decisions_naming: SpeakerNamingDecision[];
+  decisions_outside_scope?: number;
+  mentions: number;
+  changes: string[];
+}
+
+export interface SpeakerPreviewDocument {
+  source_uri: string;
+  title: string;
+  item_time?: string | null;
+  item_type: string;
+  source_name?: string;
+  revision: number;
+  matched_names: string[];
+  selected_names: string[];
+  match_basis: "email" | "slack_id" | "name_only";
+  turns: number;
+  turn_sha256s: string[];
+  participant_only?: boolean;
+  on_hold?: boolean;
+  hold_ids?: string[];
+  deleted?: boolean;
+  deleted_at?: string | null;
+}
+
+export interface SpeakerUnchecked {
+  source_name: string;
+  documents?: number | null;
+  reason: "no_participant_emails" | "no_participants_stored" | "slack_email_scope_missing" | "slack_unreachable" | "names_only" | "mirrored_source";
+  hint: string;
+}
+
+export interface SpeakerResolved {
+  email: string;
+  workspace: string;
+  member_ids: string[];
+}
+
+export interface SpeakerNameSuggestion {
+  label: string;
+  sources: SpeakerSuggestionSource[];
+  sample_turn: string;
+}
+
+export interface SpeakerSuggestionSource {
+  name: string;
+  items: number;
+}
+
+export interface SpeakerTitle {
+  source_uri: string;
+  title: string;
+  matched_text: string;
+  can_retitle: boolean;
+  decisions_citing?: number;
+}
+
+export interface SpeakerHeld {
+  source_uri: string;
+  hold_ids: string[];
+}
+
+export interface SpeakerQuotingDecision {
+  memory_id: string;
+  namespace: string;
+  memory_key: string;
+  outcome: string;
+  frozen: boolean;
+  frozen_by?: string;
+  source_uri?: string;
+}
+
+export interface SpeakerNamingDecision {
+  memory_id: string;
+  namespace: string;
+  outcome: string;
+}
+
+export interface ErasureSpeakerPreviewOutput {
+  namespaces: SpeakerPreviewNamespace[];
+  preview_sha256: string;
+  leads_with_unchecked: boolean;
+  as_of: string; // date-time
+  truncated?: boolean;
+  unchecked_namespaces?: string[];
+}
+
 export interface ErasureStatusInput {
   erasure_id: string;
 }
@@ -19979,6 +20098,7 @@ export type OpName =
   | "erasure.export"
   | "erasure.list"
   | "erasure.request"
+  | "erasure.speaker_preview"
   | "erasure.status"
   | "extraction_policy.clear"
   | "extraction_policy.get"
@@ -20517,6 +20637,7 @@ export interface OpMap {
   "erasure.export": { input: ErasureExportInput; output: ErasureExportOutput };
   "erasure.list": { input: ErasureListInput; output: ErasureListOutput };
   "erasure.request": { input: ErasureRequestInput; output: ErasureRequestOutput };
+  "erasure.speaker_preview": { input: ErasureSpeakerPreviewInput; output: ErasureSpeakerPreviewOutput };
   "erasure.status": { input: ErasureStatusInput; output: ErasureStatusOutput };
   "extraction_policy.clear": { input: ExtractionPolicyClearInput; output: ExtractionPolicyOutput };
   "extraction_policy.get": { input: ExtractionPolicyGetInput; output: ExtractionPolicyOutput };
@@ -21055,6 +21176,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "erasure.export", group: "erasure", method: "export", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "erasure.list", group: "erasure", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "erasure.request", group: "erasure", method: "request", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
+  { name: "erasure.speaker_preview", group: "erasure", method: "speakerPreview", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 20000, audit: true, readOnly: false, clientTimeoutMs: 60000 },
   { name: "erasure.status", group: "erasure", method: "status", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 25, audit: false, readOnly: true },
   { name: "extraction_policy.clear", group: "extraction_policy", method: "clear", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "extraction_policy.get", group: "extraction_policy", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },

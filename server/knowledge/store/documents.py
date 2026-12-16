@@ -999,6 +999,20 @@ async def copies_owed(
     )
 
 
+async def heads_owed_in(org: str, namespace: str, *, limit: int) -> list[tuple[str, int, bool]]:
+    """(address, revision, deleted) of the namespace's heads, any writer, whose newest
+    commit still waits on its publication to ClickHouse under the Postgres authority
+    (`pg_documents.owed_heads_in`); none under the ClickHouse authority, where a write
+    lands before it answers."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return []
+    from server.knowledge.store import pg_documents
+
+    return await pg_documents.owed_heads_in(org, namespace, limit=limit)
+
+
 async def copies_owed_at(org: str, namespace: str, uris: list[str], actor: str) -> list[str]:
     """Which of `uris`, in address order, have a live newest commit written by `actor`
     that still waits on its publication to ClickHouse under the Postgres authority

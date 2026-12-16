@@ -8603,6 +8603,26 @@ fn erasure_list() {
     );
 }
 #[test]
+fn erasure_speaker_preview() {
+    let value: clickhouse_loom::ErasureSpeakerPreviewInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespaces\":[],\"identifiers\":{}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::ErasureSpeakerPreviewOutput = serde_json::from_str("{\"namespaces\":[],\"preview_sha256\":\"sample\",\"leads_with_unchecked\":false,\"as_of\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "erasure.speaker_preview:truncated"
+    );
+    assert_eq!(
+        encoded["unchecked_namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "erasure.speaker_preview:unchecked_namespaces"
+    );
+}
+#[test]
 fn cost_summary() {
     let value: clickhouse_loom::CostSummaryInput = serde_json::from_str(
         "{\"org\":\"sample\",\"from_date\":\"sample\",\"to_date\":\"sample\"}",

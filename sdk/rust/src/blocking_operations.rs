@@ -3879,6 +3879,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::ErasureListOutput>, crate::CallFailure> {
         self.call("erasure.list", &request, options)
     }
+    /// Call `erasure.speaker_preview`.
+    pub fn erasure_speaker_preview(
+        &self,
+        request: crate::ErasureSpeakerPreviewInput,
+    ) -> Result<crate::ErasureSpeakerPreviewOutput, crate::Error> {
+        self.erasure_speaker_preview_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `erasure.speaker_preview` with per-request options and metadata.
+    pub fn erasure_speaker_preview_with_options(
+        &self,
+        request: crate::ErasureSpeakerPreviewInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ErasureSpeakerPreviewOutput>, crate::CallFailure> {
+        self.call("erasure.speaker_preview", &request, options)
+    }
     /// Call `cost.summary`.
     pub fn cost_summary(
         &self,

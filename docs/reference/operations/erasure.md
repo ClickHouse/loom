@@ -89,6 +89,30 @@ Erase the rows about a user or namespace (the audit trail is kept).
 | `steps_completed` | `list[str]` | Names of the steps finished so far, sorted; empty for a withheld mirror receipt. |
 | `ignored_args` | `list[str]` | Request fields the server did not apply: the removed `purge`. |
 
+## `erasure.speaker_preview`
+
+Preview one person's words in the meetings and chats of one or more namespaces: the documents and turns that match, what could not be checked, names the person may appear under, titles that name them…
+
+`POST /v1/erasure.speaker_preview` · MCP `loom_erasure_speaker_preview` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespaces` | `list[str]` | required | Namespaces to search; ["*"] searches the first 500 namespaces, by name, that hold meetings or chats (org admin) and lists the rest in unchecked_namespaces. |
+| `identifiers` | `SpeakerIdentifiersInput` | required |  |
+| `selection` | `dict[str, dict[str, list[str]]]` | *(computed)* | From an earlier preview: per namespace and address, the speaker names to erase; [] deselects the document. |
+| `earlier` | `dict[str, dict[str, list[str]]]` | *(computed)* | From an earlier preview: per namespace and address, its turn_sha256s; the answer's changes compare with them. |
+| `earlier_revisions` | `dict[str, dict[str, int]]` | *(computed)* | From an earlier preview: per namespace and address, its revision. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `namespaces` | `list[SpeakerPreviewNamespace]` |  |
+| `preview_sha256` | `str` |  |
+| `leads_with_unchecked` | `bool` | nothing matched and something could not be checked |
+| `as_of` | `datetime` |  |
+| `truncated` | `bool` | more matches than listed, or namespaces left unchecked |
+| `unchecked_namespaces` | `list[str]` | Left unsearched: past the deadline, or past the 500 namespaces of ["*"]. |
+
 ## `erasure.status`
 
 Check the status of an in-flight erasure request (queued, running, completed, failed).

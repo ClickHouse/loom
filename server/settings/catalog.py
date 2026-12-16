@@ -7652,6 +7652,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "erasure.list": 150,
     # Multiple ALTER UPDATEs are slow; tolerated for compliance.
     "erasure.request": 2000,
+    # Namespace blocks four at a time under one 20 s deadline, Slack lookups before them.
+    "erasure.speaker_preview": 20000,
     "erasure.status": 25,
     # A point read, a sync insert when the scope holds a policy, the audit row, then two
     # point reads, or for scope org one point read and the org's namespace policies.

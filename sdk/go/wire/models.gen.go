@@ -6875,6 +6875,30 @@ type ErasureRequestOutput struct {
 	StepsCompleted *[]string                  `json:"steps_completed,omitempty"`
 }
 
+// ErasureSpeakerPreviewInput is the request to erasure.speaker_preview.
+type ErasureSpeakerPreviewInput struct {
+	Org              string                          `json:"org"`
+	Namespaces       []string                        `json:"namespaces"`
+	Identifiers      SpeakerIdentifiersInput         `json:"identifiers"`
+	Selection        *map[string]map[string][]string `json:"selection,omitempty"`
+	Earlier          *map[string]map[string][]string `json:"earlier,omitempty"`
+	EarlierRevisions *map[string]map[string]int64    `json:"earlier_revisions,omitempty"`
+}
+
+// ErasureSpeakerPreviewOutput is the response from erasure.speaker_preview.
+type ErasureSpeakerPreviewOutput struct {
+	IgnoredArgs         *[]string                 `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string        `json:"did_you_mean,omitempty"`
+	Mirrored            *bool                     `json:"mirrored,omitempty"`
+	Degraded            *[]string                 `json:"degraded,omitempty"`
+	Namespaces          []SpeakerPreviewNamespace `json:"namespaces"`
+	PreviewSHA256       string                    `json:"preview_sha256"`
+	LeadsWithUnchecked  bool                      `json:"leads_with_unchecked"`
+	AsOf                string                    `json:"as_of"`
+	Truncated           *bool                     `json:"truncated,omitempty"`
+	UncheckedNamespaces *[]string                 `json:"unchecked_namespaces,omitempty"`
+}
+
 // ErasureStatusInput is the request to erasure.status.
 type ErasureStatusInput struct {
 	ErasureID string `json:"erasure_id"`
@@ -20327,6 +20351,111 @@ type SourceWithoutReader struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
 	Kind      string `json:"kind"`
+}
+
+// SpeakerHeld is a model used by Loom operations.
+type SpeakerHeld struct {
+	SourceURI string   `json:"source_uri"`
+	HoldIds   []string `json:"hold_ids"`
+}
+
+// SpeakerIdentifiersInput is a model used by Loom operations.
+type SpeakerIdentifiersInput struct {
+	Emails       *[]string `json:"emails,omitempty"`
+	SlackUserIds *[]string `json:"slack_user_ids,omitempty"`
+	SpeakerNames *[]string `json:"speaker_names,omitempty"`
+}
+
+// SpeakerNameSuggestion is a model used by Loom operations.
+type SpeakerNameSuggestion struct {
+	Label      string                    `json:"label"`
+	Sources    []SpeakerSuggestionSource `json:"sources"`
+	SampleTurn string                    `json:"sample_turn"`
+}
+
+// SpeakerNamingDecision is a model used by Loom operations.
+type SpeakerNamingDecision struct {
+	MemoryID  string `json:"memory_id"`
+	Namespace string `json:"namespace"`
+	Outcome   string `json:"outcome"`
+}
+
+// SpeakerPreviewDocument is a model used by Loom operations.
+type SpeakerPreviewDocument struct {
+	SourceURI       string           `json:"source_uri"`
+	Title           string           `json:"title"`
+	ItemTime        Optional[string] `json:"item_time,omitempty"`
+	ItemType        string           `json:"item_type"`
+	SourceName      *string          `json:"source_name,omitempty"`
+	Revision        int64            `json:"revision"`
+	MatchedNames    []string         `json:"matched_names"`
+	SelectedNames   []string         `json:"selected_names"`
+	MatchBasis      string           `json:"match_basis"`
+	Turns           int64            `json:"turns"`
+	TurnSha256S     []string         `json:"turn_sha256s"`
+	ParticipantOnly *bool            `json:"participant_only,omitempty"`
+	OnHold          *bool            `json:"on_hold,omitempty"`
+	HoldIds         *[]string        `json:"hold_ids,omitempty"`
+	Deleted         *bool            `json:"deleted,omitempty"`
+	DeletedAt       Optional[string] `json:"deleted_at,omitempty"`
+}
+
+// SpeakerPreviewNamespace is a model used by Loom operations.
+type SpeakerPreviewNamespace struct {
+	Namespace             string                   `json:"namespace"`
+	Documents             []SpeakerPreviewDocument `json:"documents"`
+	DocumentsMore         *int64                   `json:"documents_more,omitempty"`
+	Unchecked             []SpeakerUnchecked       `json:"unchecked"`
+	Resolved              []SpeakerResolved        `json:"resolved"`
+	NameSuggestions       []SpeakerNameSuggestion  `json:"name_suggestions"`
+	TitlesNaming          []SpeakerTitle           `json:"titles_naming"`
+	Held                  []SpeakerHeld            `json:"held"`
+	DecisionsQuoting      []SpeakerQuotingDecision `json:"decisions_quoting"`
+	DecisionsNaming       []SpeakerNamingDecision  `json:"decisions_naming"`
+	DecisionsOutsideScope *int64                   `json:"decisions_outside_scope,omitempty"`
+	Mentions              int64                    `json:"mentions"`
+	Changes               []string                 `json:"changes"`
+}
+
+// SpeakerQuotingDecision is a model used by Loom operations.
+type SpeakerQuotingDecision struct {
+	MemoryID  string  `json:"memory_id"`
+	Namespace string  `json:"namespace"`
+	MemoryKey string  `json:"memory_key"`
+	Outcome   string  `json:"outcome"`
+	Frozen    bool    `json:"frozen"`
+	FrozenBy  *string `json:"frozen_by,omitempty"`
+	SourceURI *string `json:"source_uri,omitempty"`
+}
+
+// SpeakerResolved is a model used by Loom operations.
+type SpeakerResolved struct {
+	Email     string   `json:"email"`
+	Workspace string   `json:"workspace"`
+	MemberIds []string `json:"member_ids"`
+}
+
+// SpeakerSuggestionSource is a model used by Loom operations.
+type SpeakerSuggestionSource struct {
+	Name  string `json:"name"`
+	Items int64  `json:"items"`
+}
+
+// SpeakerTitle is a model used by Loom operations.
+type SpeakerTitle struct {
+	SourceURI       string `json:"source_uri"`
+	Title           string `json:"title"`
+	MatchedText     string `json:"matched_text"`
+	CanRetitle      bool   `json:"can_retitle"`
+	DecisionsCiting *int64 `json:"decisions_citing,omitempty"`
+}
+
+// SpeakerUnchecked is a model used by Loom operations.
+type SpeakerUnchecked struct {
+	SourceName string          `json:"source_name"`
+	Documents  Optional[int64] `json:"documents,omitempty"`
+	Reason     string          `json:"reason"`
+	Hint       string          `json:"hint"`
 }
 
 // StackEntry is a model used by Loom operations.

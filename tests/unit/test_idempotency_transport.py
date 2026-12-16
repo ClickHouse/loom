@@ -92,3 +92,18 @@ def test_a_field_the_transport_filled_is_not_part_of_the_hash(reads: list[Any]) 
     stamped = _decide(_op(), None, "k", _In(text="x", run_id="r1"), unset=("run_id",))
     asked = _decide(_op(), None, "k", _In(text="x"))
     assert stamped.body_hash == asked.body_hash
+
+
+def test_the_speaker_preview_never_replays(reads: list[Any]) -> None:
+    """Its answer is a fresh read of who said what; a replay would answer a stale one."""
+    from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["erasure.speaker_preview"]
+    assert op.replays is False
+    inp = ErasureSpeakerPreviewInput(
+        org="acme", namespaces=["n"], identifiers={"emails": ["ana@acme.com"]}
+    )
+    replay = asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp))
+    assert replay == gates.Replay()
+    assert reads == []

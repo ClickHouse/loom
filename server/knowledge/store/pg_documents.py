@@ -682,6 +682,25 @@ async def owed_heads(
     return [str(r["source_uri"]) for r in rows]
 
 
+async def owed_heads_in(org: str, namespace: str, *, limit: int) -> list[tuple[str, int, bool]]:
+    """(address, revision, deleted) of the namespace's heads, live and tombstone, any
+    writer, whose own delivery is owed or parked, in address order and at most `limit`:
+    the deliveries in primary-key order, and for each the head at its address."""
+    if pg.unstorable([org, namespace]):
+        return []
+    rows = await pg.fetch(
+        "SELECT d.source_uri, h.revision, h.deleted FROM loom.knowledge_deliveries d "
+        "CROSS JOIN LATERAL (SELECT h.revision, h.deleted FROM loom.knowledge_heads h "
+        "WHERE NOT d.settled AND h.org = d.org AND h.namespace = d.namespace "
+        "AND h.source_uri = d.source_uri AND h.version = d.version LIMIT 1) h "
+        "WHERE d.org = (SELECT $1::text) AND d.namespace = $2 ORDER BY d.source_uri LIMIT $3",
+        org,
+        namespace,
+        limit,
+    )
+    return [(str(r["source_uri"]), int(r["revision"]), bool(r["deleted"])) for r in rows]
+
+
 async def owed_heads_at(org: str, namespace: str, uris: list[str], actor: str) -> list[str]:
     """Which of `uris`, in address order, have a live head `actor` wrote whose own
     delivery is owed or parked (`owed_heads`). Reads deliveries from the first of the
