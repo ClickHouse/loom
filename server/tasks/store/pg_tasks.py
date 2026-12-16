@@ -431,13 +431,17 @@ _CLAIM = (
     "AND t.status = 'todo' AND t.fence = $6 AND (t.not_before IS NULL OR t.not_before <= now()) "
     f"{_RETURNING}"
 )
+# A pull and the resume sweep lock their batch in a MATERIALIZED CTE, so it runs once.
+# As a subquery in UPDATE ... FROM it can be the inner side of a nested loop (on a table
+# with no statistics yet), run again for each row, and lock and update past its LIMIT.
 _PULL = (
-    f"UPDATE loom.tasks t SET {_CLAIMED} FROM (SELECT org, task_id FROM loom.tasks "
+    "WITH c AS MATERIALIZED (SELECT org, task_id FROM loom.tasks "
     "WHERE org = $1 AND inbox = $2 AND status = 'todo' "
     "AND (not_before IS NULL OR not_before <= now()) "
     "AND ($7::text[] IS NULL OR kind = ANY($7::text[])) "
     "AND ($8::text[] IS NULL OR kind <> ALL($8::text[])) "
-    "ORDER BY priority, created_at, task_id LIMIT $6 FOR UPDATE SKIP LOCKED) c "
+    "ORDER BY priority, created_at, task_id LIMIT $6 FOR UPDATE SKIP LOCKED) "
+    f"UPDATE loom.tasks t SET {_CLAIMED} FROM c "
     f"WHERE t.org = c.org AND t.task_id = c.task_id AND t.status = 'todo' {_RETURNING}"
 )
 # What _load_owned checks on the row it read, in the statement: in progress, at the fence
@@ -635,11 +639,12 @@ _EXPIRE = (
     f"AND t.fence = u.fence AND t.lease_until < now() {_RETURNING}"
 )
 _RESUME = (
-    f"UPDATE loom.tasks t SET status = 'todo', resume_at = NULL, reason = '', last_actor = $3, "
-    f"{_STAMP} FROM (SELECT s.org, s.task_id FROM loom.tasks s "
+    "WITH d AS MATERIALIZED (SELECT s.org, s.task_id FROM loom.tasks s "
     "WHERE s.status = 'deferred' AND s.resume_at <= now() "
     f"AND {org_registry.pg_refused_sql('s.org', 1)} "
-    "ORDER BY s.resume_at LIMIT $2 FOR UPDATE SKIP LOCKED) d "
+    "ORDER BY s.resume_at LIMIT $2 FOR UPDATE SKIP LOCKED) "
+    "UPDATE loom.tasks t SET status = 'todo', resume_at = NULL, reason = '', last_actor = $3, "
+    f"{_STAMP} FROM d "
     f"WHERE t.org = d.org AND t.task_id = d.task_id AND t.status = 'deferred' {_RETURNING}"
 )
 # One probe of tasks_triage per inbox, past the inbox's own threshold.

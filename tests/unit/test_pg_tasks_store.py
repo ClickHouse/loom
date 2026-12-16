@@ -141,7 +141,7 @@ def store(monkeypatch: pytest.MonkeyPatch, clock: _Clock) -> _Store:
 
 
 def _one_update(sql: str) -> None:
-    assert sql.startswith(("UPDATE loom.tasks t SET", "INSERT INTO loom.tasks"))
+    assert sql.startswith(("UPDATE loom.tasks t SET", "INSERT INTO loom.tasks", "WITH c AS "))
     assert sql.count("UPDATE loom.tasks") + sql.count("INSERT INTO loom.tasks") == 1
     assert "version = loom.task_stamp()" in sql or "loom.task_stamp()," in sql
     assert "RETURNING" in sql and "stamp_lag_us" in sql
@@ -193,6 +193,8 @@ async def test_a_pull_is_one_update_over_rows_no_other_pull_holds(store: _Store)
         )
     [sql] = store.writes()
     _one_update(sql)
+    # Locked once, in a CTE: a subquery could run again for each row it updates.
+    assert sql.startswith("WITH c AS MATERIALIZED (")
     assert "FOR UPDATE SKIP LOCKED" in sql
     assert "ORDER BY priority, created_at, task_id LIMIT $6" in sql
     assert "WHERE t.org = c.org AND t.task_id = c.task_id AND t.status = 'todo'" in sql
@@ -585,6 +587,7 @@ async def test_a_sweep_stops_at_its_deadline(store: _Store, clock: _Clock) -> No
 def test_the_sweep_statements_keep_their_guards() -> None:
     assert "t.status = 'in_progress' AND t.fence = u.fence" in pg_tasks._EXPIRE
     assert "t.lease_until < now()" in pg_tasks._EXPIRE
+    assert pg_tasks._RESUME.startswith("WITH d AS MATERIALIZED (")
     assert "FOR UPDATE SKIP LOCKED" in pg_tasks._RESUME
     assert "t.version = u.version" in pg_tasks._ESCALATE
     assert "t.escalated_at IS NULL" in pg_tasks._ESCALATE

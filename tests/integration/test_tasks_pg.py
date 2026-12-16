@@ -180,12 +180,34 @@ async def test_concurrent_pulls_take_each_task_once_with_distinct_stamps(dsn: st
             )
 
     pulls = await asyncio.gather(*(pull() for _ in range(8)))
+    assert all(len(got) <= 5 for got in pulls)
     taken = [str(t["task_id"]) for got in pulls for t in got]
     assert len(taken) == len(set(taken)) == 20
     versions = [int(t["version"]) for got in pulls for t in got]
     assert len(set(versions)) == 20
     assert all(len({int(t["version"]) for t in got}) == len(got) for got in pulls)
     assert all(t["status"] == "in_progress" and int(t["fence"]) == 1 for got in pulls for t in got)
+    await _counts_match()
+
+
+@pytest.mark.parametrize("ages", [range(20, 0, -1), range(1, 21)], ids=["queued", "reversed"])
+async def test_a_pull_claims_and_locks_only_its_limit(dsn: str, ages: range) -> None:
+    """On a table with no statistics yet, a pull of 5 claims the 5 oldest tasks and
+    locks no other: while it is open, another session can lock the other 15. The tasks
+    are stored in queue order, then in reverse."""
+    now = datetime.now(UTC)
+    tasks = [await _create(created_at=now - timedelta(seconds=age)) for age in ages]
+    oldest = sorted(tasks, key=lambda t: t["created_at"])[:5]
+    async with pg_tasks.writing() as w:
+        got = await pg_tasks.pull(
+            w, ORG, "work", limit=5, owner="bot", lease_seconds=60, actor="process:bot"
+        )
+        free = await pg.fetchval(
+            "SELECT count(*) FROM (SELECT 1 FROM loom.tasks FOR UPDATE SKIP LOCKED) f"
+        )
+    assert [t["task_id"] for t in got] == [t["task_id"] for t in oldest]
+    assert free == 15
+    assert await pg.fetchval("SELECT count(*) FROM loom.tasks WHERE status = 'todo'") == 15
     await _counts_match()
 
 
@@ -680,8 +702,10 @@ async def test_the_retention_deletes_tasks_ended_past_it(dsn: str) -> None:
         "UPDATE loom.tasks SET ended_at = now() - interval '2 days' WHERE ended_at IS NOT NULL"
     )
     assert await pg_tasks.ended_age(None, days=1) > 0
-    deleted, last = await pg_tasks.delete_ended(1000, None, days=1)
-    assert deleted == 7 and last is not None
+    first, last = await pg_tasks.delete_ended(3, None, days=1)
+    assert first == 3
+    rest, last = await pg_tasks.delete_ended(1000, last, days=1)
+    assert rest == 4 and last is not None
     assert await pg_tasks.ended_age(last, days=1) == 0
     assert await pg.fetchval("SELECT count(*) FROM loom.tasks") == 5
     await _counts_match()
@@ -725,11 +749,27 @@ async def test_ended_leases_go_back_to_todo_in_one_pass(dsn: str) -> None:
     await _counts_match()
 
 
-async def test_deferred_tasks_resume_in_batches(dsn: str) -> None:
-    await _bulk(2_345, status="'deferred'", resume_at="now() - make_interval(secs => g)")
+@pytest.mark.parametrize("age", ["13 - g", "g"], ids=["queued", "reversed"])
+async def test_deferred_tasks_resume_in_batches(
+    dsn: str, monkeypatch: pytest.MonkeyPatch, age: str
+) -> None:
+    """Each batch resumes and locks BATCH tasks at most, on a table with no statistics
+    yet: while it is open, another session can lock every other deferred task."""
+    monkeypatch.setattr(pg_tasks, "BATCH", 5)
+    await _bulk(12, status="'deferred'", resume_at=f"now() - make_interval(secs => {age})")
     await _bulk(5, status="'deferred'", resume_at="now() + interval '1 day'")
-    moved = await pg_tasks.resume([], actor="process:sweep", until=float("inf"))
-    assert moved == 2_345
+    batches: list[tuple[int, int]] = []
+
+    async def note(w: pg_tasks.Write, rows: list[Any]) -> None:
+        free = await pg.fetchval(
+            "SELECT count(*) FROM (SELECT 1 FROM loom.tasks WHERE status = 'deferred' "
+            "FOR UPDATE SKIP LOCKED) f"
+        )
+        batches.append((len(rows), free))
+
+    moved = await pg_tasks.resume([], actor="process:sweep", until=float("inf"), on_batch=note)
+    assert moved == 12
+    assert batches == [(5, 12), (5, 7), (2, 5)]
     left = await pg.fetchval("SELECT count(*) FROM loom.tasks WHERE status = 'deferred'")
     assert left == 5
     await _counts_match()
