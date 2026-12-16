@@ -341,7 +341,8 @@ async def _dispatch_request(
                 await _emit_initialize_event(auth, client_name)
         return _ok(req_id, result)
 
-    # Notifications (no response by JSON-RPC spec)
+    # These two methods get no answer with or without an `id`; a message with no `id`
+    # is dropped before it reaches here (`_gate_and_observe`).
     if method == "notifications/initialized":
         return None
     if method == "notifications/cancelled":
@@ -548,7 +549,8 @@ async def _admitted_entry(
 
 def _busy_answer(req: Any, e: ServerBusyError) -> dict[str, Any] | None:
     """An entry the process could not admit: a tool result for a `tools/call`, which MCP
-    hosts show the model, a JSON-RPC error frame for any other method."""
+    hosts show the model, a JSON-RPC error frame for any other method, nothing for an
+    entry that is no object."""
     if not isinstance(req, dict):
         return None
     if req.get("method") == "tools/call":
