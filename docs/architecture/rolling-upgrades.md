@@ -6446,6 +6446,16 @@ full stop covers it.
      refused. Nothing is done by hand, and the mixed-version gate does not check this
      rule.
 
+333. **`refutes` and `tests` are canonical relations, and `refutes` opens no conflict**
+     (no migration): N stores a `memory.link` with `refutes` or `refute` as `refutes` and
+     with `tests` or `test` as `tests`, from `from_key` to `to_key`, and opens a conflict
+     only for `contradicts`. A `refutes` link an N-1 replica serves is stored as
+     `contradicts` and opens a conflict between two live memories, which waits for a
+     person as any other does. N-1 reads a `refutes` edge N wrote as a verb it does not
+     map, as it reads any other. Edges written as `refutes` before N stay `contradicts`.
+     A rollback leaves the `refutes` edges, which N-1 reads the same way. The
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

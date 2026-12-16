@@ -11,6 +11,8 @@ not a gate; `related_to` is the honest fallback when nothing sharper fits.
 `contradicts` is special: asserting it opens a conflict between the two
 memories (memory/app/conflicts.mark_peers_conflicted), so an agent-noticed
 contradiction reaches conflicts.list next to the ones loom detects itself.
+`refutes` is evidence against the memory at `to_key` and, unlike `contradicts`,
+opens no conflict: one claim attacks the other, and both stay live.
 
 `depends_on` and `derived_from` are watched (`server.memory.domain.upstream`): a
 change of the memory at `to_key` flags the one at `from_key`. So only verbs that
@@ -25,6 +27,8 @@ from typing import NamedTuple
 # Preferred verbs, in the order the MCP description lists them.
 CANONICAL_RELATIONS: tuple[str, ...] = (
     "supports",
+    "refutes",
+    "tests",
     "depends_on",
     "caused",
     "influenced",
@@ -47,6 +51,10 @@ _SYNONYMS: dict[str, str] = {
     "confirms_that": "supports",
     "corroborates": "supports",
     "backs": "supports",
+    # refutes
+    "refute": "refutes",
+    # tests
+    "test": "tests",
     # depends_on
     "depend_on": "depends_on",
     "requires": "depends_on",
@@ -72,7 +80,6 @@ _SYNONYMS: dict[str, str] = {
     "conflicts_with": "contradicts",
     "conflicts": "contradicts",
     "disagrees_with": "contradicts",
-    "refutes": "contradicts",
     "contradicted_by": "contradicts",
     # refines
     "refine": "refines",
