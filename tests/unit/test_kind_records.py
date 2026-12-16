@@ -1,14 +1,14 @@
 """`hypothesis.record` and `requirement.record` over stubbed planes: the row, then the
-writer's own record, then the watched edges, in that order; the stated status kept across a
-re-record that states none; reserved caller tags dropped; the gate and a key of another
-type refused before any write; and a hypothesis's status recomputed when it was stated,
-or when the writer's row was not live and assessed before. The memory.set stub stores the
-tags `carry_state` gives over the head, so the state a write carries is what is checked."""
+writer's own record, then the watched edges, in that order; a re-record that states no
+status names no stated field, which the record write keeps; reserved caller tags dropped;
+the gate and a key of another type refused before any write; and a hypothesis's status
+recomputed when it was stated, or when the writer's row was not live and assessed before.
+The memory.set stub stores the tags `carry_state` gives over the head, so the state a
+write carries is what is checked."""
 
 from __future__ import annotations
 
 import asyncio
-import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -26,7 +26,6 @@ from server.memory.api.models_kinds import (
 )
 from server.memory.app import kind_records, upstream_settle
 from server.memory.domain import record_kinds as rk
-from server.memory.store import ActiveRecord
 from tests.unit.kinds_rows import head as kind_head
 
 KEY = "hyp:ledger-latency"
@@ -38,7 +37,7 @@ class _World:
     def __init__(self) -> None:
         self.events: list[str] = []
         self.head: SimpleNamespace | None = None
-        self.prior: dict[str, Any] | None = None
+        self.prior = False  # the writer holds an active record at the key
         self.sets: list[Any] = []
         self.stored_tags: list[list[str]] = []
         self.owned: list[frozenset[str]] = []
@@ -73,12 +72,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.head_reads_sequential.append(sequential_reads_active())
         return {} if w.head is None else {key: w.head for key in recs}
 
-    async def active_record(org: str, ns: str, schema: str, key: str, **kw: Any) -> Any:
-        assert kw["identity"] == ("a", "-", "-")
-        if w.prior is None:
-            return None
-        return ActiveRecord("rec-0", None, json.dumps(w.prior))
-
     async def check_edges(org: str, writer: Any, wanted: Any, text: str, *, op: str) -> Any:
         return upstream_settle.DependsOnCheck()
 
@@ -101,7 +94,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def record_write(inp: Any) -> Any:
         w.events.append("record")
         w.records.append(inp)
-        return SimpleNamespace(record_id="rec-1")
+        return SimpleNamespace(record_id="rec-1", superseded_record_id="rec-0" if w.prior else "")
 
     async def link_edge(*rows: dict[str, Any]) -> None:
         w.events.append("edge")
@@ -121,7 +114,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     monkeypatch.setattr(kind_records, "kinds_open", kinds_open)
     monkeypatch.setattr(kind_records, "writer_heads", writer_heads)
-    monkeypatch.setattr(kind_records, "active_record", active_record)
     monkeypatch.setattr(upstream_settle, "check_edges", check_edges)
     monkeypatch.setattr(kind_records, "ensure_kind_schema", nothing)
     monkeypatch.setattr(kind_records, "checked_text", checked_text)
@@ -209,15 +201,12 @@ def test_whitespace_alone_is_refused_before_any_write(
 
 
 def test_a_re_record_without_status_keeps_the_stated_status(world: _World) -> None:
-    stated = {"stated_status": "refuted", "stated_at": "2026-12-14T09:30:00+00:00"}
-    world.prior = {"name": "Ledger latency", **stated, "stated_by": "user:maya"}
+    world.prior = True
     world.head = _row(["kind-status:refuted", "kind-status-by:writer"])
     out = _hypothesis(rationale="Measured on staging")
-    values = _record_values(world)
-    assert {k: values[k] for k in ("stated_status", "stated_at", "stated_by")} == {
-        **stated,
-        "stated_by": "user:maya",
-    }
+    # No stated field is named, so the record write keeps the writer's
+    # (test_record_identity.py).
+    assert set(world.records[-1].fields) == {"name", "claim", "refutation_criterion", "rationale"}
     # A live, assessed row keeps its tags: no recompute.
     assert world.recomputed == [] and out.superseded_prior is True
     assert world.stored_tags[-1] == ["kind-status:refuted", "kind-status-by:writer"]

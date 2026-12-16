@@ -849,8 +849,9 @@ comes from and when it does not apply. `hypothesis.record` keeps a claim the tea
 test and what would show it wrong. Each writes a searchable row, typed `requirement` or
 `hypothesis`, and a record of its fields; the key is the one sent, or `req:` or `hyp:` and
 the name's words (`warm cache` is `hyp:warm-cache`). Recording the same key again revises
-the writer's own row and record. Each writer of a key keeps its own row and record, and its
-fields never mix with another writer's. Both ops are experimental.
+the writer's own row and record. Each writer of a key keeps its own record, and its fields
+never mix with another writer's; under the `newest_wins` policy the newer writer's row
+retires the older one. Both ops are experimental.
 
 ```python
 await agent.call(
@@ -876,11 +877,16 @@ lists it in `upstream_changes` on the requirement. Its `derived_from` keys name 
 from and are watched the same way, and rows that rest on the requirement are told when it
 changes.
 
-A hypothesis reads `open` until something assesses it. Its writer can state `supported`
-or `refuted` with `status`, and an experiment row linked to it with `memory.link` (relation
-`supports`, `validates` or `refutes`) assesses it too. The status a read serves in
-`kind_state` is the latest assessment's: `status_by` is `writer` for a stated status, or the
-experiment's key. Recording again without `status` keeps the status the row has.
+A hypothesis reads `open` until something assesses it. Its writer states `open`,
+`supported` or `refuted` with `status`. A writer's first record of the key, and a record
+over a row nothing has assessed yet, also read the `supports`, `validates` or `refutes`
+links already into the key from experiment rows. The status a read serves in `kind_state`
+is the latest of these assessments: `status_by` is `writer` for a stated status, or the
+experiment's key. A link written after that record leaves the status as it is: once a
+result supports or refutes the hypothesis, record it again with `status`. Recording an
+assessed row again without `status` keeps its status. The record keeps the writer's stated
+status through that and through a `memory.record.write` under the `hypothesis` schema,
+which refuses `stated_status`, `stated_at` and `stated_by`.
 
 ### Extract decisions from a document
 

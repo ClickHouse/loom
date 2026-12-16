@@ -29,6 +29,7 @@ from server.memory.api.models_kinds import StatusSet
 from server.memory.app.decisions import parse_record_json
 from server.memory.domain.record_kinds import (
     EVIDENCE,
+    KINDS,
     Assessment,
     KindHead,
     reaches,
@@ -88,7 +89,7 @@ async def _pass(
         heads = await kind_heads(
             org, namespace, [*keys, *(e.from_key for e in edges)], scope=WHOLE_NAMESPACE
         )
-        stated = await active_kind_records(org, namespace, "hypothesis", keys)
+        stated = await active_kind_records(org, namespace, KINDS["hypothesis"].schema, keys)
     tags = {h.memory_id: h.tags for h in heads}
     # Compared as sets: a status already held in another tag order is not written again.
     changed = {
@@ -137,7 +138,12 @@ def _winners(
     for h in heads:
         if h.memory_type == "experiment":
             experiments.setdefault(h.memory_key, []).append((h.user_id, h.session_id))
-    records = {(r.memory_key, r.identity): r for r in stated}
+    # Each writer's stated status, by key and writer.
+    told = {
+        (r.memory_key, r.identity): a
+        for r in stated
+        if (a := writer_assessment(r.record_json, r.created_at))
+    }
     win: dict[str, Assessment | None] = {}
     for h in heads:
         if h.memory_key not in keys or h.memory_type != "hypothesis":
@@ -156,27 +162,26 @@ def _winners(
             if e.to_key == h.memory_key
             and any(reaches(x, row) for x in experiments.get(e.from_key, ()))
         ]
-        record = records.get((h.memory_key, (h.agent, h.user_id, h.session_id)))
-        if record is not None:
-            found += _stated(record)
-        win[h.memory_id] = status_from(found)
+        writer = told.get((h.memory_key, (h.agent, h.user_id, h.session_id)))
+        win[h.memory_id] = status_from([*found, writer] if writer else found)
     return win
 
 
-def _stated(record: KindRecord) -> list[Assessment]:
-    """The status a hypothesis's writer stated in `record`, if any, at the time stated and
-    no later than the second the record was written: a stored later time would outrank
-    every experiment until then."""
-    fields: Mapping[str, object] = parse_record_json(record.record_json)
+def writer_assessment(record_json: str, created_at: datetime) -> Assessment | None:
+    """The status a hypothesis's writer stated in a record written at `created_at`, if
+    any, at the time stated and no later than the second the record was written: a stored
+    later time would outrank every experiment until then. A time that does not parse reads
+    as that second. A record that keeps the stated status forward stores this time."""
+    fields: Mapping[str, object] = parse_record_json(record_json)
     status = str(fields.get("stated_status") or "")
     if not status:
-        return []
-    written = end_of_second(as_aware_utc(record.created_at))
+        return None
+    written = end_of_second(as_aware_utc(created_at))
     try:
         at = min(as_aware_utc(datetime.fromisoformat(str(fields.get("stated_at")))), written)
     except ValueError:
         at = written
-    return [Assessment("writer", "", "", status, at, str(fields.get("stated_by") or ""))]
+    return Assessment("writer", "", "", status, at, str(fields.get("stated_by") or ""))
 
 
 def _status_set(row: MemoryRow, tags: list[str]) -> StatusSet:

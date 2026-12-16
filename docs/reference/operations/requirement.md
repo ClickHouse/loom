@@ -22,7 +22,7 @@ Record a standing requirement with its reasons, source and exception.
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The run this was recorded in (run.begin); `-` for none. |
-| `memory_key` | `str` | `''` | The row's key; '' derives it from the name (req:, hyp: or exp: and the name's words joined by -). |
+| `memory_key` | `str` | `''` | The row's key; '' derives it from the name: the kind's prefix (req: or hyp:) and the name's words joined by -. |
 | `name` | `str` | required | A short name, the row's title. |
 | `depends_on` | `list[str]` | *(computed)* | Keys of memories this rests on; each becomes a watched depends_on edge, and a change to one flags this row. |
 | `tags` | `list[str]` | *(computed)* | Plain tags on the row; tags under the kind-status and set-aside prefixes are dropped. |

@@ -1056,9 +1056,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "hypothesis.record": (
         "Record a hypothesis: a claim the team expects to test, with what would show it "
-        "wrong. Re-recording the key revises it; pass status only to change its status. Its "
-        "status is the latest assessment: its writer's stated status, or an experiment row's "
-        "supports, validates or refutes link into it."
+        "wrong. Re-recording the key revises it; pass status only to change its status. A "
+        "writer's first record of the key also reads the supports, validates or refutes links "
+        "already into it from experiment rows."
     ),
     "requirement.record": (
         "Record a standing requirement with its reasons, source and exception. Not a run's "
@@ -2550,7 +2550,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.record.write": (
         "Write one typed record (schema name + fields, optional validity "
-        "window); a newer record for the same key supersedes the old."
+        "window); a newer record for the same key supersedes the old. Under the requirement, "
+        "hypothesis and experiment schemas it supersedes only the same writer's (agent, "
+        "user, session) record."
     ),
     "memory.record.query": (
         "Typed records of one schema by field filters and predicates, as of a time."

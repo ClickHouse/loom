@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime
 from typing import Any
 from unittest.mock import patch
 
@@ -220,8 +221,13 @@ def test_an_identity_value_of_punctuation_alone_is_a_missing_identity() -> None:
 # --- a kind's record is its writer's own, restated whole ----------------------------------
 
 
+# When each held record was written.
+WRITTEN = datetime(2026, 12, 14, 9, 30, 0)
+
+
 class _KindCH(_CH):
-    """Holds each writer's active record at the key, by (agent, user_id, session_id)."""
+    """Holds each writer's active record at the key, by (agent, user_id, session_id), all
+    written at WRITTEN."""
 
     def __init__(self, records: dict[tuple[str, str, str], dict[str, Any]]) -> None:
         super().__init__()
@@ -237,7 +243,12 @@ class _KindCH(_CH):
             found = self.records.get((p["agent"], p["user_id"], p["session_id"]))
         if found is None:
             return None
-        return {"rid": "rec-0", "mid": None, "record_json": json.dumps(found)}
+        return {
+            "rid": "rec-0",
+            "mid": None,
+            "record_json": json.dumps(found),
+            "created_at": WRITTEN,
+        }
 
 
 def _kind_write(
@@ -272,6 +283,7 @@ def _kind_write(
 
 
 HYP_FIELDS = ["name", "claim", "rationale", "stated_status"]
+STATED = ["stated_status", "stated_at", "stated_by"]
 
 
 def test_a_kind_record_never_carries_another_identitys_fields() -> None:
@@ -295,18 +307,50 @@ def test_a_re_record_clears_an_emptied_field() -> None:
         "hypothesis", "agent-a", {"name": "x", "claim": "c", "rationale": ""}, ch, HYP_FIELDS
     )
     assert out.superseded_record_id == "rec-0" and out.fold["filled_from_prior"] == []
-    assert '"rationale": null' in ch.inserts[0][1][0]["record_json"]
-    assert "old reason" not in ch.inserts[0][1][0]["record_json"]
+    stored = json.loads(ch.inserts[0][1][0]["record_json"])
+    # The writer's stated status is kept: only hypothesis.record states one.
+    assert stored == {"name": "x", "claim": "c", "rationale": None, "stated_status": "open"}
 
 
-@pytest.mark.parametrize("named", ["stated_status", "stated_at", "stated_by"])
+@pytest.mark.parametrize(
+    ("stated_at", "kept_at"),
+    [
+        ("2026-12-14T09:29:12.250000+00:00", "2026-12-14T09:29:12.250000+00:00"),
+        # A later time, or one that does not parse, an older build's write could store:
+        # kept as the end of the second its record was written, as a status read takes it.
+        ("2099-01-01T00:00:00+00:00", "2026-12-14T09:30:00.999999+00:00"),
+        ("soon", "2026-12-14T09:30:00.999999+00:00"),
+    ],
+)
+def test_a_record_write_keeps_the_writers_stated_status(stated_at: str, kept_at: str) -> None:
+    prior = {"name": "x", "claim": "c", "stated_status": "refuted", "stated_by": "user:maya"}
+    ch = _KindCH({("agent-a", "-", "-"): {**prior, "stated_at": stated_at}})
+    out = _kind_write(
+        "hypothesis", "agent-a", {"name": "x", "claim": "c2"}, ch, [*HYP_FIELDS, *STATED[1:]]
+    )
+    kept = {"stated_status": "refuted", "stated_at": kept_at, "stated_by": "user:maya"}
+    assert out.superseded_record_id == "rec-0"
+    stored = json.loads(ch.inserts[0][1][0]["record_json"])
+    assert stored == {"name": "x", "claim": "c2", **kept}
+    fields = {r["field_name"]: r["value_string"] for r in ch.inserts[1][1]}
+    assert {n: fields[n] for n in STATED} == kept
+
+
+def test_a_stated_status_is_kept_only_from_the_writers_own_record() -> None:
+    other = {"name": "x", "claim": "c", "stated_status": "refuted", "stated_by": "user:maya"}
+    ch = _KindCH({("agent-a", "-", "-"): other})
+    _kind_write("hypothesis", "agent-b", {"name": "x", "claim": "c"}, ch, [*HYP_FIELDS, *STATED])
+    assert json.loads(ch.inserts[0][1][0]["record_json"]) == {"name": "x", "claim": "c"}
+
+
+@pytest.mark.parametrize("named", STATED)
 def test_memory_record_write_refuses_a_hypothesis_records_stated_status(named: str) -> None:
     from server.core.errors import ValidationError
 
     ch = _KindCH({})
     fields = {"name": "x", "claim": "c", named: "2099-01-01T00:00:00+00:00"}
     with pytest.raises(ValidationError) as e:
-        _kind_write("hypothesis", "agent-a", fields, ch, [*HYP_FIELDS, "stated_at", "stated_by"])
+        _kind_write("hypothesis", "agent-a", fields, ch, [*HYP_FIELDS, *STATED[1:]])
     assert e.value.status_code == 422
     assert (e.value.extra["reason"], e.value.extra["field"]) == ("field_not_allowed", named)
     # Named empty too: the record would restate it.

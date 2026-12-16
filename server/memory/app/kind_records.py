@@ -48,7 +48,6 @@ from server.memory.api.models_records import (
     SchemaFieldInput,
 )
 from server.memory.app import upstream_settle
-from server.memory.app.decisions import parse_record_json
 from server.memory.app.kind_edges import edge_keys, link_structural, not_linked
 from server.memory.app.provenance import writer_actor
 from server.memory.app.sensitivity_level import decoded_text, resolve_level
@@ -73,7 +72,6 @@ from server.memory.domain.sensitivity import Sensitivity, attribute_tags
 from server.memory.domain.upstream import watches_upstream
 from server.memory.store import (
     MemoryRow,
-    active_record,
     memory_rows_by_identity_keys,
     next_version,
     tombstone_kind_records,
@@ -258,7 +256,6 @@ async def record_kind(
     # deleted or retired row as live and assessed, which would skip the recompute below.
     with own_write_reads():
         head = (await writer_heads(org, namespace, {key: {"_identity": identity}})).get(key)
-        prior = await active_record(org, namespace, spec.schema, key, identity=identity)
     if head is not None and head.memory_type != spec.kind:
         # A silent retype would turn a fact into a kind.
         raise ValidationError(
@@ -268,10 +265,10 @@ async def record_kind(
         )
     live = head is not None and is_live(head.status, head.tombstoned_at)
     assessed = head is not None and live and bool(tag_value(head.tags, STATUS_BY))
-    # The caller's text; the stated status beside it is the server's.
+    # The caller's text, checked below; the stated status the server stamps is not.
     texts = [v for v in fields.values() if v]
-    fields = _with_stated(spec, fields, status, prior.record_json if prior else None)
-    text = row_text(spec.kind, fields)
+    record_fields = fields if status is None else {**fields, **_stated_now(status)}
+    text = row_text(spec.kind, record_fields)
     writer = RowRef(namespace, *identity, key)
     check = await upstream_settle.check_edges(org, writer, wanted, text, op=op)
     with own_write_reads():
@@ -319,12 +316,14 @@ async def record_kind(
                 user_id=identity[1],
                 session_id=identity[2],
                 fields={
-                    f["name"]: (
+                    name: (
                         RecordFieldInput(value=v)
-                        if (v := fields.get(f["name"]))
+                        if (v := record_fields.get(name))
                         else RecordFieldInput(state="absent")
                     )
-                    for f in SCHEMA_FIELDS[spec.kind]
+                    for name in (f["name"] for f in SCHEMA_FIELDS[spec.kind])
+                    # An unstated status names no stated field, which keeps the writer's.
+                    if name in record_fields or name not in STATED_FIELDS
                 },
             )
         )
@@ -374,7 +373,7 @@ async def record_kind(
         memory_key=key,
         memory_id=written.memory_id,
         record_id=record.record_id,
-        superseded_prior=prior is not None,
+        superseded_prior=bool(record.superseded_record_id),
         linked=list(dict.fromkeys(k for k, _ in wanted)),
         check=check,
         watches_upstream=any(
@@ -387,18 +386,13 @@ async def record_kind(
     )
 
 
-def _with_stated(
-    spec: KindSpec, fields: dict[str, str], status: str | None, prior_json: str | None
-) -> dict[str, str]:
-    """`fields` with a hypothesis's stated status: the one its writer states now, at the
-    server's time and as the server's actor, or the one the writer's prior record holds."""
-    if status is not None:
-        stated = {"stated_status": status, "stated_at": datetime.now(UTC).isoformat()}
-        return {**fields, **stated, "stated_by": writer_actor()}
-    if prior_json is None or spec.kind != "hypothesis":
-        return fields
-    kept = parse_record_json(prior_json)
-    return {**fields, **{name: str(kept[name]) for name in STATED_FIELDS if kept.get(name)}}
+def _stated_now(status: str) -> dict[str, str]:
+    """A hypothesis's stated `status`, at the server's time and as the server's actor."""
+    return {
+        "stated_status": status,
+        "stated_at": datetime.now(UTC).isoformat(),
+        "stated_by": writer_actor(),
+    }
 
 
 async def _written_state(
@@ -452,9 +446,8 @@ async def handle_hypothesis_record(input: HypothesisRecordInput) -> HypothesisRe
     return HypothesisRecordOutput(
         **_answer(done),
         next=(
-            f"hypothesis {done.memory_key} recorded. Link an experiment row that tests it with "
-            "memory.link (relation supports, validates or refutes); its status follows the "
-            "latest assessment."
+            f"hypothesis {done.memory_key} recorded. Once a result supports or refutes it, "
+            "record it again with status supported or refuted."
         ),
     )
 

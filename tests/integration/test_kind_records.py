@@ -2,13 +2,15 @@
 
 A recorded hypothesis is searchable by its type and reads `open` until assessed. A status
 its writer states labels it by its writer, and a re-record without a status keeps it;
-`memory.record.write` cannot state one.
+`memory.record.write` cannot state one, and keeps the one its writer stated.
 Two writers of one key keep two rows and two active records, each row labelled by its own
 writer's status. A requirement recorded again writes its `depends_on` edge again with the
-time it was first declared. An experiment row linked `refutes` to the key before any hypothesis holds
-it labels the hypothesis refuted as soon as it is recorded. A requirement's `depends_on`
-is watched: a revised upstream row is listed on the requirement. While not every replica
-keeps the state of these kinds, both ops refuse before writing anything.
+time it was first declared. An experiment row linked `refutes` to the key before any
+hypothesis holds it labels the hypothesis refuted as soon as it is recorded; one linked
+after the record leaves the status, until a record over a row nothing assessed reads it.
+A requirement's `depends_on` is watched: a revised upstream row is listed on the
+requirement. While not every replica keeps the state of these kinds, both ops refuse
+before writing anything.
 
 Runs against a real Control Plane + ClickHouse (LOOM_BASE_URL), under either storage
 authority; the gate case calls the handler in the test process, against the server's
@@ -125,6 +127,23 @@ async def test_memory_record_write_cannot_state_a_hypothesis_status(agent: Any) 
     assert out["status_set"] == [] and _status(out["kind_state"]) == ("open", "")
 
 
+async def test_memory_record_write_keeps_the_writers_stated_status(agent: Any) -> None:
+    await _hypothesis(agent, status="refuted")
+    written = await agent.call(
+        "memory.record.write",
+        schema_name="hypothesis",
+        memory_key=KEY,
+        agent=AGENT,
+        fields={"name": {"value": NAME}, "claim": {"value": CLAIM}},
+    )
+    assert written["superseded_record_id"]
+    # Another writer's first record reads every writer's record at the key: the first
+    # writer's row keeps the status its record still states.
+    await _hypothesis(agent, user_id="u-2")
+    got = await agent.call("memory.get", memory_key=KEY)
+    assert _status(got["kind_state"]) == ("refuted", "writer")
+
+
 async def test_two_identities_keep_their_own_stated_status(agent: Any) -> None:
     first = await _hypothesis(agent, status="refuted")
     second = await _hypothesis(agent, status="supported", user_id="u-2")
@@ -205,6 +224,18 @@ async def test_a_requirement_recorded_again_keeps_its_depends_on_declaration(
 async def test_a_hypothesis_recorded_after_its_refuting_experiment_reads_refuted(
     agent: Any,
 ) -> None:
+    run = await _refuting_run(agent)
+    out = await _hypothesis(agent)
+    assert _status(out["kind_state"]) == ("refuted", run)
+    assert [(s["memory_key"], s["status"], s["status_by"]) for s in out["status_set"]] == [
+        (KEY, "refuted", run)
+    ]
+    got = await agent.call("memory.get", memory_key=KEY)
+    assert _status(got["kind_state"]) == ("refuted", run)
+
+
+async def _refuting_run(agent: Any) -> str:
+    """An experiment row, linked `refutes` to the hypothesis key."""
     run = "exp:cache-run"
     await agent.call(
         "memory.set",
@@ -214,13 +245,26 @@ async def test_a_hypothesis_recorded_after_its_refuting_experiment_reads_refuted
     )
     linked = await agent.call("memory.link", from_key=run, to_key=KEY, relation="refutes")
     assert linked["linked"] is True
-    out = await _hypothesis(agent)
-    assert _status(out["kind_state"]) == ("refuted", run)
-    assert [(s["memory_key"], s["status"], s["status_by"]) for s in out["status_set"]] == [
-        (KEY, "refuted", run)
-    ]
+    return run
+
+
+async def test_a_link_written_after_the_record_leaves_the_status(agent: Any) -> None:
+    await _hypothesis(agent)
+    run = await _refuting_run(agent)
     got = await agent.call("memory.get", memory_key=KEY)
-    assert _status(got["kind_state"]) == ("refuted", run)
+    assert _status(got["kind_state"]) == ("open", "")
+    # Nothing has assessed the row yet, so recording it again reads the link.
+    out = await _hypothesis(agent, rationale="a second look")
+    assert _status(out["kind_state"]) == ("refuted", run)
+
+
+async def test_a_link_written_after_a_stated_status_leaves_it(agent: Any) -> None:
+    await _hypothesis(agent, status="supported")
+    await _refuting_run(agent)
+    got = await agent.call("memory.get", memory_key=KEY)
+    assert _status(got["kind_state"]) == ("supported", "writer")
+    out = await _hypothesis(agent, rationale="a second look")
+    assert out["status_set"] == [] and _status(out["kind_state"]) == ("supported", "writer")
 
 
 async def test_the_gate_answers_503_before_the_migration(

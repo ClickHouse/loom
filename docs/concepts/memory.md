@@ -235,8 +235,9 @@ stored and found (`server/memory/domain/memory_types.py`):
   the reason. A decision's stage stays in `stage`. `requirement.record` and
   `hypothesis.record` write such rows with a record of their fields
   ([recorded requirements and hypotheses](../features/tasks-and-decisions.md#recorded-requirements-and-hypotheses)).
-  A hypothesis's status is the latest assessment of it: its writer's stated status, or
-  the `supports`, `validates` or `refutes` link of an experiment row into it.
+  A hypothesis's status is the latest of its writer's stated status and the `supports`,
+  `validates` or `refutes` links into it from experiment rows that a writer's first record
+  of the key reads; a link written after that leaves the status as it is.
 - **Refuted and set-aside rows** stay findable, and every printed line that serves one
   carries its label:
   `(refuted by exp:latency-run, 14 Dec)`,

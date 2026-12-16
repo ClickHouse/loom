@@ -196,7 +196,12 @@ class _CH:
             key = (params or {}).get("key")
             if key not in self.records:
                 return None
-            return {"rid": "rec-1", "mid": None, "record_json": json.dumps(self.records[key])}
+            return {
+                "rid": "rec-1",
+                "mid": None,
+                "record_json": json.dumps(self.records[key]),
+                "created_at": datetime(2026, 1, 1),
+            }
         live_rows = "FROM loom.memory FINAL" in sql and "memory_type = {schema:String}" in sql
         if live_rows and (params or {}).get("schema") == "decision":
             (key,) = (params or {})["keys"]

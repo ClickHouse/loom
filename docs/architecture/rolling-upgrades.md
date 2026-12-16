@@ -7122,25 +7122,29 @@ full stop covers it.
      answer 503 `OVERLOADED` with `retry_after_s` 30 and write nothing. N restates a kind's
      record from each call, and reads and supersedes a requirement's, hypothesis's or
      experiment's record per writer identity (agent, user and session), where a
-     decision's stays one per key. A hypothesis's status is the latest of its writer's
-     stated status and the assessments of the experiment rows linked to it, each at the
-     edge's `declared_at` where it holds one and at the second it was written otherwise.
-     Their `depends_on` and `derived_from` edges declare the column as `decision.record`'s
-     do (rule 353). N refuses a `memory.record.write` under the hypothesis schema that
-     names `stated_status`, `stated_at` or `stated_by` (422 `field_not_allowed`): only
-     `hypothesis.record` writes them, at the server's time and as its actor.
-     N-1 answers both ops as unknown. An N-1 replica that takes a `memory.record.write`
-     under one of those schemas folds the call onto the key's active record and closes
-     every writer's record there; only that op reaches it, and each writer's next record
-     op on N restates its own record. It also stores the stated fields that call names;
-     N reads a stated time no later than the second its record was written, so a stored
-     later time never outranks the experiments linked after it. **Rollback**: the rows
-     stay typed and N-1 serves them without `kind_state`; status tags stay and an older
-     build serves them as plain tags (rule 346); the records of several writers at one
-     key stay active until an N-1 `memory.record.write` under that schema supersedes them
-     all. Nothing is added that erasure does not cover: the rows, versions and records
-     are erased by the memory and records steps, and the edges hold no text. The
-     mixed-version gate does not check this rule.
+     decision's stays one per key. `hypothesis.record` sets a hypothesis's status when
+     its writer states one, on a writer's first record of the key and over a row never
+     assessed: the latest of its writer's stated status and the assessments of the
+     experiment rows linked to it, each at the edge's `declared_at` where it holds one and
+     at the second it was written otherwise. Their `depends_on` and `derived_from` edges
+     declare the column as `decision.record`'s do (rule 353). N refuses a
+     `memory.record.write` under the hypothesis schema that names `stated_status`,
+     `stated_at` or `stated_by` (422 `field_not_allowed`): only `hypothesis.record` writes
+     them, at the server's time and as its actor, and a record write that names none keeps
+     its writer's. N-1 answers both ops as unknown. An N-1 replica that takes a
+     `memory.record.write` under one of those schemas folds the call onto the key's active
+     record and closes every writer's record there; only that op reaches it, and each
+     writer's next record op on N restates its own record. It also stores the stated
+     fields that call names; N reads a stated time no later than the second its record
+     was written, and keeps that time when it keeps the stated status, so a stored later
+     time never outranks the experiments linked after it. **Rollback**: the rows stay
+     typed and N-1 serves their `kind_state`, status included, from the tags; the records
+     of several writers at one key stay active until an N-1 `memory.record.write` under
+     that schema supersedes them all. Erasure covers the rows, versions and records (the
+     memory and records steps), and the edges hold no text. A status set from an
+     experiment row keeps that experiment's key in the hypothesis head's `kind-status-by:`
+     tag after the experiment row is deleted or its user erased, until the key's next
+     recompute. The mixed-version gate does not check this rule.
 
 369. **Exclusion rules wait for the whole fleet** (migration 260,
      `knowledge_source_rules`): N-1 reads no exclusion rule, so a sync turn it runs

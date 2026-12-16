@@ -128,8 +128,8 @@ class KindRecordInput(BaseModel):
     session_id: IdentityName = Field(default=SENTINEL)
     # The run this was recorded in (run.begin); `-` for none.
     run_id: str = Field(default=SENTINEL)
-    # The row's key; '' derives it from the name (req:, hyp: or exp: and the name's words
-    # joined by -).
+    # The row's key; '' derives it from the name: the kind's prefix (req: or hyp:) and the
+    # name's words joined by -.
     memory_key: str = Field(default="", max_length=256)
     # A short name, the row's title.
     name: _Name

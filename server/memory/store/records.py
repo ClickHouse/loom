@@ -137,7 +137,7 @@ _LIVE_WRITER_RECORD_AMONG = _live_writer_record(
 # The key's newest active record; of one writer's records with `_OF_WRITER`.
 def _active_record_row(writer: str = "") -> str:
     return f"""
-SELECT toString(record_id) AS rid, toString(memory_id) AS mid, record_json
+SELECT toString(record_id) AS rid, toString(memory_id) AS mid, record_json, created_at
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE}
   AND memory_key = {{key:String}}{writer}
@@ -301,6 +301,7 @@ class ActiveRecord(NamedTuple):
     record_id: str
     memory_id: str | None
     record_json: str
+    created_at: datetime
 
 
 class DecisionRecord(NamedTuple):
@@ -491,7 +492,7 @@ async def active_record(
     )
     if row is None:
         return None
-    return ActiveRecord(row["rid"], row["mid"], row["record_json"])
+    return ActiveRecord(row["rid"], row["mid"], row["record_json"], row["created_at"])
 
 
 async def active_kind_records(
