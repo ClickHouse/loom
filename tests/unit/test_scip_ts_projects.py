@@ -960,6 +960,25 @@ def test_a_shared_base_last_in_a_diamond_extends_names_the_exclude(
         ], order
 
 
+def test_the_same_base_named_twice_in_one_extends_list(tmp_path: Path) -> None:
+    """`extends: ["./c.json", "./n.json", "./c.json"]` names `c` first and
+    last: the middle base that names none must not stop the search, and
+    the re-listed base is a diamond, not a cycle — its exclusion counts
+    in the last position it holds."""
+    _write(tmp_path, "c.json", json.dumps({"exclude": ["gen"]}))
+    _write(tmp_path, "n.json", json.dumps({}))
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"extends": ["./c.json", "./n.json", "./c.json"], "include": ["packages/**/*"]}),
+    )
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    records = write_plan(tmp_path, ["packages/app", "."], ["packages/app", "."])
+    configs = [Path(r[1]) for r in records if r[0] == "config"]
+    assert len(configs) == 1
+    assert json.loads(configs[0].read_text())["exclude"] == ["gen", "./packages/app"]
+
+
 def test_an_extends_cycle_between_bases_terminates(tmp_path: Path) -> None:
     """a extends b and b extends a, neither naming an exclude: the walk
     ends at the config already on the stack, and the chain that names
