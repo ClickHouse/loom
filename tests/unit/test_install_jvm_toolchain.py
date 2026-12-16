@@ -130,7 +130,10 @@ class Installer:
         } | wrong
         self.pins.write_text("".join(f"{k}={v}\n" for k, v in pins.items()))
 
-    def run(self, *args: str, os_name: str = "Linux") -> subprocess.CompletedProcess[str]:
+    def run(
+        self, *args: str, os_name: str = "Linux", umask: int = -1
+    ) -> subprocess.CompletedProcess[str]:
+        """The script with `args`; `umask` the caller's (-1: this process's)."""
         argv = ["--prefix", str(self.prefix), "--pins", str(self.pins), *args]
         env = {
             "PATH": f"{self.tmp / 'bin'}:{os.environ['PATH']}",
@@ -141,7 +144,12 @@ class Installer:
             "FAKE_UNAME_S": os_name,
         }
         return subprocess.run(
-            ["bash", str(SCRIPT), *argv], env=env, capture_output=True, text=True, timeout=60
+            ["bash", str(SCRIPT), *argv],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            umask=umask,
         )
 
 
@@ -262,6 +270,18 @@ def test_installs_layout(installer: Installer) -> None:
     )
     jar = prefix / "lib" / "scip-java-0.14.2.jar"
     assert ran.stdout == f"-Xmx512m -jar {prefix}/bin/../lib/{jar.name} index --build-tool=Maven\n"
+
+
+def test_installs_readable_under_a_strict_umask(installer: Installer) -> None:
+    """A root install on a hardened host runs with umask 027: what it installs is still
+    0755, so the user that runs the harness reaches every tool."""
+    done = installer.run(umask=0o027)
+    assert done.returncode == 0, done.stderr
+    prefix = installer.prefix
+    for name in ("bin", "lib", "jdk", "maven", "sbt"):
+        assert (prefix / name).stat().st_mode & 0o777 == 0o755, name
+    assert (prefix / "jdk" / "bin" / "java").stat().st_mode & 0o005 == 0o005
+    assert (prefix / ".loom-jvm-toolchain").stat().st_mode & 0o004
 
 
 def test_reinstall_replaces_prefix(installer: Installer) -> None:

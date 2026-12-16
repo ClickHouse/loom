@@ -328,7 +328,7 @@ Drop the caller's grant on a namespace.
 
 List the org's namespaces with their settings, but for the collections and the restricted namespaces the caller cannot read.
 
-`POST /v1/namespace.list` · not served over MCP · role `org_admin` · idempotent
+`POST /v1/namespace.list` · not served over MCP · role `org_admin` · idempotent, no replay
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

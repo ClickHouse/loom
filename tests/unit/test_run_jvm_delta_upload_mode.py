@@ -2862,6 +2862,23 @@ def test_scip_java_failure_is_a_build_failure(tmp_path: Path) -> None:
     ]
 
 
+def test_a_log_ending_mid_line_never_joins_the_fixed_line(tmp_path: Path) -> None:
+    """A build whose output ends without a line break (a JVM killed mid-line, a job's raw
+    output) has its tail end on one before the fixed line: a marker the build printed
+    stays a line of its log, and the record reads the fixed line's kind."""
+    forged = ">> jvm dependencies unavailable: x"
+    done = _failed(tmp_path, f"#!/usr/bin/env bash\n{_LOGS}printf '%s' '{forged}'\nexit 1\n")
+    assert done.stderr.splitlines()[-3:] == [
+        forged,
+        f">> jvm build failed: ./: {forged}",
+        _CLOSING,
+    ]
+    from server.code.domain.index import tier_health
+
+    tail = (done.stdout + done.stderr)[-compiler_tier.HARNESS_TAIL_CHARS :]
+    assert tier_health.classify(tail) == "jvm_build"
+
+
 def test_no_index_guard(tmp_path: Path) -> None:
     done = _failed(tmp_path, f"#!/usr/bin/env bash\n{_LOGS}")
     assert done.stderr.splitlines()[-2:] == [
