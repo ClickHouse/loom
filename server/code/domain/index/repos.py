@@ -721,12 +721,7 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                 indexer=indexer,
             )
         )
-        # The deployment's GitHub token never goes to a host the entry names as another
-        # server's (a Forgejo host, or a git server with `forge: git`); a github.com entry
-        # reads GitHub whatever its `forge` says, and keeps it.
-        if _entry_forge(e) in ("forgejo", "git") and not e.get("github_token"):
-            if repos[-1].pr_source != "github":
-                repos[-1] = replace(repos[-1], github_token="")
+        repos[-1] = _own_token_only(repos[-1], str(e.get("github_token") or ""))
     if not repos:
         repos = _scalar_entries(config, errors)
     return repos
@@ -797,6 +792,18 @@ def _entry_clone_fields(
         root = (os.path.dirname(base.git_dir.rstrip("/")) or ".") if base.git_dir else CLONE_ROOT
         git_dir = derived_git_dir(repo_name, root, fallback=ns)
     return git_dir, git_remote
+
+
+def _own_token_only(cfg: RepoConfig, entry_token: str) -> RepoConfig:
+    """`cfg` without the deployment's GitHub token where the entry names its host as
+    another server's (`forge: forgejo` or `git`): the token goes to github.com only, never
+    to a host whose remote names another, or does not parse."""
+    from server.code.domain.index.remote import public_provider
+
+    reads_github = cfg.pr_source == "github" and public_provider(cfg.git_remote) == "github"
+    if cfg.forge in ("forgejo", "git") and not entry_token and not reads_github:
+        return replace(cfg, github_token="")
+    return cfg
 
 
 def _entry_forge(e: dict[str, Any]) -> str:

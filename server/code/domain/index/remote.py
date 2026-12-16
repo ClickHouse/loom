@@ -210,7 +210,7 @@ def public_provider(remote: str) -> str:
     return _KNOWN_HOSTS.get(_host_key(parts[0]), "") if parts else ""
 
 
-def pr_web_url(repo: str, number: int, *, git_remote: str = "", pr_source: str = "") -> str:
+def pr_web_url(repo: str, number: int, *, git_remote: str, pr_source: str) -> str:
     """The web page of pull request `number`, by where the entry's PR history is read
     (`RepoConfig.pr_source`): Forgejo's `/pulls/N` on the host and port of its
     `git_remote`, the API's own; GitHub's `/pull/N` for an `owner/name` GitHub entry.
