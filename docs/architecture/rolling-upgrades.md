@@ -6411,6 +6411,16 @@ full stop covers it.
      `tests/unit/test_non_finite_input_422.py` check N's answers. The mixed-version
      gate does not check this rule.
 
+331. **Clients read upstream change kinds they do not know** (no migration, no wire
+     change): the Rust SDK reads a `change` it does not know on `UpstreamChange`,
+     `UpstreamFlag` and `SettledNote` as `Unknown`, where an older build fails to parse
+     the whole answer. The dashboard and `loom worklist` print any change kind as words
+     (`set_aside` reads "set aside") with its Still holds settle, which the worklist
+     prints as the `settle:` line, and the dashboard offers Compare only for a revision,
+     a supersession or a retirement. No server sends `refuted` or `set_aside` until a
+     published release carries these readers. Nothing is stored, so a rollback changes
+     nothing. The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

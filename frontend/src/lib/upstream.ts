@@ -86,12 +86,19 @@ export function oneUpstreamLine(shown: number, total: number, capped: boolean): 
 export const showOnly = (shown: number, total: number, capped: boolean) =>
   `Show only this upstream (${shown.toLocaleString()} of ${capped ? "at least " : ""}${total.toLocaleString()})`;
 
+/** A change kind as words: "set_aside" is "set aside"; a kind this build does not know
+ *  is printed the same way, never as an identifier. */
+export const changeWords = (kind: string) => kind.replaceAll("_", " ");
+
+/** Whether a change has two texts to compare: a revision, or a departure with a successor. */
+export const comparable = (kind: string) => kind === "revised" || kind === "superseded" || kind === "retired";
+
 /** What happened to the upstream, after its key: " was revised on 3 Dec by bob", " stopped
  *  being valid on 3 Dec". An expiry, and a change no writer made, name nobody. */
 export function changePhrase(c: Pick<UpstreamChange, "change" | "changed_at" | "changed_by">): string {
   const day = dayOf(c.changed_at);
   if (c.change === "expired") return ` stopped being valid on ${day}`;
-  return ` was ${c.change} on ${day}${c.changed_by ? ` by ${writerName(c.changed_by)}` : ""}`;
+  return ` was ${changeWords(c.change)} on ${day}${c.changed_by ? ` by ${writerName(c.changed_by)}` : ""}`;
 }
 
 /** A group header's count, after the change: "; 12 memories rest on it". */
@@ -215,9 +222,12 @@ export function confirmOf(
       ? `${key} stopped being valid on ${day}.`
       : c.change === "retired" && c.changed_by
         ? `${key} was deleted by ${writerName(c.changed_by)} on ${day}.`
-        : `${key} was ${c.change} on ${day}.`);
+        : `${key} was ${changeWords(c.change)} on ${day}.`);
   const without = c.change === "retired" || c.change === "superseded" ? " without it" : "";
-  const again = c.change === "revised" ? "" : " If it is written again, they will be flagged.";
+  // The sentence speaks of an upstream that left or ran out; a refuted or set-aside one is live.
+  const again = ["superseded", "retired", "expired"].includes(c.change)
+    ? " If it is written again, they will be flagged."
+    : "";
   return {
     title: `${STILL_HOLDS}?`,
     message: `${lead} ${hold}${without}?${again} ${settle} ${NOT_VERIFIED}`,
@@ -308,7 +318,9 @@ export function editLine(changes: UpstreamChange[], from?: string | null): strin
   // One clause per upstream key, its newest change (the list is newest first).
   const upstreams = changes.filter((c, i) => changes.findIndex((d) => d.key === c.key) === i);
   const others = from ? upstreams.filter((c) => c.key !== from) : [];
-  const named = (others.length ? others : upstreams).map((c) => `${c.key} (${c.change} ${dayOf(c.changed_at)})`);
+  const named = (others.length ? others : upstreams).map(
+    (c) => `${c.key} (${changeWords(c.change)} ${dayOf(c.changed_at)})`,
+  );
   const list = named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named[0];
   if (others.length)
     return `This memory also rests on ${list}. Saving a change settles ${named.length > 1 ? "those" : "that"} too.`;

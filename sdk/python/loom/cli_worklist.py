@@ -402,6 +402,12 @@ def _member_lines(
     return lines
 
 
+def _change_words(value: object) -> str:
+    """A change kind as words: `set_aside` is `set aside`, as is a kind this build does not
+    know, never an identifier."""
+    return _line(value).replace("_", " ")
+
+
 def _upstream_lines(
     answer: Mapping[str, Any],
     read: Mapping[str, Any],
@@ -420,7 +426,7 @@ def _upstream_lines(
     lines = [f"{UPSTREAM}: {len(groups)} of {floor}{_upstreams(read.get('groups_total') or 0)}"]
     for key, members in groups.items():
         up = max((e["upstream"] for e in members), key=lambda u: str(u.get("changed_at")))
-        head = f"  {_line(key)} {_line(up.get('change'))} {str(up.get('changed_at'))[:10]}"
+        head = f"  {_line(key)} {_change_words(up.get('change'))} {str(up.get('changed_at'))[:10]}"
         # A retired or expired upstream names no writer.
         if up.get("changed_by"):
             head += f" by {_line(up['changed_by'])}"

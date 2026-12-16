@@ -1000,9 +1000,11 @@ the address names the tab (`/admin/review_queue?tab=upstream`). It reads
 changed upstream, newest change first, with "3 of 12 changed upstreams" above them and
 "Older ones show here as these are settled." when the list is cut. A group's header names
 the upstream, what happened to it, who did it and when, how many memories rest on it and
-the row that replaced it. Inside a group the memories are split by the text of the upstream
-they last stood behind, and each step has **Compare** (that text beside the text now; an
-expiry has none), **Open upstream**, and, with two memories or more, its actions for all of
+the row that replaced it. A change kind without a wording of its own is printed as words,
+never as its wire name: `set_aside` reads "was set aside on 15 Dec". Inside a group the
+memories are split by the text of the upstream they last stood behind, and each step has
+**Compare** (that text beside the text now, for a revision, a supersession or a
+retirement), **Open upstream**, and, with two memories or more, its actions for all of
 them. Each memory's row has the settles its entry offers, **Edit** and **Open**:
 
 - **Still holds after this change** re-affirms the edge (the entry's `keep_call`).
