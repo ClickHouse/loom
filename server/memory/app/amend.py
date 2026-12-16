@@ -57,6 +57,7 @@ from server.memory.domain.delete_marks import amend_trace
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.past_time import world_start
 from server.memory.domain.provenance import source_class_for
+from server.memory.domain.trust import canonical_content_sha256, same_content_as_stored
 from server.memory.store.rows import MemoryRow, amend_versions
 
 log = logging.getLogger("loom.memory.amend")
@@ -128,7 +129,11 @@ async def _correction_row(
     entities = revision_entities(
         None,
         head.entities,
-        input.value if sha != head.content_sha256 else None,
+        (
+            input.value
+            if not same_content_as_stored(input.value, sha256_value(head.value))
+            else None
+        ),
         high=sensitivity == "high",
     )
     return memory_repo.build_revision_row(
@@ -238,7 +243,7 @@ async def handle_memory_amend(input: MemoryAmendInput) -> MemoryAmendOutput:
         memory_key=head.memory_key,
         correction_version=correction_version,
         head_version=head_version,
-        content_sha256=sha,
+        content_sha256=canonical_content_sha256(input.value),
         head_valid_from=as_aware_utc(copy["valid_at"]),
     )
 

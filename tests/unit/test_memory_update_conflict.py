@@ -26,8 +26,10 @@ from server.memory.app import restore as _restore_mod
 from server.memory.app import stack as _stack_mod
 from server.memory.app import update as update_mod
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
+from server.memory.domain.trust import canonical_content_sha256
 from server.memory.store import MemoryRow, key_write_lock
 from server.memory.store import conflict_candidates as conflict_candidates
+from tests.unit.memory_rows import content_cast_rows
 
 _NOW = datetime.now(UTC).replace(tzinfo=None)
 _ID_A = "22222222-2222-2222-2222-222222222222"
@@ -73,6 +75,8 @@ class _StubCH:
         self.inserts.append((table, rows))
 
     async def query_all(self, sql: str, params: Any = None, **kwargs: Any) -> list[dict[str, Any]]:
+        if "arrayJoin" in sql:
+            return content_cast_rows(sql, params)
         if "FROM loom.memory_refusals" in sql:
             return []
         if (
@@ -211,6 +215,47 @@ async def test_clear_verdict_writes_an_active_version_and_resets_the_old_mark(wi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["projection", "complete"])
+@pytest.mark.parametrize("change_value", [False, True])
+async def test_metadata_revision_keeps_the_attestation_binding(
+    wired, monkeypatch, mode, change_value
+):
+    import json
+
+    from server.core.hashing import sha256_value
+    from server.memory.domain.trust import row_content_hash, verification_state
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", mode)
+    value = {"keep": 1, "omitted": None}
+    digest = sha256_value({"keep": 1} if mode == "projection" else value)
+    row = _row(
+        value=value,
+        value_text=json.dumps(value),
+        value_json='{"keep":1}',
+        content_sha256=digest,
+        verified_sha256=digest,
+        verified_by="human:reviewer",
+        status="active",
+    )
+    ch, calls = wired(ConflictResult(verdict="clear", peers=[]), row)
+    replacement = {"keep": 2, "omitted": None} if change_value else None
+    await update_mod.handle_memory_update(_input(value=replacement, tags=["reviewed"]))
+    ((_, rows),) = ch.inserts
+    revised = rows[0]
+    assert json.loads(revised["value"]) == (replacement or value)
+    assert revised["tags"] == ["reviewed"]
+    assert revised["verified_sha256"] == digest
+    assert verification_state(
+        revised["verified_by"], revised["verified_sha256"], revised["content_sha256"]
+    ) == ("stale" if change_value else "human")
+    if not change_value:
+        assert revised["content_sha256"] == row_content_hash(row)
+    assert calls.embedding_rows[0]["content_sha256"] == sha256_value(replacement or value)
+    assert calls.embedding_rows[0]["verified"] == int(not change_value)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("landed", ["clear", "moved"])
 async def test_a_conflict_the_mark_did_not_flag_answers_clear(
     wired, monkeypatch, landed: str
@@ -287,7 +332,7 @@ async def test_a_verified_idea_revised_in_its_tags_alone_still_disputes(wired, m
     from server.settings import settings
 
     monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
-    sha = update_mod._content_sha256("Deploys happen on Tuesday")
+    sha = canonical_content_sha256("Deploys happen on Tuesday")
     verified = _row(
         memory_type="preference",
         status="active",

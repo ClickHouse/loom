@@ -41,7 +41,9 @@ def held(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
         asked.append(("memory", input.user_id, input.session_id, input.memory_key))
         if input.memory_key != "reflection:r1":
             return None
-        return ReadableRow(1, "a" * 64, "a", input.user_id, input.session_id, "active", False)
+        return ReadableRow(
+            1, "a" * 64, "a", input.user_id, input.session_id, "active", False, "a" * 64
+        )
 
     async def gap_for_draft(org: str, namespace: str, gap_id: str) -> dict[str, Any] | None:
         asked.append(("gap", gap_id))
@@ -212,7 +214,7 @@ def records(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
         asked.append(("memory", org, namespace, memory_id))
         if memory_id != MEMORY_ID:
             return None
-        return ReadableRow(9, "b" * 64, "a", "carol", "-", "active", False)
+        return ReadableRow(9, "b" * 64, "a", "carol", "-", "active", False, "b" * 64)
 
     async def document_copy(
         org: str, namespace: str, source_uri: str, copy: str | None = None, *, publish: bool

@@ -24,6 +24,22 @@ from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
+
+@pytest.mark.parametrize("mode", ["projection", "complete"])
+def test_accepted_object_attestation_binds_the_read_token(monkeypatch, mode):
+    from server.memory.domain.trust import row_content_hash, verification_state
+    from server.settings import settings
+    from tests.unit.test_memory_update_conflict import _row as memory_row
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", mode)
+    value = {"keep": 2, "omitted": None, "nested": {}}
+    row = memory_row(value=value, value_text=json.dumps(value), value_json='{"keep":2}')
+    digest = row_content_hash(row)
+    accepted = p._decided_version(row, "accept", "human:reviewer", "")
+    assert accepted["content_sha256"] == accepted["verified_sha256"] == digest
+    assert verification_state("human:reviewer", accepted["verified_sha256"], digest) == "human"
+
+
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_id, memory_key, value, value_json, "
     "status, requires_review, actor, content_sha256, version, tombstoned_at, created_at"
@@ -773,3 +789,18 @@ async def test_a_requirement_published_during_an_accept_answers_per_key(
     with pytest.raises(ChecksRequiredError):
         await p._write_unrefused(rows, heads, "accept", again, ch=None)
     assert inserts == [["held", "free"], ["free"]]
+
+
+@needs_clickhouse
+async def test_unchanged_dotted_key_proposal_keeps_its_read_token(bench: _Bench) -> None:
+    """Fails when an independent review of an unchanged proposal whose value holds a
+    dotted key is refused as CHANGED: ClickHouse renders {"a.b":1} in the JSON column as
+    {"a":{"b":1}}, the listing serves the token of that rendering, and a review sending
+    that token back must bind; only the literal-dot hash is a change."""
+    await bench.seed(_row(1, "dotted", {"a.b": 1}, actor="human:you"))
+    out = await bench.decide("accept", {"dotted": sha256_value({"a": {"b": 1}})}, "dotted")
+    assert [(r.memory_key, r.decided, r.status) for r in out] == [("dotted", True, "active")]
+    await bench.seed(_row(2, "dotted2", {"a.b": 1}, actor="human:you"))
+    out2 = await bench.decide("accept", {"dotted2": sha256_value({"a.b": 1})}, "dotted2")
+    assert [(r.memory_key, r.decided, r.status) for r in out2] == [("dotted2", False, "proposed")]
+    assert out2[0].code == triage.CHANGED

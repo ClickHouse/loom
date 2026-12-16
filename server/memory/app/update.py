@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -19,8 +19,7 @@ from server.core import pg, pg_lease, request_work
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, PreconditionFailedError
-from server.core.hashing import served_content_sha256
-from server.core.hashing import sha256_value as _content_sha256
+from server.core.hashing import sha256_value
 from server.core.naming import named
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
@@ -63,8 +62,14 @@ from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.temporal_sql import SERVED_STATUSES
-from server.memory.domain.trust import attests, row_content_sha256
+from server.memory.domain.trust import (
+    attests,
+    row_content_hash,
+    row_content_sha256,
+    same_content_as_stored,
+)
 from server.memory.store import key_write_lock, pg_memory
+from server.memory.store.content_tokens import write_hashes
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
@@ -471,6 +476,7 @@ def _update_embedding_row(
     key_embedding: list[float],
     *,
     has_key: bool,
+    content_sha256: str,
     conflict_checked_at: Any = None,
 ) -> dict[str, Any]:
     """The loom.memory_embeddings row mirroring an update's version row `memory_row`.
@@ -532,7 +538,7 @@ def _update_embedding_row(
         ),
         # The conflict resolver's owed mark when the check asks it to look.
         conflict_checked_at=conflict_checked_at,
-        content_sha256=str(memory_row["content_sha256"] or ""),
+        content_sha256=content_sha256,
     )
 
 
@@ -567,17 +573,17 @@ def check_update_precondition(input: Any, existing: MemoryRow) -> None:
     """Optimistic concurrency: the live row's hash must match before accepting."""
     if not input.if_match_sha256:
         return
-    current_sha = served_content_sha256(existing.value)
+    current_sha = row_content_hash(existing)
     if current_sha != input.if_match_sha256:
         raise stale_hash_refusal(existing, current_sha)
 
 
 def _revision_entities(
-    sent: Sequence[str] | None, existing: MemoryRow, new_value: Any, new_sha: str, high: bool
+    sent: Sequence[str] | None, existing: MemoryRow, new_value: Any, high: bool
 ) -> list[str] | None:
     """`revision_entities` for a revision of `existing` that sent the entities `sent`
     and leaves the row 'high' or not."""
-    changed = new_sha != existing.content_sha256
+    changed = not same_content_as_stored(new_value, sha256_value(existing.value))
     return revision_entities(sent, existing.entities, new_value if changed else None, high=high)
 
 
@@ -600,7 +606,7 @@ async def _revised_edges(
     only its declared entities' edges, so what any value's text gave the graph goes,
     after the response; so do the links of an unchanged value to the pairs the entities
     declared for it do not make."""
-    revalued = new_sha != existing.content_sha256
+    revalued = not same_content_as_stored(new_value, sha256_value(existing.value))
     graph_write_marks.note_revision(existing, memory_row, new_sha)
     if revalued or entities is not None:
         await project_revised_edges(
@@ -657,7 +663,9 @@ def _revised_tags(input: Any, existing: MemoryRow) -> list[str]:
     return carry_state(revised_tags(input.tags), existing.tags or ())
 
 
-def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, list[str], list[str]]:
+def _revised_fields(
+    input: Any, existing: MemoryRow
+) -> tuple[Any, str, str, str, list[str], list[str]]:
     """The revision's value (serialized and hashed), tags and concepts; a field
     the input leaves None keeps the row's own. Raises the 422 of a write where the value
     to keep is a string the row does not hold (`serves_unread_text`)."""
@@ -667,14 +675,17 @@ def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, lis
         raise nested_value_refusal()
     new_value = existing.value if input.value is None else input.value
     serialized_value = json.dumps(new_value)
-    new_sha = _content_sha256(new_value)
+    new_sha = sha256_value(new_value)
+    revalued = not same_content_as_stored(new_value, sha256_value(existing.value))
+    # A metadata revision keeps the digest an attestation binds on either build.
+    revision_sha = new_sha if revalued else existing.content_sha256 or new_sha
     new_tags = _revised_tags(input, existing)
     new_concepts = (
         list(getattr(existing, "concepts", None) or [])
         if input.concepts is None
         else [str(c).strip() for c in input.concepts if str(c).strip()]
     )
-    return new_value, serialized_value, new_sha, new_tags, new_concepts
+    return new_value, serialized_value, new_sha, revision_sha, new_tags, new_concepts
 
 
 def enforce_char_limit(char_limit: int | None, serialized_value: str) -> None:
@@ -924,9 +935,7 @@ async def _update_live_row(
             raise PreconditionFailedError(
                 "the memory changed since it was read",
                 # A refusal leaves no audit row, so it carries no hash of a `high` row.
-                current_sha256=""
-                if head.sensitivity == "high"
-                else served_content_sha256(head.value),
+                current_sha256="" if head.sensitivity == "high" else row_content_hash(head),
             )
         if pipeline:
             _refuse_stood_behind(head)
@@ -983,6 +992,7 @@ async def _land_revision(
     high: bool,
     record: Callable[[], Awaitable[None]],
     op: str,
+    approval_hashes: Mapping[str, str] | None = None,
 ) -> pg_lease.PublicationPending | None:
     """Write the revision over `existing`, the head it was built from, record it
     (`record`: its audit row and announcement) and fence a 'high' one. A head another
@@ -1002,6 +1012,7 @@ async def _land_revision(
         retire_vectors=not searchable,
         high=high,
         record=record,
+        approval_hashes=approval_hashes,
     )
     return None
 
@@ -1015,6 +1026,7 @@ async def _land_inserted(
     retire_vectors: bool,
     high: bool,
     record: Callable[[], Awaitable[None]],
+    approval_hashes: Mapping[str, str] | None = None,
 ) -> None:
     """On ClickHouse: recorded once the version row is in, the first failure raised."""
     sent = False
@@ -1042,6 +1054,7 @@ async def _land_inserted(
                 retire_vectors=retire_vectors,
                 on_send=on_send,
                 on_inserted=on_inserted,
+                approval_hashes=approval_hashes,
             )
             for d in done:
                 if isinstance(d, BaseException):
@@ -1093,6 +1106,7 @@ async def _insert_revision(
     retire_vectors: bool,
     on_send: Callable[[], None],
     on_inserted: Callable[[], None],
+    approval_hashes: Mapping[str, str] | None = None,
 ) -> list[Any]:
     """On ClickHouse: the version row, its search document and, for a row no longer
     searchable (`retire_vectors`), its vectors retired at its version: each one's
@@ -1109,6 +1123,7 @@ async def _insert_revision(
             expected_heads={identity_key(memory_row): existing},
             on_send=on_send,
             on_inserted=on_inserted,
+            approval_hashes=approval_hashes,
         )
     except AdmissionContendedError as e:
         # The head check runs inside the key's fence, before the insert is sent.
@@ -1250,13 +1265,9 @@ async def _write_revision(
     files: Sequence[str] | None = None,
     owed_ok: bool = False,
 ) -> MemoryUpdateByIdOutput:
-    """The write half shared by memory.update_by_id and memory.update: lock, expiry/revive, hash
-    precondition, char cap, blacklist, one new version row, its audit row, embedding refresh,
-    then same-key supersession and the restate probe of the value it replaced.
-    `input` carries value / tags / concepts / entities / if_match_sha256 / char_limit / revive
-    (and, for memory.update, confidence). `pipeline`: the revision is one nobody asked for
-    (`revise_as_pipeline`), which may give the row's `files`; a caller's keeps them. With
-    `owed_ok`, its `clear` revision that owes the resolver a judgement keeps the owed mark."""
+    """Commit a guarded revision, its audit and embedding, then supersede and probe.
+    `pipeline` may replace files; a caller's revision keeps them. `owed_ok` preserves an
+    owed mark on a pipeline revision the resolver still needs to judge."""
     import server.memory.store as memory_repo
 
     _lock.assert_unlocked(existing, "value", op=op)
@@ -1266,11 +1277,12 @@ async def _write_revision(
     # Above the head it revises: one written on a replica whose clock is ahead included.
     new_version = version_over(existing)
     new_confidence = getattr(input, "confidence", None)
-    new_value, serialized_value, new_sha, new_tags, new_concepts = _revised_fields(input, existing)
+    new_value, serialized_value, new_sha, revision_sha, new_tags, new_concepts = _revised_fields(
+        input, existing
+    )
     enforce_char_limit(input.char_limit, serialized_value)
+    approval_hashes = await write_hashes([new_value], ch=ch)
 
-    # Blacklist enforcement ("Refuse") — parity with memory.set, else an
-    # edit could smuggle a blacklisted value past the write-time gate.
     policy = await refuse_blacklisted(input.org, existing.namespace, serialized_value)
 
     # The new value meets the namespace the way a memory.set value does — same semantic
@@ -1283,9 +1295,7 @@ async def _write_revision(
     sensitivity, new_tags = await update_sensitivity(existing, serialized_value, new_tags)
     # The list the revision declares, or the row's entities its new value still names.
     declared = input.entities is not None
-    entities = _revision_entities(
-        input.entities, existing, new_value, new_sha, sensitivity == "high"
-    )
+    entities = _revision_entities(input.entities, existing, new_value, sensitivity == "high")
     searchable = is_embedded(existing.memory_type, sensitivity)
     embedder = get_embedder() if searchable else None
     if embedder is not None:
@@ -1295,7 +1305,9 @@ async def _write_revision(
     # does — not six reads in a row.
     cfg_task = _cf_start_write_config(input.org, existing, embedder is not None)
     # The version carries the row's attestation, which still binds a value it keeps.
-    attested = memory_stage.person_attested(existing.verified_by, existing.verified_sha256, new_sha)
+    attested = memory_stage.person_attested(
+        existing.verified_by, existing.verified_sha256, revision_sha
+    )
     embedding, key_embedding, key_text, conflict_result, retired_vec = await _embed_and_check(
         input,
         existing,
@@ -1324,10 +1336,10 @@ async def _write_revision(
         **_saved_support(input, existing, pipeline),
         tombstoned_at=None,
         char_limit=input.char_limit,
-        content_sha256=new_sha,
+        content_sha256=revision_sha,
         **(
             memory_repo.capture_columns(app_provenance.capture_origin(), new_sha)
-            if existing.content_sha256 != new_sha
+            if new_sha != sha256_value(existing.value)
             else {}
         ),
         tags=new_tags,
@@ -1365,6 +1377,7 @@ async def _write_revision(
                 embedding,
                 key_embedding,
                 has_key=bool(key_text),
+                content_sha256=new_sha,
                 conflict_checked_at=mark,
             )
         ]
@@ -1379,6 +1392,7 @@ async def _write_revision(
         ch,
         searchable=searchable,
         high=sensitivity == "high",
+        approval_hashes=approval_hashes,
         record=functools.partial(
             _record_revision,
             memory_row,
@@ -1435,7 +1449,7 @@ async def _write_revision(
     return MemoryUpdateByIdOutput(
         updated=True,
         new_version=new_version,
-        content_sha256=new_sha,
+        content_sha256=approval_hashes[serialized_value],
         conflict_verdict=conflict_result.verdict if conflict_result is not None else "",
         conflict_peers=len(conflict_result.peers) if conflict_result is not None else 0,
         duplicate_of=duplicate_of_id,

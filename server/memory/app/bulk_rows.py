@@ -45,6 +45,7 @@ from server.memory.domain.memory_types import is_embedded, judged_alone
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.sensitive_retention import sensitive_retention
+from server.memory.domain.trust import same_content_as_stored
 from server.memory.store.pg_memory import policy_part
 from server.memory.store.rows import MemoryRow, next_version, version_over
 
@@ -164,6 +165,7 @@ class _BulkWriteState:
     # per-entry loop skip rewrite+re-embed+re-project of a byte-identical
     # re-ingest. The store's view only: the batch's own rows are in `steps`.
     existing_sha: dict[str, str] = field(default_factory=dict)
+    approval_hashes: dict[str, str] = field(default_factory=dict)
     # Pin + creation-time of each live key, read in the SAME batched lookup.
     # `pinned` gates the per-entry skip; `created_at` is carried forward so an
     # overwrite (RMT FINAL winner) doesn't reset creation to insert time.
@@ -429,7 +431,9 @@ def _bulk_skip_gate(
         state.results.append(result)
         state.steps.append(_Step(result=result, entry=entry, row=latest.row, repeats=latest))
         return True
-    restated = state.existing_sha.get(entry.memory_key) == entry_sha
+    restated = same_content_as_stored(
+        entry.value, str(state.existing_sha.get(entry.memory_key) or "")
+    )
     # A ttl_seconds asks to change the expiry, which a read_only lock refuses even when
     # nothing else changes (memory.set: 423, refused_action 'expire').
     if (
@@ -475,7 +479,9 @@ def _bulk_skip_gate(
     # Only the stored pin and lock refuse here; the batch's own are settled in `settle_steps`.
     if restated:
         # The stored hash again over a row its key does not serve is new served text.
-        return _refuse_checks_required(state, entry.memory_key, entry_sha)
+        return _refuse_checks_required(
+            state, entry.memory_key, state.approval_hashes[json.dumps(entry.value)]
+        )
     if _bulk_locked(state, entry.memory_key, "value"):
         _refuse_locked(state, entry.memory_key)
         return True
@@ -491,7 +497,9 @@ def _bulk_skip_gate(
             )
         )
         return True
-    return _refuse_checks_required(state, entry.memory_key, entry_sha)
+    return _refuse_checks_required(
+        state, entry.memory_key, state.approval_hashes[json.dumps(entry.value)]
+    )
 
 
 def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:

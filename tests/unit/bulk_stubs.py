@@ -10,7 +10,7 @@ import pytest
 
 from server.memory.app import bulk_set as _bulk_set_mod
 from server.memory.app import session_summary as _session_summary_mod
-from tests.unit.memory_rows import projection_row
+from tests.unit.memory_rows import content_cast_rows, projection_row
 
 
 def no_delete_in_flight(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -36,6 +36,8 @@ class StubCH:
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
+        if "arrayJoin" in sql:
+            return content_cast_rows(sql, params or {})
         if "FROM loom.memory FINAL" in sql and "PREWHERE (org, namespace" in sql:
             from server.memory.store import identity_key
 

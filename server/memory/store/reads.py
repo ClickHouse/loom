@@ -14,7 +14,7 @@ from uuid import UUID
 
 from server.core import pg, usage_counters
 from server.core.datetimes import as_aware_utc, naive_utc_now
-from server.core.hashing import hash_text, served_content_sha256
+from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.tag_sql import TagFilter, tag_where
@@ -25,6 +25,7 @@ from server.identity.domain.read_scope import (
     scope_where,
 )
 from server.memory.domain import fact_scope, memory_stage, record_kinds
+from server.memory.domain import trust as _trust
 from server.memory.domain.capture_review import SIBLING_SUFFIX
 from server.memory.domain.delete_marks import DELETE_VERSION_TRACE, TRACE_BODY_SQL
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
@@ -51,14 +52,13 @@ from server.memory.store.rows import (
     MemoryRow,
     _hydrate,
     identity_key,
-    parse_memory_value,
 )
 from server.memory.store.sql import (
     _IDENTITY_KEY_TUPLE,
     _MEMORY_FINAL_PROJECTION,
     _SEQUENTIAL,
     PINNED_KEYS_CAP,
-    SERVED_VALUE,
+    VALUE_COLUMNS,
     _is_full_row,
     read_your_writes_enabled,
 )
@@ -1497,11 +1497,11 @@ def _hydrate_bulk(rows: list[dict[str, Any]], max_value_chars: int | None) -> li
 # one write can stamp one version on rows of several identities
 # (apply_entities_batch). memory_id names one identity's key, so a pair names
 # one write and `LIMIT 1 BY` only guards an insert that was retried.
-_BULK_FETCH_SQL = """
+_BULK_FETCH_SQL = f"""
         SELECT
             memory_id,
             org, namespace, agent, user_id, session_id,
-            memory_key, memory_type, value, confidence, version, pinned,
+            memory_key, memory_type, {VALUE_COLUMNS}, confidence, version, pinned,
             created_at, updated_at, expires_at, on_expire, expire_reason,
             valid_at, valid_to, temporal_anchor, temporal_confidence,
             status, requires_review, run_id, source_trace, source_resource_id, char_limit,
@@ -1510,9 +1510,9 @@ _BULK_FETCH_SQL = """
             verified_by, verified_at, verified_sha256, sensitivity, actor, source_class,
             lock_mode, lock_reason, lock_until, locked_by, locked_at
         FROM loom.memory
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
+        WHERE org = {{org:String}}
+          AND namespace = {{ns:String}}
+          AND (memory_id, version) IN {{pairs:Array(Tuple(UUID, UInt64))}}
         LIMIT 1 BY memory_id, version
     """
 
@@ -1982,8 +1982,8 @@ async def list_by_namespace(
         SELECT
             memory_id,
             org, namespace, agent, user_id, session_id,
-            memory_key, memory_type, value, 0 AS value_truncated, confidence, version, pinned,
-            char_limit,
+            memory_key, memory_type, {VALUE_COLUMNS},
+            0 AS value_truncated, confidence, version, pinned, char_limit,
             created_at, updated_at, expires_at, valid_at, tombstoned_at, redacted_at,
             status, requires_review, run_id, source_trace, tags, entities, files,
             evidence_count, recall_count, last_recalled_at, sensitivity,
@@ -2514,12 +2514,17 @@ def _served(r: dict[str, Any], head: dict[str, Any] | None) -> bool:
 
 
 async def _authority_heads(
-    org: str, namespace: str, rows: list[dict[str, Any]]
+    org: str, namespace: str, rows: list[dict[str, Any]], *, max_value_bytes: int | None = None
 ) -> dict[RowKey, dict[str, Any]] | None:
     """The Postgres authority's head of each row's key; None on the ClickHouse authority."""
     if not pg.enabled():
         return None
-    heads = await pg_memory.heads_by_keys([(org, namespace, *_row_key(r)) for r in rows])
+    keys = [(org, namespace, *_row_key(r)) for r in rows]
+    heads = (
+        await pg_memory.heads_by_keys(keys, max_value_bytes=max_value_bytes)
+        if max_value_bytes is not None
+        else await pg_memory.heads_by_keys(keys)
+    )
     return {k[2:]: h for k, h in heads.items()}
 
 
@@ -2533,7 +2538,8 @@ async def _served_hashes(
 ) -> dict[RevisionKey, str]:
     """The hash memory.get serves for each revision, by its row key and version: the hash
     of the value it serves, not the stored column, which can differ for an object (the
-    JSON column drops a null field). The value is read by each row's whole sorting key
+    JSON column renders the value: drops a null member, nests a dotted key, normalizes
+    numbers). The value is read by each row's whole sorting key
     (the primary index prunes to their granules), hashed here and never returned. Under
     Postgres (`heads`) the value is the authority's head's, which `live_revisions` kept
     only at the version ClickHouse selected. On ClickHouse, a row revised between the two
@@ -2541,26 +2547,64 @@ async def _served_hashes(
     if not revisions:
         return {}
     if heads is not None:
-        # memory.get serves the authority's head, whose value keeps a null field; every
-        # revision here is its head's version (`_served`).
-        return {
-            _revision_key(r): served_content_sha256(
-                parse_memory_value(heads[_row_key(r)].get("value"))
-            )
-            for r in revisions
-        }
+        # memory.get serves the authority's head; every revision here is its head's
+        # version (`_served`). The token hashes the head row's served value: Postgres
+        # keeps the stored text in both columns, so the value is the full text a point
+        # read parses and the previous build hashed — in both modes, the same as
+        # `complete` hashes and not the projection rendering, which Postgres never
+        # served.
+        return {_revision_key(r): _trust.served_value_sha256(heads[_row_key(r)]) for r in revisions}
     keys = [_row_key(r) for r in revisions]
     rows = await ch.query_all(
         f"""
-        SELECT agent, user_id, session_id, memory_key, version, {SERVED_VALUE} AS value
+        SELECT agent, user_id, session_id, memory_key, version,
+               {VALUE_COLUMNS}
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
           AND (agent, user_id, session_id, memory_key)
               IN {{keys:Array(Tuple(String, String, String, String))}}
           AND value_len <= {{max:UInt32}}
+          AND length(toString(value_json)) <= {{max:UInt32}}
         LIMIT {{cap:UInt32}}
         """,
         params={"org": org, "ns": namespace, "keys": keys, "cap": len(keys), "max": max_bytes},
     )
-    # Decoded as memory.get decodes it: a string value is stored raw, not as JSON.
-    return {_revision_key(r): served_content_sha256(parse_memory_value(r["value"])) for r in rows}
+    # Point reads and search hash the same version with the same value projection.
+    return {_revision_key(r): _trust.row_content_hash(r) for r in rows}
+
+
+async def selected_hashes(
+    org: str, rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str, str, str, str, int], str]:
+    """Tokens for selected versions whose value was omitted or previewed. Read at most
+    one MiB per row and keep the selected identity and version: a moved head, an
+    oversized value or a failed read cannot establish a confirmation."""
+    result: dict[tuple[str, str, str, str, str, int], str] = {}
+    for namespace, group in groupby(
+        sorted(rows, key=itemgetter("namespace")), itemgetter("namespace")
+    ):
+        revisions = list(group)
+        heads = await _authority_heads(org, namespace, revisions, max_value_bytes=1024 * 1024)
+        if heads is not None:
+            revisions = [
+                r for r in revisions if _matches_selected_version(r, heads.get(_row_key(r)))
+            ]
+        hashes = await _served_hashes(
+            org, namespace, revisions, 1024 * 1024, ch or _default_client(), heads
+        )
+        for r in revisions:
+            key = _revision_key(r)
+            result[(namespace, *key)] = hashes.get(key, "")
+    return result
+
+
+def _matches_selected_version(r: dict[str, Any], head: dict[str, Any] | None) -> bool:
+    """An authority head can supply a token only for the selected live revision."""
+    return (
+        head is not None
+        and int(head["version"]) == int(r["version"])
+        and head.get("redacted_at") is None
+        and head.get("tombstoned_at") is None
+        and len(str(head.get("value", "")).encode()) <= 1024 * 1024
+        and len(str(head.get("value_json", "")).encode()) <= 1024 * 1024
+    )

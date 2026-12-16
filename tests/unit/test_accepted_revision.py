@@ -24,7 +24,12 @@ REPORTED, CORRECTED = "The plan is $20 a month.", "The plan is $25 a month."
 def _head(value: Any = CORRECTED, **kw: Any) -> ReadableRow:
     row: dict[str, Any] = {"agent": "cli", "user_id": "-", "session_id": "-"}
     row.update({"status": "active", "requires_review": False, **kw})
-    return ReadableRow(version=7, content_sha256=served_content_sha256(value), **row)
+    return ReadableRow(
+        version=7,
+        content_sha256=served_content_sha256(value),
+        full_content_sha256=served_content_sha256(value),
+        **row,
+    )
 
 
 def _copy(value: Any, *, agent: str = "cli", key: str = KEY, **kw: Any) -> dict[str, Any]:
@@ -68,13 +73,59 @@ def test_a_promoted_copy_is_compared_by_text(monkeypatch: pytest.MonkeyPatch) ->
     # The same text is agreement whatever the copy's version and the head's are.
     shared.copies[KEY] = _copy(CORRECTED, version=99)
     assert _refusal(_head()) == ""
-    # A structured value is compared in the form `memory.get` hashes, not as stored text.
     value = {"term": "plan", "price": 25}
     shared.copies[KEY] = {**_copy(value), "value": '{"price": 25,  "term": "plan"}'}
     assert _refusal(_head(value)) == ""
-    # A redacted copy decodes to its marker, which is other text than the correction.
     shared.copies[KEY] = _copy("[REDACTED]")
     assert _refusal(_head()) == "awaits_promotion"
+
+
+def test_projection_token_does_not_hide_an_unpromoted_change(monkeypatch) -> None:
+    from server.memory.domain.trust import content_sha256_of
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", "projection")
+    old = {"keep": 1}
+    new = {"keep": 1, "note": None, "nested": {}}
+    shared = _Shared(monkeypatch, {KEY: _copy(old)})
+    head = _head(new)._replace(content_sha256=content_sha256_of(new))
+    assert head.content_sha256 == content_sha256_of(old)
+    assert _refusal(head) == "awaits_promotion"
+    shared.copies[KEY] = _copy(new)
+    assert _refusal(head) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["1", 0, False, {}, [], "", {"keep": 1, "note": None}])
+async def test_readable_head_hashes_decoded_value_once(monkeypatch, value):
+    from server.memory.app import handlers
+    from server.memory.store import MemoryRow
+
+    row = MemoryRow(
+        memory_id="11111111-1111-1111-1111-111111111111",
+        org=ORG,
+        namespace=NS,
+        agent="cli",
+        user_id="-",
+        session_id="-",
+        memory_key=KEY,
+        memory_type="semantic",
+        value=value,
+        confidence=1,
+        version=7,
+        pinned=False,
+        created_at=datetime(2026, 1, 1),
+        expires_at=None,
+    )
+
+    async def by_id(*args, **kwargs):
+        return row
+
+    monkeypatch.setattr(handlers, "live_row_by_id", by_id)
+    _Shared(monkeypatch, {KEY: _copy(value)})
+    head = await handlers.readable_by_id(ORG, NS, row.memory_id)
+    assert head is not None
+    assert await accepted_revision.refusal(ORG, NS, head, KEY) == ""
 
 
 @pytest.mark.parametrize(

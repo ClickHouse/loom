@@ -22,9 +22,19 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from decimal import Decimal
+from itertools import chain
 from typing import Any, Literal
 
-from server.core.hashing import hash_text, sha256_value_json
+from server.core import pg
+from server.core.hashing import (
+    _dotted_paths_collide,
+    _no_repeated_key,
+    hash_text,
+    served_content_sha256,
+    sha256_value,
+    sha256_value_json,
+)
 from server.memory.domain.provenance import is_pipeline_actor
 
 VerificationState = Literal["human", "process", "stale", "none"]
@@ -129,29 +139,366 @@ def row_verification(r: Mapping[str, Any]) -> VerificationState:
 
 
 def selected_row_sha256(r: Mapping[str, Any]) -> str:
-    """A selected row's live hash (`live_sha256`); `value` is the stored JSON text, so it is
-    hashed as selected."""
+    """A selected row's live hash: the stored column when set, else the hash of the value
+    the row serves — the full served value for a Postgres head, which keeps the stored
+    text in both columns (the token its reads bind), else the value's JSON text as
+    selected."""
     whole = r.get("value") is not None and not r.get("value_truncated")
-    return live_sha256(r.get("content_sha256"), str(r["value"]) if whole else None)
+    if not whole:
+        return live_sha256(r.get("content_sha256"), None)
+    column = hash_text(r.get("content_sha256"))
+    if hash_is_set(column):
+        return column
+    if _keeps_text_in_both_columns(r):
+        return served_content_sha256(_served_object(r))
+    return live_sha256(None, str(r["value"]))
+
+
+def content_hash_mode() -> str:
+    """Which canonical content hash reads, verify preconditions, attestations and
+    verification states bind. `projection` hashes the value as the previous build's reads
+    rendered it (the transition mode that keeps N-1 and N tokens interchangeable while a
+    fleet upgrades); `complete` hashes the full persisted value (flip to once every node
+    runs the new build). Read at call time so tests can switch it on the singleton."""
+    from server.settings import settings
+
+    return str(settings.memory_content_hash_mode)
+
+
+def content_sha256_of(value: Any) -> str:
+    """The canonical content hash of a decoded memory value under the current mode: the
+    full value under `complete`; under `projection`, the hash of the full cast rendering
+    (`_projection_rendering`) when it is longer than `{}`, else the full value — the
+    previous build's text fallback for a rendering that short. A value that is not an
+    object (a top-level array or scalar) hashes as the row that serves it does: the full
+    value, the previous build's raw-text fallback for such rows. The modeled cast
+    reproduces what the JSON column renders for the same text (dotted keys nest, whole
+    floats become integers, escapes expand), so this helper and `row_content_hash` bind
+    the same token for a value a row was written with: a fresh write records under the
+    hash its committed row will serve. Prefer `row_content_hash` for a stored row,
+    whose served value this hashes from the same model."""
+    if content_hash_mode() == "complete":
+        return served_content_sha256(value)
+    return projection_content_sha256(value)
+
+
+def projection_content_sha256(value: Any) -> str:
+    """The previous build's content token, independently of the current read mode."""
+    if not isinstance(value, dict):
+        return served_content_sha256(value)
+    rendered = _projection_rendering(value)
+    if len(json.dumps(rendered, default=str)) > 2:
+        return served_content_sha256(rendered)
+    return served_content_sha256(value)
+
+
+def canonical_content_sha256(value: Any) -> str:
+    """The approval token for a value under the storage authority and hash mode.
+    Storage and write equality use the complete-content hash independently."""
+    if pg.enabled():
+        return served_content_sha256(value)
+    return content_sha256_of(value)
+
+
+def same_content_as_stored(value: Any, stored_sha: str) -> bool:
+    """Whether the complete value matches the stored content, independently of the
+    approval-token mode. A projection token cannot establish content equality."""
+    return bool(stored_sha) and sha256_value(value) == stored_sha
+
+
+def _parse_served(raw: str) -> Any:
+    """The parse `_hydrate` applies to the served text (`parse_memory_value`): decoded
+    JSON, else the raw text."""
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        return raw
+
+
+def _is_object_text(text: str) -> bool:
+    """Whether `SERVED_VALUE`'s first branch takes the text: a text that starts with `{`
+    after whitespace and casts to the JSON type, mirroring the SQL's
+    `accurateCastOrNull(text, 'JSON') IS NOT NULL` object check. A strictly repeated key
+    and a dotted path named twice fail the cast (the JSON type refuses a duplicated
+    path), where `json.loads` alone would keep the last, so `_no_repeated_key` and
+    `_dotted_paths_collide` reject the same texts here. One boundary text escapes the
+    model: a repeated key whose occurrences share no path (a scalar beside a subobject
+    with distinct leaves, `{"a":1,"a":{"b":2}}`) casts verbatim, so `_served_object`
+    serves the `value_json` rendering instead; an app writer cannot emit such a text
+    (its dict values serialize without duplicates), and for the order whose last
+    occurrence is the object the rendering's parse is the cast's, so the hashed value
+    still matches the previous build's."""
+    if not text.lstrip().startswith("{"):
+        return False
+    try:
+        parsed = json.loads(text, object_pairs_hook=_no_repeated_key)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(parsed, dict) and not _dotted_paths_collide(parsed)
+
+
+def _served_object(row: Mapping[str, Any]) -> Any:
+    """The value the row serves, parsed as a read hydrates it: the stored `value` text
+    when it is a valid JSON object (null and empty members, whole floats and as-written
+    strings preserved), else the `value_json` rendering when it is longer than `{}`,
+    else the `value` text — the decision `SERVED_VALUE` of `memory.store.sql` makes for
+    the row's columns. A listing hashes a raw mapping and a point read hashes the
+    `MemoryRow` it hydrates from the same text, so both compute the same object."""
+    text = str(row.get("value") or "")
+    if _is_object_text(text):
+        return _parse_served(text)
+    rendering = str(row.get("value_json") or "")
+    if len(rendering) > 2:
+        return _parse_served(rendering)
+    return _parse_served(text)
+
+
+def _row_value(row: Any) -> Any:
+    """A row's full decoded served value: `_served_object` for a raw mapping, the
+    `value` a MemoryRow was hydrated with — the same `SERVED_VALUE` text parsed, so
+    both branches hash one object."""
+    if isinstance(row, Mapping):
+        return _served_object(row)
+    return getattr(row, "value", None)
+
+
+_ESCAPE_RE = re.compile(r"(?<!\\)\\u([0-9a-fA-F]{4})")
+
+
+def _expand_escapes(text: str) -> str:
+    """A string as the JSON type renders it: a `\\uXXXX` escape the JSON parse left as
+    literal characters (one the text itself doubled, `\\\\uXXXX` in the stored JSON) is
+    expanded to its code point, once. The cast decodes it inside the string value; the
+    Python `json.loads` of the stored text keeps the characters, so the model must too."""
+    return _ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), text)
+
+
+def _projection_rendering(value: Any, as_float: bool = False, as_number: bool = False) -> Any:
+    """A decoded value as the ClickHouse JSON column casts it — the rendering the previous
+    build's `SERVED_VALUE` served from a row's `value_json`. The cast drops a null member
+    and an empty object, nests a dotted key at its path, merges the dotted and nested
+    paths of one prefix (the object a parse keeps wins over a scalar at the same path),
+    renders a whole float as the integer the column reads it back as, rounds an integer
+    beside a float in one array through the double, casts booleans beside numbers to
+    integers, expands escapes, and keeps strings
+    as written; array elements (including nulls and empty arrays) are kept.
+    This models incoming values before they are written. A read with a ClickHouse
+    projection uses the actual rendition returned by ClickHouse."""
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            rendered = _projection_rendering(item)
+            if rendered is None or (isinstance(rendered, dict) and not rendered):
+                continue
+            if "." in key:
+                parts = key.split(".")
+                cursor = out
+                for part in parts[:-1]:
+                    nxt = cursor.get(part)
+                    if not isinstance(nxt, dict):
+                        nxt = {}
+                        cursor[part] = nxt
+                    cursor = nxt
+                _assign_projected(cursor, parts[-1], rendered)
+            else:
+                _assign_projected(out, key, rendered)
+        return out
+    if isinstance(value, list):
+        unify = as_float or _unifies_to_float(value)
+        numeric = as_number or _unifies_booleans(value)
+        items = [_projection_rendering(item, unify, numeric) for item in value]
+        if numeric:
+            items = [int(item) if isinstance(item, bool) else item for item in items]
+        if unify:
+            items = [
+                int(float(item)) if isinstance(item, int) and not isinstance(item, bool) else item
+                for item in items
+            ]
+        return items
+    if isinstance(value, float) and value.is_integer():
+        if abs(value) < 1e21:
+            return int(Decimal(repr(value)))
+        return value
+    if isinstance(value, str):
+        return _expand_escapes(value)
+    return value
+
+
+def _assign_projected(out: dict[str, Any], key: str, rendered: Any) -> None:
+    """Place a rendered member onto `out[key]` as the cast does. Two members of one
+    prefix (a dotted key and a nested object) both cast onto the same path, so a rendered
+    object merges with one already there; the object the cast renders last is the one a
+    parse keeps, so an object already in place wins over a later scalar, while a scalar
+    already in place is replaced by the object that follows it."""
+    existing = out.get(key)
+    if isinstance(existing, dict):
+        if isinstance(rendered, dict):
+            out[key] = _merge_objects(existing, rendered)
+    else:
+        out[key] = rendered
+
+
+def _merge_objects(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
+    """Two objects the JSON type casts onto one path, merged as the cast does: the members
+    of each, a member whose value is an object in both merged recursively, and an object
+    member kept over a scalar the same path holds (the rendering places the object last,
+    which a parse keeps)."""
+    merged = dict(first)
+    for key, item in second.items():
+        existing = merged.get(key)
+        if isinstance(item, dict) and isinstance(existing, dict):
+            merged[key] = _merge_objects(existing, item)
+        elif isinstance(existing, dict):
+            continue
+        else:
+            merged[key] = item
+    return merged
+
+
+def _unifies_booleans(items: list[Any]) -> bool:
+    """Whether an array's common numeric type converts its booleans to integers."""
+    if items and all(isinstance(item, list) for item in items):
+        return _unifies_booleans(list(chain.from_iterable(items)))
+    return all(item is None or isinstance(item, (int, float)) for item in items) and any(
+        type(item) in (int, float) for item in items
+    )
+
+
+def _unifies_to_float(items: list[Any]) -> bool:
+    """Whether the JSON type stores `items` as one array whose number members are Float64.
+    The cast keeps a member's own type, so only arrays unify: every element a number with
+    a float among them, or every element an array whose element types unify to Float64.
+    An integer directly beside a float thus reads back as the double's value
+    (`[9007199254740993, 0.5]` renders `9007199254740992`), and so does one in an array
+    of arrays (`[[9007199254740993], [0.5]]`), while an integer in a nested array beside
+    a float outside it, or beside an object member, keeps its own type."""
+    if all(item is None or isinstance(item, (int, float)) for item in items):
+        return any(isinstance(item, float) and not isinstance(item, bool) for item in items)
+    if all(isinstance(item, list) for item in items):
+        kinds = {_array_number_kind(item) for item in items}
+        return "float" in kinds and "mixed" not in kinds
+    return False
+
+
+def _array_number_kind(items: list[Any]) -> str:
+    """The number type one array's elements unify to: `float` when a float is among them,
+    `uint64` for integers, `mixed` when kinds differ (a string, an object, a number
+    beside a list)."""
+    if all(item is None or isinstance(item, (int, float)) for item in items):
+        return (
+            "float"
+            if any(isinstance(item, float) and not isinstance(item, bool) for item in items)
+            else "uint64"
+        )
+    if all(isinstance(item, list) for item in items):
+        kinds = {_array_number_kind(item) for item in items}
+        if "mixed" in kinds:
+            return "mixed"
+        return "float" if "float" in kinds else "uint64"
+    return "mixed"
+
+
+def _keeps_text_in_both_columns(row: Any) -> bool:
+    """Whether the row is a Postgres head, which keeps the stored text in both the
+    `value` and `value_json` columns (there is no JSON column rendering to serve):
+    `value_json` equals `value_text` where the projection aliases the stored text, the
+    `value` otherwise. A ClickHouse row whose rendering equals its text (a simple object,
+    one without a null or empty member, a dotted key or a whole float) also matches; both
+    branches hash the same value for it then, so the classification never changes its
+    token — it only decides between the rendering and the full value for a row that has
+    one."""
+    if isinstance(row, Mapping):
+        value_json = str(row.get("value_json") or "")
+        text = str(row.get("value_text") or row.get("value") or "")
+    else:
+        value_json = str(getattr(row, "value_json", None) or "")
+        text = str(getattr(row, "value_text", None) or "")
+    return value_json == text
+
+
+def row_content_hash(row: Any) -> str:
+    """The read and precondition token for this row. In projection mode, hash the text
+    ClickHouse would have served to the old node, with its cast and raw-text fallback.
+    Postgres always uses the full value. An in-memory row without a read projection
+    uses the same model as a value that is about to be written."""
+    if isinstance(row, Mapping) and "projected_value" in row:
+        raw = row["value"]
+        if content_hash_mode() == "projection" and row["projected_value"] is not None:
+            raw = row["projected_value"]
+        return served_content_sha256(_parse_served(raw))
+    served = _row_value(row)
+    if content_hash_mode() == "complete":
+        return served_content_sha256(served)
+    projected = getattr(row, "projected_value", None)
+    if projected is not None:
+        return served_content_sha256(_parse_served(projected))
+    if not isinstance(served, dict):
+        return served_content_sha256(served)
+    if _keeps_text_in_both_columns(row):
+        # A Postgres head keeps the stored text in both columns and serves it whole, so
+        # its projection token is the full served value. A ClickHouse write row carries
+        # the caller's serialization in both and will serve the cast rendering, so its
+        # token is that rendering — which authority is live decides which the shape means.
+        if pg.enabled():
+            return served_content_sha256(served)
+        return content_sha256_of(served)
+    rendered = _projection_rendering(served)
+    if rendered is None:
+        return served_content_sha256(served)
+    text = json.dumps(rendered, default=str)
+    if len(text) > 2:
+        return sha256_value_json(text)
+    return served_content_sha256(served)
+
+
+def served_value_sha256(row: Any) -> str:
+    """The canonical hash of the value the row serves itself — its served text parsed — in
+    both modes, for a row whose `value` column is the full stored text (a Postgres head,
+    which keeps the text in both columns). The previous build hashed that full value on
+    Postgres (there is no JSON column rendering to serve), so under `projection` this is
+    the Postgres read token; under `complete` it equals `row_content_hash`, which hashes
+    the same served value."""
+    return served_content_sha256(_served_object(row))
 
 
 def row_content_sha256(row: Any) -> str:
     """A MemoryRow's live hash (`live_sha256`); its `value` is decoded, so it is re-encoded
-    to hash a row whose column is unset, and only such a row."""
+    to hash a row whose column is unset, and only such a row. Under the projection mode
+    the re-encoding hashes the previous build's rendering, so the hash an attestation
+    wrote keeps binding the row."""
     stored = getattr(row, "content_sha256", None)
     text = hash_text(stored)
     if hash_is_set(text):
         return text
     value = getattr(row, "value", None)
     whole = value is not None and not getattr(row, "value_truncated", False)
-    return sha256_value_json(json.dumps(value, default=str)) if whole else ""
+    return row_content_hash(row) if whole else ""
 
 
 def live_sha256(stored: str | bytes | None, value_json: str | None) -> str:
     """The row's live content hash: the stored column when set, else the hash of the value's
     JSON text when it was read whole (None when missing or cut), else '' (cannot be
-    confirmed)."""
+    confirmed). Under the projection mode an object text is re-rendered as the previous
+    build served it (the same `_projection_rendering` model `row_content_hash` hashes),
+    so its hash matches the tokens that build issued; a non-object text (a top-level
+    array or scalar) hashes as its raw text, which that build served verbatim."""
     column = hash_text(stored)
     if hash_is_set(column):
         return column
-    return "" if value_json is None else sha256_value_json(value_json)
+    if value_json is None:
+        return ""
+    if content_hash_mode() == "projection":
+        try:
+            parsed = json.loads(value_json)
+        except (json.JSONDecodeError, ValueError, TypeError):
+            parsed = None
+        if isinstance(parsed, dict):
+            rendered = _projection_rendering(parsed)
+            if rendered is not None:
+                text = json.dumps(rendered, default=str)
+                if len(text) > 2:
+                    return sha256_value_json(text)
+        return sha256_value_json(value_json)
+    return sha256_value_json(value_json)

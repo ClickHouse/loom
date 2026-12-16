@@ -1285,6 +1285,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "memory.user_corrections.undecline": ("sdk_method",),
     "memory.verify": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory_schema.approve": (

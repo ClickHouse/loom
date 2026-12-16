@@ -20,7 +20,6 @@ from server.core import pg, pg_lease
 from server.core.datetimes import to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
-from server.core.hashing import served_content_sha256
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
@@ -49,6 +48,7 @@ from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.conflicts import conflict_date
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import judged_alone
+from server.memory.domain.trust import row_content_hash
 from server.memory.domain.webhook_events import EventType
 from server.memory.store import pg_publish
 from server.memory.store.inserts import insert_memory_versions
@@ -262,6 +262,7 @@ class _SetWrite:
     expires_at: datetime | None
     serialized_value: str = ""
     new_sha: str = ""
+    approval_hashes: dict[str, str] = field(default_factory=dict)
     reinforcement_count: int = 1
     last_reinforced_at: datetime | None = None
     mentioned_at: datetime | None = None
@@ -514,7 +515,7 @@ async def _revision_graph_beside(w: _SetWrite, ch: Any) -> None:
             *_entity_projection_tail(
                 input,
                 memory_id=w.memory_id,
-                content_sha256=w.new_sha,
+                content_sha256=w.memory_row["content_sha256"],
                 revised=True,
                 answered_at_commit=True,
             )
@@ -667,7 +668,11 @@ async def _land_plain_clickhouse(w: _SetWrite, ch: Any, *, high: bool) -> int:
         try:
             with traced("ch.insert.memory", table="loom.memory"):
                 await insert_memory_versions(
-                    [memory_row], ch=ch, on_send=mark_sent, on_inserted=mark_inserted
+                    [memory_row],
+                    ch=ch,
+                    on_send=mark_sent,
+                    on_inserted=mark_inserted,
+                    approval_hashes=w.approval_hashes,
                 )
         finally:
             if w.inserted:
@@ -690,7 +695,7 @@ async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
     from server.observability import degradations as _degradations
 
     input, retyped_from, version = w.input, w.retyped_from, w.version
-    memory_id, new_sha, memory_row = w.memory_id, w.new_sha, w.memory_row
+    memory_id, memory_row = w.memory_id, w.memory_row
     had_existing_row = w.had_existing_row
 
     if input.dry_run:
@@ -701,7 +706,7 @@ async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
             version=0,
             pinned=input.pinned,
             memory_id=memory_id,
-            content_sha256=new_sha,
+            content_sha256=w.approval_hashes[w.serialized_value],
             namespace=input.namespace,
             memory_key=input.memory_key,
             degraded=_degradations.current(),
@@ -724,7 +729,7 @@ async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
         version=version,
         pinned=input.pinned,
         memory_id=memory_id,
-        content_sha256=new_sha,
+        content_sha256=w.approval_hashes[w.serialized_value],
         namespace=input.namespace,
         memory_key=input.memory_key,
         degraded=_degradations.current(),
@@ -735,7 +740,7 @@ async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
 
 async def _plain_graph_followups(w: _SetWrite, ch: Any) -> None:
     """A receipt failure must not leave the previous value's graph live."""
-    input, memory_id, new_sha = w.input, w.memory_id, w.new_sha
+    input, memory_id = w.input, w.memory_id
     memory_row, had_existing_row = w.memory_row, w.had_existing_row
     high = memory_row.get("sensitivity") == "high"
     # A high row's value is never mined into the graph; the entities its writer declared
@@ -752,7 +757,7 @@ async def _plain_graph_followups(w: _SetWrite, ch: Any) -> None:
             *_entity_projection_tail(
                 input,
                 memory_id=memory_id,
-                content_sha256=new_sha,
+                content_sha256=memory_row["content_sha256"],
                 revised=had_existing_row,
                 ents=declared,
                 high=high,
@@ -809,7 +814,7 @@ async def _set_conflict_verdict(
     from server.observability import degradations as _degradations
     from server.observability.otel import traced
 
-    input, retyped_from, memory_id, new_sha = w.input, w.retyped_from, w.memory_id, w.new_sha
+    input, retyped_from, memory_id = w.input, w.retyped_from, w.memory_id
     serialized_value, embedding = w.serialized_value, w.embedding
 
     # Semantic conflict check (same scope as the pending insert). Verdicts:
@@ -865,7 +870,7 @@ async def _set_conflict_verdict(
                 version=0,
                 pinned=input.pinned,
                 memory_id=memory_id,
-                content_sha256=new_sha,
+                content_sha256=w.approval_hashes[w.serialized_value],
                 namespace=input.namespace,
                 memory_key=input.memory_key,
                 degraded=_degradations.current(),
@@ -981,7 +986,7 @@ async def _set_merge(
     if not _peer_in_read_scope(existing):
         existing, merged_into_id = None, ""
     existing_sha = (
-        served_content_sha256(existing.value)
+        row_content_hash(existing)
         if existing is not None and existing.value is not None
         else new_sha
     )
@@ -1080,14 +1085,14 @@ def _set_dry_run_answer(
     """Phase 11 of memory.set: a dry run's answer for an insertable verdict (nothing written)."""
     from server.observability import degradations as _degradations
 
-    input, retyped_from, memory_id, new_sha = w.input, w.retyped_from, w.memory_id, w.new_sha
+    input, retyped_from, memory_id = w.input, w.retyped_from, w.memory_id
 
     return MemorySetOutput(
         retyped_from=retyped_from,
         version=0,
         pinned=input.pinned,
         memory_id=memory_id,
-        content_sha256=new_sha,
+        content_sha256=w.approval_hashes[w.serialized_value],
         duplicate_of=peer_id_in_read_scope(conflict_result, duplicate_of_id),
         namespace=input.namespace,
         memory_key=input.memory_key,
@@ -1132,7 +1137,12 @@ async def _insert_row_and_vector(w: _SetWrite, ch: Any, embedding_row: dict[str,
 
     async def _insert_memory() -> None:
         with traced("ch.insert.memory", table="loom.memory"):
-            await insert_memory_versions([memory_row], ch=ch, on_inserted=mark_inserted)
+            await insert_memory_versions(
+                [memory_row],
+                ch=ch,
+                on_inserted=mark_inserted,
+                approval_hashes=w.approval_hashes,
+            )
 
     async def _insert_embedding() -> None:
         with traced(
@@ -1265,7 +1275,6 @@ async def _set_after_write(
     from server.observability import degradations as _degradations
 
     input, retyped_from, version, memory_id = w.input, w.retyped_from, w.version, w.memory_id
-    new_sha = w.new_sha
     embedder, had_existing_row = w.embedder, w.had_existing_row
 
     async def _projections() -> None:
@@ -1301,7 +1310,7 @@ async def _set_after_write(
         version=version,
         pinned=input.pinned,
         memory_id=memory_id,
-        content_sha256=new_sha,
+        content_sha256=w.approval_hashes[w.serialized_value],
         duplicate_of=peer_id_in_read_scope(conflict_result, duplicate_of_id),
         namespace=input.namespace,
         memory_key=input.memory_key,
@@ -1318,7 +1327,7 @@ def _head_attested(w: _SetWrite) -> bool:
     """Whether the live row's attestation, which a revision carries, binds the new text."""
     head = w.existing
     return head is not None and memory_stage.person_attested(
-        head.verified_by, head.verified_sha256, w.new_sha
+        head.verified_by, head.verified_sha256, w.memory_row["content_sha256"]
     )
 
 
@@ -1388,7 +1397,7 @@ async def _set_post_insert(
         tail += _entity_projection_tail(
             input,
             memory_id=memory_id,
-            content_sha256=w.new_sha,
+            content_sha256=w.memory_row["content_sha256"],
             revised=w.had_existing_row,
             answered_at_commit=_answers_at_commit(w),
         )
@@ -1402,7 +1411,7 @@ def _note_revised_value(w: _SetWrite) -> None:
     from server.memory.app import graph_write_marks
 
     if w.had_existing_row:
-        graph_write_marks.note_revision(w.existing, w.memory_row, w.new_sha)
+        graph_write_marks.note_revision(w.existing, w.memory_row, w.memory_row["content_sha256"])
 
 
 def _entity_projection_tail(

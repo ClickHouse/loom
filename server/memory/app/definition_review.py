@@ -32,6 +32,7 @@ from server.memory.domain.definitions import (
     writer_fence,
 )
 from server.memory.domain.delete_marks import correction_of
+from server.memory.domain.trust import row_content_hash
 from server.memory.store import shared as shared_repo
 from server.settings import settings
 
@@ -111,7 +112,7 @@ async def promote_candidate(
     if plan.write_needed(head, shared_value, value, now=naive_utc_now()):
         uncertain(True)
         try:
-            await handle_memory_set(
+            out = await handle_memory_set(
                 MemorySetInput(
                     org=org,
                     namespace=namespace,
@@ -124,9 +125,7 @@ async def promote_candidate(
                     source_class="derived",
                     source_trace=f"learning:{row['candidate_id']}",
                     source_resource_id=str(row.get("source_resource_id") or ""),
-                    if_match_sha256=(
-                        served_content_sha256(head.value) if head is not None else "absent"
-                    ),
+                    if_match_sha256=(row_content_hash(head) if head is not None else "absent"),
                 )
             )
         except ChecksRequiredError:
@@ -135,7 +134,26 @@ async def promote_candidate(
             uncertain(False)
             raise
         uncertain(False)
+        # The token the row now serves is the rendering the shared layer will verify
+        # against (the same one a read of the written row returns), not a hash of the
+        # proposed object: under `projection` a dotted key renders nested. The approval
+        # binds that rendering of the revision this write stored: a later revision
+        # arriving before the read would otherwise bind its hash to this draft.
+        source = await memory_repo.get_by_key(
+            identity, key, scope=WHOLE_NAMESPACE, fresh=True, strong=True
+        )
+        if source is not None and (
+            not out.memory_id or source.memory_id != out.memory_id or source.version != out.version
+        ):
+            # A write that stored no row returns no memory id (a noop or merge), so
+            # the re-read cannot be proved to be the written revision: bind nothing.
+            raise PreconditionFailedError(
+                "the definition changed while its review ran; the approval was not bound"
+            )
+    else:
+        source = head
     uncertain(True)
+    approved = row_content_hash(source) if source is not None else "absent"
     try:
         result = await promote.handle_memory_promote(
             MemoryPromoteInput(
@@ -143,7 +161,7 @@ async def promote_candidate(
                 namespace=namespace,
                 agent="-",
                 memory_key=key,
-                approved_sha256=served_content_sha256(value),
+                approved_sha256=approved,
                 rationale=reason,
             ),
             reviewed_candidate_id=str(row["candidate_id"]),
@@ -168,7 +186,7 @@ async def promote_candidate(
             "memory_key": key,
             "promotion_event": result.promotion_event,
             "promoted_from_candidate_id": str(row["candidate_id"]),
-            "approved_sha256": served_content_sha256(value),
+            "approved_sha256": approved,
         },
     )
 

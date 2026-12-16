@@ -64,6 +64,30 @@ async def test_namespace_capture_refuses_every_user_only_in_its_namespace(ch):
     await policy.check_clickhouse(ch, [_row(org, "closed", "alice", "unrelated fact")])
 
 
+@pytest.mark.parametrize("capture_value", ["projection", "full"])
+@pytest.mark.parametrize("restore_value", ["projection", "full"])
+@pytest.mark.parametrize(
+    "full,projected",
+    [
+        ({"keep": 1, "omitted": None, "nested": {}}, {"keep": 1}),
+        ({"keep": 1}, {"keep": True}),
+        ({"keep": 1.0}, {"keep": 1}),
+    ],
+)
+async def test_persisted_object_refusals_match_both_snapshot_representations(
+    ch, capture_value, restore_value, full, projected
+):
+    org = unique_org("refusal-object-upgrade")
+    values = {"projection": projected, "full": full}
+    native = json.dumps(values["projection"])
+    captured = _row(org, "facts", "alice", values[capture_value], value_json=native)
+    await policy.record_clickhouse(ch, [captured])
+    restored = _row(org, "facts", "alice", values[restore_value], value_json=native)
+    await _refused(ch, restored)
+    await policy.check_clickhouse(ch, [_row(org, "facts", "alice", "unrelated fact")])
+    await policy.check_clickhouse(ch, [{**restored, "user_id": "bob"}])
+
+
 async def test_user_capture_reaches_future_namespaces_and_derived_writer_identity(ch):
     org = unique_org("refusal-user")
     parent = _row(org, "first", "alice", "original private fact")

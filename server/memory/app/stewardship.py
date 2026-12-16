@@ -844,7 +844,9 @@ async def _attest_or_revoke(input: StewardshipReviewInput, target: _Target) -> i
         repeat = await decision_review.on_stewardship(
             row, result=input.result, actor=trust.fold_principal(deciding_actor() or "-")
         )
-    attested = trust.verification_state(row.verified_by, row.verified_sha256, sha)
+    attested = trust.verification_state(
+        row.verified_by, row.verified_sha256, trust.row_content_sha256(row)
+    )
     confirm = input.result == "confirmed"
     if not confirm and attested not in ("human", "process"):
         return int(row.version)

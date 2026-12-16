@@ -16,8 +16,7 @@ from server.core import org_quota, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
-from server.core.hashing import served_content_sha256
-from server.core.hashing import sha256_value as _content_sha256
+from server.core.hashing import sha256_value
 from server.core.nesting import MAX_NESTING, nests_past
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
@@ -56,6 +55,12 @@ from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.resolved_head import stale_hash_refusal
+from server.memory.domain.trust import (
+    canonical_content_sha256,
+    hash_is_set,
+    row_content_hash,
+    same_content_as_stored,
+)
 from server.memory.domain.value_shape import value_shape_advisories
 from server.memory.store import key_write_lock, pg_memory, review_gate
 from server.memory.store.lifecycle import finish_followups
@@ -94,7 +99,7 @@ _WRITE_OUTCOME_UNMAPPED = "error"
 
 def served_sha256(row: Any) -> str:
     """The hash `if_match_sha256` is checked against: the one memory.get serves for the row."""
-    return "" if row is None else served_content_sha256(row.value)
+    return "" if row is None else row_content_hash(row)
 
 
 def _guard_existing_row(
@@ -113,8 +118,8 @@ def _guard_existing_row(
     assert_own_row(existing, op="memory.set")  # a code-namespace member's own rows
     if existing is None:
         return False, None
-    existing_sha = getattr(existing, "content_sha256", "") or served_sha256(existing)
-    restated = _content_sha256(input.value) == existing_sha
+    existing_sha = sha256_value(existing.value)
+    restated = same_content_as_stored(input.value, existing_sha)
     if not restated:
         _lock.assert_unlocked(existing, "value", op="memory.set")
     if input.clear_expiry or input.ttl_seconds is not None:
@@ -151,7 +156,7 @@ def _pinned_dry_run_output(
         version=0,
         pinned=False,
         memory_id=blocker,
-        content_sha256=_content_sha256(input.value),
+        content_sha256=canonical_content_sha256(input.value),
         namespace=input.namespace,
         memory_key=input.memory_key,
         conflict_verdict="rejected",
@@ -406,7 +411,7 @@ async def _set_prepare_value(w: _SetWrite) -> None:
     if nests_past(input.value, MAX_NESTING):
         raise nested_value_refusal()
     serialized_value = json.dumps(input.value)
-    new_sha = _content_sha256(input.value)
+    new_sha = sha256_value(input.value)
 
     # The set path honors the caller's key (no cross-key consolidation), so a new or changed
     # value starts at 1. A byte-identical restatement of the live value is the frequency
@@ -544,7 +549,7 @@ def _head_entities(w: _SetWrite) -> list[str]:
     tag the same text again. The parse-failure mark is not taken: it is about the model's
     replies, not the text, and an empty list lets the worker try again."""
     existing = w.existing
-    if existing is None or existing.content_sha256 != w.new_sha:
+    if existing is None or not same_content_as_stored(w.input.value, sha256_value(existing.value)):
         return []
     return [e for e in existing.entities if e != PARSE_FAILED_SENTINEL]
 
@@ -625,7 +630,12 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "tags": carry_state(input.tags or (), existing.tags if existing is not None else ()),
         "created_at": preserved_created_at,
         "updated_at": now_naive,
-        "content_sha256": new_sha,
+        # An identical restatement keeps the digest SQL and older readers attest.
+        "content_sha256": (
+            existing.content_sha256
+            if w.restated and hash_is_set(existing.content_sha256)
+            else new_sha
+        ),
         "reinforcement_count": reinforcement_count_for_insert,
         "last_reinforced_at": last_reinforced_at_for_insert,
         "mentioned_at": mentioned_at_for_insert,
@@ -666,9 +676,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         memory_row = memory_repo.build_revision_row(
             existing,
             memory_row,
-            capture_origin=app_provenance.revision_capture_origin(
-                str(existing.content_sha256 or ""), str(memory_row.get("content_sha256") or "")
-            ),
+            capture_origin=None if w.restated else app_provenance.capture_origin(),
         )
     else:
         import server.memory.store as memory_repo
@@ -836,6 +844,9 @@ async def _set_decided(
     refusals a direct write meets."""
     input, head = w.input, w.head
     await _set_prepare_value(w)
+    from server.memory.store.content_tokens import write_hashes
+
+    w.approval_hashes = await write_hashes([input.value], ch=ch)
     if input.proposed and not review:
         await _refuse_proposal_over_fact(input)
     await _set_check_if_match(w)

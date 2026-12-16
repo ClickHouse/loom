@@ -70,6 +70,27 @@ def sha256_value_json(value_json: str) -> str:
         return hashlib.sha256(value_json.encode("utf-8")).hexdigest()
 
 
+def native_rendered_value(value: Any) -> Any:
+    """A decoded value as the ClickHouse JSON column renders it: an object member whose
+    value is null or an empty object is omitted, recursively; array elements (including
+    empty arrays) are kept. That rendering is exactly the old build's `SERVED_VALUE`
+    projection, so `served_content_sha256(native_rendered_value(v))` reproduces the hash
+    the previous build computed for the same content — the projection-mode canonical
+    hash that keeps an N-1 verifier and this build's tokens interchangeable.
+    It models the member dropping only; ClickHouse also nests dotted keys and normalizes
+    numbers and escapes in the JSON column, so for a row hash its `value_json`
+    (`row_content_hash`) instead of modeling the rendering from a decoded value."""
+    if isinstance(value, dict):
+        return {
+            k: native_rendered_value(v)
+            for k, v in value.items()
+            if v is not None and not (isinstance(v, dict) and not v)
+        }
+    if isinstance(value, list):
+        return [native_rendered_value(v) for v in value]
+    return value
+
+
 def served_content_sha256(value: Any) -> str:
     """The content hash memory.get serves for a decoded value: '' for none."""
     return "" if value is None else sha256_value_json(json.dumps(value, default=str))
@@ -77,8 +98,9 @@ def served_content_sha256(value: Any) -> str:
 
 def served_row_value(row: Mapping[str, Any]) -> Any:
     """The value the row serves, as `SERVED_VALUE` of `memory.store.sql` reads it, never a
-    display excerpt or stored hash. `value` is the stored text or the served projection. A
-    row built for a new value, whose column is its text, reads as the value sent."""
+    display excerpt or stored hash. A text the JSON type casts to an object is served
+    verbatim and reads as that object (null members and strings as written); any other
+    value is the column when the column holds an object and the text itself otherwise."""
     encoded = row.get("value_json") or "{}"
     text = row.get("value")
     if isinstance(encoded, dict):
@@ -97,6 +119,15 @@ def served_row_value(row: Mapping[str, Any]) -> Any:
         value = json.loads(raw)
     except (json.JSONDecodeError, ValueError, TypeError, RecursionError):
         return raw  # no JSON, or nested deeper than the parser reads: served as the text
+    # A cast to the JSON type is the object check, not `isValidJSON`: a cast refuses a
+    # repeated key and a scalar, so only a complete object serves its text verbatim.
+    if isinstance(text, str) and _served_verbatim(text):
+        try:
+            parsed = json.loads(text, object_pairs_hook=_no_repeated_key)
+        except (ValueError, RecursionError):
+            parsed = None
+        if isinstance(parsed, dict):
+            return parsed
     if column and isinstance(text, str) and text != raw:
         try:
             return _spell_as_written(value, text, raw)
@@ -105,6 +136,21 @@ def served_row_value(row: Mapping[str, Any]) -> Any:
             # a call further down: served as the text, as one nested deeper is.
             return raw
     return value
+
+
+def _served_verbatim(text: str) -> bool:
+    """Whether `SERVED_VALUE` serves `text` itself: the JSON type casts it to an object
+    and it opens with a brace, as `accurateCastOrNull(text, 'JSON') IS NOT NULL AND
+    startsWith(trimLeft(text), '{')` decides. A cast refuses a repeated key and a
+    repeated dotted path, so `_no_repeated_key` and `_dotted_paths_collide` reject the
+    same texts here; a cast of such a text is null and the column is served instead."""
+    if not text.lstrip().startswith("{"):
+        return False
+    try:
+        parsed = json.loads(text, object_pairs_hook=_no_repeated_key)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(parsed, dict) and not _dotted_paths_collide(parsed)
 
 
 def _spell_as_written(value: Any, text: str, encoded: str) -> Any:
@@ -162,6 +208,32 @@ def _no_repeated_key(members: list[tuple[str, Any]]) -> dict[str, Any]:
     if len(parsed) != len(members):
         raise ValueError("a repeated key")
     return parsed
+
+
+def _dotted_paths_collide(value: dict[str, Any]) -> bool:
+    """Whether the JSON type's cast of `value` refuses it for naming a path twice: a
+    dotted key nested onto the path another key (dotted or not) names, or two dotted
+    keys that name one path. A leaf whose value is null or an empty object is dropped
+    by the cast and names no path; an array names its own path and its elements name
+    none (a key beside an array can hold an object, as a cast of an array element and a
+    dotted key of the same name shows). The cast refuses a text exactly when such a
+    path repeats."""
+    seen: set[tuple[str, ...]] = set()
+    pending: list[tuple[tuple[str, ...], dict[str, Any]]] = [((), value)]
+    while pending:
+        path, holder = pending.pop()
+        for key, item in holder.items():
+            parts = tuple(key.split("."))
+            if isinstance(item, dict) and item:
+                pending.append((path + parts, item))
+                continue
+            if item is None or (isinstance(item, dict) and not item):
+                continue
+            dotted = path + parts
+            if dotted in seen:
+                return True
+            seen.add(dotted)
+    return False
 
 
 def _repeats_a_key(encoded: str) -> bool:

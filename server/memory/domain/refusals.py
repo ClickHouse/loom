@@ -166,11 +166,11 @@ EXTRACTION_PROTOCOL_FIELDS = frozenset(
         "detect_updates",
         "coverage_sweep",
         "agent_learnings",
+        "count_user_corrections",
         "defer",
         "valid_at",
         "proposed",
         "expire_offered_before",
-        "count_user_corrections",
         "source_class",
     }
 )

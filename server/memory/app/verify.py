@@ -57,7 +57,7 @@ from server.core import request_work
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import AuthInsufficientError, PreconditionFailedError
-from server.core.hashing import served_content_sha256
+from server.core.hashing import sha256_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
 from server.memory.app import decision_review, id_namespace
@@ -152,7 +152,7 @@ def current_content_sha256(row: MemoryRow) -> str:
     The stored `content_sha256` can hold the column DEFAULT; the value
     itself is always present, so derive from that.
     """
-    return served_content_sha256(row.value)
+    return trust.row_content_hash(row)
 
 
 def _matched_sha(row: MemoryRow, if_match_sha256: str) -> str:
@@ -206,7 +206,9 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
         return _not_found()
 
     sha = _matched_sha(row, input.if_match_sha256)
-    before = trust.verification_state(row.verified_by, row.verified_sha256, sha)
+    before = trust.verification_state(
+        row.verified_by, row.verified_sha256, trust.row_content_sha256(row)
+    )
     # A decision's stored columns may be behind its records (a projection that failed
     # after its record stood), so whether there is anything to revoke is the records'
     # answer, read under the lease.
@@ -228,7 +230,9 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
             if row is None:
                 return _not_found()
             sha = _matched_sha(row, input.if_match_sha256)
-            before = trust.verification_state(row.verified_by, row.verified_sha256, sha)
+            before = trust.verification_state(
+                row.verified_by, row.verified_sha256, trust.row_content_sha256(row)
+            )
             plan = await decision_review.on_verify(row, actor=caller, revoke=input.revoke, sha=sha)
             if not plan.write:  # a revoke with nothing to revoke
                 return _unchanged(row, before, sha)
@@ -247,7 +251,8 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
             verified_at = naive_utc_now()
         version = await write_attestation(row, actor=actor, verified_at=verified_at, sha=sha)
 
-    after = trust.verification_state(actor, sha if actor else "", sha)
+    attestation_sha = sha if trust.content_hash_mode() == "projection" else sha256_value(row.value)
+    after = trust.verification_state(actor, attestation_sha if actor else "", attestation_sha)
     log.info(
         "memory.verify %s/%s %s by %s (%s -> %s)",
         row.namespace,
@@ -296,23 +301,25 @@ async def write_attestation(
     projection write of a decision's review records."""
     import server.memory.store as memory_repo
 
+    full_sha = sha256_value(row.value)
+    attestation_sha = sha if trust.content_hash_mode() == "projection" else full_sha
     version = version_over(row)
     new_row = memory_repo.build_memory_version_row(
         row,
         version=version,
         verified_by=actor,
         verified_at=verified_at,
-        verified_sha256=sha if actor else "",
+        verified_sha256=attestation_sha if actor else "",
         # Populate the stored hash on the way past so the row's own column
         # agrees with the attestation (a row holding the DEFAULT reads '0').
-        content_sha256=sha,
+        content_sha256=attestation_sha,
     )
     await memory_repo.insert_versions_over_heads([new_row], [row], ch=get_client(), exact=True)
     # The caller waits for the durable attestation, not for the ranking signal. The
     # embeddings mirror (a FINAL read of the row's vector plus a second committed insert,
     # best-effort by contract) runs after this answer on the request's loop, and the next
     # embedding write covers a loss. Three chained round trips (~11 s p50) become one.
-    _schedule_mirror(row, verified=bool(actor), version=version, content_sha256=sha)
+    _schedule_mirror(row, verified=bool(actor), version=version, content_sha256=full_sha)
     return version
 
 

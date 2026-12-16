@@ -122,6 +122,7 @@ async def write_entity_edges(
     wait_visible: bool = True,
     dedup_token: str = "",
     linked: Collection[tuple[str, str]] = (),
+    content_sha256: str = "",
 ) -> None:
     """Emit pairwise entity edges + edge-to-memory rows per entry, and the row links
     (`entity_edge_rows`) of an entry whose result names its row.
@@ -134,7 +135,8 @@ async def write_entity_edges(
     the insert leaves is recorded. `bulk_set` pays nothing for it: its
     triples, awaited beside its edges, wait already. `linked`: the pairs the
     one entry's row already links at its value. They count toward the cap and
-    get no row: a second observation would add to their weight.
+    get no row: a second observation would add to their weight. `content_sha256`:
+    a point projection's written digest; bulk entries hash their own values.
     """
     now = naive_utc_now()
     edges: list[dict[str, Any]] = []
@@ -196,7 +198,7 @@ async def write_entity_edges(
                             input.org,
                             input.namespace,
                             result.memory_id,
-                            value_sha256(entry),
+                            content_sha256 or value_sha256(entry),
                             (a, b),
                             key=_row_key(input, result),
                         )

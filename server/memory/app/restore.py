@@ -17,7 +17,6 @@ from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ChecksRequiredError, LoomServerError
-from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import (
     MemoryRestoreInput,
@@ -27,6 +26,7 @@ from server.memory.app import blacklist_guard, graph_write_marks, webhooks
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.temporal_sql import SERVED_STATUSES
+from server.memory.domain.trust import row_content_hash
 from server.memory.store import key_write_lock, pg_memory
 from server.memory.store.rows import (
     build_memory_version_row,
@@ -628,7 +628,7 @@ async def _restore_embedding_mirror(
             entities=list(existing.entities or []),
             # Carried forward so restore doesn't zero them under FINAL.
             files=list(getattr(existing, "files", None) or []),
-            content_sha256=served_content_sha256(existing.value),
+            content_sha256=row_content_hash(existing),
             concepts=list(getattr(existing, "concepts", None) or []),
             status=str(existing.status or "active"),
             temporal_anchor=existing.temporal_anchor,

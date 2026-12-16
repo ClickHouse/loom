@@ -43,7 +43,12 @@ from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import pg_memory
 from server.memory.store import refusals as refusal_store
 from server.memory.store.rows import MemoryRow, _hydrate
-from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, SERVED_VALUE
+from server.memory.store.sql import (
+    _MEMORY_FINAL_PROJECTION,
+    PROJECTED_VALUE,
+    SERVED_VALUE,
+    VALUE_COLUMNS,
+)
 
 # not a setting: the most versions of one key the rule walks; a key with more is reported
 # as cut when the walk runs off them
@@ -66,7 +71,7 @@ _SCOPE = "/*scope*/"
 _STORED_TEXT = "memory_versions.value"
 _VERSION_PROJECTION = _MEMORY_FINAL_PROJECTION.replace(
     "FROM loom.memory FINAL", "FROM loom.memory_versions FINAL"
-).replace("memory.value AS value_text", f"{_STORED_TEXT} AS value_text")
+).replace("memory.value", _STORED_TEXT)
 
 # The versions at or below the record bound, newest first: a primary-key range per key.
 # Every predicate is on the sort key, so PREWHERE reads the value columns of the
@@ -83,17 +88,15 @@ _VERSIONS_SQL = (
         """
 )
 
-# The same versions with the three value columns empty: the rule, the fence and the
+# The same versions with the value columns empty: the rule, the fence and the
 # item fields read no text, so a walk of many keys leaves every version's text unread.
-_TEXT_COLUMNS = _VERSION_PROJECTION[
-    _VERSION_PROJECTION.index(SERVED_VALUE) : _VERSION_PROJECTION.index("confidence,")
-]
+_TEXT_COLUMNS = VALUE_COLUMNS.replace("memory.value", _STORED_TEXT)
 _VERSIONS_NO_TEXT_SQL = _VERSIONS_SQL.replace(
-    _TEXT_COLUMNS, "'' AS value, '' AS value_text, '' AS value_json,\n            "
+    _TEXT_COLUMNS, "'' AS value, '' AS value_text, '' AS value_json"
 )
 
 # The same versions in one read for a caller that names the versions it serves: a row
-# of `named` keeps its text and every other row's three value columns are empty.
+# of `named` keeps its text and every other row's value columns are empty.
 _NAMED = (
     "(agent, user_id, session_id, memory_key, version)"
     " IN {named:Array(Tuple(String, String, String, String, UInt64))}"
@@ -103,7 +106,8 @@ _VERSIONS_NAMED_TEXT_SQL = _VERSIONS_SQL.replace(
     f"""if({_NAMED}, {SERVED_VALUE}, '') AS value,
             if({_NAMED}, {_STORED_TEXT}, '') AS value_text,
             if({_NAMED}, toString(value_json), '') AS value_json,
-            """,
+            if({_NAMED}, {PROJECTED_VALUE.replace("memory.value", _STORED_TEXT)}, NULL)
+                AS projected_value""",
 )
 
 # Whole versions by key and version: the text of the versions a page serves.

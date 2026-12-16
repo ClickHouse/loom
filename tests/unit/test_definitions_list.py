@@ -33,6 +33,8 @@ from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 NOW = datetime(2026, 10, 1)
 KEY = "definition/arr"
 VALUE = {"term": "ARR", "aliases": ["annual recurring revenue"], "body": "Yearly revenue."}
+DOTTED = {"term": "Example", "meta.flag": True}
+DOTTED_RENDERED = {"term": "Example", "meta": {"flag": True}}  # the JSON column nests it
 
 
 def source_ref(org: str, namespace: str, key: str) -> str:
@@ -78,6 +80,12 @@ SOURCE = Source(
         ({}, replace(SOURCE, valid_to=NOW), "ended"),
         ({}, replace(SOURCE, valid_to=NOW + timedelta(seconds=1)), None),
         ({}, replace(SOURCE, served_sha256="other"), "changed"),
+        ({"value": DOTTED}, replace(SOURCE, served_sha256=served_content_sha256(DOTTED)), None),
+        (
+            {"value": DOTTED_RENDERED},
+            replace(SOURCE, served_sha256=served_content_sha256(DOTTED)),
+            "changed",
+        ),
     ],
 )
 def test_the_read_time_check(shared_over: dict, source: Source | None, reason: str | None) -> None:
@@ -106,6 +114,15 @@ def test_a_source_labelled_or_graded_medium_or_high_lapses(
 def test_a_key_order_change_in_the_store_is_not_a_change() -> None:
     reordered = dict(reversed(list(VALUE.items())))
     assert source_lapse(_shared(value=reordered), SOURCE, now=NOW) is None
+
+
+def test_a_literal_dotted_key_compares_source_and_copy_in_one_representation() -> None:
+    """The source and the governed copy store the same raw object (the dotted member is
+    a literal key, not a nesting), so the hash the source serves matches the copy; a
+    copy persisted as the JSON column's nested rendering is a genuinely different value."""
+    source = replace(SOURCE, served_sha256=served_content_sha256(DOTTED))
+    assert source_lapse(_shared(value=DOTTED), source, now=NOW) is None
+    assert source_lapse(_shared(value=DOTTED_RENDERED), source, now=NOW) == "changed"
 
 
 def test_the_latest_promotion_holds_a_name_two_definitions_hold() -> None:

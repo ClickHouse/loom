@@ -205,7 +205,7 @@ async def test_a_refused_entry_carries_its_verdict_and_a_restatement_does_not(
     from server.core.hashing import sha256_value
 
     same = sha256_value("user_deploy_day is Thursday")
-    ch = _StubCH([_live(content_sha256=same, **live)])
+    ch = _StubCH([_live(content_sha256=same, value="user_deploy_day is Thursday", **live)])
     wire(ch)
     entries = [
         _BulkSetEntry(memory_key="user_deploy_day", memory_type="semantic", value=v)

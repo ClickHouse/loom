@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -29,6 +30,7 @@ from server.core.cursors import (
 )
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.errors import ChecksRequiredError, QuotaExceededError, caller_text
+from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
@@ -82,7 +84,6 @@ from server.memory.domain.provenance import CURATED_DOC_UNNAMED
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
 from server.memory.domain.sensitivity import listed_text, value_reads_high
-from server.memory.domain.suite_gate import served_hash
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store.history import HistoryTarget, HistoryVersion
@@ -440,17 +441,22 @@ def _history_below(input: MemoryHistoryInput) -> int | None:
 
 
 def _served_sha256(r: HistoryVersion) -> str:
-    """The hash of the value the version serves: what memory.get answers for it as the
-    head, and what a required suite's results for a restore of it are recorded under.
-    Under ClickHouse an object is served as its JSON column renders it (`SERVED_VALUE`),
-    without a null member or an empty object, with a whole float as an integer and a
-    dotted key nested, so the hash of the stored text can differ. Under Postgres a head
-    serves its stored text, and the history's JSON column is ClickHouse's copy, which is
-    not what it serves."""
+    """The version's read token: the actual ClickHouse projection in projection mode,
+    the complete served content otherwise. Postgres binds its stored text in both modes."""
     from server.core import pg
 
-    column = "" if pg.enabled() else r.value_json
-    return served_hash({"value": r.value, "value_json": column})
+    if pg.enabled():
+        # A Postgres head serves its stored text, null member included; the history's
+        # JSON column is ClickHouse's copy of it, not what it serves.
+        try:
+            text = json.loads(r.value or "")
+        except (json.JSONDecodeError, ValueError, TypeError):
+            text = r.value or ""
+        return served_content_sha256(text)
+    from server.memory.domain.trust import _served_object, row_content_hash
+
+    value = json.dumps(_served_object({"value": r.value, "value_json": r.value_json}))
+    return row_content_hash({"value": value, "projected_value": r.projected_value})
 
 
 def history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:

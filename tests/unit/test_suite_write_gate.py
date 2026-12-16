@@ -5,6 +5,7 @@ checks for that text; a write that serves no new text is never held."""
 from __future__ import annotations
 
 import ast
+import json
 import logging
 import re
 from datetime import UTC, datetime
@@ -116,6 +117,21 @@ def test_the_same_served_content_passes_whatever_the_read_answered(over: dict[st
     or refused on an answer that names no pair: none writes new served text."""
     head = _row(value=_OLD)
     same = _next(head, **over)
+    admit([same], _heads(head), writer="human:test", rules={}, suite=_answer(same, state="failed"))
+    admit([same], _heads(head), writer="human:test", rules={}, suite=SuiteAnswer())
+
+
+def test_an_unchanged_dotted_key_value_is_skipped_like_any_restating_write() -> None:
+    """A value ClickHouse renders differently from the written text (a dotted key, a
+    null member) still restates its key: the version row carries the head's served
+    rendering, so the gate's projection hash is the head's and the write is not held
+    by the suite."""
+    value = {"term": "Example", "meta.flag": True, "x": None}
+    raw = json.dumps(value, sort_keys=True)
+    rendered = '{"meta":{"flag":true},"term":"Example"}'
+    head = _row(value=value, value_json=rendered)
+    same = _next(head, value=raw)
+    assert gate.served_hash(head) == gate.served_hash(same)
     admit([same], _heads(head), writer="human:test", rules={}, suite=_answer(same, state="failed"))
     admit([same], _heads(head), writer="human:test", rules={}, suite=SuiteAnswer())
 
@@ -275,12 +291,18 @@ def test_only_the_newest_row_of_a_key_in_a_batch_is_checked() -> None:
     assert len(refused.value.held) == 1
 
 
-def test_the_hash_is_the_served_one_for_a_value_with_a_null_field() -> None:
+def test_the_hash_is_the_served_one_for_a_value_with_a_null_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Fails when the check asks about the stored `content_sha256` column: result sets
-    are recorded under the hash of the value a reader is served."""
+    are recorded under the hash of the value a reader is served (complete-mode serving:
+    the full object, null members included)."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", "complete")
     value = {"window": "weekdays", "until": None}
     head = _row(value=_OLD)
-    new = _next(head, value=value, content_sha256="f" * 64)
+    new = _next(head, value=json.dumps(value), content_sha256="f" * 64)
     served = sha256_value(value)
     assert served != new["content_sha256"]
     assert [p[3] for p in gate.pairs([new])] == [served]
@@ -291,6 +313,53 @@ def test_the_hash_is_the_served_one_for_a_value_with_a_null_field() -> None:
     admit([new], _heads(head), writer="human:test", rules={}, suite=_answer(new, state="satisfied"))
     # A head read as a MemoryRow hashes its value the same way.
     assert gate.served_hash(_row(value=value)) == served
+
+
+def test_the_gate_pair_is_the_token_a_read_and_a_proposal_bind_in_both_modes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the write gate hashes a different projection than a read and a
+    proposal: result sets are recorded under the gate's pair, so the pair must be the
+    token they bind in every mode — the satisfied check a write recorded is the one
+    the read of that content finds."""
+    from server.core.hashing import served_content_sha256
+    from server.memory.domain.trust import row_content_hash
+    from server.settings import settings
+
+    value = {"count": 1.0, "note": None}  # complete mode keeps every member
+    row = {"value": json.dumps(value), "value_json": '{"count":1}'}
+    monkeypatch.setattr(settings, "memory_content_hash_mode", "complete")
+    assert gate.served_hash(row) == row_content_hash(row)
+    assert gate.served_hash(row) == served_content_sha256(value)
+
+    # A write row carries the caller's serialization in value_json; the committed row
+    # serves the rendered column, which drops a null member the model reproduces.
+    value = {"count": 1, "note": None}
+    write_row = {"value": json.dumps(value), "value_json": json.dumps(value)}
+    served_row = {"value": json.dumps(value), "value_json": '{"count":1}'}
+    monkeypatch.setattr(settings, "memory_content_hash_mode", "projection")
+    assert gate.served_hash(served_row) == row_content_hash(served_row)
+    assert gate.served_hash(served_row) == served_content_sha256({"count": 1})
+    # The write records under the hash its committed row will serve, not the raw
+    # serialization it carries.
+    assert gate.served_hash(write_row) == served_content_sha256({"count": 1})
+    assert gate.served_hash(write_row) == row_content_hash(served_row)
+    assert gate.served_hash(write_row) != served_content_sha256(value)
+
+    # The modeled cast reproduces the column's rendering for the same text — a dotted
+    # key nests, a whole float becomes an integer — so a fresh write binds the same
+    # token its committed row will serve; the as-written spelling is never the token.
+    value = {"term": "Example", "meta.flag": True, "score": 1.0}
+    raw = json.dumps(value)
+    rendered = '{"meta":{"flag":true},"score":1,"term":"Example"}'
+    committed = {"value": raw, "value_json": rendered}
+    written = {"value": raw, "value_json": raw}
+    assert gate.served_hash(committed) == row_content_hash(committed)
+    assert gate.served_hash(committed) == served_content_sha256(
+        {"meta": {"flag": True}, "score": 1, "term": "Example"}
+    )
+    assert gate.served_hash(written) == row_content_hash(written)
+    assert gate.served_hash(written) == gate.served_hash(committed)
 
 
 def test_the_suite_check_runs_after_the_review_permit() -> None:

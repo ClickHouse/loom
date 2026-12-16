@@ -41,7 +41,6 @@ from server.core import org_quota
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, LoomServerError
-from server.core.hashing import served_content_sha256
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, row_in_read_scope
 from server.memory.api.models_crud import MemorySetInput
@@ -60,6 +59,7 @@ from server.memory.domain.delete_marks import carried_trace, move_trace, moved_f
 from server.memory.domain.memory_types import KIND_TYPES, is_searchable_type
 from server.memory.domain.record_kinds import RESERVED, holds_reserved, is_reserved, state_writer
 from server.memory.domain.resolved_head import stale_hash_refusal
+from server.memory.domain.trust import row_content_hash
 from server.memory.domain.upstream import counted
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import operator_edges, upstream_reads
@@ -111,7 +111,7 @@ async def _load_source(input: MemoryMoveInput) -> MemoryRow:
             duplicate_of=str(source.duplicate_of or ""),
         )
     if input.if_match_sha256:
-        current = served_content_sha256(source.value)
+        current = row_content_hash(source)
         if current != input.if_match_sha256:
             raise stale_hash_refusal(source, current)
     return source

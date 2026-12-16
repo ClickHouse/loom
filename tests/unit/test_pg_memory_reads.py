@@ -613,6 +613,18 @@ async def test_heads_by_keys_key_each_head_by_identity(fake: _PG) -> None:
 
 
 @pytest.mark.asyncio
+async def test_heads_by_keys_bound_both_text_columns_in_bytes_before_the_read(fake: _PG) -> None:
+    assert (
+        await pg_memory.heads_by_keys([("o", "n", "a", "u", "s", "k")], max_value_bytes=1024 * 1024)
+        == {}
+    )
+    sql, args = fake.only()
+    assert "octet_length(coalesce(c.row->>'value',''))" in sql
+    assert "octet_length(coalesce(c.row->>'value_json','{}'))" in sql
+    assert args[-1] == 1024 * 1024
+
+
+@pytest.mark.asyncio
 async def test_the_pair_check_reads_both_keys_heads_and_never_unstorable_text(
     fake: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:

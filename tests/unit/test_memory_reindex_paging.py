@@ -12,6 +12,7 @@ import pytest
 
 from server.core import write_deadline
 from server.core.errors import RequestDeadlineError, ValidationError
+from server.core.hashing import sha256_value
 from tests.unit.test_memory_reindex_mirror import _CH, _at, _memory_mirror_row, _run
 
 
@@ -134,8 +135,17 @@ class _RefusesOneText:
 
 
 def _refuse(rows: list[dict[str, Any]], *at: int) -> list[dict[str, Any]]:
+    # The marked text replaces the excerpt, so its stored hash changes with it:
+    # the mirror copies the memory row's stored token, and the admission refuses a
+    # mirror whose token does not attest the row's served value.
     return [
-        {**r, "content_excerpt": "refused " + r["content_excerpt"]} if i in at else r
+        {
+            **r,
+            "content_excerpt": "refused " + r["content_excerpt"],
+            "content_sha256": sha256_value("refused " + r["content_excerpt"]),
+        }
+        if i in at
+        else r
         for i, r in enumerate(rows)
     ]
 
@@ -201,7 +211,13 @@ class _SlowOnOneText(_RefusesOneText):
 
 def _slow(rows: list[dict[str, Any]], *at: int) -> list[dict[str, Any]]:
     return [
-        {**r, "content_excerpt": "slow " + r["content_excerpt"]} if i in at else r
+        {
+            **r,
+            "content_excerpt": "slow " + r["content_excerpt"],
+            "content_sha256": sha256_value("slow " + r["content_excerpt"]),
+        }
+        if i in at
+        else r
         for i, r in enumerate(rows)
     ]
 

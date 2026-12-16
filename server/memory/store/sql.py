@@ -12,18 +12,42 @@ from typing import Any
 
 
 def _served_value(text: str) -> str:
-    """The value memory.get serves, `text` naming the stored `value` column. An object is
-    the stored text parsed as the JSON column parses it, with every string kept as
-    written (`ch.JSON_STRINGS_AS_WRITTEN`): the column of a row stored with date inference
-    on holds a string that reads as a date as a Date, and renders it in another spelling.
-    The column serves a row whose text is no object (an import keeps one beside a
-    string), and a text the JSON type cannot parse; any other value is the stored text."""
-    parsed = f"toString(accurateCastOrNull({text}, 'JSON'))"
-    return f"if(length(toString(value_json)) > 2, ifNull({parsed}, toString(value_json)), {text})"
+    """The value memory.get serves, `text` naming the stored `value` column. A valid JSON
+    object is the stored text verbatim (null and empty members preserved); an import keeps
+    its object in value_json beside a scalar value; any other value is the stored text.
+    `accurateCastOrNull` to the JSON type is the object check, not `isValidJSON`: a cast
+    rejects a text with a repeated key (the JSON type refuses a duplicated path unless
+    `type_json_skip_duplicated_paths` is on), where `isValidJSON` alone accepts it and
+    serves text the JSON column cannot round-trip; such a text is served as its rendering
+    instead, like any other non-object text."""
+    return (
+        f"if(accurateCastOrNull({text}, 'JSON') IS NOT NULL "
+        f"AND startsWith(trimLeft({text}), '{{'), {text}, "
+        f"if(length(toString(value_json)) > 2, toString(value_json), {text}))"
+    )
 
 
 SERVED_VALUE = _served_value("value")
-# The file projection also names its display column `value`. Read the stored column here.
+# Qualify the stored column in sibling expressions so the display alias cannot shadow it.
+_STORED_VALUE = "memory.value"
+_CURRENT_VALUE = _served_value(_STORED_VALUE)
+_LEGACY_VALUE = (
+    f"if(length(toString(value_json)) > 2, "
+    f"ifNull(toString(accurateCastOrNull({_STORED_VALUE}, 'JSON')), toString(value_json)), "
+    f"{_STORED_VALUE})"
+)
+# The old and new builds can read different text for the same row. Only send the old
+# rendition when it differs; a NULL means that the served text also gives the old token.
+PROJECTED_VALUE = f"nullIf({_LEGACY_VALUE}, {_CURRENT_VALUE})"
+VALUE_COLUMNS = f"""{SERVED_VALUE} AS value,
+            {_STORED_VALUE} AS value_text,
+            toString(value_json) AS value_json,
+            {PROJECTED_VALUE} AS projected_value"""
+# The file projection also names its display column `value`; the served-value
+# expression reads the stored bytes through its qualified reference (an earlier
+# `AS value` alias in the same projection would otherwise shadow the column) and
+# keeps the value_json fallback, so the classifier sees the complete persisted
+# object of an import whose object lives beside a scalar value.
 _PROCEDURE_BODY = _served_value("memory.value")
 
 
@@ -113,12 +137,7 @@ _MEMORY_FINAL_PROJECTION = f"""
             memory_id,
             org, namespace, agent, user_id, session_id,
             memory_key, memory_type,
-            {SERVED_VALUE} AS value,
-            -- The stored bytes, for version rows: the form above is a rendering,
-            -- not what the writer wrote. Named by its table: a bare `value` here
-            -- reads the alias above.
-            memory.value AS value_text,
-            toString(value_json) AS value_json,
+            {VALUE_COLUMNS},
             confidence, version, pinned,
             created_at, updated_at, expires_at, valid_at, valid_to, invalid_at,
             status, requires_review, run_id, source_trace,

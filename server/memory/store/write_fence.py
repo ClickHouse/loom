@@ -14,6 +14,7 @@ from server.core.leases import SlotGroup
 from server.core.repo_base import _CHClient
 from server.memory.domain.admission import admit
 from server.memory.store import review_gate, suite_gate
+from server.memory.store.content_tokens import approval_rows
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.reads import memory_rows_by_identity_keys
 from server.memory.store.rows import IdentityKey, MemoryRow, identity_key, memory_head_state
@@ -44,6 +45,7 @@ async def checked_write(
     expected_heads: Mapping[IdentityKey, MemoryRow | None] | None,
     ch: _CHClient,
     refuse_values: bool = False,
+    approval_hashes: Mapping[str, str] | None = None,
 ) -> AsyncIterator[None]:
     """Every value writer takes these fences too, closing the check/insert window.
 
@@ -72,14 +74,15 @@ async def checked_write(
     # Before the fences: no fence is held across the read of the review rule or the suites.
     writer = review_gate.writer()
     rules = await review_gate.rules_for(rows, writer=writer, ch=ch)
-    required = await suite_gate.read(rows, ch)
+    candidates = await approval_rows(rows, ch=ch, hashes=approval_hashes)
+    required = await suite_gate.read(candidates, ch)
     async with lease_writes.fenced_many(
         sorted(names), gates=gates, slots=slots, ch=_lease_client(ch), wait_s=wait_s
     ) as mark:
         current = await memory_rows_by_identity_keys(
             list(fenced_keys), ch=ch, sequential=True, include_tombstoned=True
         )
-        admit(rows, current, writer=writer, rules=rules, suite=required)
+        admit(candidates, current, writer=writer, rules=rules, suite=required)
         if expected_heads is not None:
             # Clock skew lets independent writers choose the same head+2 version.
             if any(

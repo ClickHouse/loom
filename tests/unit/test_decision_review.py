@@ -422,6 +422,29 @@ async def test_a_stewards_confirmation_is_recorded_once(
     )
 
 
+@pytest.mark.parametrize("mode", ["projection", "complete"])
+async def test_a_stewards_object_confirmation_keeps_the_read_hash(
+    world: _World, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    from server.memory.domain import trust
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", mode)
+    value = {"decision": "Use the existing store", "omitted": None}
+    row = _decision(value=value, content_sha256=_sha(value))
+    world.heads[MID] = row
+    digest = trust.row_content_hash(row)
+    assert dr.row_facts(row).current_sha256 == digest
+    repeat = await dr.on_stewardship(row, result="confirmed", actor="human:steward")
+    ch = _wire(monkeypatch, row)
+    set_current_auth(_token("steward"))
+    with dr.via(repeat=repeat):
+        out = await _verify(if_match_sha256=digest)
+    assert out.verification == "human" and out.verified_by == "human:steward"
+    assert _written(ch)["verified_sha256"] == digest
+    assert len(world.records) == 1 and world.records[0].sha256_before == digest
+
+
 async def test_a_correction_request_clears_what_stands_and_asks_for_nothing_more(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

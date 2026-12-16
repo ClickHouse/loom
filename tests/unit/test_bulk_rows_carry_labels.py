@@ -4,6 +4,7 @@ the store read and the embedder stubbed."""
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 from typing import Any
@@ -64,6 +65,7 @@ async def _build_embedded(
     from server.memory.app import blacklist_guard
     from server.memory.app.bulk_rows import _bulk_build_rows, _bulk_embed_rows, _BulkWriteState
     from server.memory.app.bulk_set import _bulk_existing_lookup
+    from server.memory.domain.trust import canonical_content_sha256
 
     async def no_match(**_kw: Any) -> None:
         return None
@@ -75,6 +77,9 @@ async def _build_embedded(
     monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", live_rows)
     inp = MemoryBulkSetInput(org="o", namespace="n", agent="a", entries=list(entries))
     state = _BulkWriteState(now_utc=NOW)
+    state.approval_hashes = {
+        json.dumps(e.value): canonical_content_sha256(e.value) for e in inp.entries
+    }
     await _bulk_existing_lookup(None, inp, state)
     await _bulk_build_rows(inp, state, {})
     emb_idx_of, _vectors, _entities = await _bulk_embed_rows(

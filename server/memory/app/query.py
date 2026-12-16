@@ -106,10 +106,9 @@ def _truncate_value_for_list(raw: Any, max_bytes: int) -> Any:
     decoded = _decode_value(raw)
     if isinstance(decoded, str):
         return decoded[:max_bytes] + "…" if len(decoded) > max_bytes else decoded
-    if isinstance(decoded, (dict, list)):
-        text = raw if isinstance(raw, str) else json.dumps(decoded, default=str)
-        if len(text) > max_bytes:
-            return text[:max_bytes] + "…"
+    text = raw if isinstance(raw, str) else json.dumps(decoded, default=str)
+    if len(text) > max_bytes:
+        return text[:max_bytes] + "…"
     return decoded
 
 
@@ -406,6 +405,11 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
     count_only = bool(input.count_only)
     rows: list[Any] = []
     if not count_only:
+        # The preview is built from the raw text, which can be just an import's
+        # summary. A token must name the same value as get and verify.
+        need_token = not pg.enabled() and (
+            keep is None or bool(keep & {"content_sha256", "verification"})
+        )
         # +1 to detect truncation.
         rows = await memory_repo.list_by_namespace(
             identity,
@@ -421,7 +425,7 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
             limit=input.limit + 1,
             offset=input.offset,
             include_tombstoned=input.include_tombstoned,
-            preview=True,  # The stored 2 KB preview, not the value
+            preview=not need_token,
             **_served,
             **ids,
             scope=scope,
@@ -471,7 +475,9 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
                 verification=_trust.verification_state(
                     r.verified_by,
                     r.verified_sha256,
-                    _trust.row_content_sha256(r),
+                    _trust.row_content_sha256(r)
+                    if pg.enabled() or r.value_truncated
+                    else _trust.row_content_hash(r),
                 ),
                 evidence_count=r.evidence_count,
                 recall_count=r.recall_count,
@@ -489,7 +495,13 @@ async def _handle_memory_list(input: MemoryListInput) -> MemoryListOutput:
                 value=pv,
                 value_truncated=pcut,
                 # A short secret's hash can be guessed; a high row's comes with the value.
-                content_sha256="" if r.sensitivity == "high" else _trust.row_content_sha256(r),
+                content_sha256=(
+                    ""
+                    if r.sensitivity == "high"
+                    else _trust.row_content_sha256(r)
+                    if pg.enabled() or r.value_truncated
+                    else _trust.row_content_hash(r)
+                ),
                 char_limit=r.char_limit,
                 instruction_refs=refs.get(str(r.memory_id), []),
                 fact_scope_label=person_label(input.org, r.tags, r.actor),
@@ -1132,7 +1144,7 @@ async def handle_memory_bulk_get(
         canonical_key = canonical.get(r.memory_key)
         out = row_output(
             r,
-            sha=_trust.row_content_sha256(r),
+            sha=_trust.row_content_hash(r),
             canonical_key=canonical_key,
             duplicate_of=duplicate_of_shown(r, canonical_key),
             superseded_by=successors.get(str(r.memory_id), ""),

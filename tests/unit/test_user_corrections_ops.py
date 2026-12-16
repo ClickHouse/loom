@@ -28,6 +28,7 @@ from server.memory.app import user_corrections_ops as ops
 from server.memory.app.search import user_contradicted
 from server.memory.domain import fact_scope
 from server.memory.domain import user_corrections as uc
+from server.memory.domain.trust import row_content_hash
 from server.memory.store import user_corrections as store
 from server.memory.store.rows import MemoryRow
 from server.operations.base import Role
@@ -500,12 +501,13 @@ async def test_stated_offer_team_pins_no_second_row(
     _stated(table, writes, _row("package manager", []))
     out = await _accept("team")
     (pin,) = writes.pins
-    # Pinned at its own identity, refused if it changed since it was read.
+    # Pinned at its own identity with the hash `memory.set` checks (`row_content_hash`,
+    # the one `memory.get` serves), refused if the row changed since it was read.
     assert (pin.memory_key, pin.session_id, pin.pinned, pin.if_match_sha256) == (
         "package manager",
         "S-1",
         True,
-        "c" * 64,
+        row_content_hash(_row("package manager", [])),
     )
     assert writes.sets == []
     assert (out.memory_key, out.status, out.applied_to) == ("package manager", "pinned", "team")

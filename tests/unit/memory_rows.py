@@ -3,7 +3,26 @@ readers that hydrate full rows (`memory_rows_by_identity_keys`, `get_by_key`).""
 
 from __future__ import annotations
 
+import json
 from typing import Any
+
+
+def content_cast_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """Cast answers for ordinary fixture objects. Mixed array regressions supply the
+    engine's recorded answers and integration tests execute the cast itself."""
+    from server.memory.domain.trust import _projection_rendering
+    from server.memory.store.rows import parse_memory_value
+
+    out = []
+    for raw, raw_json in params["values"]:
+        value, native = parse_memory_value(raw), parse_memory_value(raw_json)
+        cast = json.dumps(_projection_rendering(value)) if isinstance(value, dict) else None
+        rendered = json.dumps(_projection_rendering(native)) if isinstance(native, dict) else "{}"
+        served = raw if len(rendered) <= 2 else (cast or rendered)
+        if "startsWith" in sql:
+            served = raw if isinstance(value, dict) or len(rendered) <= 2 else rendered
+        out.append({"raw": raw, "raw_json": raw_json, "served": served})
+    return out
 
 
 def projection_row(

@@ -23,7 +23,12 @@ from server.memory.store.rows import (
     _hydrate,
     identity_key,
 )
-from server.memory.store.sql import _SEQUENTIAL, _is_full_row, read_your_writes_enabled
+from server.memory.store.sql import (
+    _SEQUENTIAL,
+    PROJECTED_VALUE,
+    _is_full_row,
+    read_your_writes_enabled,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +76,7 @@ class HistoryVersion:
     # The next version of the key the history lists; None for the newest.
     next_version: int | None = None
     value_json: str = ""
+    projected_value: str | None = None
 
     @classmethod
     def from_row(cls, r: Mapping[str, Any]) -> HistoryVersion:
@@ -110,6 +116,7 @@ class HistoryVersion:
             # leadInFrame answers 0 past the last row
             next_version=int(r.get("_next") or 0) or None,
             value_json=str(r.get("value_json") or ""),
+            projected_value=r.get("projected_value"),
         )
 
 
@@ -281,13 +288,15 @@ async def list_history(
         return [HistoryVersion.from_row(r) for r in rows]
     values = await ch.query_all(
         f"""
-        SELECT memory_id, version, value, value_json
+        SELECT memory_id, version, value, value_json, projected_value
         FROM (
-            SELECT memory_id, version, value, toString(value_json) AS value_json
+            SELECT memory_id, version, value, toString(value_json) AS value_json,
+                {PROJECTED_VALUE.replace("memory.value", "value")} AS projected_value
             FROM loom.memory_versions
             WHERE {ident_where} AND version IN {{vs:Array(UInt64)}}
             UNION ALL
-            SELECT memory_id, version, value, toString(value_json) AS value_json
+            SELECT memory_id, version, value, toString(value_json) AS value_json,
+                {PROJECTED_VALUE.replace("memory.value", "value")} AS projected_value
             FROM loom.memory
             WHERE {ident_where} AND version IN {{vs:Array(UInt64)}}
         )
@@ -303,7 +312,12 @@ async def list_history(
         v = by_row.get((str(r["memory_id"]), int(r["version"]))) or {}
         out.append(
             HistoryVersion.from_row(
-                {**r, "value": v.get("value", ""), "value_json": v.get("value_json", "")}
+                {
+                    **r,
+                    "value": v.get("value", ""),
+                    "value_json": v.get("value_json", ""),
+                    "projected_value": v.get("projected_value"),
+                }
             )
         )
     return out

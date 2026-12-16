@@ -25,7 +25,7 @@ from server.core.errors import (
     PastTimeUnsupportedError,
     ValidationError,
 )
-from server.core.hashing import served_content_sha256
+from server.core.hashing import sha256_value
 from server.core.past_time import Instants
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
@@ -77,6 +77,7 @@ from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
 from server.memory.domain.served import served_totals
+from server.memory.domain.trust import row_content_hash
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import key_write_lock, pg_delete_checks
 from server.memory.store.delete_checks import checked_state_sha256
@@ -156,7 +157,7 @@ async def _fetch_relevant_existing_memories(
             "memory_key": r.memory_key,
             "value": str(r.value)[:200] if r.value is not None else "",
             # sha over canonical JSON so the caller can hash-dedup extractions.
-            "content_sha256": served_content_sha256(r.value),
+            "content_sha256": row_content_hash(r),
             "scope": fact_scope.scope_id(r.tags, r.session_id),
         }
         for r in in_line_rows(await nearest_existing_rows(identity, query_text, top_k), line)
@@ -435,8 +436,8 @@ def _within_read_scope(input: MemoryGetInput) -> MemoryGetInput:
 
 
 class ReadableRow(NamedTuple):
-    """A row `readable_version` found: its version, its served content hash, the identity
-    tuple it is stored under, its status and whether it awaits review, never its value."""
+    """A readable head's approval token, complete-content hash and review state,
+    without exposing its value."""
 
     version: int
     content_sha256: str
@@ -445,6 +446,7 @@ class ReadableRow(NamedTuple):
     session_id: str
     status: str
     requires_review: bool
+    full_content_sha256: str
 
 
 async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> ReadableRow | None:
@@ -471,12 +473,13 @@ async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> Rea
         return None
     return ReadableRow(
         int(row.version or 0),
-        served_content_sha256(row.value),
+        row_content_hash(row),
         row.agent,
         row.user_id,
         row.session_id,
         row.status,
         row.requires_review,
+        sha256_value(row.value),
     )
 
 
@@ -487,12 +490,13 @@ async def readable_by_id(org: str, namespace: str, memory_id: str) -> ReadableRo
         return None
     return ReadableRow(
         int(row.version or 0),
-        served_content_sha256(row.value),
+        row_content_hash(row),
         row.agent,
         row.user_id,
         row.session_id,
         row.status,
         row.requires_review,
+        sha256_value(row.value),
     )
 
 
@@ -667,7 +671,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
 
     # content_sha256 isn't stored on loom.memory; compute from canonical
     # JSON so the wire shape matches the SDK precondition.
-    sha = served_content_sha256(row.value)
+    sha = row_content_hash(row)
     from server.memory.app.read_receipts import note_row
 
     note_row(row)  # past the unchanged poll: this answer carries the row
@@ -1902,9 +1906,11 @@ def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> Memo
         source_class=getattr(row, "source_class", "") or "",
         **_lock.lock_state(row),
         verified_at=getattr(row, "verified_at", None),
-        # From the stored hash, also when the answer omits it.
+        # The precondition token still binds verification when sensitivity hides it.
         verification=_trust.verification_state(
-            getattr(row, "verified_by", ""), getattr(row, "verified_sha256", ""), sha
+            getattr(row, "verified_by", ""),
+            getattr(row, "verified_sha256", ""),
+            sha,
         ),
         kind_state=kind_state(row.memory_type, row.tags),
         **extra,
@@ -2017,7 +2023,7 @@ async def _memory_get_by_id_at(
         await past_time.audit_high_reads(input.org, namespace, "-", [(row.memory_key, row)])
     out = _by_id_output(
         row,
-        sha=served_content_sha256(row.value),
+        sha=row_content_hash(row),
         omit_value=omit_value,
         status=row.status,
         coverage=read.coverage,
@@ -2076,7 +2082,7 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
     # A caller that only names the row (the dashboard's conflict peer) never reads a
     # high value, so nothing sensitive was read and nothing is audited.
     omit_value = high and input.omit_high_value
-    sha = served_content_sha256(row.value)
+    sha = row_content_hash(row)
     from server.memory.app.read_receipts import note_row
 
     note_row(row)
