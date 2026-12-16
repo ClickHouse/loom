@@ -33,6 +33,7 @@ locks; ClickHouse keeps doing what it is good at, scanning vectors and text.
 | Scope generations (admission)                                    | Postgres `loom.scope_generations`                                                     |
 | Knowledge document heads, their delivery jobs, deletion evidence | Postgres `loom.knowledge_heads`, `loom.knowledge_deliveries`, `loom.erased_documents` |
 | Knowledge ingestion jobs                                         | Postgres `loom.knowledge_jobs`                                                        |
+| Knowledge uploads                                                | Postgres `loom.knowledge_uploads`                                                     |
 | The jobs of the queues that run under this authority             | Postgres `loom.jobs`, `loom.job_users`, `loom.job_memories`                           |
 | Knowledge dataset catalog: serving snapshots, schema approvals   | Postgres `loom.knowledge_datasets`                                                    |
 | Vectors, lexical and vector search, the searchable memory rows   | ClickHouse `loom.memory_embeddings`, `loom.memory`                                    |
@@ -219,6 +220,7 @@ that moves it.
 | `loom.knowledge_deliveries`             | `(org, namespace, source_uri, version)`                    | what a document commit still owes ClickHouse (bits: 1 the document row, always set, 2 the older chunks' retirement; published whole), its row, lease and token                                                                                                                                                                                                                          |
 | `loom.erased_documents`                 | `(org, namespace, doc_id)`                                 | deletion evidence: the `doc_id` of every version of each document an erasure removed, ClickHouse's included, refused at a commit; no content, kept `LOOM_PG_ERASURE_EVIDENCE_HOURS`                                                                                                                                                                                                     |
 | `loom.knowledge_jobs`                   | `(org, namespace, ingestion_id)`                           | each ingestion job: its complete `loom.knowledge_ingestions` row, the queue's columns, the token that fences its run's reads and saves, the lease that holds it, and when a cancel was asked for ([ingestion jobs](#ingestion-jobs))                                                                                                                                                    |
+| `loom.knowledge_uploads`                | `(org, namespace, upload_id)`                              | each verified upload `knowledge.ingest` names, with the columns of ClickHouse's `loom.knowledge_uploads`: its original is kept from the originals sweep and from another user's erasure until it expires, and the retention sweep deletes the row 7 days after; the first boot under this authority copies the unexpired ClickHouse rows (`server/knowledge/store/pg_uploads.py`)       |
 | `loom.jobs`                             | `(org, id)`                                                | each job of a queue that runs under this authority: its kind, state, lease, fencing token and payload ([jobs](#jobs))                                                                                                                                                                                                                                                                   |
 | `loom.job_users`                        | `(org, user_id, job_id)`                                   | the users whose content a job's payload carries, for erasure                                                                                                                                                                                                                                                                                                                            |
 | `loom.job_memories`                     | `(org, namespace, memory_id, job_id)`                      | the memories whose content a job's payload carries and the user of each, for erasure and redaction                                                                                                                                                                                                                                                                                      |
@@ -350,15 +352,16 @@ folded from the memory matches on `row`, which the partial index
 
 Every commit sets a revision's payload; only the payload clearing pass clears it.
 
-Fourteen maintenance indexes do not lead with `org`: `memory_deliveries (lease_until)` and
+Fifteen maintenance indexes do not lead with `org`: `memory_deliveries (lease_until)` and
 `knowledge_deliveries (lease_until)` `WHERE NOT settled` (the lanes' and the knowledge
 delivery worker's queues across tenants), the same two `WHERE settled`,
 `jobs (kind, org, lease_until)` (the claim's scan of a kind's orgs),
 `audit_outbox (due_at)`, `idempotency (expires_at)`, `erased_memories (erased_at)`,
-`erased_documents (erased_at)`, `knowledge_jobs (updated_at)`, `jobs (kind, finished_at)`,
-`jobs (kind, created_at)` and `erasure_ledger (requested_at)` (the sweeps), and
-`memory_revisions_payload` (the payload clearing pass across tenants). All fourteen are
-local to a Postgres database, and a tenant's rows are still found by their primary keys.
+`erased_documents (erased_at)`, `knowledge_jobs (updated_at)`,
+`knowledge_uploads (expires_at)`, `jobs (kind, finished_at)`, `jobs (kind, created_at)`
+and `erasure_ledger (requested_at)` (the sweeps), and `memory_revisions_payload` (the
+payload clearing pass across tenants). All fifteen are local to a Postgres database, and a
+tenant's rows are still found by their primary keys.
 
 ### Payload clearing
 
@@ -1559,11 +1562,11 @@ of each that no head holds), taken-over settled deliveries past the insert bound
 memory.delete_version check jobs once finished or 30 days after their enqueue in any
 state, whether or not the `delete_version_check` worker runs;
 `knowledge_pg_retention_sweep` deletes erased documents' ids, settled knowledge
-deliveries and ingestion jobs no run has saved for 30 days. They run whatever
-`LOOM_PG_DELIVERY_ENABLED` says, so switching delivery off around a ClickHouse incident
-does not stop retention, on the delivery passes' busy and idle intervals, and run only
-under the Postgres authority. Two workers, one per plane, because each plane's sweeps
-live in its own store.
+deliveries, ingestion jobs no run has saved for 30 days and uploads 7 days past their
+expiry. They run whatever `LOOM_PG_DELIVERY_ENABLED` says, so switching delivery off
+around a ClickHouse incident does not stop retention, on the delivery passes' busy and
+idle intervals, and run only under the Postgres authority. Two workers, one per plane,
+because each plane's sweeps live in its own store.
 
 Each sweep is one statement in the module that owns its table (`DELETE ... WHERE ctid IN
 (SELECT ... ORDER BY <time> LIMIT n FOR UPDATE SKIP LOCKED)`), batches of
@@ -1602,16 +1605,17 @@ other reasons first (the request path's commits and the transaction ids they use
 a cell shows a growing `loom.pg.sweep_backlog_age_s` and is closed to new orgs
 ([monitoring](../operations/monitoring.md#retention-sweeps)).
 
-The swept tables (`idempotency`, its TOAST table, `erased_memories`, `erased_documents`)
-and `audit_outbox` are vacuumed as queues, by 1000 dead rows rather than a fraction of
-the table, with no cost settings of their own, so they stay in the shared autovacuum
-cost balance at the cell's rate (`023` to `026` in `schemas/pg_migrations/`, one file
-per table); `knowledge_jobs` and `memory_deliveries` already were. Postgres 16 skips the
-index pass of a vacuum that finds dead items on under 2% of the heap's pages, so a small
-threshold does not cost a full index scan per cycle. `idempotency` has `fillfactor` 90.
-Partitioning is declined: `idempotency`'s primary key `(org, key_hash)` is what replay
-relies on, and a takeover moves a key's expiry, so a key could exist in two daily
-partitions.
+The swept tables (`idempotency`, its TOAST table, `erased_memories`, `erased_documents`,
+`knowledge_uploads`) and `audit_outbox` are vacuumed as queues, by 1000 dead rows rather
+than a fraction of the table, with no cost settings of their own, so they stay in the
+shared autovacuum cost balance at the cell's rate (`023` to `026` in
+`schemas/pg_migrations/`, one file per table, and the file that creates
+`knowledge_uploads`); `knowledge_jobs` and `memory_deliveries` already were. Postgres 16
+skips the index pass of a vacuum that finds dead items on under 2% of the heap's pages, so
+a small threshold does not cost a full index scan per cycle. `idempotency` has
+`fillfactor` 90. Partitioning is declined: `idempotency`'s primary key `(org, key_hash)`
+is what replay relies on, and a takeover moves a key's expiry, so a key could exist in
+two daily partitions.
 
 ## Idempotency
 

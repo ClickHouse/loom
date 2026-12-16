@@ -30,6 +30,7 @@ import {
   missingScopeLine,
   pageIds,
   participantsUnavailableLine,
+  turnTimesLine,
   RECORDING_LINKS_HELP,
   probeCount,
   projectIds,
@@ -1582,5 +1583,43 @@ describe("a source's retention in words", () => {
     expect(sourceFormProblems({ ...on, retentionDays: "0" })).toContain(
       "Retention: a whole number of days from 1 to 36,500.",
     );
+  });
+});
+
+describe("turnTimesLine", () => {
+  it("words a Zoom source's transcripts by how precisely their turns are placed", () => {
+    expect(turnTimesLine("recording", { turn: 1012, marker: 0, section: 6, pending: 12 })).toBe(
+      "1,012 of 1,030 transcripts have per-turn times. 12 are being read again; 6 have only their 5-minute section: Zoom no longer has them or they could not be read.",
+    );
+    expect(turnTimesLine("recording", { turn: 3, marker: 0, section: 0, pending: 1 })).toBe(
+      "3 of 4 transcripts have per-turn times. 1 is being read again.",
+    );
+    expect(turnTimesLine("recording", { turn: 0, marker: 0, section: 1, pending: 0 })).toBe(
+      "0 of 1 transcript has per-turn times. 1 has only its 5-minute section: Zoom no longer has it or it could not be read.",
+    );
+    expect(turnTimesLine("recording", { turn: 5, marker: 0, section: 0, pending: 0 })).toBe(
+      "5 of 5 transcripts have per-turn times.",
+    );
+  });
+
+  it("words a Drive source's Meet transcripts by their time markers", () => {
+    expect(turnTimesLine("gdrive", { turn: 0, marker: 412, section: 0, pending: 0 })).toBe(
+      "412 Meet transcripts have their time markers.",
+    );
+    expect(turnTimesLine("gdrive", { turn: 0, marker: 1, section: 2, pending: 3 })).toBe(
+      "1 Meet transcript has its time markers. 3 are still being read. 2 have none Loom can read.",
+    );
+  });
+
+  it("words a Slack source's conversations", () => {
+    expect(turnTimesLine("slack", { turn: 40, marker: 0, section: 0, pending: 2 })).toBe(
+      "40 of 42 conversations have per-message times.",
+    );
+  });
+
+  it("is empty for a source with none, a mirrored source and an older server", () => {
+    expect(turnTimesLine("recording", {})).toBe("");
+    expect(turnTimesLine("gdrive", { turn: 0, marker: 0, section: 0, pending: 0 })).toBe("");
+    expect(turnTimesLine("recording", undefined)).toBe("");
   });
 });

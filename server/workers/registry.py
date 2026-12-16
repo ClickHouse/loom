@@ -764,6 +764,14 @@ _WORKERS: tuple[_Worker, ...] = (
         # the pass stops starting sources at three quarters of it
         max_pass_setting="knowledge_source_sync_max_pass_seconds",
     ),
+    # Gives the transcripts an older build wrote their turn maps: Zoom by one re-fetch while
+    # the store has them, Drive Meet exports from their stored text. Writes turn maps only.
+    _Worker(
+        "discussion_turn_backfill",
+        "server.knowledge.workers.turn_backfill",
+        "knowledge_source_sync_enabled",
+        600,
+    ),
     _Worker(
         "knowledge_source_requests",
         "server.knowledge.workers.source_requests",
@@ -1359,6 +1367,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "code_crossref": _picks("server.code.workers.crossref.run_pass"),
     "code_pr_history": _picks("server.code.workers.pr_history._run"),
     "knowledge_source_sync": _picks("server.knowledge.app.source_sync.run_sync"),
+    "discussion_turn_backfill": _picks("server.knowledge.app.turn_backfill.run_backfill"),
     "knowledge_source_requests": _picks("server.knowledge.app.source_requests.run_once"),
     "knowledge_vector_index": _picks("server.core.vectors.index.build.run_once"),
     "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
@@ -1414,6 +1423,7 @@ NOT_PICKS: dict[str, str] = {
     "server.knowledge.store.pg_documents.sweep_settled": "deletes settled deliveries",
     "server.knowledge.store.pg_jobs._EXPIRE": "deletes expired jobs",
     "server.knowledge.store.pg_jobs._TAKE": "takes by key a job `pg_jobs.due` read",
+    "server.knowledge.store.pg_uploads._EXPIRE": "deletes expired uploads",
     "server.memory.store.pg_memory.clear_payloads": "drops payloads ClickHouse holds",
     "server.memory.store.pg_memory.sweep_erasure_evidence": "deletes old evidence",
     "server.memory.store.pg_memory.sweep_settled": "deletes settled deliveries",
@@ -1448,6 +1458,7 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     "server.knowledge.store.pg_documents.sweep_erasure_evidence": _KNOWLEDGE_RETENTION,
     "server.knowledge.store.pg_documents.sweep_settled": _KNOWLEDGE_RETENTION,
     "server.knowledge.store.pg_jobs.expire": _KNOWLEDGE_RETENTION,
+    "server.knowledge.store.pg_uploads.expire": _KNOWLEDGE_RETENTION,
     # In the instance_transfers worker's pass (`_clear_leftovers`).
     "server.identity.store.pg_transfers.sweep": ("server.cli.instance_jobs",),
     "server.core.jobs.sweep_expired": ("server.identity.store.pg_transfers",),

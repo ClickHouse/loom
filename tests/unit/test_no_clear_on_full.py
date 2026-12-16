@@ -230,6 +230,10 @@ HAND_WRITTEN_LRU: dict[str, str] = {
         "the lineage worker's last backfill of each namespace, at most SEEN_MAX: a dropped"
         " one costs one extra backfill"
     ),
+    "server/knowledge/app/turn_backfill.py::state.failures": (
+        "the turn backfill's failure counts on a source's state row, at most FAILURES_KEPT:"
+        " a dropped one starts its tries again"
+    ),
 }
 
 
