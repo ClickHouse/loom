@@ -672,7 +672,9 @@ authority bounds what retires.
   answers `unknown`, worded as one, so the answer never says that a decision the caller
   cannot read exists. A key whose rows already left behind the new decision answers as
   superseded, so the same call sent again after it failed partway still closes the key's
-  record and names its resting documents.
+  record and names its resting documents. A retirement the re-read could not confirm
+  counts for no key: the call answers 503 `BACKEND_UNAVAILABLE`, and the same call sent
+  again finds the row behind the new decision or retires it again.
 - **The permission**: the writer role on the namespace, the role of every Revise. A row
   retires when it is the namespace's (no user and no session) or the caller's (their
   user, in no session or the call's). Another person's row, or the caller's from another

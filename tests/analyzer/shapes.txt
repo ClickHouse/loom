@@ -3206,6 +3206,7 @@ c0ce0f6f148d	SELECT c.session_id AS session_id, c.chunk_index AS chunk_index, c.
 c0fbd19d43b3	SELECT source_uri, version, superseded_at, user_id, doc_id, revision, metadata, tags, blob_path, artifact_sha256 FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} AND sour
 c0fc47638f55	SELECT org, namespace, rule_id, from_namespace, revision, trigger, started_at, finished_at, outcome, reason, applied, failed, pending, version FROM loom.memory_copy_rule_runs FINAL WHERE org = {org:St
 c1077b4c36fc	DELETE FROM loom.discussion_turns WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} AND revision < transform(source_uri, {uris:Array(String)}, {revs:Array(UIn
+c12e5a49cec5	INSERT INTO loom.memory_records (record_id, org, namespace, schema_id, schema_name, memory_key, memory_id, identity_agent, user_id, session_id, record_json, status, valid_at, valid_to, version, create
 c13137f1afe8	SELECT source_uri, count() AS n FROM loom.knowledge_ingestions WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {full:Array(String)} AND created_at < transform(source_uri, {full:
 c13b4de0e097	SELECT count() AS n FROM loom.session_summaries WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND tombstoned_at <= {cut:DateTime}
 c15f8b68d7f7	SELECT agent AS key, sum(upstream_cost_usd) AS total_cost_usd, count() AS total_calls, uniqExact(operation) AS ops_distinct , uniqExact(namespace) AS namespaces_distinct FROM (SELECT raw.ts AS ts, raw
@@ -3853,7 +3854,6 @@ e7f1d693d5b1	SELECT count() AS n FROM loom.entity_vectors WHERE org = {org:Strin
 e7ff1fa9870d	SELECT count() AS n FROM loom.document_blobs WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND namespace NOT IN {f_ns:Array(String)}
 e80034c467f8	INSERT INTO loom.decision_sources SELECT * REPLACE (? AS quotes, ? AS check_flags, ? AS section, ? AS cause, {v:UInt64} AS version) FROM (SELECT * FROM loom.decision_sources FINAL WHERE org = {org:Str
 e8009bd53bc4	SELECT number, head_sha FROM loom.code_gh_items FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND is_pr AND state = ? AND head_sha != ? ORDER BY updated_at DESC,
-e80b1c579461	INSERT INTO loom.memory_records (record_id, org, namespace, schema_id, schema_name, memory_key, memory_id, identity_agent, user_id, session_id, record_json, status, valid_at, valid_to, version, create
 e812fb87c71e	SELECT count() AS n FROM loom.run_intents WHERE org = {org:String} AND namespace = {ns:String} AND session_id = {sid:String}
 e81c90dc1d3f	SELECT toString(memory_id) AS id, agent, user_id, session_id, memory_key, toString(content_sha256) AS sha, sensitivity, entities, version FROM loom.memory FINAL WHERE org = {org:String} AND namespace
 e82f1077477c	SELECT count() AS n FROM loom.code_caller_guards WHERE org = {org:String} AND namespace IN {ns:Array(String)}

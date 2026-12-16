@@ -105,7 +105,7 @@ class DecisionRecordInput(BaseModel):
 
 
 class SupersedeSkipped(BaseModel):
-    """A `supersedes` key not superseded: it holds a live decision, or none you may retire."""
+    """A `supersedes` key left as it was, with why."""
 
     key: str
     # `unknown` (no live decision you can read at the key), `same_key` (the key this call

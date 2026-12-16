@@ -8,8 +8,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from server.knowledge.app import link_targets
-from server.knowledge.store import document_links, documents
+from server.knowledge.app import link_targets, links_read
+from server.knowledge.store import document_links
 from server.memory.api.models_decision import RestingDocumentOut
 
 RESTING_LISTED: Final = 20  # not a setting: the documents an answer lists
@@ -61,12 +61,10 @@ async def resting_documents(
     kept = [p for p in pages if p in heads]
     if not kept:
         return NONE_RESTING
-    rows = {
-        (r["namespace"], r["source_uri"]): r for r in await documents.list_rows_at(org, kept[:cap])
-    }
+    titles = await links_read.titles(org, kept[:cap])
     listed = [
-        RestingDocumentOut(namespace=ns, source_uri=uri, title=rows[ns, uri]["title"] or uri)
+        RestingDocumentOut(namespace=ns, source_uri=uri, title=titles[ns, uri] or uri)
         for ns, uri in kept[:cap]
-        if (ns, uri) in rows
+        if (ns, uri) in titles
     ]
     return RestingDocuments(listed, len(kept))

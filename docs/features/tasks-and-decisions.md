@@ -445,7 +445,7 @@ rec = await agent.decision.record(
     scenario="retention for raw transcripts in every namespace",
     reasoning="One retention rule replaces the per-namespace ones.",
     outcome="keep transcripts 30 days everywhere",
-    supersedes=[support_retention["memory_key"]],
+    supersedes=[rec["memory_key"]],
 )
 rec["superseded_keys"], rec["supersedes_skipped"]
 ```
@@ -469,8 +469,8 @@ and its record stays active. Each retirement is recorded as `memory.auto_superse
 - **A proposal**: with `stage: "proposed"` the call is refused with 422 `VALIDATION_FAILED`, reason
   `supersedes_proposed`, and nothing is written. A proposal supersedes nothing.
 - **A failure after the write**: the call answers a 5xx naming the recorded key: 503 `BACKEND_UNAVAILABLE` when the
-  store did not answer, otherwise the failure's own server status or 500. The same call again re-records the same
-  text, which changes nothing, and supersedes.
+  store did not answer or did not confirm a retirement, otherwise the failure's own server status or 500. The same
+  call again re-records the same text, which changes nothing, and supersedes.
 - **The same call again**: a key whose rows already left behind this decision is answered in `superseded_keys` again,
   so a call that failed after some rows retired still closes the key's record and names its resting documents.
 - **A server a release behind** names `supersedes` in `ignored_args` and supersedes nothing; the Python SDK raises

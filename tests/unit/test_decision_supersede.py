@@ -50,8 +50,9 @@ def _row(mid: str, key: str, *, user: str = "-", session: str = "-", **kw: Any) 
 class _World:
     """The stores supersede_keys reads and writes: the rows (each as written), which of
     them are locked or retyped since the read, the standing of the successor each would
-    retire behind, what was retired, recorded and closed, and how the retirement fails
-    (`fail`, raised before the write or, with `fail_after_write`, after it)."""
+    retire behind, what was retired, recorded and closed, which retirements the re-read
+    could not confirm (`unconfirmed`), and how the retirement fails (`fail`, raised
+    before the write or, with `fail_after_write`, after it)."""
 
     def __init__(self, rows: list[dict]) -> None:
         self.rows = rows
@@ -63,6 +64,7 @@ class _World:
         self.settled: list[dict] = []
         self.kept: list[dict] = []
         self.closed: list[tuple[list[str], str]] = []
+        self.unconfirmed: set[str] = set()
         self.fail: BaseException | None = None
         self.fail_after_write = False
         self.scope_refused = False
@@ -119,7 +121,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         for h in written:
             stored[h.memory_id].update(status="superseded", superseded_by=_NEW_ID)
         w.retired += [h.memory_id for h in written]
-        kw["on_written"]([{"memory_id": h.memory_id, "version": 2} for h in written])
+        rows = [{"memory_id": h.memory_id, "version": 2} for h in written]
+        kw["on_written"]([r for r in rows if r["memory_id"] not in w.unconfirmed])
+        if unconfirmed := [r for r in rows if r["memory_id"] in w.unconfirmed]:
+            await kw["on_unconfirmed"](unconfirmed)
         if w.fail is not None:
             raise w.fail  # the embeddings mirror, after loom.memory took the write
         return len(written)
@@ -302,6 +307,34 @@ async def test_the_same_call_again_supersedes_what_a_failed_call_retired(
     superseded, skipped = await h._supersede(inp, _NEW, written)
     assert superseded == [_D] and world.closed == [([_D], "superseded")]
     assert {s.key: s.reason for s in skipped} == {_E: "not_permitted", _F: "unknown"}
+    assert sorted(world.retired) == ["team-d", "team-e"]
+
+
+async def test_a_retirement_no_read_confirmed_fails_the_call_until_it_is_sent_again(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The re-read still showed team-d's older version: its retirement is recorded as
+    # unconfirmed and counts for no key, so the call answers 503 before any record closes.
+    # The same call again finds the row behind its decision's row.
+    from server.memory.app import decision as h
+
+    monkeypatch.setattr(h, "follow_beside_response", lambda **kw: None)
+    world.rows = [_row("team-d", _D), _row("team-e", _E)]
+    world.unconfirmed = {"team-d"}
+    inp = record_input(supersedes=[_D, _E], user_id="u1", session_id="s1")
+    written = h.WrittenDecision(record_id="rec-1", memory_id=_NEW_ID)
+    with pytest.raises(BackendUnavailableError) as failed:
+        await h._supersede(inp, _NEW, written)
+    assert f"decision {_NEW} is recorded" in failed.value.message
+    assert {v["memory_id"]: v.get("unconfirmed") for v in world.settled} == {
+        "team-d": True,
+        "team-e": None,
+    }
+    assert world.closed == []
+    world.unconfirmed = set()
+    superseded, skipped = await h._supersede(inp, _NEW, written)
+    assert superseded == [_D, _E] and skipped == []
+    assert world.closed == [([_D, _E], "superseded")]
     assert sorted(world.retired) == ["team-d", "team-e"]
 
 

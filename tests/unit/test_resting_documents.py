@@ -41,7 +41,7 @@ async def test_lists_twenty_readable_and_counts_readable_only(
     async def heads(org, targets, *, deleted=False):
         return {t: DocumentHead(1, "", "-", 1) for t in targets if t != gone}
 
-    async def rows_at(org, addresses, **kw):
+    async def page_documents(org, addresses, **kw):
         asked["titles"] = list(addresses)
         return [
             {
@@ -55,7 +55,7 @@ async def test_lists_twenty_readable_and_counts_readable_only(
     monkeypatch.setattr(document_links, "resting_pages", resting_pages)
     monkeypatch.setattr(link_targets, "readable", readable)
     monkeypatch.setattr(link_targets, "document_heads", heads)
-    monkeypatch.setattr(documents, "list_rows_at", rows_at)
+    monkeypatch.setattr(documents, "page_documents", page_documents)
     out = await rd.resting_documents("o", "n", [_D])
     assert asked["pages"] == ("o", "n", [_D], rd.RESTING_COUNTED)
     # 25 pages: 3 in a namespace the caller cannot read, 1 deleted.

@@ -176,7 +176,8 @@ class DecisionClient:
         *,
         success: bool | None = None,
     ) -> dict[str, Any]:
-        """Returns {memory_key, updated, memories_credited}."""
+        """Returns {memory_key, updated, memories_credited, resting_documents,
+        resting_documents_total, next}."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,

@@ -14,7 +14,11 @@ from typing import Any
 
 import server.memory.store as memory_repo
 from server.core.ch import get_client
-from server.core.errors import AuthInsufficientError, IdentityIncompleteError
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    IdentityIncompleteError,
+)
 from server.core.naming import named
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_decision import DecisionRecordInput, SupersedeSkipped
@@ -82,8 +86,9 @@ async def supersede_keys(
     records of the keys left with no live row; each key not superseded is answered with
     why. The retired pairs go to `follows`. A key whose rows already left behind
     `new_memory_id` (the same call, sent again after it failed) answers as superseded, and
-    its record closes too. A key outside the caller's read scope answers as one that holds
-    no live decision."""
+    its record closes too. A retirement no read confirmed raises BackendUnavailableError
+    before any record closes. A key outside the caller's read scope answers as one that
+    holds no live decision."""
     keys = list(dict.fromkeys(k.strip() for k in input.supersedes))
     unknown = _UNKNOWN.format(namespace=input.namespace)
     wanted = [k for k in keys if k != new_key and is_decision_key(k)]
@@ -150,9 +155,11 @@ async def _decision_rows(
 async def _retire(
     input: DecisionRecordInput, planned: list[dict[str, Any]], follows: list[Follow]
 ) -> tuple[set[str], set[str], set[str]]:
-    """Retire `planned` as same-key supersession does: the ids retired, those left live
-    as pinned or locked, and those left live as outranking their successor (both rows
-    flagged for review)."""
+    """Retire `planned` as same-key supersession does: the ids whose retirement the
+    re-read confirmed, those left live as pinned or locked, and those left live as
+    outranking their successor (both rows flagged for review). A retirement the re-read
+    could not confirm raises BackendUnavailableError once it is recorded: the same call
+    sent again finds the row behind the new one, or retires it again."""
     if not planned:
         return set(), set(), set()
     org, ns, ch = input.org, input.namespace, get_client()
@@ -189,5 +196,8 @@ async def _retire(
             kept=kept_entries(tracker.outranked, planned),
             path=DECISION_SUPERSEDES,
         )
-    retired = {str(v["memory_id"]) for v in tracker.retired(planned)}
-    return retired, tracker.held, {str(r.memory_id) for r in tracker.outranked}
+    if tracker.unconfirmed_ids:
+        raise BackendUnavailableError(
+            "no read confirmed the retirement of " + ", ".join(sorted(tracker.unconfirmed_ids))
+        )
+    return tracker.ids, tracker.held, {str(r.memory_id) for r in tracker.outranked}
