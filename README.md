@@ -76,7 +76,7 @@ Claude Code, Codex, Cursor, Gemini CLI and VS Code share that memory. Namespaces
 
 ## Fix a mistake once
 
-When a teammate or an agent corrects a lesson, it stays tied to the code it is about. The Claude Code and Codex plugins show that file's lessons before the next edit. ClickHouse Loom can also propose the lines for your `AGENTS.md` or `CLAUDE.md` as a reviewed edit. [Rules from sessions](./docs/features/memory/repo-instructions.md)
+When a teammate or an agent corrects a lesson, it stays tied to the code it is about, so the next agent to edit that file sees the fix. ClickHouse Loom can also propose the lines for your `AGENTS.md` or `CLAUDE.md` as a reviewed edit. [Rules from sessions](./docs/features/memory/repo-instructions.md)
 
 <a id="parallel-agents"></a>
 
