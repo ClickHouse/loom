@@ -128,7 +128,7 @@ async def test_the_history_read_matches_paths_and_directories(monkeypatch) -> No
     monkeypatch.setattr(
         repos,
         "repo_for_namespace",
-        lambda org, ns: SimpleNamespace(repo="Acme/w", git_remote="", forge=""),
+        lambda org, ns: SimpleNamespace(repo="Acme/w", git_remote="", pr_source="github"),
     )
     out = await bisect_scan._code_history_rows("o", "code-x", _plan(dirs=["src/Parsers"]), limit=10)
     assert seen["dirs"] == ["src/Parsers/"] and seen["before"] - seen["after"] == timedelta(days=90)

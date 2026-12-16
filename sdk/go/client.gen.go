@@ -1409,6 +1409,12 @@ type DecisionReviewInput = wire.DecisionReviewInput
 // DecisionReviewOutput is the response from decision.review.
 type DecisionReviewOutput = wire.DecisionReviewOutput
 
+// DecisionReviewQueueInput is the request to decision.review_queue.
+type DecisionReviewQueueInput = wire.DecisionReviewQueueInput
+
+// DecisionReviewQueueOutput is the response from decision.review_queue.
+type DecisionReviewQueueOutput = wire.DecisionReviewQueueOutput
+
 // DecisionRow is a model used by Loom operations.
 type DecisionRow = wire.DecisionRow
 
@@ -4372,6 +4378,15 @@ type QuestionRef = wire.QuestionRef
 
 // QuestionSummary is a model used by Loom operations.
 type QuestionSummary = wire.QuestionSummary
+
+// QueueItem is a model used by Loom operations.
+type QueueItem = wire.QueueItem
+
+// QueueQuote is a model used by Loom operations.
+type QueueQuote = wire.QueueQuote
+
+// QueueRow is a model used by Loom operations.
+type QueueRow = wire.QueueRow
 
 // QuoteOut is a model used by Loom operations.
 type QuoteOut = wire.QuoteOut
@@ -7699,6 +7714,19 @@ func (s DecisionService) Review(ctx context.Context, in DecisionReviewInput) (*D
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[DecisionReviewOutput](s.client, ctx, "decision.review", in)
+}
+
+// ReviewQueue calls decision.review_queue.
+// Use WithInput to supply additional request fields.
+func (s DecisionService) ReviewQueue(ctx context.Context, opts ...Option[DecisionReviewQueueInput]) (*DecisionReviewQueueOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DecisionReviewQueueOutput](s.client, ctx, "decision.review_queue", in)
 }
 
 // Decide calls entity.decide.
@@ -13195,6 +13223,7 @@ var operationPolicies = map[string]operationPolicy{
 	"decision.precedents":                    {idempotent: true, readOnly: true},
 	"decision.record":                        {idempotent: true, readOnly: false},
 	"decision.review":                        {idempotent: true, readOnly: false},
+	"decision.review_queue":                  {idempotent: true, readOnly: true},
 	"entity.decide":                          {idempotent: true, readOnly: false},
 	"entity.history":                         {idempotent: true, readOnly: true},
 	"erasure.export":                         {idempotent: true, readOnly: false},

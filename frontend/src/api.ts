@@ -1633,6 +1633,7 @@ export * from "./api/admin";
 export * from "./api/review";
 // The audit-log read the sidebar badge calls, kept apart from admin.ts so the shell carries only it.
 export * from "./api/audit";
+export * from "./api/auditLog";
 export * from "./api/autoResolve";
 export * from "./api/collections";
 export * from "./api/search";

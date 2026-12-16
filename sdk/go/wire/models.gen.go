@@ -6090,6 +6090,37 @@ type DecisionReviewOutput struct {
 	AsAdmin            *bool              `json:"as_admin,omitempty"`
 }
 
+// DecisionReviewQueueInput is the request to decision.review_queue.
+type DecisionReviewQueueInput struct {
+	Org             string           `json:"org"`
+	Namespace       string           `json:"namespace"`
+	Origin          Optional[string] `json:"origin,omitempty"`
+	Source          *string          `json:"source,omitempty"`
+	HasCheckFlags   Optional[bool]   `json:"has_check_flags,omitempty"`
+	NeedsEvidence   Optional[bool]   `json:"needs_evidence,omitempty"`
+	ParticipantMine *bool            `json:"participant_mine,omitempty"`
+	WindowDays      *int64           `json:"window_days,omitempty"`
+	SourceURI       *string          `json:"source_uri,omitempty"`
+	MemoryKey       *string          `json:"memory_key,omitempty"`
+	MarkedWrong     *bool            `json:"marked_wrong,omitempty"`
+	IncludeQuotes   *bool            `json:"include_quotes,omitempty"`
+	Limit           *int64           `json:"limit,omitempty"`
+	Cursor          *string          `json:"cursor,omitempty"`
+}
+
+// DecisionReviewQueueOutput is the response from decision.review_queue.
+type DecisionReviewQueueOutput struct {
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	Rows             []QueueRow         `json:"rows"`
+	Total            int64              `json:"total"`
+	ParticipantItems int64              `json:"participant_items"`
+	OlderTotal       *int64             `json:"older_total,omitempty"`
+	NextCursor       *string            `json:"next_cursor,omitempty"`
+}
+
 // DecisionRow is a model used by Loom operations.
 type DecisionRow struct {
 	Origin          *string            `json:"origin,omitempty"`
@@ -17886,6 +17917,63 @@ type QuestionSummary struct {
 	AskedAt        string                   `json:"asked_at"`
 	Deadline       *string                  `json:"deadline,omitempty"`
 	Answer         Optional[QuestionAnswer] `json:"answer,omitempty"`
+}
+
+// QueueItem is a model used by Loom operations.
+type QueueItem struct {
+	Title      string           `json:"title"`
+	Topic      *string          `json:"topic,omitempty"`
+	ItemTime   Optional[string] `json:"item_time,omitempty"`
+	SourceURI  string           `json:"source_uri"`
+	SourceName *string          `json:"source_name,omitempty"`
+	Link       *string          `json:"link,omitempty"`
+}
+
+// QueueQuote is a model used by Loom operations.
+type QueueQuote struct {
+	Text               string               `json:"text"`
+	TurnID             Optional[int64]      `json:"turn_id,omitempty"`
+	Speaker            *string              `json:"speaker,omitempty"`
+	OffsetStartMs      Optional[int64]      `json:"offset_start_ms,omitempty"`
+	OffsetEndMs        Optional[int64]      `json:"offset_end_ms,omitempty"`
+	SaidAt             Optional[string]     `json:"said_at,omitempty"`
+	Permalink          *string              `json:"permalink,omitempty"`
+	RecordingFile      *int64               `json:"recording_file,omitempty"`
+	RecordingFiles     *int64               `json:"recording_files,omitempty"`
+	OffsetText         *string              `json:"offset_text,omitempty"`
+	Link               *string              `json:"link,omitempty"`
+	LinkKind           *string              `json:"link_kind,omitempty"`
+	TimePrecision      *string              `json:"time_precision,omitempty"`
+	SectionWindow      *string              `json:"section_window,omitempty"`
+	CheckSpans         *[][2]int64          `json:"check_spans,omitempty"`
+	LowConfidenceSpans *[]LowConfidenceSpan `json:"low_confidence_spans,omitempty"`
+	TurnBefore         *string              `json:"turn_before,omitempty"`
+	TurnAfter          *string              `json:"turn_after,omitempty"`
+}
+
+// QueueRow is a model used by Loom operations.
+type QueueRow struct {
+	Origin            *string              `json:"origin,omitempty"`
+	Confirmation      *Confirmation        `json:"confirmation,omitempty"`
+	CheckFlags        *[]CheckFlagOut      `json:"check_flags,omitempty"`
+	MemoryID          string               `json:"memory_id"`
+	Namespace         string               `json:"namespace"`
+	MemoryKey         string               `json:"memory_key"`
+	Sensitivity       *string              `json:"sensitivity,omitempty"`
+	ContentSHA256     string               `json:"content_sha256"`
+	Version           int64                `json:"version"`
+	Outcome           string               `json:"outcome"`
+	Category          string               `json:"category"`
+	Scenario          string               `json:"scenario"`
+	Item              QueueItem            `json:"item"`
+	Quote             Optional[QueueQuote] `json:"quote,omitempty"`
+	MoreQuotesCount   *int64               `json:"more_quotes_count,omitempty"`
+	MoreQuotes        *[]QuoteOut          `json:"more_quotes,omitempty"`
+	ReviewActions     *[]string            `json:"review_actions,omitempty"`
+	ReviewRefusals    *map[string]string   `json:"review_refusals,omitempty"`
+	ReviewRefusalText *map[string]string   `json:"review_refusal_text,omitempty"`
+	CallerParticipant *bool                `json:"caller_participant,omitempty"`
+	CallerReview      *string              `json:"caller_review,omitempty"`
 }
 
 // QuoteOut is a model used by Loom operations.

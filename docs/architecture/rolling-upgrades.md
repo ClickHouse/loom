@@ -6706,7 +6706,18 @@ full stop covers it.
      mixed-version gate checks that a save by either build records its branch and that N
      refuses a close while N-1 serves.
 
-345. **An MCP message with no `id`, a session id header, a client name and a refused
+345. **The review queue is served by N only** (`decision.review_queue`; no migration): N
+     serves the op; N-1 answers it as unknown, and `loom review list` against N-1 exits 2
+     naming the op the server does not serve. Until every replica runs migration 251
+     (rule 318's gate), N answers 503 `OVERLOADED` with `retry_after_s` 30, so no list
+     folds review records a replica could not. The Review queue page shows the Meetings
+     and chat tab as unavailable, with no count, while its probe answers 503; a probe an
+     N-1 replica answers shows the tab with no count, and the tab's list shows its error
+     state with Retry. The op reads existing tables and writes nothing: a rollback leaves
+     nothing behind, and no erasure is affected. The mixed-version gate does not check
+     this rule.
+
+346. **An MCP message with no `id`, a session id header, a client name and a refused
      namespace follow N's rules on N only** (`POST /mcp`, `DELETE /mcp`; no migration,
      no stored form): N runs nothing and sends no answer for a message with no `id`
      member, whatever its method; N-1 runs most such messages and answers them under a

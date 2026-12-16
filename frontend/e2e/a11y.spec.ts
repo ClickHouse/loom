@@ -6,6 +6,8 @@ import {
   HEALTH_WARNING,
   installApi,
   MIN_TARGET_PX,
+  queuePage,
+  queueRow,
   repoGroupsFixture,
   ROUTES,
 } from "./fixtures";
@@ -73,6 +75,24 @@ for (const width of [1400, 375]) {
     await expect(stored).toBeHidden();
     await drawer.getByText("Stored value", { exact: true }).click();
     await expect(stored).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+}
+
+// The dimmed turns around a quote and its flagged words are where contrast can fail.
+for (const width of [1400, 375]) {
+  test(`the review queue's Meetings and chat tab at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    await page.route("**/v1/decision.review_queue", (r) =>
+      r.fulfill({ json: queuePage([queueRow("decision-rollout")]) }),
+    );
+    await page.goto("/admin/review_queue?tab=meetings_chat");
+    const item = page.getByRole("listitem").filter({ hasText: "Roll out payments in Rusk at 18%" });
+    await expect(item.locator("#flag-m-decision-rollout-0")).toBeVisible();
+    await expect(item.getByText("Ana Ruiz: Where do we start?")).toBeVisible();
+    await page.waitForTimeout(300); // the rows' entry animation
+    expect(await violations(page)).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   });
 }

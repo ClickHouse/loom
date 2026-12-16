@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { listAuditLog } from "./audit";
+import { listAuditLog } from "./auditLog";
 
 // The server serves a field it does not know and names it in `ignored_args`, so a filter
 // sent under another name would read as an answer: each body is compared whole.
