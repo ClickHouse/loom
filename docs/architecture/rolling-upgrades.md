@@ -6849,20 +6849,20 @@ full stop covers it.
      `tests/unit/test_mcp_request_bounds.py` checks N's answers. The mixed-version gate
      does not check this rule.
 
-352. **`admin.users` and the restricted namespaces the caller may not read** (no
-     migration): N's `admin.users` leaves out the memberships of the restricted
-     namespaces the caller may not read (their grants, requests and owner rows, in the
-     page, `total` and the counts) and answers a call that names one as a call that names
-     a namespace with no members. For a call that names one the caller may read, N writes
-     the `namespace.restricted_access` audit row. N runs the handler for a call repeated
-     with one idempotency key: it neither stores nor reads an answer of the op in
-     `loom.idempotency`. With the restricted set unread, N lists no user and names
-     `identity: restricted_unread` under `degraded`. A call is answered by the build of
-     the replica it reaches, so each of these holds for every call once every replica
-     runs N. The cursor scope is the same on both builds, so a cursor of either resumes
-     on the other. Nothing else is stored, and the audit rows are ordinary ones: a
-     rollback needs no step. `tests/unit/test_admin_users_restricted_namespace.py` checks
-     N's side, and the mixed-version gate does not check this rule.
+352. **A collection of an op input stops at its first invalid item on N only** (no
+     migration, no stored form): N stops a list or object of an op input at the first
+     item it refuses where the collection states no maximum length, where it is an
+     object whose values are checked, and where it is the widest of several lists whose
+     stated maxima multiply past 20,000. A 422 `VALIDATION_FAILED`, and the MCP tool
+     error of the same call, then lists that item's errors. N answers one error of type
+     `too_many_keys` for a nested object that takes no unknown key and holds more than
+     20 keys over its fields. N-1 validates every item and names every unknown key,
+     lists the first 20 errors and counts the rest in `errors_more`. A call one build
+     accepts the other accepts, and a call one refuses the other refuses. A client reads
+     `type`, `loc` and `msg` of the errors listed, which both builds serve, and treats
+     an unknown `type` as it treats any other. No fleet gate, and a rollback leaves
+     nothing behind. `tests/unit/test_op_input_error_bound.py` checks N's answers. The
+     mixed-version gate does not check this rule.
 
 353. **Edges record when they were first declared** (`operator_edges.declared_at`, rule
      346's column; no migration): N writes the column on every edge write of
@@ -6880,6 +6880,53 @@ full stop covers it.
      `tests/unit/test_upstream_notes.py`, `tests/unit/test_memory_move.py`,
      `tests/unit/test_kind_edges.py` and `tests/integration/test_edge_declared_at.py`
      check the writes; the mixed-version gate does not check this rule.
+
+354. **`session.brief_list` filters and names branches** (no migration): N takes
+     `key_prefixes`, `state`, `repo`, `branch` and `saved_within_days`, and serves `repo`,
+     `branches_count`, `branches`, `repos`, `closed_at`, `closed_by`, `branch_saved_at` and
+     `mine` on each brief. N-1 does not know the filters: it lists the namespace's briefs
+     unfiltered, closed workstreams among them, names the filters in `ignored_args`, and
+     serves none of the new fields. `session.brief_list` is in `APPLIED_FIELDS`, so the
+     Python and TypeScript SDKs raise `NotAppliedError` on such an answer; any other
+     client checks `ignored_args` before it reads the list as filtered. N stores nothing,
+     so a rollback leaves nothing behind. `tests/unit/test_session_brief.py` and
+     `tests/integration/test_session_brief_list_reads.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+355. **Refuted and set-aside rows are labelled, guided and ranked down** (no migration):
+     N prints the `(refuted by …)` and `(set aside: …)` labels and their legend parts on
+     every line that serves such a row, answers its `use_guidance` with `inspect_only`
+     and reason `evidence_refuted` or `not_pursued`, serves it below current search rows
+     of equal relevance (`score_components.not_current_places`), and leaves it out of
+     session start (with a query or without), both sections of `memory.stack`, profiles,
+     code-read lessons and review brief listings; `memory.for_file` prints such a decision
+     or constraint on one capped line and never marks it `binding`. N-1 does none of this,
+     so an N-1 replica serves such a row as a current one until every replica is N.
+     Neither build filters the decisions a drafted document lists (`code.draft_doc`): it
+     lists a set-aside decided decision as one that governs its files and counts a
+     set-aside proposed one as undecided. A structured profile whose user holds set-aside
+     decision rows counts other sources on N than on N-1, so it may be rebuilt once more,
+     one model call, each time the profile worker's lease moves between N-1 and N; this
+     ends when every replica is N. The refuted legend part points at `memory.chain`,
+     which a later release adds: until then both builds answer it as an unknown
+     operation, and `memory.get` on the row's key and on the experiment its label names
+     is the read. Clients read the two reasons through the open `UseGuidanceReasonsItem`
+     enum. Rollback: nothing stored. The mixed-version gate does not check this rule.
+
+356. **`admin.users` and the restricted namespaces the caller may not read** (no
+     migration): N's `admin.users` leaves out the memberships of the restricted
+     namespaces the caller may not read (their grants, requests and owner rows, in the
+     page, `total` and the counts) and answers a call that names one as a call that names
+     a namespace with no members. For a call that names one the caller may read, N writes
+     the `namespace.restricted_access` audit row. N runs the handler for a call repeated
+     with one idempotency key: it neither stores nor reads an answer of the op in
+     `loom.idempotency`. With the restricted set unread, N lists no user and names
+     `identity: restricted_unread` under `degraded`. A call is answered by the build of
+     the replica it reaches, so each of these holds for every call once every replica
+     runs N. The cursor scope is the same on both builds, so a cursor of either resumes
+     on the other. Nothing else is stored, and the audit rows are ordinary ones: a
+     rollback needs no step. `tests/unit/test_admin_users_restricted_namespace.py` checks
+     N's side, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

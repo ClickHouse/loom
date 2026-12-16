@@ -39,7 +39,7 @@ class CodeContextPackInput(_CodeIdentity, _ResultLessons):
     # treats the callers/co-change block as leads and chases every one (a
     # large cost increase); a lookup-and-act agent wants it. The caller knows which kind it is.
     sections: list[Literal["symbols", "co_change", "tests", "reviews", "prs", "qa", "files"]] = (
-        Field(default_factory=list)
+        Field(default_factory=list, fail_fast=True)
     )
 
 

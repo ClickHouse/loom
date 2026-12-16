@@ -36,7 +36,7 @@ class CuratorStatusInput(BaseModel):
     # The sections to compute: `proposals`, `flagged`, `stale`, `primer`, `pin`, `unpin`,
     # `opinions`, `budget`, `stewardship`, `drafts`; empty (the default) computes all of
     # them.
-    sections: list[StatusSection] = Field(default_factory=list)
+    sections: list[StatusSection] = Field(default_factory=list, fail_fast=True)
     # Findings returned per section, 1 to 50 (default 20); the `opinions` section
     # returns that many opinions and that many withheld entries.
     limit: int = Field(default=20, ge=1, le=50)

@@ -19571,16 +19571,21 @@ type SessionBriefGetOutput struct {
 
 // SessionBriefListInput is the request to session.brief_list.
 type SessionBriefListInput struct {
-	Org         string  `json:"org"`
-	Namespace   string  `json:"namespace"`
-	Agent       string  `json:"agent"`
-	UserID      *string `json:"user_id,omitempty"`
-	SessionID   *string `json:"session_id,omitempty"`
-	RunID       *string `json:"run_id,omitempty"`
-	Project     *string `json:"project,omitempty"`
-	MineOnly    *bool   `json:"mine_only,omitempty"`
-	FromSession *string `json:"from_session,omitempty"`
-	Limit       *int64  `json:"limit,omitempty"`
+	Org             string    `json:"org"`
+	Namespace       string    `json:"namespace"`
+	Agent           string    `json:"agent"`
+	UserID          *string   `json:"user_id,omitempty"`
+	SessionID       *string   `json:"session_id,omitempty"`
+	RunID           *string   `json:"run_id,omitempty"`
+	Project         *string   `json:"project,omitempty"`
+	MineOnly        *bool     `json:"mine_only,omitempty"`
+	FromSession     *string   `json:"from_session,omitempty"`
+	Limit           *int64    `json:"limit,omitempty"`
+	KeyPrefixes     *[]string `json:"key_prefixes,omitempty"`
+	State           *string   `json:"state,omitempty"`
+	Repo            *string   `json:"repo,omitempty"`
+	Branch          *string   `json:"branch,omitempty"`
+	SavedWithinDays *int64    `json:"saved_within_days,omitempty"`
 }
 
 // SessionBriefListOutput is the response from session.brief_list.
@@ -19646,18 +19651,26 @@ type SessionBriefStats struct {
 
 // SessionBriefSummary is a model used by Loom operations.
 type SessionBriefSummary struct {
-	BriefKey   string           `json:"brief_key"`
-	Revision   int64            `json:"revision"`
-	Project    *string          `json:"project,omitempty"`
-	Branch     *string          `json:"branch,omitempty"`
-	Agent      *string          `json:"agent,omitempty"`
-	Goal       *string          `json:"goal,omitempty"`
-	Status     *string          `json:"status,omitempty"`
-	Author     *string          `json:"author,omitempty"`
-	Actor      *string          `json:"actor,omitempty"`
-	UpdatedAt  Optional[string] `json:"updated_at,omitempty"`
-	AgeSeconds *int64           `json:"age_seconds,omitempty"`
-	BriefChars *int64           `json:"brief_chars,omitempty"`
+	BriefKey      string           `json:"brief_key"`
+	Revision      int64            `json:"revision"`
+	Project       *string          `json:"project,omitempty"`
+	Branch        *string          `json:"branch,omitempty"`
+	Agent         *string          `json:"agent,omitempty"`
+	Goal          *string          `json:"goal,omitempty"`
+	Status        *string          `json:"status,omitempty"`
+	Author        *string          `json:"author,omitempty"`
+	Actor         *string          `json:"actor,omitempty"`
+	UpdatedAt     Optional[string] `json:"updated_at,omitempty"`
+	AgeSeconds    *int64           `json:"age_seconds,omitempty"`
+	BriefChars    *int64           `json:"brief_chars,omitempty"`
+	Repo          *string          `json:"repo,omitempty"`
+	BranchesCount *int64           `json:"branches_count,omitempty"`
+	Branches      *[]string        `json:"branches,omitempty"`
+	Repos         *[]string        `json:"repos,omitempty"`
+	ClosedAt      Optional[string] `json:"closed_at,omitempty"`
+	ClosedBy      *string          `json:"closed_by,omitempty"`
+	BranchSavedAt Optional[string] `json:"branch_saved_at,omitempty"`
+	Mine          *bool            `json:"mine,omitempty"`
 }
 
 // SessionRow is a model used by Loom operations.

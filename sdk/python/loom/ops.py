@@ -7715,6 +7715,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.worklist": {"upstream_key": ""},
     "run.active": {"my_repos": "", "pr_number": ""},
     "search.query": {"include_turns": "", "since": "", "until": ""},
+    "session.brief_list": {
+        "branch": "",
+        "key_prefixes": "",
+        "repo": "",
+        "saved_within_days": "",
+        "state": "",
+    },
     "task.counts": {"question_namespaces": ""},
     "task.list": {"for_me": ""},
 }
@@ -8704,6 +8711,8 @@ class UseGuidance(TypedDict, total=False):
         list[
             Literal[
                 "diagnostic_only",
+                "evidence_refuted",
+                "not_pursued",
                 "dispute_unresolved",
                 "source_recheck_needed",
                 "code_recheck_needed",
@@ -32685,6 +32694,11 @@ class SessionBriefListInput(TypedDict, total=False):
     mine_only: NotRequired[bool]
     from_session: NotRequired[str]
     limit: NotRequired[int]
+    key_prefixes: NotRequired[list[str]]
+    state: NotRequired[Literal["any", "open", "closed"]]
+    repo: NotRequired[str]
+    branch: NotRequired[str]
+    saved_within_days: NotRequired[int]
 
 
 class SessionBriefListBody(TypedDict, total=False):
@@ -32698,6 +32712,11 @@ class SessionBriefListBody(TypedDict, total=False):
     mine_only: NotRequired[bool]
     from_session: NotRequired[str]
     limit: NotRequired[int]
+    key_prefixes: NotRequired[list[str]]
+    state: NotRequired[Literal["any", "open", "closed"]]
+    repo: NotRequired[str]
+    branch: NotRequired[str]
+    saved_within_days: NotRequired[int]
 
 
 class SessionBriefListOutput(TypedDict, total=False):
@@ -32718,6 +32737,14 @@ class SessionBriefSummary(TypedDict, total=False):
     updated_at: NotRequired[Optional[str]]
     age_seconds: NotRequired[int]
     brief_chars: NotRequired[int]
+    repo: NotRequired[str]
+    branches_count: NotRequired[int]
+    branches: NotRequired[list[str]]
+    repos: NotRequired[list[str]]
+    closed_at: NotRequired[Optional[str]]
+    closed_by: NotRequired[str]
+    branch_saved_at: NotRequired[Optional[str]]
+    mine: NotRequired[bool]
 
 
 class SessionBriefSaveInput(TypedDict, total=False):

@@ -121,7 +121,7 @@ class StewardshipListInput(BaseModel):
     org: str
     namespace: str
     # Only items in one of these states; empty lists every state.
-    state: list[State] = Field(default_factory=list)
+    state: list[State] = Field(default_factory=list, fail_fast=True)
     # Only items whose steward has a problem.
     problems_only: bool = False
     # Only items the caller is responsible for.
