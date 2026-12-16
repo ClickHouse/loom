@@ -25,7 +25,7 @@ from fastapi.responses import Response
 
 from server.auth import local_orgs, tenancy
 from server.auth.attempts import Attempts, address_key, client_address
-from server.core import org_admins, org_names, pg_mirrors, write_deadline
+from server.core import org_admins, org_names, pg_mirrors, pg_registry, write_deadline
 from server.core.errors import (
     ORG_REFUSED,
     BackendUnavailableError,
@@ -542,6 +542,7 @@ async def _redeem_new_account(
         return _refusal(e)
 
 
+@pg_registry.landing()
 async def _redeem(
     found: org_admins.Claimable,
     claim: str,
@@ -574,7 +575,7 @@ async def _redeem(
         # again, since a reissued claim's redeem refuses a taken name (an SSO account is
         # bound instead, `_bind`). A failed account write revokes the row (`_ungrant`).
         await org_admins.grant(org, namespace)
-        written = await provision_account(
+        await provision_account(
             org=org,
             namespace=namespace,
             subject=namespace,
@@ -595,9 +596,7 @@ async def _redeem(
             "<p>Ask a platform admin to reissue the org's claim.</p>",
             503,
         )
-    page = await _claimed_by(org, namespace, password=bool(password_hash))
-    await written.landed()
-    return page
+    return await _claimed_by(org, namespace, password=bool(password_hash))
 
 
 async def _bind(found: org_admins.Claimable, claim: str, email: str, subject: str) -> Response:

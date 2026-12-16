@@ -637,8 +637,9 @@ replay answers the same until they land:
 
 A call that writes the registry and then has more to do (a release ending its bots'
 tokens, a sign-up writing its owner's grant, a register's audit row) does it all before it
-waits (`pg_registry.Written.landed`), so a 503 that says not to repeat the call never
-leaves one of its steps undone. Where ClickHouse-only moves the claim cap's grant maps
+waits: it runs inside `pg_registry.landing`, whose registry writes wait at the block's end,
+so a 503 that says not to repeat the call never leaves one of its steps undone. A write
+outside any block waits at once. Where ClickHouse-only moves the claim cap's grant maps
 after a registry insert, the Postgres write bumps them and the org's policy in the head
 row's transaction.
 

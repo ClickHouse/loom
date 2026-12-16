@@ -11,7 +11,6 @@ from typing import Any
 import pytest
 
 from server.auth import agents, machines, self_signup
-from server.core import pg_registry
 from server.core.errors import GrantBusyError
 from server.identity.app.directory import IdentityDirectory
 from server.observability import audit
@@ -57,7 +56,7 @@ def world(monkeypatch) -> dict[str, Any]:
         state["granted"].append((org, ns, subject))
         state["grant_rows"].add((ns, subject))
 
-    async def provision(**kw: Any) -> pg_registry.Written:
+    async def provision(**kw: Any) -> None:
         # As provision_account does: the row, then its owner's grant.
         state["made"].append(kw)
         state["rows"][kw["namespace"]] = {
@@ -66,7 +65,6 @@ def world(monkeypatch) -> dict[str, Any]:
             "owner_email": kw["subject"],
         }
         await self_signup.insert_owner_grant(kw["org"], kw["namespace"], kw["subject"])
-        return pg_registry.Written()
 
     async def emit(*a: Any, **k: Any) -> str:
         return ""

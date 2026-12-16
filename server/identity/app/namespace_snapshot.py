@@ -201,25 +201,23 @@ async def _restore_payload(
 
 async def _write_target_row(
     input: NamespaceRestoreInput, existing: dict[str, Any] | None, caller: str, now: datetime
-) -> pg_registry.Written:
+) -> None:
     """The restore's namespace row: a soft-deleted target reactivated, a missing one created
-    for `caller`; under Postgres its delivery is left for the handler to wait on last."""
+    for `caller`."""
     from server.auth.authz import identity_write
 
     ch = get_client()
     payload = input.payload
     if existing is not None and not bool(existing.get("active", False)):
-        written = pg_registry.Written()
         # A reactivated account's row of the router's email-to-org index, before it.
         async with identity_index.bounded():
             await identity_index.account_reactivated(existing, input.org)
             if pg.enabled():
                 # The claim cap reads account ties from this row.
-                written = await pg_registry.change(
+                await pg_registry.change(
                     input.org,
                     input.target_namespace,
                     lambda held: held and {**held, "active": True},
-                    wait=False,
                     grants=True,
                 )
             else:
@@ -230,9 +228,9 @@ async def _write_target_row(
         if not pg.enabled():
             # The claim cap reads account ties from this table.
             await grant_cache.changed(input.org)
-        return written
+        return
     if existing is not None:
-        return pg_registry.Written()
+        return
     created = {
         "org": input.org,
         "namespace": input.target_namespace,
@@ -248,12 +246,13 @@ async def _write_target_row(
         "updated_at": now,
     }
     if pg.enabled():
-        return await pg_registry.write([created], wait=False)
+        await pg_registry.write([created])
+        return
     with identity_write(input.org):
         await ch.insert("loom.namespaces", [created])
-    return pg_registry.Written()
 
 
+@pg_registry.landing()
 async def handle_namespace_restore(
     input: NamespaceRestoreInput,
 ) -> NamespaceRestoreOutput:
@@ -334,7 +333,7 @@ async def handle_namespace_restore(
         # into an existing namespace touches only the rows below, except a
         # soft-deleted one, which is reactivated with every other column
         # carried forward. Reuses the probe above.
-        written = await _write_target_row(input, target_existing, caller, now)
+        await _write_target_row(input, target_existing, caller, now)
     await _registry.insert_admin_grant(ch, input.org, input.target_namespace, caller)
 
     # Our namespace/grant writes move policy too: the insert rechecks all values and
@@ -403,7 +402,7 @@ async def handle_namespace_restore(
         },
         request_id=payload.snapshot_id,
     )
-    await written.landed()
+
     return NamespaceRestoreOutput(
         restored=True,
         publication_pending=pending,

@@ -119,7 +119,7 @@ async def ensure_personal_namespace(
                 if owner is None and not await directory().in_use(org, cand, ch=ch):
                     from server.auth.self_signup import provision_account
 
-                    written = await provision_account(
+                    await provision_account(
                         org=org,
                         namespace=cand,
                         subject=sub,
@@ -133,7 +133,6 @@ async def ensure_personal_namespace(
                         cand,
                         sub,
                     )
-                    await written.landed()
                     return cand
         if owner == sub:
             return cand

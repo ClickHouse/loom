@@ -186,6 +186,7 @@ def agent_of(m: machines.Machine, claims: dict[str, Any]) -> str:
     return agent
 
 
+@pg_registry.landing()
 async def ensure_namespace(m: machines.Machine, agent: str, *, by: str = "") -> str:
     """The agent's namespace, made on its first exchange, as an account is:
     the row names its one owner, the agent, and then its owner grant follows.
@@ -201,7 +202,6 @@ async def ensure_namespace(m: machines.Machine, agent: str, *, by: str = "") -> 
 
     org, ns, who = m["org"], namespace(m["name"], agent), subject(m["name"], agent)
     made = False
-    written = pg_registry.Written()
     async with account_change(org, ns):
         with pg_mirrors.reading(pg_mirrors.orgs([org])):
             row = await get_client().query_one(
@@ -238,7 +238,7 @@ async def ensure_namespace(m: machines.Machine, agent: str, *, by: str = "") -> 
                         "invalid_grant", f"trust {m['name']} has made its agents"
                     )
                 # No contact email: a sign-in by email must never resolve to an agent.
-                written = await provision_account(
+                await provision_account(
                     org=org,
                     namespace=ns,
                     subject=who,
@@ -258,7 +258,6 @@ async def ensure_namespace(m: machines.Machine, agent: str, *, by: str = "") -> 
             actor=by or machines.subject(m["name"]),
             subject={"agent": agent},
         )
-    await written.landed()
     return ns
 
 

@@ -275,6 +275,7 @@ async def link_plan(email: str, org: str, namespace: str) -> dict[str, Any]:
     return {"row": row, "was": was, "revoked": revoked, "elsewhere": elsewhere}
 
 
+@pg_registry.landing()
 async def link_account(
     email: str, org: str, namespace: str, *, by: str
 ) -> tuple[str, list[str], bool]:
@@ -312,10 +313,9 @@ async def link_account(
             await sso_links.unlink(was, [(org, namespace)], by)
         old = str(row.get("contact_email") or "")
         await identity_index.account_added(email, org, role="member", verified=True)
-        written = pg_registry.Written()
         if pg.enabled():
-            written = await pg_registry.change(
-                org, namespace, lambda held: held and {**held, "contact_email": email}, wait=False
+            await pg_registry.change(
+                org, namespace, lambda held: held and {**held, "contact_email": email}
             )
         else:
             # Insert-as-replace carrying every other column forward.
@@ -341,7 +341,6 @@ async def link_account(
             "elsewhere": bool(plan["elsewhere"]),
         },
     )
-    await written.landed()
     return was, carried, bool(plan["elsewhere"])
 
 

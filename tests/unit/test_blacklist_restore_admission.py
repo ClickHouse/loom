@@ -66,8 +66,7 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(monkeypatch, c
     async def changed(org, _subjects, _kind):  # the grant's generation and policy bump
         await bump(org)
 
-    # The registry's head, which moves no policy generation.
-    registry_write = AsyncMock(return_value=pg_registry.Written())
+    registry_write = AsyncMock()  # the registry's head, which moves no policy generation
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_registry, "write", registry_write)
     monkeypatch.setattr(grant_cache, "_changed_in_postgres", changed)

@@ -26,12 +26,18 @@ pytestmark = pytest.mark.asyncio
 ORG = "registry-head"
 
 
+async def _unsent(org: str, seqs: list[int]) -> None:
+    return None
+
+
 @pytest.fixture
 async def dsn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     async with own_database() as target:
         monkeypatch.setattr(settings, "pg_dsn", target)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(pg_mirrors, "_mirrors", {pg_registry.TABLE: pg_registry.MIRROR})
+        # The database has no sender: a write owes its delivery and does not wait for it.
+        monkeypatch.setattr(pg_mirrors, "landed", _unsent)
         grant_cache.clear()
         try:
             yield target
@@ -74,7 +80,7 @@ async def test_a_write_stores_the_row_owes_its_delivery_and_moves_the_generation
         "user_corrections": None,
         "created_at": created,
     }
-    await pg_registry.write([row], wait=False)
+    await pg_registry.write([row])
     stored = await pg_registry.row(ORG, "team")
     assert stored is not None
     for column, value in row.items():
@@ -95,7 +101,7 @@ async def test_a_write_stores_the_row_owes_its_delivery_and_moves_the_generation
 async def test_an_autoregistration_never_replaces_an_explicit_row_and_bumps_nothing(
     dsn: str,
 ) -> None:
-    await pg_registry.write([{"org": ORG, "namespace": "home", "title": "mine"}], wait=False)
+    await pg_registry.write([{"org": ORG, "namespace": "home", "title": "mine"}])
     before = await _generation(dsn)
     late = {
         "org": ORG,
@@ -111,14 +117,12 @@ async def test_an_autoregistration_never_replaces_an_explicit_row_and_bumps_noth
 
 
 async def test_changes_of_one_row_under_its_lock_both_survive(dsn: str) -> None:
-    await pg_registry.write([{"org": ORG, "namespace": "shared"}], wait=False)
+    await pg_registry.write([{"org": ORG, "namespace": "shared"}])
 
     def tag(name: str) -> pg_registry.Change:
         return lambda held: held and {**held, "tags": [*held["tags"], name]}
 
-    await asyncio.gather(
-        *(pg_registry.change(ORG, "shared", tag(f"t{i}"), wait=False) for i in range(8))
-    )
+    await asyncio.gather(*(pg_registry.change(ORG, "shared", tag(f"t{i}")) for i in range(8)))
     stored = await pg_registry.row(ORG, "shared")
     assert stored is not None and sorted(stored["tags"]) == [f"t{i}" for i in range(8)]
 
@@ -130,8 +134,7 @@ async def test_a_rewrite_changes_the_matching_rows_alone_and_owes_their_deliveri
         [
             {"org": ORG, "namespace": "mine", "owner_email": "user:ann", "title": "Ann"},
             {"org": ORG, "namespace": "theirs", "owner_email": "user:bob", "title": "Bob"},
-        ],
-        wait=False,
+        ]
     )
     await _fetch(dsn, "DELETE FROM loom.mirror_deliveries")
     before = await _generation(dsn)
@@ -236,7 +239,7 @@ async def test_a_patched_read_takes_an_owing_orgs_rows_past_one_form_field(
     org = unique_org("registry-patch")
     rows = [{"org": org, "namespace": f"ns-{i:05d}", "description": "d" * 80} for i in range(2000)]
     pg_registry.register_mirror()
-    await pg_registry.write(rows, wait=False)  # owed, never sent
+    await pg_registry.write(rows)  # owed, never sent
     with pg_registry.patching(("org", "namespace", "description")) as registry:
         params: dict[str, object] = {"org": org}
         source = await registry.source(params)

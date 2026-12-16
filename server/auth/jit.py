@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth import login
 from server.auth.directory import directory
-from server.core import leases, pg_mirrors, write_deadline
+from server.core import leases, pg_mirrors, pg_registry, write_deadline
 from server.core.ch import get_client
 from server.core.naming import SSO_NAMESPACE_PREFIX
 
@@ -233,6 +233,7 @@ async def finish_unfinished_account(email: str, *, org: str = "", platform_org: 
         raise login.SignInUnavailable from e
 
 
+@pg_registry.landing()
 async def _provision_jit(
     org: str,
     ident: str,
@@ -288,7 +289,7 @@ async def _provision_jit(
         # the account may land after the error: the next sign-in finds that account or makes
         # it under the same name and row (`free_name`).
         await org_admins.grant(org, name)
-    written = await provision_account(
+    await provision_account(
         org=org,
         namespace=name,
         subject=name,
@@ -307,9 +308,7 @@ async def _provision_jit(
     )
     # Two processes that both found the name free write the same row, and
     # ReplacingMergeTree keeps one.
-    identity = await _resolve_as_written(ident, connection_org, platform_org)
-    await written.landed()
-    return identity
+    return await _resolve_as_written(ident, connection_org, platform_org)
 
 
 async def _admission(org: str, ident: str, hd: str) -> str:

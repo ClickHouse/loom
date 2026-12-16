@@ -220,10 +220,11 @@ async def register_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
     the head, with one pass of the mirror's sender in this process, since a test's own
     database has no sender process; else in `loom.namespaces` through `ch`, a
     `server.core.ch` client."""
-    from server.core import pg, pg_mirrors, pg_registry
+    from server.core import grant_cache, pg, pg_mirrors, pg_registry
 
     if pg.enabled():
-        await pg_registry.write(rows, wait=False)
+        async with grant_cache.writing() as w:  # a write that does not wait for its sender
+            await pg_registry.put(w, rows)
         await pg_mirrors.send_pass(pg_registry.TABLE)
     else:
         await ch.insert("loom.namespaces", rows)

@@ -143,7 +143,8 @@ async def set_password(request: Request) -> Response:
         return _form(code, "The two passwords differ.", 400)
     password_hash = await hash_password_off_loop(password)  # the slow step, before any claim
     email, org = held["email"], held["org"]
-    async with AsyncExitStack() as claimed:
+    # The registry write waits for its mirror rows last, after the claims are let go.
+    async with pg_registry.landing(), AsyncExitStack() as claimed:
         # Each account held from its read to its write, as a release holds it.
         for ns in sorted(held["namespaces"]):
             await claimed.enter_async_context(account_change(org, ns))
@@ -163,13 +164,11 @@ async def set_password(request: Request) -> Response:
         # last the spend, so a failed write leaves the link to retry.
         await sso_links.link(email, accounts, "password-link")
         now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-        written = pg_registry.Written()
         if pg.enabled():
-            written = await pg_registry.change_all(
+            await pg_registry.change_all(
                 org,
                 [ns for _, ns in accounts],
                 lambda held: held and {**held, "password_hash": password_hash},
-                wait=False,
             )
         else:
             # Insert-as-replace carrying every other column forward.
@@ -193,7 +192,6 @@ async def set_password(request: Request) -> Response:
             subject={"namespaces": [ns for _, ns in accounts], "link_by": held.get("by", "")},
         )
         await oauth.store.take_pending(token_id(code))
-    await written.landed()
     return oauth.html_page(
         "Set your Loom password",
         f"<h2>Password set</h2><p>Sign in as <b>{html.escape(email)}</b>.</p>",

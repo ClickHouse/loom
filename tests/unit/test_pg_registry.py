@@ -156,69 +156,108 @@ async def test_a_select_takes_its_order_and_limit_by_name(monkeypatch: pytest.Mo
     ]
 
 
-async def test_a_write_owes_its_rows_and_moves_the_grant_maps_in_its_transaction(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class Conn:
-        async def execute(self, sql: str, *args: Any) -> None:
-            return None
+class _Owing:
+    """A write's transaction, owed seqs and mirror waits, faked: `steps` records each
+    wait as `("landed", org, seqs)` beside what a test adds."""
 
-    w = grant_cache.Writing(Conn(), [])
+    def __init__(self) -> None:
+        self.w = grant_cache.Writing(self, [])
+        self.seqs = iter(range(1, 100))
+        self.steps: list[Any] = []
+
+    async def execute(self, sql: str, *args: Any) -> None:
+        return None
+
+    async def fetchrow(self, sql: str, *args: Any) -> None:
+        return None  # no head row yet
 
     @contextlib.asynccontextmanager
-    async def writing() -> AsyncIterator[grant_cache.Writing]:
-        yield w
+    async def writing(self) -> AsyncIterator[grant_cache.Writing]:
+        yield self.w
 
-    seqs = iter(range(1, 10))
+    async def owe(self, conn: Any, org: str, table: str, key: list[str]) -> int:
+        return next(self.seqs)
 
-    async def owe(conn: Any, org: str, table: str, key: list[str]) -> int:
-        return next(seqs)
+    async def landed(self, org: str, seqs: list[int]) -> None:
+        self.steps.append(("landed", org, list(seqs)))
 
-    landed: list[tuple[str, list[int]]] = []
 
-    async def mirror_landed(org: str, owed: list[int]) -> None:
-        landed.append((org, list(owed)))
+@pytest.fixture
+def owing(monkeypatch: pytest.MonkeyPatch) -> _Owing:
+    fake = _Owing()
+    monkeypatch.setattr(grant_cache, "writing", fake.writing)
+    monkeypatch.setattr(pg_mirrors, "owe", fake.owe)
+    monkeypatch.setattr(pg_mirrors, "landed", fake.landed)
+    return fake
 
-    monkeypatch.setattr(grant_cache, "writing", writing)
-    monkeypatch.setattr(pg_mirrors, "owe", owe)
-    monkeypatch.setattr(pg_mirrors, "landed", mirror_landed)
-    written = await pg_registry.write([_row(), _row(namespace="b")], wait=False, grants=True)
-    assert written.owed == {"acme": [1, 2]} and landed == []
-    assert [(c.kind, c.namespace) for c in w.changes] == [
+
+async def test_a_write_owes_its_rows_and_moves_the_grant_maps_in_its_transaction(
+    owing: _Owing,
+) -> None:
+    await pg_registry.write([_row(), _row(namespace="b")], grants=True)
+    assert [(c.kind, c.namespace) for c in owing.w.changes] == [
         (grant_cache.NAMESPACES, "b"),
         (grant_cache.NAMESPACES, "ns"),
         (grant_cache.GRANTS, ""),
     ]
-    await written.landed()
-    assert landed == [("acme", [1, 2])]
-    await pg_registry.Written().landed()  # nothing owed: no statement
+    assert owing.steps == [("landed", "acme", [1, 2])]  # no block: it waits at once
 
 
-async def test_an_account_write_leaves_its_wait_to_the_caller(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_landing_block_waits_once_at_its_end(owing: _Owing) -> None:
+    async with pg_registry.landing():
+        await pg_registry.write([_row()])
+        async with pg_registry.landing():  # an inner block leaves its wait to the outer
+            await pg_registry.change("acme", "b", lambda held: {"org": "acme", "namespace": "b"})
+        owing.steps.append("last step")
+    assert owing.steps == ["last step", ("landed", "acme", [1, 2])]
+    async with pg_registry.landing():
+        pass  # nothing written: no statement
+    assert len(owing.steps) == 2
+
+
+async def test_a_landing_block_that_raises_waits_on_nothing(owing: _Owing) -> None:
+    with pytest.raises(RuntimeError):
+        async with pg_registry.landing():
+            await pg_registry.write([_row()])
+            raise RuntimeError("a later step failed")
+    assert owing.steps == []
+
+
+async def test_a_write_after_its_block_ended_waits_itself(owing: _Owing) -> None:
+    go = asyncio.Event()
+
+    async def late() -> None:
+        await go.wait()
+        await pg_registry.write([_row()])
+
+    async with pg_registry.landing():
+        task = asyncio.create_task(late())  # the task's context names the block
+    go.set()
+    await task
+    assert owing.steps == [("landed", "acme", [1])]
+
+
+async def test_an_account_write_waits_after_its_grant(
+    owing: _Owing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The caller waits last, so a slow sender never stops the owner's grant.
+    # A slow sender never stops the owner's grant, nor a caller's later steps.
     from types import SimpleNamespace
 
     from server.auth import self_signup
 
-    steps: list[Any] = []
-    owed = pg_registry.Written([], {"acme": [3]})
-
-    async def write(rows: Any, **k: Any) -> pg_registry.Written:
-        steps.append(("write", k))
-        return owed
-
     async def grant(org: str, namespace: str, subject: str, **k: Any) -> None:
-        steps.append("grant")
+        owing.steps.append("grant")
 
     monkeypatch.setattr(self_signup, "pg", SimpleNamespace(enabled=lambda: True))
-    monkeypatch.setattr(pg_registry, "write", write)
     monkeypatch.setattr(self_signup, "insert_owner_grant", grant)
-    written = await self_signup.provision_account(
-        org="acme", namespace="alice", subject="alice", contact_email="", ch=object(), index_role=""
-    )
-    assert written is owed and steps == [("write", {"wait": False}), "grant"]
+    account = {"org": "acme", "subject": "alice", "contact_email": "", "ch": object()}
+    await self_signup.provision_account(namespace="alice", index_role="", **account)
+    assert owing.steps == ["grant", ("landed", "acme", [1])]
+    owing.steps.clear()
+    async with pg_registry.landing():
+        await self_signup.provision_account(namespace="bob", index_role="", **account)
+        owing.steps.append("the caller's step")
+    assert owing.steps == ["grant", "the caller's step", ("landed", "acme", [2])]
 
 
 async def test_a_patch_binds_its_head_rows_a_form_field_at_a_time(

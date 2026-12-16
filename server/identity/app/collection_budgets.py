@@ -34,6 +34,7 @@ def _patch(input: CollectionBudgetSetInput) -> dict[str, Any]:
     return patch
 
 
+@pg_registry.landing()
 async def handle_collection_budget_set(
     input: CollectionBudgetSetInput,
 ) -> CollectionBudgetSetOutput:
@@ -55,20 +56,18 @@ async def handle_collection_budget_set(
                 "budget_alert_inbox must name an existing task inbox owned by this collection"
             )
         changed = any(row.get(key) != value for key, value in patch.items())
-        written = pg_registry.Written()
         if changed:
             if pg.enabled():
                 written = await pg_registry.change(
-                    org, namespace, lambda held: held and {**held, **patch}, wait=False
+                    org, namespace, lambda held: held and {**held, **patch}
                 )
-                row = written.rows[0] if written.rows else row
+                row = written or row
             else:
                 stamp = max(naive_utc_now_seconds(), row["updated_at"])
                 row = {**row, **patch, "updated_at": stamp}
                 with identity_write(org):
                     await ch.insert("loom.namespaces", [row])
             budget.forget(org, namespace)
-    await written.landed()
     return CollectionBudgetSetOutput(
         namespace=namespace, changed=changed, **{key: row[key] for key in _FIELDS}
     )

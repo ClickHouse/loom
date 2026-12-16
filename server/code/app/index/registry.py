@@ -104,11 +104,10 @@ async def insert_first_row(
     restricted: bool,
     join_policy: str,
     replaces: dict[str, Any] | None = None,
-    wait: bool = True,
-) -> pg_registry.Written:
+) -> None:
     """Write a code namespace's first directory row. The caller holds the namespace's
     account and admins claims, under which it found no row, or the soft-deleted row it
-    `replaces`. Without `wait`, a caller with steps after it waits on the write last."""
+    `replaces`."""
     from server.auth.authz import identity_write
     from server.identity.domain.take_back import kept_policy
 
@@ -134,10 +133,10 @@ async def insert_first_row(
         "updated_at": max(now, replaces["updated_at"]) if replaces else now,
     }
     if pg.enabled():
-        return await pg_registry.write([row], wait=wait)
+        await pg_registry.write([row])
+        return
     with identity_write(org):
         await client.insert("loom.namespaces", [row])
-    return pg_registry.Written()
 
 
 async def register_taken_back(
@@ -148,17 +147,16 @@ async def register_taken_back(
     *,
     restricted: bool,
     join_policy: str,
-) -> pg_registry.Written:
+) -> None:
     """Write again the soft-deleted row `replaces` of a name an add took back, before the
     add stores its entry: no pass writes a soft-deleted row again, so a failed write refuses
-    the add while a retry can still take the name. The caller holds the account claim, and
-    waits on the write it returns as its last step."""
+    the add while a retry can still take the name. The caller holds the account claim."""
     from server.auth.grant_claims import admins_change
     from server.core.ch import get_client
     from server.identity.app.namespace_classification import note_restricted
 
     async with admins_change(org, namespace):
-        written = await insert_first_row(
+        await insert_first_row(
             get_client(),
             org=org,
             namespace=namespace,
@@ -166,11 +164,9 @@ async def register_taken_back(
             restricted=restricted,
             join_policy=join_policy,
             replaces=replaces,
-            wait=False,
         )
     if restricted:
         note_restricted(org, namespace)
-    return written
 
 
 async def _access_row(cfg: Any, client: Any) -> dict[str, Any] | None:

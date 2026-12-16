@@ -7,12 +7,13 @@ clock (`updated_at`, whole seconds, a second past the row it replaces), its mirr
 but for an autoregistration the org's `namespaces` generation, which names the namespace so
 the registry caches of every process drop that row alone, and, for a row the claim cap reads
 account ties from (`grants`), the org's grants generation and policy. A writer answers once
-the sender landed its row (`Written.landed`), as its last step, so the SQL surface, which
-reads the mirror outside Loom's barrier, sees it as on main. A row is written whole, as an
-insert replaces it in ClickHouse: a column it leaves out takes the table's default.
+the sender landed its row, as its last step (`landing`), so the SQL surface, which reads
+the mirror outside Loom's barrier, sees it as on main. A row is written whole, as an insert
+replaces it in ClickHouse: a column it leaves out takes the table's default.
 
-ClickHouse-only deployments never import this module's statements: each caller branches
-on `pg.enabled()`.
+ClickHouse-only deployments never run this module's statements: each caller branches on
+`pg.enabled()`. A `landing` block runs in both modes and, with nothing written, waits on
+nothing.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ import contextlib
 import logging
 import math
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
@@ -313,20 +314,48 @@ def _upsert_sql(columns: Sequence[str], *, versioned: bool) -> str:
     )
 
 
-@dataclass(frozen=True, slots=True)
-class Written:
-    """What a registry write wrote: its rows, and the deliveries they owe, their seqs by
-    org. Under ClickHouse-only, or for a write of nothing, both are empty."""
+class _Owed:
+    """The deliveries the registry writes of one `landing` block owe, their seqs by org."""
 
-    rows: list[dict[str, Any]] = field(default_factory=list)
-    owed: dict[str, list[int]] = field(default_factory=dict)
+    def __init__(self) -> None:
+        self.seqs: dict[str, list[int]] = {}
+        self.open = True
 
-    async def landed(self) -> None:
-        """Return once the sender landed every delivery (503 PUBLICATION_PENDING,
-        `committed: true`, past `pg_mirror_wait_s`). A writer with steps after its write
-        calls it last, after them: the error tells its caller not to repeat the call."""
-        for org, seqs in self.owed.items():
-            await pg_mirrors.landed(org, seqs)
+
+_landing: ContextVar[_Owed | None] = ContextVar("registry_landing", default=None)
+
+
+@contextlib.asynccontextmanager
+async def landing() -> AsyncIterator[None]:
+    """The registry writes in this block wait for the sender to land their rows at its end,
+    after the block's other steps (503 PUBLICATION_PENDING, `committed: true`, past
+    `pg_mirror_wait_s`): the error tells the caller not to repeat the call, so it comes only
+    once every step ran. A block inside another leaves its wait to the outer one, and a
+    block that raises waits on nothing."""
+    outer = _landing.get()
+    if outer is not None and outer.open:
+        yield
+        return
+    owed = _Owed()
+    token = _landing.set(owed)
+    try:
+        yield
+    finally:
+        owed.open = False  # a task the block started writes after it: that write waits
+        _landing.reset(token)
+    for org, seqs in owed.seqs.items():
+        await pg_mirrors.landed(org, seqs)
+
+
+async def _land(owed: dict[str, list[int]]) -> None:
+    """Leave `owed` to the enclosing `landing` block, or with none wait for it now."""
+    block = _landing.get()
+    if block is not None and block.open:
+        for org, seqs in owed.items():
+            block.seqs.setdefault(org, []).extend(seqs)
+        return
+    for org, seqs in owed.items():
+        await pg_mirrors.landed(org, seqs)
 
 
 async def put(
@@ -350,44 +379,36 @@ async def put(
     return owed
 
 
-async def write(
-    rows: Sequence[Mapping[str, Any]], *, wait: bool = True, grants: bool = False
-) -> Written:
-    """Write registry rows whole, in one transaction, and with `wait` answer once the sender
-    landed them. `grants`: the claim cap reads account ties from these rows, so the org's
-    grant maps and policy move in the same transaction, where ClickHouse-only calls
-    `grant_cache.changed` after its insert."""
+async def write(rows: Sequence[Mapping[str, Any]], *, grants: bool = False) -> None:
+    """Write registry rows whole, in one transaction, and answer once the sender landed
+    them, at the end of the enclosing `landing` block if any. `grants`: the claim cap reads
+    account ties from these rows, so the org's grant maps and policy move in the same
+    transaction, where ClickHouse-only calls `grant_cache.changed` after its insert."""
     if not rows:
-        return Written()
+        return
     async with grant_cache.writing() as w:
         owed = await put(w, rows, grants=grants)
-    written = Written([dict(r) for r in rows], owed)
-    if wait:
-        await written.landed()
-    return written
+    await _land(owed)
 
 
 Change = Callable[[dict[str, Any] | None], dict[str, Any] | None]
 
 
 async def change(
-    org: str, namespace: str, edit: Change, *, wait: bool = True, grants: bool = False
-) -> Written:
+    org: str, namespace: str, edit: Change, *, grants: bool = False
+) -> dict[str, Any] | None:
     """Read (org, namespace)'s head row under its lock and write the whole row `edit(row)`
-    returns (the row as read, None for none; nothing when it returns None), as `write`."""
-    return await change_all(org, [namespace], edit, wait=wait, grants=grants)
+    returns (the row as read, None for none; nothing when it returns None), as `write`;
+    the row written, or None."""
+    written = await change_all(org, [namespace], edit, grants=grants)
+    return written[0] if written else None
 
 
 async def change_all(
-    org: str,
-    namespaces: Sequence[str],
-    edit: Change,
-    *,
-    wait: bool = True,
-    grants: bool = False,
-) -> Written:
+    org: str, namespaces: Sequence[str], edit: Change, *, grants: bool = False
+) -> list[dict[str, Any]]:
     """`change` for each of `namespaces` of `org`, in one transaction that locks them in
-    key order."""
+    key order; the rows written."""
     async with grant_cache.writing() as w:
         rows = []
         for namespace in sorted(set(namespaces)):
@@ -395,10 +416,8 @@ async def change_all(
             if new is not None:
                 rows.append(new)
         owed = await put(w, rows, grants=grants)
-    written = Written(rows, owed)
-    if wait:
-        await written.landed()
-    return written
+    await _land(owed)
+    return rows
 
 
 async def autoregister(rows: Sequence[Mapping[str, Any]]) -> list[str]:
