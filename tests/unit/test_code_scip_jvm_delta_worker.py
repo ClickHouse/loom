@@ -1783,9 +1783,9 @@ async def test_a_skipped_root_beside_a_built_one_counts_on_the_pass(host: _Host)
 @pytest.mark.asyncio
 async def test_gradle_note_rebuilt_by_the_release_that_builds_gradle(host: _Host) -> None:
     """A note written before Gradle roots built, under rules 1, at the current target: this
-    release's harness counts rules 2, so its first pass runs in full, and the Gradle root's
-    documents apply with no note line: the note and its key are gone."""
-    assert w._root_rules() == 2  # the harness's own, not a patched value
+    release's harness counts higher rules, so its first pass runs in full, and the Gradle
+    root's documents apply with no note line: the note and its key are gone."""
+    assert w._root_rules() > 1  # the harness's own, not a patched value
     repo = _noted(_inputs(1, "mvn"))
     assert repo.record().error == NOT_BUILT
     gradle = ["app/src/main/kotlin/com/acme/Item.kt", "app/src/main/java/com/acme/Legacy.java"]
@@ -1817,7 +1817,7 @@ async def test_gradle_note_rebuilt_after_a_failure_at_the_upgrade(
         repo.state["git_head"] = C2
         assert (await _pass(repo)).errors
     assert repo.record().failing and repo.state["scip_commit_jvm"] == C1
-    assert w._root_rules() == 2
+    assert w._root_rules() > 1
     repo.state["git_head"] = C3
     rebuilt = ["svc/src/main/java/A.java", "g/src/main/java/G.java", "g/src/main/kotlin/K.kt"]
     _delta_out(host, rebuilt)

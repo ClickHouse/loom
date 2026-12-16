@@ -509,23 +509,73 @@ def test_scala_names_fold_with_the_fast_tier(
     assert [(s["qualified_name"], s["signature"]) for s in entry["symbols"]] == [(name, descriptor)]
 
 
-def test_a_scala_3_top_level_reference_resolves_to_the_file_scope() -> None:
-    """A reference to a Scala 3 top-level `def` from another file lands on the row its
-    definition converts to."""
+def test_a_scala_3_top_level_reference_resolves_to_the_file_scope(tmp_path: Path) -> None:
+    """A call from a `def` in another file to a Scala 3 top-level `def` is an edge to
+    the row the definition converts to, in its file's scope."""
     helper = "example/Util$package.helper()."
-    data = _index(
-        _document("src/main/scala/example/Util.scala", [_occ(_SBT + helper, 1, 4, 10, 1)]),
-        _document("src/main/scala/example/User.scala", [_occ(_SBT + helper, 3, 2, 8, 0)]),
+    util = "package example\n\ndef helper(): Int = 1\n"
+    user = "package example\n\nobject User {\n  def greet(): Int =\n    helper()\n}\n"
+    _source(tmp_path, "src/main/scala/example/Util.scala", util)
+    root = _source(tmp_path, "src/main/scala/example/User.scala", user)
+    greet = _occ(_SBT + "example/User.greet().", *_at(user, "greet"), 1)
+    greet.enclosing_range.extend([3, 2, 4, 12])  # `def greet` to the end of its body
+    entries = _converted(
+        tmp_path,
+        _document(
+            "src/main/scala/example/Util.scala", [_occ(_SBT + helper, *_at(util, "helper"), 1)]
+        ),
+        _document(
+            "src/main/scala/example/User.scala",
+            [greet, _occ(_SBT + helper, *_at(user, "helper"), 0)],
+        ),
+        root=root,
     )
-    run = c._prepare(
-        data, pb, source_root=None, exclude_generated=False, path_prefix="", skips=c._Skips()
+    edges = {e["path"]: e["edges"] for e in entries}
+    assert edges["src/main/scala/example/Util.scala"] == []
+    (edge,) = edges["src/main/scala/example/User.scala"]
+    assert edge["from_qualified_name"] == "src.main.scala.example.User::User.greet"
+    assert edge["to_qualified_name"] == "src.main.scala.example.Util::helper"
+    assert edge["to_signature"] == helper
+
+
+def test_each_sbt_project_keeps_its_own_definition_of_one_name(tmp_path: Path) -> None:
+    """Two projects of one sbt root that each define `app/Main.` convert under their own
+    packages, `sbt/a` and `sbt/b`: each definition keeps its own document's name, and a
+    call in project `b` binds to `b`'s row, not to the first definer's."""
+    main = "package app\n\nobject Main {\n  def run(): Int = 1\n}\n"
+    caller = "package app\n\nobject Driver {\n  def go(): Int =\n    Main.run()\n}\n"
+    for project in ("a", "b"):
+        _source(tmp_path, f"{project}/src/main/scala/app/Main.scala", main)
+    root = _source(tmp_path, "b/src/main/scala/app/Driver.scala", caller)
+
+    def defines(project: str):
+        pkg = f"scip maven sbt/{project} 0 "
+        return _document(
+            f"{project}/src/main/scala/app/Main.scala",
+            [
+                _occ(pkg + "app/Main.", *_at(main, "Main"), 1),
+                _occ(pkg + "app/Main.run().", *_at(main, "run"), 1),
+            ],
+        )
+
+    b = "scip maven sbt/b 0 "
+    driver = _document(
+        "b/src/main/scala/app/Driver.scala",
+        [
+            _occ(b + "app/Driver.go().", *_at(caller, "go"), 1),
+            _occ(b + "app/Main.", *_at(caller, "Main"), 0),
+            _occ(b + "app/Main.run().", *_at(caller, "run"), 0),
+        ],
     )
-    assert run.is_jvm
-    assert c._parse_symbol(_SBT + helper) == (
-        "src.main.scala.example.Util::helper",
-        "function",
-        helper,
-    )
+    entries = _converted(tmp_path, defines("a"), defines("b"), driver, root=root)
+    by_path = {e["path"]: e for e in entries}
+    for project in ("a", "b"):
+        rows = by_path[f"{project}/src/main/scala/app/Main.scala"]["symbols"]
+        scope = f"{project}.src.main.scala.app.Main::"
+        assert [s["qualified_name"] for s in rows] == [scope + "Main", scope + "Main.run"]
+    (edge,) = by_path["b/src/main/scala/app/Driver.scala"]["edges"]
+    assert edge["from_qualified_name"] == "b.src.main.scala.app.Driver::Driver.go"
+    assert edge["to_qualified_name"] == "b.src.main.scala.app.Main::Main.run"
 
 
 def test_sbt_package_with_a_space(tmp_path: Path) -> None:
