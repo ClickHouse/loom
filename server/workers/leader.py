@@ -181,6 +181,9 @@ class SupervisorLease:
         self.error = ""
         self.given_up = ""
         self._given_up_at = 0.0
+        # A Keeper key lost between the thread's renewal and the round that stops the
+        # workers: latched so no round takes a new term until this one's workers stopped.
+        self._loss_latched = False
 
     def step(self) -> None:
         """Acquire when free, renew when held. Blocking: run it in a thread."""
@@ -231,6 +234,13 @@ class SupervisorLease:
             self.reason = f"{self.name}: {aside}"
             return
         if not lock.held:
+            if self._loss_latched:
+                # The thread found the key lost and the workers of that term have not
+                # stopped yet: this round takes no new term, so the old pass cannot
+                # continue into a new term.
+                self.held, self.error = False, ""
+                self.reason = f"{self.name}: its key was lost; the workers stop first"
+                return
             lock.acquire()
         self.held = bool(lock.held)
         self.error = "" if self.held else lock.error
@@ -264,8 +274,9 @@ class SupervisorLease:
         """Renew a held KeeperMap lease when it is due. Blocking, called from `keep_lease`'s
         thread so that a loop that stalls (a long step of some worker) is not read as a
         lease that went unrenewed. A renewal that finds the key lost clears `held` at once
-        so the workers stop; a `RowElection` is left to its own steps, which end the term
-        before any new one is taken."""
+        and latches the loss, so no round takes a new term before the workers of the lost
+        one stopped; a `RowElection` is left to its own steps, which end the term before
+        any new one is taken."""
         if self.mode != "auto":
             return
         with self._mutex:
@@ -275,7 +286,12 @@ class SupervisorLease:
             lost = lock.renew_if_due()
             if lost or not lock.held:
                 self.held, self.error = False, ""
+                self._loss_latched = True
                 self.reason = f"{self.name}: its key was lost"
+
+    def loss_stopped(self) -> None:
+        """The workers of a latched loss have stopped: a later round may take a new term."""
+        self._loss_latched = False
 
     def renew_period_s(self) -> float:
         """How often `renew` looks: twice per renewal interval."""
@@ -659,6 +675,9 @@ async def _keep_lease(
             log.warning("supervisor lease: lost — %s; stopping the workers", lease.reason)
             await _stop(on_lost)
             running = False
+        if not running:
+            # The workers of any lost term have stopped: a later round may take a new one.
+            lease.loss_stopped()
 
 
 async def _until_done(

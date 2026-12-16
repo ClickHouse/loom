@@ -1101,6 +1101,54 @@ def test_a_keeper_renewal_that_loses_the_key_clears_held_at_once() -> None:
     lock.lost = True
     lease.renew()  # the thread's call
     assert not lease.held and lease.reason == "workers_supervisor: its key was lost"
+    # The loss is latched: a round takes no new term until the workers stopped.
+    lock.lost = False
+    lock.free[0] = True  # the key is free again
+    lease.step()
+    assert not lease.held and "the workers stop first" in lease.reason
+    lease.loss_stopped()  # the round that stops the workers has run
+    lease.step()
+    assert lease.held
+
+
+async def test_a_keeper_loss_reacquired_at_once_stops_the_workers_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The renewal thread can clear `held` between the lease loop's steps while the key
+    is already free again: the next step would take a new term and the old pass continue
+    into it with `on_lost` never called. The loss is latched until the workers stopped."""
+    lock = _Lock([True])
+    lease = _auto(lock)
+    lease.step()  # held: the lifespan started the supervisor
+    assert lease.held
+    events: list[str] = []
+    real_sleep = asyncio.sleep
+    first = True
+
+    async def sleeping(_s: float) -> None:
+        nonlocal first
+        if first:
+            first = False
+            lock.lost = True  # the key is lost during the first sleep
+            lease.renew()  # the thread's renewal clears `held`
+            lock.lost = False
+            lock.free[0] = True  # the key is free again before the sleep ends
+        await real_sleep(0.001)
+
+    monkeypatch.setattr(leader.asyncio, "sleep", sleeping)
+
+    async def lost() -> None:
+        events.append("stop")
+
+    task = asyncio.create_task(keep_lease(lease, lambda: events.append("start"), lost))
+    try:
+        # The workers stop before any new term: no start precedes the stop.
+        await _until(lambda: events[:1] == ["stop"])
+        await _until(lambda: events == ["stop", "start"])  # the next round takes the term
+        assert lease.held
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 class _Session:
