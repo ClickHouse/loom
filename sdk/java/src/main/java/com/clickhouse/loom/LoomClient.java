@@ -81,6 +81,9 @@ public final class LoomClient {
           Map.entry("facts.traverse", List.of("as_of")),
           Map.entry("facts.path", List.of("as_of")));
 
+  /** The longest op name the op-name refusal repeats: a line of a log holds it whole. */
+  private static final int MAX_OP_NAME_SHOWN = 64;
+
   private final URI baseUrl;
   private final String token;
   private final String org;
@@ -117,9 +120,8 @@ public final class LoomClient {
     if (base == null || base.isBlank()) {
       throw new IllegalArgumentException("baseUrl is required (or set LOOM_BASE_URL)");
     }
-    this.baseUrl = URI.create(base.endsWith("/") ? base.substring(0, base.length() - 1) : base);
-    String t = b.token != null ? b.token : env("LOOM_API_KEY");
-    this.token = t == null || t.isBlank() ? null : t;
+    this.baseUrl = serverAddress(base);
+    this.token = bearerToken(b.token != null ? b.token : env("LOOM_API_KEY"));
     this.org = required(b.org, "org");
     this.namespace = required(b.namespace, "namespace");
     this.agent = required(b.agent, "agent");
@@ -193,8 +195,44 @@ public final class LoomClient {
   /** {@code runId} as an {@code X-Loom-Run-Id} value, or null when it cannot be one. */
   private static String runLabel(String runId) {
     String label = runId == null ? "" : runId.strip();
-    boolean sendable = !label.isEmpty() && label.chars().allMatch(c -> c >= 0x20 && c <= 0x7e);
+    boolean sendable = !label.isEmpty() && printableAscii(label);
     return sendable ? label : null;
+  }
+
+  /** Whether every character is U+0020 to U+007E, which a header value can always carry. */
+  private static boolean printableAscii(String value) {
+    return value.chars().allMatch(c -> c >= 0x20 && c <= 0x7e);
+  }
+
+  /**
+   * {@code given} as the server's address, one last {@code /} dropped, once the runtime reads it
+   * as a URI and its request builder takes it: an http(s) URL with a host. The refusal's message
+   * is a constant and it has no cause: it holds no part of the address.
+   */
+  private static URI serverAddress(String given) {
+    String base = given.endsWith("/") ? given.substring(0, given.length() - 1) : given;
+    try {
+      URI address = URI.create(base);
+      HttpRequest.newBuilder(address);
+      return address;
+    } catch (IllegalArgumentException e) {
+      throw new IllegalArgumentException(
+          "baseUrl (or LOOM_BASE_URL) must be an http(s) URL with a host");
+    }
+  }
+
+  /**
+   * {@code given} as the token of {@code Authorization}, its ends stripped, or null when it is
+   * then empty. The refusal's message is a constant: it holds no part of the token.
+   */
+  private static String bearerToken(String given) {
+    String token = given == null ? "" : given.strip();
+    if (!printableAscii(token)) {
+      throw new IllegalArgumentException(
+          "token (or LOOM_API_KEY) must be printable ASCII: it holds a line break or another"
+              + " character a header cannot carry");
+    }
+    return token.isEmpty() ? null : token;
   }
 
   /** Save a fact under {@code memoryKey}; a key that holds a row gains a new version. */
@@ -249,6 +287,11 @@ public final class LoomClient {
    * Call any op by name: {@code input} holds the op's input fields, named as its page under
    * docs/reference/operations/ names them, over the bound identity. The answer is the op's JSON
    * object. This is how to reach an op this client has no typed method for.
+   *
+   * @throws IllegalArgumentException when {@code op} cannot be part of a request address, such as
+   *     a name with a space; its message names the op and holds no part of the server's address,
+   *     and nothing is sent. An op name that is longer than 64 characters or holds a character
+   *     outside printable ASCII is not repeated in the message
    */
   public JsonNode call(String op, Map<String, ?> input) {
     return call(Objects.requireNonNull(op, "op"), body(Objects.requireNonNull(input, "input")));
@@ -391,16 +434,25 @@ public final class LoomClient {
   private JsonNode call(String op, ObjectNode body) {
     requireAutomaticAllowed();
     String requestId = UUID.randomUUID().toString();
-    HttpRequest.Builder req =
-        HttpRequest.newBuilder(URI.create(baseUrl + "/v1/" + op))
-            // HTTP/1.1: the default HTTP/2 sends an h2c upgrade on http:// URLs, which
-            // uvicorn answers with 400 "Invalid HTTP request received".
-            .version(HttpClient.Version.HTTP_1_1)
-            .timeout(timeout)
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json")
-            .header("User-Agent", USER_AGENT)
-            .header("X-Request-Id", requestId);
+    HttpRequest.Builder req;
+    try {
+      req = HttpRequest.newBuilder(URI.create(baseUrl + "/v1/" + op));
+    } catch (IllegalArgumentException e) {
+      // The address passed both calls when the client was built: the op name is what is refused.
+      // The error names the op and has no cause, so it holds no part of the address. It repeats
+      // the op name only when that is short printable ASCII.
+      boolean shown = op.length() <= MAX_OP_NAME_SHOWN && printableAscii(op);
+      throw new IllegalArgumentException(
+          (shown ? op : "the op name given") + ": not an op name a request can carry");
+    }
+    // HTTP/1.1: the default HTTP/2 sends an h2c upgrade on http:// URLs, which
+    // uvicorn answers with 400 "Invalid HTTP request received".
+    req.version(HttpClient.Version.HTTP_1_1)
+        .timeout(timeout)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json")
+        .header("User-Agent", USER_AGENT)
+        .header("X-Request-Id", requestId);
     if (token != null) {
       req.header("Authorization", "Bearer " + token);
     }
@@ -637,13 +689,24 @@ public final class LoomClient {
 
     private Builder() {}
 
-    /** The server, for example {@code http://localhost:7777}; else {@code LOOM_BASE_URL}. */
+    /**
+     * The server, an http(s) URL with a host, for example {@code http://localhost:7777}; else
+     * {@code LOOM_BASE_URL}. A host is an IP address or a name of ASCII letters, digits, hyphens
+     * and dots; a name with an underscore or a non-ASCII letter is not read as one. Any other
+     * address is refused: {@link #build()} throws {@link IllegalArgumentException}, whose message
+     * names the option and holds no part of the address.
+     */
     public Builder baseUrl(String baseUrl) {
       this.baseUrl = baseUrl;
       return this;
     }
 
-    /** The bearer token; else {@code LOOM_API_KEY}; none for a single-user local server. */
+    /**
+     * The bearer token; else {@code LOOM_API_KEY}; none for a single-user local server. Its ends
+     * are trimmed with {@link String#strip()}. A token that then holds a character outside
+     * printable ASCII, such as a line break inside it, is refused: {@link #build()} throws {@link
+     * IllegalArgumentException}, whose message names the option and holds no part of the token.
+     */
     public Builder token(String token) {
       this.token = token;
       return this;
@@ -705,6 +768,9 @@ public final class LoomClient {
     }
 
     /**
+     * @throws IllegalArgumentException when the server is missing or is no http(s) URL with a
+     *     host, a part of the identity is missing, or the token, its ends trimmed, holds a
+     *     character outside printable ASCII
      * @throws IllegalStateException when the declaration is set and no store was given, or when
      *     a store was given and the Jackson on the class path is older than 2.16
      */

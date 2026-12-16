@@ -21,10 +21,14 @@ from server.memory.domain import session_brief as sb
 from server.tasks.domain.run_summary import brief_summary
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_run_ledger import _run_row
-from tests.unit.test_session_brief import IDENT, _MemCH
+from tests.unit.test_session_brief import (  # noqa: F401 — fixture reuse
+    IDENT,
+    _MemCH,
+    held_brief_claim,
+)
 
 # The fill masks its items against the namespace blacklist: no pattern matches here.
-pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
+pytestmark = pytest.mark.usefixtures("no_blacklisted_values", "held_brief_claim")
 
 
 def _sections(done: Sequence[str], dead_ends: Sequence[str] = ()) -> sb.BriefSections:

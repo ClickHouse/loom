@@ -12,6 +12,7 @@ import re
 import stat
 import sys
 import tempfile
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -334,14 +335,23 @@ _NO_NOTES = {
     "cli_holds._text_out": "chooses the stream of a person's lines and prints no answer",
     "cli_instructions._check": "compares local files and holds no answer",
     "cli_instructions._sync": "reads and writes local files and holds no answer",
+    "cli_pr_decisions._run": (
+        "words each degraded part in its refusal line and prints the fields not applied "
+        "with cli_output.ignored_line"
+    ),
+    "cli_questions._list": "prints the answer `QuestionsClient.list` composes, which holds no notes",
+    "cli_questions._show": "prints the task `TasksClient.get` returns, which holds no notes",
+    "cli_runs_active._failed_frame": "prints a poll that failed, which has no answer",
     "cli_stewardship._usage_error": "a refusal made before any request",
 }
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 
 
-def _imported(nodes: Any) -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
-    """What the `from loom...` imports among `nodes` bind: a name to the module and the
+def _imported(
+    nodes: Any, package: str = "loom"
+) -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
+    """What the imports from `package` among `nodes` bind: a name to the module and the
     name it is there (`from loom.cli_x import name`), and a name to the module it is
     (`from loom import cli_x`)."""
     names: dict[str, tuple[str, str]] = {}
@@ -351,10 +361,10 @@ def _imported(nodes: Any) -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
             continue
         for alias in node.names:
             bound = alias.asname or alias.name
-            if node.module == "loom":
+            if node.module == package:
                 modules[bound] = alias.name
-            elif (node.module or "").startswith("loom."):
-                names[bound] = (str(node.module).removeprefix("loom."), alias.name)
+            elif (node.module or "").startswith(f"{package}."):
+                names[bound] = (str(node.module).removeprefix(f"{package}."), alias.name)
     return names, modules
 
 
@@ -372,13 +382,17 @@ def _reads_json(function: _Function) -> bool:
 
 
 def _references(
-    module: str, function: _Function, tree: ast.Module, functions: set[tuple[str, str]]
+    module: str,
+    function: _Function,
+    tree: ast.Module,
+    functions: set[tuple[str, str]],
+    package: str = "loom",
 ) -> set[tuple[str, str]]:
     """The functions of the CLI's modules `function` names: each name it loads and does
     not bind itself that is a top-level function of its module or one imported from
-    another, and each `cli_x.name` of a module it imported."""
-    top_names, top_modules = _imported(tree.body)
-    own_names, own_modules = _imported(ast.walk(function))
+    another module of `package`, and each `cli_x.name` of a module it imported."""
+    top_names, top_modules = _imported(tree.body, package)
+    own_names, own_modules = _imported(ast.walk(function), package)
     names, modules = {**top_names, **own_names}, {**top_modules, **own_modules}
     bound = {
         arg.arg
@@ -497,30 +511,14 @@ def test_every_command_without_json_says_how_it_prints_the_notes() -> None:
 
 
 # The functions that hold a command's words and print no session option, each with
-# why. `<module>` is the text a module holds outside its functions.
-_HINT = "a hint printed without the options"
-_LOGIN = "names loom login, where --org selects a cell"
+# why. `<module>` is the text a module holds outside its functions. An entry is a
+# sentence that names a command, the subject of an error line or a command that runs on
+# this machine; a hint that prints a command to copy, `loom login` included, is never
+# listed.
 _SENTENCE = "names a command in a sentence"
 _SUBJECT = "the subject of an error line"
 _LOCAL = "runs on this machine and takes no session option"
 _NO_SESSION = {
-    # These only shrink: each is a command to print through `cli_output`.
-    "cli._op_help": _HINT,
-    "cli._run": _LOGIN,
-    "cli._run_call": _HINT,
-    "cli._unknown_operation": _HINT,
-    "cli_agent_use._run": _LOGIN,
-    "cli_copy_rule._rule_file": _HINT,
-    "cli_definitions._text_lines": _HINT,
-    "cli_fields._unknown": _HINT,
-    "cli_guardrails._org_rules": _HINT,
-    "cli_namespace._refused_setting": _HINT,
-    "cli_proposals._contradicted": _HINT,
-    "cli_rename._run": _LOGIN,
-    "cli_repo_groups._run": _LOGIN,
-    "cli_reports._act": _HINT,
-    "cli_stewardship._show": _HINT,
-    # These stay.
     "cli_docs.<module>": _SENTENCE,
     "cli_docs.need_terminal": _SUBJECT,
     "cli_git_hook.<module>": _LOCAL,
@@ -531,17 +529,23 @@ _NO_SESSION = {
     "cli_history.run_document": _SENTENCE,
     "cli_history.run_list": _SENTENCE,
     "cli_history.run_search": _SENTENCE,
-    "cli_history_restore._print_write": _SENTENCE,
     "cli_history_served._compare_body": _SENTENCE,
     "cli_instructions._check": _LOCAL,
     "cli_namespace.<module>": _SENTENCE,
     "cli_namespace._set": _SUBJECT,
     "cli_proposals._named": _SENTENCE,
+    "cli_review._review": _SENTENCE,
 }
 
 _PRINTERS = {
     ("cli_output", name)
-    for name in ("session_words", "session_tail", "printed_command", "shell_command")
+    for name in (
+        "session_words",
+        "session_tail",
+        "printed_command",
+        "shell_command",
+        "typed_command",
+    )
 }
 # `loom <command>` where a line starts to name a command, and the subject of an error
 # line (`loom skill delete: `), which names the command that failed. A formatted value
@@ -551,12 +555,22 @@ _ERROR_SUBJECT = re.compile(r"loom(?: [\w\0.|-]+)+: ")
 _HELP_KEYWORDS = ("help", "description", "epilog", "usage")
 
 
-def _names_command(text: str) -> bool:
-    """Whether `loom <command>` starts in `text` anywhere but as the subject of an error
-    line."""
+def _names_command(text: str, commands: Collection[str] = cli.COMMANDS) -> bool:
+    """Whether `loom <command>` starts in `text`, for a command of `commands`, anywhere
+    but as the subject of an error line."""
     return any(
-        found.group(1) in cli.COMMANDS and not _ERROR_SUBJECT.match(text, found.start())
+        found.group(1) in commands and not _ERROR_SUBJECT.match(text, found.start())
         for found in _NAMED_COMMAND.finditer(text)
+    )
+
+
+def _joins_with_a_space(node: ast.AST) -> bool:
+    """Whether `node` is the call `" ".join(...)`."""
+    joined = node.func if isinstance(node, ast.Call) else None
+    return (
+        isinstance(joined, ast.Attribute)
+        and joined.attr == "join"
+        and getattr(joined.value, "value", None) == " "
     )
 
 
@@ -573,7 +587,7 @@ def _owner(
     return None
 
 
-def _help_names(trees: dict[str, ast.Module]) -> set[tuple[str, str]]:
+def _help_names(trees: dict[str, ast.Module], package: str = "loom") -> set[tuple[str, str]]:
     """The module constants that are a parser's help: each name a call gives as `help=`,
     `description=`, `epilog=` or `usage=`, and each name given to a function whose
     parameter of that position the function gives so (`cli_skill._action`)."""
@@ -594,7 +608,7 @@ def _help_names(trees: dict[str, ast.Module]) -> set[tuple[str, str]]:
                 passing[(module, function.name)] = at
     found: set[tuple[str, str]] = set()
     for module, tree in trees.items():
-        names, modules = _imported(ast.walk(tree))
+        names, modules = _imported(ast.walk(tree), package)
         for call in ast.walk(tree):
             if not isinstance(call, ast.Call):
                 continue
@@ -607,11 +621,18 @@ def _help_names(trees: dict[str, ast.Module]) -> set[tuple[str, str]]:
     return found
 
 
-def _command_holders(module: str, tree: ast.Module, helps: set[tuple[str, str]]) -> Any:
+def _command_holders(
+    module: str,
+    tree: ast.Module,
+    helps: set[tuple[str, str]],
+    commands: Collection[str] = cli.COMMANDS,
+    reads_command: bool = True,
+) -> Any:
     """Each top-level function of the module that holds the words of a command, and
     `<module>` for the text outside them, with whether it holds more than a list of
-    words: a text in which `loom <command>` starts, or a read of `args.command`.
-    Docstrings and a parser's help are not read."""
+    words: a text in which `loom <command>` starts for a command of `commands`, or,
+    with `reads_command`, a read of `args.command`. Docstrings and a parser's help are
+    not read."""
     for top in tree.body[1:] if ast.get_docstring(tree) else tree.body:
         targets = getattr(top, "targets", [getattr(top, "target", None)])
         if any((module, getattr(target, "id", "")) in helps for target in targets):
@@ -634,15 +655,77 @@ def _command_holders(module: str, tree: ast.Module, helps: set[tuple[str, str]])
                 continue
             if isinstance(node, ast.JoinedStr):
                 parts = [p.value if isinstance(p, ast.Constant) else "\0" for p in node.values]
-                text |= _names_command("".join(str(part) for part in parts))
+                text |= _names_command("".join(str(part) for part in parts), commands)
             elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-                text |= _names_command(node.value)
+                text |= _names_command(node.value, commands)
             elif isinstance(node, (ast.List, ast.Tuple)):
                 words |= any(getattr(item, "value", None) == "loom" for item in node.elts)
-            elif isinstance(node, ast.Attribute) and node.attr == "command":
+            elif reads_command and isinstance(node, ast.Attribute) and node.attr == "command":
                 text |= getattr(node.value, "id", "") == "args"
         if text or words:
             yield (top.name if isinstance(top, _Function) else "<module>"), text
+
+
+def _shlex_joins(trees: dict[str, ast.Module], printer: str) -> list[str]:
+    """Where a module other than `printer` names `shlex.join`, as `module:line`."""
+    return sorted(
+        f"{module}:{node.lineno}"
+        for module, tree in trees.items()
+        if module != printer
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and node.attr == "join"
+        if getattr(node.value, "id", "") == "shlex"
+    )
+
+
+def _unprinted(
+    trees: dict[str, ast.Module],
+    printer: str,
+    printers: set[tuple[str, str]],
+    *,
+    package: str = "loom",
+    commands: Collection[str] = cli.COMMANDS,
+    reads_command: bool = True,
+    own: bool = False,
+    words: Collection[str] = ("session_words",),
+) -> tuple[set[str], set[str]]:
+    """The functions of `trees`, the modules of `package`, that hold the words of a
+    command of `commands` and call none of `printers`, and the functions that take the
+    session words from a function of `printer` named in `words`, themselves or from a
+    function of their module, and call `" ".join`. Each as `module.name`. The module
+    `printer` is read only with `own`: a printer that holds a command's words of its own."""
+    functions = {
+        (module, node.name)
+        for module, tree in trees.items()
+        for node in tree.body
+        if isinstance(node, _Function)
+    }
+    helps = _help_names(trees, package)
+    bare: set[str] = set()
+    spaced: set[str] = set()
+    for module, tree in trees.items():
+        if module == printer and not own:
+            continue
+        held = {node.name: node for node in tree.body if isinstance(node, _Function)}
+        edges = {
+            name: _references(module, node, tree, functions, package) for name, node in held.items()
+        }
+        taking = {
+            name for name, named in edges.items() if any((printer, word) in named for word in words)
+        }
+        takers = {(module, name) for name in taking}
+        taking |= {name for name, named in edges.items() if named & takers}
+        spaced |= {
+            f"{module}.{name}"
+            for name in taking
+            if any(_joins_with_a_space(node) for node in ast.walk(held[name]))
+        }
+        printing = {name for name, named in edges.items() if named & printers}
+        for name, text in _command_holders(module, tree, helps, commands, reads_command):
+            called = any((module, name) in edges[caller] for caller in printing)
+            if name not in printing and (text or not called):
+                bare.add(f"{module}.{name}")
+    return bare, spaced
 
 
 def test_every_printed_command_goes_through_the_one_printer() -> None:
@@ -650,51 +733,56 @@ def test_every_printed_command_goes_through_the_one_printer() -> None:
     them without the `--org`, `--server` and `--profile` its run was given: the command,
     run as printed, acts on the default session's server and org.
 
-    Two rules. No module but `cli_output` calls `shlex.join`. A function that holds a
+    Two rules. The printer alone joins the words of a command: no module but
+    `cli_output` calls `shlex.join`, and no function that takes the session words
+    (`cli_output.session_words`), itself or from a function of its module, calls
+    `" ".join`, which quotes no word. A function that holds a
     text in which `loom <command>` starts, the word `loom` in a list, or a read of
-    `args.command`, calls `cli_output.session_words`, `session_tail`, `printed_command`
-    or `shell_command`, or `_NO_SESSION` says why not. A function that holds a list of
-    words and nothing else also passes when a function of its module that calls the
-    printer names it: a list is no line yet, and its caller prints it. Fails too when the
-    table names a function that is gone or that the rule does not name.
+    `args.command`, calls `cli_output.session_words`, `session_tail`, `printed_command`,
+    `shell_command` or `typed_command`, or `_NO_SESSION` says why not. A function that
+    holds a list of words and nothing else also passes when a function of its module
+    that calls the printer names it: a list is no line yet, and its caller prints it.
+    Fails too when the table names a function that is gone or that the rule does not
+    name.
 
     Limits. A sentence that names a command cannot be told from a command to run: a new
     sentence costs one line of the table. A line built on a `program` or `command`
     parameter is not seen; the cases of each family hold those. The unit is the
-    function: a second command in a function that calls the printer passes."""
+    function: a second command in a function that calls the printer passes. Which
+    options a line carries is not seen: the cases of each family hold `--org` out of a
+    line that names `loom login` or a form of `loom call` that sends none. A command
+    joined in an f-string is not seen: a text with a space between two values is every
+    message; the cases of each family split a printed line as a shell does."""
     trees = {
         path.stem: ast.parse(path.read_text(encoding="utf-8"))
         for path in sorted(Path(loom.__file__).parent.glob("cli*.py"))
     }
-    joins = sorted(
-        f"{module}:{node.lineno}"
-        for module, tree in trees.items()
-        if module != "cli_output"
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Attribute) and node.attr == "join"
-        if getattr(node.value, "id", "") == "shlex"
-    )
-    assert joins == [], "print the command through cli_output"
-    functions = {
-        (module, node.name)
-        for module, tree in trees.items()
-        for node in tree.body
-        if isinstance(node, _Function)
-    }
-    helps = _help_names(trees)
-    bare: set[str] = set()
-    for module, tree in trees.items():
-        if module == "cli_output":
-            continue
-        held = {node.name: node for node in tree.body if isinstance(node, _Function)}
-        edges = {name: _references(module, node, tree, functions) for name, node in held.items()}
-        printing = {name for name, named in edges.items() if named & _PRINTERS}
-        for name, text in _command_holders(module, tree, helps):
-            called = any((module, name) in edges[caller] for caller in printing)
-            if name not in printing and (text or not called):
-                bare.add(f"{module}.{name}")
+    assert _shlex_joins(trees, "cli_output") == [], "print the command through cli_output"
+    bare, spaced = _unprinted(trees, "cli_output", _PRINTERS)
+    assert sorted(spaced) == [], "join the words with cli_output.printed_command"
     assert sorted(bare - set(_NO_SESSION)) == [], "print the command through cli_output"
     assert sorted(set(_NO_SESSION) - bare) == [], "gone, or it calls the printer: remove it"
+
+
+# A text that tells the person to run a command: `run loom <word>`, bare or after a
+# backtick. Case-sensitive: a docstring that begins `Run` tells nobody what to type.
+_RUN_COMMAND = re.compile(r"\brun `?loom [a-z]")
+
+
+def test_no_text_that_says_to_run_a_command_holds_the_command() -> None:
+    """Fails when a string constant of the SDK's CLI says `run loom <command>`: a line
+    that tells a person what to run takes the command from the printer as a field, with
+    the `--org`, `--server` and `--profile` of its run. The rule above reads function by
+    function and lists a module's own texts as sentences, so it cannot see a text kept at
+    module level. A text split over source lines is one constant."""
+    held = sorted(
+        f"{path.name}:{node.lineno}"
+        for path in sorted(Path(loom.__file__).parent.glob("cli*.py"))
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        if _RUN_COMMAND.search(node.value)
+    )
+    assert held == [], "take the command from cli_output.shell_command, as a field"
 
 
 def _printed() -> str:

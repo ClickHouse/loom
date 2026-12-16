@@ -137,6 +137,7 @@ class WriteContext:
             fm_links=plan.fm_links if plan is not None else None,
             previous_fm_links=plan.previous_fm_links if plan is not None else None,
             older_record=plan is not None and plan.older_record,
+            drops_decisions=plan is not None and plan.drops_decisions,
         )
 
     @classmethod
@@ -316,11 +317,11 @@ async def _write_effects(
 
 
 def _merged(anchor: AnchorOutcome, link: LinkOutcome | None) -> AnchorOutcome:
-    """The anchoring outcome with the source mark and the links as the link plan left
-    them."""
+    """The anchoring outcome with the source and decision marks and the links as the link
+    plan left them."""
     if link is None:
         return anchor
-    code = [r for r in anchor.marks_open if r.cause != "source"]
+    code = [r for r in anchor.marks_open if r.cause == "code"]
     return replace(
         anchor,
         marks_cleared=anchor.marks_cleared + link.marks_cleared,

@@ -3,8 +3,9 @@
 // SessionStart writes one record per session (lib/durable-state.mjs): its
 // lineage (the session it continues), its off-the-record spans
 // `[start_ms, end_ms | null)`, the time before which its history was copied
-// from another session (`inherited_before_ms`: never sent) and the prompt a
-// `loom: no-recall` covers. The switch writers (lib/session-switches.mjs)
+// from another session (`inherited_before_ms`: never sent), the prompt a
+// `loom: no-recall` covers and the workstream the session is bound to
+// (`work`). The switch writers (lib/session-switches.mjs) and `setSessionWork`
 // change it. Every other hook only reads it, through `sessionView`.
 //
 // A session whose record cannot be read is off. One whose off switch could
@@ -19,7 +20,14 @@
 import fs from "node:fs";
 import os from "node:os";
 
-import { MAX_SPANS, durablePath, durableRootState, readDurable, writeDurable } from "./durable-state.mjs";
+import {
+  MAX_SPANS,
+  durablePath,
+  durableRootState,
+  readDurable,
+  updateDurable,
+  writeDurable,
+} from "./durable-state.mjs";
 import { readPrivateFile, tmpStatePath } from "./tmp-state.mjs";
 
 // How far a fork's parent is looked for: a first prompt with pasted images
@@ -52,7 +60,70 @@ export function newRecord(payload, now, client) {
     no_recall: { turn: "", at_ms: 0 },
     carried: "",
     closes: [],
+    work: null,
   };
+}
+
+/** A workstream name: what `normalizeWorkName` keeps. */
+export const WORK_NAME_RE = /^[a-z0-9](?:[a-z0-9._-]{0,58}[a-z0-9])?$/;
+
+/** `raw` as a workstream name: trailing `.,;:!?` stripped, then lowercased.
+ *  Null unless it matches WORK_NAME_RE, and for `new` and `close`, which are
+ *  `loom: work` forms. */
+export function normalizeWorkName(raw) {
+  const name = String(raw ?? "")
+    .replace(/[.,;:!?]+$/, "")
+    .toLowerCase();
+  return WORK_NAME_RE.test(name) && name !== "new" && name !== "close" ? name : null;
+}
+
+/** `value` as a WorkBinding `{name, org, namespace, at_ms}`, or null for
+ *  anything malformed; never throws. */
+export function workOf(value) {
+  if (!value || typeof value !== "object") return null;
+  const { name, org, namespace, at_ms } = value;
+  const ok =
+    typeof name === "string" &&
+    normalizeWorkName(name) === name &&
+    typeof org === "string" &&
+    org !== "" &&
+    typeof namespace === "string" &&
+    namespace !== "" &&
+    Number.isSafeInteger(at_ms);
+  return ok ? { name, org, namespace, at_ms } : null;
+}
+
+/** The name of `view`'s workstream when its binding is for `scope`'s org and
+ *  namespace, else "": a binding made under another token's scope is none. */
+export function boundWorkName(view, scope) {
+  const work = view?.work;
+  return work && work.org === scope.org && work.namespace === scope.namespace ? work.name : "";
+}
+
+const sameWork = (a, b) =>
+  a === b ||
+  Boolean(a && b && a.name === b.name && a.org === b.org && a.namespace === b.namespace && a.at_ms === b.at_ms);
+
+/** Write `work` (a WorkBinding, or null for none) to `payload`'s session
+ *  record, every other field kept. `updateDurable` takes no lock, so a writer
+ *  that read the record before this write (a Stop noting line spans, an off
+ *  or on switch) drops the binding with its own: the record is read back, and
+ *  written once more when it does not hold `work`. True when a read-back
+ *  holds it; never throws. `update` is a test seam. */
+export function setSessionWork(
+  payload,
+  work,
+  { client = "", now = Date.now(), env = process.env, update = updateDurable } = {},
+) {
+  const sid = String(payload?.session_id ?? "");
+  if (!sid) return false;
+  const file = durablePath("sessions", sid, { env });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    update(file, (rec) => ({ ...(rec ?? newRecord(payload, now, client)), work }));
+    const got = readDurable(file);
+    if (got.state === "ok" && sameWork(workOf(got.value.work), work)) return true;
+  }
+  return false;
 }
 
 /** `spans` sorted by start, at most MAX_SPANS: the two oldest merge, so the
@@ -101,10 +172,11 @@ function offholdSpans(file) {
 /**
  * What every hook reads of a session; never throws:
  * {session, lineage, off, everOff, spans, inheritedBeforeMs, noRecall,
- *  unreadable, durableFail, carried, closes}. An unreadable record reads
+ *  unreadable, durableFail, carried, closes, work}. An unreadable record reads
  * off; an offhold file reads off (`durableFail`) with its spans merged in,
  * whatever the record says, and one torn or emptied holds the whole session off.
- * `noRecall` is null when no `loom: no-recall` is pending.
+ * `noRecall` is null when no `loom: no-recall` is pending; `work`, a
+ * WorkBinding, is null when no workstream is bound or the record's is malformed.
  */
 export function sessionView(sessionId, { env = process.env, tmp = os.tmpdir() } = {}) {
   const session = String(sessionId ?? "");
@@ -123,6 +195,7 @@ export function sessionView(sessionId, { env = process.env, tmp = os.tmpdir() } 
     durableFail: false,
     carried: rec?.carried ?? "",
     closes: rec?.closes ?? [],
+    work: workOf(rec?.work),
   };
   if (!session) return view;
   const hold = offholdPath(session, { tmp });
@@ -213,8 +286,8 @@ export function writeOffhold(payload, now, spans = [[now, null]]) {
  *   1. a readable record stands;
  *   2. an unreadable one (or root) is off and never written;
  *   3. a fork of a session with a readable record takes its lineage, its
- *      spans (open ends clipped to now) and its copied-history bound, and is
- *      off from now when that session is;
+ *      spans (open ends clipped to now), its copied-history bound and its
+ *      workstream, and is off from now when that session is;
  *   4. a fork of an unknown session never sends its copied history, and is
  *      off from now when that session reads off; a transcript whose read
  *      fails, or that fills what `forkParent` reads before a row names
@@ -267,6 +340,7 @@ function startRecord(payload, { now, priorHost, client, env }) {
       spans,
       lineage: readable ? pv.lineage : own,
       inherited_before_ms: readable ? pv.inheritedBeforeMs : now,
+      work: readable ? pv.work : null,
     };
   }
   const prior = String(priorHost || "").toLowerCase();

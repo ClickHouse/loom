@@ -7,11 +7,13 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
+from itertools import groupby, islice
+from operator import itemgetter
 from typing import Any
 from uuid import UUID
 
 from server.core import pg, usage_counters
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.retention_stamps import STAMP_COLUMNS
@@ -22,15 +24,22 @@ from server.identity.domain.read_scope import (
     scope_and,
     scope_where,
 )
-from server.memory.domain import fact_scope, memory_stage
+from server.memory.domain import fact_scope, memory_stage, record_kinds
 from server.memory.domain.capture_review import SIBLING_SUFFIX
 from server.memory.domain.delete_marks import DELETE_VERSION_TRACE, TRACE_BODY_SQL
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
-from server.memory.domain.temporal_sql import LIVE_STATUSES, served_status_sql, served_statuses
+from server.memory.domain.temporal_sql import (
+    LIVE_STATUSES,
+    SERVED_STATUSES,
+    VALUE_STATUSES,
+    served_status_sql,
+    served_statuses,
+)
 from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL
+from server.memory.domain.upstream import claim_text
 from server.memory.store import pg_memory
 from server.memory.store.instructions import REF_STATE_IDS_SQL
 from server.memory.store.relocate import fetch_located
@@ -48,6 +57,7 @@ from server.memory.store.sql import (
     _IDENTITY_KEY_TUPLE,
     _MEMORY_FINAL_PROJECTION,
     _SEQUENTIAL,
+    PINNED_KEYS_CAP,
     SERVED_VALUE,
     _is_full_row,
     read_your_writes_enabled,
@@ -721,6 +731,23 @@ async def evidence_turn_rows(
     )
 
 
+async def _head_columns(keys: Sequence[IdentityKey], columns: str) -> list[dict[str, Any]]:
+    """`columns` of each key's head in ClickHouse, the identity tuple first."""
+    return await query_all_sliced(
+        _default_client(),
+        f"""
+        SELECT org, namespace, agent, user_id, session_id, memory_key,
+               {columns}
+        FROM loom.memory FINAL
+        PREWHERE (org, namespace, agent, user_id, session_id, memory_key)
+                 IN {{keys:{_IDENTITY_KEY_TUPLE}}}
+        {_SEQUENTIAL if read_your_writes_enabled() else ""}
+        """,
+        {"keys": sorted(set(keys))},
+        "keys",
+    )
+
+
 async def guidance_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
     """Current guidance metadata and procedure lifecycle fields."""
     from server.memory.store.sql import PROCEDURE_GUIDANCE_FIELDS
@@ -730,20 +757,26 @@ async def guidance_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[
     if pg.enabled():
         return await pg_memory.guidance_heads(keys, _GUIDANCE_COLUMNS)
     columns = ", ".join(_GUIDANCE_COLUMNS)
-    rows = await query_all_sliced(
-        _default_client(),
-        f"""
-        SELECT org, namespace, agent, user_id, session_id, memory_key,
-               {columns}, {PROCEDURE_GUIDANCE_FIELDS}
-        FROM loom.memory FINAL
-        PREWHERE (org, namespace, agent, user_id, session_id, memory_key)
-                 IN {{keys:{_IDENTITY_KEY_TUPLE}}}
-        {_SEQUENTIAL if read_your_writes_enabled() else ""}
-        """,
-        {"keys": sorted(set(keys))},
-        "keys",
-    )
+    rows = await _head_columns(keys, f"{columns}, {PROCEDURE_GUIDANCE_FIELDS}")
     return {identity_key(r): r for r in rows}
+
+
+# What a row is dated by: when it happened, as its writer stated it, else its write time.
+_DATE_COLUMNS = ("valid_at", "created_at")
+
+
+async def row_dates(
+    keys: Sequence[IdentityKey],
+) -> dict[IdentityKey, tuple[datetime | None, datetime | None]]:
+    """Each head's (valid_at, created_at) by identity key, read as `guidance_heads` reads
+    the head; a key with no row is absent."""
+    if not keys:
+        return {}
+    if pg.enabled():
+        heads = await pg_memory.guidance_heads(keys, _DATE_COLUMNS)
+        return {k: (h.get("valid_at"), h.get("created_at")) for k, h in heads.items()}
+    rows = await _head_columns(keys, ", ".join(_DATE_COLUMNS))
+    return {identity_key(r): (r["valid_at"], r["created_at"]) for r in rows}
 
 
 async def clickhouse_head_versions(
@@ -954,6 +987,108 @@ async def fact_ids_by_keys(
         },
     )
     return {str(r["memory_key"]): [str(i) for i in r["ids"]] for r in rows}
+
+
+# Live rows a key at most: one per identity that holds it.
+KIND_HEADS_PER_KEY = 100  # not a setting: the scale bound of one key's identities
+# The decoded value's characters a kind head carries, and the stored characters read for
+# them: a JSON-encoded value spends escapes on its text.
+KIND_HEAD_TEXT_CHARS = 400
+_KIND_HEADS_SQL = """
+SELECT agent, user_id, session_id, memory_key, toString(memory_id) AS memory_id,
+       memory_type, tags, actor, created_at, version, toString(sensitivity) AS sensitivity,
+       substringUTF8(value, 1, {chars:UInt32}) AS head_value
+FROM loom.memory FINAL
+WHERE org = {org:String} AND namespace = {ns:String}
+  AND memory_key IN {keys:Array(String)}
+  AND tombstoned_at IS NULL
+  AND status IN {statuses:Array(String)}/*current*//*scope*/
+ORDER BY memory_key, agent, user_id, session_id
+LIMIT {per:UInt32} BY memory_key
+LIMIT {lim:UInt32}"""
+# A served row has neither expired (a demoted one still serves) nor passed its validity.
+_CURRENT_SQL = """
+  AND (expires_at IS NULL OR expires_at > now() OR on_expire = 'demote')
+  AND (valid_to IS NULL OR valid_to > now())"""
+
+
+def _current(r: dict[str, Any], now: datetime) -> bool:
+    """The Python twin of `_CURRENT_SQL`, over a Postgres head; `now` is naive UTC."""
+    end, until = r.get("expires_at"), r.get("valid_to")
+    return (end is None or end > now or r.get("on_expire") == "demote") and (
+        until is None or until > now
+    )
+
+
+def _kind_head(namespace: str, r: dict[str, Any]) -> record_kinds.KindHead:
+    return record_kinds.KindHead(
+        namespace=namespace,
+        agent=str(r["agent"]),
+        user_id=str(r["user_id"]),
+        session_id=str(r["session_id"]),
+        memory_key=str(r["memory_key"]),
+        memory_id=str(r["memory_id"]),
+        memory_type=str(r["memory_type"]),
+        tags=tuple(r["tags"]),
+        actor=str(r["actor"] or ""),
+        created_at=as_aware_utc(r["created_at"]),
+        version=int(r["version"]),
+        sensitivity=str(r["sensitivity"] or ""),
+        # A value cut mid-escape is no JSON: claim_text keeps its raw text.
+        text=claim_text(str(r["head_value"]))[:KIND_HEAD_TEXT_CHARS],
+    )
+
+
+async def kind_heads(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    scope: ReadFilters,
+    held: bool = False,
+    ch: _CHClient | None = None,
+) -> list[record_kinds.KindHead]:
+    """The live, served rows at `keys` inside `scope`, of every identity, with their type,
+    tags, writer, creation time and the first 400 characters of their value. With `held`,
+    every row there that holds its value instead (`VALUE_STATUSES`: a duplicate or a
+    proposal too), expired or past its validity or not, as a worklist ranking lists them.
+    Under the Postgres authority, the heads it holds (`pg_memory.live_key_heads`), filtered
+    the same way. A caller that writes after reading wraps it in `sequential_reads()`."""
+    wanted = sorted({k for k in keys if k})
+    if not wanted:
+        return []
+    statuses = VALUE_STATUSES if held else SERVED_STATUSES
+    chars = KIND_HEAD_TEXT_CHARS * 3
+    if pg.enabled():
+        now = naive_utc_now()
+        kept = sorted(
+            (
+                {**r, "head_value": str(r["value"])[:chars]}
+                for r in await pg_memory.live_key_heads(org, namespace, wanted, scope=scope)
+                if r.get("status") in statuses and (held or _current(r, now))
+            ),
+            key=itemgetter("memory_key", "agent", "user_id", "session_id"),
+        )
+        rows = [
+            r
+            for _, at_key in groupby(kept, key=itemgetter("memory_key"))
+            for r in islice(at_key, KIND_HEADS_PER_KEY)
+        ]
+    else:
+        params: dict[str, Any] = {
+            "org": org,
+            "ns": namespace,
+            "keys": wanted,
+            "statuses": sorted(statuses),
+            "chars": chars,
+            "per": KIND_HEADS_PER_KEY,
+            "lim": KIND_HEADS_PER_KEY * len(wanted),
+        }
+        sql = _KIND_HEADS_SQL.replace("/*current*/", "" if held else _CURRENT_SQL).replace(
+            "/*scope*/", scope_and(scope, params)
+        )
+        rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")
+    return [_kind_head(namespace, r) for r in rows]
 
 
 async def rows_at_keys(
@@ -1459,8 +1594,9 @@ async def find_related_by_entities(
     Returns:
       - source_entities: the entity list on the source row (may be []
         if the extractor hasn't processed it or is disabled).
-      - related_rows: list of {memory_key, memory_type, content_excerpt,
-        overlap_count, shared_entities} for matches. Self is excluded.
+      - related_rows: list of {memory_id, memory_key, memory_type, version, agent,
+        user_id, session_id, content_excerpt, overlap_count, shared_entities} for
+        matches. Self is excluded.
 
     If source_entities is empty, related_rows is also empty (no query).
     Both statements stay inside `scope`. The scan and the excerpt fetch are not one
@@ -1524,6 +1660,9 @@ async def find_related_by_entities(
             memory_key,
             memory_type,
             version,
+            agent,
+            user_id,
+            session_id,
             arrayIntersect(entities, {{ents:Array(String)}}) AS shared_entities,
             arrayCount(g -> hasAny(entities, g), {{groups:Array(Array(String))}}) AS overlap_count
         FROM loom.memory FINAL
@@ -1635,6 +1774,16 @@ def _identity_where(identity: Identity, where: list[str], params: dict[str, Any]
         params["sid"] = identity.session_id
 
 
+# The keys of the namespace with a pinned version, found without FINAL (whose exact mode
+# widens the pinned index to every key range a kept granule overlaps). A key whose newest
+# version is pinned has one, so FINAL over these keys keeps the same rows.
+_KEYS_WITH_A_PINNED_VERSION = """(agent, user_id, session_id, memory_key) IN (
+    SELECT agent, user_id, session_id, memory_key
+    FROM loom.memory
+    WHERE org = {org:String} AND namespace = {ns:String} AND pinned = 1
+)"""
+
+
 def _content_where(
     where: list[str],
     params: dict[str, Any],
@@ -1649,12 +1798,15 @@ def _content_where(
     contains: str | None,
 ) -> None:
     """The content filters `list_by_namespace` and `count_by_namespace` share, added to
-    `where` and `params`, so a page and its count match the same rows."""
+    `where` and `params`, so a page and its count match the same rows. `pinned_only` reads
+    the statement's `org` and `ns` parameters, and its statement ends with
+    `PINNED_KEYS_CAP`."""
     if memory_type is not None:
         where.append("memory_type = {mt:String}")
         params["mt"] = memory_type
     if pinned_only:
         where.append("pinned = 1")
+        where.append(_KEYS_WITH_A_PINNED_VERSION)
     if conflicted_only:
         where.append("status = 'conflicted'")
     if undecided_only:
@@ -1806,6 +1958,7 @@ async def list_by_namespace(
         where.append("memory_type NOT IN {xmt:Array(String)}")
         params["xmt"] = list(exclude_memory_types)
 
+    tail = PINNED_KEYS_CAP if pinned_only else ""
     order_clause = _LIST_ORDER.get(order_by)
     if order_clause is None:
         raise ValueError(
@@ -1820,7 +1973,7 @@ async def list_by_namespace(
     if preview:
         # Locate, then read — see _locate_then_preview.
         return await _locate_then_preview(
-            ch, identity, where=where, order_clause=order_clause, params=params
+            ch, identity, where=where, order_clause=order_clause, params=params, tail=tail
         )
     rows = await ch.query_all(
         f"""
@@ -1837,6 +1990,7 @@ async def list_by_namespace(
         WHERE {" AND ".join(where)}
         {order_clause}
         LIMIT {{limit:UInt32}} OFFSET {{offset:UInt32}}
+        {tail}
         """,
         params=params,
     )
@@ -1850,6 +2004,7 @@ async def _locate_then_preview(
     where: list[str],
     order_clause: str,
     params: dict[str, Any],
+    tail: str,
 ) -> list[MemoryRow]:
     """The preview page in two statements. The page's ORDER BY is not the
     sort key, so under FINAL one statement sees every version of every key
@@ -1877,6 +2032,7 @@ async def _locate_then_preview(
         WHERE {" AND ".join(where)}
         {order_clause}
         LIMIT {{limit:UInt32}} OFFSET {{offset:UInt32}}
+        {tail}
         """,
         params=params,
     )
@@ -2137,8 +2293,9 @@ async def count_by_namespace(
     if created_since is not None:
         where.append("created_at >= {since:DateTime}")
         params["since"] = created_since
+    tail = PINNED_KEYS_CAP if pinned_only else ""
     row = await ch.query_one(
-        f"SELECT count() AS n FROM loom.memory FINAL WHERE {' AND '.join(where)}",
+        f"SELECT count() AS n FROM loom.memory FINAL WHERE {' AND '.join(where)} {tail}",
         params=params,
     )
     return int(row["n"]) if row else 0

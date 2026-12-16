@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
+import httpx
 import pytest
 from loom import _checkout, cli
 from loom._checkout import CheckoutCopies, cited_name
@@ -24,9 +25,20 @@ from loom._section_split import body_sha256
 from loom.cli_docs import CLI_TEXT
 from loom.cli_docs_marks import gone_names, section_ordinal
 
+from server.code.app.repos import repo_slug
 from tests.unit.cli_commands import parsed, session_of
 from tests.unit.cli_notes import NOTED, NOTES
-from tests.unit.docs_cli import BASE_URL, ScriptedServer, Wire, checkout, docs, token, wiring
+from tests.unit.docs_cli import (
+    BASE_URL,
+    NoRepository,
+    ScriptedServer,
+    Wire,
+    checkout,
+    docs,
+    holds_user_info,
+    token,
+    wiring,
+)
 
 COMMIT = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"
 NOTE = '"<why it still holds>"'
@@ -367,6 +379,113 @@ def _cleared(section: str) -> dict[str, Any]:
     return {"outcome": "updated", "marks_cleared": [ref], "confirm_results": [result]}
 
 
+DECISION = "decision:3f9a0c2e7b1d4a55"
+
+
+def decision_mark(*parts: dict[str, Any]) -> dict[str, Any]:
+    """A document's decision mark as a server serving decision text lists it: document
+    level, no commit, one part per changed decision."""
+    return {
+        "mark_id": "d1",
+        "cause": "decision",
+        "section": "",
+        "section_path": [],
+        "state": "deleted",
+        "change_readable": all(p["decision"]["readable"] for p in parts),
+        "latest_commit": "",
+        "latest_commit_author": "",
+        "changed_at": "2026-12-14T09:00:00Z",
+        "parts": list(parts),
+        "note": "Decision superseded: this document rests on a decision that was superseded",
+        "trust": "possibly_stale",
+        "cannot_check_note": "",
+    }
+
+
+def decision_part(namespace: str, key: str, version_now: int) -> dict[str, Any]:
+    decision = {"readable": True, "namespace": namespace, "key": key, "version_now": version_now}
+    return {
+        "key": f"{namespace}/{key}",
+        "kind": "decision",
+        "state": "deleted",
+        "closed": None,
+        "change_readable": True,
+        "decision": decision,
+    }
+
+
+def test_confirm_line_for_a_decision_mark_runs_as_printed(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the printed line is not a command as the code and source lines are (a
+    prefix or a note placeholder of its own), or when run as printed it does not send the
+    part's decision at the version listed."""
+    rows = [doc("specs/upload.md", decision_mark(decision_part("code-shop", DECISION, 4)))]
+    wired(ScriptedServer(knowledge_list=[page(*rows)]))
+    assert cli.main(["docs", "stale", "--namespace", "team-arch", "--cause", "decision"]) == 0
+    out = capsys.readouterr().out
+    (printed,) = [ln.strip() for ln in out.splitlines() if "loom docs confirm" in ln]
+    assert printed == (
+        "loom docs confirm knowledge:team/specs/upload.md --document --seen-decision "
+        f"code-shop/{DECISION}@4 --note {NOTE}"
+    )
+    words = _shell_words(printed)
+    server = wired(
+        ScriptedServer(
+            knowledge_get=[{"found": True, "revision": 2, "text_owner": {"kind": "loom"}}],
+            knowledge_update_metadata=[_cleared("")],
+        )
+    )
+    assert docs(capsys, "confirm", *words[3:])[0] == 0
+    (body,) = server.sent("knowledge.update_metadata")
+    seen = {"namespace": "code-shop", "key": DECISION, "version": 4}
+    assert body["confirm"] == [{"section": "", "seen_decision": seen}]
+
+
+def test_stale_cause_decision_prints_the_namespace_hint(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A decision mark lists under the namespace of the document resting on the decision:
+    a checkout's repository listing none says where to look."""
+    checkout(tmp_path / "shop", "git@github.com:acme/shop.git", {"a": "1"})
+    monkeypatch.chdir(tmp_path / "shop")
+    shop = trunk_row() | {
+        "namespace": "shop",
+        "primary_namespace": "shop",
+        "repo": "acme/shop",
+        "repo_key": "github.com/acme/shop",
+    }
+    server = wired(ScriptedServer(code_repos=[{"repos": [shop]}], knowledge_list=[page()]))
+    assert docs(capsys, "stale", "--cause", "decision") == (
+        0,
+        "No decision marks on acme/shop's documents; for documents in another namespace: loom "
+        "docs stale --namespace <namespace> --cause decision.\n",
+        "",
+    )
+    assert server.sent("knowledge.list")[0]["cause"] == "decision"
+    wired(ScriptedServer(knowledge_list=[page()]))
+    assert docs(capsys, "stale", "--namespace", "team", "--cause", "decision") == (0, "", "")
+
+
+def test_stale_cause_lists_only_the_marks_of_that_cause(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The server lists a document for one open mark of the cause, with all its marks.
+    Fails when a mark of another cause is printed, counted, or kept under --json."""
+    held = decision_mark(decision_part("code-shop", DECISION, 4))
+
+    def listed() -> list[dict[str, Any]]:
+        return [doc("specs/upload.md", mark(), held)]
+
+    wired(ScriptedServer(knowledge_list=[page(*listed())]))
+    code, out, _ = docs(capsys, "stale", "--namespace", "team", "--cause", "decision")
+    assert code == 0 and "1 possibly stale sections" in out
+    assert "--seen-decision" in out and "Token validation" not in out
+    wired(ScriptedServer(knowledge_list=[page(*listed())]))
+    code, out, _ = docs(capsys, "stale", "--namespace", "team", "--cause", "decision", "--json")
+    assert [r["marks"] for r in json.loads(out)["rows"]] == [[held]]
+
+
 def test_viewer_gets_needs_writer_line(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -556,6 +675,96 @@ def test_default_repo_is_the_checkouts_origin(
     assert "repo" not in server.sent("knowledge.list")[0]
 
 
+def test_the_checkouts_repository_is_asked_for_without_its_origins_user_info(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the `repo` sent to `code.repos` holds the user info of the origin's
+    URL, or when the repository that URL names is not the one listed."""
+    origin = "https://ci:made-up@github.com/acme/widgets.git"
+    checkout(tmp_path / "widgets", origin, {"a": "1"})
+    monkeypatch.chdir(tmp_path / "widgets")
+    server = wired(
+        ScriptedServer(code_repos=[{"repos": [trunk_row("viewer")]}], knowledge_list=[page()])
+    )
+    code, out, err = docs(capsys, "stale")
+    assert code == 0
+    assert [b["repo"] for b in server.sent("code.repos")] == ["https://github.com/acme/widgets.git"]
+    assert [b["repo"] for b in server.sent("knowledge.list")] == ["widgets"]
+    assert not holds_user_info(server, out, err)
+
+
+class ByOwnerName(NoRepository):
+    """A server that indexes one repository, whose remote has a path of one part and so
+    no repository id: `code.repos` lists its trunk row for a `repo` the server reduces to
+    the repository's owner/name, `git.example/api`, and for no other. Any other op answers
+    as `NoRepository` does."""
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        named = repo_slug(body.get("repo") or "") == "git.example/api"
+        if request.url.path != "/v1/code.repos" or not named:
+            return super().__call__(request)
+        self.bodies.setdefault("code.repos", []).append(body)
+        row = {
+            **trunk_row("viewer"),
+            "namespace": "api",
+            "primary_namespace": "api",
+            "repo": "git.example/api",
+            "repo_key": "git.example/api",
+            "documents": {"enabled": True, "paths": ["**/*.md"], "repo_id": ""},
+        }
+        return httpx.Response(200, json={"repos": [row]})
+
+
+def test_an_origin_with_a_login_lists_what_the_same_url_without_it_lists(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when `loom docs stale` in a checkout whose origin is an `ssh://` URL with a
+    login and a path of one part sends another request, or ends with another exit code or
+    text, than in a checkout whose origin is that URL without the login."""
+    bare = "ssh://git.example/api.git"
+    runs = []
+    for name, origin in (("login", "ssh://git@git.example/api.git"), ("bare", bare)):
+        checkout(tmp_path / name, origin, {"a": "1"})
+        monkeypatch.chdir(tmp_path / name)
+        server = wired(ByOwnerName())
+        runs.append((docs(capsys, "stale"), server.bodies))
+    assert runs[0] == runs[1]
+    assert [b["repo"] for b in runs[0][1]["code.repos"]] == [bare]
+
+
+def test_a_typed_url_with_a_login_lists_what_the_same_url_without_it_lists(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `loom docs stale --repo` with an `ssh://` URL that has a login and a
+    path of one part sends another request, or ends with another exit code or text, than
+    with that URL without the login."""
+    bare = "ssh://git.example/api.git"
+    runs = []
+    for typed in ("ssh://git@git.example/api.git", bare):
+        server = wired(ByOwnerName())
+        runs.append((docs(capsys, "stale", "--repo", typed), server.bodies))
+    assert runs[0] == runs[1]
+    assert [b["repo"] for b in runs[0][1]["code.repos"]] == [bare]
+
+
+def test_a_typed_repo_is_asked_for_and_named_without_the_user_info_of_its_url(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the `repo` that `stale --repo <url>` sends to `code.repos` or
+    `knowledge.list`, or the note it prints for a repository the server does not know,
+    holds the user info of the URL."""
+    server = wired(NoRepository())
+    named = "https://github.com/acme/widgets.git"
+    typed = "https://ci:made-up@github.com/acme/widgets.git"
+    code, out, err = docs(capsys, "stale", "--repo", typed)
+    assert [b["repo"] for b in server.sent("code.repos")] == [named]
+    assert [b["repo"] for b in server.sent("knowledge.list")] == [named]
+    note = f"{named}: not checked: unknown to this server, or you cannot read it"
+    assert (code, out, err) == (2, note + "\n", "")
+    assert not holds_user_info(server, out, err)
+
+
 def test_server_refusal_exits_2(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
     refused = {"detail": {"code": "AUTH_INSUFFICIENT", "message": "no grant", "reason": "denied"}}
     wired(ScriptedServer(knowledge_list=[(403, refused)]))
@@ -619,6 +828,7 @@ def test_listing_saved_for_row(
             "seen_commit": COMMIT,
             "seen_sources": [],
             "unavailable": False,
+            "seen_decisions": [],
             "changed_at": "2026-12-01T10:00:00Z",
             "draft_ids": [],
         },
@@ -634,6 +844,7 @@ def test_listing_saved_for_row(
             "seen_commit": COMMIT,
             "seen_sources": [],
             "unavailable": False,
+            "seen_decisions": [],
             "changed_at": "2026-12-01T10:00:00Z",
             "draft_ids": [],
         },
@@ -651,6 +862,7 @@ def test_listing_saved_for_row(
                 {"namespace": "kb", "source_uri": "old.md", "revision": 7, "deleted": True}
             ],
             "unavailable": True,
+            "seen_decisions": [],
             "changed_at": "2026-12-01T10:00:00Z",
             "draft_ids": [],
         },

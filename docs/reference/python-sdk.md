@@ -41,9 +41,21 @@ host's, so point `base_url` (or `LOOM_BASE_URL`) at the host it prints.
 Routes outside the operation registry are on `agent.account` (service
 accounts, MCP client setup, the default namespace, the sharing summary) and
 `agent.deployment` (health, workers, model settings, claim release); see
-[use Loom without the dashboard](../guides/without-the-dashboard.md). A blank `LOOM_API_KEY` counts as unset. The key never appears in a
-`repr` or a log line: credential headers are redacted to their scheme and last
-four characters.
+[use Loom without the dashboard](../guides/without-the-dashboard.md). An `api_key` or a `LOOM_API_KEY` that is empty or only whitespace counts as not given, and the next source is read. The key never appears in a
+`repr` or a log line: a credential header (`Authorization`,
+`Proxy-Authorization`, `X-Api-Key`, `Cookie`, `Set-Cookie`) is logged as `…`
+followed by the last four characters of the last word of its value, and by none
+when that word is eight characters or fewer; `Authorization` and
+`Proxy-Authorization` keep their scheme word when it is `Bearer`, `Basic` or
+`Token` in any letter case (`Bearer …1234`), a `Basic` credential shows no
+character, and a value of one word is all secret. A server address in the
+`repr` of a client or of its transport,
+an error message, the lines `loom.login()` prints and the `server` of
+`loom.whoami()` is written without any `user:password@`, query or fragment.
+`loom.login()` takes the server's address alone, an `@` in its path written
+`%40`, and refuses any other before it sends a request: the refusal names the
+address to give where it can tell one, and otherwise says how to write the
+address.
 
 ## Quick example
 
@@ -362,11 +374,21 @@ What an agent framework holds between turns:
   [code pointers for a task prompt](../guides/issue-code-pointers.md).
 - `await bot.code.why(path, start_line, end_line, repo=..., at_commit=...)` asks
   [`code.why`](operations/code.md#codewhy) why those lines exist: the merged pull requests
-  that last changed them, the runs you can read linked to each, and the decisions linked to
-  the file. `end_line` defaults to `start_line` and `limit_prs` to 3; `repo`, `at_commit`
-  and `namespace` are sent only when given, so the server reads the deployment's code
-  namespace by default. Read `verdict` and `causes`
+  that last changed them, the runs linked to each that you read or whose presence you see,
+  and the decisions linked to the file. `end_line` defaults to `start_line` and
+  `limit_prs` to 3; `repo`, `at_commit` and `namespace` are sent only when given, so the
+  server reads the deployment's code namespace by default. Read `verdict` and `causes`
   ([why a line exists](../features/code-index/history-and-prs.md#why-a-line-exists)).
+- `await bot.code.catch_up(prefix=..., since="last", remember=False)` asks
+  [`code.catch_up`](operations/code.md#codecatch_up) what merged in an area since your
+  last catch-up there: the merged pull requests that changed the folder (`prefix`, `/`
+  for the whole repository), the file (`path`) or the files that define a `symbol`, by
+  module, each with the runs linked to it that you read or whose presence you see. Name
+  exactly one scope (`ValueError` otherwise). `since` is `last`, a date, a date and time,
+  an answer's `next_since` or a commit; `remember=True` keeps the newest pull request
+  listed as your position, so pass it only when the person asks to mark the area as
+  read. `repo`, `until` and `namespace` are sent only when given
+  ([catch up on an area](../features/code-index/history-and-prs.md#catch-up-on-an-area)).
 - `bot.run_scope(goal=...)` is an `async with` block that begins a run, stamps
   its `run_id` on the writes inside and labels every call inside with it (the
   `X-Loom-Run-Id` header, not a filter, so a call to an op whose input has no `run_id`
@@ -403,11 +425,39 @@ What an agent framework holds between turns:
   (or `since=`, `until=` for the caller's own labels in a window, `dry_run=True` to only
   count) cancels credit already posted. See [Runs](../features/runs.md) and
   [taking back a run's credit](../features/runs.md#taking-back-a-runs-credit).
+- `await bot.briefs.save(brief_key, sections=..., events=...)` revises a
+  [session brief](../features/conversations-and-sessions.md#session-briefs) and
+  `await bot.briefs.get(brief_key)` reads it, with `rendered` the text to load. `save`
+  sends the `run_id` you pass, else the run of the `run_scope` it is called in; outside
+  a scope it sends none. The done items and dead ends the save adds join that run's
+  change summary, unless `run.complete` sent one
+  ([a summary from a session brief](../features/runs.md#change-summary-and-requirements)).
 - `await bot.run.active(states=["waiting_on_person", "stuck"])` lists the active runs
   of the agent's namespace and of the `namespaces` named, each with its `state`,
   `reason` and checks, the caller's own first; `mine`, `repos`, `actors`, `clients`,
   `task_id` and `closed_within_seconds` narrow it, and each is sent only when set
-  ([active runs](../features/runs.md#active-runs)).
+  ([active runs](../features/runs.md#active-runs)). `my_repos=True` adds the presence of
+  other namespaces' runs in the repositories of the caller's own runs, which `repos`
+  adds for the ones it names ([who sees a run](../features/runs.md#who-sees-a-run)), and
+  `with_intents=True` each run's files and overlaps.
+- `q = await scope.ask(question, options, recommended=...)` asks a person on the scope's
+  run (`question.ask`) and returns a `Question`; `await q.wait(timeout_s=None)` polls,
+  each poll sending the question's `inbox`, until the question is answered, settled by a
+  precedent, dismissed or past its deadline, and `q.label` reads the chosen option's
+  label. `q.refresh()` reads it again and `q.dismiss()` cancels it. Outside a scope,
+  `bot.questions.ask(..., run_id=...)` asks the same way,
+  `bot.questions.wait(question_id, inbox=...)` and `bot.questions.get(...)` read one,
+  and `bot.questions.answer(question_id, choice, text=..., note=...)` answers one as a
+  writer of its namespace.
+  `bot.questions.list(namespaces=[...])` lists the open questions for you or for anyone
+  (`all=True`: every one) as rows of `view_of`, after
+  `bot.questions.open_inboxes(namespaces)` names the inboxes that hold one (one
+  `task.counts` call per 20 namespaces); for other `statuses` it reads `inboxes` when
+  given, else each namespace's default inbox. Its answer names the `inboxes_read`, the
+  `unreadable` ones, and `for_me_applied`, false when a server a release behind listed
+  other people's questions too ([questions](../features/tasks-and-decisions.md#questions)).
+  In a `SyncAgent` scope, `ask` blocks and the caller waits with
+  `sa.questions.wait(q.question_id, inbox=q.inbox)`.
 
 ```python
 async with bot.session("thread-42", user_id="u1") as s:
@@ -529,6 +579,21 @@ whose body has neither, or one the SDK raised itself:
   field, but a write was already made without it;
 - a `base_url` that is not an http(s) URL with a host is refused when the transport is
   built, with an `input` `LoomError`, not retryable;
+- an `api_key` (the argument, `LOOM_API_KEY`, or the first line of `~/.loom/token`) that
+  holds a character outside printable ASCII once it is stripped, such as a line break
+  inside the argument or a tab inside that first line, is refused the same way when the
+  transport is built, and the message holds no part of it. A token of a stored login or
+  of a bot that holds one once it is stripped raises an `AuthInvalid`, not retryable,
+  that names it (`login:<profile>`, `bot:<client id>`) before the request is built, from
+  a call and from `whoami()`. A CI runner's request token
+  (`ACTIONS_ID_TOKEN_REQUEST_TOKEN`) that holds one raises an `AuthInvalid`, not
+  retryable, that names the variable before the runner is asked; a blank one counts as
+  not set. A token is sent with its ends stripped, and no message holds any part of the
+  value. A key's or a token's ends lose what `str.strip` removes, and `~/.loom/token` is
+  read without a byte order mark at its start. The TypeScript client trims with
+  `String.prototype.trim`, whose set differs: U+001C to U+001F and U+0085 at an end are
+  removed here and kept there, and U+FEFF is kept here and removed there, so a key or a
+  token with one of them at an end is sent by one client and refused by the other;
 - an error raised before sending is `dependency` and retryable when a service the SDK
   needed first was down (an identity provider, a secret store; a sign-in answered 429 is
   `capacity`), `auth` when the caller is not signed in, else `input`;

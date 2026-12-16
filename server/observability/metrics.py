@@ -78,6 +78,10 @@ _hidden_reads: Any = None
 _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
 _hidden_recheck: Any = None
+_document_purge: Any = None
+_governance_removed: Any = None
+_governance_deferred: Any = None
+_decision_cascade: Any = None
 _turn_map_writes: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
@@ -90,6 +94,7 @@ _run_active_rows: Any = None
 _run_intent_overlaps: Any = None
 _run_links_resolved: Any = None
 _code_why_verdicts: Any = None
+_question_events: Any = None
 _op_cost: Any = None
 _op_tokens: Any = None
 _llm_fallback: Any = None
@@ -155,7 +160,10 @@ def init_domain_metrics(meter: Any) -> None:
         _init_search_instruments(meter)
         _init_memory_instruments(meter)
         _init_anchor_instruments(meter)
+        _init_governance_instruments(meter)
         _init_hidden_text_instruments(meter)
+        _init_document_purge_instruments(meter)
+        _init_lineage_instruments(meter)
         _init_discussion_instruments(meter)
         _init_procedure_instruments(meter)
         _init_run_instruments(meter)
@@ -383,6 +391,46 @@ def _init_anchor_instruments(meter: Any) -> None:
     )
 
 
+def _init_governance_instruments(meter: Any) -> None:
+    """The instruments of the documents source governance deletes or defers."""
+    global _governance_removed, _governance_deferred
+    _governance_removed = meter.create_counter(
+        name="loom.knowledge.governance.removed",
+        description="Documents source governance deleted for good, by source kind and cause",
+        unit="1",
+    )
+    _governance_deferred = meter.create_counter(
+        name="loom.knowledge.governance.deferred",
+        description="Documents source governance recorded as deferred by a legal hold, by "
+        "source kind and cause",
+        unit="1",
+    )
+
+
+def _init_document_purge_instruments(meter: Any) -> None:
+    """The instrument of the purge of documents removed for privacy."""
+    global _document_purge
+    _document_purge = meter.create_counter(
+        name="loom.knowledge.purge",
+        description="Documents removed for privacy that a knowledge_document_purge pass "
+        "handled, by outcome: purged (every version and copy gone), left (rows still "
+        "readable, purged again at a later pass)",
+        unit="1",
+    )
+
+
+def _init_lineage_instruments(meter: Any) -> None:
+    """The instrument of the decision cascade."""
+    global _decision_cascade
+    _decision_cascade = meter.create_counter(
+        name="loom.decision.cascade",
+        description="Mined decisions the decision_cascade pass acted on after their document "
+        "left every read or came back, by action: retired, deleted (purged), kept (a person "
+        "stood behind it), restored",
+        unit="1",
+    )
+
+
 def _init_hidden_text_instruments(meter: Any) -> None:
     """The instruments of text an original file hid, and of the acts only a person takes."""
     global _hidden_marked, _hidden_reads, _hidden_spans_stale, _person_only_refusals
@@ -451,7 +499,7 @@ def _init_procedure_instruments(meter: Any) -> None:
 def _init_run_instruments(meter: Any) -> None:
     """The run coordination instruments."""
     global _run_progress_parts, _run_active_rows, _run_intent_overlaps, _run_links_resolved
-    global _code_why_verdicts
+    global _code_why_verdicts, _question_events
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -489,6 +537,14 @@ def _init_run_instruments(meter: Any) -> None:
     _code_why_verdicts = meter.create_counter(
         name="loom.code_why.verdict",
         description="code.why answers, by verdict and whether a linked run was left out",
+        unit="1",
+    )
+    # Questions agents ask people, by event: asked, settled (by a precedent), answered (with
+    # how the answer reached Loom), dismissed, expired_read (a read past the deadline of an
+    # open question) and poll_inbox_miss (a poll read without its inbox, org-wide).
+    _question_events = meter.create_counter(
+        name="loom.question.events",
+        description="Question events, by event and how an answer reached Loom",
         unit="1",
     )
 
@@ -1249,6 +1305,43 @@ def record_hidden_marked(reasons: Mapping[tuple[str, bool], int]) -> None:
         pass
 
 
+@public_only
+def record_governance_removals(*, kind: str, cause: str, removed: int, deferred: int) -> None:
+    """Add one privacy_remove answer of source governance. `kind`: the source kind
+    (recording, gdrive, notion, linear, slack); `cause`: retention, rule or store_deleted.
+    No org, namespace, source name or address. Never raises."""
+    try:
+        attributes = {"kind": kind, "cause": cause}
+        if _governance_removed is not None and removed > 0:
+            _governance_removed.add(removed, attributes=attributes)
+        if _governance_deferred is not None and deferred > 0:
+            _governance_deferred.add(deferred, attributes=attributes)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_document_purge(*, purged: int, left: int) -> None:
+    """Count one purge batch's documents by outcome."""
+    if _document_purge is None:
+        return
+    try:
+        for outcome, n in (("purged", purged), ("left", left)):
+            if n:
+                _document_purge.add(n, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_decision_cascade(action: str, n: int) -> None:
+    """Count `n` decisions the cascade acted on with `action`. Never raises."""
+    if _decision_cascade is None or n <= 0:
+        return
+    try:
+        _decision_cascade.add(n, attributes={"action": action})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_hidden_read(*, op: str, stale: bool) -> None:
     """One read of hidden text: a person's opted-in read, or (`stale`) a document whose
     stored spans did not verify."""
@@ -1399,8 +1492,8 @@ def record_run_progress(*, part: str, accepted: bool) -> None:
 
 @public_only
 def record_run_active_rows(states: Mapping[str, int], *, tier: str) -> None:
-    """Count the runs of one `tier` that one run.active call answers, `states` by their
-    state."""
+    """Count the runs of one `tier` (`full`, `presence`) that one run.active call
+    answers, `states` by their state."""
     if _run_active_rows is None:
         return
     try:
@@ -1413,7 +1506,7 @@ def record_run_active_rows(states: Mapping[str, int], *, tier: str) -> None:
 @public_only
 def record_run_intent_overlap(*, kind: str, tier: str) -> None:
     """Count one overlap run.intent answered, by kind (`same_path`, `same_symbol`,
-    `radius`) and tier (`full`)."""
+    `radius`) and the other run's tier (`full`, `presence`, `hidden`)."""
     if _run_intent_overlaps is None:
         return
     try:
@@ -1445,6 +1538,17 @@ def record_code_why_verdict(*, verdict: str, hidden_linked: bool) -> None:
             1,
             attributes={"verdict": verdict, "hidden_linked": "true" if hidden_linked else "false"},
         )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_question_event(event: str, answered_via: str = "") -> None:
+    """Count one question event; `answered_via` is set on `answered`."""
+    if _question_events is None:
+        return
+    try:
+        _question_events.add(1, attributes={"event": event, "answered_via": answered_via})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

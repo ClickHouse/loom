@@ -47,7 +47,7 @@ A leg that fails returns `{"error": ...}` under its own key; the other sections 
 | `bodies`        | `excerpt` (default, 200 characters; a decision or constraint row as stored), `full`, `unit`, `none`.                                                                        |
 | `page`          | A `memory.next_page` handle from an earlier response.                                                                                                                       |
 | `explain`       | A `why:` note per memory hit; nothing withheld.                                                                                                                             |
-| `live`          | Default false. Add ephemeral hits from the asker's connected sources on an untagged first-page search.                                                                      |
+| `live`          | Default false. Add ephemeral hits from the asker's connected sources on an untagged, undated first-page search.                                                             |
 | `reviewed_only` | Default false. Keep only the memory rows a person other than their writer verified; the other sections are not searched ([below](#reviewed-rows-only)).                     |
 
 ### Live connected sources
@@ -61,7 +61,8 @@ never used for this leg.
 The optional `live` section contains at most ten hits marked `live=true`, with
 their provider, identifier, title and URL. Results are returned to the caller and
 never ingested or stored. It has one five-second budget across at most three
-registrations; queries over 1,000 characters, tags and later pages do not run it.
+registrations; queries over 1,000 characters, tags, `since` or `until`, and later pages
+do not run it.
 Timeout or unavailability leaves the indexed sections unchanged. An attempted
 private read still marks the whole response for protected-client handling.
 
@@ -272,6 +273,12 @@ call. It is the same search with the identity explicit:
 | Repository docs and decisions | read under an `X-Loom-Code-Scope` connection          | not read: only an MCP connection sets a code scope                                                                                                                                                                        |
 | Kinds first                   | not in the tool's schema                              | `kinds_first` serves the first page's memory rows of the named kinds first, after the home fact that leads; the memory section's reader block reads it first, then rank order ([kinds](./memory/search-and-ask.md#kinds)) |
 
+A knowledge hit of a meeting or chat carries `discussion`: who said the passage and when
+([who said a passage](./knowledge.md#who-said-a-passage-of-a-meeting-or-chat)). `include_turns: true` lists every
+cited turn, up to 20, instead of the first and last; the MCP tool's schema does not name it, and its text prints the
+same `date=`, `speaker=`, `at=`, `offset=` and `link=` labels in each hit's bracket, with one legend under the hits
+header.
+
 When the fan-out namespaces cannot be resolved, `all_mine` narrows to `namespace`; it never widens. Which namespaces
 count as the caller's, and the cap on how many are read, are in
 [Reading several namespaces](../concepts/identities-and-namespaces.md#reading-several-namespaces).
@@ -296,6 +303,29 @@ read at another time, and says what is today's (the ranking, the vectors and the
 check). The text of the result starts with that block's sentence. `namespace_scope:
 "all_mine"`, `page`, `live` and `bodies: "unit"` are refused beside a time field
 ([past-time reads](./memory/past-time-reads.md#search-and-ask)).
+
+### A date window
+
+`since` and `until` make `loom_search` and `search.query` answer what is dated inside
+them, both ends included: memory rows by when what they state happened, else when they
+were written ([the rule](./memory/search-and-ask.md#a-date-window)), which dates a
+decision mined from a meeting by when its outcome was said, and documents by their
+source's date ([filtering by date](./knowledge.md#filtering-by-date)). The memory leg,
+the scoped repository's decisions and documents, and the knowledge leg take both bounds;
+profile sections, conversations and tracker records are not filtered, and live sources
+are not searched. `until` earlier than `since` answers 422 `DATE_RANGE_EMPTY` before any
+leg runs, and a window beside `known_as_of` or `as_of` answers 422
+`PAST_TIME_UNSUPPORTED`. A search that finds nothing inside a window records no
+[knowledge gap](../architecture/knowledge-gaps.md). The coding tier's `loom_search`
+schema does not list the fields; a call that sends them is served. A server that does
+not know them answers every section unfiltered and names them in `ignored_args`, and the
+Python and TypeScript SDKs raise `NotAppliedError` on such an answer.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "export schedule", "since": "2026-11-02T00:00:00Z"}'
+```
 
 ### Reviewed rows only
 
@@ -436,6 +466,9 @@ working memory, profile, pins or a guide change.
 - `session_id` names the session that reads. The working-memory and stack sections read the rows filed under it. The
   memories, decisions and procedures sections read every session's rows, so a new session is served what earlier ones
   wrote; `read_scope: own_session` keeps them to the request's session.
+- The `memories` section opens with one line, with no citation, for each name of the query that a person marked not an
+  entity: `('<name>' is marked not an entity in this namespace)`
+  ([a name's cluster](./entity-graph.md#a-names-cluster)). When the search prints no hit, those lines are the section.
 - A line of the `memories` section is `- [<citation> <labels>] <text>`, or `- [<citation>] <text>` with no label: it
   carries a label only where the label tells the reader something to act on. `source=` is printed for a hit that is not a plain fact (a transcript chunk,
   a summary). `by=<actor>` names the writer of a memory another principal wrote, and `by=unknown` a memory with no
@@ -495,6 +528,11 @@ print(team.sections.get("taken_up_memories", ""))
 From the command line the same pack is `loom call context.pack query="can I deploy on Friday" namespace_scope=taken_up`.
 Over MCP the pack tool's listing leaves the field out, as it does `deadline_ms`; a call that sends it, to the tool or
 through `loom_op` with the operation's name, gets the section in `rendered`.
+
+A knowledge line cited from a meeting or chat is dated by the day its first cited turn was said and carries the
+same labels in its bracket; `discussion` lists, per such line, its `section`, `citation`, `item_index` and the hit's
+`discussion` ([who said a passage](./knowledge.md#who-said-a-passage-of-a-meeting-or-chat)). The Python SDK's pack
+carries the list as `pack.discussion`.
 
 ### A pack of reviewed rows only
 
@@ -565,11 +603,13 @@ The SDK's `Session.offload` / `Session.fetch` wrap the pair for one session.
 - **Memory fan-out excludes code and tracker namespaces.** The scoped repository's decisions and documents join
   under a code scope; a separate tracker leg searches authorized tracker records. For code, use the code tools, or
   `memory.search` with that namespace.
-- **A decision written moments ago may be missing.** The repository's decision search keeps only the up-front
-  read-your-writes check (a namespace marked as just written is read with sequential consistency). It runs no re-read
-  of its own, and the home search re-reads only the home namespaces, so a decision written through another replica can
-  be missed until replication catches up. Decisions are written rarely; an extra pass on every scoped search would
-  cost more than it saves.
+- **A decision written moments ago may be missing on ClickHouse alone.** The repository's decision search keeps only
+  the up-front read-your-writes check (a namespace marked as just written is read with sequential consistency). It runs
+  no re-read of its own, and the home search re-reads only the home namespaces, so a decision written through another
+  replica can be missed until replication catches up. Decisions are written rarely; an extra pass on every scoped
+  search would cost more than it saves. Under the Postgres authority the decision search waits at the barrier for the
+  repository namespace's owed deliveries and reads sequentially after one or while an unconfirmed marker of it stands,
+  so its legs find a decision whose writer answered ([storage authority](../architecture/storage-authority.md#search)).
 - **One call per question.** Repeating the same question repeats the ranking; call again only with `page`.
 - **Paging handles expire** (`abstain_code="page_expired"`); search again.
 - **Offloaded blobs expire.** A pointer in an old transcript can outlive its blob (`found: false`).

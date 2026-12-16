@@ -12,7 +12,6 @@ from typing import Any
 import pytest
 
 import server.auth.authz as authz
-import server.tasks.app.linked_runs as linked_runs_app
 from server.code.api.models_history import (
     CodeBlameRangeOutput,
     CodeWhyInput,
@@ -31,10 +30,13 @@ from server.identity.domain.read_scope import (
     honours_read_scope,
 )
 from server.memory.app.code_plane_reads import DecisionRows
+from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tasks.api.models_run import LinkedRun
 from server.tasks.app.linked_runs import LinkedViews
+from server.tasks.domain.run_visibility import LINKED_PRESENCE_KEYS
+from tests.unit.test_linked_runs import FREE_TEXT, Reads, _head
 
 REAL_LINKED_RUNS = run_links.linked_runs
 
@@ -287,18 +289,26 @@ async def test_blame_reads_from_the_horizon_parent_in_blame_order_once_cached(wi
     assert wired.repo.reads == [(TRUNK, "main")]  # the horizon came from the cache
 
 
-async def test_a_horizon_whose_parent_the_mirror_lacks_is_the_merge_and_not_kept(wired) -> None:
+async def test_a_horizon_whose_parent_the_mirror_lacks_is_the_merge_until_it_names_it(
+    wired,
+) -> None:
     wired.parent = ""
     await why.handle_code_why(_input())
     assert wired.blame_inputs[0].from_sha == MERGE
+    # the oldest merge is kept and its parent asked again, then kept once named
+    wired.parent = PARENT
     await why.handle_code_why(_input())
-    assert len(wired.repo.reads) == 2
+    wired.parent = ""
+    await why.handle_code_why(_input())
+    assert [b.from_sha for b in wired.blame_inputs[1:]] == [PARENT, PARENT]
+    assert len(wired.repo.reads) == 1
 
 
 async def test_a_release_namespace_horizon_is_the_older_of_its_ledger_and_the_trunks(
     wired,
 ) -> None:
     wired.repo.horizon[RELEASE] = {"merge_sha": "c" * 40, "merged_at": datetime(2026, 3, 1)}
+    degradations.begin()
     out = await why.handle_code_why(_input(namespace=RELEASE))
     assert out.namespace == RELEASE and out.pr_history_from == "2025-11-03"
     assert sorted(wired.repo.reads) == [(TRUNK, "main"), (RELEASE, "26.3")]
@@ -308,11 +318,23 @@ async def test_a_release_namespace_horizon_is_the_older_of_its_ledger_and_the_tr
     wired.reach[TRUNK] = False
     out = await why.handle_code_why(_input(namespace=RELEASE))
     assert out.pr_history_from == "2026-03-01" and wired.repo.reads == [(RELEASE, "26.3")]
+    assert degradations.current() == []  # a refused trunk is no unread one
     # and the trunk reader's horizon is still its own
     wired.repo.reads.clear()
     wired.reach[TRUNK] = True
     out = await why.handle_code_why(_input(namespace=RELEASE))
     assert out.pr_history_from == "2025-11-03" and wired.repo.reads == []
+
+
+async def test_an_unread_trunk_grant_reads_the_branchs_ledger_and_names_it_in_degraded(
+    wired,
+) -> None:
+    wired.repo.horizon[RELEASE] = {"merge_sha": "c" * 40, "merged_at": datetime(2026, 3, 1)}
+    wired.reach[TRUNK] = None
+    degradations.begin()
+    out = await why.handle_code_why(_input(namespace=RELEASE))
+    assert out.pr_history_from == "2026-03-01" and wired.repo.reads == [(RELEASE, "26.3")]
+    assert "identity: why_trunk_unverified" in degradations.current()
 
 
 @pytest.mark.parametrize(
@@ -352,10 +374,8 @@ async def test_a_readable_linked_run_is_served_whole(wired) -> None:
     assert wired.metrics == [{"verdict": "found", "hidden_linked": False}]
 
 
-async def test_an_unreadable_linked_run_answers_as_no_link(wired, monkeypatch) -> None:
-    """The real views over one link in a namespace the caller cannot read, against no link
-    at all: the same answer, told apart only by the metric."""
-    links: list[dict[str, Any]] = []
+def _real_links(monkeypatch: pytest.MonkeyPatch, links: list[dict[str, Any]]) -> None:
+    """The real `run_links.linked_runs` and builder over `links`, PR 812's."""
 
     async def for_prs(org: str, repo_id: str, prs: Any) -> list[dict[str, Any]]:
         return links
@@ -363,23 +383,32 @@ async def test_an_unreadable_linked_run_answers_as_no_link(wired, monkeypatch) -
     async def direct(org: str, repo_id: str, shas: Any) -> list[dict[str, Any]]:
         return []
 
-    async def nobody(org: str, ns: str, role: Role = Role.VIEWER, **_kw: Any) -> bool:
-        return False
-
     monkeypatch.setattr(run_links, "linked_runs", REAL_LINKED_RUNS)
     monkeypatch.setattr(run_links, "for_prs", for_prs)
     monkeypatch.setattr(run_links, "direct_for_shas", direct)
-    monkeypatch.setattr(linked_runs_app, "row_in_scope", nobody)
-    links.append(
-        {
-            "pr_number": 812,
-            "namespace": "team-secret",
-            "run_id": "run-hidden",
-            "link_source": "trailer",
-            "link_actor": "human:eve",
-            "link_client": "codex",
-        }
-    )
+
+
+def _hidden_link(**over: Any) -> dict[str, Any]:
+    """A link of PR 812 to a run in `team-secret`, which the caller does not read."""
+    return {
+        "pr_number": 812,
+        "namespace": "team-secret",
+        "run_id": "run-hidden",
+        "link_source": "trailer",
+        "link_actor": "human:eve",
+        "link_client": "codex",
+        "link_presence": "off",
+        **over,
+    }
+
+
+async def test_an_unreadable_linked_run_answers_as_no_link(wired, monkeypatch) -> None:
+    """The real views over one link in a namespace the caller cannot read, against no link
+    at all: the same answer, told apart only by the metric."""
+    links: list[dict[str, Any]] = []
+    _real_links(monkeypatch, links)
+    Reads(monkeypatch, [], readable={"team-secret": False}, repository=REPOSITORY)
+    links.append(_hidden_link())
     hidden = _wire(await why.handle_code_why(_input()))
     links.clear()
     plain = _wire(await why.handle_code_why(_input()))
@@ -389,6 +418,41 @@ async def test_an_unreadable_linked_run_answers_as_no_link(wired, monkeypatch) -
         {"verdict": "no_readable_run", "hidden_linked": True},
         {"verdict": "no_readable_run", "hidden_linked": False},
     ]
+
+
+@pytest.mark.parametrize("maintainer", [True, False])
+async def test_a_maintainer_reads_the_presence_of_a_linked_run_it_cannot_read(
+    wired, monkeypatch, maintainer: bool
+) -> None:
+    """A run in a namespace the caller cannot read, which chose presence and named PR 812
+    itself: the repository's maintainer reads it as presence, with its checks and
+    requirement coverage and nothing of its goal, summary or decisions, and the verdict
+    `found`; a reader of the code index alone gets the answer of a PR no run is linked
+    to."""
+    links: list[dict[str, Any]] = []
+    _real_links(monkeypatch, links)
+    reads = Reads(
+        monkeypatch,
+        [_head("team-secret", "run-hidden")],
+        readable={"team-secret": False},
+        maintainer=maintainer,
+        repository=REPOSITORY,
+    )
+    links.append(_hidden_link(link_source="explicit", link_presence="on"))
+    seen = _wire(await why.handle_code_why(_input()))
+    assert reads.decision_reads == []
+    if not maintainer:
+        links.clear()
+        assert seen == _wire(await why.handle_code_why(_input()))
+        assert seen["verdict"] == "no_readable_run"
+        return
+    assert seen["verdict"] == "found"
+    (run,) = seen["runs"]
+    assert run["presence_only"] is True and set(run) <= LINKED_PRESENCE_KEYS
+    assert (run["run_id"], run["started_by"], run["client"]) == ("run-hidden", "human:eve", "codex")
+    assert run["checks"] == [{"name": "pytest", "latest": "pass", "streak": 2}]
+    assert run["requirements"] == [{"id": "R1", "covered": True}, {"id": "R2", "covered": False}]
+    assert not [t for t in FREE_TEXT if t in str(seen)]
 
 
 async def test_a_direct_push_names_its_run_with_pr_number_zero(wired) -> None:

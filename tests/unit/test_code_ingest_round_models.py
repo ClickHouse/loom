@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from server.code.app.index import ingest, ingest_resolve
+from server.code.app.index import ingest
 from server.code.app.index.round_models import _plans, prefetch_models
 from server.code.app.index.round_reads import RoundReads
 from server.settings import settings
@@ -246,52 +246,6 @@ def test_the_row_cap_writes_early(monkeypatch: pytest.MonkeyPatch) -> None:
     asyncio.run(run())
 
 
-def test_concurrent_reads_of_one_key_share_one_statement() -> None:
-    calls: list[str] = []
-
-    async def read() -> str:
-        calls.append("x")
-        await asyncio.sleep(0.01)
-        return "text"
-
-    async def run() -> list[str]:
-        return list(
-            await asyncio.gather(
-                *(
-                    ingest_resolve.single_flight(("package", "o", "ns", "a/package.json"), read)
-                    for _ in range(5)
-                )
-            )
-        )
-
-    assert asyncio.run(run()) == ["text"] * 5 and calls == ["x"]
-    asyncio.run(run())
-    assert calls == ["x", "x"], "nothing kept past the read: the TTL caches decide that"
-
-
-def test_a_cancelled_first_caller_does_not_cancel_the_read_the_others_share() -> None:
-    """A `code.refresh` whose wait timed out is cancelled mid-read; the worker pass
-    sharing that read must still get the text, not a CancelledError that ends its loop."""
-    key = ("package", "o", "ns", "b/package.json")
-
-    async def read() -> str:
-        await asyncio.sleep(0.02)
-        return "text"
-
-    async def run() -> str:
-        first = asyncio.ensure_future(ingest_resolve.single_flight(key, read))
-        await asyncio.sleep(0)
-        second = asyncio.ensure_future(ingest_resolve.single_flight(key, read))
-        await asyncio.sleep(0)
-        first.cancel()
-        got = await second
-        assert first.cancelled()
-        assert key not in ingest_resolve._IN_FLIGHT, "the finished read leaves the table"
-        return str(got)
-
-    assert asyncio.run(run()) == "text"
-
-
 class _Memo(_Repo):
     async def chunks_of_path(self, org: str, ns: str, path: str, *, limit: int = 400) -> list:
         self.reads.append(f"chunks_of:{path}")
@@ -347,6 +301,7 @@ _PATH_PARAM_REVIEWED = {
     "pr_churn_touching": "PR tables, never written by the ingest",
     "pr_history_for": "PR tables, never written by the ingest",
     "pr_history_in_window": "PR tables, never written by the ingest",
+    "prs_merged_after": "PR tables, never written by the ingest",
     "prs_overlapping_paths": "PR tables, never written by the ingest",
     "prs_touching_in_window": "PR tables, never written by the ingest",
 }

@@ -337,6 +337,9 @@ def _public(row: dict[str, Any], item: Admitted) -> DocumentListRow:
         "hidden_visible_by": row.get("hidden_visible_by") or "",
         "hidden_reviewed": list(row.get("hidden_reviewed") or []),
         "ingested_format": "",  # a copy reads as text no extraction checks
+        # Its stored revision and format: a transcript's topic is read from its map there.
+        "stored_format": row.get("ingested_format") or "",
+        "revision": int(item.document["revision"]),
         "source_link": row.get("source_link") or "",
         "source_modified_at": row.get("source_modified_at") or "",
         "version": int(item.document["version"]),

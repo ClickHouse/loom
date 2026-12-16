@@ -43,7 +43,7 @@ from server.knowledge.api.models_anchors import (
     ReplacedByOut,
     ReplacesOut,
 )
-from server.knowledge.api.models_discussion import DiscussionDocument
+from server.knowledge.api.models_discussion import DiscussionDocument, DiscussionHit
 from server.knowledge.api.models_legal_holds import omit_none
 from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
@@ -54,7 +54,8 @@ from server.knowledge.api.models_query import (
 from server.knowledge.domain.anchor_grammar import ScopeVia
 from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
-from server.knowledge.domain.discussion import TURNS_CURSOR_CHARS
+from server.knowledge.domain.deleted_reasons import DeletedReason
+from server.knowledge.domain.discussion import TURNS_CURSOR_CHARS, CitedSpan, Kind
 from server.knowledge.domain.document_links import DERIVED_FROM_MAX, REPLACES_MAX
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 from server.knowledge.domain.drafts import NOTE_CHARS_MAX
@@ -167,7 +168,7 @@ class KnowledgeAddInput(BaseModel):
     # draft) and shown to reviewers.
     change_note: str = Field(default="", max_length=NOTE_CHARS_MAX)
     # Under Agent drafts: the content_sha256 of your open draft of this document, which
-    # this write then replaces.
+    # this write then replaces. Omitting `derived_from` or `replaces` keeps the draft's.
     expected_draft_sha256: str | None = Field(default=None, min_length=64, max_length=64)
 
 
@@ -355,6 +356,9 @@ class _SearchHit(BaseModel):
     # When the document's source last changed, ISO 8601 in UTC, as its `metadata` holds
     # it under `source_modified_at`; None when it holds none, or no such time.
     source_modified_at: str | None = None
+    # Who said the cited text and when, for a chunk of a meeting or chat; null for any
+    # other document.
+    discussion: DiscussionHit | None = None
     # Where in the document this chunk sits: the heading
     # breadcrumb as a list and as "A > B > C". Empty for unstructured text.
     section_path: list[str] = Field(default_factory=list)
@@ -459,6 +463,14 @@ class _SearchHit(BaseModel):
     _context: str = PrivateAttr(default="")
     # A mirrored chunk's stored document, `(mirror, source_uri)`; not served.
     _stored_at: tuple[str, str] | None = PrivateAttr(default=None)
+    # Where the chunk's text starts in its document's text, -1 when the chunk records no
+    # place; and whether the document is a meeting or a chat (`discussion_kind`, '' for
+    # neither, None before its row is read). Not served: they place `discussion`.
+    _char_start: int = PrivateAttr(default=-1)
+    _discussion_kind: Kind | Literal[""] | None = PrivateAttr(default=None)
+    # The recording source whose switch gates the hit's recording link
+    # (`discussion.link_source_of`); None for any other document. Not served.
+    _link_source: tuple[str, str] | None = PrivateAttr(default=None)
     # The document's date a search ordered by date sorted this hit by; not served.
     _dated_at: datetime | None = PrivateAttr(default=None)
     # The document version of the chunk the hit serves: with the date and the address,
@@ -537,6 +549,9 @@ class KnowledgeSearchInput(BaseModel):
     # fact reads a sentence instead of a 1,500-character section. One extra
     # batched embed call over the returned hits' windows; the chunk is kept.
     narrow_spans: bool = False
+    # List every cited turn of a meeting or chat hit, up to 20, instead of the first and
+    # last; default false.
+    include_turns: bool = False
     # Keep one hit per (document, section): the best-ranked chunk represents
     # its section and reports how many siblings it folded. Chunks without a
     # section (headless documents) are never folded. False returns raw chunks.
@@ -835,8 +850,8 @@ class _KnowledgeEntryRefusal(BaseModel):
     # required regression suite holds, `LOCKED` for new text on a repository's document
     # or an agent's write that a protected document refuses, `AUTH_INSUFFICIENT`
     # (`review_required`) for an agent's entry Agent drafts would hold that sends
-    # `derived_from` or `replaces`, `DRAFT_LIMIT` past the drafts limits, `OVERLOADED`
-    # when the review settings changed meanwhile.
+    # `replaces: []` or names one over a document no write numbered, `DRAFT_LIMIT` past
+    # the drafts limits, `OVERLOADED` when the review settings changed meanwhile.
     code: str
     # That error's `reason`; '' when it has none.
     reason: str = ""
@@ -980,7 +995,9 @@ class KnowledgeGetInput(BaseModel):
 
     # `mine`: also serve your open draft of this document with its text.
     draft: Literal["mine"] | None = None
-    # A writer reads this draft of the document with its text.
+    # Read this draft of the document with its text: a writer of the namespace, its author,
+    # or, for a draft with `drafted_from: "code"` on a repository's trunk, any reader of
+    # the trunk.
     draft_id: str | None = Field(default=None, min_length=36, max_length=36)
 
 
@@ -1140,6 +1157,9 @@ class KnowledgeSynthesizeInput(BaseModel):
     # Cap on map calls; a corpus needing more is answered from the first
     # `max_windows` windows and `truncated` is set.
     max_windows: int = Field(default=64, ge=1, le=512)
+    # List every turn each cited chunk of a meeting or chat covers, up to 20, in
+    # `cited_chunks[i].discussion`, instead of the first and last; default false.
+    include_turns: bool = False
     # Hidden text
     # Also read the chunks whose text the original hid, each led by its label. A person's
     # token over HTTP only; refused to agents and over MCP.
@@ -1177,6 +1197,11 @@ class _CitedChunk(BaseModel):
     # The worst state of the code the chunk's section describes, as on knowledge hits; ''
     # when the section tracks no code.
     code_state: SectionCodeState = ""
+    # Who said the chunk's text and when, for a chunk of a meeting or chat, each turn's
+    # char range in the document's text; null for any other document.
+    discussion: DiscussionHit | None = None
+    # The chunk's place in its stored document, which places `discussion`; not served.
+    _cited: CitedSpan | None = PrivateAttr(default=None)
 
 
 class KnowledgeSynthesizeOutput(BaseModel):
@@ -1232,8 +1257,9 @@ class KnowledgeGetOutput(BaseModel):
         # The hold fields ride only on an answer to a namespace admin.
         return omit_none(data, ("on_hold", "hold_ids"))
 
-    # False when no document matched; every other field except `source_uri` and
-    # `replaced_by` is then None (and, on a read with `known_as_of` or `revision`,
+    # False when no document matched; every other field except `source_uri`,
+    # `replaced_by` and the drafts (`your_draft`, `draft`, `drafts`: a new document held
+    # as a draft has them) is then None (and, on a read with `known_as_of` or `revision`,
     # `history_coverage`).
     found: bool
     # The document's identifier (the input `source_uri` when not found).
@@ -1319,9 +1345,10 @@ class KnowledgeGetOutput(BaseModel):
     # decided within 30 days; without its text. It, `draft` and `drafts` are also served
     # with `found: false`, for the drafts of a deleted document.
     your_draft: DraftOut | None = None
-    # With its text: the draft `draft_id` names (a writer of the namespace or its author),
-    # or with `draft: "mine"` the open one `your_draft` names; null for a draft you may
-    # not read.
+    # With its text: the draft `draft_id` names (a writer of the namespace, its author, or,
+    # for a draft with `drafted_from: "code"` on a repository's trunk, any reader of the
+    # trunk, who is served no `review`), or with `draft: "mine"` the open one `your_draft`
+    # names; null for a draft you may not read.
     draft: DraftOut | None = None
     # For a writer of the namespace: every draft of the document from the last 30 days,
     # open first, then the newest, without their text; null for a viewer.
@@ -1457,13 +1484,22 @@ class KnowledgeListInput(BaseModel):
     # Living documents
 
     # Only documents with an open mark: a section whose described code changed, moved or
-    # went, or a source it was built from changed. Default off.
+    # went, a source it was built from changed, or a decision it rests on changed. Default
+    # off.
     stale: bool = False
     # With `stale`: the stale sections of this repository (its id, owner/name or a code
     # namespace), in its trunk code namespace and every namespace you can read, in place of
     # `namespace` and `namespaces`; an unknown repository lists nothing. '' for no
     # repository filter.
     repo: str = Field(default="", max_length=256)
+    # With stale: only documents whose open mark has this cause: code (their code changed),
+    # source (a document they are built from changed) or decision (a decision they rest on
+    # changed). 422 cause_needs_stale without stale. Not with `delimiter` or `deleted_only`.
+    cause: Literal["code", "source", "decision"] | None = None
+    # Only documents that rest on this decision: <namespace>/decision:<16 hex>,
+    # memory:<namespace>/decision:<16 hex>, or decision:<16 hex> in a list of one namespace
+    # without `repo`. Not with `delimiter` or `deleted_only`.
+    rests_on: str = Field(default="", max_length=300)
     # Only documents you are responsible for, as stewardship.list's `mine` means it.
     # Default off.
     mine: bool = False
@@ -1474,6 +1510,12 @@ class KnowledgeListInput(BaseModel):
     # text (loom docs recheck-hidden reads it). Not with `delimiter`. Default off.
     hidden_not_checked: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
+    # List deleted documents still inside the 89-day restore window, newest deletion first
+    # (`deleted_at`), with why and by whom they were deleted and the decisions a restore
+    # brings back. Documents deleted for good for privacy are not listed. Combines with
+    # `uri_prefix`, `limit`, `cursor` and `fields` only (filter_combination); default false.
+    deleted_only: bool = False
+
 
 class _KnowledgeListEntry(ProjectedRow):
     # Where the document is: `namespace`, or one of `namespaces` (`@me` as the personal
@@ -1481,6 +1523,8 @@ class _KnowledgeListEntry(ProjectedRow):
     namespace: str
     source_uri: str
     title: str
+    # The meeting's topic for a transcript whose store names one; '' otherwise.
+    topic: str = ""
     description: str = ""
     tags: list[str]
     ingested_at: datetime
@@ -1547,6 +1591,41 @@ class _KnowledgeListEntry(ProjectedRow):
     # only.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
+
+    # Deleted documents (`deleted_only`)
+
+    # When it was deleted (UTC); null unless `deleted_only`.
+    deleted_at: datetime | None = None
+    # Why it was deleted: `person` (a person's knowledge.delete or bulk delete), `moved`
+    # (knowledge.move took it to another namespace), `excluded` (its source's exclusion
+    # list names it: a restored copy is retired again, so let it back in instead),
+    # `source_retired` (its source is no longer active here), `store_retired` (its source
+    # no longer lists it), `copy_expired` (its source's copies expired or lost access);
+    # "" when nothing recorded says.
+    deleted_reason: DeletedReason = ""
+    # The source the reason names, for `excluded`, `source_retired`, `store_retired` and
+    # `copy_expired`; "" otherwise.
+    deleted_source: str = ""
+    # The person who deleted it (or moved it, excluded it, or removed its source), from
+    # the delete's audit row, for namespace writers; '' for other callers, for a sync's
+    # own delete and when no row names it.
+    deleted_by: str = ""
+    # Decisions the cascade retired for it (any age), in namespaces the caller may read.
+    decisions_retired: int = 0
+    # Of those, the ones a restore now brings back (retired less than 14 days ago, or not
+    # retired yet); `decisions_restorable_until` is when the first of them stops being so.
+    decisions_restorable: int = 0
+    decisions_restorable_until: datetime | None = None
+    # The memory ids of the decisions `decisions_restorable` counts, at most 50, so a
+    # decision's Recently deleted row can offer to restore its document instead.
+    decisions_restorable_ids: list[str] = Field(default_factory=list)
+    # Its source's retention has passed for it: a restore makes it live again and the
+    # source's next retention pass deletes it for good. False when no source retention
+    # applies, or when the source's retention settings cannot be read (governance then
+    # deletes nothing).
+    past_retention: bool = False
+    # That retention in days when `past_retention` is true; 0 otherwise.
+    retention_days: int = 0
 
     @model_serializer(mode="wrap")
     def _project(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -1683,11 +1762,32 @@ class KnowledgeRestoreInput(BaseModel):
     if_revision: int | None = None
 
 
+class DecisionsNotRestored(BaseModel):
+    """The retired decisions a document restore did not bring back, by why."""
+
+    # A newer row or another writer's took the key, or a person deleted it since.
+    replaced: int = 0
+    # Retired more than 14 days ago.
+    expired: int = 0
+
+
 class KnowledgeRestoreOutput(BaseModel):
     # True when the document and its chunks were made live again.
     restored: bool
     # Why nothing was restored, "" when it was (the reasons: docs/features/knowledge.md).
-    reason: Literal["", "not_found", "live", "revision_mismatch", "not_restorable", "expired"] = ""
+    # `purged`: the document was deleted for good for privacy (`purge_cause`), so no copy
+    # is left to restore.
+    reason: Literal[
+        "", "not_found", "live", "revision_mismatch", "not_restorable", "expired", "purged"
+    ] = ""
+    # With reason `purged`: what removed it: retention, store_deleted, rule,
+    # channel_change, optout or erasure; "" otherwise.
+    purge_cause: Literal[
+        "", "retention", "store_deleted", "rule", "channel_change", "optout", "erasure"
+    ] = ""
+    # With reason `purged`: when it was purged, or when it was removed while its purge is
+    # still to run (UTC); null otherwise.
+    purged_at: datetime | None = None
     # The id of the document the answer is about: the restored one, the live one, or the
     # deleted one left retired.
     doc_id: str = ""
@@ -1698,6 +1798,13 @@ class KnowledgeRestoreOutput(BaseModel):
     # The stored original: `kept` (downloadable again), `gone` (the sweep had removed
     # it, so the restored document has none) or `none` (it never had one).
     original: Literal["kept", "gone", "none"] = "none"
+    # Decisions mined from this document that the cascade had retired and this call
+    # restored (at most 200; the lineage worker restores the rest within 15 minutes).
+    # Counts only decisions in namespaces the caller may read.
+    decisions_restored: int = 0
+    # Retired decisions not restored: `replaced` (a newer row or another writer's took the
+    # key, or a person deleted it since) and `expired` (retired more than 14 days ago).
+    decisions_not_restored: DecisionsNotRestored = Field(default_factory=DecisionsNotRestored)
 
 
 class KnowledgeUpdateMetadataInput(BaseModel):
@@ -1928,7 +2035,7 @@ class KnowledgeDedupResolveOutput(BaseModel):
 
 class KnowledgeIngestOptions(BaseModel):
     # The file's format when its name does not say (`markdown`, `html`, `text`, `sql`,
-    # `toml`, ...); it never overrides what the bytes are.
+    # `toml`, `transcript`, ...); it never overrides what the bytes are.
     format: str = ""
     # The text encoding when it is not UTF-8 and the file has no byte-order mark.
     encoding: str = ""
@@ -1938,7 +2045,8 @@ class KnowledgeIngestOptions(BaseModel):
 
 class KnowledgeIngestInput(BaseModel):
     """Extract an uploaded file (the extractor service parses it, the server
-    checks what it returns) and publish it as a document revision,
+    checks what it returns; the server converts a transcript upload, `.vtt` or
+    `.transcript.json`, itself) and publish it as a document revision,
     asynchronously: the answer names the job, and `knowledge.ingest_status`
     follows it."""
 
@@ -1950,7 +2058,8 @@ class KnowledgeIngestInput(BaseModel):
     # The document's stable identifier in the namespace; a later ingest of the same
     # source_uri publishes its next revision.
     source_uri: str
-    # Document title; empty takes the upload's file name.
+    # Document title; empty takes the upload's file name, or for a `.transcript.json`
+    # upload the file's own `title` when it has one.
     title: str = ""
     # Prepended with the title to each chunk before embedding.
     description: str = ""
@@ -2016,9 +2125,9 @@ class KnowledgeIngestStatusOutput(BaseModel):
     stage: str = ""
     # Runs of the job so far, a retry after a transient failure included.
     attempts: int = 0
-    # Why it failed (`format_unavailable`, `encoding`, `incomplete_extraction`,
-    # `revision_conflict`, `too_large`, `no_text`, `quota_exceeded`, `retries_exhausted`,
-    # ...), or `retrying` while it waits for its next attempt; empty otherwise.
+    # Why it failed (`no_text`, `transcript_invalid`, `retries_exhausted`, ...), `retrying`
+    # while it waits for its next attempt, or `turn_map_retrying` while a published
+    # transcript waits to write its turns; empty otherwise.
     error_code: str = ""
     # The failure in words, for a person; empty when it did not fail.
     error_message: str = ""
@@ -2055,9 +2164,9 @@ class KnowledgeIngestCancelInput(BaseModel):
 class KnowledgeIngestCancelOutput(BaseModel):
     # False when no job of this id is in the namespace.
     found: bool
-    # The job's state after the call: `cancelled` for a job that had not started,
-    # its running state when the worker will stop it before publishing, or where it
-    # already ended (a published revision stays published).
+    # The job's state after the call: `cancelled` for a job that had not started, its
+    # running state when the worker will stop it, `pending` for a published transcript
+    # still writing its turns, or the state it ended in.
     state: str = ""
     # True when this call stopped the job, or asked the worker to.
     cancelled: bool = False

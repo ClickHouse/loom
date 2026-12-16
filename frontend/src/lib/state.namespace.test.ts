@@ -152,6 +152,17 @@ describe("writing the address", () => {
     expect(address()).toBe("/admin/review_queue?namespace=other&tab=corrections");
   });
 
+  // Fails if the Meetings and chat tab stays filtered to another namespace's meeting or
+  // decision.
+  it("a switch drops the meeting and the decision the Meetings and chat tab shows", () => {
+    at("/admin/review_queue?namespace=team&tab=meetings_chat&source_uri=zoom%3A%2F%2Fm1");
+    useStore.getState().setIdentity({ ...team, namespace: "other" });
+    expect(address()).toBe("/admin/review_queue?namespace=other&tab=meetings_chat");
+    at("/admin/review_queue?namespace=other&tab=meetings_chat&key=decision%3A1");
+    useStore.getState().setIdentity(team);
+    expect(address()).toBe("/admin/review_queue?namespace=team&tab=meetings_chat");
+  });
+
   // Fails if a list of corrections stays filtered to another namespace's report.
   it("a switch drops the report filter", () => {
     at("/admin/review_queue?namespace=team&tab=corrections&for_report=0123456789abcdef0123456789abcdef");

@@ -113,6 +113,10 @@ TEMPLATES: dict[str, str] = {
         " (may be stale: the code this section describes changed since it was written; "
         "treat it as unverified, or ask someone who can read the repository)"
     ),
+    "hit.decision_unreadable": (
+        " (may be stale: a decision this document rests on changed; treat it as "
+        "unverified, or ask someone who can read its decisions)"
+    ),
     "hit.changed_body": (
         "the body of {a1} changed in {c}[, now {n_at}; update the names in this section]"
         "[; {a2}][; +{n} more]; the section may still hold; {fix}"
@@ -148,9 +152,14 @@ TEMPLATES: dict[str, str] = {
     # the commit is printed only to a caller who reads the mark's repositories
     "synth_stale_unread": "[Loom: this section may be stale: {what_changed}]",
     "synth_stale_source": "[Loom: this page may be stale: {what_changed}]",
+    "synth_stale_decision": "[Loom: this document may be stale: a decision it rests on changed]",
     "cannot_check.code": "Only someone who can read {repos} can check this; ask a steward who can",
     "cannot_check.source": (
         "Only someone who can read this page's sources can check this; ask a steward who can"
+    ),
+    "cannot_check.decision": (
+        "Only someone who can read the decisions this document names can check this; "
+        "ask a steward who can"
     ),
     # What a page built from other documents is told of a source that changed
     # (`source_clause`); `display` is the source's address, with its namespace when it is
@@ -417,10 +426,20 @@ REFUSALS: dict[str, str] = {
     "confirm_moved_on": (
         "Not confirmed: {section} changed again in {commit}. Read that change first."
     ),
-    # A confirm by a caller who cannot read a repository of the mark (403); it names none.
+    # A confirm by a caller who cannot read a repository, source or decision of the mark
+    # (403); it names none.
     "cannot_read_change": (
         "Not confirmed: you cannot read the change behind this mark. Tell the user; someone "
         "who can read it must check the section."
+    ),
+    # A decision confirm whose decision changed again since the version it names (409).
+    "decision_changed": (
+        "Not confirmed: decision {key} changed again since version {version}; it is at "
+        "version {version_now}. Read it, then confirm with that version."
+    ),
+    # A decision confirm entry with a section (422).
+    "confirm_section_not_document": (
+        'confirm[{index}]: a decision mark is document level; send section "".'
     ),
     # A confirm from an agent without a note (422).
     "confirm_note_required": (
@@ -431,11 +450,11 @@ REFUSALS: dict[str, str] = {
         'confirm[{index}]: no single section of {uri} is addressed as "{section}"; use the '
         'heading path joined with " > ".'
     ),
-    # A confirm entry that names more than one of seen_commit, seen_source and mark_id
-    # (422): one form would be applied and the other dropped.
+    # A confirm entry that names more than one of seen_commit, seen_source, seen_decision
+    # and mark_id (422): one form would be applied and the other dropped.
     "confirm_forms_combined": (
-        "confirm[{index}]: send one of seen_commit, seen_source and mark_id; confirm each "
-        "in an entry of its own."
+        "confirm[{index}]: send one of seen_commit, seen_source, seen_decision and mark_id; "
+        "confirm each in an entry of its own."
     ),
     # A confirm entry without a 7-40 hex `seen_commit` (422).
     "confirm_seen_commit_required": (
@@ -445,6 +464,21 @@ REFUSALS: dict[str, str] = {
     "repo_needs_stale": "repo lists a repository's stale sections: send it with stale: true.",
     "stale_since_needs_stale": (
         "order stale_since lists stale sections: send it with stale: true."
+    ),
+    # knowledge.list `cause` without `stale: true` (422).
+    "cause_needs_stale": (
+        "cause lists stale documents by what marked them: send it with stale: true."
+    ),
+    # knowledge.list `rests_on` that names no decision (422).
+    "rests_on_invalid": (
+        "rests_on takes decision:<16 hex>, <namespace>/decision:<16 hex> or "
+        "memory:<namespace>/decision:<16 hex>."
+    ),
+    # knowledge.list `rests_on` naming a bare key on a repository's list or over several
+    # namespaces (422).
+    "rests_on_needs_namespace": (
+        "rests_on: {key} names no namespace, which a list of a repository or of several "
+        "namespaces needs; write <namespace>/{key}."
     ),
     # `include_hidden` from an agent or over MCP (403).
     "include_hidden_person_only": (
@@ -640,6 +674,14 @@ REFUSALS: dict[str, str] = {
         "with writer role on {ns} publishes it in the Library: tell the user a draft waits: "
         "{link}."
     ),
+    # `draft_stored` of a new document's draft, with nothing live at its address.
+    "draft_stored_new": (
+        "Held as a draft for review; readers find no document at {uri} yet. Your next write "
+        "to this document must build on this draft (expected_draft_sha256: {hash}). A person "
+        "with writer role on {ns} publishes it in the Library: tell the user a draft waits: "
+        "{link}."
+    ),
+    "draft_stored_replaces": " Publishing creates {uri} and marks {old_uri} replaced.",
     "draft_stored_source": " The next sync overwrites a published edit; fix it in {source_name}.",
     # An agent's write to a document it holds an open draft of, without naming the draft
     # (200 conflict own_draft).
@@ -872,7 +914,7 @@ class ServedMark:
     """One mark as one reader is told it: an open one, or an episode of a history."""
 
     mark_id: str
-    cause: Literal["code", "source"]
+    cause: Literal["code", "source", "decision"]
     section_key: str
     section: str  # the section's address; '' for the document level
     section_path: tuple[str, ...]
@@ -1164,7 +1206,7 @@ def _lead(parts: Sequence[tuple[ServedPart, ServedMark]], fix: str) -> str:
     src = sorted((x for x in parts if x[0].state in _SOURCE_LEAD), key=_source_order)
     moved = [x for x in parts if x[0].state == "moved" and x[0].place and x[0].was]
     returned = [x for x in parts if x[0].state == "returned"]
-    back = [x for x in returned if x[1].cause != "source"]
+    back = [x for x in returned if x[1].cause == "code"]
     src_back = [x for x in returned if x[1].cause == "source"]
     groups = [g for g in (code, src, moved, back, src_back) if g]
     if not groups:
@@ -1205,8 +1247,9 @@ def _clauses(
     mode: WriteMode,
     draft_clears: bool,
 ) -> list[str]:
-    """The bracketed clauses of a note: a repository not checked, a change the caller
-    cannot read (whose parts are then left out), and what changed."""
+    """The bracketed clauses of a note: a repository not checked, a code change the
+    caller cannot read (whose parts are then left out), what changed, and a decision
+    change the caller cannot read."""
     out: list[str] = []
     unchecked = [c for c in checks if c.state != "checked"]
     if unchecked:
@@ -1219,6 +1262,8 @@ def _clauses(
     lead = _lead(parts, fix_clause(owner, mode, draft_clears=draft_clears))
     if lead:
         out.append(f" ({lead})")
+    if any(m.cause == "decision" and not m.change_readable for m in marks):
+        out.append(TEMPLATES["hit.decision_unreadable"])
     return out
 
 
@@ -1271,8 +1316,8 @@ def mark_note(
 def trust_class(mark: ServedMark) -> TrustClass:
     """How a list counts the mark: possibly stale when it ranks its section lower, else a
     body change its repository labels, else code moved, else back (every open part
-    returned: counted nowhere)."""
-    if mark.demotes:
+    returned: counted nowhere). A decision mark is always possibly stale."""
+    if mark.cause == "decision" or mark.demotes:
         return "possibly_stale"
     states = {p.state for p in mark.open_parts}
     if "changed" in states:
@@ -1285,8 +1330,8 @@ def cannot_check_note(mark: ServedMark) -> str:
     as the caller may see it; '' when the caller reads it all."""
     if mark.change_readable:
         return ""
-    if mark.cause == "source":
-        return TEMPLATES["cannot_check.source"]
+    if mark.cause in ("source", "decision"):
+        return TEMPLATES[f"cannot_check.{mark.cause}"]
     unread = {p.repo_id for p in mark.parts if not p.change_readable}
     labels = [
         label for rid, label in zip(mark.repo_ids, mark.repo_labels, strict=True) if rid in unread
@@ -1305,7 +1350,9 @@ def synth_stale_line(mark: ServedMark) -> str:
     """The line a synthesis window carries before a section with a demoting mark: the
     first clause of its note (its worst open code part's, as `_lead` orders them) and the
     commit that marked it; for a page built from other documents, its first changed
-    source."""
+    source; for a document resting on decisions, that one changed."""
+    if mark.cause == "decision":
+        return TEMPLATES["synth_stale_decision"]
     if mark.cause == "source":
         changed = sorted(
             ((p, mark) for p in mark.open_parts if p.state in _SOURCE_LEAD), key=_source_order

@@ -248,32 +248,30 @@ async def test_head_by_key_of_one_identity(fake: _PG) -> None:
 @pytest.mark.asyncio
 async def test_the_search_barrier_reads_the_namespaces_asked_for(fake: _PG) -> None:
     fake.rows = [{"kind": "behind", "scope": "n", "generation": 4}]
-    seen = await pg_memory.barrier("o", ["n", NUL], pg_memory.SEARCHED, 0.0)
-    assert seen == pg_memory.Barrier({"n": 4}, False)
+    seen = await pg_memory.barrier("o", ["n", NUL], pg_memory.SEARCHED)
+    assert seen == pg_memory.Barrier({"n": 4})
     sql, args = fake.only()
-    assert args[2] == ["n"] and "g.scope = ANY($3::text[])" in sql
-    assert "namespace_write_stamps" not in sql  # no window, no stamps
+    assert args == ("o", pg_memory.SEARCHED, ["n"]) and "g.scope = ANY($3::text[])" in sql
+    assert "namespace_write_stamps" not in sql  # no search reads a write stamp
     fake.calls.clear()
-    await pg_memory.barrier("o", None, pg_memory.SEARCHED, 0.0)
+    await pg_memory.barrier("o", None, pg_memory.SEARCHED)
     sql, args = fake.only()
     assert len(args) == 2 and "ANY(" not in sql
-    # A search's parked probe, with the stamps: the whole org's parked deliveries of live
-    # heads, or for a history search any revision's but one with its payload cleared.
+    # A search's parked probe: the whole org's parked deliveries of live heads, or for a
+    # history search any revision's but one with its payload cleared.
     fake.calls.clear()
     fake.rows = [{"kind": "parked", "scope": None, "generation": None}]
-    seen = await pg_memory.barrier("o", None, pg_memory.SEARCHED, 20.0, parked="heads")
-    assert seen == pg_memory.Barrier({}, False, parked=True)
+    seen = await pg_memory.barrier("o", None, pg_memory.SEARCHED, parked="heads")
+    assert seen == pg_memory.Barrier({}, parked=True)
     sql, args = fake.only()
-    assert "ANY(" not in sql and len(args) == 3
+    assert "ANY(" not in sql and len(args) == 2
     assert "JOIN loom.memory_current c" in sql and pg_memory.PAYLOAD_CLEARED not in sql
     fake.calls.clear()
-    await pg_memory.barrier("o", ["n"], pg_memory.MEMORY_ROW, 0.0, parked="history")
+    await pg_memory.barrier("o", ["n"], pg_memory.MEMORY_ROW, parked="history")
     sql, args = fake.only()
     assert args == ("o", pg_memory.MEMORY_ROW, ["n"]) and "d.namespace = ANY($3" in sql
     assert "memory_current" not in sql and f"<> '{pg_memory.PAYLOAD_CLEARED}'" in sql
-    assert await pg_memory.barrier(NUL, None, pg_memory.SEARCHED, 20.0) == pg_memory.Barrier(
-        {}, False
-    )
+    assert await pg_memory.barrier(NUL, None, pg_memory.SEARCHED) == pg_memory.Barrier({})
     assert len(fake.calls) == 1  # Postgres holds no such org: nothing sent
 
 

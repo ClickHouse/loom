@@ -171,7 +171,10 @@
           "since",
           "limit",
           "cursor",
-          "fields"
+          "fields",
+          "document",
+          "document_source",
+          "document_day"
         ]
       }
     },
@@ -224,6 +227,7 @@
           "branch",
           "head_sha",
           "session_id",
+          "run_id",
           "trigger",
           "if_revision"
         ]
@@ -336,6 +340,10 @@
               "body",
               "options"
             ],
+            "branch_diff": [
+              "body",
+              "options"
+            ],
             "calibrate": [
               "body",
               "options"
@@ -345,6 +353,10 @@
               "options"
             ],
             "callers": [
+              "body",
+              "options"
+            ],
+            "catch_up": [
               "body",
               "options"
             ],
@@ -793,11 +805,23 @@
               "body",
               "options"
             ],
+            "pr_block": [
+              "body",
+              "options"
+            ],
             "precedents": [
               "body",
               "options"
             ],
             "record": [
+              "body",
+              "options"
+            ],
+            "review": [
+              "body",
+              "options"
+            ],
+            "review_queue": [
               "body",
               "options"
             ]
@@ -1268,6 +1292,10 @@
               "options"
             ],
             "source_rotate": [
+              "body",
+              "options"
+            ],
+            "source_set_retention": [
               "body",
               "options"
             ],
@@ -2197,6 +2225,19 @@
             ]
           }
         },
+        "question": {
+          "class": "QuestionOps",
+          "methods": {
+            "answer": [
+              "body",
+              "options"
+            ],
+            "ask": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "run": {
           "class": "RunOps",
           "methods": {
@@ -2262,6 +2303,10 @@
         "session": {
           "class": "SessionOps",
           "methods": {
+            "brief_close": [
+              "body",
+              "options"
+            ],
             "brief_delete": [
               "body",
               "options"
@@ -2517,6 +2562,15 @@
             ]
           }
         },
+        "usage": {
+          "class": "UsageOps",
+          "methods": {
+            "month": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "webhook": {
           "class": "WebhookOps",
           "methods": {
@@ -2620,6 +2674,17 @@
           "pr_number",
           "repo_group",
           "include_lessons"
+        ],
+        "catch_up": [
+          "path",
+          "prefix",
+          "symbol",
+          "repo",
+          "since",
+          "until",
+          "remember",
+          "limit",
+          "namespace"
         ],
         "context_pack": [
           "pr_number",
@@ -3054,6 +3119,30 @@
           "source_resource_id",
           "source_class",
           "answered_via"
+        ],
+        "review": [
+          "memory_id",
+          "action",
+          "if_match_sha256",
+          "outcome",
+          "reasoning",
+          "alternatives",
+          "reason",
+          "note"
+        ],
+        "review_queue": [
+          "origin",
+          "source",
+          "has_check_flags",
+          "needs_evidence",
+          "participant_mine",
+          "window_days",
+          "source_uri",
+          "memory_key",
+          "marked_wrong",
+          "include_quotes",
+          "limit",
+          "cursor"
         ]
       }
     },
@@ -3481,13 +3570,16 @@
           "tags_none",
           "stale",
           "repo",
+          "cause",
+          "rests_on",
           "mine",
           "holds_hidden_text",
           "hidden_not_checked",
           "exclude_replaced",
           "has_open_draft",
           "my_drafts",
-          "protected"
+          "protected",
+          "deleted_only"
         ],
         "outline": [
           "source_uri",
@@ -3512,6 +3604,7 @@
           "match",
           "contains",
           "include_hidden",
+          "include_turns",
           "extra"
         ],
         "search_page": [
@@ -3528,6 +3621,7 @@
           "match",
           "contains",
           "include_hidden",
+          "include_turns",
           "extra"
         ],
         "synthesize": [
@@ -3537,7 +3631,8 @@
           "window_chars",
           "max_answer_chars",
           "max_windows",
-          "user_id"
+          "user_id",
+          "include_turns"
         ],
         "upload": [
           "data",
@@ -3944,6 +4039,8 @@
           "known_as_of",
           "as_of",
           "stated_dates_only",
+          "since",
+          "until",
           "include_tags",
           "include_usage",
           "include_duplicates",
@@ -4365,6 +4462,57 @@
         ]
       }
     },
+    "questions": {
+      "class": "QuestionsClient",
+      "methods": {
+        "answer": [
+          "question_id",
+          "choice",
+          "text",
+          "note",
+          "namespace"
+        ],
+        "ask": [
+          "question",
+          "options",
+          "recommended",
+          "run_id",
+          "recommended_reason",
+          "context",
+          "links",
+          "to",
+          "deadline",
+          "force",
+          "idempotency_key",
+          "wait_seconds"
+        ],
+        "dismiss": [
+          "question_id",
+          "reason",
+          "namespace"
+        ],
+        "get": [
+          "question_id",
+          "inbox"
+        ],
+        "list": [
+          "all",
+          "namespaces",
+          "statuses",
+          "inboxes",
+          "limit",
+          "newest_first"
+        ],
+        "open_inboxes": [
+          "namespaces"
+        ],
+        "wait": [
+          "question_id",
+          "inbox",
+          "timeout_s"
+        ]
+      }
+    },
     "run": {
       "class": "RunClient",
       "methods": {
@@ -4379,7 +4527,9 @@
           "pr_number",
           "closed_within_seconds",
           "stuck_idle_seconds",
-          "limit"
+          "limit",
+          "my_repos",
+          "with_intents"
         ],
         "begin": [
           "goal",
@@ -4529,7 +4679,8 @@
         "cancel": [
           "task_id",
           "reason",
-          "fence"
+          "fence",
+          "namespace"
         ],
         "claim": [
           "task_id",
@@ -4542,7 +4693,8 @@
           "note"
         ],
         "counts": [
-          "inbox"
+          "inbox",
+          "question_namespaces"
         ],
         "create": [
           "inbox",
@@ -4589,7 +4741,9 @@
           "kinds",
           "owner",
           "limit",
-          "fields"
+          "fields",
+          "newest_first",
+          "for_me"
         ],
         "list_inboxes": [
           "mine_everywhere",
@@ -4859,6 +5013,7 @@
     "OpsClient",
     "PastTimeNotAnswered",
     "PreconditionFailed",
+    "Question",
     "ROLE_RANK",
     "RateLimit",
     "RateLimited",

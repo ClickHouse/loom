@@ -252,8 +252,15 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("context_blobs.tombstone", ((L, "loom.context_blobs"),)),
-    ("session_briefs.delete", ((D, "loom.session_briefs"), (D, "loom.session_brief_revisions"))),
-    ("memory_exposures.delete", ((D, "loom.memory_exposures"),)),
+    (
+        "session_briefs.delete",
+        (
+            (D, "loom.session_briefs"),
+            (D, "loom.session_brief_revisions"),
+            (D, "loom.session_brief_marks"),
+        ),
+    ),
+    ("memory_exposures.delete", ((L, "loom.memory_exposures"),)),
     ("read_receipts.delete", ((L, "loom.read_receipts"),)),
     _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
     ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
@@ -290,6 +297,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("namespace_guides.delete", ((D, "loom.namespace_guides"),)),
     ("stewardship.delete", ((D, "loom.stewardship_events"),)),
+    ("decision_reviews.delete", ((D, "loom.decision_reviews"),)),
     (
         "schema_checks.delete",
         (
@@ -513,6 +521,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _DISCUSSION_TURNS_USER,
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
+    ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
     (
         "schema_checks.scrub",
         (
@@ -523,7 +532,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("entity_decisions.scrub", ((U, "loom.entity_decisions"),)),
     (
-        "tasks.reminder_delete",
+        "tasks.person_delete",
         (("OTHER", "INSERT"), (D, "loom.tasks"), (D, "loom._migration_lock")),
     ),
     ("groups.remove_member", (("OTHER", "INSERT"),)),
@@ -551,9 +560,10 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         (
             (D, "loom.session_briefs"),
             (D, "loom.session_brief_revisions"),
+            (D, "loom.session_brief_marks"),
         ),
     ),
-    ("memory_exposures.delete", ((D, "loom.memory_exposures"),)),
+    ("memory_exposures.delete", ((L, "loom.memory_exposures"),)),
     ("read_receipts.delete", ((L, "loom.read_receipts"),)),
     (
         "code_search_trace.delete",
@@ -627,7 +637,13 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
 def _with_tail(
     trace: list[tuple[str, tuple[tuple[str, str], ...]]], backends: list[str]
 ) -> list[tuple[str, tuple[tuple[str, str], ...]]]:
-    return trace + [(b, _SILENT) for b in backends] + [("verify.residue", _SILENT)]
+    return [
+        *trace,
+        *[(b, _SILENT) for b in backends],
+        # no namespace of the fakes is held, so the step records no wait
+        ("erasure_hold_waits.record", _SILENT),
+        ("verify.residue", _SILENT),
+    ]
 
 
 def _claims(
@@ -698,3 +714,23 @@ def test_a_code_link_erasure_waits_longer_than_a_linking_pass_runs() -> None:
 
     (row,) = [w for w in _WORKERS if w.name == "memory_code_links"]
     assert _spec_for(row).deadline_seconds() < saga_steps._LINK_PASS_WAIT_S
+
+
+@pytest.mark.parametrize("scope", ["user_id", "namespace"])
+def test_under_postgres_the_run_claims_step_runs_right_after_the_runs_step(
+    scope: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under Postgres the claims are deleted right after `agent_runs.delete`, where a
+    ClickHouse-only saga drops the KeeperMap's: in either mode, only a begin that claims
+    after that point and dies before its release leaves a claim behind.
+    `agent_runs.delete` sends Keeper no delete under Postgres (`test_erasure_late_steps.py`)."""
+    from server.core import pg
+    from server.erasure.app import saga_steps
+
+    steps = saga_steps.USER_STEPS if scope == "user_id" else saga_steps.NAMESPACE_STEPS
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    names = [name for name, _ in saga_steps.authority_steps(steps)]
+    assert names.index("pg_run_claims.delete") == names.index("agent_runs.delete") + 1
+    assert "pg_run_claims.delete" in saga_steps.PG_ONLY_STEPS
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert "pg_run_claims.delete" not in [n for n, _ in saga_steps.authority_steps(steps)]

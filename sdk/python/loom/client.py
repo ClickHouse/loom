@@ -220,6 +220,14 @@ class CodeOps:
             "_ops.CodeBlameRangeOutput", await self._agent.call("code.blame_range", body, **options)
         )
 
+    async def branch_diff(
+        self, body: _ops.CodeBranchDiffBody | None = None, /, **options: Any
+    ) -> _ops.CodeBranchDiffOutput:
+        """`code.branch.diff`."""
+        return cast(
+            "_ops.CodeBranchDiffOutput", await self._agent.call("code.branch.diff", body, **options)
+        )
+
     async def calibrate(
         self, body: _ops.CodeCalibrateBody | None = None, /, **options: Any
     ) -> _ops.CodeCalibrateOutput:
@@ -242,6 +250,14 @@ class CodeOps:
         """`code.callers`."""
         return cast(
             "_ops.CodeCallersOutput", await self._agent.call("code.callers", body, **options)
+        )
+
+    async def catch_up(
+        self, body: _ops.CodeCatchUpBody | None = None, /, **options: Any
+    ) -> _ops.CodeCatchUpOutput:
+        """`code.catch_up`."""
+        return cast(
+            "_ops.CodeCatchUpOutput", await self._agent.call("code.catch_up", body, **options)
         )
 
     async def changed_paths(
@@ -1169,6 +1185,15 @@ class DecisionOps:
             await self._agent.call("decision.outcome", body, **options),
         )
 
+    async def pr_block(
+        self, body: _ops.DecisionPrBlockBody | None = None, /, **options: Any
+    ) -> _ops.DecisionPrBlockOutput:
+        """`decision.pr_block`."""
+        return cast(
+            "_ops.DecisionPrBlockOutput",
+            await self._agent.call("decision.pr_block", body, **options),
+        )
+
     async def precedents(
         self, body: _ops.DecisionPrecedentsBody | None = None, /, **options: Any
     ) -> _ops.DecisionPrecedentsOutput:
@@ -1184,6 +1209,23 @@ class DecisionOps:
         """`decision.record`."""
         return cast(
             "_ops.DecisionRecordOutput", await self._agent.call("decision.record", body, **options)
+        )
+
+    async def review(
+        self, body: _ops.DecisionReviewBody | None = None, /, **options: Any
+    ) -> _ops.DecisionReviewOutput:
+        """`decision.review`."""
+        return cast(
+            "_ops.DecisionReviewOutput", await self._agent.call("decision.review", body, **options)
+        )
+
+    async def review_queue(
+        self, body: _ops.DecisionReviewQueueBody | None = None, /, **options: Any
+    ) -> _ops.DecisionReviewQueueOutput:
+        """`decision.review_queue`."""
+        return cast(
+            "_ops.DecisionReviewQueueOutput",
+            await self._agent.call("decision.review_queue", body, **options),
         )
 
 
@@ -2180,6 +2222,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeSourceRotateOutput",
             await self._agent.call("knowledge.source.rotate", body, **options),
+        )
+
+    async def source_set_retention(
+        self, body: _ops.KnowledgeSourceSetRetentionBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceSetRetentionOutput:
+        """`knowledge.source.set_retention`."""
+        return cast(
+            "_ops.KnowledgeSourceSetRetentionOutput",
+            await self._agent.call("knowledge.source.set_retention", body, **options),
         )
 
     async def source_sync_now(
@@ -4120,6 +4171,32 @@ class ProfileSchemaOps:
         )
 
 
+class QuestionOps:
+    """The `question.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def answer(
+        self, body: _ops.QuestionAnswerBody | None = None, /, **options: Any
+    ) -> _ops.QuestionAnswerOutput:
+        """`question.answer`."""
+        return cast(
+            "_ops.QuestionAnswerOutput", await self._agent.call("question.answer", body, **options)
+        )
+
+    async def ask(
+        self, body: _ops.QuestionAskBody | None = None, /, **options: Any
+    ) -> _ops.QuestionAskOutput:
+        """`question.ask`."""
+        return cast(
+            "_ops.QuestionAskOutput", await self._agent.call("question.ask", body, **options)
+        )
+
+
 class RunOps:
     """The `run.*` operations."""
 
@@ -4243,6 +4320,15 @@ class SessionOps:
 
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
+
+    async def brief_close(
+        self, body: _ops.SessionBriefCloseBody | None = None, /, **options: Any
+    ) -> _ops.SessionBriefCloseOutput:
+        """`session.brief_close`."""
+        return cast(
+            "_ops.SessionBriefCloseOutput",
+            await self._agent.call("session.brief_close", body, **options),
+        )
 
     async def brief_delete(
         self, body: _ops.SessionBriefDeleteBody | None = None, /, **options: Any
@@ -4717,6 +4803,22 @@ class UiOps:
         return cast("_ops.UiVitalsOutput", await self._agent.call("ui.vitals", body, **options))
 
 
+class UsageOps:
+    """The `usage.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def month(
+        self, body: _ops.UsageMonthBody | None = None, /, **options: Any
+    ) -> _ops.UsageMonthOutput:
+        """`usage.month`."""
+        return cast("_ops.UsageMonthOutput", await self._agent.call("usage.month", body, **options))
+
+
 class WebhookOps:
     """The `webhook.*` operations."""
 
@@ -4867,6 +4969,7 @@ class OpsClient:
         self.procedure: ProcedureOps = ProcedureOps(agent)
         self.profile: ProfileOps = ProfileOps(agent)
         self.profile_schema: ProfileSchemaOps = ProfileSchemaOps(agent)
+        self.question: QuestionOps = QuestionOps(agent)
         self.run: RunOps = RunOps(agent)
         self.search: SearchOps = SearchOps(agent)
         self.session: SessionOps = SessionOps(agent)
@@ -4875,5 +4978,6 @@ class OpsClient:
         self.task: TaskOps = TaskOps(agent)
         self.tracker: TrackerOps = TrackerOps(agent)
         self.ui: UiOps = UiOps(agent)
+        self.usage: UsageOps = UsageOps(agent)
         self.webhook: WebhookOps = WebhookOps(agent)
         self.working_memory: WorkingMemoryOps = WorkingMemoryOps(agent)

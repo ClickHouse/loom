@@ -42,6 +42,7 @@ _FINGERPRINT_KEYS = (
     "scip_commit_py",
     "scip_commit_ts",
     "scip_commit_go",
+    "scip_commit_jvm",
     "pr_cursor",
 )
 
@@ -49,13 +50,15 @@ _FINGERPRINT_KEYS = (
 # The counts row's own fingerprint leaves pr_cursor out — the
 # PR-history cursor moves every few minutes and only code_pr_history's count
 # follows it, which the max-age ceiling covers; busting seven scans on it
-# would make every code.repos poll rescan the tables.
+# would make every code.repos poll rescan the tables. The JVM watermark joins
+# only once set (`counts_fingerprint`).
 _COUNTS_KEYS = ("git_head", "scip_commit", "scip_commit_py", "scip_commit_ts", "scip_commit_go")
 
 # The extensions whose text rows `coverage` counts: the source languages read as text, and
 # the lanes' own, whose rows from before their lane stay text until re-read.
 _TEXT_SOURCE_EXTS = sorted(set(TEXT_SOURCE_LANGUAGES) | set(LANE_EXTENSIONS))
 _MAX_TEXT_EXTS = 100  # not a setting: more distinct text-language extensions than the table names
+_EXT_RE = r"\.[^./]+$"  # a path's extension, as `lang_text._ext` reads it
 
 
 def parse_shared_coverage(
@@ -96,8 +99,13 @@ def _json_time(o: Any) -> str:
 
 def counts_fingerprint(state: IndexState) -> str:
     """The watermarks whose move changes the code_* row counts (not the PR
-    cursor — see _COUNTS_KEYS)."""
-    return "|".join(str((state.get(k) or {}).get("value") or "") for k in _COUNTS_KEYS)
+    cursor — see _COUNTS_KEYS). `scip_commit_jvm` is appended only when set, so a
+    namespace without a JVM tier keeps the fingerprint of a build that has none,
+    and the builds of a rolling upgrade read each other's shared rows (rule 316)."""
+    parts = [str((state.get(k) or {}).get("value") or "") for k in _COUNTS_KEYS]
+    if jvm := (state.get("scip_commit_jvm") or {}).get("value"):
+        parts.append(str(jvm))
+    return "|".join(parts)
 
 
 def state_fingerprint(state: IndexState) -> str:
@@ -237,18 +245,27 @@ class StatusMixin(CodeRepoBase):
             """,
             p,
         )
+        # A text file's extension rides the join (`lang_text._ext` lower-cases), so the
+        # scan that counts each language's symbols also names, on the text row of a tier,
+        # the extensions whose files hold its symbols: Scala's, once a JVM delta applied.
         symbols = await self._ch.query_all(
-            f"""
+            """
             SELECT f.lang AS lang, toString(s.tier) AS tier, count() AS symbols,
-                   max(s.created_at) AS last_at
+                   max(s.created_at) AS last_at, groupUniqArrayIf(f.ext, f.ext != '') AS exts
             FROM (
                 SELECT path, tier, created_at FROM loom.code_symbols FINAL
-                WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
+                WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
             ) AS s
-            LEFT JOIN ({live_files}) AS f ON f.path = s.path
+            LEFT JOIN (
+                SELECT path, lang,
+                       if(lang = {text_lang:String}, lower(extract(path, {ext_re:String})), '')
+                           AS ext
+                FROM loom.code_files FINAL
+                WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+            ) AS f ON f.path = s.path
             GROUP BY lang, tier
             """,
-            p,
+            {**p, "ext_re": _EXT_RE, "text_lang": TEXT_LANG},
         )
         # The source languages read as text, by extension (`lang_text._ext` lower-cases).
         # The filter repeats the extension expression: a WHERE that names the `ext` alias
@@ -266,7 +283,7 @@ class StatusMixin(CodeRepoBase):
             """,
             {
                 **p,
-                "ext_re": r"\.[^./]+$",
+                "ext_re": _EXT_RE,
                 "text_lang": TEXT_LANG,
                 "exts": _TEXT_SOURCE_EXTS,
                 "max_exts": _MAX_TEXT_EXTS,

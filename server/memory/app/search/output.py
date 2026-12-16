@@ -17,8 +17,8 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
 from server.memory.api.models_identity import IdentityEntry
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
-from server.memory.app.search import pg_validation, taken_up, term_leg
-from server.memory.app.search.context import SearchContext
+from server.memory.app.search import date_window, pg_validation, taken_up, term_leg
+from server.memory.app.search.context import SearchContext, entities_for
 from server.memory.app.search.evidence import _decorate_hits
 from server.memory.app.search.guidance import attach_search_guidance, hit_in_read_scope
 from server.memory.app.search.knobs import _ground_relative_excerpts_enabled
@@ -108,6 +108,11 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         # The parked tail was ranked from unreviewed rows too: it cannot be filtered now.
         raise ValidationError(
             "reviewed_only cannot be combined with page: this page was searched without it"
+        )
+    if date_window.asked(input) and date_window.parked_window(input) != payload.get("date_window"):
+        # The parked tail holds the rows dated inside the first page's window alone.
+        raise ValidationError(
+            "since and until cannot change between pages: send the first page's or none"
         )
     # The ranking's notes, and the note of a failed head read for the tail.
     _degradations.restore(payload.get("degraded"))
@@ -520,8 +525,9 @@ async def _fill_entity_via(ctx: SearchContext, hits: list[_MemorySearchHit]) -> 
 
 
 def _identity_block(ctx: SearchContext, hits: Sequence[_MemorySearchHit]) -> list[IdentityEntry]:
-    """The `identity` entries of every searched namespace; under a narrowed read scope
-    each names only the stored names the served hits matched through (`entity_via`)."""
+    """The `identity` entries of every searched namespace, each listing the names the
+    namespace's legs bound; under a narrowed read scope each names only the stored names
+    the served hits matched through (`entity_via`)."""
     several = len(ctx.identity_by_ns) > 1
     scope = request_scope()
     return [
@@ -534,6 +540,7 @@ def _identity_block(ctx: SearchContext, hits: Sequence[_MemorySearchHit]) -> lis
                 for h in hits
                 if h.entity_via and (h.namespace or ctx.input.namespace) == ns
             },
+            bound=entities_for(ctx, ns),
             namespace=ns if several else None,
         )
     ]
@@ -674,6 +681,7 @@ async def _finish_search_output(
                 namespaces_skipped=_output.namespaces_skipped,
                 degraded=[*ctx.pool_degraded, *tail_degraded],
                 reviewed_only=input.reviewed_only,
+                date_window=date_window.parked_window(input),
             )
             _blob_key = await _pages.store_page(
                 get_client(),
@@ -732,6 +740,8 @@ _HARD_FILTERS = (
     "scope",
     "legs",
     "reviewed_only",
+    "since",
+    "until",
 )
 
 

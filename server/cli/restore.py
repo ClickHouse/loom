@@ -5,7 +5,13 @@ or redacted after it comes back (docs/operations/backup-and-recovery.md).
 Run it with every server and worker stopped: nothing it does waits for one, and a live
 delivery worker would publish what it holds back before the erasures it predates. It
 refuses while a worker reported a pass within two workers-lease terms
-(`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute by default), unless `--allow-live`.
+(`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute by default), unless `--allow-live`. After a
+Postgres restore it also refuses when Postgres holds a write committed after an erasure it
+would run again completed, in that erasure's scope (`_later_writes`): the promoted node of a
+failover holds what the deployment wrote on it before it stopped. After a Postgres restore
+it empties `loom.leases`, the workers election's row included: under `--allow-live` another
+process can then take the election while its holder still runs the workers, until that
+holder's next renewal finds no row (a sixth of the TTL, then the drain).
 
 `loom restore-cleanup`: after a restore of a ClickHouse-only deployment or of a Loom Lite
 directory, end the connected-account and crawl-source authority the restored copy
@@ -59,7 +65,9 @@ def _add_reconcile_parser(sub: Any) -> None:
         action="store_true",
         help="run although a worker reported a pass within two workers-lease terms "
         "(LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default); refused on a cell (LOOM_CELL), "
-        "where the org stop wait does not cover this command's publishes",
+        "where the org stop wait does not cover this command's publishes. With --restored "
+        "postgres the emptied lease rows let a second process run the workers beside the "
+        "holder until its next renewal",
     )
     p.add_argument(
         "--json",
@@ -204,7 +212,30 @@ async def _refusal(restored: str, point: datetime, *, live: bool, ch: Any) -> st
         return str(e)
     except Exception:  # noqa: BLE001 — unverified worker history refuses reconcile
         return "source worker history could not be verified"
+    if restored == "postgres":
+        return await _later_writes(point)
     return ""
+
+
+async def _later_writes(point: datetime) -> str:
+    """Why running again the erasures Postgres lost by a restore to `point` would delete a
+    write committed after them, or ''. A restore holds none; the promoted node of a failover
+    holds what the deployment committed on it before it stopped."""
+    from server.erasure.app import replay as erasure_replay
+
+    found = [
+        f"{entry['id']} ({entry['scope_type']}, {count} rows)"
+        for entry, count in await erasure_replay.later_writes(point)
+    ]
+    if not found:
+        return ""
+    return (
+        "Postgres holds writes committed after an erasure it would run again completed, in "
+        f"that erasure's scope: {', '.join(found)}. Running it again would delete them, "
+        "which no writer asked for. A failover's promoted node took them before the "
+        "deployment stopped: restore Postgres to the point from a backup instead "
+        "(docs/operations/backup-and-recovery.md, after a Postgres failover)"
+    )
 
 
 async def _private_sources(ch: Any, *, apply: bool, restored: Restored) -> int:
@@ -257,6 +288,8 @@ async def reconcile(
     try:
         if apply and restored == "postgres":
             await _forget_leases(steps)
+            await _copy_source_states(ch, steps)
+            await _reassert_latch(ch, steps)
         return await _reconcile(restored, point, apply=apply, ch=ch, steps=steps)
     finally:
         _print_times(steps)
@@ -269,6 +302,39 @@ async def _forget_leases(steps: list[StepTime]) -> None:
     with _timed(steps, "leases"):
         await leases.forget_rows_after_restore()
     print("lease rows: emptied; tokens continue above any drawn before the restore")
+
+
+async def _copy_source_states(ch: Any, steps: list[StepTime]) -> None:
+    """The copy of the document sources' sync rows into Postgres, before anything reads or
+    erases them: after a restore to before the copy ended, it runs again."""
+    from server.knowledge.app import source_states_boot
+
+    with _timed(steps, "source_states") as step:
+        step.rows = await source_states_boot.copy_at_boot(ch)
+    print(f"source sync states: {step.rows} copied from ClickHouse")
+
+
+async def _source_requests(after: datetime, *, apply: bool, ch: Any, steps: list[StepTime]) -> None:
+    """After a Postgres restore, a full listing for each source ClickHouse shows changed
+    since `after`, whose full request the restore lost; the dry run counts them."""
+    from server.knowledge.app import restore_reconcile as knowledge_reconcile
+
+    with _timed(steps, "source_requests") as step:
+        step.rows = await knowledge_reconcile.request_full_listings(after, apply=apply, ch=ch)
+    verb = "full listings requested" if apply else "full listings to request"
+    print(f"  sources changed since {after.isoformat()}, {verb}: {step.rows}")
+
+
+async def _reassert_latch(ch: Any, steps: list[StepTime]) -> None:
+    """A Postgres restore takes back a knowledge mirror latch set after its point
+    (`server.knowledge.app.latch_boot`)."""
+    from server.knowledge.app import latch_boot
+
+    with _timed(steps, "mirror_latch"):
+        if await latch_boot.reassert_after_restore(ch):
+            print("knowledge mirror latch: set, since ClickHouse holds a live mirror")
+        else:
+            print("knowledge mirror latch: as restored; ClickHouse holds no live mirror")
 
 
 async def _reconcile(
@@ -287,7 +353,10 @@ async def _reconcile(
     erasures, still_open, redactions = await _listed(store, point, after, steps)
     if not apply:
         with _timed(steps, "source_cleanup"):
-            return await _private_sources(ch, apply=False, restored=store)
+            failed = await _private_sources(ch, apply=False, restored=store)
+        if store == "postgres" and not failed:
+            await _source_requests(after, apply=False, ch=ch, steps=steps)
+        return failed
     from server.code.app.index import repo_registry
 
     # A redaction checks the code registry (`require_registry_read`), which only a
@@ -316,6 +385,8 @@ async def _reconcile(
     with _timed(steps, "source_cleanup"):
         if await _private_sources(ch, apply=True, restored=store):
             return 1
+    if store == "postgres":
+        await _source_requests(after, apply=True, ch=ch, steps=steps)
     if store == "postgres" and not await _copy_refusals_back(
         [*erasures, *still_open], point, steps
     ):
@@ -402,9 +473,10 @@ async def _copy_refusals_back(
 async def _listed(
     store: Restored, point: datetime, after: datetime, steps: list[StepTime]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    """The erasures to run again, those still open and the redactions to run again,
-    printed with the sources to ingest again."""
+    """The erasures to run again, each named with its scope, those still open and the
+    redactions to run again, printed with the sources to ingest again."""
     from server.erasure.app import replay as erasure_replay
+    from server.erasure.domain.scopes import shown_scope
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
     from server.memory.app import restore_reconcile
 
@@ -419,6 +491,9 @@ async def _listed(
         step.rows = len(erasures) + len(still_open) + len(redactions) + len(lost)
     print(f"restored: {store}, point {point.isoformat()}, counting from {after.isoformat()}")
     print(f"  erasures completed since, to run again: {len(erasures)}")
+    for e in erasures:
+        scope = shown_scope(e["scope_type"], e["scope_value"])
+        print(f"    erasure {e['id']}: org {e['org']}, {e['scope_type']} {scope}")
     print(
         f"  erasures still open: {len(still_open)}, left to the recovery worker unless "
         "the restored ledger shows them ended"

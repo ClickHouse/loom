@@ -25,6 +25,8 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceRemoveOutput,
     KnowledgeSourceRotateInput,
     KnowledgeSourceRotateOutput,
+    KnowledgeSourceSetRetentionInput,
+    KnowledgeSourceSetRetentionOutput,
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceSyncNowOutput,
     KnowledgeSourceUpdateInput,
@@ -38,6 +40,10 @@ from server.knowledge.app.assigned_sources import (
     handle_knowledge_source_worker_assign,
     handle_knowledge_source_worker_assign_preview,
     worker_assign_audit_subject,
+)
+from server.knowledge.app.source_controls import (
+    handle_knowledge_source_set_retention,
+    set_retention_audit_subject,
 )
 from server.knowledge.app.source_exclusions import (
     exclude_audit_subject,
@@ -200,6 +206,20 @@ knowledge_source_worker_assign_preview = Operation(
     required_role=Role.ADMIN,
     audit=False,
 )
+# A namespace admin; not on MCP. Not idempotent: a confirm opens a pending change once,
+# and a repeat answers change_pending.
+knowledge_source_set_retention = Operation(
+    name="knowledge.source.set_retention",
+    maturity="experimental",
+    input_model=KnowledgeSourceSetRetentionInput,
+    output_model=KnowledgeSourceSetRetentionOutput,
+    handler=handle_knowledge_source_set_retention,
+    idempotent=False,
+    required_role=Role.ADMIN,
+    destructive=True,
+    audit=True,
+    audit_subject=set_retention_audit_subject,
+)
 
 OPERATIONS: list[Operation] = [
     knowledge_source_list,
@@ -214,4 +234,5 @@ OPERATIONS: list[Operation] = [
     knowledge_source_exclude,
     knowledge_source_worker_assign,
     knowledge_source_worker_assign_preview,
+    knowledge_source_set_retention,
 ]

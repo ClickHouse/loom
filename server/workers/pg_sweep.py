@@ -25,12 +25,18 @@ from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
 
-# Seams for the tests: the budget's clock and the wall clock of the rescan times.
+# Seams for the tests: the clock of the budget and of the xmin timer, and the wall clock of
+# the rescan times.
 _clock = time.monotonic
 _now = time.time
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MICROSECOND = timedelta(microseconds=1)
+
+# The xmin a slot or a standby was last read holding the horizon at, and when a read first
+# found it there (on `_clock`). Postgres keeps no time for it, so its age is how long this
+# process's reads have seen it stay; a reader that takes over starts at 0.
+_xmin_seen: tuple[str, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -166,14 +172,19 @@ async def run(worker: str, sweeps: Sequence[Sweep], batch: int, until: float) ->
     now = int(_now())
     states = decode(pass_context.resume_cursor(), [s.name for s in sweeps])
     walks = {}
+    # One reading for each sweep of the table, None where the sweep has none.
+    rescans: dict[str, list[int | None]] = {}
+    ages: dict[str, list[float | None]] = {}
     for s in sweeps:
         state = states[s.name]
-        if state.done is not None:
-            pg_pipeline.set_sweep_rescan(s.table, state.done)
+        rescans.setdefault(s.table, []).append(state.done)
         walk = _plan(state, now)
+        age = None
         if walk is not None:
             walks[s.name] = walk
-            await _read_due_age(worker, s, _time(state.cursor_us))
+            age = await _due_age(worker, s, _time(state.cursor_us))
+        ages.setdefault(s.table, []).append(age)
+    _export(rescans, ages)
     # The decoded state, so a cursor this build cannot read is not kept.
     pass_context.set_cursor(encode(states))
 
@@ -238,11 +249,40 @@ async def _batch(
     return not short
 
 
-async def _read_due_age(worker: str, s: Sweep, after: datetime | None) -> None:
+def _export(rescans: dict[str, list[int | None]], ages: dict[str, list[float | None]]) -> None:
+    """Export one rescan and one backlog reading per table: for a table that two sweeps
+    delete from, the older rescan and the larger backlog, and nothing while either sweep has
+    no reading."""
+    for table, done in rescans.items():
+        known = [d for d in done if d is not None]
+        if len(known) == len(done):
+            pg_pipeline.set_sweep_rescan(table, min(known))
+    for table, read in ages.items():
+        known_ages = [a for a in read if a is not None]
+        if len(known_ages) == len(read):
+            pg_pipeline.set_sweep_backlog(table, max(known_ages))
+
+
+async def _due_age(worker: str, s: Sweep, after: datetime | None) -> float | None:
+    """The sweep's backlog for the gauge; None when it could not be read."""
     try:
-        pg_pipeline.set_sweep_backlog(s.table, await s.due_age(after))
+        return await s.due_age(after)
     except Exception as e:  # noqa: BLE001 — the pass's deletes must not wait on a gauge
         log.warning("%s: backlog of %s not read: %s", worker, s.table, error_summary(e))
+        return None
+
+
+def _xmin_held_s(held: list[str] | None) -> float:
+    """How long the reads have seen the xmin a slot or a standby holds, (xmin, holder) as
+    `pg.database_stats` reads it, stay the same; 0 for none."""
+    global _xmin_seen
+    if held is None:
+        _xmin_seen = None
+        return 0.0
+    now = _clock()
+    if _xmin_seen is None or _xmin_seen[0] != held[0]:
+        _xmin_seen = (held[0], now)
+    return now - _xmin_seen[1]
 
 
 async def read_stats(worker: str, tables: Sequence[str], *, database: bool = False) -> None:
@@ -253,7 +293,10 @@ async def read_stats(worker: str, tables: Sequence[str], *, database: bool = Fal
             (str(row["table"]), pg_pipeline.table_stats_from(row))
             for row in await pg.table_stats(tables)
         ]
-        db = pg_pipeline.database_stats_from(await pg.database_stats()) if database else None
+        db = None
+        if database:
+            row = await pg.database_stats()
+            db = pg_pipeline.database_stats_from(row, _xmin_held_s(row["replication_xmin"]))
     except Exception as e:  # noqa: BLE001 — the pass's deletes must not wait on a gauge
         log.warning("%s: vacuum statistics not read: %s", worker, error_summary(e))
         return

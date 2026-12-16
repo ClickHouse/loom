@@ -3,9 +3,8 @@
 The module's calls address the store `_store` picks for the mode. In Postgres mode (`_Rows`)
 every lease it takes is a `RowLease`, a row of `loom.leases` with a fencing token, judged on
 the Postgres clock, and a name Postgres cannot store is refused before any statement; only
-`keeper_holding` (the storage authority's first-boot record) and `keeper_has_live_holder`
-(the workers supervisor's) address a KeeperMap key there. ClickHouse-only (`_Keys`) holds
-the keys below.
+`keeper_holding` (the storage authority's first-boot record) addresses a KeeperMap key
+there. ClickHouse-only (`_Keys`) holds the keys below.
 
 A lease is one key of the KeeperMap table `loom._migration_lock` under
 `keeper_map_strict_mode = 1`: of two INSERTs of a key one lands, and an UPDATE
@@ -25,10 +24,11 @@ already sent still lands.
 lost, `cluster_leases` several names; `take` returns a `Lease` to release yourself.
 `holding` is a claim: a check-then-insert (a sign-up's "is the name free", an OAuth
 code's "not consumed yet") runs under it, so two replicas inside ClickHouse's
-visibility lag cannot both pass the check. The boot migrator and the
-supervisor's lease thread block, and use `server.core.schema.migrate_lease`, which
-runs the same statements on a synchronous client and keeps its KeeperMap keys in both
-modes.
+visibility lag cannot both pass the check. The boot migrator blocks, and uses
+`server.core.schema.migrate_lease`, which runs the same statements on a synchronous client
+and keeps its KeeperMap key in both modes; so does the workers supervisor's lease thread
+under ClickHouse-only, while under Postgres it steps a `RowLease` of its own
+(`server.workers.leader.RowElection`).
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import pg
+from server.core import election_fence, pg
 from server.core.background import TaskSet
 from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc
@@ -467,7 +467,14 @@ class Lease:
 
 # A take whose snapshot holds a live row writes nothing: it draws no token and locks no
 # row. Otherwise ON CONFLICT decides a race with another take. `holder` is the snapshot's:
-# who keeps a live row, the previous holder of a row taken over, or None.
+# who keeps a live row, the previous holder of a row taken over, or None. A row it replaces
+# keeps its `acquired_at` when it was renewed within $5 seconds (`take_presence`; 0, which
+# no expired row meets, for every other take).
+#
+# Setting `name`, a key column, to its own value makes the takeover lock the row FOR UPDATE
+# rather than FOR NO KEY UPDATE, so it waits for the key-share lock of every fenced write of
+# the term it replaces (`server.core.election_fence`); a renewal sets no key column and
+# waits for none.
 ROW_TAKE = """
 WITH taken AS (
     INSERT INTO loom.leases AS l (name, holder, nonce, token, acquired_at, renewed_at, ttl_s)
@@ -477,9 +484,11 @@ WITH taken AS (
         WHERE name = $1 AND renewed_at + make_interval(secs => ttl_s) >= now()
     )
     ON CONFLICT (name) DO UPDATE
-    SET holder = excluded.holder, nonce = excluded.nonce, token = excluded.token,
-        acquired_at = excluded.acquired_at, renewed_at = excluded.renewed_at,
-        ttl_s = excluded.ttl_s
+    SET name = excluded.name, holder = excluded.holder, nonce = excluded.nonce,
+        token = excluded.token,
+        acquired_at = CASE WHEN l.renewed_at >= now() - make_interval(secs => $5)
+                           THEN l.acquired_at ELSE excluded.acquired_at END,
+        renewed_at = excluded.renewed_at, ttl_s = excluded.ttl_s
     WHERE l.renewed_at + make_interval(secs => l.ttl_s) < now()
     RETURNING token
 )
@@ -540,9 +549,22 @@ ROW_LIVE_COUNT = (
     "SELECT count(*) FROM loom.leases "
     "WHERE starts_with(name, $1) AND renewed_at + make_interval(secs => ttl_s) >= now()"
 )
+ROW_LIVE_NAMED = (
+    "SELECT count(*) FROM loom.leases "
+    "WHERE name = ANY($1::text[]) AND renewed_at + make_interval(secs => ttl_s) >= now()"
+)
+# The rows under a prefix renewed within a window, live or not, with how long each has been
+# held, across the re-takes `take_presence` keeps: presence rows (`rows_renewed_within`).
+ROW_RENEWED_WITHIN = (
+    "SELECT name, extract(epoch FROM now() - acquired_at)::float8 AS held_s "
+    "FROM loom.leases "
+    "WHERE starts_with(name, $1) AND renewed_at >= now() - make_interval(secs => $2)"
+)
+# Leader-only (`LEADER_WRITES`): fenced by the workers election's term.
 ROW_SWEEP = (
     "DELETE FROM loom.leases "
-    "WHERE renewed_at + make_interval(secs => ttl_s) < now() - interval '1 hour'"
+    "WHERE renewed_at + make_interval(secs => ttl_s) < now() - interval '1 hour' "
+    f"AND {election_fence.fence(1, 2)}"
 )
 ROW_TOKENS_PAST_RESTORE = (
     "SELECT setval('loom.lease_tokens', GREATEST(last_value, "
@@ -564,7 +586,9 @@ class RowLease(Lease):
     hour past their expiry. After a Postgres restore, `forget_rows_after_restore` empties
     the table and moves the sequence up to the microseconds since the epoch: above every
     token drawn before the restore, since takes draw fewer than one a microsecond. A name
-    Postgres cannot store is refused (ValidationError) before any statement."""
+    Postgres cannot store is refused (ValidationError) before any statement. `conn`, when
+    set, is a session of the holder's own that renewals and the release use instead of the
+    pool (the workers election's)."""
 
     def __init__(
         self,
@@ -574,16 +598,22 @@ class RowLease(Lease):
         holder: str | None = None,
         may_take_over: Callable[[str], Awaitable[bool]] | None = None,
         nonce: uuid.UUID | None = None,
+        keeps_within_s: float = 0.0,
     ) -> None:
         _storable([name])
         super().__init__(name, ttl_s=ttl_s, holder=holder, may_take_over=may_take_over)
         self.nonce = nonce or uuid.uuid4()
+        # A take of a row renewed within this many seconds keeps its `acquired_at`.
+        self.keeps_within_s = keeps_within_s
+        self.conn: Any = None
 
     async def _try_take(self) -> bool:
         if self.may_take_over is not None:
             return await self._take_asking(self.may_take_over)
         self._sent = True  # it may land even when its answer is lost
-        row = await pg.fetchrow(ROW_TAKE, self.name, self.holder, self.nonce, self.ttl_s)
+        row = await pg.fetchrow(
+            ROW_TAKE, self.name, self.holder, self.nonce, self.ttl_s, float(self.keeps_within_s)
+        )
         if row["token"] is None:
             self._sent = False
             self.blocker = row["holder"]
@@ -624,10 +654,12 @@ class RowLease(Lease):
         return True
 
     async def _try_renew(self) -> bool:
-        return await pg.fetchrow(ROW_RENEW, self.name, self.nonce) is not None
+        on = self.conn if self.conn is not None else pg
+        return await on.fetchrow(ROW_RENEW, self.name, self.nonce) is not None
 
     async def _delete(self) -> None:
-        await pg.execute(ROW_RELEASE, self.name, self.nonce)
+        on = self.conn if self.conn is not None else pg
+        await on.execute(ROW_RELEASE, self.name, self.nonce)
 
     async def _delete_wave(self, names: list[str]) -> None:
         await pg.execute(ROW_RELEASE_WAVE, names, self.nonce)
@@ -636,6 +668,23 @@ class RowLease(Lease):
 async def live_rows(prefix: str) -> int:
     """How many lease rows whose name starts with `prefix` are live (Postgres mode)."""
     return int(await pg.fetchval(ROW_LIVE_COUNT, prefix))
+
+
+async def live_named(names: Sequence[str]) -> int:
+    """How many of the lease rows `names` are live (Postgres mode)."""
+    return int(await pg.fetchval(ROW_LIVE_NAMED, list(names)))
+
+
+async def rows_renewed_within(prefix: str, within_s: float) -> dict[str, float]:
+    """Name -> seconds since it was taken (by a take that did not keep an earlier time,
+    `take_presence`), for the names starting with `prefix` whose row was renewed within
+    `within_s` seconds on the Postgres clock, expired or not (Postgres mode): the rows stay
+    until the sweep, an hour past their expiry. LeaseUnavailable when the store cannot
+    answer."""
+    _storable([prefix])
+    with _store_call(prefix):
+        rows = await pg.fetch(ROW_RENEWED_WITHIN, prefix, float(within_s))
+    return {str(row["name"]): float(row["held_s"]) for row in rows}
 
 
 async def forget_rows_after_restore() -> None:
@@ -679,6 +728,25 @@ async def take(
         raise_busy=raise_busy,
         on_wait=on_wait,
         jitter=jitter,
+    )
+
+
+async def take_presence(name: str, *, ttl_s: float, keeps_within_s: float) -> Lease | None:
+    """A row lease on `name` kept renewed, in Postgres mode, for a holder's presence: a
+    take that replaces a row renewed within `keeps_within_s` seconds keeps its
+    `acquired_at`, so `rows_renewed_within` counts the presence from its start across the
+    holder's restarts. None while another holder keeps the row live. Raises
+    LeaseUnavailable when the store cannot answer."""
+    lease = RowLease(name, ttl_s=ttl_s, keeps_within_s=keeps_within_s)
+    return await _attempts(
+        lease,
+        wait_s=0.0,
+        poll_s=_POLL_S,
+        poll_max_s=_POLL_MAX_S,
+        renew=True,
+        raise_busy=False,
+        on_wait=None,
+        jitter=False,
     )
 
 
@@ -755,8 +823,8 @@ async def any_live(names: list[str], *, ch: Any = None) -> str | None:
 
 
 class _Keys:
-    """The module's calls on KeeperMap keys: ClickHouse-only, and in both modes the keys
-    `keeper_holding` and `keeper_has_live_holder` address."""
+    """The module's calls on KeeperMap keys: ClickHouse-only, and in both modes the key
+    `keeper_holding` addresses."""
 
     def __init__(self, ch: Any) -> None:
         self.ch = _client(ch)
@@ -907,8 +975,9 @@ class _Rows:
         return wave
 
     async def sweep(self) -> int:
-        """Delete the dead rows (`ROW_SWEEP`); the tables swept."""
-        await pg.execute(ROW_SWEEP)
+        """Delete the dead rows (`ROW_SWEEP`) in the current election term; the tables
+        swept."""
+        await pg.execute(ROW_SWEEP, *election_fence.fence_args())
         return 1
 
 
@@ -1009,12 +1078,6 @@ async def has_live_holder(name: str, *, ch: Any = None) -> bool:
     """Whether some holder keeps `name` with a renewal that has not lapsed, on
     the store's clock. The driver's error goes to the caller, which logs it."""
     return await _store(ch).live_holder(name) is not None
-
-
-async def keeper_has_live_holder(name: str, *, ch: Any = None) -> bool:
-    """`has_live_holder` on the KeeperMap key in both modes, for a lease that
-    `server.core.schema.migrate_lease` keeps there (the workers supervisor's)."""
-    return await _Keys(ch).live_holder(name) is not None
 
 
 @dataclass(frozen=True)
@@ -1603,13 +1666,14 @@ __all__ = [
     "holder_row",
     "holding",
     "holding_all",
-    "keeper_has_live_holder",
     "keeper_holding",
     "key_exists",
     "lost_race",
     "release_as",
+    "rows_renewed_within",
     "sweep_dead_keys",
     "take",
     "take_one_of_each",
     "take_ordered",
+    "take_presence",
 ]

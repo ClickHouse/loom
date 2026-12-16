@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import shlex
 import sys
 import tempfile
 import time
@@ -29,14 +28,18 @@ from server.cli._client import (
     add_client_options,
     agent_mode,
     connect,
+    given_token_org,
     jwt_claims,
     loom_config,
+    option,
+    printed_command,
     refused_for_agent,
     run_notes,
+    server_shown,
 )
 from server.cli._ingest_http import ledger_reader
 from server.cli._ingest_off_record import LedgerMark, OffView, ledger_scope, off_view
-from server.cli._ingest_sessions import BATCH_RE, NO_TOKEN, StatusLine, new_batch_id
+from server.cli._ingest_sessions import BATCH_RE, StatusLine, new_batch_id, no_token
 from server.cli._proposed import stored_as_proposal
 from server.cli._transcript_exports import redact_secrets
 from server.cli._transcripts import checkout_root
@@ -541,21 +544,27 @@ class _Target:
     client: str
     me: str  # the token's subject
     profile: str = ""  # the `--profile` the import was given
+    # The org the `--token` the import was given signs for; '' for an import given none.
+    token_flag_org: str = ""
 
-    def undo_command(self, batch: str) -> str:
-        """The undo of `batch` as any shell runs it: the flags that name where its rows
-        are. The server is always named, since a shell given none resolves its own, from
-        its `LOOM_BASE_URL`, its `loom login` session or its config file. The org is
-        named when it is not the token's, and the `--profile` when the import was given
-        one, so the undo signs with that session on its server."""
-        argv = ["loom", "import-native-memory", "--client", self.client]
-        argv += ["--server-url", self.base]
-        if self.profile:
-            argv += ["--profile", self.profile]
-        if self.org != str(jwt_claims(self.token).get("org") or "default"):
-            argv += ["--org", self.org]
-        argv += ["--namespace", self.namespace, "--agent", self.agent]
-        return shlex.join([*argv, "--undo", batch, "--apply"])
+
+def undo_command(target: _Target, batch: str) -> str:
+    """The undo of `batch` as any shell runs it: the flags that name where its rows are.
+    The server is always named, without any `user:password@`, since a shell given none
+    resolves its own, from its `LOOM_BASE_URL`, its `loom login` session or its config
+    file. The org is named when it is not the token's, or when the import was given
+    `--token`, which the shell of the undo need not resolve, and that token names an org.
+    The `--profile` is named when the import was given one, so the undo signs with that
+    session on its server."""
+    argv = ["loom", "import-native-memory", "--client", target.client]
+    argv += option("--server-url", server_shown(target.base))
+    if target.profile:
+        argv += option("--profile", target.profile)
+    token_org = str(jwt_claims(target.token).get("org") or "default")
+    if target.org != token_org or target.token_flag_org:
+        argv += option("--org", target.org)
+    argv += [*option("--namespace", target.namespace), *option("--agent", target.agent)]
+    return printed_command([*argv, "--undo", batch, "--apply"])
 
 
 def _home() -> Path:
@@ -580,6 +589,7 @@ def _target(args: argparse.Namespace, token: str) -> _Target:
         client=args.client,
         me=str(claims.get("sub") or ""),
         profile=str(getattr(args, "profile", None) or ""),
+        token_flag_org=given_token_org(args),
     )
 
 
@@ -732,7 +742,7 @@ def _import(args: argparse.Namespace, t: _Target, call: OpCaller, status: Status
         # Ctrl-C or a raising worker: the writes sent land tagged with the batch.
         if apply and any(p.wrote or p.status in ("new", "changed") for p in planned):
             status.clear()
-            print(f"Undo this import: {t.undo_command(batch)}", file=sys.stderr)
+            print(f"Undo this import: {undo_command(t, batch)}", file=sys.stderr)
         raise
     status.clear()
     report = _Report(t, who, planned, removed_keys(entries, live), apply=apply, batch=batch)
@@ -869,7 +879,7 @@ class _Report:
         served = sum(map(_served, listed))
         lines.append(f"Now served: {served} of {len(listed)} entries in {t.namespace}.")
         if any(p.wrote for p in self.planned):
-            lines.append(f"Undo this import: {t.undo_command(self.batch)}")
+            lines.append(f"Undo this import: {undo_command(t, self.batch)}")
         return lines
 
     def _reviewers(self) -> str:
@@ -890,7 +900,7 @@ class _Report:
         files = _plural(len({p.entry.rel for p in self.planned}), "file", "files")
         print(f"Importing {_NAMES[t.client]} ({'applying' if self.apply else 'dry run'})")
         print(f"  from:    {_tilde(state.dir or '', home)} ({files})")
-        into = f"{t.namespace} on {t.base} as agent {t.agent}"
+        into = f"{t.namespace} on {server_shown(t.base)} as agent {t.agent}"
         print(f"  into:    {into}; project notes tagged {project_tag}")
         print(f"  readers: {self._readers_line(personal)}")
         if note := self._note():
@@ -1082,7 +1092,7 @@ def cmd_import_native_memory(args: argparse.Namespace) -> int:
         if refused_for_agent(source):
             return 2
         if not token:
-            print(NO_TOKEN, file=sys.stderr)
+            print(no_token(args), file=sys.stderr)
             return 2
         t = _target(args, token)
         call = OpCaller(t.base, token)

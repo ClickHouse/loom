@@ -46,6 +46,12 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # A person lets held documents go: a release runs deferred deletions.
         "knowledge.legal_hold.update",
         "knowledge.legal_hold.release",
+        # A person confirms a decision or withdraws their confirmation: an agent on their
+        # token is them, and a confirm says the person read it.
+        "decision.review",
+        # A person decides a deletion of stored documents; an agent reads the state with
+        # knowledge.source.inspect.
+        "knowledge.source.set_retention",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",
@@ -104,6 +110,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "org.get",
         "org.list",
         "org.update",
+        # A platform admin's billing read of every org's meters, from the API or an SDK.
+        "usage.month",
         # History policy: rules are an operator surface; the dry run
         # `policy.check` stays callable so an agent can ask first.
         "policy.set",
@@ -179,6 +187,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # A person decides which names are one entity, from where a wrong join shows; an
         # agent reads the decisions with entity.history and tells the user.
         "entity.decide",
+        # Only a person closes or reopens a workstream, by typing a loom: work switch.
+        "session.brief_close",
         # A regression suite holds the answers an agent is graded against: an agent on
         # its developer's admin token must not pull them into its context.
         "knowledge.suites.publish",
@@ -226,25 +236,18 @@ _MCP_CODE_CORE_OPS: frozenset[str] = frozenset(
 # runs through loom_op, since each listed tool is read on every turn.
 _MCP_CORE_OPS: frozenset[str] = frozenset(
     {
-        # Save, revise, forget, keep: the belief-revision verbs.
+        # Save, revise, forget, keep: the belief-revision verbs. Keep is
+        # memory.set with `pinned=true`; memory.pin and memory.lock run through
+        # loom_op: agents seldom call them.
         "memory.set",
-        # The standing-memory verb: a pinned fact is never evicted by a later
-        # conflicting write. Its description names memory.set as the default
-        # save and pin as the exception, or a model routes every 'remember X'
-        # to it.
-        "memory.pin",
         "memory.update",
         "memory.delete",
         # Refuse: the in-band "never remember X" consent verb.
         "blacklist.add",
-        # Read by exact key, and every version of a key; recall by meaning is
-        # loom_search.
+        # Read by exact key; recall by meaning is loom_search. A key's versions
+        # (memory.history) and a write over many rows (memory.apply) run through
+        # loom_op: their schemas are large and agents seldom call them.
         "memory.get",
-        "memory.history",
-        # The two write shapes an agent reaches for after set/delete: a wide,
-        # previewed write over a scope and a per-row lock.
-        "memory.apply",
-        "memory.lock",
         # One-call task-context loader.
         "context.pack",
     }
@@ -252,16 +255,16 @@ _MCP_CORE_OPS: frozenset[str] = frozenset(
 
 
 # The "coding" MCP toolset: the coding-agent archetype's listing. A coding
-# client saves, revises, reads, deletes memory, keeps a scratchpad, loads each
-# task's context, and reaches the code plane; it does not open conversation
-# threads, edit a profile, manage knowledge documents or namespaces, or file
-# erasures. The listing is the memory-side ops below plus _MCP_CODE_CORE_OPS
-# (the code tools ride the coding tier regardless of LOOM_MCP_CODE_TOOLS —
-# they are its point) plus the three synthetic tools. It carries what coding
-# clients actually call; everything on `core` (memory.pin, blacklist.add,
-# memory.lock, …) stays callable by name, since the transport reads
-# the registry, not the roster. memory.update stays: it is the revision verb
-# the descriptions and the planning bench's revision tasks name.
+# client saves, revises, reads, deletes memory, records its decisions, keeps a
+# scratchpad, loads each task's context, and reaches the code plane; it does
+# not open conversation threads, edit a profile, manage knowledge documents or
+# namespaces, or file erasures. The listing is the memory-side ops below plus
+# _MCP_CODE_CORE_OPS (the code tools ride the coding tier regardless of
+# LOOM_MCP_CODE_TOOLS — they are its point) plus the three synthetic tools. It
+# carries what coding clients actually call; everything else (memory.pin,
+# blacklist.add, memory.lock, …) stays callable by name, since the transport
+# reads the registry, not the roster. memory.update stays: it is the revision
+# verb the descriptions and the planning bench's revision tasks name.
 _MCP_CODING_OPS: frozenset[str] = frozenset(
     {
         "memory.set",
@@ -270,13 +273,13 @@ _MCP_CODING_OPS: frozenset[str] = frozenset(
         "memory.delete",
         "working_memory.set",
         "context.pack",
-        # "Is this already reported?" is a coding session's question — the
-        # calibrated answer is listed where the session works, not behind a
-        # second MCP entry.
-        "tracker.duplicate_check",
-        # So are "what introduced this crash", "is someone already doing this
-        # PR" and "what does my diff break" (~1.5k listing tokens); the rest
-        # of the tracker plane stays on `tracker`.
+        # A choice between options, with each rejected option and why: a coding session
+        # records it so its run, and the runs linked to the PR that ships the change,
+        # list it (run.get, the linked-run views).
+        "decision.record",
+        # "What introduced this crash", "is someone already doing this PR" and "what
+        # does my diff break" are a coding session's questions (~1.5k listing tokens);
+        # the rest of the tracker plane stays on `tracker`.
         "code.bisect_candidates",
         "code.pr_check",
         "code.impact",
@@ -293,19 +296,7 @@ _MCP_CODING_OPS: frozenset[str] = frozenset(
 # defers schemas still sends every listed tool's name with a session's first request,
 # so the listing carries no call a hook has made. Each stays callable through
 # `loom_op`, and a roster joined to `coding` that names one still lists it.
-_MCP_PLUGIN_HOOK_OPS: frozenset[str] = frozenset({"context.pack", "working_memory.set"})
-# The issue-search redirect asks the tracker record for duplicates. It is a code-plane
-# hook that reads memory, so it runs only in a plugin that runs both planes.
-_MCP_PLUGIN_BOTH_PLANES_HOOK_OPS: frozenset[str] = frozenset({"tracker.duplicate_check"})
-
-
-def plugin_hook_ops(plane: str) -> frozenset[str]:
-    """The ops a coding-agent plugin's hooks run where its connection lists ``plane``
-    alone ('' for both planes): what its `coding` roster leaves out. A plugin installed
-    for memory alone runs no issue-search redirect, so it keeps the duplicate check."""
-    if plane == "memory":
-        return _MCP_PLUGIN_HOOK_OPS
-    return _MCP_PLUGIN_HOOK_OPS | _MCP_PLUGIN_BOTH_PLANES_HOOK_OPS
+PLUGIN_HOOK_OPS: frozenset[str] = frozenset({"context.pack", "working_memory.set"})
 
 
 # The "tasks" toolset (wake-up layer): the task inbox plane
@@ -331,6 +322,8 @@ _MCP_TASK_OPS: frozenset[str] = frozenset(
         "inbox.list",
         # An orchestrator polls the state of the runs it started.
         "run.active",
+        # A headless run asks a person and waits for the answer.
+        "question.ask",
     }
 )
 
@@ -659,7 +652,7 @@ def curated_roster(
     ``core`` gains the code tools with the deployment flag; ``coding`` always
     carries them; ``atomic`` never does. A `+` union lists the union of its
     parts' rosters. ``hook_ops`` are the ops a coding-agent plugin's hooks run
-    (`plugin_hook_ops`), which its connection's ``coding`` roster leaves out.
+    (`PLUGIN_HOOK_OPS`), which its connection's ``coding`` roster leaves out.
     """
     parts = toolset_parts(toolset)
     if len(parts) > 1:

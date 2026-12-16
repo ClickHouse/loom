@@ -11,6 +11,9 @@ TypeScript `OpSpec.appliedFields`. A field of each item of a list is written
 `entries[].<name>` and must name a proof."""
 
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
+    # A server a release behind answers every row of the namespace, unfiltered, as though
+    # each were about the document; it names the fields in `ignored_args`.
+    "audit.list": {"document": "", "document_day": "", "document_source": ""},
     # A read that asked for the reading order: an older server answers the stored order,
     # and names `order` in `ignored_args`.
     "code.review_brief": {"order": ""},
@@ -31,8 +34,19 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A server that counts answers the counts on the rows it may; `ignored_args` tells.
     "namespace.list_mine": {"include_review_counts": ""},
-    "knowledge.source.add": {"repo": "", "members_notified": "", "backfill_days": ""},
-    "knowledge.source.update": {"repo": "", "members_notified": ""},
+    "knowledge.source.add": {
+        "repo": "",
+        "members_notified": "",
+        "backfill_days": "",
+        "recording_links": "",
+    },
+    "knowledge.source.update": {
+        "repo": "",
+        "members_notified": "",
+        "read_again": "",
+        "recording_links": "",
+        "confirm": "",
+    },
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
     # `replaces_linked`. `change_note` and `expected_draft_sha256` change no answer field
@@ -62,15 +76,19 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lines": "",
         "turns_cursor": "",
     },
+    "knowledge.citations.check": {"include_turns": ""},
     "knowledge.grep": {"include_hidden": ""},
     "knowledge.inspect": {
         "check_texts": "",
+        "decisions_of": "",
         "document_budget_bytes": "",
         "finding": "",
         "sample_cursor": "",
         "section_budget_bytes": "",
     },
     "knowledge.list": {
+        "cause": "",
+        "deleted_only": "",
         "delimiter": "",
         "exclude_replaced": "",
         "has_open_draft": "",
@@ -81,13 +99,16 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "property_equals": "",
         "protected": "",
         "repo": "",
+        "rests_on": "",
         "stale": "",
     },
     # A recheck answers a job like an upload's ingest.
     "knowledge.ingest": {"recheck_hidden": ""},
     "knowledge.outline": {"include_hidden": ""},
-    "knowledge.search": {"include_hidden": ""},
-    "knowledge.synthesize": {"include_hidden": ""},
+    # A meeting's or chat's hit answers its first and last cited turns with or without
+    # `include_turns`: `ignored_args` alone tells.
+    "knowledge.search": {"include_hidden": "", "include_turns": ""},
+    "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     # A server that confirms answers `confirm_results`; one that protects, `protected`.
     "knowledge.update_metadata": {
         "auto_anchors": "",
@@ -109,6 +130,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
+    # A server a release behind answers every hit, whatever its date, and names the date
+    # window in `ignored_args`.
+    "memory.search": {"since": "", "until": ""},
     # A server a release behind stores the edge as a plain re-link: the call's fields and
     # the caller as its author, at to_key.
     "memory.link": {"reaffirm": "", "successor_key": ""},
@@ -117,6 +141,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # No answer field proves it was applied: `ignored_args` alone tells.
     "namespace.worklist": {"upstream_key": ""},
     # A server a release behind lists every run of the namespaces read, as though each
-    # were the pull request's, and names `pr_number` in `ignored_args`.
-    "run.active": {"pr_number": ""},
+    # were the pull request's, and lists no presence of other namespaces' runs; it names
+    # `pr_number` and `my_repos` in `ignored_args`.
+    "run.active": {"my_repos": "", "pr_number": ""},
+    # A window, as for memory.search; `include_turns` as for knowledge.search.
+    "search.query": {"include_turns": "", "since": "", "until": ""},
+    # A server a release behind lists every question, another person's too, and counts no
+    # fleet's questions; `ignored_args` alone tells.
+    "task.counts": {"question_namespaces": ""},
+    "task.list": {"for_me": ""},
 }

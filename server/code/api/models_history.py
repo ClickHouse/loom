@@ -1,5 +1,6 @@
 """Change history: code.bisect_candidates, code.backport_gap(s),
-code.blame_range, code.why, code.symbol_history, code.first_build and code.history.
+code.blame_range, code.why, code.catch_up, code.symbol_history, code.first_build and
+code.history.
 """
 
 from __future__ import annotations
@@ -591,8 +592,11 @@ class CodeWhyInput(_NamedNamespace):
 
     The repository is `repo`, or the code `namespace` the identity names. A caller who
     cannot read its code namespace gets the answer an unknown repository gets. A linked run
-    in a namespace the caller cannot read is left out and not counted: with no run left the
-    verdict is `no_readable_run`, the same as for a pull request no run is linked to."""
+    in a namespace the caller cannot read is listed as presence (`presence_only`: its
+    checks and requirement coverage, no goal, summary or decisions) when the run shows
+    its presence and the caller is in its audience (by default the repository's
+    maintainers); any other is left out and not counted: with no run left the verdict is
+    `no_readable_run`, the same as for a pull request no run is linked to."""
 
     # The repository: owner/name, host/owner/name, a remote URL or a code namespace;
     # '' reads the code `namespace` the identity names.
@@ -629,7 +633,7 @@ class WhyPr(BaseModel):
     author: str = ""
     # When it merged, ISO-8601 UTC.
     merged_at: str = ""
-    # Its page on the forge; '' when the remote names none.
+    # Its page on GitHub or a Forgejo host; '' on any other server.
     url: str = ""
     # How many of the range's lines it last changed, blank, comment and brace lines left
     # out.
@@ -639,9 +643,9 @@ class WhyPr(BaseModel):
 
 
 class CodeWhyOutput(BaseModel):
-    # `found` (a run the caller reads is linked), `no_readable_run` (no run the caller
-    # reads is linked: none exists, or none is readable; the answer does not say which)
-    # or `unknown` (`causes` says why).
+    # `found` (a run the caller reads or sees as presence is linked), `no_readable_run`
+    # (no such run is linked: none exists, or none is one the caller sees; the answer does
+    # not say which) or `unknown` (`causes` says why).
     verdict: Literal["found", "no_readable_run", "unknown"] = "unknown"
     # repo_not_indexed | pr_history_off | no_ledger | path_not_at_head |
     # line_changed_since_at | window_unresolved | range_past_end | blame_timed_out |
@@ -663,13 +667,188 @@ class CodeWhyOutput(BaseModel):
     prs: list[WhyPr] = Field(default_factory=list)
     # The runs the caller reads linked to those pull requests (by their `pr_number`), then
     # those that pushed a range's commit straight to the trunk (`pr_number` 0), each with
-    # its goal, summary, requirements, checks and decisions.
+    # its goal, summary, requirements, checks and decisions; and those it sees as presence
+    # (`presence_only`), each with its checks and requirement coverage alone.
     runs: list[LinkedRun] = Field(default_factory=list)
     # Up to 5 decisions and constraints of the repository linked to the file.
     related_decisions: list[CodeDecisionRef] = Field(default_factory=list)
     # The day of the PR history's oldest merge (ISO-8601); lines last changed before it
     # name no pull request.
     pr_history_from: str = ""
+    # Id of this call's trace row; pass it to `code.outcome`.
+    trace_run_id: str = ""
+
+
+class CodeCatchUpInput(_NamedNamespace):
+    """What merged in an area since you last caught up there: the merged pull requests,
+    oldest first and grouped by module, each with its stored review brief's headline, the
+    changed definitions others call most, the runs you can read or see as presence
+    linked to it, its decisions and a summary of those runs' checks. Needs PR history.
+
+    Name exactly one of `path`, `prefix` or `symbol`. A read moves no position: only
+    `remember: true` keeps the newest pull request returned as your position, which a
+    later `since: "last"` starts after. The repository is `repo`, or the code `namespace`
+    the identity names; one whose code namespace you cannot read answers as one that is
+    not indexed."""
+
+    # The repository: owner/name, host/owner/name, a remote URL or a code namespace;
+    # '' reads the code `namespace` the identity names.
+    repo: str = Field(
+        default="",
+        max_length=300,
+        description="owner/name, host/owner/name, a remote URL or a code namespace; "
+        "'' reads `namespace`",
+    )
+    # A file, from the repository's root.
+    path: str = Field(default="", max_length=512, description="a file, from the repository's root")
+    # A folder, from the repository's root; "/" is the whole repository.
+    prefix: str = Field(
+        default="", max_length=512, description="a folder; '/' is the whole repository"
+    )
+    # A symbol: the pull requests that changed a file defining it.
+    symbol: str = Field(
+        default="", max_length=512, description="a symbol; the files that define it are read"
+    )
+    # Where the list starts: `last` (after your position here; the last 30 days when you
+    # have none), a date (YYYY-MM-DD, from its first second) or a date and time (ISO
+    # 8601, UTC unless it names an offset), a `next_since` token (after that pull
+    # request), or a commit of 7 to 40 hex characters (after its commit time).
+    since: str = Field(
+        default="last",
+        max_length=64,
+        description="last | YYYY-MM-DD[THH:MM[:SS]][Z] | a next_since token | a 7-40 hex commit",
+    )
+    # Where it ends: '' (the indexed head), a date (through its last second), a date and
+    # time, or a commit (its commit time).
+    until: str = Field(
+        default="",
+        max_length=64,
+        description="'' = the indexed head; a date, a date and time, or a commit",
+    )
+    # Keep the newest pull request returned as your position here. Set it only when the
+    # person asks to mark the area as read; a read without it moves nothing.
+    remember: bool = Field(
+        default=False,
+        description="true only when the person asks to mark the area as read",
+    )
+    # At most this many pull requests (1-200), the oldest first; more sets `truncated`.
+    limit: int = Field(default=100, ge=1, le=200)
+
+
+class CatchUpCoverage(BaseModel):
+    """What the answer could cover."""
+
+    # `off` while LOOM_CODE_PR_HISTORY_ENABLED is off: nothing is listed.
+    pr_history: Literal["on", "off"] = "off"
+    # Whether the repository is in the code index and you can read its code namespace.
+    indexed: bool = False
+    # The day of the PR history's oldest merge (ISO 8601); '' when it is not known.
+    pr_history_from: str = ""
+    # `off` while LOOM_READ_RECEIPTS_ENABLED is off: no position is kept or read, so
+    # `since: "last"` always reads the default window.
+    receipts: Literal["on", "off"] = "on"
+
+
+class CatchUpChecks(BaseModel):
+    """The checks of the runs you can read or see as presence linked to a pull request."""
+
+    # How many check names last passed, over every listed run.
+    passed: int = 0
+    # How many check names last failed or errored, over every listed run.
+    failed: int = 0
+    # The check names, at most 10.
+    names: list[str] = Field(default_factory=list)
+
+
+class CatchUpCaller(BaseModel):
+    """A definition the pull request changed, with its call sites."""
+
+    # Its qualified name.
+    symbol: str
+    # Its file.
+    path: str
+    # How many call sites it has across the repository.
+    fan_in: int = 0
+
+
+class CatchUpPr(BaseModel):
+    """A merged pull request that changed the area."""
+
+    pr_number: int
+    title: str = ""
+    author: str = ""
+    # When it merged, ISO 8601 UTC.
+    merged_at: str = ""
+    # Its page on GitHub or a Forgejo host; '' on any other server.
+    url: str = ""
+    # The stored review brief's summary of the definitions it changed; '' without a
+    # stored brief (none is built on this read).
+    headline: str = ""
+    # Whether a stored review brief was read for it.
+    brief_stored: bool = False
+    # The changed definitions others call, the most called first, at most 10.
+    callers_changed: list[CatchUpCaller] = Field(default_factory=list)
+    # The runs you can read linked to it, each with its goal, and those you see as
+    # presence (`presence_only`, no goal): at most 5, and 200 over the whole answer.
+    runs: list[LinkedRun] = Field(default_factory=list)
+    # How many more of those runs are linked to it than `runs` lists: past 5 a pull
+    # request, and past 200 in all, those of the highest-numbered pull requests.
+    runs_left_out: int = 0
+    # Up to 5 decisions and constraints: those linked to its files, then those its runs
+    # recorded, each (namespace, key) once.
+    decisions: list[CodeDecisionRef] = Field(default_factory=list)
+    # The checks of its runs.
+    checks: CatchUpChecks = Field(default_factory=CatchUpChecks)
+
+
+class CatchUpGroup(BaseModel):
+    """The pull requests of one module, oldest first."""
+
+    # A folder with a trailing `/`; `/` is the repository's root.
+    module: str
+    prs: list[CatchUpPr]
+
+
+class CodeCatchUpOutput(BaseModel):
+    # Where the list started: `receipt` (your position here), `date` (a date, a time or a
+    # `next_since` token), `commit`, or `default` (the last 30 days: no position of yours
+    # here within the 190 days receipts are kept, or receipts off).
+    since_resolved: Literal["receipt", "date", "commit", "default"] = "default"
+    # The start of the window, ISO 8601 UTC; a pull request merged in that second after
+    # the position's pull request is listed.
+    since_at: str = ""
+    # The end of the window, ISO 8601 UTC; now when it is the indexed head.
+    until_at: str = ""
+    coverage: CatchUpCoverage = Field(default_factory=CatchUpCoverage)
+    # The pull requests by module, the modules by name.
+    groups: list[CatchUpGroup] = Field(default_factory=list)
+    # More pull requests merged in the window than `limit`: the oldest are listed.
+    truncated: bool = False
+    # With `truncated`, the `since` that lists the rest.
+    next_since: str = ""
+    # Whether the newest pull request listed is now your position here.
+    remembered: bool = False
+    # Why it is not: `not_requested` (no `remember`), `receipts_off`, `replicas_behind`
+    # (a replica one release behind cannot erase it yet; run again later),
+    # `nothing_returned` (no pull request listed), `already_past` (your position here is
+    # past it and stays) or `write_failed` (the list is served all the same).
+    remember_cause: Literal[
+        "",
+        "not_requested",
+        "receipts_off",
+        "replicas_behind",
+        "nothing_returned",
+        "already_past",
+        "write_failed",
+    ] = "not_requested"
+    # The parts that could not be read: briefs_unread | runs_unread | checks_unread |
+    # run_decisions_unread | run_decisions_cut | decisions_unread | decision_paths_cut |
+    # symbol_files_cut
+    causes: list[str] = Field(default_factory=list)
+    # The repository's owner/name; '' when it is not indexed.
+    repo: str = ""
+    # The code namespace read; '' when the repository is not indexed.
+    namespace: str = ""
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""
 
@@ -856,7 +1035,8 @@ class CodeHistoryOutput(BaseModel):
     # plus `reviews` / `review_count` when asked; number lookups return the history rows.
     # Each row has `runs`: up to 5 runs linked to the PR in namespaces the caller reads,
     # ordered by start, each {run_id, namespace, pr_number, agent, client, started_by,
-    # started_at, outcome, presence_only, link_source, goal (its first 200 characters)};
+    # started_at, outcome, presence_only, link_source, goal (its first 200 characters)},
+    # and those the caller sees as presence (`presence_only`: no agent or goal);
     # [] for a token narrowed below the namespace, for a namespace with no repository
     # configured, and on every row when the read failed (`degraded` names `runs_unread`).
     prs: list[dict[str, Any]]

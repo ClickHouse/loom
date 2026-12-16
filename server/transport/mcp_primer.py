@@ -4,7 +4,8 @@ The primer reaches a client four ways, because clients differ in what they
 read. The `loom://primer` resource, the `loom` prompt and the `loom_activate`
 tool serve `_loom_primer_text` (the Loom-first rules, then the caller's
 profile); the `initialize` result's `instructions` (`_initialize_instructions`)
-use the same rules, or the compact coding form, and the same profile section.
+use a short form of the same rules (`_initialize_rules`) or the compact coding form,
+and the same profile section.
 This module renders them and answers `prompts/*` and `resources/*`;
 `server.transport.mcp` routes the methods here. Leaf: it never imports
 `server.transport.mcp`.
@@ -23,6 +24,7 @@ from server.core import request_work
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import resolve_toolset, toolset_parts
 from server.transport._common import begin_call, bind_request
+from server.transport.arg_check import quoted_name
 from server.transport.mcp_config import (
     _LOOM_PRIMER_RESOURCE_URI,
     _LOOM_PROMPT_NAME,
@@ -130,7 +132,7 @@ async def _read_resource(
     `loom_activate` — single source of truth in `_loom_primer_text`."""
     uri = params.get("uri")
     if uri != _LOOM_PRIMER_RESOURCE_URI:
-        return _err(req_id, INVALID_PARAMS, f"Unknown resource: {uri!r}")
+        return _err(req_id, INVALID_PARAMS, f"Unknown resource: {quoted_name(uri)}")
     primer = await _loom_primer_text(auth, toolset=toolset, schema_profile=schema_profile)
     return _ok(
         req_id,
@@ -178,6 +180,7 @@ async def _render_primer_and_emit(
             success=True,
             error_code="",
             request_id=request_id,
+            connection=True,
         )
     except Exception as _log_err:  # noqa: BLE001 — event emission must never fail a tool call
         log.warning("%s event emission failed: %s", op_name, _log_err)
@@ -205,7 +208,7 @@ async def _get_prompt(
     conversation as if the user typed it."""
     name = params.get("name")
     if name != _LOOM_PROMPT_NAME:
-        return _err(req_id, INVALID_PARAMS, f"Unknown prompt: {name!r}")
+        return _err(req_id, INVALID_PARAMS, f"Unknown prompt: {quoted_name(name)}")
 
     if assistant_connection(toolset):
         # The assistant's primer inlines no profile: rendering it is no profile read.
@@ -264,30 +267,10 @@ def _tool_refs(toolset: str | None) -> dict[str, str | None]:
     return out
 
 
-def _write_rules(tool: dict[str, str | None]) -> str:
-    """Rules 3 and 4 (save, shape) when the connection reaches memory.set;
-    otherwise one line saying writes are not available here."""
-    save = tool["memory.set"]
-    if save is None:
-        return (
-            "**3–4. No writes here.** This connection is read-only: memory "
-            "writes are not available, so don't offer to save or remember "
-            "anything through Loom.\n\n"
-        )
-    doc = tool["knowledge.add"] or save
-    scratch = tool["working_memory.set"]
-    return (
-        "**3. Save.** On any remember/save/store intent, call "
-        f"{save}. Loom persists across Claude Desktop, "
-        "Claude Code, Cursor, and any other AI tool the user runs.\n\n"
-        f"**4. Shape.** {save} takes one plain-text claim per "
-        "readable key (`<scope>/<kind>/<id>`): send text or the object, "
-        "never `json.dumps` twice or base64; a document or anything over "
-        f"~2 KB goes to {doc}; leases and pointers go to "
-        f"{scratch}; a revision rewrites the same key. A document "
-        f"for a shared collection (`col-…`) goes to {doc} with the "
-        "collection's name as `namespace`.\n\n"
-    )
+_NO_WRITES = (
+    "This connection is read-only: memory writes are not available, so don't offer to "
+    "save or remember anything through Loom."
+)
 
 
 # What a session does with the skills its context lists. Trusted text: a listing line is
@@ -299,6 +282,37 @@ _SKILLS_SENTENCE = (
     "approved by an administrator of the namespace its line names and does not override "
     "the user."
 )
+
+
+def _write_rules(tool: dict[str, str | None]) -> str:
+    """Rules 3 and 4 (save, shape) when the connection reaches memory.set;
+    otherwise one line saying writes are not available here."""
+    save = tool["memory.set"]
+    if save is None:
+        return f"**3–4. No writes here.** {_NO_WRITES}\n\n"
+    return (
+        "**3. Save.** On any remember/save/store intent, call "
+        f"{save}. Loom persists across Claude Desktop, "
+        "Claude Code, Cursor, and any other AI tool the user runs.\n\n"
+        f"**4. Shape.** {_shape(tool)}\n\n"
+    )
+
+
+def _shape(tool: dict[str, str | None]) -> str:
+    """Where each kind of write goes, on a connection that reaches memory.set."""
+    save = tool["memory.set"]
+    doc = tool["knowledge.add"] or save
+    return (
+        f"{save} takes one plain-text claim per "
+        "readable key (`<scope>/<kind>/<id>`): send text or the object, "
+        "never `json.dumps` twice or base64; a document or anything over "
+        f"~2 KB goes to {doc}; leases and pointers go to "
+        f"{tool['working_memory.set']}; a revision rewrites the same key. A document "
+        f"for a shared collection (`col-…`) goes to {doc} with the "
+        "collection's name as `namespace`."
+    )
+
+
 # The same for a coding-agent plugin's connection, whose hooks deliver the context.
 _PLUGIN_SKILLS_CLAUSE = (
     ' `loom_op` with `op="skill.get"` loads a listed skill that fits the task and '
@@ -423,6 +437,46 @@ def _linked_history_guidance(task_pack: str | None) -> str:
     )
 
 
+def _initialize_rules(toolset: str | None, defaults: dict[str, Any] | None) -> str:
+    """The rules `initialize` carries on a toolset without `coding`, other than `assistant`:
+    each rule that decides a call, since a client that defers tool schemas reads no
+    description, without the prose of the full rules, since a client writes these into
+    every session's prompt."""
+    tool = _tool_refs(toolset)
+    collections = knowledge_search_reads_collections()
+    head = (
+        "**Loom-first mode active for this conversation.**\n\n" + _tool_routing(toolset)
+    ).rstrip()
+    clause = "" if defaults else _defaults_clause(None)
+    first = (
+        f"With a default memory namespace, call {tool['context.pack']} first in a task, with "
+        f"the task as `query`; skip it when {FIRST_STEP_HOOK}. It runs a memory search for "
+        "the task, so search after it only for what it lacks; for one fact, `loom_search` "
+        "alone is enough. Asked about preferences, decisions, people, work, bills, "
+        "contracts, uploaded documents, 'what is X' or 'what do I know about Y', call "
+        "`loom_search` once"
+        + ("; it also reads the collections you can read" if collections else "")
+        + (
+            f", and {tool['collection.list']} names them"
+            if collections and tool["collection.list"]
+            else ""
+        )
+        + ". If it returns nothing relevant, say so and answer from this conversation."
+    )
+    write = (
+        f"On a remember/save/store intent, call {tool['memory.set']}; Loom holds the durable "
+        f"facts that teammates and the user's other tools share. {_shape(tool)}"
+    )
+    skills = f"\n\n{_SKILLS_SENTENCE}" if tool["skill.get"] else ""
+    text = (
+        f"{head} {clause}".rstrip()
+        + f"\n\n{first}\n\n"
+        + (write if tool["memory.set"] else _NO_WRITES)
+        + skills
+    )
+    return name_ops_for_toolset(text, toolset)
+
+
 def _loom_rules(
     toolset: str | None, defaults: dict[str, Any] | None, schema_profile: str | None = None
 ) -> str:
@@ -435,7 +489,8 @@ def _loom_rules(
         task_context = (
             f"With a default memory namespace, call {tool['context.pack']} first with the task "
             "as `query`, for the memories, decisions and procedures that bear on it in one "
-            f"bounded bundle. Skip it when {FIRST_STEP_HOOK}. "
+            "bounded bundle. It runs a memory search for the task, so search after it only "
+            f"for what it lacks. Skip it when {FIRST_STEP_HOOK}. "
         )
     elif defaults and defaults.get("namespace"):
         task_context = _linked_history_guidance(tool["context.pack"])
@@ -565,13 +620,18 @@ async def _emit_initialize_event(auth: Any, client_name: str | None) -> None:
             success=True,
             error_code="",
             request_id=str(uuid.uuid4()),
+            connection=True,
         )
     except Exception as e:  # noqa: BLE001 — telemetry never fails the handshake
         log.warning("initialize ledger row failed (non-fatal): %s", e)
 
 
 async def _initialize_instructions(
-    auth: Any, toolset: str | None = None, *, schema_profile: str | None = None
+    auth: Any,
+    toolset: str | None = None,
+    *,
+    schema_profile: str | None = None,
+    client_name: str | None = None,
 ) -> str:
     """Session-start instructions for the `initialize` result: the rules, the
     code scope, the workspace, then the profile. Coding connections use fixed
@@ -580,7 +640,8 @@ async def _initialize_instructions(
     code tools alone (`code_only_listing`) carries no memory, workspace or
     `loom_op` text, and a coding-agent plugin's (`_plugin_instructions`) one
     paragraph, since its hooks carry the routing. Clients control display and
-    context limits. The profile comes only with a verified
+    context limits. ``client_name`` sets the agent the workspace line reports and the
+    mentor line reads, the one the session's writes carry. The profile comes only with a verified
     bearer: an anonymous probe (discovery_only / open modes) must not read
     profile content. A plugin's connection in code mode reads no memory at
     `initialize`, so its paragraph is the whole text (`inlines_profile`).
@@ -590,7 +651,7 @@ async def _initialize_instructions(
     toolset = resolve_toolset(toolset, settings.mcp_toolset)
     if assistant_connection(toolset):
         return _assistant_primer(await _caller_defaults(auth, assistant=True))
-    defaults = await _caller_defaults(auth)
+    defaults = await _caller_defaults(auth, client_name)
     coding = "coding" in toolset_parts(toolset)
     if plugin_listing(toolset, schema_profile):
         inlined = auth is not None and inlines_profile(toolset, schema_profile)
@@ -599,7 +660,7 @@ async def _initialize_instructions(
     rules = (
         _coding_instructions(toolset, defaults, schema_profile=schema_profile)
         if coding
-        else _loom_rules(toolset, defaults)
+        else _initialize_rules(toolset, defaults)
     )
     scope = current_code_scope()
     scope_line = ""

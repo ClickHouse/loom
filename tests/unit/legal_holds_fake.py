@@ -1,13 +1,17 @@
-"""An in-memory loom.legal_holds and loom.documents for the legal-hold unit tests.
+"""An in-memory loom.legal_holds, loom.documents and deferred loom.document_removals for
+the legal-hold unit tests.
 
 `HoldsWorld` stands in for every statement of `server.knowledge.store.legal_holds` the
 app calls, the source list, the holds lease, the namespace's directory row, the fleet
-check and the writing principal. Coverage is computed in Python from the documents'
-head tags, as the SQL computes it from `loom.documents FINAL`.
+check, the writing principal, the latest source row and the decision counts a release
+preview reads. Coverage is computed in Python from the documents' head tags, as the SQL
+computes it from `loom.documents FINAL`; a deferred record is also covered by the source
+it names.
 """
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -20,9 +24,11 @@ import pytest
 from server.auth import authz, machines
 from server.core import leases
 from server.knowledge.app import legal_holds
-from server.knowledge.domain.legal_holds import source_names_of
+from server.knowledge.app import sources as sources_app
+from server.knowledge.domain.legal_holds import Target, source_names_of, target_key
 from server.knowledge.store import legal_holds as store
 from server.knowledge.store import sources as sources_store
+from server.memory.app import decision_lineage
 
 ORG, NS = "acme", "legal"
 ADMIN = "human:ana@acme.com"
@@ -34,6 +40,18 @@ class Doc:
     tags: list[str]
     title: str = ""
     deleted: bool = False
+
+
+@dataclass
+class Waiting:
+    """A deferred removal record."""
+
+    uri: str
+    source_name: str
+    cause: str
+    kind: str
+    removal_id: str
+    ns: str = NS
 
 
 @dataclass
@@ -54,6 +72,11 @@ class HoldsWorld:
     pages: list[tuple[Any, Any]] = field(default_factory=list)  # rows_page calls
     active_reads: list[list[str]] = field(default_factory=list)  # active_rows_in calls
     statements: list[str] = field(default_factory=list)  # each store and source read sent
+    waiting: list[Waiting] = field(default_factory=list)  # deferred removal records
+    # uri -> (unfrozen, frozen) decisions a removal acts on; removal_effects calls
+    effects: dict[str, tuple[int, int]] = field(default_factory=dict)
+    effects_reads: list[list[str]] = field(default_factory=list)
+    resolved: dict[str, str] = field(default_factory=dict)  # link -> the address it names
 
     # ---- seeding ----
 
@@ -75,6 +98,7 @@ class HoldsWorld:
                 worker_subject="",
                 worker_history=None,
                 kind="slack" if mode != "worker" else "mcp",
+                active=True,
             )
         )
 
@@ -110,6 +134,28 @@ class HoldsWorld:
             }
         )
 
+    def defer(
+        self,
+        uri: str,
+        source_name: str = "",
+        cause: str = "source_retired",
+        *,
+        kind: str = "",
+        removal_id: str = "",
+        ns: str = NS,
+    ) -> None:
+        privacy = cause not in ("source_retired", "store_retired", "copy_expired")
+        self.waiting.append(
+            Waiting(
+                uri,
+                source_name,
+                cause,
+                kind or ("privacy" if privacy else "restorable"),
+                removal_id or f"hold:{cause}",
+                ns,
+            )
+        )
+
     # ---- reads as FINAL answers them ----
 
     def heads(self, ns: str = NS) -> dict[int, dict[str, Any]]:
@@ -135,6 +181,37 @@ class HoldsWorld:
                 ):
                     out.add(uri)
         return out
+
+    def _record_covered(self, w: Waiting, row: dict[str, Any], keys: set[str] | None) -> bool:
+        """Whether `row`'s targets (or those of `keys`) cover a deferred record: by its
+        address, a source tag of its head, or the source it names."""
+        doc = self.docs.get((ORG, w.ns), {}).get(w.uri)
+        names = source_names_of(doc.tags) if doc is not None else frozenset()
+        for kind, value, _ in row["targets"]:
+            if keys is not None and f"{kind}:{value}" not in keys:
+                continue
+            if kind == "document" and value == w.uri:
+                return True
+            if kind == "source" and (value in names or value == w.source_name):
+                return True
+        return False
+
+    def _let_go(self, ns: str, no: int, gone: list[str]) -> tuple[list[Waiting], list[Waiting]]:
+        """The deferred records the targets `gone` of hold `no` let go: those nothing left
+        covers, and those another hold or a target left still covers."""
+        row = self.head(no, ns)
+        keys = {f"{k}:{v}" for k, v, _ in row["targets"] if target_key(Target(k, v)) in gone}
+        free, kept = [], []
+        for w in self.waiting:
+            if w.ns != ns or not self._record_covered(w, row, keys):
+                continue
+            after = any(
+                self._record_covered(w, other, None)
+                for other_no, other in self.heads(ns).items()
+                if other["state"] == "active" and other_no != no
+            ) or self._record_covered(w, row, {f"{k}:{v}" for k, v, _ in row["targets"]} - keys)
+            (kept if after else free).append(w)
+        return free, kept
 
     # ---- the store ----
 
@@ -211,9 +288,26 @@ class HoldsWorld:
         return len(released), others
 
     async def documents_page(
-        self, org: str, ns: str, no: int, *, after: str, limit: int
+        self,
+        org: str,
+        ns: str,
+        no: int,
+        *,
+        after: str,
+        limit: int,
+        waiting_only: bool = False,
+        gone: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
-        covered = sorted(u for u in self._covered_by(self.head(no, ns), ns) if u > after)
+        row = self.head(no, ns)
+        if gone is None:
+            shown = self._covered_by(row, ns)
+        else:
+            keys = {f"{k}:{v}" for k, v, _ in row["targets"] if target_key(Target(k, v)) in gone}
+            kept = {f"{k}:{v}" for k, v, _ in row["targets"]} - keys
+            shown = self._covered_by(row, ns, keys) - self._covered_by(row, ns, kept)
+        if waiting_only:
+            shown &= {w.uri for w in self.waiting if w.ns == ns}
+        covered = sorted(u for u in shown if u > after)
         docs = self.docs[(ORG, ns)]
         return [
             {
@@ -224,6 +318,104 @@ class HoldsWorld:
             }
             for u in covered[:limit]
         ]
+
+    async def would_run_counts(
+        self, org: str, ns: str, no: int, gone: Sequence[str]
+    ) -> list[tuple[str, str, str, int, int]]:
+        free, _ = self._let_go(ns, no, list(gone))
+        groups: dict[tuple[str, str, str], tuple[int, int]] = {}
+        for w in free:
+            key = (w.source_name, w.cause, w.kind)
+            n, x = groups.get(key, (0, 0))
+            digest = hashlib.sha256(f"{w.uri}\x1f{w.cause}\x1f{w.removal_id}".encode()).digest()
+            groups[key] = (n + 1, x ^ int.from_bytes(digest[:8], "big"))
+        return [(*k, n, x) for k, (n, x) in sorted(groups.items())]
+
+    async def would_run_addresses(
+        self,
+        org: str,
+        ns: str,
+        no: int,
+        gone: Sequence[str],
+        groups: Sequence[tuple[str, str]],
+        *,
+        limit: int,
+    ) -> list[tuple[str, bool]]:
+        free, _ = self._let_go(ns, no, list(gone))
+        out: dict[str, bool] = {}
+        for w in free:
+            if (w.source_name, w.cause) in set(groups):
+                out[w.uri] = out.get(w.uri, False) or w.kind == "privacy"
+        return sorted(out.items())[:limit]
+
+    async def still_held_addresses(
+        self, org: str, ns: str, no: int, gone: Sequence[str], *, limit: int
+    ) -> list[str]:
+        _, kept = self._let_go(ns, no, list(gone))
+        return sorted({w.uri for w in kept})[:limit]
+
+    async def deferred_counts(
+        self, org: str, namespaces: Sequence[str]
+    ) -> dict[tuple[str, str, str], int]:
+        out: dict[tuple[str, str, str], int] = {}
+        for w in self.waiting:
+            if w.ns in namespaces:
+                key = (w.ns, w.source_name, w.cause)
+                out[key] = out.get(key, 0) + 1
+        return out
+
+    async def deferred_on_document_targets(
+        self, org: str, namespaces: Sequence[str]
+    ) -> list[tuple[str, str, str, str]]:
+        named = {
+            (ns, v)
+            for ns in namespaces
+            for r in self.heads(ns).values()
+            if r["state"] == "active"
+            for k, v, _ in r["targets"]
+            if k == "document"
+        }
+        return [
+            (w.ns, w.uri, w.source_name, w.cause) for w in self.waiting if (w.ns, w.uri) in named
+        ]
+
+    async def deferred_causes(self, org: str, ns: str, hashes: Sequence[str]) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for w in self.waiting:
+            if w.ns == ns and hashlib.sha256(w.uri.encode()).hexdigest() in hashes:
+                out.setdefault(w.uri, w.cause)
+        return out
+
+    async def held_count_of_source(self, org: str, ns: str, name: str) -> int:
+        self._check()
+        held: set[str] = set()
+        for r in self.heads(ns).values():
+            if r["state"] == "active":
+                held |= self._covered_by(r, ns)
+        docs = self.docs.get((ORG, ns), {})
+        return sum(
+            1
+            for u in held
+            if u in docs and not docs[u].deleted and name in source_names_of(docs[u].tags)
+        )
+
+    async def latest_source(self, org: str, ns: str, name: str) -> SimpleNamespace | None:
+        return next((s for s in self.sources.get((org, ns), []) if s.name == name), None)
+
+    async def document_addresses_in(
+        self, org: str, ns: str, values: Sequence[str]
+    ) -> dict[str, str | None]:
+        """No link resolves unless `resolved` names it: a value no document holds stays
+        missing, as `sources.document_addresses_in` answers for it."""
+        return {v: self.resolved.get(v) for v in values}
+
+    async def removal_effects(
+        self, org: str, ns: str, uris: Sequence[str]
+    ) -> dict[str, tuple[int, int]]:
+        if len(uris) > decision_lineage.REMOVAL_EFFECTS_MAX:
+            raise ValueError("too many documents")
+        self.effects_reads.append(list(uris))
+        return {u: self.effects.get(u, (0, 0)) for u in uris}
 
     async def namespace_retention_days(self, org: str, ns: str) -> int:
         return self.retention.get((org, ns), 0)
@@ -342,10 +534,25 @@ def world(monkeypatch: pytest.MonkeyPatch) -> HoldsWorld:
         "document_rows",
         "page_source_combos",
         "page_document_presence",
+        "would_run_counts",
+        "would_run_addresses",
+        "still_held_addresses",
+        "deferred_counts",
+        "deferred_on_document_targets",
+        "deferred_causes",
+        "held_count_of_source",
     ):
         monkeypatch.setattr(store, name, _counted(w, name, getattr(w, name)))
-    for name in ("list_sources", "active_sources_in"):
+    for name in ("list_sources", "active_sources_in", "latest_source"):
         monkeypatch.setattr(sources_store, name, _counted(w, name, getattr(w, name)))
+    monkeypatch.setattr(
+        decision_lineage, "removal_effects", _counted(w, "removal_effects", w.removal_effects)
+    )
+    monkeypatch.setattr(
+        sources_app,
+        "document_addresses_in",
+        _counted(w, "document_addresses_in", w.document_addresses_in),
+    )
     monkeypatch.setattr(leases, "cluster_lease", w.cluster_lease)
     monkeypatch.setattr(legal_holds, "account_change", w.account_change)
     monkeypatch.setattr(machines, "fleet_at", w.fleet_at)

@@ -1,9 +1,12 @@
 """A namespace's write stamp (`server.core.write_stamps`): raised before the commit of the
-transaction that clears a searched delivery or holds a direct ClickHouse write, or in a
-transaction of its own after a direct write that holds none, on one pooled connection."""
+transaction that clears a searched delivery, on one pooled connection. A direct ClickHouse
+write raises none: on a replicated ClickHouse it leaves its unconfirmed markers in the
+transaction that holds it, or in one of its own, and on one server it sends Postgres
+nothing."""
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -14,7 +17,8 @@ from typing import Any
 import pytest
 
 from server.core import ch as ch_mod
-from server.core import lease_writes, pg, rmt_carry, write_stamps
+from server.core import lease_writes, pg, rmt_carry, unconfirmed, write_stamps
+from server.core.ch_writes import partition_of
 from server.memory.store import MemoryRow, pg_memory, refusals, shared
 from server.settings import settings
 
@@ -27,6 +31,7 @@ class _Conn:
     def __init__(self, log: list[tuple[str, Any]]) -> None:
         self.log = log
         self.stamp_fails: Exception | None = None
+        self.mark_fails: Exception | None = None
         self.locked: list[dict[str, Any]] = []  # what `_complete_in`'s locking read returns
 
     def transaction(self) -> Any:
@@ -52,6 +57,15 @@ class _Conn:
             if self.stamp_fails:
                 raise self.stamp_fails
             self.log.append(("stamp", sorted(zip(*args, strict=True))))
+        elif sql == unconfirmed._INSERT:  # the witnesses go as JSON text
+            if self.mark_fails:
+                raise self.mark_fails
+            org, namespace, tbl, witness, version, user_id = args
+            witness = [json.loads(w) for w in witness]
+            marks = zip(org, namespace, tbl, witness, version, user_id, strict=True)
+            self.log.append(("mark", list(marks)))
+        elif sql == pg_memory._mark_sql():
+            self.log.append(("mark", list(zip(*args, strict=True))))
         else:
             self.log.append(("sql", sql))
         return "OK"
@@ -115,9 +129,33 @@ def _stamps(log: list[tuple[str, Any]]) -> list[Any]:
 
 
 ROW = {"org": "o", "namespace": "n"}
+EVIDENCE = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+TURN = {**ROW, "agent": "a", "user_id": "-", "session_id": "-"}
+# A row of each direct table that carries its table's whole key: a row that leaves a column
+# of it to ClickHouse witnesses no marker (`unconfirmed.marker`).
+KEYED = {
+    "loom.memory_records": {
+        **ROW,
+        "schema_name": "s",
+        "memory_key": "k",
+        "record_id": EVIDENCE,
+        "version": 1,
+    },
+    "loom.shared": {**ROW, "memory_key": "k", "version": 1},
+    "loom.memory_chunks": {**ROW, "session_id": "s", "chunk_index": 0, "content_sha256": "h"},
+    "loom.memory_evidence": {**TURN, "evidence_id": EVIDENCE},
+    "loom.session_summaries": {**TURN, "embedding_model": "m", "version": 1},
+    "loom.memory_embeddings": {
+        **TURN,
+        "scope": "shared",
+        "embedding_model": "m",
+        "memory_key": "k",
+        "version": 1,
+    },
+}
 
 
-# raise_stamps and direct_pairs
+# raise_stamps and direct_rows
 
 
 async def test_raise_stamps_sends_one_statement_over_the_distinct_pairs(
@@ -136,16 +174,18 @@ async def test_raise_stamps_sends_one_statement_over_the_distinct_pairs(
 
 
 @pytest.mark.parametrize("table", sorted(write_stamps.DIRECT_TABLES))
-def test_every_row_of_a_direct_table_is_stamped(table: str) -> None:
-    rows = [ROW, {"org": "o", "namespace": "m"}, {"org": "o", "namespace": ""}, {"namespace": "x"}]
-    assert write_stamps.direct_pairs(table, rows) == {("o", "n"), ("o", "m")}
+def test_every_row_of_a_direct_table_with_a_namespace_is_direct(table: str) -> None:
+    other = {"org": "o", "namespace": "m"}
+    rows = [ROW, other, {"org": "o", "namespace": ""}, {"namespace": "x"}]
+    assert write_stamps.direct_rows(table, rows) == [ROW, other]
 
 
 def test_only_the_shared_mirror_of_the_embeddings_is_direct() -> None:
-    rows = [{**ROW, "scope": "shared"}, {"org": "o", "namespace": "m", "scope": ""}]
-    assert write_stamps.direct_pairs("loom.memory_embeddings", rows) == {("o", "n")}
-    assert write_stamps.direct_pairs("loom.memory", [ROW]) == set()
-    assert write_stamps.direct_pairs("loom.entity_edges", [ROW]) == set()
+    shared_row = {**ROW, "scope": "shared"}
+    rows = [shared_row, {"org": "o", "namespace": "m", "scope": ""}]
+    assert write_stamps.direct_rows("loom.memory_embeddings", rows) == [shared_row]
+    assert write_stamps.direct_rows("loom.memory", [ROW]) == []
+    assert write_stamps.direct_rows("loom.entity_edges", [ROW]) == []
 
 
 # pg.transaction()
@@ -239,26 +279,23 @@ async def test_a_note_after_the_blocks_stamps_were_raised_is_refused(conn: _Conn
 
 # Direct writes (`_CHClient.insert`)
 
-DIRECT_ROWS = [
-    ("loom.memory_records", ROW),
-    ("loom.shared", ROW),
-    ("loom.memory_chunks", ROW),
-    ("loom.memory_evidence", ROW),
-    ("loom.session_summaries", ROW),
-    ("loom.memory_embeddings", {**ROW, "scope": "shared"}),
-]
+DIRECT_ROWS = sorted(KEYED.items())
 
 
 @pytest.mark.parametrize(("table", "row"), DIRECT_ROWS)
-async def test_a_direct_write_outside_a_transaction_raises_its_stamp_before_it_returns(
+async def test_a_direct_write_on_one_server_sends_postgres_nothing(
     conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]], table: str, row: Any
 ) -> None:
+    """No stamp, and no marker: one server shows an insert at its acknowledgement."""
     await ch.insert(table, [row])
-    assert _kinds(log) == ["insert", "BEGIN", "stamp", "COMMIT"]
-    assert _stamps(log) == [[("o", "n")]]
+    assert _kinds(log) == ["insert"]
+    async with pg.transaction():
+        await ch.insert(table, [row])
+    assert _kinds(log) == ["insert", "BEGIN", "insert", "COMMIT"]
 
 
-async def test_a_carried_insert_in_two_batches_raises_one_stamp_after_the_second(
+@pytest.mark.usefixtures("replicated")
+async def test_a_carried_insert_in_two_batches_marks_once_after_the_second(
     monkeypatch: pytest.MonkeyPatch, conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]]
 ) -> None:
     async def two_batches(_ch: Any, _table: str, rows: Any) -> Any:
@@ -266,12 +303,13 @@ async def test_a_carried_insert_in_two_batches_raises_one_stamp_after_the_second
 
     monkeypatch.setattr(rmt_carry, "carry_unknown_columns", two_batches)
     assert rmt_carry.carries("loom.shared")
-    await ch.insert("loom.shared", [ROW])
-    assert _kinds(log) == ["insert", "insert", "BEGIN", "stamp", "COMMIT"]
+    await ch.insert("loom.shared", [KEYED["loom.shared"]])
+    assert _kinds(log) == ["insert", "insert", "BEGIN", "mark", "COMMIT"]
 
 
 @pytest.mark.parametrize("failing", [1, 2])
-async def test_a_failed_batch_raises_no_stamp(
+@pytest.mark.usefixtures("replicated")
+async def test_a_failed_batch_marks_nothing(
     monkeypatch: pytest.MonkeyPatch,
     conn: _Conn,
     ch: ch_mod.CHClient,
@@ -289,54 +327,56 @@ async def test_a_failed_batch_raises_no_stamp(
     monkeypatch.setattr(rmt_carry, "carry_unknown_columns", two_batches)
     monkeypatch.setattr(ch_mod.CHClient, "_insert_batch", batch)
     with pytest.raises(RuntimeError):
-        await ch.insert("loom.shared", [ROW])
-    assert "stamp" not in _kinds(log) and "BEGIN" not in _kinds(log)
+        await ch.insert("loom.shared", [KEYED["loom.shared"]])
+    assert "mark" not in _kinds(log) and "BEGIN" not in _kinds(log)
 
 
-async def test_a_stamp_that_fails_fails_the_direct_write_with_503(
+@pytest.mark.usefixtures("replicated")
+async def test_a_marker_that_fails_fails_the_direct_write_with_503(
     conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]]
 ) -> None:
-    conn.stamp_fails = ConnectionResetError("Postgres went away")
+    conn.mark_fails = ConnectionResetError("Postgres went away")
     with pytest.raises(pg.PostgresUnavailableError):
-        await ch.insert("loom.memory_records", [ROW])
+        await ch.insert("loom.memory_records", [KEYED["loom.memory_records"]])
     assert _kinds(log) == ["insert", "BEGIN", "ROLLBACK"]
 
 
 @pytest.mark.parametrize(
     ("table", "row"),
     [
-        pytest.param("loom.memory", ROW, id="publication"),
-        pytest.param("loom.memory_embeddings", {**ROW, "scope": ""}, id="unshared-embedding"),
-        pytest.param("loom.entity_edges", ROW, id="table-not-stamped"),
-        pytest.param("loom.memory_records", {"org": "o", "namespace": ""}, id="no-namespace"),
+        pytest.param("loom.memory", {**TURN, "memory_key": "k", "version": 1}, id="publication"),
+        pytest.param(
+            "loom.memory_embeddings",
+            {**KEYED["loom.memory_embeddings"], "scope": ""},
+            id="unshared-embedding",
+        ),
+        pytest.param("loom.entity_edges", ROW, id="table-not-marked"),
+        pytest.param(
+            "loom.memory_records",
+            {**KEYED["loom.memory_records"], "namespace": ""},
+            id="no-namespace",
+        ),
+        pytest.param("loom.shared", ROW, id="key-left-to-clickhouse"),
     ],
 )
-async def test_a_write_with_nothing_to_stamp_raises_no_stamp(
+@pytest.mark.usefixtures("replicated")
+async def test_a_write_with_nothing_to_mark_marks_nothing(
     conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]], table: str, row: Any
 ) -> None:
     await ch.insert(table, [row])
     assert _kinds(log) == ["insert"]
 
 
-async def test_the_clickhouse_authority_raises_no_stamp(
+@pytest.mark.usefixtures("replicated")
+async def test_the_clickhouse_authority_marks_nothing(
     monkeypatch: pytest.MonkeyPatch, conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]]
 ) -> None:
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
-    await ch.insert("loom.memory_records", [ROW])
+    await ch.insert("loom.memory_records", [KEYED["loom.memory_records"]])
     assert _kinds(log) == ["insert"]
 
 
-async def test_a_direct_write_in_a_transaction_notes_into_it(
-    conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]]
-) -> None:
-    async with pg.transaction():
-        await ch.insert("loom.memory_chunks", [ROW])
-        await ch.insert("loom.memory_evidence", [{"org": "o", "namespace": "m"}])
-    assert _kinds(log) == ["BEGIN", "insert", "insert", "stamp", "COMMIT"]
-    assert _stamps(log) == [[("o", "m"), ("o", "n")]]
-
-
-# The writers that hold a transaction: one connection, one stamp before its commit
+# The writers that hold a transaction: one connection, their markers before its commit
 
 
 @pytest.fixture
@@ -359,12 +399,12 @@ def admitted(monkeypatch: pytest.MonkeyPatch, log: list[tuple[str, Any]]) -> Non
 
 
 @pytest.mark.parametrize("table", ["loom.memory_chunks", "loom.memory_evidence"])
-@pytest.mark.usefixtures("admitted")
-async def test_a_content_insert_stamps_on_its_publications_connection(
+@pytest.mark.usefixtures("admitted", "replicated")
+async def test_a_content_insert_marks_on_its_publications_connection(
     conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]], table: str
 ) -> None:
-    await refusals.insert_content_rows(ch, table, [{**ROW, "agent": "a", "content": "c"}])
-    assert _kinds(log) == ["BEGIN", "lock", "insert", "stamp", "COMMIT"]
+    await refusals.insert_content_rows(ch, table, [{"agent": "a", **KEYED[table], "content": "c"}])
+    assert _kinds(log) == ["BEGIN", "lock", "insert", "mark", "COMMIT"]
 
 
 def _shared_row(**over: Any) -> dict[str, Any]:
@@ -380,8 +420,8 @@ def _shared_row(**over: Any) -> dict[str, Any]:
     }
 
 
-@pytest.mark.usefixtures("admitted")
-async def test_a_shared_tombstone_stamps_on_its_retirements_connection(
+@pytest.mark.usefixtures("admitted", "replicated")
+async def test_a_shared_tombstone_marks_on_its_retirements_connection(
     monkeypatch: pytest.MonkeyPatch, conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]]
 ) -> None:
     async def not_refused(*_a: Any, **_k: Any) -> bool:
@@ -393,11 +433,11 @@ async def test_a_shared_tombstone_stamps_on_its_retirements_connection(
     monkeypatch.setattr(refusals, "_shared_values_refused", not_refused)
     monkeypatch.setattr(shared, "fetch_shared", head)
     await shared.insert_shared_row(_shared_row(tombstoned_at=datetime(2026, 1, 1)), ch=ch)
-    assert _kinds(log) == ["BEGIN", "lock", "insert", "stamp", "COMMIT"]
+    assert _kinds(log) == ["BEGIN", "lock", "insert", "mark", "COMMIT"]
 
 
-@pytest.mark.usefixtures("admitted")
-async def test_a_shared_vector_tombstone_stamps_on_its_publications_connection(
+@pytest.mark.usefixtures("admitted", "replicated")
+async def test_a_shared_vector_tombstone_marks_on_its_publications_connection(
     monkeypatch: pytest.MonkeyPatch, conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]]
 ) -> None:
     """Demote's mirror tombstone, published with embeddings=True and no delivery."""
@@ -415,14 +455,14 @@ async def test_a_shared_vector_tombstone_stamps_on_its_publications_connection(
     monkeypatch.setattr(refusals, "_embedding_sources", sources)
     monkeypatch.setattr(pg_memory, "heads_on_connection", no_heads)
     monkeypatch.setattr(refusals, "_embedding_retirements", retirements)
-    vector = {**ROW, "agent": "_shared", "user_id": "-", "session_id": "-", "memory_key": "k"}
-    tomb = {**vector, "scope": "shared", "tombstoned_at": datetime(2026, 1, 1)}
+    vector = {**KEYED["loom.memory_embeddings"], "agent": "_shared"}
+    tomb = {**vector, "tombstoned_at": datetime(2026, 1, 1)}
     await inserts.insert_embedding_rows([tomb], ch=ch)
-    assert _kinds(log) == ["BEGIN", "lock", "insert", "stamp", "COMMIT"]
+    assert _kinds(log) == ["BEGIN", "lock", "insert", "mark", "COMMIT"]
 
 
-@pytest.mark.usefixtures("admitted")
-async def test_a_promotion_raises_one_stamp_after_both_inserts_on_its_sources_connection(
+@pytest.mark.usefixtures("admitted", "replicated")
+async def test_a_promotion_marks_after_both_inserts_on_its_sources_connection(
     monkeypatch: pytest.MonkeyPatch, conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]]
 ) -> None:
     from server.memory.app import promote
@@ -460,14 +500,15 @@ async def test_a_promotion_raises_one_stamp_after_both_inserts_on_its_sources_co
     vector = {**ROW, "scope": "shared", "memory_key": "k"}
     async with promote._promotion_admission(source, "k", definition=False) as mark:
         await promote._write_shared(_shared_row(), vector, mark)
-    assert _kinds(log) == ["BEGIN", "lock", "insert", "insert", "stamp", "COMMIT"]
-    assert _stamps(log) == [[("o", "n")]]
+    assert _kinds(log) == ["BEGIN", "lock", "insert", "insert", "mark", "COMMIT"]
 
 
-@pytest.mark.usefixtures("admitted")
-async def test_a_session_summary_stamps_on_its_admissions_connection(
+@pytest.mark.usefixtures("admitted", "replicated")
+async def test_a_session_summary_marks_in_a_transaction_of_its_own(
     monkeypatch: pytest.MonkeyPatch, conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]]
 ) -> None:
+    """The digest's checks commit its delivery row; its insert then commits the digest's
+    markers in a transaction of their own, and that row is deleted after."""
     from server.memory.store import summary_sources
 
     class _Policy:
@@ -485,9 +526,12 @@ async def test_a_session_summary_stamps_on_its_admissions_connection(
     monkeypatch.setattr(summary_sources, "_verified", lambda batch, *_a, **_k: batch)
     monkeypatch.setattr(pg_memory, "check_policy", nothing)
     monkeypatch.setattr(pg_memory, "policy_part", lambda *_a: None)
-    row = {**ROW, "summary_text": "s", "key_facts": []}
+    row = {**KEYED["loom.session_summaries"], "summary_text": "s", "key_facts": []}
     assert await summary_sources.insert_verified_summaries(ch, [row]) == 1
-    assert _kinds(log) == ["BEGIN", "lock", "insert", "stamp", "COMMIT"]
+    assert _kinds(log) == ["BEGIN", "lock", "COMMIT", "insert", "BEGIN", "mark", "COMMIT"]
+    sends = [sql for kind, sql in log if kind == "sql" and "summary_deliveries" in sql]
+    assert sends == [summary_sources._OPEN_DELIVERY, summary_sources._CLOSE_DELIVERY]
+    assert log[-1] == ("sql", summary_sources._CLOSE_DELIVERY)
 
 
 # Delivery clears (`pg_memory._complete_in`)
@@ -497,6 +541,7 @@ def _locked(namespace: str, targets: int) -> dict[str, Any]:
     return {
         "org": "o",
         "namespace": namespace,
+        "seq": 1,
         "targets": targets,
         "lease_token": pg_memory.COMMIT_TOKEN,
         "lag_ms": 1.0,
@@ -547,7 +592,10 @@ async def test_complete_each_sends_one_stamp_statement_over_every_group(
 ) -> None:
     conn.locked = [_locked("b", pg_memory.MEMORY_ROW), _locked("a", pg_memory.SEARCH_DOC)]
     await pg_memory.complete_each(
-        [(("o", "b", 1), pg_memory.MEMORY_ROW), (("o", "a", 1), pg_memory.SEARCH_DOC)]
+        [
+            pg_memory.Clear(("o", "b", 1), pg_memory.MEMORY_ROW),
+            pg_memory.Clear(("o", "a", 1), pg_memory.SEARCH_DOC),
+        ]
     )
     assert _kinds(log) == ["BEGIN", "stamp", "COMMIT"]
     assert _stamps(log) == [[("o", "a"), ("o", "b")]]
@@ -566,6 +614,113 @@ async def test_a_clear_outside_a_transaction_refuses(log: list[tuple[str, Any]])
     conn.locked = [_locked("n", pg_memory.MEMORY_ROW)]
     with pytest.raises(RuntimeError, match="outside pg.transaction"):
         await pg_memory._complete_in(conn, [("o", "n", 1)], pg_memory.MEMORY_ROW, 1)
+
+
+# Unconfirmed markers on a replicated ClickHouse (`server.core.unconfirmed`)
+
+
+@pytest.fixture
+def replicated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A listing of self-managed replicas; loom.memory_chunks partitioned by month."""
+    by_month = partition_of("toYYYYMM(created_at)")
+    listing = unconfirmed.Listing("c", False, {"memory_chunks": by_month, "memory_evidence": None})
+    monkeypatch.setattr(unconfirmed, "_listing", listing)
+
+
+def _marks(log: list[tuple[str, Any]]) -> list[Any]:
+    return [rows for kind, rows in log if kind == "mark"]
+
+
+def _chunk(namespace: str, month: str, index: int) -> dict[str, Any]:
+    return {
+        "org": "o",
+        "namespace": namespace,
+        "session_id": "s",
+        "chunk_index": index,
+        "content_sha256": f"h{index}",
+        "created_at": f"2026-{month}-01 00:00:00",
+    }
+
+
+@pytest.mark.usefixtures("replicated")
+async def test_a_direct_write_marks_each_table_namespace_and_partition_in_its_block(
+    conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]]
+) -> None:
+    async with pg.transaction():
+        await ch.insert(
+            "loom.memory_chunks",
+            [
+                _chunk("n", "01", 1),
+                _chunk("n", "01", 2),
+                _chunk("n", "02", 3),
+                _chunk("m", "01", 4),
+            ],
+        )
+        # A row that leaves a column of the key to ClickHouse witnesses nothing.
+        turn = {**ROW, "agent": "a", "user_id": "-", "session_id": "-"}
+        await ch.insert("loom.memory_evidence", [{**turn, "evidence_id": EVIDENCE}, turn])
+    assert _kinds(log) == ["BEGIN", "insert", "insert", "mark", "COMMIT"]
+    (marks,) = _marks(log)
+    # One per table, namespace and partition, witnessed by one row of it, at no version.
+    assert sorted((m[0], m[1], m[2], tuple(m[3])) for m in marks) == [
+        ("o", "m", "memory_chunks", ("s", "4", "h4")),
+        ("o", "n", "memory_chunks", ("s", "1", "h1")),
+        ("o", "n", "memory_chunks", ("s", "3", "h3")),
+        ("o", "n", "memory_evidence", ("a", "-", "-", EVIDENCE)),
+    ]
+    assert {m[4] for m in marks} == {0}
+
+
+@pytest.mark.usefixtures("replicated")
+async def test_a_direct_write_outside_a_transaction_marks_in_a_transaction_of_its_own(
+    conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]]
+) -> None:
+    await ch.insert("loom.shared", [{**ROW, "memory_key": "k", "version": 3}])
+    assert _kinds(log) == ["insert", "BEGIN", "mark", "COMMIT"]
+    assert _marks(log) == [[("o", "n", "shared", ["k"], 3, "-")]]
+
+
+async def test_one_server_marks_nothing(
+    conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]]
+) -> None:
+    await ch.insert("loom.memory_chunks", [_chunk("n", "01", 1)])
+    conn.locked = [_locked("n", pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC)]
+    await pg_memory.complete([("o", "n", 1)], pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC)
+    assert "mark" not in _kinds(log)
+
+
+@pytest.mark.usefixtures("replicated")
+async def test_a_clear_marks_each_searched_target_it_clears_unless_confirmed(
+    conn: _Conn, log: list[tuple[str, Any]]
+) -> None:
+    owed = pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW
+    conn.locked = [_locked("n", owed)]
+    await pg_memory.complete_each([pg_memory.Clear(("o", "n", 1), owed, model="m")])
+    # The revision's key and version are read from its row by the insert itself; its
+    # search document's marker names the model it was built with.
+    assert _marks(log) == [[("o", "n", 1, pg_memory.SEARCHED, "m")]]
+    assert _kinds(log) == ["BEGIN", "mark", "stamp", "COMMIT"]
+    log.clear()
+    await pg_memory.complete_each([pg_memory.Clear(("o", "n", 1), owed, confirmed=owed)])
+    assert _kinds(log) == ["BEGIN", "stamp", "COMMIT"]
+    log.clear()
+    await pg_memory.complete_each(
+        [pg_memory.Clear(("o", "n", 1), pg_memory.SEARCHED, confirmed=pg_memory.SEARCH_DOC)]
+    )
+    assert _marks(log) == [[("o", "n", 1, pg_memory.MEMORY_ROW, "")]]
+    # A search document's marker needs its model.
+    with pytest.raises(ValueError, match="model"):
+        await pg_memory.complete([("o", "n", 1)], pg_memory.SEARCH_DOC)
+
+
+def test_a_markers_witness_is_its_tables_key_as_rmt_carry_holds_it() -> None:
+    """The witness of a delivery's search document is the table's ORDER BY after org and
+    namespace (scope and model included), as the confirm looks it up."""
+    key = rmt_carry.key("loom.memory_embeddings")
+    assert [c for c, _ in unconfirmed.spec("memory_embeddings").columns] == list(key[2:])
+    assert "scope" in key and "embedding_model" in key
+    sql = pg_memory._mark_sql()
+    assert "'private'::text, k.model" in sql
 
 
 # Source checks

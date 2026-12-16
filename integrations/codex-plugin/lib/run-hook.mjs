@@ -12,15 +12,25 @@ import os from "node:os";
 import path from "node:path";
 
 import { hookClient } from "./hook-client.mjs";
-import { contentText, envSwitch, redactHead, resolveScope, resolveServerUrl, runPrefixFor } from "./loom-client.mjs";
+import {
+  contentText,
+  envSwitch,
+  redactHead,
+  redactSecrets,
+  resolveScope,
+  resolveServerUrl,
+  runPrefixFor,
+} from "./loom-client.mjs";
 import { OFF_GOAL } from "./off-record-gate.mjs";
 import { readNamespaceState, readRecording } from "./recording.mjs";
-import { stripSwitch } from "./session-switches.mjs";
+import { presenceFor } from "./run-presence.mjs";
+import { applyPromptSwitch, stripSwitch } from "./session-switches.mjs";
 import { readPrivateFile, readSessionState, sessionStatePath, touchPrivateFile, writeJsonFile } from "./tmp-state.mjs";
 
 const GOAL_MAX = 2000;
 const REQUEST_MAX = 8000;
 const FINAL_MAX = 4000;
+const SUBAGENT_MAX = 128;
 
 /** Stable run id for a session: the ledger key every other hook (capture's
  *  observe.record, the primer) derives without state. */
@@ -33,7 +43,7 @@ export function runIdFor(sessionId, client = hookClient()) {
 // fresh one when the derived id is not ours to open). The run hook keeps the
 // answer in the session's `run` state file, next to `begun`, and every hook
 // reads it before deriving.
-const RUN_ID_RE = /^[\w.:-]{1,128}$/;
+export const RUN_ID_RE = /^[\w.:-]{1,128}$/;
 
 /** A full commit id (SHA-1 or SHA-256), the one form of a server-sent commit
  *  passed to git: any other text could read as an option. */
@@ -65,16 +75,23 @@ export function sessionRunId(sessionId, { tmp = os.tmpdir(), client = hookClient
   return typeof stored === "string" && RUN_ID_RE.test(stored) ? stored : runIdFor(sessionId, client);
 }
 
+/** The subagent that made a call, as a run's report names it: its id whole,
+ *  or "" when redaction would change it or it is too long to send whole. */
+export function subagentOf(id) {
+  return typeof id === "string" && id.length <= SUBAGENT_MAX && redactSecrets(id) === id ? id : "";
+}
+
 /** Body for run.begin from the first UserPromptSubmit of a session, the
  *  switch line left out and marked for `view` (`markedBegin`). */
 export function beginBody(scope, payload, prompt, view = null) {
   const text = redactHead(stripSwitch(prompt || ""), Math.max(GOAL_MAX, REQUEST_MAX)).trim();
-  return markedBegin(beginBodyFor(scope, payload, text), view);
+  return markedBegin(beginBodyFor(scope, payload, text, view), view);
 }
 
 // The repository is the checkout's remote as `host/owner/name`. Presence is
-// `off`: no person has chosen to show the run outside its namespace.
-function beginBodyFor(scope, payload, text) {
+// named on every begin, since a begin that names none keeps the stored
+// choice: `on` only once the person was told who sees it (presenceFor).
+function beginBodyFor(scope, payload, text, view) {
   return {
     org: scope.org,
     namespace: scope.namespace,
@@ -86,7 +103,7 @@ function beginBodyFor(scope, payload, text) {
     environment: hookClient(),
     consumer: hookClient(),
     repo: scope.repo?.canonical ?? "",
-    presence: "off",
+    presence: presenceFor({ scope, serverUrl: resolveServerUrl(), view }),
     metadata: {
       project: scope.project,
       ...(scope.repo ? { repo_id: scope.repo.id, repo_slug: scope.repo.slug } : {}),
@@ -114,7 +131,9 @@ export function markedBegin(body, view) {
 
 /** What an off switch's confirmation names, read without a request: the
  *  session's run and conversation, the namespace's Record conversations
- *  switch and whether the token owns the namespace, as last cached. */
+ *  switch and whether the token owns the namespace, as last cached. The
+ *  switch is null under Cline, whose hooks record no turn: it has no Stop
+ *  event, so the session has no conversation the switch could keep. */
 export function switchContext(payload, client = hookClient()) {
   const scope = resolveScope(payload.cwd || process.cwd());
   const serverUrl = resolveServerUrl();
@@ -126,14 +145,47 @@ export function switchContext(payload, client = hookClient()) {
     sessionId: String(payload.session_id || ""),
     runId: sessionRunId(payload.session_id, { client }),
     priorPrompt: Boolean(run.begun || run.attempted),
-    recording: state?.on ?? readRecording(serverUrl, scope.org, scope.namespace, { ttlMs: Infinity }),
+    recording:
+      client === "cline"
+        ? null
+        : (state?.on ?? readRecording(serverUrl, scope.org, scope.namespace, { ttlMs: Infinity })),
     shared: state?.own === false,
   };
+}
+
+// What the agent is told to do with the person's line (promptSwitchAnswer).
+const LEAD_ONLY = "The user's prompt is only a Loom switch. Reply with this line, word for word, and nothing else: ";
+const LEAD_HELD = "Do not carry out the user's prompt. Reply with this line, word for word, and nothing else: ";
+const LEAD_FIRST = "Start your reply with this line, word for word, then answer the rest of the prompt: ";
+// Cline's agent reads the answer at its next tool call, part way into its reply.
+const LEAD_LATE = "Tell the user this line, word for word: ";
+
+/** Apply a prompt's `loom:` switch (applyPromptSwitch) where the client's
+ *  prompt hook cannot block the prompt, so the answer goes to the agent.
+ *  `context`: the agent's line, then the person's line with an instruction to
+ *  reply with it word for word, and nothing else when the prompt was only the
+ *  switch or must not run; "" for nothing. `block` and `person`, as
+ *  applyPromptSwitch gives them, for a client that can stop the prompt later. */
+export function promptSwitchAnswer(payload, client = hookClient()) {
+  const { sw, person, agent, block } = applyPromptSwitch(payload, {
+    client,
+    context: () => switchContext(payload, client),
+  });
+  const instruction = !sw.rest ? LEAD_ONLY : block ? LEAD_HELD : client === "cline" ? LEAD_LATE : LEAD_FIRST;
+  const lines = person ? [agent, instruction + person] : [agent];
+  return { context: lines.filter(Boolean).join("\n"), block, person };
 }
 
 /** LOOM_RUN_LEDGER=off: no run is opened, kept, reported on or closed. */
 export function runLedgerEnabled(env = process.env) {
   return envSwitch("LOOM_RUN_LEDGER", true, env);
+}
+
+/** Whether the wiring of `client` runs the prompt hooks, which begin the
+ *  session's run (loom-run) and apply a `loom:` switch: Claude Code's
+ *  launcher, and the Codex, generic and Cline prompt hooks. */
+export function promptHookWired(client) {
+  return ["claude-code", "codex", "generic", "cline"].includes(client);
 }
 
 /**
@@ -182,7 +234,7 @@ export function retainFor(env = process.env) {
  *  keys and no `extras`; any other carries which store it saved to,
  *  `storeWrites` (lib/store-writes.mjs's storeWritesAtEnd, which the caller
  *  loads so that this module's other importers do not), and the fields of
- *  `extras` (the session's checks). */
+ *  `extras` (the session's checks and commits). */
 export function completeBody(
   scope,
   payload,

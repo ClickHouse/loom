@@ -15,6 +15,9 @@ export interface KnowledgeEntry {
   namespace?: string;
   source_uri: string;
   title: string;
+  /** The meeting's topic for a transcript whose store names one; absent otherwise and from
+   *  an older server. */
+  topic?: string;
   /** User-supplied summary. Rendered as a 2-line excerpt in the Library
    *  list, and stored in each chunk's context (embedded and lexically scored). */
   description?: string;
@@ -73,7 +76,31 @@ export interface KnowledgeEntry {
   /** For a writer of its namespace, the agents' drafts of the document that wait for
    *  review, without their text; absent when none waits or the caller does not write there. */
   open_drafts?: OpenDraft[] | null;
+  // A row of `deletedOnly`: never named in `fields` (a server a release behind refuses
+  // a name it does not know). Absent from a live document's row.
+  /** When it was deleted (UTC). */
+  deleted_at?: string | null;
+  /** Why: "" when nothing recorded says. */
+  deleted_reason?: DeletedReason;
+  /** The source the reason names, for `excluded`, `source_retired`, `store_retired` and
+   *  `copy_expired`. */
+  deleted_source?: string;
+  /** Who deleted, moved or excluded it, answered to the namespace's writers. */
+  deleted_by?: string;
+  /** Decisions the cascade retired for it, and those a restore now brings back (by
+   *  `decisions_restorable_until`, their memory ids in `decisions_restorable_ids`). */
+  decisions_retired?: number;
+  decisions_restorable?: number;
+  decisions_restorable_until?: string | null;
+  decisions_restorable_ids?: string[];
+  /** Its source's retention has passed for it: a restore would be deleted for good at the
+   *  next retention pass. `retention_days` is that retention, 0 when it has not passed. */
+  past_retention?: boolean;
+  retention_days?: number;
 }
+
+/** Why a deleted document was deleted (`knowledge.list` `deleted_only`). */
+export type DeletedReason = "" | "person" | "moved" | "excluded" | "source_retired" | "store_retired" | "copy_expired";
 
 export interface KnowledgeListResponse {
   rows: KnowledgeEntry[];
@@ -85,6 +112,9 @@ export interface KnowledgeListResponse {
   checked?: CheckStateOut[];
   /** With `mine`, when nothing listed is the caller's to act on: why. */
   mine_note?: string;
+  /** With `has_open_draft` or `my_drafts`: the drafts of the listed places, a new
+   *  document's too, which no row lists. */
+  drafts?: Draft[] | null;
 }
 
 // ===== Living documents (server/knowledge/api/models_anchors.py) =====
@@ -186,7 +216,7 @@ export interface CloseOut {
 /** One anchor of a mark. */
 export interface PartOut {
   key: string;
-  kind: "symbol" | "file" | "glob" | "derived_from";
+  kind: "symbol" | "file" | "glob" | "derived_from" | "decision";
   channel?: "frontmatter" | "inline" | "automatic" | "";
   declared?: string;
   /** The frontmatter key that declared it; "" otherwise. */
@@ -205,12 +235,23 @@ export interface PartOut {
   closed?: CloseOut | null;
   /** A built-from part's source; null for a code part. */
   source?: DerivedFromOut | null;
+  /** A decision part's decision; null for another part. */
+  decision?: DecisionPartOut | null;
+}
+
+/** The decision of a decision part, as the caller may know of it: with `readable` false
+ *  every other field is empty. A confirm sends `version_now` as `seen_decision.version`. */
+export interface DecisionPartOut {
+  readable: boolean;
+  namespace?: string;
+  key?: string;
+  version_now?: number;
 }
 
 /** One stale episode of one section for one cause. */
 export interface MarkOut {
   mark_id: string;
-  cause: "code" | "source";
+  cause: "code" | "source" | "decision";
   /** The section's address; "" for the document level. */
   section: string;
   section_path?: string[];
@@ -261,12 +302,13 @@ export interface ConfirmResultOut {
 }
 
 /** One confirm entry: a section at the commit read, or a built-from page's changed source at
- *  the revision read, or the mark whose sources are no longer available (after its
- *  `seen_source` entries). */
+ *  the revision read, or a decision the document rests on at the version read, or the mark
+ *  whose sources are no longer available (after its `seen_source` entries). */
 export interface ConfirmIn {
   section: string;
   seen_commit?: string;
   seen_source?: { namespace: string; source_uri: string; revision: number; deleted: boolean };
+  seen_decision?: { namespace: string; key: string; version: number };
   mark_id?: string;
 }
 
@@ -397,8 +439,11 @@ export async function listKnowledge(
     excludeReplaced?: boolean;
     /** Only protected documents: one by one, or under a protected prefix. */
     protected?: boolean;
-    /** Only documents with an agent's draft waiting for review (writers of their place). */
+    /** Only documents with a draft waiting for review (writers of their place). */
     has_open_draft?: boolean;
+    /** The place's deleted documents a restore can still bring back, newest deletion
+     *  first; with `uriPrefix`, `limit` and `cursor` only. */
+    deletedOnly?: boolean;
   } & RequestOpts = {},
 ): Promise<KnowledgeListResponse> {
   const body: Record<string, unknown> = {
@@ -432,6 +477,23 @@ export async function listKnowledge(
     ...(opts.has_open_draft ? { has_open_draft: true } : {}),
   };
   if (opts.cursor) body["cursor"] = opts.cursor;
+  // The deleted documents take none of the live list's filters: the body names only what
+  // combines with `deleted_only`.
+  if (opts.deletedOnly) {
+    const { org, namespace, limit, uri_prefix, cursor } = body;
+    return post<KnowledgeListResponse>(
+      "/v1/knowledge.list",
+      {
+        org,
+        namespace,
+        limit,
+        deleted_only: true,
+        ...(uri_prefix ? { uri_prefix } : {}),
+        ...(cursor ? { cursor } : {}),
+      },
+      opts.signal,
+    );
+  }
   return post<KnowledgeListResponse>("/v1/knowledge.list", body, opts.signal);
 }
 
@@ -563,13 +625,26 @@ export async function deleteKnowledge(
   });
 }
 
-export type RestoreRefusal = "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired";
+export type RestoreRefusal = "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired" | "purged";
+
+/** What deleted a document for good for privacy (`knowledge.restore`'s `purge_cause`). */
+export type PurgeCause = "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure";
 
 export type KnowledgeRestoreResult = {
   doc_id: string;
   revision: number | null;
   chunks_restored: number;
   original: "kept" | "gone" | "none";
+  /** The decisions the cascade retired for the document that came back with it, and those
+   *  that did not: replaced since, or retired more than 14 days ago. Absent from a server a
+   *  release behind. */
+  decisions_restored?: number;
+  decisions_not_restored?: { replaced: number; expired: number };
+  /** With reason `purged`: what removed it. */
+  purge_cause?: PurgeCause | "";
+  /** With reason `purged`: when it was purged, or when it was removed while its purge is
+   *  still to run (UTC). */
+  purged_at?: string | null;
 } & ({ restored: true; reason: "" } | { restored: false; reason: RestoreRefusal });
 
 /** Undo a delete: the deleted revision and its chunks are live again, never what an
@@ -747,6 +822,9 @@ export interface DiscussionTurn {
   permalink: string;
   char_start: number;
   char_end: number;
+  /** The vendor's confidence for the turn, 0 to 1; null when the format has none (absent from
+   *  an older server). */
+  asr_confidence?: number | null;
 }
 
 export interface DiscussionParticipant {
@@ -769,6 +847,19 @@ export interface DiscussionDocument {
   participants: DiscussionParticipant[];
   turns: DiscussionTurn[];
   next_turns_cursor: string | null;
+}
+
+/** `discussion` of a search hit of a meeting or chat: who said the cited text and when. A
+ *  turn's char range counts code points of the hit's `content`. */
+export interface DiscussionHit extends Omit<DiscussionDocument, "participants" | "turns" | "next_turns_cursor"> {
+  /** Where the first cited turn starts, as a person reads it; "" without an offset. */
+  offset_text: string;
+  /** The first and last cited turns; every cited turn, up to 20, with include_turns. */
+  turns: DiscussionTurn[];
+  turn_count: number;
+  /** Each speaker of the cited turns in the order they first speak, at most 20. */
+  speakers: string[];
+  turns_truncated: boolean;
 }
 
 /** One passage of a document as an earlier ingestion wrote it. */
@@ -1007,6 +1098,9 @@ export interface KnowledgeHit {
   since?: "current" | "changed" | null;
   /** Its document was restored after the time asked with no recorded delete time. */
   restored_since?: boolean;
+  /** Who said the passage and when, for a meeting or chat; a server older than the field
+   *  sends none. */
+  discussion?: DiscussionHit | null;
 }
 
 /** A searched namespace whose method is `hnsw` that a search ranked by brute force. */
@@ -1444,7 +1538,8 @@ export interface IngestCancelResult {
 }
 
 /** POST /v1/knowledge.ingest_cancel: a pending job stops at once, a running one before
- *  it publishes; one that already ended answers `cancelled: false` with its state. */
+ *  it publishes; one that already ended answers `cancelled: false` with its state, and a
+ *  published transcript whose job waits to write its turns answers `pending`. */
 export async function cancelIngestion(
   id: Pick<Identity, "org" | "namespace">,
   ingestionId: string,
@@ -1625,6 +1720,52 @@ export const DOCUMENT_CHECK_CODES = [
 ] as const;
 
 export type DocumentCheckCode = (typeof DOCUMENT_CHECK_CODES)[number];
+
+/** What removing one document would do to the decisions mined from it. */
+export interface RemovalEffect {
+  source_uri: string;
+  /** Retired (or deleted for good, for a privacy removal): no person stood behind them. */
+  decisions_unfrozen: number;
+  /** Kept, read as "source gone": a person stood behind them. */
+  decisions_frozen: number;
+}
+
+// The addresses one knowledge.inspect `decisions_of` takes (its max_length).
+export const EFFECTS_MAX = 50;
+
+/** POST /v1/knowledge.inspect with `decisions_of`: what removing each of `uris` would do
+ *  to the decisions mined from it, in calls of `EFFECTS_MAX`, summed. Null when a call
+ *  failed or the server does not know `decisions_of` (a removal never waits on it). */
+export async function inspectRemovalEffects(
+  id: Pick<Identity, "org" | "namespace">,
+  uris: string[],
+  signal?: AbortSignal,
+): Promise<{ unfrozen: number; frozen: number } | null> {
+  let unfrozen = 0;
+  let frozen = 0;
+  try {
+    for (let i = 0; i < uris.length; i += EFFECTS_MAX) {
+      const r = await post<{ removal_effects?: RemovalEffect[]; ignored_args?: string[] }>(
+        "/v1/knowledge.inspect",
+        {
+          org: id.org,
+          namespace: id.namespace,
+          decisions_of: uris.slice(i, i + EFFECTS_MAX),
+          sample_limit: 0,
+        },
+        signal,
+      );
+      if (r.ignored_args?.includes("decisions_of")) return null;
+      for (const e of r.removal_effects ?? []) {
+        unfrozen += e.decisions_unfrozen;
+        frozen += e.decisions_frozen;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return { unfrozen, frozen };
+}
 
 /** POST /v1/knowledge.inspect: the namespace's report, each finding with at most
  *  `sample_limit` places. */

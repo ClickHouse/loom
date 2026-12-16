@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import HTTPException
 
 from server.code.app.member_writes import assert_own_row
-from server.core import pg, pg_lease
+from server.core import pg, pg_lease, request_work
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, PreconditionFailedError
@@ -52,6 +52,7 @@ from server.memory.app.set_entities import (
     stored_entities,
 )
 from server.memory.app.triple_projections import project_stated_relations
+from server.memory.app.write import nested_value_refusal
 from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain import lock as _lock
 from server.memory.domain.delete_marks import copied_trace
@@ -66,7 +67,7 @@ from server.memory.store import key_write_lock, pg_memory
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
-from server.memory.store.rows import identity_key, version_over
+from server.memory.store.rows import identity_key, serves_unread_text, version_over
 from server.observability.budget_shape import note_budget_shape
 
 if TYPE_CHECKING:
@@ -226,9 +227,18 @@ async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpda
         scope=WHOLE_NAMESPACE,
     )
     if existing is None:
-        return MemoryUpdateByIdOutput(updated=False)
+        return _no_live_row()
     with _value_carried(input.value is not None):
-        return await _update_live_row(input, existing, ch, op="memory.update_by_id")
+        out = await _update_live_row(input, existing, ch, op="memory.update_by_id")
+    return out if out.updated else _no_live_row()
+
+
+def _no_live_row() -> MemoryUpdateByIdOutput:
+    """memory.update_by_id's answer for an id whose namespace the caller writes and that
+    names no live row there. It is the answer for an id no namespace holds, so the call's
+    ledger row names no namespace either (`request_work.drop_row_namespace`)."""
+    request_work.drop_row_namespace()
+    return MemoryUpdateByIdOutput(updated=False)
 
 
 async def revise_fetched_row(
@@ -645,9 +655,12 @@ def _revised_tags(input: Any, existing: MemoryRow) -> list[str]:
 
 def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, list[str], list[str]]:
     """The revision's value (serialized and hashed), tags and concepts; a field
-    the input leaves None keeps the row's own."""
+    the input leaves None keeps the row's own. Raises the 422 of a write where the value
+    to keep is a string the row does not hold (`serves_unread_text`)."""
     # A tags/concepts-only rewrite keeps the value; the row is still
     # re-emitted whole (never an in-place ALTER).
+    if input.value is None and serves_unread_text(existing):
+        raise nested_value_refusal()
     new_value = existing.value if input.value is None else input.value
     serialized_value = json.dumps(new_value)
     new_sha = _content_sha256(new_value)

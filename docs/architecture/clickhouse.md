@@ -39,7 +39,7 @@ Retention is in [Partitioning and TTL](#partitioning-and-ttl).
 | Entity graph                 | `entity_edges`, `entity_degree`, `entity_triples`, `entity_edge_memories`, `entity_edge_rows`, `entity_triple_memories`, `entity_triple_rows`, `entity_type_rows`, `entity_vectors`, `entity_summaries`, `entity_canonical_map`, `entity_name_keys`, `entity_decisions`, `entity_communities`, `operator_edges` | The `memory.set` after-write projection, `entity_extractor`, `entity_communities`; `entity_degree_mv`                                          |
 | Code index                   | `code_files`, `code_chunks`, `code_symbols`, `code_edges`, `code_pr_history` and the other `code_*` tables                                                                                                                                                                                                      | `code_ingest`, the `code_scip_*` workers, `code_pr_history`, `code_embed_recovery`, `code_summary`, `code_graph_stats`                         |
 | Tracker                      | `qa_sources`, `qa_item_embeddings`, `qa_link_candidates`, `qa_test_daily`, `qa_rollup_days`, `qa_fail_hours`                                                                                                                                                                                                    | `tracker.source.add`, `tracker_embed`, `tracker_links`, `tracker_test_daily`                                                                   |
-| Runs, tasks, briefs          | `agent_runs`, `run_state`, `agent_turn_usage`, `session_outcomes_by_user`, `procedure_runs`, `tasks`, `task_events`, `task_leases`, `agent_run_claims`, `task_inboxes`, `session_briefs`, `context_blobs` and neighbours                                                                                        | `run.*`, `task.*` / `inbox.*`, `session.brief_*`, `context.offload`, `reflection_distill`                                                      |
+| Runs, tasks, briefs          | `agent_runs`, `run_state`, `agent_turn_usage`, `session_outcomes_by_user`, `procedure_runs`, `tasks`, `task_events`, `task_leases`, `agent_run_claims`, `task_inboxes`, `session_briefs`, `session_brief_marks`, `context_blobs` and neighbours                                                                 | `run.*`, `task.*` / `inbox.*`, `session.brief_*`, `context.offload`, `reflection_distill`                                                      |
 | Namespaces, auth, governance | `namespaces`, `namespace_grants`, `namespace_policies`, `namespace_types`, `namespace_snapshots`, `namespace_calibration_*`, `service_accounts`, `user_state`, `revoked_tokens`, `signing_keys`, `auth_attempts`, `runtime_overrides`, `oauth_state`, `idempotency`, `policy_decisions` and neighbours          | `namespace.*`, `grants.*`, sign-up and claim flows, `recalibration`, the idempotency cache                                                     |
 | Telemetry, audit, cost       | `events`, `agent_events`, `agent_cost_rollup_daily`, `audit_log`, `audit_checkpoints`, `search_trace_log`, `memory_exposures`, `read_receipts`, `memory_usage_events`, `memory_usage_totals`, `memory_served_daily`, `code_search_trace`, `worker_status` and neighbours                                        | The events stream, the op ledger, `observability/audit.py`, `audit_verifier`, the supervisor                                                   |
 | Service levels               | `loom_telemetry.sli_minute` (its own database: telemetry Loom derives from its tables lives outside `loom`)                                                                                                                                                                                                     | `sli_minute_refresh`, once a minute over the `agent_events` request rows with an SLO class                                                     |
@@ -70,14 +70,15 @@ the catalog entry of an object in an S3-compatible bucket, which holds the bytes
 keys (`signing_keys`), admin runtime overrides of rate limits, latency budgets and live
 settings (`runtime_overrides`), sign-in attempt counts (`auth_attempts`), graph-walk
 marks (`graph_projections`: the projections in flight and each namespace's last graph
-write, kept in Postgres instead under the Postgres authority), each namespace's last
-write (`namespace_write_keys`) and the supervisor lease are in ClickHouse too, so a new
-Loom pointed at this ClickHouse (and its Postgres, under the Postgres memory authority),
-and the document bucket while rows name objects in it, gets every feature back. On the
-filesystem: the code plane's git mirrors under `var/code_repos`, a cache of the remotes
-ClickHouse records that a host without them re-clones. The root secret
-`LOOM_JWT_SECRET`, which seals the signing keys and stored credentials, is in the env.
-Process caches and file locks are listed in
+write, kept in Postgres instead under the Postgres authority), the write keys
+(`namespace_write_keys`: when a namespace's identity decisions last changed, and on
+ClickHouse alone its last write) and, on ClickHouse alone, the supervisor lease are in
+ClickHouse too, so a new Loom pointed at this ClickHouse (and its Postgres, under the
+Postgres memory authority), and the document bucket while rows name objects in it, gets
+every feature back. On the filesystem: the code plane's git mirrors under
+`var/code_repos`, a cache of the remotes ClickHouse records that a host without them
+re-clones. The root secret `LOOM_JWT_SECRET`, which seals the signing keys and stored
+credentials, is in the env. Process caches and file locks are listed in
 [system overview](system-overview.md#deployment-topology).
 
 ## Conventions every table follows
@@ -137,10 +138,12 @@ two groups:
   deduplication dropped its first write, the `conversation_embeddings` rows
   (`conversation.append`, `conversation.save_message`, `conversation.compact`; under the
   width rule below), the `agent_events` flush, `memory_webhook_outbox`, `memory_evidence`,
-  `memory_belief_sources`, `policy_decisions`, `operator_edges` and `session_briefs` (with
-  the `session_brief_revisions` rows its view writes). `memory_webhook_attempts` stays
-  committed: one worker writes it twice a pass, one insert after the other, so batching
-  would save no parts.
+  `memory_belief_sources`, `policy_decisions`, `operator_edges` and a brief deletion's
+  `session_briefs` row (with the `session_brief_revisions` row its view writes). A brief
+  save is committed (`mirrored_insert_settings`): it inserts under the brief's claim,
+  which it holds until the insert is answered. `memory_webhook_attempts` stays committed:
+  one worker writes it twice a pass, one insert after the other, so batching would save no
+  parts.
 - **Waited async inserts either way** (`async_insert_settings`): `auth_attempts`, the policy
   witness's `agent_events` and `memory_exposures` rows, `memory_projection_failures`, the
   graph Undo markers, the `namespace_write_marks` flush, the usage-event flush, the
@@ -149,9 +152,10 @@ two groups:
   `entity_edge_rows` and `entity_triple_rows` row links those writes send before their edges
   and triples, `memory.bulk_set`'s `entity_type_rows`, a follow plan's successor inserts
   (`entity_triple_memories`, `entity_triple_rows`, `entity_triples`), the
-  `memory_served_daily` rows of an agent read, and the read batch's sender, which sends the
-  `read_receipts` and `memory_exposures` rows of each half second per process in one insert
-  a table and so holds one connection whatever the read rate
+  `memory_served_daily` rows of an agent read, the `read_receipts` row of a catch-up
+  position ([catch-up cursors](read-receipts.md#catch-up-cursors)), and the read batch's
+  sender, which sends the `read_receipts` and `memory_exposures` rows of each half second
+  per process in one insert a table and so holds one connection whatever the read rate
   ([read receipts](read-receipts.md#cost)).
 
 ClickHouse collects the concurrent inserts into one table in one part per partition and
@@ -285,14 +289,15 @@ These tables stay committed:
 | `MergeTree`                                        | Append-only logs: `events`, `agent_events`, `audit_log`, `conversations`, `task_events`, `entity_edges`, traces                                                                                                                                                                   | Rows are facts about a moment.                                                        |
 | `SummingMergeTree`                                 | Counters: `entity_degree`, `memory_usage_totals`, `memory_served_daily`, `code_unit_signal`                                                                                                                                                                                       | A counter is an INSERT of a delta, never a read-modify-write.                         |
 | `AggregatingMergeTree`                             | Non-additive rollups: `memory_term_freq`, `memory_spelling_freq`, `chunk_term_freq`, `code_term_freq`, `session_term_freq`, `agent_cost_rollup_daily`, `memory_exposure_breadth_hourly`, `query_nodes`, `namespace_write_marks`, `subject_last_seen`, `loom_telemetry.sli_minute` | Partial aggregate states (a distinct count cannot be summed), finished with `-Merge`. |
-| `KeeperMap`                                        | `task_leases`, `agent_run_claims`, `oauth_signin_state` and the migration lock `loom._migration_lock` (also the `workers_supervisor` lease, and, outside the Postgres authority, the claims and the compiler-tier `scip_entry:*` keys)                                            | Linearizable compare-and-swap across processes.                                       |
+| `KeeperMap`                                        | `task_leases`, `oauth_signin_state` and the migration lock `loom._migration_lock` (and, outside the Postgres authority, `agent_run_claims`, the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)                                                 | Linearizable compare-and-swap across processes.                                       |
 
 **One `keeper_map_path_prefix` per deployment.** The KeeperMap paths are fixed in the
 migrations (`/loom/migration_lock`, `/loom/instances`, `/loom/task_leases`,
 `/loom/agent_run_claims`, `/loom/graph_projections`, `/loom/namespace_write_keys`), and
 ClickHouse puts them under the server's `keeper_map_path_prefix`. Two deployments whose
-ClickHouse servers share a Keeper and a prefix share these keys: one workers lease, one
-migration lock and every claim between them. Give each deployment its own prefix.
+ClickHouse servers share a Keeper and a prefix share these keys: one migration lock and,
+under ClickHouse-only, one workers lease and every claim between them. Give each deployment
+its own prefix.
 
 **Why `ReplacingMergeTree` for mutable state.** `ALTER … UPDATE` rewrites whole parts
 asynchronously with no read-your-write guarantee. Lightweight `UPDATE` writes patch parts
@@ -1606,7 +1611,7 @@ is no age bound: a dead row is the vector of a version `memory_embeddings` still
 so it holds nothing its source does not. A namespace rebuilds after about as many
 indexed revisions as it holds heads.
 
-**How content leaves.** A row leaves `memory_embeddings` in one of three ways, and its
+**How content leaves.** A row leaves `memory_embeddings` in one of four ways, and its
 copy follows each (`tests/unit/test_memory_vector_delete_sites.py`):
 
 - The user and namespace erasure sagas drop the partitions in the step
@@ -1624,6 +1629,17 @@ copy follows each (`tests/unit/test_memory_vector_delete_sites.py`):
   No search serves a deleted version meanwhile: a search takes its rows from
   `memory_embeddings`. The start, not the drop, is the line, because a write may copy a
   vector between the drop and the row that stamps it.
+- The decision purge (`decision_purge.delete_embeddings`) deletes a purged decision's
+  rows and then joins the namespace's purge window, or writes a `purge` row when its
+  caller asks for the copies to go now. The first windowed request writes a `purge_due`
+  row whose `due_at` is 12 hours later (`PURGE_WINDOW_SECONDS`), or the caller's
+  `due_by` when that is sooner; a later request writes nothing while a window newer
+  than the build's start closes in time, or a `purge` row is pending. A request that
+  cannot read the state writes a `purge` row, so a window that closed unanswered is never
+  moved later. The first audit after `due_at` builds the index again, once for every
+  purge of the window, so a copy leaves at worst about 13.5 hours after its request: the
+  window, an audit period and the rebuild. The document purge joins the window of
+  `chunk_vector_state` the same way.
 - The retention TTL of `memory_embeddings` has a twin on `memory_vectors`, with the same
   window, the same namespace overrides and no warm tier, so the graphs stay on the hot
   volume. An index row carries its source row's retention stamps. Under the Postgres
@@ -1738,7 +1754,10 @@ The `code_chunks` 3-gram index answers substring grep: it narrows granules and t
 Skip indexes prune the rest: `bloom_filter` on `tags`, `entities`, `files`, `concepts`,
 `memory_id`, `content_sha256`; `ngrambf_v1` on `memory_key` and code symbol names; `minmax`
 on `valid_to`, `invalid_at`, `version`, `embedding_dim`; `set` on `status` and
-`memory_type`.
+`memory_type`. A read of `loom.memory` by a large set of keys, such as the page statement
+of `decision.review_queue`, sets `ignore_data_skipping_indices = 'memory_key_ngram'`: the
+sort key already narrows it, and checking each key against each granule's ngram filter
+took seconds for 75,000 keys.
 
 ### Rank, then read rows
 
@@ -2132,9 +2151,10 @@ each text, not the text.
 Loom deletes memory by writing a tombstone version (`tombstoned_at` set, every other column
 carried). It is visible to the next `FINAL` read, keeps prior versions in `memory_versions`.
 Only automatic retirement without permanent refusal has a restore window. Physical removal
-is for erasure, stale vector caches, runner state, the supersession rows `knowledge.restore`
-removes, the retired chunk versions of imported documents, and an instance transfer's stored
-bundle and older versions.
+is for erasure, documents removed for privacy and the decisions mined from them, stale
+vector caches, runner state, the supersession rows `knowledge.restore` removes, the retired
+chunk versions of imported documents, and an instance transfer's stored bundle and older
+versions.
 
 - **`knowledge.restore`** runs a lightweight `DELETE FROM loom.chunk_supersessions` for the
   rows one delete wrote: the document's `source_uri`, the ingestions of its revision and
@@ -2223,11 +2243,9 @@ bundle and older versions.
   under `turn_maps_purged`.
 
   The deletes mask rows: every read stops returning them at once, and their bytes leave
-  when a merge rewrites the part or when `erasure_reclaim` applies the deleted mask of
-  `loom.chunks`, which it does once the table's masked rows pass
-  `LOOM_ERASURE_RECLAIM_MIN_DEAD_FRACTION` (0.3) and
-  `LOOM_ERASURE_RECLAIM_MIN_DEAD_BYTES` (1 GiB). A build that does not run the worker
-  reads the tables as the worker left them. In a namespace whose vector search method is
+  when a merge rewrites the part or when the next compaction pass (`erasure_reclaim`)
+  applies the deleted mask of `loom.chunks`, which it does once every
+  `LOOM_ERASURE_COMPACTION_INTERVAL_HOURS`. In a namespace whose vector search method is
   `hnsw`, the `chunk_vectors` rows of a purged version stay: the candidate statement no
   longer flags them retired, the keyed read of `chunks` finds no row for them, and each
   costs a spare key or a fallback to the scan until the index's audit, which counts
@@ -2273,7 +2291,7 @@ bundle and older versions.
   user the chunk rows that carry their `user_id`, as term rows carry none. A row the
   step kept, or a run that stopped between the two deletes, fails the saga with the
   table in its residue and runs the step again, and the table is in
-  `LIGHTWEIGHT_PURGE_TABLES`, so `erasure_reclaim` applies its deleted mask.
+  `LIGHTWEIGHT_PURGE_TABLES`, and the compaction pass applies its deleted mask.
   `knowledge.delete` retires a version without removing its chunk rows, and the
   version's postings stay with them. The retired-version purge deletes the postings of
   its versions by the same statements, after their chunks and before their supersession
@@ -2363,6 +2381,30 @@ bundle and older versions.
   stored bundle an erasure reached, and the worker's pass over what a run cut off left. A
   part is up to 4 MiB, so the bundle is never rewritten in place.
 
+- **The privacy purges** delete every version and copy of a document removed for privacy
+  (`knowledge_document_purge`, `server/knowledge/store/document_purge.py`) and of the
+  decisions mined from it (`server/memory/store/decision_purge.py`)
+  ([decision lineage](decision-lineage.md#purge)). Every delete is a lightweight
+  `DELETE FROM` waited for on every replica (`lightweight_deletes_sync = 2`), except three
+  mutations: `memory_versions`, `entity_edge_rows` and `entity_triple_rows` carry
+  projections, so the decision purge removes their rows with `ALTER TABLE ... DELETE`,
+  listed in `tests/unit/test_clickhouse_mutation_inventory.py`, and never waits for them.
+  It sends a table's mutation only while none of that table runs, and
+  `decision_purge.mutations_behind` tells its caller to defer while a table holds
+  `MUTATIONS_AHEAD_PER_TABLE` (2) unfinished mutations, any writer's. The history's
+  mutation is sent only once no entity table holds a row of the key's ids: until it
+  finishes, the history is what names every id the key held. The decision purge runs its
+  deletes inside the rule-256 fence a forget takes (the namespace's gate and every
+  stripe). Under the ClickHouse authority no write of the extractor's namespace lands
+  between them. Under Postgres a delivery's send holds no stripe: the purge waits out the
+  leases of the deliveries it removes, but one it did not remove, of a key committed again
+  or an id its first read missed, can land between the deletes, so the purge's residue check
+  also counts the keys' Postgres heads. The document purge stops each pass while a table it
+  purges has an unfinished mutation. Both read the residue after their deletes, and only a
+  clean residue marks a record `purged` or an edge `deleted`. `loom.document_removals` has
+  no TTL: its finished records are deleted by key, every version changed before the
+  selection's cut, so a TTL merge never leaves an older version of a key the `FINAL` winner.
+
 - **Usage counters** never mutate `loom.memory`. A reader takes the greater of the row's
   counters and its `memory_usage_totals` sums (`server/core/usage_counters.py`), and the
   usage fold only inserts `memory_reinforcement` rows
@@ -2420,15 +2462,17 @@ bundle and older versions.
 
 - **Erasure deletes** remove rows. On `erasure/store/mutations.py::LIGHTWEIGHT_PURGE_TABLES`
   an erasure uses lightweight `DELETE FROM`, which writes only the row mask: rows vanish
-  from every read at once, and their bytes stay in the part until a merge rewrites it or
-  `erasure_reclaim` applies the mask, past `LOOM_ERASURE_RECLAIM_MIN_DEAD_FRACTION` and
-  `LOOM_ERASURE_RECLAIM_MIN_DEAD_BYTES`. Those tables are wide, hold large rows (a vector, a
-  document, a message, an offloaded blob), are narrow but large (`loom.read_receipts`), or
-  hold one user's rows in every monthly part (`loom.code_hook_events`), so an
-  `ALTER TABLE … DELETE`, which rewrites every column of each part it touches, would
-  rewrite much of the table for one erasure. The other tables are narrow and keep
-  `ALTER TABLE … DELETE`: its rewrite is cheap, and the bytes leave when it finishes. The
-  saga polls each mutation by an embedded tag, and a residue census checks the result.
+  from every read at once, and their bytes stay in the part until a merge rewrites it or the
+  compaction pass (`erasure_reclaim`) applies the mask, which it does on every table with
+  masked parts once every `LOOM_ERASURE_COMPACTION_INTERVAL_HOURS` ([the compaction
+  pass](../features/memory/retention-and-erasure.md#the-compaction-pass)). Those tables are
+  wide, hold large rows (a vector, a document, a message, an offloaded blob), are narrow but
+  large (`loom.read_receipts`), or hold one user's rows in every monthly part
+  (`loom.code_hook_events`, `loom.memory_exposures`), so an `ALTER TABLE … DELETE`, which
+  rewrites every column of each part it touches, would rewrite much of the table for one
+  erasure. The other tables are narrow and keep `ALTER TABLE … DELETE`: its rewrite is
+  cheap, and the bytes leave when it finishes. The saga polls each mutation by an embedded
+  tag, and a residue census checks the result.
 - **A refused knowledge write's own chunks**: under the Postgres authority, a write
   refused because an erasure removed the document it was built from deletes the chunk
   rows it inserted (lightweight `DELETE FROM loom.chunks` by source and version,
@@ -2503,11 +2547,16 @@ bundle and older versions.
   operations, not MergeTree content mutations; an elapsed TTL alone never permits
   provider-lock takeover. Under the Postgres authority the lock is a `loom.leases` row,
   taken over and deleted under the same conditions.
-- **Run id claims** (`loom.agent_run_claims`, KeeperMap) live only inside one
-  `run.begin`: claim, read the run row, write it, drop the claim. A later begin that
-  takes the free claim reads the row and goes to a fresh id. `run.complete` and the
-  erasure saga's `agent_runs.delete` step also drop claims, for a key a process that
-  died mid-begin left behind. All are Keeper key drops, not MergeTree mutations.
+- **Run id claims** (`loom.agent_run_claims`, KeeperMap) live only inside one `run.begin`:
+  claim, read the run row, write it, drop the claim. A later begin that takes the free claim
+  reads the row and goes to a fresh id. `run.complete` and the erasure saga's
+  `agent_runs.delete` step also drop claims, for a key a process that died mid-begin left
+  behind. All are Keeper key drops, not MergeTree mutations. Under the Postgres authority a
+  claim is a `loom.run_claims` row, taken by one `INSERT … ON CONFLICT` that returns the
+  holder, and the erasure step `pg_run_claims.delete`, right after `agent_runs.delete`,
+  deletes the ones left behind. No begin sends a KeeperMap statement: the first boot copies
+  the claims the KeeperMap holds and then empties it with
+  `TRUNCATE TABLE IF EXISTS loom.agent_run_claims`, also a Keeper key drop.
 - **Sign-in state** (`loom.oauth_signin_state`, KeeperMap) holds each code, device
   grant, finished IdP round trip and session's current refresh token. A value changes
   only by a strict-mode compare-and-set: an `INSERT` for a new key, otherwise an
@@ -2548,8 +2597,9 @@ bundle and older versions.
   listener, then drops that key while it still holds that nonce, as a lease is released:
   one strict-mode Keeper delete.
 - **Namespace write keys** (`loom.namespace_write_keys`, KeeperMap, only where the server
-  has a Keeper): a write to a memory plane overwrites its namespace's key in the request
-  tail. One Keeper write, no part, no mutation.
+  has a Keeper): on ClickHouse alone a write to a memory plane overwrites its namespace's
+  key in the request tail. One Keeper write, no part, no mutation. Under the Postgres
+  authority no write sets one.
 
 **Classification for erasure.** `server/erasure/store/census.py` puts every table in
 `schemas/schema.sql` in the lists below, and `tests/unit/test_every_table_is_classified.py`
@@ -2574,12 +2624,13 @@ Every statement carries a `log_comment` setting naming its origin, so `system.qu
 groups by operation and joins Loom's ledger. It is a setting, not query text, so plans and
 query hashes are unaffected.
 
-| Origin              | `log_comment`                                         |
-| ------------------- | ----------------------------------------------------- |
-| HTTP or MCP request | `<op> <request_id>` (for example `memory.search 5f…`) |
-| Worker pass         | `worker.<name>`                                       |
-| `loom` command      | `cli.<command>[.<subcommand>]` (not `loom serve`)     |
-| Anything else       | `untagged:<module>.<function>` of the caller          |
+| Origin                          | `log_comment`                                                            |
+| ------------------------------- | ------------------------------------------------------------------------ |
+| HTTP or MCP request             | `<op> <request_id>` (for example `memory.search 5f…`)                    |
+| Caller-API request (`/v1/me/*`) | `me.<route> <request_id>` in the route, `me <request_id>` before it runs |
+| Worker pass                     | `worker.<name>`                                                          |
+| `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                        |
+| Anything else                   | `untagged:<module>.<function>` of the caller                             |
 
 Request statements also send
 `query_id = "<request_id>:<n>:<nonce>"`. `n` counts the request's statements and the
@@ -2675,7 +2726,7 @@ client is gone only when the statement is read-only: the driver sets
 `cancel_http_readonly_queries_on_client_close`, which applies at `readonly` 1 or 2. A read
 sent without `readonly` runs on to its class deadline after its slot was released. A read of
 the block is sent with `readonly = 2`, the level at which a statement still carries its own
-settings, and is gone from `system.processes` within a second of the cut, logged with code 394. Shared work started in the block (`shared_work()`, `shared_context()`) is sent as any read: a cache fill, and the fact leg's key-axis and patch-part probes, whose readings every search uses. Optional work that takes ordinary pool slots asks `pool_has_room(n)` before it starts:
+settings, and is gone from `system.processes` within a second of the cut, logged with code 394. Shared work started in the block (`shared_work()`, `shared_context()`) is sent as any read: a cache fill, and the fact leg's patch-part probe, whose reading every search uses. The key-axis probe runs as a task of its own with an empty context, so no block reaches it. Optional work that takes ordinary pool slots asks `pool_has_room(n)` before it starts:
 whether `n` slots are free and no statement waits for one. The reads of a search's taken-up
 namespaces use both ([`namespace_scope: taken_up`](../features/memory/search-and-ask.md#filters-and-scope)):
 they start only with room, and the dense read of each namespace stops when it is cut.
@@ -2728,16 +2779,17 @@ adds `select_sequential_consistency = 1` where it matters:
   `own_write` (`knowledge.citations.check`) does so only under the ClickHouse authority:
   under the Postgres authority the head answers for the write
   ([storage authority](storage-authority.md#knowledge-documents)).
-- **Searches of a namespace written recently** (within
-  `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`, 20 s) run under `sequential_reads()`. An empty pool,
-  or a hit ingested within the window, re-runs the search that way while the wall budget
-  has time left (`LOOM_CH_READ_YOUR_WRITES`); a re-run the budget skips names
-  `memory.search: read_your_writes_unchecked` in `degraded`, as a failed one does. Under
-  the Postgres authority the search barrier's statement reads the write stamp of each
-  namespace the barrier captures, which every searched publication and direct write
-  raises on the Postgres clock ([storage authority](storage-authority.md#search)). A write
-  is also known through `loom.namespace_write_keys`, one Keeper key per namespace that a
-  write sets, stamped by the server's clock, before it answers.
+- **Searches of a namespace written recently** (within `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`,
+  20 s) run under `sequential_reads()` on ClickHouse alone. A write is known through
+  `loom.namespace_write_keys`, one Keeper key per namespace that a write sets, stamped by
+  the server's clock, before it answers. An empty pool, or a hit ingested within the window,
+  re-runs the search that way while the wall budget has time left
+  (`LOOM_CH_READ_YOUR_WRITES`); a re-run the budget skips names
+  `memory.search: read_your_writes_unchecked` in `degraded`, as a failed one does. Under the
+  Postgres authority the search barrier's statement decides instead: the search reads
+  sequentially when a delivery of a namespace it reads is owed or an unconfirmed marker of
+  one stands ([storage authority](storage-authority.md#search)), and only an empty pool
+  re-runs it that way.
 - **A `facts.traverse` of a namespace whose graph was written** within the same window
   walks under `sequential_reads()` and is not kept in the walk memo.
 

@@ -284,7 +284,7 @@ export function UpstreamChangesPanel() {
             aria-labelledby={`upstream-${index}`}
             className="space-y-3 rounded-md border border-border p-3"
           >
-            <h3
+            <h2
               id={`upstream-${index}`}
               tabIndex={-1}
               data-focus-target={`group:${g.key}`}
@@ -302,7 +302,7 @@ export function UpstreamChangesPanel() {
                 </>
               )}
               {g.head.upstream_changed_rows > 1 && U.rowsChanged(g.head.upstream_changed_rows)}
-            </h3>
+            </h2>
             {one === null && g.entries.length < Math.min(n, 100) && (
               <Link component="button" type="button" size="sm" onClick={() => showOne(g.key)}>
                 {U.showOnly(Math.min(n, 100), n, capped)}
@@ -414,7 +414,7 @@ function Step({
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm text-text-muted">{U.stepLabel(step, needTime)}</span>
-        {c.change !== "expired" && (
+        {U.comparable(c.change) && (
           <Button
             type="secondary"
             htmlType="button"

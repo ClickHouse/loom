@@ -18,7 +18,7 @@ import httpx
 
 import server.memory.store as memory_repo
 from server.core.datetimes import naive_utc_now, to_naive_utc
-from server.core.errors import ModelCallRefused, PreconditionFailedError
+from server.core.errors import ModelCallRefused, PreconditionFailedError, ProviderUnavailableError
 from server.core.leases import LeaseUnavailable
 from server.core.naming import is_anonymous_user, same_session
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -29,7 +29,7 @@ from server.memory.app.projection_errors import ProjectionScope
 from server.memory.domain import conflict_resolution as cr
 from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.conflicts import conflict_peer
-from server.memory.domain.memory_types import is_definition
+from server.memory.domain.memory_types import judged_alone
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import subject_of
 from server.memory.store import conflict_resolver as queue
@@ -156,7 +156,7 @@ async def judge(new: cr.Note, peers: list[cr.Note]) -> tuple[dict[str, cr.PeerVe
                 # Cut at the cap, malformed, or a peer left out: once more, with room.
                 try:
                     again, more = await ask(2 * cap)
-                except (httpx.HTTPError, TimeoutError, ModelCallRefused):
+                except (ProviderUnavailableError, httpx.HTTPError, TimeoutError, ModelCallRefused):
                     if not verdicts:
                         raise
                     again, more = res, {}  # the first answer stands; what it left out waits
@@ -166,9 +166,11 @@ async def judge(new: cr.Note, peers: list[cr.Note]) -> tuple[dict[str, cr.PeerVe
         status, reason = e.response.status_code, str(e).splitlines()[0]
         if status in (401, 403, 404):
             raise ModelUnavailable(reason) from e
-        if 400 <= status < 500 and status not in (408, 409, 429):
+        if 400 <= status < 500:
             raise Unjudgeable(reason) from e
-        raise  # 408, 409, 429, 5xx: transient, the row stays owed
+        # A status the client does not retry (501, 505, a 3xx): the row stays owed. What its
+        # retries could not clear arrives as ProviderUnavailableError, past this handler.
+        raise
     if not verdicts:
         raise Unanswered(f"nothing usable in two answers (output cap {2 * cap} tokens)")
     return verdicts, str(getattr(res, "model", "") or settings.conflict_resolver_model)
@@ -512,10 +514,11 @@ async def _settle_locked_pair(
             _holds(row, namespace, str(judged.content_sha256 or ""))
             and _holds(head, namespace, str(peer["content_sha256"]))
         )
-        or is_definition(row)
-        or is_definition(head)
+        or judged_alone(row)
+        or judged_alone(head)
     ):
-        # Revised since, or rewritten as a definition (a type-only rewrite keeps the hash).
+        # Revised since, or retyped as a row judged alone, such as a definition or a
+        # hypothesis (a type-only rewrite keeps the hash).
         counts.skipped_changed += 1
         return None, None
     if row.pinned or head.pinned:
@@ -743,9 +746,10 @@ async def resolve_row(
         except PreconditionFailedError:
             counts.skipped_changed += 1  # the key is busy: the row stays owed
             return None
-    if is_definition(row):
-        # Judged against no row under another key: the resolver never judges one, however
-        # it was queued (its dead flags are released above, as for any row).
+    if judged_alone(row):
+        # A definition, requirement, hypothesis or experiment is judged against no row
+        # under another key: the resolver never judges one, however it was queued (its
+        # dead flags are released above, as for any row).
         await queue.stamp_judged(q)
         return None
     # An undecided row disputes nothing: with no flag it is owed nothing (N-1 marked it),
@@ -821,12 +825,12 @@ async def _still_unprotected(
     """The row and its peers re-read right before the prompt is built: a row relabelled
     'high' since it was read (same bytes, same hash) is never sent, nor one whose value
     or key holds a high shape the sweep has not labelled yet. (None, []) when the
-    judged row is no longer eligible, holds one or is now a definition (it is stamped
+    judged row is no longer eligible, holds one or is now judged alone (it is stamped
     judged, with no model call); such a peer is dropped."""
     fresh = await _head(org, str(row.namespace), str(row.memory_id))
     if not _holds(fresh, str(row.namespace), str(row.content_sha256 or "")):
         return None, []
-    if is_definition(fresh):  # rewritten as one since it was queued: never judged
+    if judged_alone(fresh):  # retyped as one since it was queued: never judged
         return None, []
     if _reads_high(fresh.value, fresh.memory_key):
         return None, []

@@ -880,7 +880,11 @@ async def tombstone_vectors_of(previous: Any, *, version: int, ch: _CHClient | N
 
 
 async def retire_vectors_for_keys(
-    items: list[tuple[IdentityKey, int]], *, ch: _CHClient | None = None, bare: bool = False
+    items: list[tuple[IdentityKey, int]],
+    *,
+    ch: _CHClient | None = None,
+    bare: bool = False,
+    delivered: bool = False,
 ) -> int:
     """Tombstone the live vectors each key had before the given version, the one of
     the unembedded memory row that replaces them: its memory_embeddings rows below
@@ -891,15 +895,20 @@ async def retire_vectors_for_keys(
     second are retired too; that write loses only its entity boost. `bare`: each
     memory_embeddings tombstone holds no text or vector (`_bare_tombstones`) rather than
     the row's own, so one that lands after a redaction's purge leaves nothing to scrub.
+    `delivered`: a delivery's retirement of its old vectors, which only `bare` sends, and
+    which runs under its delivery lease and takes no fence under Postgres
+    (`refusals.publication`).
     Returns the memory_embeddings rows retired."""
     from server.core.datetimes import naive_utc_now
 
+    if delivered and not bare:
+        raise ValueError("a delivery retires its old vectors with bare tombstones")
     if not items:
         return 0
     ch = ch or _default_client()
     now = naive_utc_now()
     if bare:
-        n = await _bare_tombstones(items, ch=ch)
+        n = await _bare_tombstones(items, ch=ch, delivered=delivered)
     else:
         n = await reemit_embedding_rows_for_keys(
             [(key, {"tombstoned_at": now, "version": int(v)}) for key, v in items], ch=ch
@@ -931,10 +940,12 @@ def _bare_tombstone(r: dict[str, Any], version: int, now: datetime) -> dict[str,
     )
 
 
-async def _bare_tombstones(items: list[tuple[IdentityKey, int]], *, ch: _CHClient) -> int:
+async def _bare_tombstones(
+    items: list[tuple[IdentityKey, int]], *, ch: _CHClient, delivered: bool = False
+) -> int:
     """A tombstone with no text or vector for each live memory_embeddings row below its
-    key's version, at that version, from a read of only the columns a tombstone keeps.
-    Returns the rows retired."""
+    key's version, at that version, from a read of only the columns a tombstone keeps,
+    sent as a delivery's when `delivered`. Returns the rows retired."""
     now = naive_utc_now()
     pins = {key: int(v) for key, v in items}
     keys = list(pins)
@@ -952,18 +963,22 @@ async def _bare_tombstones(items: list[tuple[IdentityKey, int]], *, ch: _CHClien
         ]
         # A retirement across many keys can span more partitions than an insert takes.
         for block in partition_blocks(out, created_month):
-            n += len(await insert_embedding_rows(block, ch=ch))
+            n += len(await insert_embedding_rows(block, ch=ch, delivered=delivered))
     return n
 
 
 async def reject_embedding_rows(
-    items: list[tuple[IdentityKey, int, str | None]], *, ch: _CHClient | None = None
+    items: list[tuple[IdentityKey, int, str | None]],
+    *,
+    status: str = "rejected",
+    ch: _CHClient | None = None,
 ) -> int:
-    """Each key's live memory_embeddings rows below its reject version, each key read once:
-    those of the given content hash copied at that version as 'rejected', every other one
-    (older text, or any row when the hash is None) retired with no text, as a redaction
-    may be purging it. A later 'high' write's fence or tombstone shares a copy's sort key
-    at a higher version, so it wins whatever order they land in. Run it under
+    """Each key's live memory_embeddings rows below its status version, each key read once:
+    those of the given content hash copied at that version with `status` ('rejected' for a
+    reject, 'active' for a reopen), every other one (older text, or any row when the hash
+    is None) retired with no text, as a redaction may be purging it. A later 'high'
+    write's fence or tombstone shares a copy's sort key at a higher version, so it wins
+    whatever order they land in. Run it under
     `sequential_reads()`, so a row that landed on another replica is read too. Returns the
     rows written."""
     ch = ch or _default_client()
@@ -981,7 +996,7 @@ async def reject_embedding_rows(
             if str(r.get("content_sha256") or "") != sha:
                 out.append(_bare_tombstone(r, version, now))
             else:
-                out.append(_reemitted(r, {"status": "rejected", "version": version}))
+                out.append(_reemitted(r, {"status": status, "version": version}))
         # A retirement across many keys can span more partitions than an insert takes.
         for block in partition_blocks(out, created_month):
             n += len(await insert_embedding_rows(block, ch=ch))

@@ -1,8 +1,9 @@
 """The commits and pull requests a run produced (`loom.code_run_links`): what a run reports
 (`record`), what `run.get` shows of them (`for_run`), the runs linked to pull requests and
 direct pushes (`for_prs`, `direct_for_shas`, `linked_runs`, and `linked_runs_in` for a code
-answer), and the PR history worker's two steps, the markers a PR body's `Loom-Run:`
-trailer writes (`record_trailers`) and the resolution of pending commits to pull requests
+answer), the pull requests of runs in the order each run linked them (`prs_of_runs`), and
+the PR history worker's two steps, the markers a PR body's `Loom-Run:` trailer writes
+(`record_trailers`) and the resolution of pending commits to pull requests
 (`resolve_pending`).
 
 A link row copies its run's identity tuple whoever writes it, and as `actor` the run's
@@ -22,6 +23,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
 from server.auth.authz import row_reach
+from server.code.api.models_common import CodeDecisionRef
 from server.code.app.repo_scope import (
     namespace_repo_tag,
     readable_repo_namespace,
@@ -57,7 +59,7 @@ from server.memory.domain.provenance import source_class_for
 from server.observability import degradations, metrics
 from server.operations.base import Role
 from server.settings import settings
-from server.tasks.api.models_run import RunCode, RunCommit, RunPending, RunPr
+from server.tasks.api.models_run import LinkedRun, RunCode, RunCommit, RunPending, RunPr
 from server.tasks.app.linked_runs import LinkedViews, views_for_links
 from server.tasks.app.run import run_sessions
 from server.workers import pass_context
@@ -499,6 +501,28 @@ async def for_prs(org: str, repo_id: str, prs: Sequence[int]) -> list[dict[str, 
     return _ranked(await store.for_prs(get_client(), org, repo_id, prs))
 
 
+async def prs_of_runs(
+    org: str, repo_id: str, pairs: Sequence[tuple[str, str]], *, explicit_only: bool = False
+) -> dict[tuple[str, str], list[tuple[int, datetime]]]:
+    """Each `(namespace, run_id)` pair's PRs in the repository, with when the run first
+    linked each one (its marker's `recorded_at`), oldest first. A pair with no marker has
+    no entry. Unchecked, as `for_prs`: the caller passes pairs it may read.
+    `explicit_only` keeps the markers the run wrote itself, for a caller who may not read
+    the repository: a trailer marker comes from its PR history (`_as_recorded`)."""
+    if not repo_id or not pairs:
+        return {}
+    rows = await store.markers_for_runs(get_client(), org, repo_id, list(dict.fromkeys(pairs)))
+    linked = sorted(
+        (to_naive_utc(r["recorded_at"]), int(r["pr_number"]), str(r["namespace"]), str(r["run_id"]))
+        for r in rows
+        if not explicit_only or r["source"] == "explicit"
+    )
+    out: dict[tuple[str, str], list[tuple[int, datetime]]] = {}
+    for at, pr, namespace, run_id in linked:
+        out.setdefault((namespace, run_id), []).append((pr, at))
+    return out
+
+
 async def direct_for_shas(org: str, repo_id: str, shas: Sequence[str]) -> list[dict[str, Any]]:
     """One row per run that pushed one of `shas` straight to the repository's trunk, the
     columns of `for_prs` with `pr_number` 0. Unchecked, as `for_prs`."""
@@ -520,7 +544,7 @@ async def linked_runs(
     org: str, repo_id: str, *, prs: Sequence[int], direct_shas: Sequence[str] = (), **view: Any
 ) -> LinkedViews:
     """The runs linked to `prs` and to the direct-push commits `direct_shas` of one
-    repository, as the caller may read them (`views_for_links`). Empty for no repository
+    repository, as the caller may see them (`views_for_links`). Empty for no repository
     id or nothing asked."""
     if not repo_id or (not prs and not direct_shas):
         return LinkedViews({}, 0, ())
@@ -530,7 +554,7 @@ async def linked_runs(
             direct = tg.create_task(direct_for_shas(org, repo_id, direct_shas))
     except ExceptionGroup as eg:
         raise eg.exceptions[0] from None
-    return await views_for_links(org, [*linked.result(), *direct.result()], **view)
+    return await views_for_links(org, repo_id, [*linked.result(), *direct.result()], **view)
 
 
 async def linked_runs_in(
@@ -555,6 +579,33 @@ async def linked_runs_in(
             return LinkedViews({}, 0, ())
         span_attrs(sp, results=sum(map(len, views.by_pr.values())))
     return views
+
+
+def run_decision_refs(
+    runs: Iterable[LinkedRun], seen: set[tuple[str, str]], limit: int
+) -> list[dict[str, Any]]:
+    """The decisions `runs` recorded as `CodeDecisionRef` dumps (`via: run`, in the run's
+    namespace), runs in their order and each run's newest first, at most `limit`. A
+    (namespace, key) in `seen` is left out; each one listed is added to it."""
+    out: list[dict[str, Any]] = []
+    for run in runs:
+        for d in run.decisions or ():
+            key = (run.namespace, d.memory_key)
+            if key in seen:
+                continue
+            if len(out) >= limit:
+                return out
+            seen.add(key)
+            line = f"{d.scenario} -> {d.outcome}" if d.outcome else d.scenario
+            ref = CodeDecisionRef(
+                memory_key=d.memory_key,
+                namespace=run.namespace,
+                line=line[:300],
+                via="run",
+                run_id=run.run_id,
+            )
+            out.append(ref.model_dump())
+    return out
 
 
 # ------------------------------------------------------------------ worker

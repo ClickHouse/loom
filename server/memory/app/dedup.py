@@ -43,6 +43,7 @@ from server.memory.api.models_graph import (
 )
 from server.memory.app import identity as identity_app
 from server.memory.app import webhooks
+from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.learning_access import candidate_visible
 from server.memory.domain import assistant_rules
 from server.memory.domain.definitions import DEFINITION_DRAFT_KINDS
@@ -151,6 +152,7 @@ async def handle_memory_lineage(input: MemoryLineageInput) -> MemoryLineageOutpu
     response.
     """
     from server.insights.app.audit import audit_rows_for_request
+    from server.memory.store import learnings as learnings_repo
     from server.memory.store import shared as shared_repo
     from server.observability.otel import traced
 
@@ -196,8 +198,6 @@ async def handle_memory_lineage(input: MemoryLineageInput) -> MemoryLineageOutpu
             cand_id_raw = target.get("promoted_from_candidate_id")
             cand_id = str(cand_id_raw) if cand_id_raw else ""
             if cand_id:
-                from server.memory.store import learnings as learnings_repo
-
                 cand_row = await learnings_repo.find_candidate(
                     input.org,
                     input.namespace,
@@ -222,7 +222,7 @@ async def handle_memory_lineage(input: MemoryLineageInput) -> MemoryLineageOutpu
             elif promoted_at is not None and not is_definition(target):
                 # A definition without an explicit candidate cannot use a key/time
                 # match: it could name another draft of the same key.
-                cand_row = await shared_repo.find_candidate_for_promotion(
+                cand_row = await learnings_repo.find_candidate_for_promotion(
                     input.org,
                     input.namespace,
                     input.memory_key,
@@ -517,6 +517,10 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
         )
         for r in rows
     ]
+    await apply_head_trust(
+        input.org,
+        [(h, {**r, "namespace": input.namespace}) for h, r in zip(hits, rows, strict=True)],
+    )
     matched = {n for h in hits for n in h.shared_entities}
     block = resolved[0].block(scope=scope, matched=matched) if resolved else []
     return MemoryRelatedOutput(

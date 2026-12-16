@@ -171,6 +171,7 @@ reproduction command.
 | [SWE-bench Verified sample: file localization](#swe-bench-verified-file-localization) | Given a GitHub issue description, rank the pre-existing repository files that its accepted patch later modified. This is retrieval, not patch generation or issue resolution.                                                                                                                 | Stratified seed-7 sample of 200 eligible instances from the 500-instance dataset, covering all 12 repositories; eligibility requires at least one patch-modified file present at `base_commit`.                                                                                                                                                                                                                                                                                | Each repository indexed at the issue's `base_commit`; issue text truncated at 2,000 characters; `code.search` first 10 results and a second page to 25 units.                                                                                                                                                                                                                                    | File hit@1, hit@5 and hit@10 (at least one gold file); all-gold@10; MRR; paired against BM25 over the same live files and over Python files only.                                                                                                                                                                                                                                                                            |
 | [Memory versus full history](#with-and-without-loom)                                  | Answer the same long-conversation question from retrieved memories or from the complete conversation history.                                                                                                                                                                                 | Paired seed-13 sample of 100 LongMemEval-S questions.                                                                                                                                                                                                                                                                                                                                                                                                                          | Same `gpt-5` reader sees either `memory.search` top 200 or the full history.                                                                                                                                                                                                                                                                                                                     | Official-judge accuracy and prompt tokens: reader prompts for full history, reader and judge prompts for retrieval. Memory construction is counted separately.                                                                                                                                                                                                                                                               |
 | [Coding agents on ClickHouse: with Loom vs without Loom](#with-and-without-loom)      | Answer a ClickHouse developer's question: explain a mechanism, list the callers a change must update, find the change behind a behaviour, trace a bug to its fix, find the tests that cover a change.                                                                                         | 48 answer-graded questions × 3 paired runs and 36 conceptual questions × 10 paired runs; checkouts without git history at the verified commit.                                                                                                                                                                                                                                                                                                                                 | Same headless `claude-sonnet-5` in a stock session; baseline has Bash, Read, Grep and Glob, the Loom arm adds the Loom plugin and its MCP `coding` toolset.                                                                                                                                                                                                                                      | Judged key points of a verified reference answer, right file among the up to three the agent is asked to name; model cost, turns and wall time per run.                                                                                                                                                                                                                                                                      |
+| [Long-task issue fixes: with Loom vs without Loom](#long-task-issue-fixes)            | Fix a public repository's issue from its text alone, with no hint; the task's tests are given only to the grader.                                                                                                                                                                             | 23 issue fixes (19 graded) in six public Python repositories that an earlier session without Loom needed 15 or more model requests for, in two groups read apart (5 older, 18 newer); order seeds 104 (warm-up) and 800904 (counted repetitions), bootstrap seed 20261215; one uncounted warm-up and five counted repetitions of both arms, 253 sessions.                                                                                                                      | Same headless `claude-sonnet-5-5` in its own container; the Loom arm adds the Loom plugin at its defaults except conversation capture and working memory, which are off, a code index of the repository at the task's base commit, and a memory namespace that starts a repetition with at most three repository rows the plugin stored in the warm-up.                                          | Resolved: the tests the fix must turn green pass and no passing test breaks. Whole-bill dollars and wall seconds, a session and per resolved issue; an agent outcome and efficiency, with a decision rule fixed before the run.                                                                                                                                                                                              |
 | [Definitions and callers versus grep](#with-and-without-loom)                         | Find a symbol's definition or all expected callers using Loom or repository text search.                                                                                                                                                                                                      | The same 10 definition and 4 caller questions from the ClickHouse code-intelligence set.                                                                                                                                                                                                                                                                                                                                                                                       | Loom's code index versus `git grep`: whole-word bare name and literal substring (`Class::name` where available, bare name otherwise).                                                                                                                                                                                                                                                            | Loom's first path under the expected directory prefix, expected caller measures and estimated output tokens.                                                                                                                                                                                                                                                                                                                 |
 | [`code.ask` production cache](#with-and-without-loom)                                 | Measure how often repeated real questions reuse a cached answer and what one hit saves.                                                                                                                                                                                                       | 673 non-benchmark calls from one deployment over 30 days; 20 cache hits.                                                                                                                                                                                                                                                                                                                                                                                                       | Normal `code.ask` traffic using the shipped cache guard and threshold.                                                                                                                                                                                                                                                                                                                           | Observed hit rate, answer tokens avoided and latency; this is an operational observation, not a controlled quality comparison.                                                                                                                                                                                                                                                                                               |
 | [`code.ask` cache threshold](#codeask-answer-cache-threshold)                         | Determine whether paraphrased questions can share an answer without sharing across materially different questions.                                                                                                                                                                            | 42 paraphrase pairs, 43 different-question pairs, 22 one-identifier near-misses and 2 unlabelled pairs.                                                                                                                                                                                                                                                                                                                                                                        | About 130 embedding calls for each tested embedding model; cosine sweep with and without the identifier guard.                                                                                                                                                                                                                                                                                   | Paraphrase hits versus false hits at each threshold; the shipped threshold requires zero false hits on the 65 labelled different pairs.                                                                                                                                                                                                                                                                                      |
@@ -729,6 +730,98 @@ the threshold sweep below (0 of 65 different pairs at the shipped threshold).
   then `python -m bench.agent_work_judge --runs <file>.jsonl --fixture bench/fixtures/code_work_v2.jsonl --out <judged>.jsonl`;
   (`--session bare` for the up-front listing);
   `python -m bench.code_grep_baseline --checkout <ClickHouse checkout> --loom bench/results/code_intel_qa.jsonl`.
+
+### Long-task issue fixes
+
+Claude Code (`claude-sonnet-5-5`) fixes each of 23 long issues in six public Python
+repositories from the issue text alone, without a plugin and with the Loom plugin, five
+counted times a side. The tasks, the measures and the decision rule were committed in
+`bench/issue_fix_long/preregistration.txt` before any session ran; the
+[protocol page](./issue-fix-long.md) describes them. The two groups are read apart: the
+older group's fixes were merged early enough that the model may have met them in training,
+the newer group's were merged later. Dollars are the whole bill: the agent's model dollars plus the
+server's own, which were zero in this run.
+
+| Group | Tasks (graded) | Resolved sessions, without → with Loom | Dollars per resolved issue | Seconds per resolved issue | Dollars a session   | Seconds a session        | Requests a session   |
+| ----- | -------------- | -------------------------------------- | -------------------------- | -------------------------- | ------------------- | ------------------------ | -------------------- |
+| Older | 5 (5)          | 16 → 15 of 23                          | +10.9% [−20.7, +55.9]      | −6.5% [−27.8, +24.7]       | +4.0% [−4.2, +13.9] | −12.4% [−23.8, +0.8]     | −2.2% [−7.7, +7.0]   |
+| Newer | 18 (14)        | 18 → 18 of 68                          | −7.1% [−34.7, +24.0]       | −14.9% [−42.1, +16.2]      | −6.9% [−18.3, +5.5] | **−18.1% [−28.8, −4.0]** | −13.1% [−24.7, −1.1] |
+
+A per-session figure is Loom's sum over the same tasks' sum without Loom, less one; a
+per-resolved figure divides each sum by the arm's resolved sessions first. The brackets are
+the 2.5% and 97.5% points of 10,000 bootstrap draws over distinct tasks.
+
+- **Older group: a lower cost per resolved issue is not shown.** The rule asked for 10% fewer
+  dollars per resolved issue with the interval's upper end below zero, and for 20% fewer
+  seconds. Neither holds. Loom's dollars a session are lower in 2 of the 5 tasks.
+- **Newer group: fewer seconds a session meets the rule's line, and its noise floor is larger
+  than the effect.** The rule asked for 10% fewer seconds a session with the interval below
+  zero, read together with the group's noise floor. The floor compares the arm without Loom
+  with itself (repetitions 3 and 4 over 1 and 2) and reads +26.8% [+1.1, +48.4] seconds a
+  session: the same bootstrap puts an interval that excludes zero on a comparison with no
+  treatment in it. The time result is weak evidence. Dollars a session are level: the
+  interval reaches zero. Too few sessions resolve these tasks for a verdict per resolved
+  issue.
+- **"Shown" is this benchmark's word, not the pass of the [paired gate](./methodology.md#the-verdict).**
+  The pre-registration holds no sign-flip test. `read.py` adds one and prints its exact
+  two-sided p beside each verdict: 0.625 for the older group's dollars per resolved issue over
+  the 4 tasks both arms resolved, 0.016 for the newer group's seconds a session and 0.22 for
+  its dollars a session over 18 tasks. It disagrees with the rule in neither group.
+- **The result differs by repository.** On python/mypy (9 tasks) a session costs more with
+  Loom, +9.2% [+0.3, +21.6], and takes as long. On sympy/sympy (6 tasks) it costs −12.9%
+  [−29.1, +3.9] and takes −26.4% [−35.1, −12.3]. Without sympy/sympy the newer group's seconds
+  a session read −7.6% [−27.4, +9.0], so the time result rests largely on one repository.
+- **Run-to-run noise is large in the older group too.** Its floor reads +44.7% [−2.1, +227.9]
+  dollars per resolved issue. 143 of the 230 counted sessions ran while the host's one-minute
+  load was above its core count, about as many in each arm.
+- **What the Loom arm received and used.** `bench/results/issue_fix_long_hook_text.tsv` counts
+  it for every counted session. All 115 Loom sessions received the plugin's hook output at
+  the session's start (374,074 characters in all) and at the prompt (257,532), and 77 of them
+  after tool calls (183,844). The first request's prompt is 21,087 tokens on average with
+  Loom and 19,016 without. No session called a Loom tool, and the pre-tool hook ran 4,465
+  times without answering a call. So the treatment in this run is the hooks' text; the code
+  index's tools and its read path were not used. The product's own usage report is missing:
+  the call for it was refused.
+- **Memory at a session's start.** A namespace started a repetition with none to three of the
+  warm-up's rows, and 37 Loom sessions started in a namespace that also held a row an earlier
+  session of the same repetition stored.
+- **Exclusions and failures.** The audit set aside 4 sessions, all in the arm without Loom; a
+  repetition with a session set aside leaves both arms. Two reached for the code host, a
+  reason the pre-registration lists. Two named the project's own release to the package
+  index. That reason is the harness's own and the pre-registration's guard does not list it;
+  for one of the two, the 200 characters of the command that the run's output prints end
+  before the reference. No session was run again and no repetition was left out for a grader
+  failure. Of the sessions on graded tasks, 4 without Loom and 5 with Loom handed in no patch,
+  one that does not apply or nothing to test; they count as not resolved.
+- **The prediction made before the run missed.** For the older group it gave −9% dollars and
+  −24% seconds per resolved issue, and 17 to 23 resolved sessions an arm; the run reads +10.9%,
+  −6.5%, and 16 and 15. For the newer group it gave 6 to 14 resolved sessions without Loom;
+  the run reads 18. The newer group's dollars and seconds a session fell inside the predicted
+  ranges. `bench/issue_fix_long/preregistration-full.txt` holds the prediction.
+
+- **Models and configuration:** agent CLI 2.1.332 and `claude-sonnet-5-5` in both arms; plugin
+  1.2.456 at its defaults except `LOOM_CAPTURE_CONVERSATIONS=false` and
+  `LOOM_WORKING_MEMORY=off`; server embeddings `local:bge-small`. The pre-registration lists
+  every server setting that differs from the product's default; this run does not record them
+  in `bench/results/models.json`. The server made no model call.
+- **Cost:** $54.91 of agent model spend for the 253 sessions, by the run's own ledger. The
+  committed rows hold the 226 counted sessions: $49.22.
+- **Artifacts:** `bench/results/issue_fix_long_sessions.tsv` (one row a counted session: task,
+  repository, arm, repetition, dollars, seconds, requests, graded, resolved),
+  `bench/results/issue_fix_long_hook_text.tsv` (the same sessions: the first request's prompt
+  tokens, each hook's runs and output characters, Loom tool calls),
+  `bench/results/issue_fix_long.txt` (the result as the run's own reader printed it, with the
+  noise floor, the audit's reasons, the load count, the prediction and the readings shown
+  apart), `bench/issue_fix_long/tasks.json`, `bench/issue_fix_long/preregistration.txt`,
+  `preregistration-errata.txt` and `preregistration-full.txt`.
+- **Reproduce the figures:**
+  `python3 bench/issue_fix_long/read.py bench/results/issue_fix_long_sessions.tsv bench/issue_fix_long/tasks.json`
+  prints the table, the verdicts, the sign-flip p and the readings shown apart from the rows.
+  The rows hold seconds to a tenth and the run's reader worked on hundredths, so a seconds
+  figure can differ in its last printed digit: three interval ends and one mean of the
+  readings shown apart do. The command reads the rows; it does not run a session. The harness
+  that ran the sessions is not in this repository, and the sessions' transcripts are not
+  published: they hold the repositories' code.
 
 ### `code.ask` answer-cache threshold
 

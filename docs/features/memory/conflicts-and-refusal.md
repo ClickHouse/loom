@@ -70,6 +70,15 @@ user, under another key or in another session, folds into that row, unless eithe
 `definition`: a definition is written as its own row and is never the row an entry folds
 into.
 
+A `requirement`, `hypothesis` or `experiment` row is judged against no row under another
+key either: no write-time verdict, no supersession by the value-update pass, the
+`newest_wins` named-fact path or a templated pair inside one batch, no conflict mark, and
+no judgement by the conflict resolver; `memory.consolidate` never takes one, and a
+`memory.bulk_set` entry of one never folds into another row, nor another entry into it.
+Templated experiment runs and competing hypotheses read alike, and an automatic verdict on
+them would flag or retire rows nobody asked to change. Two of them conflict only through a
+`memory.link` with the relation `contradicts`.
+
 A memory nobody decided (`stage=undecided`, see [stage and
 speaker](extraction.md#stage-and-speaker)) disputes nothing. Written, it is never a
 conflict or a refinement: its `conflict` or `refines` verdict answers `clear` with no
@@ -99,14 +108,14 @@ duplicate threshold follows the same order without the type step, ending at
 Every write answers with `conflict_verdict`, the `peers` it was judged against (closest
 first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>, ...)`.
 
-| Verdict     | Meaning                                                                                                                                                                                         | Row written                                                        |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `clear`     | Nothing close.                                                                                                                                                                                  | Yes, `active`.                                                     |
-| `merge`     | The same fact after canonicalisation is already stored.                                                                                                                                         | No. The stored row is reinforced; `noop=true`, `merged_into_key`.  |
-| `duplicate` | Near-identical to a peer but not canonically equal.                                                                                                                                             | Yes, `status='duplicate'` with `duplicate_of`.                     |
-| `conflict`  | Close to a peer but different.                                                                                                                                                                  | Yes; both rows `conflicted` and cross-linked.                      |
-| `refines`   | Under `newest_wins`, the same statement with a different fill, unless the peer's `valid_at` is later or its source stands above the new row's.                                                  | Yes; the replaced peer is superseded.                              |
-| `rejected`  | Close to a pinned peer (a `decision`, a `definition`, and a restatement of another user's or a shared pinned value under a namespace-wide token excepted), or a changed value for a pinned key. | No. 409 `PINNED_CONFLICT` (a dry run returns the verdict instead). |
+| Verdict     | Meaning                                                                                                                                                                                                                                        | Row written                                                        |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `clear`     | Nothing close.                                                                                                                                                                                                                                 | Yes, `active`.                                                     |
+| `merge`     | The same fact after canonicalisation is already stored.                                                                                                                                                                                        | No. The stored row is reinforced; `noop=true`, `merged_into_key`.  |
+| `duplicate` | Near-identical to a peer but not canonically equal.                                                                                                                                                                                            | Yes, `status='duplicate'` with `duplicate_of`.                     |
+| `conflict`  | Close to a peer but different.                                                                                                                                                                                                                 | Yes; both rows `conflicted` and cross-linked.                      |
+| `refines`   | Under `newest_wins`, the same statement with a different fill, unless the peer's `valid_at` is later or its source stands above the new row's.                                                                                                 | Yes; the replaced peer is superseded.                              |
+| `rejected`  | Close to a pinned peer (a `decision`, a `definition`, a `requirement`, `hypothesis` or `experiment`, and a restatement of another user's or a shared pinned value under a namespace-wide token excepted), or a changed value for a pinned key. | No. 409 `PINNED_CONFLICT` (a dry run returns the verdict instead). |
 
 - Every verdict is deterministic and settled in the response.
 - `dry_run=true` runs the whole check and writes nothing.
@@ -117,12 +126,12 @@ first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>,
 
 `namespace.register` takes `default_conflict_policy`:
 
-| Policy                     | Behaviour                                                                                                                                                                                                                                                |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `auto_reinforce` (default) | A contradiction is flagged for review; an update the conflict resolver is sure of retires the older row as `superseded` (history kept), and a less sure one is flagged. Two sessions' rows of one key are judged as peers, a `definition`'s never.       |
-| `manual_review`            | Both stay live and the pair waits for review: the conflict resolver flags or clears, never retires.                                                                                                                                                      |
-| `newest_wins`              | A templated substitution, or an update the conflict resolver is sure of, retires the older row as `superseded` (history kept). A write for a key retires every older live row with that key, whoever wrote it, except a definition's namespace-wide row. |
-| `append_only`              | Every write is an event: no merge, duplicate or conflict verdict. A same-key rewrite stays last-writer-wins. The writer owns dedup.                                                                                                                      |
+| Policy                     | Behaviour                                                                                                                                                                                                                                                                                              |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `auto_reinforce` (default) | A contradiction is flagged for review; an update the conflict resolver is sure of retires the older row as `superseded` (history kept), and a less sure one is flagged. Two sessions' rows of one key are judged as peers, never those of a `definition`, `requirement`, `hypothesis` or `experiment`. |
+| `manual_review`            | Both stay live and the pair waits for review: the conflict resolver flags or clears, never retires.                                                                                                                                                                                                    |
+| `newest_wins`              | A templated substitution, or an update the conflict resolver is sure of, retires the older row as `superseded` (history kept). A write for a key retires every older live row with that key, whoever wrote it, except a definition's namespace-wide row.                                               |
+| `append_only`              | Every write is an event: no merge, duplicate or conflict verdict. A same-key rewrite stays last-writer-wins. The writer owns dedup.                                                                                                                                                                    |
 
 A `memory.bulk_set` reads the namespace's policy and conflict thresholds once per call,
 and again each time the call starts over, which happens only under the Postgres
@@ -139,11 +148,12 @@ policy, a row is retired only behind a row whose source stands at least as high
 
 ### Pinned facts
 
-`memory.pin` writes a fact and marks it pinned. A pin is a write-time rule, not a
-ranking hint:
+`memory.set` with `pinned: true` (or `memory.pin`, the same write) writes a fact and marks it
+pinned. A pin is a write-time rule, not a ranking hint:
 
 - A close write against a pinned peer of its own scope is refused with 409
-  `PINNED_CONFLICT` (a `decision` or `definition` excepted, see above);
+  `PINNED_CONFLICT` (a `decision`, `definition`, `requirement`, `hypothesis` or
+  `experiment` excepted, see above);
   `pinned_blocker_id` names the row. An override kept for one session or branch beside
   a pinned rule that applies everywhere is stored; `memory.apply_everywhere` on it is
   then checked against the rows that apply everywhere and answers 409 `PINNED_CONFLICT`.
@@ -154,12 +164,12 @@ ranking hint:
 - A changed value for a pinned key is refused the same way unless the write itself pins.
 - A byte-identical restatement passes and keeps the pin.
 - In `memory.bulk_set`, an entry for a pinned key is skipped (`skipped_pinned`); one
-  close to a pinned peer is listed in `rejected_pinned` (a `decision` or `definition`
-  excepted, see above). Entries for one key settle in order, as separate `memory.set`
-  calls would: an entry that is refused or merged leaves no value or pin for the next
-  one, and repeating it gets the same verdict.
+  close to a pinned peer is listed in `rejected_pinned` (a `decision`, `definition`,
+  `requirement`, `hypothesis` or `experiment` excepted, see above). Entries for one key
+  settle in order, as separate `memory.set` calls would: an entry that is refused or
+  merged leaves no value or pin for the next one, and repeating it gets the same verdict.
 
-To change a pinned value, call `memory.update` (keeps the pin) or `memory.pin` (re-pins).
+To change a pinned value, call `memory.update` (keeps the pin) or `memory.set` with `pinned: true` (re-pins).
 
 ### A replaced value's restatements
 
@@ -188,13 +198,14 @@ Replacements that are judged so:
   conflict-check cap of them in all; the replaced texts of its revisions ride the
   batch's one embed request, and the retired rows' texts take one more after the insert.
 
-None is judged when the write is a dry run, a proposal, a `definition`, an undecided
-write, an unchanged value, a write the verdict made a merge or a duplicate, a pipeline's
-revision, or under `append_only`, nor when the new row or the replaced one has no vector
-(`high`, or of type `episodic` or `profile`). A pinned row and an undecided row are
-never flagged, nor a row the write's own verdict already flagged, nor one whose pair is
-allowed against the new text ([what an exception binds](#what-an-exception-binds)). A row
-whose pair was allowed against the old text is flagged: the allow was about that text.
+None is judged when the write is a dry run, a proposal, a `definition`, `requirement`,
+`hypothesis` or `experiment`, an undecided write, an unchanged value, a write the verdict
+made a merge or a duplicate, a pipeline's revision, or under `append_only`, nor when the
+new row or the replaced one has no vector (`high`, or of type `episodic` or `profile`).
+A pinned row and an undecided row are never flagged, nor a row the write's own verdict
+already flagged, nor one whose pair is allowed against the new text
+([what an exception binds](#what-an-exception-binds)). A row whose pair was allowed
+against the old text is flagged: the allow was about that text.
 
 The probe reads once the write is in, before the response, and never changes the
 verdict. The flags are written after the response, each row under its key's write lock,
@@ -260,7 +271,7 @@ rows is settled as before.
 
 | Decision   | Effect                                                                                                                                                                    |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `revise`   | The chosen row wins: it returns to `active` and its peers are tombstoned.                                                                                                 |
+| `revise`   | The chosen row wins: it returns to `active` and its peers are superseded behind it (`superseded_by`), as the conflict resolver retires a row.                             |
 | `contract` | The chosen row is wrong: it is tombstoned and its peers return to `active`.                                                                                               |
 | `allow`    | Both are distinct: every row returns to `active` and each key pair goes on the allowlist (`loom.conflict_allowlist`).                                                     |
 | `confirm`  | Two definitions of one name disagree: the pair `memory_id` and `peer_id` name is recorded so, and no row changes ([a confirmed disagreement](#a-confirmed-disagreement)). |
@@ -268,10 +279,18 @@ rows is settled as before.
 `reason` goes to the audit trail, with `resolved_by` on a `revise` and a `contract`. An
 `allow` and a `confirm` are recorded under the caller's token: the pair's `allowed_by` is
 the token's actor, and a `resolved_by` in the request is ignored and named in
-`ignored_args`. A
-resolve's tombstones are ordinary tombstones: `memory.restore` revives them within 14
-days. A locked memory is never tombstoned: a `revise` or `contract` that would tombstone
-one answers 423 `LOCKED` and changes nothing, and `allow` still settles the pair.
+`ignored_args`.
+
+A peer a `revise` supersedes is retired as the conflict resolver retires a row: it is no
+longer served or found by search, `memory.get` of its key answers it with `status:
+superseded` and the kept row's id in `superseded_by`, and `memory.history` keeps it. A
+memory that [rests on it](../../concepts/memory.md#when-what-a-fact-rests-on-changes)
+reads `superseded`, naming the kept row as its successor. `memory.restore` serves the peer
+again at any time, recorded as an [Undo](#undo) that the conflict resolver honours while
+the row holds that value. The row a `contract` tombstones is an ordinary tombstone, which
+`memory.restore` revives within 14 days. A locked memory is never retired: a `revise` or
+`contract` that would supersede or tombstone one answers 423 `LOCKED` and changes
+nothing, and `allow` still settles the pair.
 
 A resolve decides a row that `conflicts.list` shows. On a row that is not flagged, or on
 a proposal awaiting review, it answers `resolved: false` and changes nothing. A resolve
@@ -289,7 +308,7 @@ list in `conflict_with`, described below.
 The rows a resolve changes go in one insert, committed over the rows as the resolve read
 them. A change another call makes in between refuses it, and no row is written: the
 answer is `resolved: false` when a row no longer awaits a decision, 423 `LOCKED` when a
-row it would tombstone was locked, and 503 `ADMISSION_CONTENDED` when the change lands
+row it would retire was locked, and 503 `ADMISSION_CONTENDED` when the change lands
 as the insert is committed. A refused resolve changes no memory and allowlists no pair,
 and a 503 can be retried as it is.
 
@@ -467,8 +486,9 @@ flag the pair or leave it; the order and [standing](#standing) checks above stil
 and an update between two sessions of the anonymous user still changes nothing. Its record
 carries `applied_policy` and both rows' origins.
 
-It also re-checks pairs flagged before it judged them, so a false flag is cleared once (a
-definition's flags excepted: it is never judged, only its dead flags released).
+It also re-checks pairs flagged before it judged them, so a false flag is cleared once
+(the flags of a definition, requirement, hypothesis or experiment excepted: such a row is
+never judged, only its dead flags released).
 An undecided row is judged against no peer it does not flag: with no flag it leaves the
 queue without a call, and with flags it is judged against those peers alone. An undecided
 peer joins a decided row's judgement only when the row flags it.
@@ -486,6 +506,14 @@ applies `conflicts.resolve`. Its tabs include **Learnings**
 ([learnings](./procedures-and-learnings.md#learnings-review-queue)), **Auto-resolved** (below)
 and **Exceptions** (the allowlist); [the dashboard](../dashboard.md#the-review-queue) says when
 each is shown.
+
+From a terminal, `loom worklist --namespace <ns> --kind conflict` lists the conflicted rows and
+`loom call conflicts.resolve` settles a pair. Two definitions of one name that disagree have
+commands of their own: `loom definitions disputes --namespace <ns>` lists them,
+`loom definitions allow` records that both apply, `loom definitions confirm` that they disagree,
+and `loom definitions withdraw` removes such a record. `allow` and `confirm` print both texts
+with their hashes and record nothing until they are run again with those hashes and `--apply`;
+`withdraw` is a dry run until `--apply`.
 
 The queue summary and `mentor.brief` report **conflicted rows**, grouped by whether a resolver
 judgement is owed, the resolver judged but left the conflict open, or only cosine similarity
@@ -831,6 +859,13 @@ matches wherever it appears, capitals included; a regular expression is RE2 synt
 most 256 characters; and a pattern is matched against the value as stored, its JSON text.
 Each pattern's **Delete matches** runs the sweep. Refusing is not erasing: to remove a
 person's data, use [erasure](./retention-and-erasure.md#erasure).
+
+From a terminal, `loom guardrails never-save list --namespace <ns>` prints every pattern
+that applies to the namespace and
+`loom guardrails never-save add "<pattern>" --namespace <ns> --type substring --reason "<why>"`
+adds one, at once. `loom guardrails never-save remove <pattern_id> --namespace <ns>`
+removes a pattern and `loom guardrails never-save sweep <pattern_id> --namespace <ns>`
+deletes the stored memories that match it; both are dry runs until `--apply`.
 
 ## Settings
 

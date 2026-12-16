@@ -117,9 +117,9 @@ def test_input_schema_keeps_every_argument_and_field_description():
     """Full inputSchema: the argument tree and its prose are what the compact
     profile cuts and the standard profile keeps."""
     by = {t["name"]: t for t in _listing("core", True)}
-    apply = by["loom_memory_apply"]["inputSchema"]
-    assert {"target", "action", "reason", "limit", "dry_run"} <= set(apply["properties"])
-    assert "$defs" in apply and "ApplyTarget" in apply["$defs"]
+    save = by["loom_memory_set"]["inputSchema"]
+    assert {"memory_key", "value", "citations", "ttl_seconds"} <= set(save["properties"])
+    assert "$defs" in save and "Citation" in save["$defs"]
     assert by["loom_search"]["inputSchema"]["properties"]["page"].get("description")
     full = {t["name"]: t for t in _listing("core", True, "full")}
     n_field_desc = lambda t: json.dumps(t["inputSchema"]).count('"description"')  # noqa: E731
@@ -683,10 +683,11 @@ def test_roster_sizes_derive_from_the_registry():
 # and 3,700. The working ceilings below rise toward these as tools land, never past
 # them; the reply size hint's 24 coding tokens, the 18 of code.callers' pointer to
 # code.diagram, the 16 of code.impact's count and code.rename_plan's 285 coding and 202
-# compact tokens count inside them.
+# compact tokens count inside them, and so do the 12 that memory.set's `pinned` field
+# description adds net on coding: the text that tells a client how to keep a standing fact.
 CODING_CEILING_END = 10_504
 COMPACT_CEILING_END = 4_052
-CODING_CEILING = 10_492
+CODING_CEILING = 10_248
 COMPACT_CEILING = 4_034
 
 
@@ -700,8 +701,6 @@ def test_listing_budget_chars_over_four():
     long description pays for itself here."""
     # Every listing here has the write tool, whose `citations` field and the two models
     # it names cost 514 tokens (515 on `core` without code tools).
-    # Both `core` listings carry memory.apply's `target.rows` and the row reference it
-    # names (82 tokens of schema): an enforcing call takes no other target.
     # The write tool's text ends with the sentence on a namespace's review rule
     # (36 tokens), on every listing here: an agent whose write waits as a proposal
     # must know its next recall does not return it.
@@ -720,13 +719,17 @@ def test_listing_budget_chars_over_four():
     # the dashboard place an admin marks it in (45 tokens, 46 on the next listing): an
     # agent asked to forget a name must not refuse every write that contains it when an
     # admin can mark it not an entity.
-    assert _tok({"tools": _listing("core", True)}) <= 10_242
+    # `loom_search`'s `since` and `until` (71 tokens, 72 on the next listing and the atomic
+    # one), on every listing here: "what did we decide last week" selects decisions by
+    # when they were said, and each names the offset a bare date lacks, which the field
+    # refuses. The coding listing, at its end-state ceiling, leaves them out.
+    assert _tok({"tools": _listing("core", True)}) <= 8_262
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 6_774
+    assert _tok({"tools": _listing("core", False)}) <= 4_795
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).
@@ -738,11 +741,16 @@ def test_listing_budget_chars_over_four():
     # sentence, so the compact and plugin listings carry them whole.
     # `loom_code_rename_plan` costs 275 tokens (201 in the compact listing), its size hint
     # included, and the coding impact text's pointer to it 10.
+    # `loom_decision_record` costs 458 tokens with its coding text: a coding session
+    # records its choices without asking. It took the place of the duplicate check (714),
+    # which `tracker` lists and `loom_op` reaches.
     assert _tok({"tools": _listing("coding", False)}) <= CODING_CEILING
     # run.complete's `summary` (53 tokens): the agent that closes a run says what it did and
     # dropped; run.begin's `requirements` and live-state fields are a caller's and stay
     # hidden.
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_152
+    # memory.set's `pinned` field description (26 tokens): how a client keeps a standing
+    # fact.
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_250
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.
@@ -789,7 +797,6 @@ def test_a_plugin_connection_lists_its_tools_in_the_compact_shapes():
     assert {t["name"] for t in _listing("coding", False)} - names == {
         "loom_activate",
         "loom_context_pack",
-        "loom_tracker_duplicate_check",
         "loom_working_memory_set",
     }
     assert {"loom_search", "loom_memory_set", "loom_op"} <= names - code_only
@@ -942,13 +949,11 @@ def test_a_plugin_connection_that_loads_on_demand_lists_the_same_tools_with_none
 
 def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
     """A plugin installed for one plane adds `?mode=memory` or `?mode=code` to its URL.
-    Memory mode lists the plugin's listing without its code tools and with the
-    duplicate check, which no hook runs there; code mode lists its code tools alone,
-    bound to a repository or not. Each tool is exactly as the listing of both planes
-    describes it, and the duplicate check as the compact `coding` listing does, except
-    `loom_code_callers` and `loom_code_impact` in code mode: with no `loom_op` there,
-    their texts leave out the pointer at code.diagram. Any other mode, and a mode on
-    another profile, changes nothing."""
+    Memory mode lists the plugin's listing without its code tools; code mode lists its
+    code tools alone, bound to a repository or not. Each tool is exactly as the listing
+    of both planes describes it, except `loom_code_callers` and `loom_code_impact` in
+    code mode: with no `loom_op` there, their texts leave out the pointer at
+    code.diagram. Any other mode, and a mode on another profile, changes nothing."""
     from server.transport.mcp import _capabilities, _listing_params
     from server.transport.mcp_schemas import plugin_profile
 
@@ -957,8 +962,7 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
 
     both = {t["name"]: t for t in _listing("coding", False, "plugin")}
     code_names = {name for name in both if TOOL_TO_OP.get(name, "").startswith("code.")}
-    assert len(both) == 20 and len(code_names) == 14
-    described = {t["name"]: t for t in _listing("coding", False, "compact")} | both
+    assert len(both) == 21 and len(code_names) == 14
     pointers = {
         "loom_code_callers": "; code.diagram (via loom_op) kind=calls draws them as a Mermaid diagram",
         "loom_code_impact": "; code.diagram (via loom_op) kind=change draws diffs in Mermaid",
@@ -983,9 +987,9 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
             if mode == "code" and name in unpointed:
                 assert tool == unpointed[name], name
             else:
-                assert tool == described[name], name
+                assert tool == both[name], name
     assert set(listed["code"]) == code_names
-    assert set(listed["memory"]) == (set(both) - code_names) | {"loom_tracker_duplicate_check"}
+    assert set(listed["memory"]) == set(both) - code_names
     assert {"loom_search", "loom_op", "loom_memory_set"} <= set(listed["memory"])
     # A plugin connection lists no resource, and in code mode no prompt: it declares
     # neither.
@@ -1069,9 +1073,8 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     assert "loom_memory_set" not in qa and "loom_code_symbol" not in qa, (
         "QA work, not a coding superset"
     )
-    # The four QA-plane ops a coding session asks for are listed on coding too
+    # The three QA-plane ops a coding session asks for are listed on coding too
     assert (_MCP_TRACKER_OPS & _MCP_CODING_OPS) == {
-        "tracker.duplicate_check",
         "code.bisect_candidates",
         "code.pr_check",
         "code.impact",
@@ -1086,7 +1089,10 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # the clause naming code.repo_group.list 31 tokens.
     # `loom_code_rename_plan` and the impact text's pointer to it cost the union 286
     # tokens.
-    assert _tok({"tools": union}) <= 12_558
+    # memory.set's `pinned` field description (12 tokens).
+    # `loom_decision_record` with its coding text (458 tokens): on coding, it took the
+    # place of the duplicate check, which this union lists from `tracker`.
+    assert _tok({"tools": union}) <= 13_028
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 
@@ -1138,6 +1144,7 @@ def test_marked_fields_are_unlisted_but_still_accepted():
             "confidence",
             "source_resource_id",
             "if_match_sha256",
+            "pinned",
         },
         "memory.set_from_messages": {"defer", "record_schema"},
         "context.pack": {"include_runs", "only_sections", "token_budget"},
@@ -1146,9 +1153,6 @@ def test_marked_fields_are_unlisted_but_still_accepted():
     for op_name, names in keep.items():
         props = set(listed[OPS[op_name].mcp_tool_name]["inputSchema"]["properties"])
         assert names <= props, (op_name, names - props)
-    # memory.pin forces pinned on; memory.set (same model) still lists it
-    assert "pinned" not in listed["loom_memory_pin"]["inputSchema"]["properties"]
-    assert "pinned" in listed["loom_memory_set"]["inputSchema"]["properties"]
 
 
 @pytest.mark.parametrize("toolset", ["core", "coding", "atomic"])

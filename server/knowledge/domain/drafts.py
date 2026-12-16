@@ -12,11 +12,17 @@ A person reviews what the dry run stored: the open marks publishing clears whole
 (`clears`), and apart the ones the draft does not address, opened or given a part after it
 was written (`after_draft`). Every list of a document's open drafts (`OpenDraft`) names the
 marks each clears.
+
+A draft stores the `derived_from` and `replaces` its write sent, which its publish
+resolves again. An agent's new document whose `replaces` (or frontmatter) names a live
+document is a draft at the new address with base revision 0, which stores what its
+frontmatter replaces too (`stored_replaces`), so that it reads as one. So is the first
+version of every document the code drafter (`CODE_DRAFT_AGENT`) writes, whoever asked.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal, NamedTuple
@@ -31,8 +37,13 @@ NAMESPACE_DRAFTS_MAX = 100  # not a setting: waiting drafts per namespace
 NOTE_CHARS_MAX = 500  # not a setting: the wire bound of a change note and a decision note
 DRAFTS_LISTED_MAX = 200  # not a setting: one answer's `drafts`
 
+# the `agent` of every draft the code drafter (`code_drafts.write_code_draft`) stores, at
+# the request of its `actor`
+CODE_DRAFT_AGENT = "loom-code-docs"
+
 DraftState = Literal["open", "outdated", "published", "rejected"]
 LimitRefusal = Literal["", "author_drafts_max", "namespace_drafts_max"]
+DraftedFrom = Literal["", "code"]
 
 
 @dataclass(frozen=True)
@@ -82,6 +93,7 @@ class OpenRow:
     namespace: str
     source_uri: str
     draft_id: str
+    agent: str
     actor: str
     session_id: str
     base_revision: int
@@ -113,6 +125,7 @@ class OpenDraft:
     source_uri: str
     draft_id: str
     author: str
+    drafted_from: DraftedFrom
     session_id: str
     age_s: int
     base_revision: int
@@ -132,15 +145,13 @@ class Live:
 def effective_state(row: DraftRow, live: Live) -> DraftState:
     """`row.state`, unless it is stored `open` and its base no longer holds: a draft of a
     numbered revision while that revision is live; a draft of a document no write numbered
-    while that document is live at revision 0. Anything else reads `outdated`. A draft at
-    a new address that replaces others (`replaces`, which no write of this build stores)
-    holds while nothing is live there, so that this build, serving beside the one that
-    stores them (FR-51) during a rolling upgrade, never stores such a draft `outdated`."""
+    while that document is live at revision 0; a draft at a new address (`creates`) while
+    nothing is live there. Anything else reads `outdated`."""
     if row.state != "open":
         return row.state
     if row.base_revision > 0:
         holds = live.exists and live.revision == row.base_revision
-    elif row.replaces:
+    elif creates(row):
         holds = not live.exists
     else:
         holds = live.exists and live.revision == 0
@@ -199,6 +210,8 @@ def same_proposal(
     tags: Sequence[str],
     metadata: str,
     change_note: str,
+    replaces: Sequence[str],
+    derived_from: str,
 ) -> bool:
     """Whether a write proposes exactly what the draft holds (a retry stores nothing)."""
     return (
@@ -208,7 +221,72 @@ def same_proposal(
         and list(row.tags) == list(tags)
         and row.metadata == metadata
         and row.change_note == change_note
+        and list(row.replaces) == list(replaces)
+        and row.derived_from == derived_from
     )
+
+
+def carries_links(row: DraftRow) -> bool:
+    """Whether `row` stores links its publish applies."""
+    return bool(row.replaces or row.derived_from)
+
+
+def drafted_from(row: DraftRow | OpenRow) -> DraftedFrom:
+    """'code' for a draft the code drafter wrote (its agent is CODE_DRAFT_AGENT), else ''.
+    The agent is a label, not an authority: a write that names it gains nothing but the
+    new-address reading of `creates` and, on a repository's trunk, the trunk's readers."""
+    return "code" if row.agent == CODE_DRAFT_AGENT else ""
+
+
+def creates(row: DraftRow) -> bool:
+    """Whether publishing `row` creates its document: a draft at a new address, with base
+    revision 0, that replaces documents or that the code drafter wrote (whose first
+    version always waits for review)."""
+    return row.base_revision == 0 and (bool(row.replaces) or drafted_from(row) == "code")
+
+
+def wrote_revision(row: DraftRow) -> bool:
+    """Whether the publish of `row` wrote its `published_revision`: a publish that applied
+    the links of a draft of the live text alone records the revision it linked, its base."""
+    return row.published_revision > row.base_revision
+
+
+def holds_replaces(sent: Sequence[str] | None, live: Live, *, declares: bool) -> bool:
+    """Whether a draft over `live` can hold the `replaces` a write sent: `[]` only where
+    it ends no link the document's field declares (`declares`), since a stored list cannot
+    tell it from none sent, which keeps them; and no entry over a document no write
+    numbered, which would read as a new address's (`effective_state`)."""
+    if sent is None:
+        return True
+    if not sent:
+        return not declares
+    return not (live.exists and live.revision == 0)
+
+
+def stored_replaces(
+    sent: Sequence[str] | None, declared: Sequence[str], live: Live
+) -> tuple[str, ...]:
+    """What a draft over `live` stores as its `replaces`: the entries the write sent and,
+    at a new address, those its text's frontmatter `declared` that it did not send, so
+    that a new document replacing others only in its text reads as one."""
+    entries = list(sent or ())
+    if not live.exists:
+        entries += [d for d in declared if d not in entries]
+    return tuple(entries)
+
+
+def publish_replaces(row: DraftRow, declared: Collection[str]) -> list[str] | None:
+    """The `replaces` the publish of `row` sends: the stored entries, but at a new address
+    those its text's frontmatter `declared` (its parse links them); None for none, which
+    keeps the links the field declared."""
+    new_address = creates(row)
+    return [r for r in row.replaces if not (new_address and r in declared)] or None
+
+
+def lands_at(row: DraftRow, revision: int) -> bool:
+    """Whether the publish of `row` stores `revision`: the one after its base, or any at a
+    new address, which a deleted document there numbered past 1."""
+    return revision == row.base_revision + 1 or creates(row)
 
 
 def limit_refusal(mine: int, total: int) -> LimitRefusal:
@@ -229,11 +307,11 @@ def limit_count(code: LimitRefusal) -> int:
 def publish_guard(row: DraftRow) -> int | None:
     """The `expected_revision` the publish of `row` writes under: its base revision; None
     for a draft of a document no write numbered, which the claimed base check alone
-    guards; 0 (create only) for a new address that replaces others, as `effective_state`
-    reads it."""
+    guards; 0 (create only) for a new address (`creates`), as `effective_state` reads
+    it."""
     if row.base_revision > 0:
         return row.base_revision
-    return 0 if row.replaces else None
+    return 0 if creates(row) else None
 
 
 def publish_inputs(row: DraftRow) -> tuple[dict[str, str], frozenset[tuple[str, str]]]:
@@ -277,6 +355,7 @@ def open_draft(
         source_uri=row.source_uri,
         draft_id=row.draft_id,
         author=row.actor,
+        drafted_from=drafted_from(row),
         session_id=row.session_id,
         age_s=max(0, int((now - row.created_at).total_seconds())),
         base_revision=row.base_revision,

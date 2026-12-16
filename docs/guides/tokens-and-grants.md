@@ -85,6 +85,28 @@ session. `loom logout` revokes it on the server. `--profile NAME` (or
 `LOOM_PROFILE`) keeps sessions for several servers side by side; a profile's
 token is only ever sent to the server it signed in to.
 
+`loom login` takes the server's address alone: scheme, host, port and path,
+with an `@` in the path written `%40`. Given any other address, such as one
+that holds a `user:password@`, a query or a fragment, it sends nothing and
+stores nothing. Its refusal names the address to give where it can tell one,
+and otherwise says how to write the address. `loom login`, `loom whoami` and
+the messages of the Python SDK (the client, its transport and the commands of
+`python -m loom`) show a server's address without any `user:password@`, query
+or fragment, as a printed command does.
+
+A command `loom` prints for you to run next repeats the `--server` you gave as
+the address without any `user:password@`, query or fragment. Where it cannot
+show the address it prints `<server-url>`, which stands for the server's
+address written without `user:password@`: write that in its place before you
+run the command. `loom login` signs in at `--server`, else `LOOM_BASE_URL`,
+else localhost, and replaces the session its profile holds, so a sign-in hint
+for a run given `--profile` and no `--server` names the server of that
+profile's session. A hint for a run given neither option names the server of
+the session stored without `--profile` when `LOOM_BASE_URL` is unset; when it
+is set, `loom login` signs in there, as the run did, and the hint names no
+server. A sign-in hint never repeats `--org`, which at `loom login` picks the
+org's cell.
+
 **CI and services** have no one to approve a code. Give them a token that reads
 only the namespaces they need instead, made under **Settings → Tokens** (_Only what you
 choose_), with `loom token create --namespace …`, or by an operator. Pass it as

@@ -224,20 +224,22 @@ def test_enable_and_disable_send_the_switch_and_print_the_state(
 # A namespace the shell would split, and how a printed command names the source in it.
 TEAM = ["--namespace", "team docs", "--org", "acme", "--name", "decks"]
 WHERE = "--namespace 'team docs' --name decks"
-ENABLE_AGAIN = f"loom knowledge source push enable {WHERE}"
+# The server the runner gives every run and the org of `TEAM`, last in a printed command.
+GIVEN = "--server-url http://x --org acme"
+ENABLE_AGAIN = f"loom knowledge source push enable {WHERE} {GIVEN}"
 NEXT_STEPS = {
     "linear": (
         {"status": "pending", "provider": "linear", "generation": GENERATION},
         "Next: create a webhook in Linear with the callback_url, subscribed to Documents "
         "and Projects, then confirm with a file that holds its signing secret (- reads "
         f"standard input): loom knowledge source push confirm {WHERE} "
-        f"--generation {GENERATION} --signing-secret-file FILE",
+        f"--generation {GENERATION} --signing-secret-file FILE {GIVEN}",
     ),
     "notion-unverified": (
         {"status": "pending", "provider": "notion", "generation": GENERATION},
         "Next: add the callback_url to the Notion connection, subscribed to the page, "
         "database and data source events. When Notion has sent its verification token, "
-        f"read it: loom knowledge source push status {WHERE} --reveal-challenge",
+        f"read it: loom knowledge source push status {WHERE} --reveal-challenge {GIVEN}",
     ),
     "notion-verified": (
         {
@@ -248,7 +250,7 @@ NEXT_STEPS = {
         },
         "Next: verify the token in Notion (push status --reveal-challenge prints it), "
         f"then confirm: loom knowledge source push confirm {WHERE} "
-        f"--generation {GENERATION} --challenge-fingerprint {FINGERPRINT}",
+        f"--generation {GENERATION} --challenge-fingerprint {FINGERPRINT} {GIVEN}",
     ),
     "pending-other": (
         {"status": "pending", "provider": "gdrive", "generation": GENERATION},
@@ -280,8 +282,9 @@ def test_each_next_step_command_parses(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Fails when a printed line names a command or a flag the family does not have, or
-    loses the namespace to the shell."""
+    """Fails when a printed line names a command or a flag the family does not have,
+    loses the namespace to the shell, or leaves out the server or the org the run was
+    given, so the next step acts where the shell resolves."""
     _answers(monkeypatch, 200, _answer(enabled=True, **fields))
     assert _run(_argv("status", TEAM)) == 0
     printed = capsys.readouterr().err
@@ -289,6 +292,7 @@ def test_each_next_step_command_parses(
     command = shlex.split(printed.split("loom knowledge ", 1)[1])
     args = _parser().parse_args(command)
     assert (args.namespace, args.name) == ("team docs", "decks")
+    assert (args.server_url, args.org, args.profile) == ("http://x", "acme", None)
     assert args.push_command == command[2]
 
 
@@ -517,7 +521,8 @@ def test_text_a_server_sent_stays_on_its_line(
     assert err.splitlines() == [err[:-1]]
     command = shlex.split(err.split("loom knowledge ", 1)[1])
     assert command[command.index("--generation") + 1] == CALMED
-    assert command[-2:] == ["--signing-secret-file", "FILE"]
+    secret = command.index("--signing-secret-file")
+    assert command[secret:] == [command[secret], "FILE", *shlex.split(GIVEN)]
 
 
 @pytest.mark.parametrize("command", COMMANDS)

@@ -130,7 +130,7 @@ pods that can lead the workers (loom.container). Mirrors COMPILER_TIER_SWITCHES 
 server/observability/problems.py; scripts/gates/helm_compiler_tiers.py fails when the
 two differ. A JSON array. */}}
 {{- define "loom.compilerTierNames" -}}
-["LOOM_CODE_SCIP_DELTA_ENABLED", "LOOM_CODE_SCIP_TS_DELTA_ENABLED", "LOOM_CODE_SCIP_PY_DELTA_ENABLED", "LOOM_CODE_SCIP_GO_DELTA_ENABLED", "LOOM_CODE_SCIP_FULL_ENABLED"]
+["LOOM_CODE_SCIP_DELTA_ENABLED", "LOOM_CODE_SCIP_TS_DELTA_ENABLED", "LOOM_CODE_SCIP_PY_DELTA_ENABLED", "LOOM_CODE_SCIP_GO_DELTA_ENABLED", "LOOM_CODE_SCIP_JVM_DELTA_ENABLED", "LOOM_CODE_SCIP_FULL_ENABLED"]
 {{- end -}}
 
 {{- /* Where a setting the chart guards is set instead: the root secret and its previous
@@ -417,15 +417,18 @@ pgDedicatedLongMax: {{ dig "pgDedicatedLongMax" 2 $w }}
 
 {{/* The Postgres connections the release's pods can open, from its values
 (docs/operations/postgres.md#connection-budget). One process opens at most its pool, its
-two session caps and one retirement proof session, and a web process 2 more for the pool's
-tenant reserve (server/core/pg.py RESERVED_CONNECTIONS). A web pod runs webWorkers processes
+two session caps and one retirement proof session, and a web process 3 more: 2 for the
+pool's tenant reserve and 1 for the latch proof connection (server/core/pg.py
+RESERVED_CONNECTIONS, LATCH_PROOF_CONNECTIONS). A web pod runs webWorkers processes
 (8 when the image sizes them itself: web_workers.MAX_WORKERS, which
 scripts/gates/helm_postgres.py pins), and with workers.enabled false one web pod also
 runs the workers child. `web` and `workers` are each Deployment's figure with one
 ReplicaSet running, `webPod` and `workersPod` one pod's, `jobs` the chart's Job pods (a
-hook at a time, and the analytics export), all at the web values without the reserved
-connections, which only a process serving requests opens. Only the lease holder
-runs the child, so `webPod` leaves it out and `web` counts it once (`child`). `pods` is
+hook at a time, and the analytics export), all at the web values without those 3, which
+only a process serving requests opens. Only the lease holder
+runs the child, so `webPod` leaves it out and `web` counts it once (`child`). `election`
+is the workers election's session, which the lease holder alone opens, so no pod's
+figure counts it and the budget counts it once. `pods` is
 the web pods `web` counts. Beside
 postgres.host the sizes are rendered, so they are refused below the floors boot
 refuses (server/settings/catalog.py), which the figures would otherwise miscount. */}}
@@ -441,7 +444,7 @@ refuses (server/settings/catalog.py), which the figures would otherwise miscount
 {{- end }}
 {{- end -}}
 {{- $job := add (int $s.poolMaxSize) (int $s.dedicatedMax) (int $s.dedicatedLongMax) 1 -}}
-{{- $web := add $job 2 -}}
+{{- $web := add $job 3 -}}
 {{- $worker := add (int $s.pgPoolMaxSize) (int $s.pgDedicatedMax) (int $s.pgDedicatedLongMax) 1 -}}
 {{- $processes := int (.Values.webWorkers | default 8) -}}
 {{- $pods := int (ternary .Values.autoscaling.maxReplicas .Values.replicaCount .Values.autoscaling.enabled) -}}
@@ -453,6 +456,7 @@ workers: {{ ternary (mul (int $w.replicaCount) $worker) 0 $w.enabled }}
 webPod: {{ mul $processes $web }}
 workersPod: {{ $worker }}
 jobs: {{ mul (ternary 2 1 .Values.analyticsExport.enabled) $job }}
+election: {{ ternary 1 0 (not (empty (dig "host" "" (.Values.postgres | default dict)))) }}
 {{- end }}
 
 {{/* The most web pods, old and new, a rollout of `pods` holds (dict "root" . "pods" N)
@@ -580,8 +584,8 @@ through the next rollout and through this one
 {{- $rollout := add (mul $rolloutPods $webPod) (mul 2 $child) -}}
 {{- $workers := int $f.workers -}}
 {{- $reserve := int (include "loom.pgSizes" $ | fromYaml).operatorReserve -}}
-{{- $fixed := add (int $f.jobs) $reserve -}}
-{{- $rest := printf "jobs %d + operator %d" (int $f.jobs) $reserve -}}
+{{- $fixed := add (int $f.jobs) (int $f.election) $reserve -}}
+{{- $rest := printf "jobs %d + election %d + operator %d" (int $f.jobs) (int $f.election) $reserve -}}
 {{- $next := add $rollout $workers $fixed -}}
 {{- if gt $next $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d: web %d through a rollout + workers %d + %s: docs/operations/postgres.md#connection-budget" $budget $next $rollout $workers $rest) }}{{ end -}}
 {{- $live := include "loom.pgLive" $ | fromYaml -}}
@@ -1050,6 +1054,21 @@ for the workers. */}}
       value: auto
     - name: LOOM_WORKERS_PROCESS
       value: inline
+    {{- $formingName := "LOOM_CODE_SHARD_FORMING_S" }}
+    {{- if and (eq (int $.Values.workers.replicaCount) 1) ($.Values.postgres | default dict).host }}
+    {{- /* A single workers pod has no cell to form with: it clones before it runs rather
+    than waiting the forming window, unless env, extraEnv, secrets.extra or settingsFile
+    sets the setting. This entry wins over existingSecret and envFrom, which the chart
+    cannot read. */}}
+    {{- $settingsFile := dict }}
+    {{- $_ := include "loom.settingsFileMap" (list $ $settingsFile) }}
+    {{- $own := or (hasKey $.Values.env $formingName) (hasKey $.Values.secrets.extra $formingName) (hasKey $settingsFile "code_shard_forming_s") }}
+    {{- range $.Values.extraEnv }}{{ if eq .name $formingName }}{{ $own = true }}{{ end }}{{ end }}
+    {{- if not $own }}
+    - name: {{ $formingName }}
+      value: "0"
+    {{- end }}
+    {{- end }}
     {{- end }}
     {{- if and $serves (not $.Values.workers.enabled) }}
     {{- /* No compiler tier on a web pod that can lead the workers, unless the operator

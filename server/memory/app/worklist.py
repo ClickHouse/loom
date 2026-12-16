@@ -38,9 +38,10 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
+from typing import Any
 
 from server.core.ch import own_write_reads, sequential_reads_active
 from server.core.datetimes import naive_utc_now, to_naive_utc
@@ -57,6 +58,7 @@ from server.knowledge.app.worklist import (
     suite_drafts_waiting,
     with_open_drafts,
 )
+from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_stewardship import StewardshipItem
 from server.memory.app import definition_disputes, stewardship
 from server.memory.app.curator_citing import stale_citing
@@ -65,6 +67,7 @@ from server.memory.app.upstream_worklist import UpstreamRead, list_upstream_chan
 from server.memory.app.user_corrections_worklist import contradicted_by_users
 from server.memory.domain.definition_disputes import BOTH_STAND
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+from server.memory.domain.record_kinds import NON_DECISION_KINDS
 from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
     DOCUMENT_DRAFT,
@@ -91,9 +94,11 @@ from server.memory.store import learnings, receipt_reads, served, usage
 from server.memory.store import worklist as store
 from server.memory.store.curator import SCAN_CAP
 from server.memory.store.lifecycle import served_rows
+from server.memory.store.reads import kind_heads
 from server.memory.store.rows import version_time
 from server.observability import degradations
 from server.settings import settings
+from server.tasks.app.questions import open_questions_for
 
 log = logging.getLogger(__name__)
 
@@ -251,6 +256,7 @@ LISTERS: dict[str, Lister] = {
     CURATOR_DRAFT_KIND: _curator_drafts,
     "definition_dispute": _definition_disputes,
     DOCUMENT_DRAFT: document_drafts_waiting,
+    "question": open_questions_for,
     "report": open_reports,
     "review": _reviews,
     "skill_draft": waiting_drafts,
@@ -347,6 +353,7 @@ async def _rows(
                 used_count=used,
                 harm_count=harm,
                 state=evidence.get(str(r["id"]), "") if r["kind"] == EVIDENCE_CHANGED else "",
+                memory_type=str(r.get("memory_type") or ""),
             )
         )
     return totals, items
@@ -616,3 +623,28 @@ async def waiting(
         fallback_steward=stewards.fallback if stewards else None,
         fallback_problem=stewards.fallback_problem if stewards else None,
     )
+
+
+async def apply_kind_states(
+    org: str, namespace: str, items: Sequence[Any], scope: ReadFilters
+) -> None:
+    """Set `kind_state` on each item of a requirement, hypothesis or experiment row, from
+    one read of their keys' rows. A decision item serves its stage as `stage`, and the
+    ranking statement reads no tags, so a page without those items reads nothing more. The
+    read takes every row that holds its value, as the ranking lists a proposal or an expired
+    row too. An item whose row the read did not return keeps none; a failed read leaves
+    every one without it."""
+    kinds = [i for i in items if i.memory_type in NON_DECISION_KINDS]
+    if not kinds:
+        return
+    keys = sorted({i.memory_key for i in kinds})
+    try:
+        heads = await kind_heads(org, namespace, keys, scope=scope, held=True)
+    except Exception as e:  # noqa: BLE001 — kind state never fails the worklist
+        log.warning("worklist kind state could not be read: %s", type(e).__name__)
+        degradations.partial("namespace.worklist", "kind_state_unread")
+        return
+    by_id = {h.memory_id: h for h in heads}
+    for i in kinds:
+        if (head := by_id.get(str(i.memory_id))) is not None:
+            i.kind_state = kind_state(head.memory_type, head.tags)

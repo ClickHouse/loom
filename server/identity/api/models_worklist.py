@@ -10,6 +10,8 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from server.knowledge.api.models_anchors import OpenDraftOut
+from server.memory.api.models_kinds import KindStateOptional
+from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.domain.worklist import STALE_SECTION
 
@@ -60,12 +62,14 @@ class WorklistKind(BaseModel):
     groups_total: int | None = None
 
 
-class WorklistItem(BaseModel):
+class WorklistItem(DecisionTrustOptional, KindStateOptional):
     """One waiting row under one kind. A key with several live copies lists each copy."""
 
     kind: str
     memory_key: str
     memory_id: str
+    # The row's memory type ('decision', 'fact', …); '' when not read.
+    memory_type: str = ""
     version: int
     # The rest of the row's identity: with the key it addresses the row exactly.
     agent: str
@@ -129,8 +133,8 @@ class WorklistEntry(BaseModel):
     text of the thing it names."""
 
     kind: str
-    # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report` or
-    # `correction`.
+    # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
+    # `correction` or `task`.
     target_kind: str
     target_key: str
     # The target's agent; '-' when it has none.

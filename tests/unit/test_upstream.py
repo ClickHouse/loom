@@ -6,10 +6,13 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
+
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.expire_reasons import ANONYMIZED_SHA
 from server.memory.domain.upstream import (
     Change,
+    ChangeCursor,
     Edge,
     KeepArgs,
     Note,
@@ -22,6 +25,7 @@ from server.memory.domain.upstream import (
     event_times,
     keep_args,
     lineage,
+    merge_change_reads,
     reference_time,
     rows_at,
     version_ref,
@@ -231,7 +235,29 @@ def test_a_confirmed_verification_moves_the_reference_time() -> None:
         [dep(10, verified_by="human:dana", verified_at=at(40), verified_sha256="d1")]
     )
     run = content_run(states, SameClaims(), dependent=True)
-    assert run is not None and reference_time(EDGE, run) == at(40)
+    assert run is not None
+    assert reference_time(EDGE, run) == at(40) + timedelta(seconds=1, microseconds=-1)
+
+
+@pytest.mark.parametrize("into_second", [timedelta(0), timedelta(microseconds=999_999)])
+@pytest.mark.parametrize(("verified", "settled"), [(0, True), (-1, False), (1, True)])
+def test_a_verification_settles_a_change_of_its_own_second(
+    into_second: timedelta, verified: int, settled: bool
+) -> None:
+    """`verified_at` is stored to the second, the upstream's event time to the
+    microsecond: a verify in the second of the change, or a later one, settles it; a verify
+    a second before leaves the note."""
+    second = at(30)
+    change = second + into_second
+    upstream = rows(v(-10), v(30, "h2", version=int(change.timestamp() * 1e9), stamped_at=change))
+    verified_at = second + timedelta(seconds=verified)
+    states, _ = event_times(
+        [dep(10, verified_by="human:dana", verified_at=verified_at, verified_sha256="d1")]
+    )
+    run = content_run(states, SameClaims(), dependent=True)
+    assert run is not None
+    found = changes(EDGE, reference_time(EDGE, run), upstream, SameClaims(), NOW)
+    assert kinds(found) == ([] if settled else [("revised", change)])
 
 
 def test_a_restore_restarts_the_claim() -> None:
@@ -357,3 +383,58 @@ def test_a_settled_note_lists_each_edge_change_once_with_every_row() -> None:
         ("assumption/pg", "superseded", at(20))
     ]
     assert [r.agent for r in out[0].rows] == ["a", "b"]
+
+
+# The delta read of a namespace's decision keys: its rows and records statements, each
+# oldest first by (version, key) and each cut at its limit or not, merged on one frontier.
+
+
+def test_merge_rows_cut_records_not_cut() -> None:
+    rows = [("a", 10), ("b", 20), ("c", 30)]
+    records = [("d", 25), ("e", 40)]
+    found = merge_change_reads([(rows, True), (records, False)], limit=10)
+    assert found.changes == [("a", 10), ("b", 20), ("d", 25), ("c", 30)]
+    assert found.frontier == ChangeCursor(30, "c")
+
+
+def test_merge_records_cut_rows_not_cut() -> None:
+    records = [("a", 10), ("b", 20)]
+    rows = [("c", 15), ("d", 35)]
+    found = merge_change_reads([(rows, False), (records, True)], limit=10)
+    assert found.changes == [("a", 10), ("c", 15), ("b", 20)]
+    assert found.frontier == ChangeCursor(20, "b")
+
+
+def test_merge_a_record_time_past_the_rows_frontier() -> None:
+    first = merge_change_reads([([("k", 10), ("m", 30)], True), ([("k", 50)], False)], limit=10)
+    # k's record version is past the rows' cut: k is answered at its row version, and its
+    # record is read again from the frontier.
+    assert first.changes == [("k", 10), ("m", 30)]
+    assert first.frontier == ChangeCursor(30, "m")
+    second = merge_change_reads([([("n", 31)], False), ([("k", 50)], False)], limit=10)
+    assert second.changes == [("n", 31), ("k", 50)]
+    assert second.frontier is None
+
+
+def test_merge_trims_to_limit_and_moves_the_frontier_back() -> None:
+    rows = [("a", 1), ("c", 3), ("e", 5)]
+    records = [("b", 2), ("d", 4), ("f", 6)]
+    found = merge_change_reads([(rows, False), (records, False)], limit=4)
+    assert found.changes == [("a", 1), ("b", 2), ("c", 3), ("d", 4)]
+    assert found.frontier == ChangeCursor(4, "d")
+
+
+def test_merge_ties_resume_inside_a_version() -> None:
+    batch = [(f"k{i}", 7) for i in range(5)]
+    found = merge_change_reads([(batch[:3], True), ([], False)], limit=3)
+    assert found.changes == batch[:3]
+    assert found.frontier == ChangeCursor(7, "k2")
+    # The next read starts after (7, "k2"): the first three keys of the run are behind it.
+    after = [kv for kv in batch if (kv[1], kv[0]) > tuple(found.frontier)]
+    assert after == batch[3:]
+
+
+def test_merge_a_key_in_both_statements_takes_its_latest_version_inside_the_frontier() -> None:
+    found = merge_change_reads([([("k", 10), ("m", 30)], True), ([("k", 20)], False)], limit=10)
+    assert found.changes == [("k", 20), ("m", 30)]
+    assert merge_change_reads([], limit=5) == ([], None)

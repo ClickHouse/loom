@@ -10,13 +10,18 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
+from server.core import ch_params
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.legal_holds import (
+    AFTER,
     HELD_DOCUMENTS_SQL,
+    HELD_TARGETS_SQL,
+    LET_GO,
     MAX_ACTIVE_HOLDS,
     ONE_HOLD,
     OTHER_HOLDS,
+    covered_sql,
     held_documents_sql,
     held_targets_sql,
     released_sql,
@@ -320,23 +325,46 @@ SELECT hold_no, uniqExact(source_uri) AS n FROM (
     return int(total["n"]) if total else 0, {int(r["hold_no"]): int(r["n"]) for r in rows}
 
 
+# The addresses of the namespace with a deferred removal record or an erasure waiting on
+# them: what waits on a hold.
+_WAITING = (
+    " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.document_removals"
+    " FINAL WHERE org = {org:String} AND namespace = {ns:String} AND state = 'deferred'"
+    " UNION DISTINCT SELECT namespace, source_uri FROM loom.erasure_hold_waits FINAL"
+    " WHERE org = {org:String} AND namespace = {ns:String} AND state = 'waiting')"
+)
+
+
 async def documents_page(
-    org: str, namespace: str, hold_no: int, *, after: str, limit: int, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    hold_no: int,
+    *,
+    after: str,
+    limit: int,
+    waiting_only: bool = False,
+    gone: Sequence[str] | None = None,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """One page of the documents a hold (any state) covers, by address after `after`."""
+    """One page of the documents a hold (any state) covers, by address after `after`.
+    With `gone` (the `target_key`s of some of its targets), those the targets cover and
+    no other target of the hold covers, what removing them lets go; with `waiting_only`,
+    only those whose deletion waits on a hold."""
+    covered = held_documents_sql(ONE_HOLD) if gone is None else released_sql()
     with sequential_reads():
         return await _ch(ch).query_all(
             "SELECT source_uri, title, tags, parseDateTime64BestEffortOrNull("
             "JSONExtractString(metadata, 'source_modified_at'), 3, 'UTC') AS item_time "
             "FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} "
             "AND source_uri > {after:String} "
-            f"AND (namespace, source_uri) IN ({held_documents_sql(ONE_HOLD)}) "
-            "ORDER BY source_uri LIMIT {lim:UInt32}",
+            f"AND (namespace, source_uri) IN ({covered})"
+            f"{_WAITING if waiting_only else ''} ORDER BY source_uri LIMIT {{lim:UInt32}}",
             params={
                 "org": org,
                 "ns": namespace,
                 "held_ns": [namespace],
                 "h": hold_no,
+                "gone": list(gone or ()),
                 "after": after,
                 "lim": limit,
             },
@@ -371,3 +399,327 @@ async def namespace_retention_days(org: str, namespace: str, *, ch: _CHClient | 
             params={"org": org, "ns": namespace},
         )
     return int(got["retention_days"] or 0) if got else 0
+
+
+# ---- What a release lets run, and what waits on a hold ----
+
+# A deferred record of the namespace the targets let go cover and nothing left covers: by
+# the address, a `source:` tag of its head or the source it names (`{held_ns}` the one
+# namespace, `{h}` the hold, `{gone}` the `target_key`s of the targets let go).
+_LET_GO_RECORDS = f"{covered_sql(LET_GO)} AND NOT {covered_sql(AFTER)}"
+# One the targets let go cover that another hold, or a target left, still covers.
+_STILL_HELD_RECORDS = f"{covered_sql(LET_GO)} AND {covered_sql(AFTER)}"
+_DEFERRED = (
+    "FROM loom.document_removals FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND state = 'deferred'"
+)
+
+
+def _let_go_params(org: str, namespace: str, hold_no: int, gone: Sequence[str]) -> dict[str, Any]:
+    return {"org": org, "ns": namespace, "held_ns": [namespace], "h": hold_no, "gone": list(gone)}
+
+
+async def would_run_counts(
+    org: str, namespace: str, hold_no: int, gone: Sequence[str], *, ch: _CHClient | None = None
+) -> list[tuple[str, str, str, int, int]]:
+    """Per (source, cause, kind) the deferred records the removal of the targets `gone`
+    lets run, with the XOR of their record hashes: exact, whatever their number. A record
+    deferred, cancelled or swapped since moves its group's count or XOR."""
+    with sequential_reads():
+        rows = await _ch(ch).query_all(
+            "SELECT source_name, cause, kind, count() AS n, "
+            "groupBitXor(cityHash64(source_uri, cause, removal_id)) AS x "
+            f"{_DEFERRED} AND {_LET_GO_RECORDS} GROUP BY source_name, cause, kind",
+            params=_let_go_params(org, namespace, hold_no, gone),
+        )
+    return [
+        (str(r["source_name"]), str(r["cause"]), str(r["kind"]), int(r["n"]), int(r["x"]))
+        for r in rows
+    ]
+
+
+async def would_run_addresses(
+    org: str,
+    namespace: str,
+    hold_no: int,
+    gone: Sequence[str],
+    groups: Sequence[tuple[str, str]],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, bool]]:
+    """The first `limit` addresses of the records `would_run_counts` counts in the
+    (source, cause) `groups`, by address, each with whether a privacy record removes it
+    (else it is retired restorably): what the decision counts read."""
+    if not groups:
+        return []
+    with sequential_reads():
+        rows = await _ch(ch).query_all(
+            "SELECT source_uri, max(kind = 'privacy') AS privacy "
+            f"{_DEFERRED} AND {_LET_GO_RECORDS} "
+            "AND (source_name, cause) IN {groups:Array(Tuple(String, String))} "
+            "GROUP BY source_uri ORDER BY source_uri LIMIT {lim:UInt32}",
+            params={
+                **_let_go_params(org, namespace, hold_no, gone),
+                "groups": list(groups),
+                "lim": limit,
+            },
+        )
+    return [(str(r["source_uri"]), bool(r["privacy"])) for r in rows]
+
+
+async def still_held_addresses(
+    org: str,
+    namespace: str,
+    hold_no: int,
+    gone: Sequence[str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The first `limit` addresses whose deletion waits and that the targets `gone` cover
+    while another hold, or a target left, still covers them."""
+    with sequential_reads():
+        rows = await _ch(ch).query_all(
+            f"SELECT DISTINCT source_uri {_DEFERRED} AND {_STILL_HELD_RECORDS} "
+            "ORDER BY source_uri LIMIT {lim:UInt32}",
+            params={**_let_go_params(org, namespace, hold_no, gone), "lim": limit},
+        )
+    return [str(r["source_uri"]) for r in rows]
+
+
+_WAITS = (
+    "FROM loom.erasure_hold_waits FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND state = 'waiting'"
+)
+
+
+async def would_run_erasures(
+    org: str, namespace: str, hold_no: int, gone: Sequence[str], *, ch: _CHClient | None = None
+) -> list[tuple[str, str, int, int]]:
+    """Per erasure, (erasure_id, reference, documents, XOR of their address hashes) of the
+    waiting documents the removal of the targets `gone` lets finish: exact, whatever their
+    number."""
+    with sequential_reads():
+        rows = await _ch(ch).query_all(
+            "SELECT toString(erasure_id) AS eid, any(reference) AS reference, "
+            "uniqExact(source_uri) AS documents, groupBitXor(cityHash64(source_uri)) AS x "
+            f"{_WAITS} AND {_LET_GO_RECORDS} GROUP BY erasure_id ORDER BY erasure_id",
+            params=_let_go_params(org, namespace, hold_no, gone),
+        )
+    return [(str(r["eid"]), str(r["reference"]), int(r["documents"]), int(r["x"])) for r in rows]
+
+
+async def still_held_wait_addresses(
+    org: str,
+    namespace: str,
+    hold_no: int,
+    gone: Sequence[str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The first `limit` addresses an erasure waits on that the targets `gone` cover while
+    another hold, or a target left, still covers them."""
+    with sequential_reads():
+        rows = await _ch(ch).query_all(
+            f"SELECT DISTINCT source_uri {_WAITS} AND {_STILL_HELD_RECORDS} "
+            "ORDER BY source_uri LIMIT {lim:UInt32}",
+            params={**_let_go_params(org, namespace, hold_no, gone), "lim": limit},
+        )
+    return [str(r["source_uri"]) for r in rows]
+
+
+async def waiting_erasure_counts(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> list[tuple[str, str, str, str, str, int, int]]:
+    """(namespace, erasure_id, reference, source_name, document_uri, documents, turns) of
+    the waiting rows of `namespaces`: grouped by the source a row names, and by address
+    only for a row on a `document` target, so the answer is bounded by the holds."""
+    if not namespaces:
+        return []
+    with sequential_reads():
+        rows = await _ch(ch).query_all(
+            # The address is picked in a subquery: grouping by an expression that holds
+            # an IN subquery fails on the column it reads.
+            "SELECT namespace, toString(erasure_id) AS eid, any(reference) AS reference, "
+            "source_name, document_uri, count() AS documents, sum(turns) AS turns FROM "
+            "(SELECT namespace, erasure_id, reference, source_name, turns, "
+            "if((namespace, source_uri) IN (SELECT namespace, value FROM "
+            f"({HELD_TARGETS_SQL}) WHERE kind = 'document'), source_uri, '') AS document_uri "
+            "FROM loom.erasure_hold_waits FINAL "
+            "WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
+            "AND state = 'waiting') GROUP BY namespace, erasure_id, source_name, document_uri",
+            params={"org": org, "held_ns": sorted(set(namespaces))},
+        )
+    return [
+        (
+            str(r["namespace"]),
+            str(r["eid"]),
+            str(r["reference"]),
+            str(r["source_name"]),
+            str(r["document_uri"]),
+            int(r["documents"]),
+            int(r["turns"]),
+        )
+        for r in rows
+    ]
+
+
+async def waiting_erasure_of(
+    org: str, namespace: str, uris: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """The erasure (its reference, else its id) the earliest waiting row of each address
+    of `uris` belongs to."""
+    if not uris:
+        return {}
+    with sequential_reads():
+        rows = await query_all_sliced(
+            _ch(ch),
+            "SELECT source_uri, argMin(if(reference != '', reference, toString(erasure_id)), "
+            "created_at) AS erasure FROM loom.erasure_hold_waits FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND state = 'waiting' "
+            "AND source_uri IN {uris:Array(String)} GROUP BY source_uri",
+            {"org": org, "ns": namespace, "uris": list(uris)},
+            "uris",
+        )
+    return {str(r["source_uri"]): str(r["erasure"]) for r in rows}
+
+
+async def deferred_counts(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str, str], int]:
+    """Per (namespace, source, cause) the deferred records of `namespaces`."""
+    if not namespaces:
+        return {}
+    with sequential_reads():
+        rows = await _ch(ch).query_all(
+            "SELECT namespace, source_name, cause, count() AS n FROM loom.document_removals "
+            "FINAL WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
+            "AND state = 'deferred' GROUP BY namespace, source_name, cause",
+            params={"org": org, "held_ns": sorted(set(namespaces))},
+        )
+    return {
+        (str(r["namespace"]), str(r["source_name"]), str(r["cause"])): int(r["n"]) for r in rows
+    }
+
+
+async def deferred_on_document_targets(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> list[tuple[str, str, str, str]]:
+    """(namespace, address, source, cause) of each deferred record of `namespaces` whose
+    address an active hold names: at most 500 addresses a hold."""
+    if not namespaces:
+        return []
+    with sequential_reads():
+        rows = await _ch(ch).query_all(
+            "SELECT namespace, source_uri, source_name, cause FROM loom.document_removals "
+            "FINAL WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "
+            "AND state = 'deferred' AND (namespace, source_uri) IN (SELECT namespace, value "
+            f"FROM ({HELD_TARGETS_SQL}) WHERE kind = 'document')",
+            params={"org": org, "held_ns": sorted(set(namespaces))},
+        )
+    return [
+        (str(r["namespace"]), str(r["source_uri"]), str(r["source_name"]), str(r["cause"]))
+        for r in rows
+    ]
+
+
+async def deferred_causes(
+    org: str, namespace: str, hashes: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """Each address (by its hash, at most 500) with a deferred record: the cause of the
+    oldest."""
+    if not hashes:
+        return {}
+    with sequential_reads():
+        rows = await _ch(ch).query_all(
+            "SELECT source_uri, argMin(cause, changed_at) AS cause FROM loom.document_removals "
+            "FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND address_sha256 IN {hashes:Array(String)} AND state = 'deferred' "
+            "GROUP BY source_uri",
+            params={"org": org, "ns": namespace, "hashes": list(hashes)},
+        )
+    return {str(r["source_uri"]): str(r["cause"]) for r in rows}
+
+
+async def held_count_of_source(
+    org: str, namespace: str, name: str, *, ch: _CHClient | None = None
+) -> int:
+    """The source's live documents an active hold covers: one statement, whatever the
+    source's size."""
+    with sequential_reads():
+        row = await _ch(ch).query_one(
+            "SELECT count() AS n FROM loom.documents FINAL WHERE org = {org:String} "
+            "AND namespace = {ns:String} AND has(tags, {tag:String}) AND superseded_at IS NULL "
+            f"AND (namespace, source_uri) IN ({HELD_DOCUMENTS_SQL})",
+            params={"org": org, "ns": namespace, "held_ns": [namespace], "tag": f"source:{name}"},
+        )
+    return int((row or {}).get("n") or 0)
+
+
+# ---- The release leg's reads and deletes ----
+
+
+async def holds_versions(
+    pairs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], int]:
+    """The newest version of any hold of each (org, namespace): what tells a release leg
+    a namespace's holds changed. No FINAL: every version counts."""
+    out: dict[tuple[str, str], int] = {}
+    for part in ch_params.chunks(sorted(set(pairs))):
+        rows = await _ch(ch).query_all(
+            f"SELECT org, namespace, max(version) AS v FROM {TABLE} "
+            "WHERE (org, namespace) IN {pairs:Array(Tuple(String, String))} "
+            "GROUP BY org, namespace",
+            params={"pairs": list(part)},
+        )
+        out.update({(str(r["org"]), str(r["namespace"])): int(r["v"]) for r in rows})
+    return out
+
+
+async def scrubbed_with_older(
+    limit: int, *, ch: _CHClient | None = None
+) -> list[tuple[str, str, int, int]]:
+    """(org, namespace, hold number, newest version) of each hold released scrubbed (its
+    namespace's erasure outlived it) whose older versions are still stored: the release
+    leg deletes them. Every org: a small table, read once a pass."""
+    rows = await _ch(ch).query_all(
+        f"SELECT org, namespace, hold_no, max(version) AS v FROM {TABLE} "
+        "GROUP BY org, namespace, hold_no "
+        "HAVING argMax(state, version) = 'released' AND argMax(erased_at, version) IS NOT NULL "
+        "AND argMax(reason, version) = '' AND empty(argMax(targets, version)) "
+        "AND uniqExact(version) > 1 ORDER BY org, namespace, hold_no LIMIT {lim:UInt32}",
+        params={"lim": limit},
+    )
+    return [(str(r["org"]), str(r["namespace"]), int(r["hold_no"]), int(r["v"])) for r in rows]
+
+
+async def delete_older_versions(
+    org: str, namespace: str, newest: Mapping[int, int], *, ch: _CHClient | None = None
+) -> int:
+    """Delete every version of the holds of `newest` (hold number -> newest version) below
+    the newest, by literal (hold number, version): a released hold never changes, so its
+    newest is never one of them. Answers the versions deleted."""
+    if not newest:
+        return 0
+    client = _ch(ch)
+    with sequential_reads():
+        rows = await client.query_all(
+            f"SELECT hold_no, version FROM {TABLE} WHERE org = {{org:String}} "
+            "AND namespace = {ns:String} AND hold_no IN {nos:Array(UInt32)}",
+            params={"org": org, "ns": namespace, "nos": sorted(newest)},
+        )
+    older = sorted(
+        (int(r["hold_no"]), int(r["version"]))
+        for r in rows
+        if int(r["version"]) < newest[int(r["hold_no"])]
+    )
+    for part in ch_params.chunks(older):
+        await client.execute(
+            f"DELETE FROM {TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
+            "AND (hold_no, version) IN {pairs:Array(Tuple(UInt32, UInt64))}",
+            params={"org": org, "ns": namespace, "pairs": list(part)},
+            settings={"lightweight_deletes_sync": 2},
+        )
+    return len(older)

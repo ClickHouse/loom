@@ -255,6 +255,17 @@ External harnesses with loom plugged in live in their own folders:
   tools and instructions, an optional Loom Python SDK code binding, and separate
   external patch grading. [Protocol and artifact schema](../docs/benchmarks/sdk-issue-resolution.md).
 
+- **`issue_fix_long/preregistration.txt`** — what a paired long-task issue-fix comparison
+  (a coding agent with the Loom plugin against the same agent without it) fixed before any
+  session ran: tasks, arms, server settings, measures and decision rule. Committed byte for
+  byte; its last line is the SHA-256 of the full text published with the results. The sentences
+  of it that its last check found wrong are corrected in `issue_fix_long/preregistration-errata.txt`.
+  `issue_fix_long/preregistration-full.txt` is the full text with the prediction made before the
+  run, `issue_fix_long/tasks.json` the task list, and `issue_fix_long/read.py` prints every
+  figure and verdict from `results/issue_fix_long_sessions.tsv`.
+  `results/issue_fix_long_hook_text.tsv` counts what the plugin's hooks put into each session.
+  [Protocol](../docs/benchmarks/issue-fix-long.md).
+
 - **`op_planning.py`** — did the agent pick the right loom operation (tool,
   required args, literal args, no extras), and does the gold plan leave the
   store in the right state? Tasks in `fixtures/op_planning_tasks.jsonl`, or
@@ -269,6 +280,8 @@ External harnesses with loom plugged in live in their own folders:
 - **`skill_eval.py`** — the memory guidance is graded by the namespace it
   produces: an agent runs a scripted investigation with the skill loaded and
   `namespace.audit` grades what it left behind (tasks in `skill_eval/tasks/`).
+  Its question tasks grade where a Codex agent asks a person, from the
+  session's calls and reply (`--codex-mode exec` or `app-server`).
 - **`procedure_replay.py`**, **`procedure_match_axes.py`**,
   **`procedure_explore_readout.py`** — the procedure plane: trace replay with
   the utility term, two-axis matching on real embeddings, and what showing a
@@ -494,6 +507,31 @@ Latency, throughput and storage at scale.
   providers, and `--build` refuses a ClickHouse that holds another organization's
   memory
   ([results](../docs/benchmarks/results.md#graph-read-cost)).
+- **`upstream_note_cost.py`** — what upstream notes add to the reads that carry them:
+  writes three namespaces of the same memories, 1,000 of them resting on one memory
+  that is then revised. In `notes` they have their `depends_on` edges, in `uncounted`
+  none, and in both `precedes` edges keyed among those memories bring the namespace to
+  1,000,000 edges; `baseline` holds no edge. The edges go straight into ClickHouse over
+  twelve month partitions. Sends `memory.get`, `memory.search`, `memory.health` and
+  `namespace.worklist` to each, alone and beside a writer, and reports the p50, p95 and
+  p99 with the round trip, the p99 a page of dependents and a page without counted
+  edges add, and what each request's statements read (`system.query_log`). Exits 1
+  when a read's p99 in `notes` passes its bound (get 25 ms, search 200 ms, health
+  400 ms, worklist 3,000 ms) or a read there answered without its notes.
+  `python -m bench.upstream_note_cost --base-url <url> --org <org>` with `--build`,
+  `--run` or `--erase`; `--other-edges` writes more edges in namespaces beside them.
+  Free: the server runs the fake providers, and `--build` refuses a ClickHouse that
+  holds another organization's memory.
+- **`entity_identity_cost.py`** — what identity on read and the resolver's blocking
+  index cost at 10^6 stored names and 10^4 person decisions in one namespace: writes
+  the alias map, its blocking index and the decision table straight into ClickHouse
+  with the server's row builders, then times `identity.resolve` with and without
+  decisions and inside the read-your-writes window, a `namespace.taxonomy` miss,
+  `entity.history` prefixes and a write's resolution of 1, 10 and 100 new names, with
+  the statements, rows and granules each call reads (`system.query_log`).
+  `PYTHONPATH=$PWD .venv/bin/python bench/entity_identity_cost.py --org <org>` with
+  `--build`, `--run` or `--erase`. Free: it runs in process with no server and no
+  provider, and `--build` refuses an organization that already holds map rows.
 - **`source_worker_copies.py`** — how many owner-only source worker copies one Loom
   process keeps served: sources set up through the worker setup operations, then fixed
   sync passes, recording per-copy and per-check latency, copies confirmed per pass,

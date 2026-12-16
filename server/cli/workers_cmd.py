@@ -13,11 +13,11 @@ from http import HTTPStatus
 from typing import Any
 
 from server.cli._client import (
-    NOT_SIGNED_IN,
     add_client_options,
     connect,
     detail_line,
     get_json,
+    not_signed_in,
     refused_for_agent,
 )
 
@@ -82,7 +82,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
         line = detail_line(status, phrase, None if isinstance(detail, str) else detail)
         print(f"workers.status → {line}", file=sys.stderr)
         if status == HTTPStatus.UNAUTHORIZED and not token:
-            print(NOT_SIGNED_IN, file=sys.stderr)
+            print(not_signed_in(args), file=sys.stderr)
         return 1
     found = out.get("workers")
     workers: dict[str, Any] = found if isinstance(found, dict) else {}

@@ -68,8 +68,9 @@ postgres:
   # synchronous_standby_names is empty; local accepts commits the primary alone holds.
   durability: synchronous
   # LOOM_PG_POOL_MAX_SIZE of each web process and the chart's Job pods: pooled
-  # connections per process, at least 2 (boot refuses fewer). A web process opens 2 more
-  # for the tenant reserve (LOOM_TENANT_POOL_RESERVE), which the budget counts.
+  # connections per process, at least 2 (boot refuses fewer). A web process opens 3 more,
+  # 2 for the tenant reserve (LOOM_TENANT_POOL_RESERVE) and 1 for its session-protection
+  # proofs, which the budget counts.
   poolMaxSize: 4
   # LOOM_PG_DEDICATED_MAX_SESSIONS and LOOM_PG_DEDICATED_LONG_MAX_SESSIONS of the same
   # processes: sessions outside the pool for request-bounded work and for work with no
@@ -236,9 +237,11 @@ alerts:
     labels: {}
     # The page each rule's runbook_url links into, at the alert's own section.
     runbookUrl: https://loom.clickhouse.com/docs/operations/alerts
-    # Seconds the oldest memory delivery may wait (LoomDeliveryBehind): twice
-    # LOOM_PG_REQUEST_LEASE_SECONDS plus LOOM_PG_DELIVERY_IDLE_INTERVAL_SECONDS, 2 x 5 + 10.
-    deliveryOldestPendingSeconds: 20
+    # Seconds the oldest memory delivery may wait, held for a minute (LoomDeliveryBehind): a
+    # write's own flush lands within LOOM_PG_PUBLISH_INTERVAL_MS and its insert, and the
+    # publication lanes take what a stopped writer left once its lease ends, so only a
+    # ClickHouse that refuses or does not answer keeps one owed this long for a minute.
+    deliveryOldestPendingSeconds: 2
     # Seconds with no delivery backlog reading from any process (LoomBacklogNotRead):
     # three LOOM_OTEL_METRICS_EXPORT_INTERVAL_S periods, 3 x 60.
     backlogNotReadSeconds: 180
@@ -416,9 +419,13 @@ mustMatchChange:
 # one on (docs/operations/kubernetes.md#compiler-tiers).
 workers:
   enabled: false
-  # One leader runs the workers; a second pod is a warm standby that takes the
-  # lease within seconds of a graceful stop (30 s after a crash) and gets a PDB.
-  # With 1, every rollout stops the workers while the only pod is replaced: run 2.
+  # One leader runs the workers, and a second pod takes the lease within seconds of a
+  # graceful stop (30 s after a crash); with two or more the pods get a PDB. With 1, every
+  # rollout stops the workers while the only pod is replaced: run 2. ClickHouse-only, the
+  # second pod is a standby with warm mirrors. Under the Postgres authority every workers
+  # pod also runs the code workers that read the git mirrors (code_ingest, the compiler
+  # tiers and the per-repository code passes) over the entries it owns and keeps only their
+  # mirrors: max(2, ceil(entries / 250)) pods.
   replicaCount: 1
   # Sized for the C++ compiler tier: scip-clang runs `scipClangJobs` translation
   # units at once, a few GiB each on a large tree. Without a C++ entry 2 CPUs

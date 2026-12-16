@@ -209,9 +209,11 @@ helm install loom deploy/helm/loom -n loom -f deploy/helm/loom/values-eks.yaml
   `volumeBindingMode: WaitForFirstConsumer`, so each volume is made in its pod's zone,
   `reclaimPolicy: Delete`, so a deleted claim's disk goes with it, and
   `allowVolumeExpansion: true`, so a workers claim can grow.
-- **Workers pods.** Two, a leader and a warm standby, sized for every compiler tier at once
+- **Workers pods.** Two, sized for every compiler tier at once
   ([compiler tiers](#compiler-tiers)), each on a 1Ti gp3 claim
-  ([the workers' claims](#the-workers-claims)).
+  ([the workers' claims](#the-workers-claims)). One leads the workers, and under the
+  Postgres authority each runs the code entries it owns
+  ([entry shards](code-index-operations.md#entry-shards)).
 - **NetworkPolicy.** On, with ingress from the ALB's subnets only. Pods reach DNS,
   ClickHouse, the EKS Pod Identity agent and port 443 anywhere but the instance metadata
   service; the cluster needs a policy engine (the VPC CNI's network policy agent, Calico
@@ -531,8 +533,9 @@ deltas and the weekly C++ full re-index (`code_scip_full`, which also seeds a ne
 entry), each with its checkout repacks. With `workers.enabled` off (the default), the
 web pod that holds the lease runs the other workers, and the chart sets the tiers'
 switches (`LOOM_CODE_SCIP_DELTA_ENABLED`, `LOOM_CODE_SCIP_TS_DELTA_ENABLED`,
-`LOOM_CODE_SCIP_PY_DELTA_ENABLED`, `LOOM_CODE_SCIP_GO_DELTA_ENABLED` and
-`LOOM_CODE_SCIP_FULL_ENABLED`) to `false` on the web pods, because a build there shares
+`LOOM_CODE_SCIP_PY_DELTA_ENABLED`, `LOOM_CODE_SCIP_GO_DELTA_ENABLED`,
+`LOOM_CODE_SCIP_JVM_DELTA_ENABLED` and `LOOM_CODE_SCIP_FULL_ENABLED`) to `false` on the
+web pods, because a build there shares
 the memory limit of the processes serving traffic. The code plane then serves the fast
 tier: a fresh entry answers from tree-sitter alone, and an upgraded one keeps its
 compiler rows, flagged stale as files change. The SQL ↔ C++ crossref runs no compiler
@@ -544,7 +547,9 @@ To run a tier on the web pods anyway, set its switch in `env`, `extraEnv` or
 turn one back on for the web pods: the chart's `false` overrides them. The chart refuses
 the switches in `secrets.extra`, so a values file that sets one there is refused on
 upgrade. Move it to `env`, which reaches the web pods too, or drop it: the workers pods
-run every tier by default.
+run every tier by default but the JVM tier, whose worker is off by default; set
+`LOOM_CODE_SCIP_JVM_DELTA_ENABLED: "true"` in `env` to run it
+([JVM tier](code-index-operations.md#jvm-tier)).
 
 The image carries every indexer; scip-clang is in the amd64 image only, because
 upstream builds no arm64 Linux binary, so the chart schedules on `kubernetes.io/arch:
@@ -684,15 +689,19 @@ certificate.
 ([the workers' claims](#the-workers-claims)). Its pods take no traffic and elect one leader
 among themselves. The web pods run no workers. Use it to run the
 [compiler tiers](#compiler-tiers) at all, when the workers need more memory than a web pod,
-or to scale them apart from it. With `replicaCount: 2` the second pod is a standby with warm
-mirrors, and a PodDisruptionBudget keeps one of the two through a drain.
+or to scale them apart from it. With `replicaCount: 2` or more a PodDisruptionBudget keeps
+all but one through a drain. ClickHouse-only, the second pod is a standby with warm mirrors.
+Under the Postgres authority every workers pod also runs the code workers that read the git
+mirrors over the code entries it owns and keeps only their mirrors, so those workers scale
+with the pods: `max(2, ceil(entries / 250))`
+([entry shards](code-index-operations.md#entry-shards)).
 
 The StatefulSet replaces its pods one at a time, highest ordinal first, and stops each old
 pod before it starts the replacement, so a claim is never attached on two nodes. With
 `replicaCount: 1` (the chart's default; `values-eks.yaml` runs 2) every rollout, not only a
 publish, stops the workers: no pass runs for the old pod's termination (up to
 `terminationGracePeriodSeconds`, 95 s by default), the volume's detach and attach, and the
-new pod's boot. Run 2: the standby takes the lease while the other pod is replaced.
+new pod's boot. Run 2: the other pod takes the lease while one is replaced.
 
 ## Document extractor
 
@@ -769,8 +778,8 @@ a label, so two releases that feed one Prometheus keep their series and their al
 apart. Spans, logs and metric rows carry the same `ServiceName`.
 
 The thresholds are starting values. The ones taken from `alerts.prometheusRule` state their
-formula beside them in `values.yaml`: `deliveryOldestPendingSeconds` (twice
-`LOOM_PG_REQUEST_LEASE_SECONDS` plus `LOOM_PG_DELIVERY_IDLE_INTERVAL_SECONDS`),
+formula beside them in `values.yaml`: `deliveryOldestPendingSeconds` (2 s, held for a
+minute: a write's flush lands within `LOOM_PG_PUBLISH_INTERVAL_MS` and its insert),
 `backlogNotReadSeconds` (three `LOOM_OTEL_METRICS_EXPORT_INTERVAL_S` periods),
 `sweepRescanAlertSeconds` (twice `LOOM_PG_SWEEP_RESCAN_SECONDS`) and `sweepBehindSeconds`;
 change them with those settings. The code-index rules' ratios and floors are the

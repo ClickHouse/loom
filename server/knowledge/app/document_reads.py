@@ -103,13 +103,14 @@ if TYPE_CHECKING:
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
 _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
-# A link, a date, anchor warnings, the properties, the living fields, a replacer and the
-# protection come with a list row whatever `fields` names: a reader that asked for one by
+# A topic, a link, a date, anchor warnings, the properties, the living fields, a replacer
+# and the protection come with a list row whatever `fields` names: a reader that asked for one by
 # name would get a 422 from a replica still on a build without it. A projected row carries
 # no key for one that holds null or the value of a document without it, given here (`[]`
 # for `open_drafts`: no draft waits); `properties` is `{}`, not None, for a document
 # parsed with no property.
 _LIST_WHEN_SET: Mapping[str, object] = {
+    "topic": "",
     "source_link": None,
     "source_modified_at": None,
     "anchor_warnings": 0,
@@ -224,6 +225,7 @@ async def resolve_list(input: KnowledgeListInput) -> ListRequest:
     cannot: a list of the documents agents must not write never leaves a prefix out."""
     date_range(input.since, input.until)  # refuses `until` earlier than `since`
     list_living.refuse_unpaired(input)
+    list_living.refuse_bad_rests_on(input)
     input = input.model_copy(deep=True)
     repo_id, namespaces = "", []
     if input.repo:
@@ -250,7 +252,8 @@ async def resolve_list(input: KnowledgeListInput) -> ListRequest:
 
 @dataclass(frozen=True)
 class ListFacts:
-    """What the ordinary rows of a list page carry beside their columns (`list_facts`)."""
+    """What the rows of a list page carry beside their columns: the ordinary rows'
+    (`list_facts`), and the topics of the page's transcripts (`_list_topics`)."""
 
     # what the live rows' parse records add to them (`list_parses`)
     parsed: document_parses.PageParses = field(default_factory=document_parses.PageParses)
@@ -260,6 +263,8 @@ class ListFacts:
     rules: Mapping[str, ReviewRules] = field(default_factory=dict)
     # with a draft filter: the drafts the list answers
     drafts: Sequence[DraftOut] = ()
+    # the topic of each transcript row whose turn map names one, by its listed address
+    topics: Mapping[Key, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -362,6 +367,10 @@ async def handle_knowledge_list(input: KnowledgeListInput) -> KnowledgeListOutpu
             reason="filter_combination",
             fields=list(fault),
         )
+    if input.deleted_only:
+        from server.knowledge.app import deleted_documents  # it imports this module
+
+        return await deleted_documents.list_deleted(input)
     if input.delimiter is not None:
         from server.knowledge.app import list_directory
 
@@ -388,11 +397,12 @@ async def checked_knowledge_list(input: KnowledgeListInput) -> CheckedList:
     from server.knowledge.app import source_access
 
     request = await resolve_list(input)
-    # A stale, `mine`, hidden-text or drafts list lists the namespaces' own documents: no
-    # mirrored leg (a mirrored copy holds no drafts).
+    # A stale, `mine`, `rests_on`, hidden-text or drafts list lists the namespaces' own
+    # documents: no mirrored leg (a mirrored copy holds no drafts and links no decision).
     if (
         input.stale
         or input.mine
+        or input.rests_on
         or list_living.hidden_filters(input)
         or input.has_open_draft
         or input.my_drafts
@@ -449,6 +459,9 @@ async def run_checked_list(
             proofs = listing.proofs if listing.proofs.mirrored else None
         renderer = _ListRenderer(request, facts, stale_cursor=stale_cursor)
         merged = renderer.selected(ordinary, mirrored)
+        # The page's rows, and those of the ordinary page a lost mirror falls back to.
+        topics = await _list_topics(input.org, [*merged, *ordinary[: input.limit]])
+        renderer = replace(renderer, facts=replace(facts, topics=topics))
         if living:
             served = _servable(ordinary, merged, input.limit)
             # The page's namespaces, and those of the ordinary page a lost mirror falls
@@ -479,6 +492,29 @@ async def run_checked_list(
                 proofs, lost = None, True
                 output = renderer.render(ordinary, [])
         return CheckedList(output, proofs, plan.marked, renderer, ordinary, lost=lost)
+
+
+async def _list_topics(org: str, rows: Sequence[DocumentListRow]) -> dict[Key, str]:
+    """The topic of each transcript among `rows` whose turn map names one, by its listed
+    address, read from the map of the row's revision where it is stored (a source's copy
+    in its mirror). One read for the page; none without a transcript row. A failed read
+    lists no topic, and `degraded` names `knowledge.list: topics_unread`."""
+    from server.knowledge.store import discussion_turns
+
+    wanted: dict[Key, tuple[str, str, int]] = {}
+    for r in rows:
+        fmt = r.get("stored_format", r.get("ingested_format"))
+        if fmt == "transcript" and "revision" in r:
+            key = (r["namespace"], r["source_uri"])
+            wanted[key] = (*r.get("stored_at", key), r["revision"])
+    if not wanted:
+        return {}
+    try:
+        found = await discussion_turns.topics(org, list(wanted.values()))
+    except Exception as e:  # noqa: BLE001 — a topic is a label: a failed read must not fail the list
+        degradations.partial("knowledge.list", "topics_unread", error_summary(e))
+        return {}
+    return {key: found[at] for key, at in wanted.items() if at in found}
 
 
 def _servable(
@@ -610,6 +646,7 @@ def list_entries(
             namespace=r["namespace"],
             source_uri=r["source_uri"],
             title=r["title"] or "",
+            topic=facts.topics.get((r["namespace"], r["source_uri"]), ""),
             description=r.get("description") or "",
             tags=list(r["tags"]),
             ingested_at=r["ingested_at"],
@@ -632,8 +669,14 @@ def list_entries(
         )
         for r, (link, date) in zip(page, served, strict=True)
     ]
-    # The caller's field whitelist, resolved once.
-    keep = _resolve_projection(_KnowledgeListEntry, input.fields, always=_LIST_ALWAYS)
+    return projected(rows, input.fields)
+
+
+def projected(
+    rows: list[_KnowledgeListEntry], fields: list[str] | None
+) -> list[_KnowledgeListEntry]:
+    """`rows`, each kept to the caller's `fields` and the fields that ride when set."""
+    keep = _resolve_projection(_KnowledgeListEntry, fields, always=_LIST_ALWAYS)
     if keep is not None:
         for e in rows:
             e._projection = keep | {
@@ -1428,11 +1471,15 @@ def corpus_chunk(
     stored_at: tuple[str, str] | None = None,
 ) -> CorpusChunk:
     """One chunk as a model reads it: its text, led by its hidden-text label when the
-    original hid it. `stored_at`: a mirrored copy's mirror row (`CorpusChunk.stored_at`)."""
+    original hid it, and where its stored text stands in the document's text.
+    `stored_at`: a mirrored copy's mirror row (`CorpusChunk.stored_at`)."""
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
     meta = read_structure(chunk_metadata)
     text = str(content or "")
+    # A chunk records its place only with a section path; without one the 0 read back
+    # is no place (`search._structure`).
+    start = meta.char_start if meta.section_path else -1
     return CorpusChunk(
         source_uri=source_uri,
         idx=int(idx),
@@ -1441,4 +1488,6 @@ def corpus_chunk(
         revision=meta.revision,
         locator=meta.locator,
         stored_at=stored_at,
+        char_start=start,
+        char_end=start + len(text) if start >= 0 else -1,
     )

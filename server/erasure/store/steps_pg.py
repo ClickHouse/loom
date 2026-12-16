@@ -20,20 +20,28 @@ between pages, the open ledger row of the erasure refuses every commit it may re
 page then advances the generations of the namespaces it removes rows from, so an
 admission that captured the old one checks the gap again. A user's scope also takes the
 consolidated rows the user's memories fed in their own namespace, in the same page as
-the rows that fed them, so a crash leaves both or neither. Only the last page marks the
+the rows that fed them, so a crash leaves both or neither. A user's last page marks the
 saga's step. Then the step waits out every publisher that may still be sending what any
 page deleted: a publisher stops sending when its lease is about to end, an insert it
 sent before then starts within the transit allowance of the lease's end
 (`pg_lease.leased`), and it runs for at most the write limit (`ch.write_limit_s`,
 `pg.wait_out`). The ClickHouse steps that follow then find every copy that arrives
-within that bound.
+within that bound. After the wait a namespace's step deletes every unconfirmed marker of
+the namespaces and marks the saga's step in one transaction: a digest send a page
+waited out commits its marker once its insert has landed, holding no lock a page takes.
 
 `pg_knowledge.delete` does the same for knowledge documents: it removes the scope's
 heads, deliveries, ingestion jobs and dataset catalog rows, and a namespace's source
-worker metadata (`_PG_WORKER_METADATA`), under the namespaces' document lock, keeps the
+worker metadata (`_PG_WORKER_METADATA`) and its sources' sync states (`loom.cursors`,
+`loom.cursor_entries`), under the namespaces' document lock, keeps the
 document ids of every version of the scope's documents as evidence that refuses a
 write built from them (`loom.erased_documents`), and waits out the removed deliveries'
 publishers.
+
+`pg_learnings.delete` erases the learnings queue (`loom.learning_candidates`,
+`loom.learning_supporters`) after the ClickHouse step `learnings_queue.delete`, a page of
+rows per transaction under the org's definition lock (docs/architecture/storage-layout.md,
+the Postgres tables).
 """
 
 from __future__ import annotations
@@ -45,13 +53,25 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from server.core import jobs, org_quota, pg, usage_counts
+from server.core import jobs, lease_writes, org_quota, pg, pg_cursors, usage_counts
 from server.core.datetimes import to_naive_utc
+from server.erasure.domain.held_scope import DocFilter
 from server.erasure.domain.scopes import ERASED
+from server.erasure.store.mutations import current_doc_filter, doc_filter_sql
 from server.erasure.store.predicates import PERSON_COLUMNS, PRINCIPAL_KINDS
+from server.knowledge.domain.sources import SYNC_STATE_CONSUMER, SYNC_STATE_COPY
 from server.knowledge.domain.suites import PG_TABLES
+from server.memory.domain.assistant_rules import SOURCE_KIND as ASSISTANT_RULE_KIND
 from server.memory.domain.content_keys import key_sql, open_row
+from server.memory.domain.curator import REPORT_SOURCE_PREFIX
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND, writer_fence
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
+from server.memory.domain.pg_followers import (
+    DELETE_CONTENT_KEYS_SQL,
+    UNMARKED_CTE,
+    delete_followers_sql,
+    evidence_cte,
+)
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -88,21 +108,6 @@ FROM hits h
 """
 
 
-def _evidence(quiet_at: str = "now()") -> str:
-    """The CTE keeping each id `gone` removed as deletion evidence, with `quiet_at`: when
-    no publisher of what it removed can still land a row. Each column keeps the later of
-    what is stored and what this statement stamps, so the heads' statement never moves
-    the revisions' back, and an id erased again later restarts its evidence."""
-    return (
-        "evidence AS (INSERT INTO loom.erased_memories AS e (org, namespace, memory_id, "
-        f"quiet_at) SELECT DISTINCT org, namespace, memory_id, {quiet_at} FROM gone "
-        "ON CONFLICT (org, namespace, memory_id) DO UPDATE SET "
-        "erased_at = GREATEST(e.erased_at, EXCLUDED.erased_at), "
-        "quiet_at = GREATEST(e.quiet_at, EXCLUDED.quiet_at) "
-        "WHERE e.erased_at < EXCLUDED.erased_at OR e.quiet_at < EXCLUDED.quiet_at)"
-    )
-
-
 # `memory_deliveries.targets`' audit-row bit: a copy of `pg_memory.AUDIT_ROW`, which this
 # layer cannot import (pinned equal in test_pg_authority).
 _AUDIT_ROW = 4
@@ -115,35 +120,33 @@ _KEY_ORDER = "ORDER BY org, namespace, agent, user_id, session_id, memory_key"
 # test_pg_authority).
 _KNOWLEDGE_KEY_ORDER = "ORDER BY org, namespace, source_uri"
 
-# The tables whose rows leave a page with its memories' revisions: each has the columns a
-# page's predicate on the revisions reads.
-_FOLLOWERS = ("memory_journal", "memory_vector_stage", "memory_redactions")
-
-
-def _delete_followers(where_r: str) -> str:
-    """The statement deleting a page's rows of `_FOLLOWERS` (`where_r`, aliased `r.`): how
-    many it removed."""
-    deletes = ", ".join(
-        f"gone_{t} AS (DELETE FROM loom.{t} r WHERE {where_r} RETURNING 1)" for t in _FOLLOWERS
-    )
-    counts = " + ".join(f"(SELECT count(*) FROM gone_{t})" for t in _FOLLOWERS)
-    return f"WITH {deletes} SELECT {counts}"
-
-
 _BUMP_SCOPES = (
     "INSERT INTO loom.scope_generations AS g (org, scope, generation) "
     'SELECT $1, ns, 1 FROM unnest($2::text[]) AS ns ORDER BY ns COLLATE "C" '
     "ON CONFLICT (org, scope) DO UPDATE SET generation = g.generation + 1"
 )
 
+_DELETE_MARKERS = (
+    "DELETE FROM loom.memory_unconfirmed WHERE org = $1 AND namespace = ANY($2::text[])"
+)
+
 
 async def _erase(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
-    """The scope's rows out of Postgres, then the wait for their publishers."""
+    """The scope's rows out of Postgres, then the wait for their publishers, then, for a
+    namespace, the delete of the namespaces' markers with the saga's mark."""
     removed, leases = await _erase_once(org, namespaces, user_id)
     # A delivery another holder finished is kept settled until the insert bound has
     # passed after its lease and any fence (`pg_memory.sweep_settled`): its lease is
     # among these.
     await pg.wait_out(leases)
+    if namespaces is not None:
+        # Every row of the namespaces is gone, so every marker goes: a direct write's too,
+        # which names no revision. After the wait: a digest send the pages waited out
+        # commits its marker once its insert lands, holding no lock a page takes. The mark
+        # commits with the delete, so a restored copy holds both or neither.
+        async with pg.dedicated(session_class="long") as conn, conn.transaction():
+            await conn.execute(_DELETE_MARKERS, org, namespaces)
+            await _mark_step(conn, org)
     return removed
 
 
@@ -231,7 +234,7 @@ async def _erase_page(
 ) -> tuple[int, list[float], bool]:
     """One page of the step in its own transaction, committed on return: the rows it
     removed, the leases of their publishers, and whether it was the last page, which
-    marks the step."""
+    marks a user's step (a namespace's marks after its wait, `_erase`)."""
     from server.erasure.store.consent import current_policy
 
     refusals = current_policy()
@@ -245,6 +248,7 @@ async def _erase_page(
             await refusals.lock_namespaces(conn, org, names)
         # Read before this page deletes anything; a user's scope reads the org's evidence.
         earlier = await _earlier_run(conn, org, names if user_id is None else None)
+        sends = await _summary_sends(conn, org, names, user_id)
         candidates, read_all = await _candidates(conn, org, names, user_id, limit)
         cut = _within(candidates, limit)
         dependents: list[tuple[str, UUID]] = []
@@ -288,11 +292,12 @@ async def _erase_page(
         )
         await _capture_history(conn, where_r, where_c, args, user_id)
         # The page's journal rows, staged vectors and redaction rows go with its memories.
-        follow = await conn.fetchval(_delete_followers(where_r), *args)
+        follow = await conn.fetchval(delete_followers_sql(where_r), *args)
         # The deliveries go with their revisions (ON DELETE CASCADE). This statement locks
         # them and reads their leases, any committed since the locks above included, and
         # moves the audit rows ClickHouse lacks to the outbox: the audit trail outlives the
-        # memory. Each removed id is kept as deletion evidence, refused at a commit.
+        # memory. Each removed id is kept as deletion evidence, refused at a commit. The
+        # unconfirmed markers of the revisions go with them (`server.core.unconfirmed`).
         bound = f"${len(args) + 1}"
         # With no delivery removed, no publisher is left to wait for.
         quiet_at = (
@@ -314,7 +319,8 @@ async def _erase_page(
             "RETURNING org, namespace, seq, memory_id, audit), "
             f"held AS (SELECT {pg.LEASE_LEFT_S} AS left_s, d.targets, gone.org, "
             "  gone.namespace, gone.audit FROM loom.memory_deliveries d "
-            f"  JOIN gone USING (org, namespace, seq) FOR UPDATE OF d), {_evidence(quiet_at)}, "
+            f"  JOIN gone USING (org, namespace, seq) FOR UPDATE OF d), {evidence_cte(quiet_at)}, "
+            f"{UNMARKED_CTE}, "
             "outbox AS (INSERT INTO loom.audit_outbox (org, namespace, row_hash, audit, due_at) "
             "  SELECT org, namespace, audit->>'row_hash', audit, "
             f"    now() + make_interval(secs => greatest(left_s, 0) + {bound}) "
@@ -327,34 +333,47 @@ async def _erase_page(
         heads = await conn.fetchrow(
             f"WITH gone AS (DELETE FROM loom.memory_current WHERE {where_c} "
             "RETURNING org, namespace, memory_id, row->>'tombstoned_at' AS tombstoned_at), "
-            f"{_evidence()} SELECT count(*) AS n, "
+            f"{evidence_cte()} SELECT count(*) AS n, "
             "count(*) FILTER (WHERE tombstoned_at IS NULL) AS live FROM gone",
             *args,
         )
         # In the rows' transaction, so the key goes with them. The ciphertext they leave in
         # freed pages and backups stays readable until the key's partition is rewritten and
         # the backups and WAL archived before then expire (storage-authority.md).
-        await conn.execute(_DELETE_KEYS, *args[:3])
-        if last:
+        await conn.execute(DELETE_CONTENT_KEYS_SQL, *args[:3])
+        if last and user_id is not None:
             await _mark_step(conn, org)
         # Last, so the counter row is the last lock taken and held only to the commit.
         await usage_counts.apply(conn, org, org_quota.MEMORIES, -int(heads["live"]), key=org)
-    leases = [float(x) for x in [*removed["left_s"], *earlier]]
+    leases = [float(x) for x in [*removed["left_s"], *earlier, *sends]]
     return int(removed["n"] or 0) + int(heads["n"]) + int(follow), leases, last
 
 
-# The content keys of the page's memories ($2, $3) that no head or revision holds any more:
-# a pair's rows of another identity, which a user's page leaves, keep theirs. The page's
-# refusal locks keep every commit out of its namespaces, so none adds a row of a pair
-# meanwhile. A journal row goes with its revision.
-_DELETE_KEYS = (
-    "DELETE FROM loom.content_keys k USING unnest($2::text[], $3::uuid[]) AS p(namespace, id) "
-    "WHERE k.org = $1 AND k.namespace = p.namespace AND k.key_id = p.id "
-    "AND NOT EXISTS (SELECT 1 FROM loom.memory_current c WHERE c.org = $1 "
-    "AND c.memory_id = p.id AND c.namespace = p.namespace) "
-    "AND NOT EXISTS (SELECT 1 FROM loom.memory_revisions r WHERE r.org = $1 "
-    "AND r.memory_id = p.id AND r.namespace = p.namespace)"
+# The latest lease of the verified digest sends in flight (`summary_sources`) in the
+# namespaces ($2), or of the user ($2) in every namespace.
+_NAMESPACE_SENDS = (
+    "SELECT extract(epoch FROM max(lease_until) - now()) FROM loom.summary_deliveries "
+    "WHERE org = $1 AND namespace = ANY($2::text[])"
 )
+_USER_SENDS = (
+    "SELECT extract(epoch FROM max(lease_until) - now()) FROM loom.summary_deliveries "
+    "WHERE org = $1 AND user_id = $2"
+)
+
+
+async def _summary_sends(conn: Any, org: str, names: list[str], user_id: str | None) -> list[float]:
+    """The lease left on the digest sends in flight in the page's scope, as one lease. As in
+    `_candidates`, `user_id` picks the scope: the user's rows in every namespace, with
+    `names` unread, or else the rows of `names`. Read under the lock a digest's checking
+    transaction shares (the user's `user_erasure` lock, or each namespace's), so a delivery
+    committed before it is found and none commits after (the open ledger row refuses it).
+    Read, not deleted: a send has one lease, and a run of the step after a crash reads it
+    again."""
+    if user_id is None:
+        left_s = await conn.fetchval(_NAMESPACE_SENDS, org, names)
+    else:
+        left_s = await conn.fetchval(_USER_SENDS, org, user_id)
+    return [] if left_s is None else [float(left_s)]
 
 
 def _page_where(alias: str) -> str:
@@ -425,7 +444,8 @@ async def _capture_history(
     """Keep payload fingerprints and dependent keys before native history is removed.
 
     Delivered revisions may retain only typed metadata. Their plaintext is captured
-    from ClickHouse history by the refusal step; their keys still find raw dependents.
+    from `loom.memory_versions` by `memory.refusals.delivered`, after this step's wait;
+    their keys still find raw dependents.
     Each batch's refusals also go to the refusal twin before the page commits.
     """
     from server.erasure.store.refusals import capture_native_chunks, record_with_twin
@@ -480,21 +500,22 @@ async def _capture_history(
 
 async def _mark_step(conn: Any, org: str) -> None:
     """The running saga's step recorded in its ledger row, in this step's transaction
-    (`pg_ledger.mark_step`); outside a saga, nothing."""
+    (`pg_ledger.mark_step`); outside a saga, or in a release runner's step, nothing."""
     from server.erasure.store import mutations, pg_ledger
 
     saga, step = mutations.current_saga()
-    if saga and step:
+    if saga and step and not step.startswith(mutations.RELEASE_STEP_PREFIX):
         await pg_ledger.mark_step(conn, org, saga, step)
 
 
+def _storable(namespace: str | Sequence[str]) -> list[str]:
+    """The namespace names Postgres can store: a name it cannot holds no row there."""
+    names = [namespace] if isinstance(namespace, str) else namespace
+    return [n for n in names if not pg.unstorable(n)]
+
+
 async def delete_pg_memory_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
-    # A name Postgres cannot store holds no row there.
-    names = [
-        n
-        for n in ([namespace] if isinstance(namespace, str) else namespace)
-        if not pg.unstorable(n)
-    ]
+    names = _storable(namespace)
     if pg.unstorable(org) or not names:
         return 0
     return await _erase(org, names, None)
@@ -547,26 +568,30 @@ async def _erase_knowledge_once(
         else:
             where, arg, scoped = "org = $1 AND user_id = $2", user_id, None
             await _lock_user_knowledge(conn, org, user_id)
+        # The legal-hold filter of the step: held documents keep their heads, deliveries
+        # and dataset rows, and no fence names their ids.
+        f = current_doc_filter()
+        kept, held_args = _pg_doc_filter(f)
+        all_args: list[Any] = [org, arg, *held_args]
+        doc_where = where + kept
         earlier = await _earlier_run(conn, org, scoped, "loom.erased_documents")
         # Locks in a commit's order: heads by key, then the deliveries.
         await conn.execute(
-            f"SELECT 1 FROM loom.knowledge_heads WHERE {where} {_KNOWLEDGE_KEY_ORDER} FOR UPDATE",
-            org,
-            arg,
+            f"SELECT 1 FROM loom.knowledge_heads WHERE {doc_where} {_KNOWLEDGE_KEY_ORDER} "
+            "FOR UPDATE",
+            *all_args,
         )
         # A parked delivery's last send is covered by its `fenced_until`, and a settled
         # one's (taken over and finished) replaced request by its lease.
         leases = await conn.fetch(
-            f"DELETE FROM loom.knowledge_deliveries d WHERE {where} RETURNING d.namespace, "
+            f"DELETE FROM loom.knowledge_deliveries d WHERE {doc_where} RETURNING d.namespace, "
             f"d.row->>'doc_id' AS doc_id, {pg.LEASE_LEFT_S} AS left_s",
-            org,
-            arg,
+            *all_args,
         )
         heads = await conn.fetch(
-            f"DELETE FROM loom.knowledge_heads WHERE {where} "
+            f"DELETE FROM loom.knowledge_heads WHERE {doc_where} "
             "RETURNING namespace, row->>'doc_id' AS doc_id, NOT deleted AS live",
-            org,
-            arg,
+            *all_args,
         )
         left = [float(r["left_s"]) for r in leases]
         # Every version's doc_id, ClickHouse's too, read under the namespaces' locks: a
@@ -578,27 +603,42 @@ async def _erase_knowledge_once(
         await _keep_evidence(conn, org, removed, quiet_s)
         async for page in documents_in_clickhouse(org, scoped, user_id):
             await _keep_evidence(conn, org, page, quiet_s)
-        worker_metadata = 0 if scoped is None else await _delete_worker_metadata(conn, org, scoped)
+        # A release runner or an erasable page changes only its documents' rows: the
+        # erasure's own run deleted the scope's jobs, worker metadata and sync states.
+        whole = f is None or f.mode != "include"
+        worker_metadata = (
+            await _delete_worker_metadata(conn, org, scoped) if scoped is not None and whole else 0
+        )
+        # The scope's sources' sync states, mirrors' included: a source added again
+        # under a name resumes none of an erased one's listing.
+        states = (
+            await pg_cursors.delete_namespaces(conn, org, SYNC_STATE_CONSUMER, scoped)
+            if scoped is not None and whole
+            else 0
+        )
         # Last, so their row locks are held only to the commit (a take skips a locked job,
         # `pg_jobs.take`); a run's next read or save of a deleted job finds no row and
         # stops (`JobGone`).
-        jobs = await conn.fetchval(
-            f"WITH gone AS (DELETE FROM loom.knowledge_jobs WHERE {where} RETURNING 1)"
-            " SELECT count(*) FROM gone",
-            org,
-            arg,
+        jobs = (
+            await conn.fetchval(
+                f"WITH gone AS (DELETE FROM loom.knowledge_jobs WHERE {where} RETURNING 1)"
+                " SELECT count(*) FROM gone",
+                org,
+                arg,
+            )
+            if whole
+            else 0
         )
         catalog = await conn.fetchval(
-            f"WITH gone AS (DELETE FROM loom.knowledge_datasets WHERE {where} RETURNING 1)"
+            f"WITH gone AS (DELETE FROM loom.knowledge_datasets WHERE {doc_where} RETURNING 1)"
             " SELECT count(*) FROM gone",
-            org,
-            arg,
+            *all_args,
         )
         await _mark_step(conn, org)
         # Last: the counter row is held only to the commit, never across the reads above.
         live = sum(1 for r in heads if r["live"])
         await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -live, key=org)
-    count = len(heads) + len(leases) + int(jobs) + int(catalog) + worker_metadata
+    count = len(heads) + len(leases) + int(jobs) + int(catalog) + worker_metadata + states
     return count, [*left, *earlier]
 
 
@@ -612,6 +652,60 @@ _PG_WORKER_METADATA = (
     "loom.mcp_worker_approvals",
     "loom.mcp_worker_source_readers",
 )
+
+
+def _pg_doc_filter(f: DocFilter | None, first: int = 3) -> tuple[str, list[Any]]:
+    """The Postgres form of the legal-hold filter on a document table, its arguments
+    numbered from `first`: held addresses left out (`exclude`), held namespaces left out
+    (`outside`), or only the filter's addresses (`include`)."""
+    if f is None:
+        return "", []
+    if f.mode == "outside":
+        return f" AND NOT (namespace = ANY(${first}::text[]))", [list(f.namespaces)]
+    pairs = (
+        f"(namespace, source_uri) IN (SELECT * FROM unnest(${first}::text[], ${first + 1}::text[]))"
+    )
+    args: list[Any] = [[ns for ns, _ in f.docs], [uri for _, uri in f.docs]]
+    if f.mode == "include":
+        return f" AND {pairs}", args
+    return f" AND NOT {pairs}", args
+
+
+async def held_unpublished_heads(
+    org: str,
+    namespaces: Sequence[str],
+    tags: Sequence[str],
+    uris: Sequence[str],
+    *,
+    spellings: Sequence[str] = (),
+) -> list[dict[str, Any]]:
+    """Heads of `namespaces` that a delivery still owes ClickHouse, tagged with one of
+    `tags` or at one of `uris`: (namespace, source_uri, tags, blob_path, artifact_sha256).
+    A held document committed here whose loom.documents row is not published yet is
+    among them. With `spellings`, only the heads those users wrote or that name one of
+    them in `PERSON_COLUMNS`, as a user's documents step reaches them."""
+    if not pg.enabled() or pg.unstorable(org):
+        return []
+    names = [n for n in namespaces if not pg.unstorable(n)]
+    if not names:
+        return []
+    args: list[Any] = [org, names, list(tags), list(uris)]
+    mine = ""
+    if spellings:
+        mine = f" AND (lower(h.user_id) = ANY($5::text[]) OR {_pg_document_person('$5')})"
+        args.append([s for s in spellings if not pg.unstorable(s)])
+    rows = await pg.fetch(
+        "SELECT h.namespace, h.source_uri, "
+        "ARRAY(SELECT jsonb_array_elements_text(COALESCE(h.row->'tags', '[]'::jsonb))) AS tags, "
+        "COALESCE(h.row->>'blob_path', '') AS blob_path, "
+        "COALESCE(h.row->>'artifact_sha256', '') AS artifact_sha256 "
+        "FROM loom.knowledge_heads h WHERE h.org = $1 AND h.namespace = ANY($2::text[]) "
+        "AND ((h.row->'tags') ?| $3::text[] OR h.source_uri = ANY($4::text[]))"
+        f"{mine} AND EXISTS (SELECT 1 FROM loom.knowledge_deliveries d WHERE d.org = h.org "
+        "AND d.namespace = h.namespace AND d.source_uri = h.source_uri AND NOT d.settled)",
+        *args,
+    )
+    return [dict(r) for r in rows]
 
 
 async def _delete_worker_metadata(conn: Any, org: str, namespaces: list[str]) -> int:
@@ -634,7 +728,8 @@ async def documents_in_clickhouse(
     holds, merged-away ones aside, page by page along the table's key (each namespace
     by source URI), each read sequentially consistent: a version another replica
     acknowledged is among them. A user's scope first reads the namespaces holding the
-    user's rows."""
+    user's rows. Under a legal-hold filter, a held document's ids are not among them.
+    """
     from server.core.ch import get_client, sequential_reads
 
     ch = ch or get_client()
@@ -650,6 +745,7 @@ async def documents_in_clickhouse(
                 params={"org": org, "uid": user_id},
             )
         names = [str(r["namespace"]) for r in rows]
+    held, held_params = doc_filter_sql("loom.documents")
     for ns in names:
         params: dict[str, Any] = {
             "org": org,
@@ -658,12 +754,13 @@ async def documents_in_clickhouse(
             "n": size,
             "uri": "",
             "id": "",
+            **held_params,
         }
         while True:
             with sequential_reads():
                 rows = await ch.query_all(
                     "SELECT DISTINCT source_uri, toString(doc_id) AS id FROM loom.documents "
-                    f"WHERE org = {{org:String}} AND namespace = {{ns:String}}{mine} "
+                    f"WHERE org = {{org:String}} AND namespace = {{ns:String}}{mine}{held} "
                     # The plain bound is what the key analysis uses (it skips the
                     # granules before it); the tuple orders ids within a source.
                     "AND source_uri >= {uri:String} "
@@ -730,11 +827,10 @@ async def _lock_user_knowledge(conn: Any, org: str, user_id: str) -> None:
 
 
 async def delete_pg_knowledge_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
-    names = [
-        n
-        for n in ([namespace] if isinstance(namespace, str) else namespace)
-        if not pg.unstorable(n)
-    ]
+    # Before the sync states are copied, a delete here would have the rows it deleted
+    # copied back from ClickHouse: the step fails and runs again after the copy.
+    await pg_cursors.require_done(SYNC_STATE_COPY)
+    names = _storable(namespace)
     if pg.unstorable(org) or not names:
         return 0
     return await _erase_knowledge(org, names, None)
@@ -767,11 +863,7 @@ async def _erase_cell_jobs(org: str, namespaces: list[str] | None, user_id: str 
 
 
 async def delete_pg_cell_jobs_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
-    names = [
-        n
-        for n in ([namespace] if isinstance(namespace, str) else namespace)
-        if not pg.unstorable(n)
-    ]
+    names = _storable(namespace)
     if pg.unstorable(org) or not names:
         return 0
     return await _erase_cell_jobs(org, sorted(set(names)), None)
@@ -782,6 +874,30 @@ async def delete_pg_cell_jobs_by_user(org: str, user_id: str) -> int:
     if pg.unstorable((org, user_id)):
         return 0
     return await _erase_cell_jobs(org, None, user_id)
+
+
+async def delete_pg_suites_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    """The namespaces' regression suites in Postgres (`_PG_SUITES`), deleted in one
+    transaction under their suite locks, so no suite write and no page of the boot's copy
+    commits beside it."""
+    # A name Postgres cannot store holds no row there.
+    names = [
+        n
+        for n in ([namespace] if isinstance(namespace, str) else namespace)
+        if not pg.unstorable(n)
+    ]
+    if pg.unstorable(org) or not names:
+        return 0
+    total = 0
+    async with pg.dedicated(session_class="long") as conn, conn.transaction():
+        await pg.lock_suites(conn, org, names, exclusive=True)
+        for table in _PG_SUITES:
+            status = await conn.execute(
+                f"DELETE FROM {table} WHERE org = $1 AND namespace = ANY($2::text[])", org, names
+            )
+            total += int(status.split()[-1])
+        await _mark_step(conn, org)
+    return total
 
 
 def _pg_names_user(key: str, param: str) -> str:
@@ -806,27 +922,34 @@ async def scrub_pg_document_people(
     name them (`spellings`, lower-cased) in one of `PERSON_COLUMNS`, with `before` only
     for a name set before that time (as `steps_living_documents.scrub_document_people`),
     then wait out the publishers that may still send an owed row as it was, so the
-    ClickHouse rewrite after this finds every copy. The values rewritten; 0 without the
+    ClickHouse rewrite after this finds every copy. Under a legal-hold filter, a held
+    document's rows keep the name (`_pg_doc_filter`). The values rewritten; 0 without the
     Postgres authority."""
     names = [s for s in spellings if not pg.unstorable(s)]
     if not pg.enabled() or pg.unstorable(org) or not names:
         return 0
     bound = [] if before is None else [to_naive_utc(before)]
+    f = current_doc_filter()
+    locked, held_args = _pg_doc_filter(f)
+    kept, _ = _pg_doc_filter(f, 4 + len(bound))
     rewritten, leases = 0, []
     # A user's documents span the org: its own connection, with no statement timeout.
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
         # Locked in a commit's order: heads by key, then the deliveries.
         await conn.execute(
             "SELECT 1 FROM loom.knowledge_heads "
-            f"WHERE org = $1 AND {_pg_document_person('$2')} {_KNOWLEDGE_KEY_ORDER} FOR UPDATE",
+            f"WHERE org = $1 AND {_pg_document_person('$2')}{locked} "
+            f"{_KNOWLEDGE_KEY_ORDER} FOR UPDATE",
             org,
             names,
+            *held_args,
         )
         for key, set_at in PERSON_COLUMNS.items():
             erased = f"row = jsonb_set(row, '{{{key}}}', to_jsonb($3::text))"
             named = f"org = $1 AND {_pg_names_user(key, '$2')}"
             if bound:  # the row keeps its times as ClickHouse's ISO text
                 named += f" AND (row->>'{set_at}')::timestamp < $4"
+            named += kept
             rewritten += int(
                 await conn.fetchval(
                     f"WITH s AS (UPDATE loom.knowledge_heads SET {erased} WHERE {named}"
@@ -835,6 +958,7 @@ async def scrub_pg_document_people(
                     names,
                     ERASED,
                     *bound,
+                    *held_args,
                 )
             )
             owed = await conn.fetch(
@@ -844,11 +968,313 @@ async def scrub_pg_document_people(
                 names,
                 ERASED,
                 *bound,
+                *held_args,
             )
             rewritten += len(owed)
             leases += [float(r["left_s"]) for r in owed if r["left_s"] is not None]
     await pg.wait_out(leases)
     return rewritten
+
+
+# The learnings queue (`pg_learnings.delete`): the most rows a transaction deletes or
+# blanks in one table.
+_LEARNINGS_BATCH = 1000
+
+
+def _delete_by_keys(table: str, cols: tuple[str, ...], types: tuple[str, ...]) -> str:
+    """The statement that deletes a namespace's ($2) rows of `table` by their keys after
+    (org, namespace), one array per key column from $3: how many it deleted."""
+    arrays = ", ".join(f"${i + 3}::{t}[]" for i, t in enumerate(types))
+    match = " AND ".join(f"t.{c} = k.{c}" for c in cols)
+    return (
+        f"WITH gone AS (DELETE FROM {table} t USING unnest({arrays}) AS k({', '.join(cols)}) "
+        f"WHERE t.org = $1 AND t.namespace = $2 AND {match} RETURNING 1) "
+        "SELECT count(*) FROM gone"
+    )
+
+
+# A namespace's supporter rows and candidates by their key after (org, namespace), and
+# the statement that deletes a page of each.
+_SUPPORTER_ROW = ("candidate_id", "user_id", "session_id")
+_DROP_NAMESPACE_SUPPORTERS = _delete_by_keys(
+    "loom.learning_supporters", _SUPPORTER_ROW, ("uuid", "text", "text")
+)
+_DROP_NAMESPACE_CANDIDATES = _delete_by_keys(
+    "loom.learning_candidates", ("candidate_id",), ("uuid",)
+)
+# A user's supporter rows, by the key after (org, user_id) of their index.
+_SUPPORTER_KEY = ("namespace", "candidate_id", "session_id")
+
+
+async def _lock_learnings(conn: Any, org: str) -> None:
+    """The org's definition lock alone, to the end of the transaction: every write of the
+    learnings queue waits, at most until `pg_commit_lock_timeout_ms`, and so does this."""
+    await pg.bound_lock_waits(conn)
+    await conn.execute(f"SELECT pg_advisory_xact_lock({pg.DEFINITION_LOCK_KEY})", org)
+
+
+def _page_sql(table: str, cols: tuple[str, ...], scope: str, *, after: bool) -> str:
+    """A page of `table`'s keys `cols` where `scope` is $2, in key order: from the first,
+    or after the key bound from $3."""
+    key = ", ".join(cols)
+    past = f" AND ({key}) > ({', '.join(f'${i + 3}' for i in range(len(cols)))})" if after else ""
+    return (
+        f"SELECT {key} FROM {table} WHERE org = $1 AND {scope} = $2{past} "
+        f"ORDER BY {key} LIMIT {_LEARNINGS_BATCH}"
+    )
+
+
+async def _key_pages(
+    conn: Any, org: str, table: str, cols: tuple[str, ...], scope: str, value: str
+) -> AsyncIterator[list[tuple[Any, ...]]]:
+    """Each page of `table`'s keys `cols` where `scope` is `value`, in key order, read with
+    no transaction open: a row committed behind a read is left to the census."""
+    after: list[Any] = []
+    while True:
+        sql = _page_sql(table, cols, scope, after=bool(after))
+        keys = [tuple(r) for r in await conn.fetch(sql, org, value, *after)]
+        if keys:
+            yield keys
+        if len(keys) < _LEARNINGS_BATCH:
+            return
+        after = list(keys[-1])
+
+
+async def _end_learnings(conn: Any, org: str) -> None:
+    """The step's last transaction: the lock once more, so every writer that held it when
+    the erasure began has committed before the census counts, and the step's mark."""
+    async with conn.transaction():
+        await _lock_learnings(conn, org)
+        await _mark_step(conn, org)
+
+
+def _columns(keys: list[tuple[Any, ...]]) -> list[list[Any]]:
+    """`keys` as one list per key column, the arrays a statement unnests."""
+    return [list(col) for col in zip(*keys, strict=True)]
+
+
+async def delete_pg_learnings_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    """The namespaces' supporter rows, then their candidates."""
+    names = sorted(set(_storable(namespace)))
+    if pg.unstorable(org) or not names:
+        return 0
+    removed = 0
+    async with pg.dedicated(session_class="long") as conn:
+        for ns in names:
+            # A private review holds the namespace's writer fence from its ledger check
+            # through its publication: once it is let go, the review's facts were refused
+            # or landed before this erasure deleted the namespace's memories.
+            async with lease_writes.fenced_many([writer_fence(org, ns)]):
+                pass
+            for table, cols, drop in (
+                ("loom.learning_supporters", _SUPPORTER_ROW, _DROP_NAMESPACE_SUPPORTERS),
+                ("loom.learning_candidates", ("candidate_id",), _DROP_NAMESPACE_CANDIDATES),
+            ):
+                async for keys in _key_pages(conn, org, table, cols, "namespace", ns):
+                    async with conn.transaction():
+                        await _lock_learnings(conn, org)
+                        removed += int(await conn.fetchval(drop, org, ns, *_columns(keys)))
+        await _end_learnings(conn, org)
+    return removed
+
+
+def _drop_or_blank(orphans: str) -> str:
+    """The statement that deletes each pending candidate the `orphans` query names
+    (`namespace`, `candidate_id`) that still holds its text, and blanks a decided one's
+    `proposed_value` at the next version, so its decision stays and it never comes back
+    as pending: how many it changed."""
+    match = (
+        "c.org = $1 AND c.namespace = o.namespace AND c.candidate_id = o.candidate_id "
+        "AND c.proposed_value <> ''"
+    )
+    return (
+        f"WITH o AS ({orphans}), "
+        f"dropped AS (DELETE FROM loom.learning_candidates c USING o WHERE {match} "
+        "AND c.status = 'pending' RETURNING 1), "
+        "blanked AS (UPDATE loom.learning_candidates c SET proposed_value = '', "
+        f"version = c.version + 1 FROM o WHERE {match} AND c.status <> 'pending' RETURNING 1) "
+        "SELECT (SELECT count(*) FROM dropped) + (SELECT count(*) FROM blanked)"
+    )
+
+
+# A page of the user's supporter rows ($2, keys $3 to $5), with what each counted.
+_DROP_SUPPORTERS = (
+    "DELETE FROM loom.learning_supporters s "
+    "USING unnest($3::text[], $4::uuid[], $5::text[]) AS k(namespace, candidate_id, session_id) "
+    "WHERE s.org = $1 AND s.user_id = $2 AND s.namespace = k.namespace "
+    "AND s.candidate_id = k.candidate_id AND s.session_id = k.session_id "
+    "RETURNING s.namespace, s.candidate_id, s.actor, s.confidence"
+)
+# The support counters of the candidates whose supporter rows ($3 to $6) the user ($2)
+# lost, after the delete: a session and its confidence per row, the user once no row of
+# the user is left on the candidate (a candidate's rows can span two pages), and each
+# writer no row left names.
+_SUPPORT_DOWN = """
+WITH gone AS (
+    SELECT namespace, candidate_id, count(*)::int AS sessions, sum(confidence) AS confidence,
+        array_agg(DISTINCT actor) AS actors
+    FROM unnest($3::text[], $4::uuid[], $5::text[], $6::float8[])
+        AS g(namespace, candidate_id, actor, confidence)
+    GROUP BY namespace, candidate_id)
+UPDATE loom.learning_candidates c SET
+    support_sessions = c.support_sessions - gone.sessions,
+    support_confidence = c.support_confidence - gone.confidence,
+    support_users = c.support_users - (NOT EXISTS (SELECT FROM loom.learning_supporters s
+        WHERE s.org = $1 AND s.namespace = c.namespace AND s.candidate_id = c.candidate_id
+        AND s.user_id = $2))::int,
+    support_writers = c.support_writers - (SELECT count(*) FROM unnest(gone.actors) AS a(actor)
+        WHERE NOT EXISTS (SELECT FROM loom.learning_supporters s WHERE s.org = $1
+        AND s.namespace = c.namespace AND s.candidate_id = c.candidate_id
+        AND s.actor = a.actor))::int
+FROM gone
+WHERE c.org = $1 AND c.namespace = gone.namespace AND c.candidate_id = gone.candidate_id
+"""
+# The assistant rules among those candidates ($2, $3) that no supporter row backs.
+_DROP_UNBACKED_RULES = _drop_or_blank(
+    "SELECT DISTINCT k.namespace, k.candidate_id "
+    "FROM unnest($2::text[], $3::uuid[]) AS k(namespace, candidate_id) "
+    "JOIN loom.learning_candidates c ON c.org = $1 AND c.namespace = k.namespace "
+    f"AND c.candidate_id = k.candidate_id WHERE c.source_kind = '{ASSISTANT_RULE_KIND}' "
+    "AND NOT EXISTS (SELECT FROM loom.learning_supporters s WHERE s.org = $1 "
+    "AND s.namespace = k.namespace AND s.candidate_id = k.candidate_id)"
+)
+# The curator drafts ($2, $3) whose report is gone; each one's status is read again here.
+_DROP_ORPHAN_DRAFTS = _drop_or_blank(
+    "SELECT * FROM unnest($2::text[], $3::uuid[]) AS k(namespace, candidate_id)"
+)
+# The org's curator drafts that hold their text and answer a missing-knowledge report.
+_REPORT_DRAFTS = (
+    "SELECT namespace, candidate_id, source_resource_id FROM loom.learning_candidates "
+    f"WHERE org = $1 AND source_kind = '{CURATOR_DRAFT_KIND}' AND proposed_value <> '' "
+    f"AND source_resource_id LIKE '{REPORT_SOURCE_PREFIX}%'"
+)
+
+
+async def delete_pg_learnings_by_user(org: str, user_id: str) -> int:
+    """The user's supporter rows, then the candidates left without what they rest on: an
+    assistant rule no supporter backs, in the transaction that deleted its last supporter,
+    and a curator draft whose missing-knowledge report the reports' step deleted. A
+    pending one is deleted; a decided one keeps its decision with its text blanked."""
+    if pg.unstorable(org):
+        return 0  # no row holds what Postgres cannot store
+    removed = 0
+    async with pg.dedicated(session_class="long") as conn:
+        # Postgres holds no supporter row of a user id it cannot store, but ClickHouse
+        # held that user's reports, so the drafts that answered them are still taken.
+        if not pg.unstorable(user_id):
+            supporters = _key_pages(
+                conn, org, "loom.learning_supporters", _SUPPORTER_KEY, "user_id", user_id
+            )
+            async for keys in supporters:
+                async with conn.transaction():
+                    await _lock_learnings(conn, org)
+                    removed += await _drop_supporters(conn, org, user_id, keys)
+        async for orphans in _orphan_drafts(conn, org):
+            async with conn.transaction():
+                await _lock_learnings(conn, org)
+                removed += int(await conn.fetchval(_DROP_ORPHAN_DRAFTS, org, *_columns(orphans)))
+        await _end_learnings(conn, org)
+    return removed
+
+
+async def _drop_supporters(conn: Any, org: str, user_id: str, keys: list[tuple[Any, ...]]) -> int:
+    """A page of the user's supporter rows, their candidates' counters taken down, and the
+    assistant rules they leave with no supporter."""
+    gone = await conn.fetch(_DROP_SUPPORTERS, org, user_id, *_columns(keys))
+    if not gone:
+        return 0
+    names, ids = [r["namespace"] for r in gone], [r["candidate_id"] for r in gone]
+    actors, confidences = [r["actor"] for r in gone], [r["confidence"] for r in gone]
+    await conn.execute(_SUPPORT_DOWN, org, user_id, names, ids, actors, confidences)
+    return len(gone) + int(await conn.fetchval(_DROP_UNBACKED_RULES, org, names, ids))
+
+
+def _drafts_page_sql(*, after: bool, since: bool) -> str:
+    """A page of the report drafts in key order, from the first or after the key bound
+    in the next two parameters; with `since`, only those proposed or decided after $2."""
+    first = 3 if since else 2
+    when = " AND greatest(proposed_at, decided_at) > $2" if since else ""
+    past = f" AND (namespace, candidate_id) > (${first}, ${first + 1})" if after else ""
+    order = f"ORDER BY namespace, candidate_id LIMIT {_LEARNINGS_BATCH}"
+    return f"{_REPORT_DRAFTS}{when}{past} {order}"
+
+
+async def _orphan_drafts(
+    conn: Any, org: str, since: datetime | None = None
+) -> AsyncIterator[list[tuple[str, UUID]]]:
+    """Each page of the org's curator drafts that hold their text and answer a
+    missing-knowledge report ClickHouse no longer holds (`predicates.ORPHAN_LEARNINGS`),
+    or only those proposed or decided after `since`, read with no transaction open."""
+    bound = [] if since is None else [since]
+    after: list[Any] = []
+    while True:
+        sql = _drafts_page_sql(after=bool(after), since=since is not None)
+        rows = await conn.fetch(sql, org, *bound, *after)
+        drafts = [
+            (
+                r["namespace"],
+                r["candidate_id"],
+                r["source_resource_id"][len(REPORT_SOURCE_PREFIX) :],
+            )
+            for r in rows
+        ]
+        held = await _held_reports(org, sorted({(ns, report) for ns, _, report in drafts}))
+        if orphans := [(ns, cid) for ns, cid, report in drafts if (ns, report) not in held]:
+            yield orphans
+        if len(rows) < _LEARNINGS_BATCH:
+            return
+        after = [drafts[-1][0], drafts[-1][1]]
+
+
+async def _held_reports(org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
+    """The (namespace, report id) pairs `loom.knowledge_reports` still holds, any version,
+    read in sequence: on a replica behind an acknowledged report, the draft that answers
+    it would read as an orphan."""
+    from server.core.ch import get_client, sequential_reads
+    from server.core.repo_base import query_all_sliced
+
+    with sequential_reads():
+        rows = await query_all_sliced(
+            get_client(),
+            "SELECT DISTINCT namespace, report_id FROM loom.knowledge_reports "
+            "WHERE org = {org:String} "
+            "AND (namespace, report_id) IN {pairs:Array(Tuple(String, String))}",
+            {"org": org, "pairs": pairs},
+            "pairs",
+        )
+    return {(str(r["namespace"]), str(r["report_id"])) for r in rows}
+
+
+async def _erase_run_claims(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
+    """The scope's run-id claims out of `loom.run_claims` (`server/tasks/store/pg_run_claims.py`),
+    in one transaction that marks the step. A claim lives only while its begin writes the
+    run row, so a scope holds few."""
+    async with pg.transaction() as conn:
+        if user_id is None:
+            status = await conn.execute(
+                "DELETE FROM loom.run_claims WHERE org = $1 AND namespace = ANY($2::text[])",
+                org,
+                namespaces,
+            )
+        else:
+            status = await conn.execute(
+                "DELETE FROM loom.run_claims WHERE org = $1 AND user_id = $2", org, user_id
+            )
+        await _mark_step(conn, org)
+    return int(str(status).split()[-1])
+
+
+async def delete_pg_run_claims_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    names = sorted(set(_storable(namespace)))
+    if pg.unstorable(org) or not names:
+        return 0
+    return await _erase_run_claims(org, names, None)
+
+
+async def delete_pg_run_claims_by_user(org: str, user_id: str) -> int:
+    if pg.unstorable((org, user_id)):
+        return 0
+    return await _erase_run_claims(org, None, user_id)
 
 
 async def delete_pg_idempotency(org: str) -> int:
@@ -896,6 +1322,8 @@ PG_CENSUS: dict[str, str] = {
     "pg:loom.memory_journal": "pg_memory.delete",
     "pg:loom.memory_vector_stage": "pg_memory.delete",
     "pg:loom.memory_redactions": "pg_memory.delete",
+    # A revision's markers, and in a namespace scope a direct write's (`pg_residue`).
+    "pg:loom.memory_unconfirmed": "pg_memory.delete",
     "pg:loom.idempotency": "idempotency.delete",
     "pg:loom.knowledge_heads": "pg_knowledge.delete",
     "pg:loom.knowledge_deliveries": "pg_knowledge.delete",
@@ -911,7 +1339,11 @@ PG_CENSUS: dict[str, str] = {
     # `instance_transfers.drop` deletes it, found and counted through
     # `loom.instance_transfer_orgs` as a ledger transfer is.
     "pg:loom.jobs": "pg_cell_jobs.delete",
-    **{f"pg:{table}": "knowledge_suites.delete" for table in _PG_SUITES},
+    # A user scope counts the user's supporter rows and the curator drafts whose report is
+    # gone (a candidate has no user column).
+    "pg:loom.learning_candidates": "pg_learnings.delete",
+    "pg:loom.learning_supporters": "pg_learnings.delete",
+    **{f"pg:{table}": "pg_suites.delete" for table in _PG_SUITES},
 }
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
 PG_NAMESPACE_ONLY = frozenset("pg:" + t for t in (*_PG_WORKER_METADATA, *_PG_SUITES))
@@ -1006,12 +1438,27 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "pool row and a time per slot; no content. The org's own rows are deleted with it; "
         "a pool row names its last holder until another claim takes it."
     ),
+    "loom.knowledge_mirror_latch": (
+        "one deployment-wide row: when the knowledge mirror latch was set and when a boot "
+        "copied the KeeperMap latch; no tenant identity or content, so no tenant erasure "
+        "lifts it."
+    ),
     "loom.suites_backfill": (
         "when the boot's copy of the ClickHouse suite rows ended, or the copy in progress "
         "with the last (org, namespace) it copied; no content."
     ),
+    "loom.mode_step_passes": (
+        "a one-time step's name and when it passed; while it runs, the last key its copy "
+        "committed, which may name a user, cleared when it passes, and no saga runs until "
+        "then; no content."
+    ),
     "loom.suite_sends": (
         "a random token and a deadline per row; no content, and no build writes it."
+    ),
+    "loom.summary_deliveries": (
+        "a user id, a random token and a lease end per verified digest send in flight; no "
+        "content. Deleted by its sender once the insert landed, or past its lease and the "
+        "insert bound by the namespace's next send; an erasure waits its lease out."
     ),
     "loom.memory_usage_counters": (
         "the usage fold's counts and last recall time per (org, namespace, memory_id); no "
@@ -1057,19 +1504,35 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "its job (ON DELETE CASCADE) or by the erasure that scrubs the user's part "
         "(`pg_cell_jobs.delete`)."
     ),
+    "loom.run_claims": (
+        "the run ids a `run.begin` claimed and the user and session of each, until its run "
+        "row is written; no run text. Deleted by the namespace's or the user's erasure "
+        "(`pg_run_claims.delete`) and with the org."
+    ),
     "loom.job_memories": (
         "the memories whose content a job's payload carries, by namespace, id and user; no "
         "content; deleted with its job (ON DELETE CASCADE) or by the namespace's or the "
         "user's erasure that scrubs them (`pg_cell_jobs.delete`)."
     ),
+    "loom.cursors": (
+        "a document source's sync state: stamps, statuses, counters, upstream ids and "
+        "addresses, revisions and reason codes, and the boot copy's record under org ''; "
+        "no memory or document content; deleted by the namespace erasure "
+        "(`pg_knowledge.delete`) and with the org."
+    ),
+    "loom.cursor_entries": (
+        "the entries of a loom.cursors row's maps keyed by document (upstream addresses, "
+        "revisions, tries, reason codes); no memory or document content; deleted with its "
+        "row by the namespace erasure (`pg_knowledge.delete`) and with the org."
+    ),
 }
 
 
 # The Postgres tables a namespace's memory, knowledge documents, ingestion jobs, datasets,
-# source worker metadata or jobs live in, which the in-use check reads. A redaction's row is
-# not among them: it would hold the namespace in use for the journal's horizon after its
-# last memory went. Nor is the journal: each of its rows has its revision, and a statement
-# on it plans and locks every hourly partition.
+# source worker metadata, jobs or learnings queue live in, which the in-use check reads. A
+# redaction's row is not among them: it would hold the namespace in use for the journal's
+# horizon after its last memory went. Nor is the journal: each of its rows has its
+# revision, and a statement on it plans and locks every hourly partition.
 PG_IN_USE_TABLES = (
     "loom.memory_current",
     "loom.memory_revisions",
@@ -1081,15 +1544,17 @@ PG_IN_USE_TABLES = (
     "loom.knowledge_datasets",
     *_PG_SUITES,
     "loom.jobs",
+    "loom.learning_candidates",
+    "loom.learning_supporters",
 )
 
 
 async def pg_holds_namespace(org: str, namespace: str) -> bool:
     """Whether the Postgres authority holds a memory head, revision or staged vectors, a
     knowledge document head or delivery, an ingestion job, a dataset catalog row, a
-    source worker enrollment challenge, approval, account or reader row, or a job of (org,
-    namespace): one committed but not yet delivered to ClickHouse is in no census table
-    there."""
+    source worker enrollment challenge, approval, account or reader row, a job, or a
+    learning candidate or supporter of (org, namespace): one committed but not yet
+    delivered to ClickHouse is in no census table there."""
     if not pg.enabled() or pg.unstorable(org) or pg.unstorable(namespace):
         return False
     branches = [f"SELECT 1 FROM {t} WHERE org = $1 AND namespace = $2" for t in PG_IN_USE_TABLES]
@@ -1097,54 +1562,101 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
     return row is not None
 
 
+# The Postgres tables an erasure keeps a held document's rows in.
+_PG_HELD_TABLES = frozenset({*_PG_DOCUMENT_TABLES, "loom.knowledge_datasets"})
+
+
+def _not_held(first: int) -> str:
+    return (
+        f" AND NOT ((namespace, source_uri) IN (SELECT * FROM unnest(${first}::text[],"
+        f" ${first + 1}::text[])))"
+    )
+
+
 async def pg_residue(
-    org: str, scope_type: str, scope_value: str | Sequence[str], *, spellings: Sequence[str] = ()
+    org: str,
+    scope_type: str,
+    scope_value: str | Sequence[str],
+    *,
+    spellings: Sequence[str] = (),
+    held_documents: Sequence[tuple[str, str]] = (),
 ) -> dict[str, int]:
     """Rows still in scope per Postgres substrate; no substrate without the Postgres
     authority. A user's document heads and owed rows include those of any writer that
     name the user (`spellings`, lower-cased) as their publisher, protector or
-    hidden-passage reviewer (`PERSON_COLUMNS`)."""
+    hidden-passage reviewer (`PERSON_COLUMNS`). The rows of `held_documents`, which a
+    legal hold keeps, are not residue."""
     if not pg.enabled():
         return {}
+    census = pg_census(scope_type)
+    out = dict.fromkeys(census, 0)
     arg: Any
     if scope_type == "namespace":
-        names = [scope_value] if isinstance(scope_value, str) else scope_value
-        arg = [n for n in names if not pg.unstorable(n)]
-        pred = "namespace = ANY($2::text[])"
+        pred, arg = "namespace = ANY($2::text[])", _storable(scope_value)
         held = bool(arg)
     else:
         pred, arg = "user_id = $2", scope_value
         held = not pg.unstorable(scope_value)
-    if pg.unstorable(org) or not held:
-        return dict.fromkeys(pg_census(scope_type), 0)  # no row holds what Postgres cannot store
-    out: dict[str, int] = {}
+    if pg.unstorable(org) or (scope_type == "namespace" and not held):
+        return out  # no row holds what Postgres cannot store
     # Its own connection, with no statement timeout: the evidence of a large erasure
     # takes as long to count back as the erasure took to write.
     # A memory the erasure removed under another identity (a user's consolidated
     # dependents) cannot come back while its evidence is kept: a commit of the id into its
     # namespace is refused (`pg_memory.MemoryErased`), so the scope's own rows are the
     # residue.
-    census = pg_census(scope_type)
     names = [s for s in spellings if not pg.unstorable(s)]
     async with pg.dedicated(session_class="long") as conn:
+        if scope_type != "namespace":
+            # A candidate has no user column: a user scope counts the org's curator drafts
+            # whose report is gone, whatever the user id, as the user's step takes them.
+            out["pg:loom.learning_candidates"] = sum(
+                [len(page) async for page in _orphan_drafts(conn, org)]
+            )
+        if not held:
+            return out
         # The journal's and the redactions' rows count though neither holds a namespace in
-        # use. A job has no user column: it is counted below.
+        # use. A job is counted by its own statement below, and a user scope's candidates
+        # above.
+        skip = (
+            {"loom.jobs"}
+            if scope_type == "namespace"
+            else {"loom.jobs", "loom.learning_candidates"}
+        )
         for table in (*PG_IN_USE_TABLES, "loom.memory_journal", "loom.memory_redactions"):
-            if "pg:" + table not in census or table == "loom.jobs":
+            if "pg:" + table not in census or table in skip:
                 continue
+            kept = held_documents if table in _PG_HELD_TABLES else ()
+            pairs: list[Any] = [[ns for ns, _ in kept], [uri for _, uri in kept]] if kept else []
             if scope_type != "namespace" and table in _PG_DOCUMENT_TABLES:
                 in_scope = await conn.fetchval(
                     f"SELECT count(*) FROM {table} WHERE org = $1"
-                    f" AND ({pred} OR {_pg_document_person('$3')})",
+                    f" AND ({pred} OR {_pg_document_person('$3')})"
+                    + (_not_held(4) if kept else ""),
                     org,
                     arg,
                     names,
+                    *pairs,
                 )
             else:
                 in_scope = await conn.fetchval(
-                    f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}", org, arg
+                    f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}"
+                    + (_not_held(3) if kept else ""),
+                    org,
+                    arg,
+                    *pairs,
                 )
             out["pg:" + table] = int(in_scope or 0)
+        # The markers of a revision, and in a namespace scope a direct write's too. In a
+        # user's scope a direct write's marker stands for an insert other users' rows
+        # share: the sweep deletes it once every replica answers the same for it.
+        of_revision = "" if scope_type == "namespace" else " AND seq IS NOT NULL"
+        marked = await conn.fetchval(
+            f"SELECT count(*) FROM loom.memory_unconfirmed WHERE org = $1 AND {pred}" + of_revision,
+            org,
+            arg,
+        )
+        out["pg:loom.memory_unconfirmed"] = int(marked or 0)
         jobs_residue = jobs.NAMESPACE_RESIDUE if scope_type == "namespace" else jobs.USER_RESIDUE
         out["pg:loom.jobs"] = int(await conn.fetchval(jobs_residue, org, arg) or 0)
         out["pg:loom.idempotency"] = int(
@@ -1159,3 +1671,73 @@ async def pg_residue(
             or 0
         )
     return out
+
+
+# Each PG_CENSUS table a write lands in, with the column that dates the write; the jobs
+# count by their enqueue (`jobs.NAMESPACE_ENQUEUED_AFTER`). Every other table the steps
+# delete is written with one of these, or holds nothing a writer would miss (a redaction, an
+# unconfirmed marker). Approvals keep no write time (the failover runbook in
+# docs/operations/backup-and-recovery.md). A candidate dates from its proposal or its
+# decision, whichever is later.
+_WRITE_TIMES = {
+    "loom.memory_revisions": "committed_at",
+    "loom.knowledge_heads": "committed_at",
+    "loom.knowledge_jobs": "created_at",
+    "loom.knowledge_datasets": "to_timestamp(version / 1e9)",  # the writer's time_ns
+    "loom.mcp_worker_enrollment_challenges": "to_timestamp(issued_at)",
+    "loom.mcp_worker_accounts": "updated_at",
+    "loom.mcp_worker_source_readers": "updated_at",
+    "loom.suite_revisions": "written_at",
+    "loom.suite_result_sets": "recorded_at",
+    "loom.suite_drafts": "drafted_at",
+    "loom.learning_candidates": "greatest(proposed_at, decided_at)",
+    "loom.learning_supporters": "created_at",
+}
+
+
+async def pg_written_after(
+    org: str,
+    scope_type: str,
+    scope_value: str | Sequence[str],
+    after: datetime,
+    steps: set[str],
+) -> int:
+    """The rows of a user (`user_id`) or of namespaces (`namespace`) written after `after`
+    that `steps` delete (`_WRITE_TIMES`, and the jobs enqueued since): what running them
+    again would delete that was written then. A user's learnings step also takes the org's
+    curator drafts whose report is gone, whatever the user id, so those proposed or decided
+    since count too."""
+    arg: Any
+    if scope_type == "namespace":
+        pred, arg = "namespace = ANY($2::text[])", _storable(scope_value)
+        held = bool(arg)
+    else:
+        pred, arg = "user_id = $2", scope_value
+        held = not pg.unstorable(scope_value)
+    census = pg_census(scope_type)
+    # A candidate has no user column: a user scope counts its curator drafts below.
+    skip = set() if scope_type == "namespace" else {"loom.learning_candidates"}
+    counted = [
+        f"(SELECT count(*) FROM {table} WHERE org = $1 AND {pred} AND {at} > $3)"
+        for table, at in _WRITE_TIMES.items()
+        if census.get(f"pg:{table}") in steps and table not in skip
+    ]
+    if "pg_cell_jobs.delete" in steps:
+        enqueued = (
+            jobs.NAMESPACE_ENQUEUED_AFTER if scope_type == "namespace" else jobs.USER_ENQUEUED_AFTER
+        )
+        counted.append(f"({enqueued})")
+    if not held:
+        counted = []  # no row holds what Postgres cannot store
+    drafts = scope_type != "namespace" and "pg_learnings.delete" in steps
+    if pg.unstorable(org) or not (counted or drafts):
+        return 0
+    # Its own connection, with no statement timeout: it reads every row of the scope, as the
+    # steps it stands in for would.
+    total = 0
+    async with pg.dedicated(session_class="long") as conn:
+        if counted:
+            total += int(await conn.fetchval(f"SELECT {' + '.join(counted)}", org, arg, after) or 0)
+        if drafts:
+            total += sum([len(page) async for page in _orphan_drafts(conn, org, after)])
+    return total

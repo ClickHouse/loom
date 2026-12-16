@@ -8,13 +8,13 @@
       "files": [
         {
           "path": "SKILL.md",
-          "digest": "sha256:c8f92003e238858bf9cd8ea53704a428720c068d14c982c5da5c78ee5b9f642d",
-          "size": 5140
+          "digest": "sha256:e3f5332d3f3b39fa7439dc57f07eabff60eda1e0797d42737fcfa34d1ead3bed",
+          "size": 5749
         },
         {
           "path": "reference.md",
-          "digest": "sha256:467bd3c4f1f89fd45e9dad36bedffe2fbde22af0cf43e53a750f52b0b804380e",
-          "size": 19404
+          "digest": "sha256:321bf9e2fd1cce3207068e90c85633e59dd07bf9c43dbe331518f0fc185fa3f7",
+          "size": 20233
         }
       ]
     },
@@ -26,13 +26,13 @@
       "files": [
         {
           "path": "SKILL.md",
-          "digest": "sha256:604d4b8c71ebb357df9fbc22c611fa88d2ac8a678dfdd01d97e9eace47b36a17",
-          "size": 3381
+          "digest": "sha256:253d111041d5d87ef1fbd375d506b9b7954d11f9e3f6254e9517c7605036f4e9",
+          "size": 5140
         },
         {
           "path": "reference.md",
-          "digest": "sha256:d2c06fd166b85c34abd7d220763c1ca8889f41ad021fd4b38bc0f0dd6ce63130",
-          "size": 9318
+          "digest": "sha256:19cab4fb4dd9a199e2f9b260a3a319aa696495556a295745a5e8f3231c3d6888",
+          "size": 11311
         }
       ]
     }

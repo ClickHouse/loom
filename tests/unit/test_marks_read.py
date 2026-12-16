@@ -211,6 +211,43 @@ def test_a_missing_code_read_fails_closed() -> None:
     assert not m.change_readable and m.parts[0].place is None
 
 
+def test_a_decision_part_is_served_unreadable() -> None:
+    """Fails when a decision part reads as readable through a code read of its empty code
+    namespace: a confirm line would then send no `--seen-decision`, which the CLI refuses."""
+    change = _change(
+        "team-arch/decision:" + "a" * 16,
+        kind="decision",
+        channel="frontmatter",
+        declared="",
+        state="revised",
+        change_kind="revised",
+        commit="",
+        author="",
+        place=None,
+        was=None,
+        anchored_commit="",
+        repo="",
+        cns="",
+    )
+    m = marks.raise_parts(
+        None,
+        [change],
+        namespace=NS,
+        source_uri=URI,
+        cause="decision",
+        section_key=sections.DOCUMENT_KEY,
+        section_path=(),
+        section_sha256="",
+        at=AT,
+        mark_id="m-decision",
+    )
+    assert m is not None
+    (served,) = _page(m, index=_index(), reads_code={"": True}).marks
+    (p,) = served.parts
+    assert not served.change_readable and not p.change_readable
+    assert (p.change_kind, p.code_namespace, p.place) == ("", "", None)
+
+
 def test_declared_label_names_the_default_as_written() -> None:
     label = marks_read.declared_label
     assert label(_index(via="default", ref="payments-svc"), "r1") == "payments-svc"

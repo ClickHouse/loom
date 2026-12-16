@@ -1,9 +1,15 @@
-import type { Browser, Locator, Page, TestInfo } from "@playwright/test";
+import type { Browser, Locator, Page, Route, TestInfo } from "@playwright/test";
 
 /** A plain JSON object: not null and not an array. Same body as src/lib/guards.ts, which sits
  *  outside the e2e project; request bodies and nested values narrow through this, not a cast. */
 export function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** A routed request's JSON body, or an empty object when it has none. */
+export function posted(route: Route): Record<string, unknown> {
+  const body: unknown = route.request().postDataJSON();
+  return isRecord(body) ? body : {};
 }
 
 /** The value as a string array, or null when it is not an array of strings. */
@@ -158,6 +164,223 @@ const LIST_MINE = {
     },
   ],
 };
+
+/** The `list_mine` rows with `role` on `NAMESPACE`, for a token with no admin claim
+ *  (`viewer: true`), whose role there comes from this row. */
+export const mineAs = (role: "viewer" | "writer") => [{ ...LIST_MINE.rows[0], role }];
+
+/** A row an upstream change names: its key, id and whole writer identity. */
+export interface UpstreamRowFixture {
+  key: string;
+  memory_id: string;
+  agent: string;
+  user_id: string;
+  session_id: string;
+}
+
+/** One changed upstream of a row, as `memory.get`'s `upstream_changes` and an
+ *  `upstream_changed` worklist entry's `upstream` carry it. */
+export interface UpstreamChangeFixture extends UpstreamRowFixture {
+  relation: "depends_on" | "derived_from";
+  change: "revised" | "superseded" | "retired" | "expired";
+  changed_at: string;
+  changed_by: string | null;
+  successor: UpstreamRowFixture | null;
+  since: string;
+  version_then: string | null;
+  version_then_at: string | null;
+  version_then_by: string | null;
+  version_now: string | null;
+  also_settles_other_writers: number;
+  keep_call: { op: "memory.link"; arguments: Record<string, unknown> } | null;
+}
+
+/** The row at `fromKey` rests on `assumption/pg`, which bob revised on 12 Dec after the row
+ *  stood behind alice's text of 3 Dec; `over` replaces any field. The keep call re-affirms
+ *  that edge, as the server builds it. */
+export function upstreamChange(fromKey: string, over: Partial<UpstreamChangeFixture> = {}): UpstreamChangeFixture {
+  const c = {
+    key: "assumption/pg",
+    memory_id: "up-pg",
+    agent: "planner",
+    user_id: "-",
+    session_id: "-",
+    relation: "depends_on" as const,
+    change: "revised" as const,
+    changed_at: "2026-12-12 14:05:00",
+    changed_by: "human:bob",
+    successor: null,
+    since: "2026-12-03 09:00:00",
+    version_then: "100",
+    version_then_at: "2026-12-03 09:00:00",
+    version_then_by: "human:alice",
+    version_now: "200",
+    also_settles_other_writers: 0,
+    ...over,
+  };
+  const keep = { namespace: NAMESPACE, from_key: fromKey, to_key: c.key, relation: c.relation, reaffirm: true };
+  return { keep_call: { op: "memory.link", arguments: keep }, ...c };
+}
+
+/** `memory.get`'s answer for the live row at `key`, written by `planner` (the writer the
+ *  upstream fixtures name), with `over` in place of any field. */
+export function memoryDetail(key: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    found: true,
+    memory_id: `m-${key}`,
+    memory_key: key,
+    value: "We stay on Postgres for the event store.",
+    memory_type: "semantic",
+    confidence: 1,
+    version: 3,
+    pinned: false,
+    created_at: "2026-12-01T09:00:00Z",
+    status: "active",
+    agent: "planner",
+    user_id: "-",
+    session_id: "-",
+    actor: "human:alice",
+    content_sha256: "a".repeat(64),
+    tags: [],
+    ...over,
+  };
+}
+
+/** A decision mined from a meeting, as memory.get serves it to a person who took part: its
+ *  confirmation and the review actions it offers them. */
+export function meetingDecision(key: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return memoryDetail(key, {
+    value: "Decided Drop the Redis session cache.",
+    memory_type: "decision",
+    agent: "loom-extractor",
+    origin: "meeting",
+    confirmation: {
+      state: "unconfirmed",
+      by: [],
+      process_checked: false,
+      stale_review: false,
+      needs_evidence: false,
+      marked_wrong: null,
+    },
+    review_actions: ["confirm"],
+    review_refusals: {},
+    review_refusal_text: {},
+    caller_participant: true,
+    caller_review: "",
+    ...over,
+  });
+}
+
+/** decision.review's answer to `call` on `decision`: a confirm by a participant stands, a
+ *  withdraw leaves the decision unconfirmed. */
+export function decisionReviewed(
+  decision: Record<string, unknown>,
+  call: Record<string, unknown>,
+): Record<string, unknown> {
+  const confirmed = call.action === "confirm";
+  const actor = "human:e2e@example.com";
+  return {
+    changed: true,
+    memory_id: decision.memory_id,
+    namespace: decision.namespace ?? NAMESPACE,
+    version: 4,
+    content_sha256: decision.content_sha256,
+    status: "active",
+    confirmation: {
+      state: confirmed ? "confirmed" : "unconfirmed",
+      by: confirmed ? [{ actor, at: "2026-12-14 08:00:00", participant: true }] : [],
+      process_checked: false,
+      stale_review: false,
+      needs_evidence: false,
+      marked_wrong: null,
+    },
+    review_id: confirmed ? "r-confirm" : "r-withdraw",
+    actor,
+    check_flags_reviewed: 0,
+    sha256_before: decision.content_sha256,
+    participant: true,
+  };
+}
+
+/** A meeting decision as decision.review_queue serves it to a person who took part: "18%"
+ *  carries a check flag, and the turns before and after the quote come with it. */
+export function queueRow(key: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    memory_id: `m-${key}`,
+    namespace: NAMESPACE,
+    memory_key: key,
+    sensitivity: "",
+    content_sha256: "a".repeat(64),
+    version: 3,
+    outcome: "Roll out payments in Rusk at 18%",
+    category: "release",
+    scenario: "payments",
+    origin: "meeting",
+    confirmation: {
+      state: "unconfirmed",
+      by: [],
+      process_checked: false,
+      stale_review: false,
+      needs_evidence: false,
+      marked_wrong: null,
+    },
+    check_flags: [
+      {
+        category: "number",
+        text: "18%",
+        field: "quote",
+        quote_index: 0,
+        char_start: 25,
+        char_end: 28,
+        offset_ms: null,
+        said_at: null,
+        suggestion: "",
+        reviewed: false,
+      },
+    ],
+    item: {
+      title: "Weekly planning",
+      topic: "",
+      item_time: "2026-12-10T14:00:00Z",
+      source_uri: "zoom://weekly",
+      source_name: "zoom",
+      link: "https://zoom.us/rec/share/weekly",
+    },
+    quote: {
+      text: "we roll out in Russia at 18% next week",
+      turn_id: 2,
+      speaker: "Ben",
+      offset_start_ms: 5000,
+      offset_end_ms: 9000,
+      said_at: "2026-12-10T14:20:00Z",
+      permalink: "",
+      recording_file: 1,
+      recording_files: 1,
+      offset_text: "0:05 into the recording",
+      link: "https://zoom.us/rec/share/weekly",
+      link_kind: "recording",
+      time_precision: "turn",
+      section_window: "",
+      check_spans: [[25, 28]],
+      low_confidence_spans: [],
+      turn_before: "Ana Ruiz: Where do we start?",
+      turn_after: "Cy: Agreed.",
+    },
+    more_quotes_count: 0,
+    more_quotes: [],
+    review_actions: ["confirm"],
+    review_refusals: {},
+    review_refusal_text: {},
+    caller_participant: true,
+    caller_review: "",
+    ...over,
+  };
+}
+
+/** decision.review_queue's page of `rows`, each from a conversation the caller was in. */
+export function queuePage(rows: Record<string, unknown>[]): Record<string, unknown> {
+  return { rows, total: rows.length, participant_items: rows.length, older_total: 0, next_cursor: "", degraded: [] };
+}
 
 const TAXONOMY = {
   tags: [],
@@ -376,6 +599,8 @@ export interface CodeRepoFixture {
   my_role: "" | "viewer" | "writer" | "admin";
   source: "config" | "registry";
   searchable: boolean;
+  /** The repository's trunk code namespace, whichever branch the row is. */
+  primary_namespace?: string;
 }
 
 // `knowledge.formats` as a server answers it with the reference extractor (every format
@@ -462,6 +687,7 @@ export function codeReposFixture(now = Date.now()): CodeRepoFixture[] {
     my_role: "",
     source: "config",
     searchable: true,
+    primary_namespace: "code-clickhouse",
   });
   return [
     row("code-clickhouse", "master"),
@@ -556,8 +782,8 @@ export function agentUseFixture(now = Date.now()): Record<string, unknown> {
       {
         code: "client_experimental",
         client: "cursor",
-        text: "Cursor (Grok Build) support is experimental; checked with version 3.34.14.",
-        detail: { checked_versions: "3.34.14" },
+        text: "Cursor (Grok Build) support is experimental; checked with versions 3.34.14, 3.34.23.",
+        detail: { checked_versions: "3.34.14, 3.34.23" },
       },
       {
         code: "savings_not_measured",
@@ -1756,6 +1982,9 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           restricted_in_configuration_only: false,
           statement: "No SQL user is granted this namespace.",
         });
+      // No meeting or chat decision waits for review.
+      case "/v1/decision.review_queue":
+        return json(queuePage([]));
       default:
         break;
     }
@@ -2584,6 +2813,7 @@ export const ROUTES = [
   "/spaces",
   "/profile",
   "/runs",
+  "/runs?runs_tab=history",
   "/tasks",
   "/admin/review_queue",
   "/admin/health",

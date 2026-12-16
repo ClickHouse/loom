@@ -17,13 +17,16 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   reaches a pre-copy, something only a ClickHouse-authority deployment has. The
   erasure's ClickHouse row reads `failed` with REPLAY_PENDING_REASON while they run, a
   row the recovery worker never resumes, and the saga's `completed` row and
-  `erasure.completed` audit row (actor REPLAY_ACTOR) once all ran. After a Postgres
-  restore only the Postgres steps run, on the restored copy, which holds nothing written
-  after the point, and the `loom.erasure_ledger` row is completed once they ran;
-  ClickHouse's row and audit trail are as they were. Either way the replay answers' step
-  runs too: it drops the org's whole cache, in both stores, as in any erasure. A step
-  that fails is reported, and the reconcile is run again; the next run selects the
-  erasure again from the other store.
+  `erasure.completed` audit row (actor REPLAY_ACTOR) once all ran. After a Postgres restore
+  only the Postgres steps run, on the restored copy, which a restore leaves with nothing
+  written after the point, and the `loom.erasure_ledger` row is completed once they ran;
+  ClickHouse's row and audit trail are as they were. The promoted node of a failover may
+  hold writes the deployment committed on it before it stopped: the reconcile refuses when
+  one is in the scope of an erasure it would run again and was committed after that erasure
+  completed (`later_writes`), since running it again would delete what no writer asked to
+  delete. Either way the replay answers' step runs too: it drops the org's whole cache, in
+  both stores, as in any erasure. A step that fails is reported, and the reconcile is run
+  again; the next run selects the erasure again from the other store.
 - An erasure with no terminal state is left to the recovery worker (`requeue`): after a
   ClickHouse restore its checkpoint is written again with every step to run but the
   Postgres ones the ledger records as committed (when the restored row shows it ended,
@@ -45,11 +48,11 @@ idempotent, so a reconcile cut off is run again whole.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from server.core import pg
-from server.core.datetimes import to_naive_utc
+from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.naming import is_mirror_name
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app.saga import (
@@ -61,19 +64,17 @@ from server.erasure.app.saga import (
 )
 from server.erasure.app.saga_steps import (
     CH_AUTHORITY_STEPS,
-    NAMESPACE_STEPS,
     PG_AUTHORITY_STEPS,
     PG_ONLY_STEPS,
-    SESSION_STEPS,
-    USER_STEPS,
     ErasureStepError,
     erased_scope,
+    steps_for,
 )
 from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
 from server.erasure.domain.scopes import parse_namespace_list, parse_session_scope, shown_scope
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import mutations as erasure_mutations
-from server.erasure.store import pg_ledger
+from server.erasure.store import pg_ledger, steps_pg
 from server.erasure.store import refusals as refusal_steps
 from server.erasure.store.rows import RequestRow
 from server.observability import audit
@@ -128,24 +129,45 @@ async def copy_refusals(entries: Sequence[Mapping[str, Any]], point: datetime) -
     return copied
 
 
-def _saga_steps(scope_type: str) -> tuple[tuple[str, Any], ...]:
-    """The Loom steps of a scope's saga, in saga order."""
-    if scope_type == "user_id":
-        return USER_STEPS
-    if scope_type == "session":
-        return SESSION_STEPS
-    return NAMESPACE_STEPS
-
-
 def _replayed(scope_type: str, restored: Restored) -> list[tuple[str, Any]]:
     """The Loom steps a replay runs on the restored store, in saga order (the external
     backends and the census are never among them). A session saga's steps all reach
     ClickHouse only, so a Postgres restore replays none of them."""
-    steps = _saga_steps(scope_type)
+    steps = steps_for(scope_type)
     if restored == "clickhouse":
         left_out = PG_AUTHORITY_STEPS | CH_AUTHORITY_STEPS
         return [(n, step) for n, step in steps if n not in left_out]
     return [(n, step) for n, step in steps if n in PG_STEPS]
+
+
+async def later_writes(point: datetime) -> list[tuple[dict[str, Any], int]]:
+    """The erasures completed after `point` whose Postgres steps, run again on Postgres
+    restored to `point`, would delete writes committed after the erasure completed, each
+    with how many. A restore holds none of them; the promoted node of a failover holds what
+    the deployment committed on it before it stopped."""
+    found: list[tuple[dict[str, Any], int]] = []
+    for entry in await completed_since("postgres", point):
+        if count := await _written_after(entry):
+            found.append((entry, count))
+    return found
+
+
+async def _written_after(entry: Mapping[str, Any]) -> int:
+    """The writes in erasure `entry`'s scope committed after it completed that the steps the
+    restored ledger row does not record would delete. From the second after its
+    completion's, as the ledger keeps whole seconds."""
+    org, scope_type, value = entry["org"], entry["scope_type"], entry["scope_value"]
+    marked = await pg_ledger.pg_steps(org, str(entry["id"]))
+    steps = {n for n, _ in _replayed(scope_type, "postgres") if n in PG_ONLY_STEPS} - marked
+    if not steps:
+        return 0
+    after = as_aware_utc(entry["completed_at"]) + timedelta(seconds=1)
+    if scope_type == "user_id":
+        return await steps_pg.pg_written_after(org, "user_id", value, after, steps)
+    scope = parse_namespace_list(value) if scope_type == "namespace_list" else value
+    async with erased_scope(org, "namespace", scope) as expanded:
+        names = sorted(set(erasure_mutations.namespaces_of(expanded)))
+    return await steps_pg.pg_written_after(org, "namespace", names, after, steps)
 
 
 def _request(
@@ -223,7 +245,7 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
     )
     steps = [s for s in _replayed(input.scope_type, restored) if s[0] not in done]
     await _run_steps(input, erasure_id, steps, row)
-    names = [n for n, _ in _saga_steps(input.scope_type)]
+    names = [n for n, _ in steps_for(input.scope_type)]
     await checkpoint(
         row=row,
         status="completed",

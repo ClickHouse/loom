@@ -57,6 +57,13 @@
 //     off the file's next edit lookup for as long, and leaves the file unseen
 //     for a read. A line or a whole record handed within the same window is
 //     not printed again; one handed longer ago is, with its file's block.
+// Before the first edit of a file in the session's run the hook also asks
+// run.intent with the file's path (lib/run-intent.mjs), beside the memory
+// lookup and waiting at most 800 ms for it, and puts the warning of any other
+// active run on the same file first in the same context. That part is the run
+// ledger's, so it runs in code-only installs and with LOOM_FILE_CONTEXT=off
+// too, and only while the server advertises its pre-edit switch on; it never
+// refuses the edit and says nothing on an error or a timeout.
 // Documents (lib/doc-context.mjs): under Claude Code and Codex every lookup
 // also asks for the document sections that cover the file
 // (`include_documents`; a client whose own instruction files the server does
@@ -95,6 +102,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   gitToplevel,
+  hookCheckout,
   pathUnder,
   planeEnabled,
   postBounded,
@@ -154,12 +162,16 @@ import {
 import { hookClient } from "../lib/hook-client.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
+import { runLedgerEnabled } from "../lib/run-hook.mjs";
+import { firstEditIntent } from "../lib/run-intent.mjs";
 import { noRecallNow, offView } from "../lib/session-switches.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
 
 const EVENT = process.argv[2] || "";
 const ENABLED = planeEnabled("memory") && envSwitch("LOOM_FILE_CONTEXT", true);
 const CODE = planeEnabled("code");
+// The first edit's run.intent is the run ledger's, not memory's.
+const INTENT = planeEnabled("ledger") && runLedgerEnabled();
 const TOKENS = Number(process.env.LOOM_FILE_CONTEXT_TOKENS || 300);
 const TTL_MS = Number(process.env.LOOM_FILE_CONTEXT_TTL_MIN || 30) * 60 * 1000;
 const DOCS = docSettings();
@@ -483,16 +495,18 @@ async function afterRead(payload, token, wait) {
 }
 
 /** The lookups of an edit's files this hook took (`lookups`: {path, abs}
- *  each), asked side by side with the hooks' bound: {answered, teamNamespace,
- *  own}, `answered` being {abs, rel, answer, rendered} for each file the server
- *  answered, `rendered` its memory part without what the agent context holds,
- *  and `own` whether the request named the checkout's own repository. An
- *  unanswered file holds off its next edit lookup (`unansweredKey`). */
-async function editLookups(payload, token, root, lookups, { key, unansweredKey }) {
+ *  each) in `checkout` (hookCheckout), asked side by side with the hooks'
+ *  bound: {answered, teamNamespace, own}, `answered` being {abs, rel, answer,
+ *  rendered} for each file the server answered, `rendered` its memory part
+ *  without what the agent context holds, and `own` whether the request named
+ *  the checkout's own repository. An unanswered file holds off its next edit
+ *  lookup (`unansweredKey`). */
+async function editLookups(payload, token, checkout, lookups, { key, unansweredKey }) {
   if (!lookups.length) return { answered: [], teamNamespace: "", own: false };
   const cwd = payload.cwd || process.cwd();
   const sessionId = payload.session_id;
-  const scope = resolveScope(cwd);
+  const root = checkout.root();
+  const scope = checkout.scope();
   await renewRepoEntry(root);
   // Read where the request's ids are, not after the answer (as in afterRead).
   const emptyCounts = !repoLookupUnanswered(root);
@@ -555,8 +569,8 @@ function editTargets(toolName, toolInput, cwd) {
  *  records this agent context was handed within the TTL, unless the context
  *  was shown the file within it; then the edit lines of every target, shown or
  *  not. An edit of seen files none of which may print an edit line
- *  (editMayPrint) costs no git call. */
-async function beforeEdit(payload, token) {
+ *  (editMayPrint) costs no git call. `checkout`: the session's (hookCheckout). */
+async function memoryBeforeEdit(payload, token, checkout) {
   const cwd = payload.cwd || process.cwd();
   const targets = editTargets(payload.tool_name, payload.tool_input, cwd);
   if (!targets.length) return;
@@ -578,9 +592,12 @@ async function beforeEdit(payload, token) {
   const release = releaseOnce(sessionId, [...taken]);
 
   try {
-    const root = gitToplevel(cwd);
+    const root = checkout.root();
     const lookups = due.filter((t) => taken.has(key(t)));
-    const { answered, teamNamespace, own } = await editLookups(payload, token, root, lookups, { key, unansweredKey });
+    const { answered, teamNamespace, own } = await editLookups(payload, token, checkout, lookups, {
+      key,
+      unansweredKey,
+    });
     const edit = { targets, toolName: payload.tool_name, toolInput: payload.tool_input };
     const probe = await documentsProbe(payload, root, answered, TTL_MS, {
       own,
@@ -594,16 +611,37 @@ async function beforeEdit(payload, token) {
   }
 }
 
+/** Before an edit: the warning of other active runs on the files the edit
+ *  changes (`intent`, firstEditIntent) and the files' memory and documents
+ *  (`recall`, memoryBeforeEdit), asked side by side, as one context with the
+ *  warning first. The two and their requests' line share one lookup of the
+ *  checkout's root and scope (hookCheckout), made by the first that needs
+ *  it. */
+async function beforeEdit(payload, token, { intent, recall }) {
+  const checkout = hookCheckout(payload);
+  const [warning, files] = await Promise.all([
+    intent ? firstEditIntent(payload, { token, checkout }) : "",
+    recall ? memoryBeforeEdit(payload, token, checkout) : undefined,
+  ]);
+  if (!warning) return files;
+  const context = files?.hookSpecificOutput?.additionalContext;
+  const additionalContext = context ? `${warning}\n${context}` : warning;
+  return { ...files, hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext } };
+}
+
 async function answer(wait) {
-  if (!ENABLED) return undefined;
+  const firstEdit = INTENT && EVENT === "PreToolUse";
+  if (!ENABLED && !firstEdit) return undefined;
   const token = resolveToken();
   if (!token) return undefined;
   const payload = await readStdinJson();
-  // Off the record, or a tool call of a `loom: no-recall` prompt: no lookup.
+  // Off the record: nothing. A tool call of a `loom: no-recall` prompt: no
+  // lookup, while the run still records what it edits.
   const view = offView(payload);
-  if (view.off || (EVENT !== "PreCompact" && noRecallNow(payload, view, EVENT))) return undefined;
-  if (EVENT === "PostToolUse") return afterRead(payload, token, wait);
-  if (EVENT !== "PreCompact") return beforeEdit(payload, token);
+  if (view.off) return undefined;
+  const recall = ENABLED && (EVENT === "PreCompact" || !noRecallNow(payload, view, EVENT));
+  if (EVENT === "PostToolUse") return recall ? afterRead(payload, token, wait) : undefined;
+  if (EVENT !== "PreCompact") return beforeEdit(payload, token, { intent: firstEdit, recall });
   // The blocks and the prompt's records go with the compacted context: every
   // file is unseen again and no record is held, nor any section or edit line,
   // and the files' anchored symbols go too. The session's counts stay.

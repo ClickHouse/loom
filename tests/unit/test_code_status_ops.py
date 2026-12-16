@@ -375,6 +375,105 @@ async def test_lite_names_the_switch_of_a_go_tier_it_does_not_run(
     assert [w for w in out.quality_warnings if w.startswith("scip-go")] == go_warnings
 
 
+class _MavenTree(_FakeRepo):
+    """A tree with a root pom.xml, which calls for the jvm tier, published with the head as
+    the ingest pass does."""
+
+    async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+        return _with_tree(org, ns, dict(_STATE), {"pom.xml"})
+
+    async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+        return {"pom.xml"}
+
+    async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+        return []
+
+
+_JVM_OFF = (
+    "scip-java's worker is off by default in this release (LOOM_CODE_SCIP_JVM_DELTA_ENABLED): "
+    "turned on, it runs the repository's Maven build on every merge and downloads every "
+    "dependency on each pass."
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("enabled", "apply", "warning"),
+    [
+        (False, False, _JVM_OFF),
+        (
+            False,
+            True,
+            f"{_JVM_OFF} An index uploaded through code.scip_ingest still applies "
+            "(code.scip_status shows a batch already sent).",
+        ),
+        (
+            True,
+            True,
+            "scip-java is available for this tree but has not run "
+            "(code_scip_jvm_delta, code_scip_apply).",
+        ),
+    ],
+    ids=["off", "off-uploads", "on"],
+)
+async def test_the_jvm_card_names_both_workers_that_move_its_watermark(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, apply: bool, warning: str
+) -> None:
+    """An entry naming jvm gets the jvm card: the worker's per-merge delta and the
+    uploads code_scip_apply applies both move scip_commit_jvm. A server reads its own
+    switches, which the chart gives its web and workers pods alike: with the worker off,
+    the warning says it is off on purpose; with it on, that it has not run yet."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    monkeypatch.setattr(index_status, "CodeRepo", _MavenTree)
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(settings, "code_scip_jvm_delta_enabled", enabled)
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", apply)
+    monkeypatch.setattr(
+        settings, "code_repos_json", '[{"namespace": "code-clickhouse", "scip_producer": "jvm"}]'
+    )
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+
+    [card] = [t for t in out.compiler_tiers if t.producer == "jvm"]
+    assert card.primary and card.watermark_key == "scip_commit_jvm"
+    assert card.workers == ["code_scip_jvm_delta", "code_scip_apply"]
+    assert card.note == (
+        "Per-merge delta in the tier's working tree, one build per Maven root the window "
+        "touches; a first run indexes the tree. Uploads through code.scip_ingest move it too."
+    )
+    assert [w for w in out.quality_warnings if w.startswith("scip-java")] == [warning]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("apply", [False, True], ids=["lite", "lite-uploads"])
+async def test_lite_says_the_jvm_worker_is_off_by_default_and_asks_for_no_switch(
+    monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    """A root pom.xml calls for the jvm tier. Its worker is off on purpose, so the note
+    says why instead of asking for the switch, and names the upload path only where
+    code_scip_apply runs."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    monkeypatch.setattr(index_status, "CodeRepo", _MavenTree)
+    monkeypatch.setattr(settings, "storage", "chdb")
+    monkeypatch.setattr(settings, "code_scip_jvm_delta_enabled", False)
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", apply)
+    monkeypatch.setattr(settings, "code_repos_json", '[{"namespace": "code-clickhouse"}]')
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+
+    assert out.compiler_candidates == ["jvm"]
+    [note] = [w for w in out.quality_warnings if w.startswith("scip-java")]
+    assert note.startswith(
+        "scip-java's worker is off by default in this release "
+        "(LOOM_CODE_SCIP_JVM_DELTA_ENABLED): turned on, it runs the repository's Maven build "
+        "on every merge"
+    )
+    assert "set it to true" not in note
+    assert ("An index uploaded through code.scip_ingest still applies" in note) is apply
+
+
 def test_lite_names_both_switches_of_the_cpp_tier(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "storage", "chdb")
     monkeypatch.setattr(settings, "code_scip_delta_enabled", False)
@@ -631,9 +730,20 @@ async def test_a_head_with_no_published_tree_keeps_every_tier_the_entry_may_run(
     out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit=b))
 
     assert out.compiler_candidates == []
-    assert [t.producer for t in out.compiler_tiers] == ["clang", "typescript", "go", "python"]
+    assert [t.producer for t in out.compiler_tiers] == [
+        "clang",
+        "typescript",
+        "go",
+        "python",
+        "jvm",
+    ]
     assert out.commit_coverage is not None
-    assert out.commit_coverage.waiting_on == ["TypeScript / JavaScript", "Go", "Python"]
+    assert out.commit_coverage.waiting_on == [
+        "TypeScript / JavaScript",
+        "Go",
+        "Python",
+        "Java / Scala",
+    ]
 
 
 @pytest.mark.asyncio
@@ -1087,6 +1197,33 @@ async def test_coverage_lists_text_languages_by_display_name(
 
 
 @pytest.mark.asyncio
+async def test_a_text_language_a_jvm_upload_read_is_at_tier_compiler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Scala files indexed before the Scala lane are text rows in code_files; a JVM-tier
+    # upload gives them compiler symbols, which join to the text row. Scala is then read by
+    # a compiler tier, the text row itself is not, and the fast tier has not re-read it yet;
+    # a language no upload read stays text search only
+    out = await _coverage_with(
+        monkeypatch,
+        files=_files("java", "text"),
+        symbols=[
+            {"lang": "java", "tier": "scip", "symbols": 40, "last_at": "", "exts": []},
+            {"lang": "text", "tier": "scip", "symbols": 12, "last_at": "", "exts": [".scala"]},
+            # parser-tier symbols in a text file are no compiler tier
+            {"lang": "text", "tier": "treesitter", "symbols": 2, "last_at": "", "exts": [".dart"]},
+        ],
+        text_exts=[{"ext": ".scala", "files": 5}, {"ext": ".dart", "files": 3}],
+    )
+    tiers = {row.lang: row.tier for row in out.languages}
+    assert (tiers["java"], tiers["text"]) == ("compiler", "text_search_only")
+    assert [(t.name, t.tier) for t in out.text_languages] == [
+        ("Scala (not re-read yet)", "compiler"),
+        ("Dart", "text_search_only"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_lane_language_s_text_rows_are_named_not_re_read_yet_once_it_parses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1095,13 +1232,15 @@ async def test_a_lane_language_s_text_rows_are_named_not_re_read_yet_once_it_par
         {"ext": ".kt", "files": 3},
         {"ext": ".kts", "files": 1},
         {"ext": ".swift", "files": 3},
-        {"ext": ".scala", "files": 2},
+        {"ext": ".scala", "files": 1},
+        {"ext": ".sc", "files": 1},
+        {"ext": ".dart", "files": 2},
     ]
-    # this build reads C#, Kotlin and Swift: their text rows predate the lanes, and the
-    # step re-reads them; it has no Scala lane, so the Scala files are a text-only language
-    # like any other
+    # this build reads C#, Kotlin, Swift and Scala: their text rows predate the lanes, and
+    # the step re-reads them; it has no Dart lane, so the Dart files are a text-only
+    # language like any other
     out = await _coverage_with(monkeypatch, text_exts=text_exts)
-    csharp, kotlin, swift, scala = out.text_languages
+    csharp, kotlin, swift, dart, scala = out.text_languages
     assert (csharp.name, csharp.extensions, csharp.files) == ("C# (not re-read yet)", [".cs"], 7)
     assert csharp.next_step == (
         "loom code backfill --org clickhouse --namespace code-clickhouse --languages csharp --embed"
@@ -1114,7 +1253,13 @@ async def test_a_lane_language_s_text_rows_are_named_not_re_read_yet_once_it_par
     assert kotlin.next_step.endswith("--languages kotlin --embed")
     assert (swift.name, swift.files) == ("Swift (not re-read yet)", 3)
     assert swift.next_step.endswith("--languages swift --embed")
-    assert (scala.name, scala.files, scala.next_step) == ("Scala", 2, "")
+    assert (scala.name, scala.extensions, scala.files) == (
+        "Scala (not re-read yet)",
+        [".scala", ".sc"],
+        2,
+    )
+    assert scala.next_step.endswith("--languages scala --embed")
+    assert (dart.name, dart.files, dart.next_step) == ("Dart", 2, "")
 
 
 @pytest.mark.asyncio

@@ -4,6 +4,8 @@ manifests, and each compiler-tier worker owns an entry only for its own."""
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -24,6 +26,7 @@ def test_manifests_name_their_producers() -> None:
     # a vendored library's CMake file is not the repository's build
     assert pi.infer_producers(["contrib/zlib/CMakeLists.txt", "src/a.cpp"]) == []
     assert pi.infer_producers(["pyproject.toml", "pkg/a.py"]) == ["python"]
+    assert pi.infer_producers(["pom.xml", "src/main/java/A.java"]) == ["jvm"]
     # a platform monorepo names several tiers, in one stable order
     assert pi.infer_producers(["svc/go.mod", "ui/package.json", "pyproject.toml"]) == [
         "go",
@@ -136,7 +139,7 @@ def test_the_tiers_an_entry_runs_follow_its_tree() -> None:
     assert pi.runnable_producers(cfg, ["go", "python"]) == ("clang", "go")
     assert pi.runnable_producers(cfg, []) == ("clang",)
     # the tree unknown: every tier the entry may run
-    assert pi.runnable_producers(cfg) == ("clang", "go", "typescript")
+    assert pi.runnable_producers(cfg) == ("clang", "go", "typescript", "jvm")
 
 
 def test_the_published_tree_answers_only_for_the_head_and_scope_it_names() -> None:
@@ -598,7 +601,7 @@ async def test_a_tier_the_branch_tip_adds_runs_while_the_parser_is_behind(tmp_pa
     repo = _StateRepo(state)
     assert pi.judged_producers(cfg, {k: {"value": v} for k, v in state.items()}) == ("go",)
     owned = {p: await pi.worker_owns(repo, cfg, p) for p in pi.PRODUCERS}
-    assert owned == {"go": True, "typescript": False, "clang": False, "python": True}
+    assert owned == {"go": True, "typescript": False, "clang": False, "python": True, "jvm": False}
     assert await pi.worker_owns(repo, cfg, "python", at_head=True) is False
 
     _commit(tmp_path, {"go.mod": None})
@@ -694,3 +697,20 @@ def test_registry_entry_gets_its_own_checkout(monkeypatch, tmp_path) -> None:
     checkout, _bare, missing = resolve_checkout(cfg, "python")
     assert missing is None and (checkout / ".git").is_dir()  # created on first use
     assert not (tmp_path / "checkout").exists()
+
+
+def test_the_dashboard_producer_options_are_all_registrable() -> None:
+    """The Add-repository dialog must not offer a producer the server refuses:
+    picking one sends it to `code.repo_add`, where a Literal validation error
+    would strand the form. The options live in the frontend; this check keeps
+    them a subset of the server's registration contract."""
+    root = Path(__file__).resolve().parents[2]
+    view = (root / "frontend/src/views/Code.tsx").read_text()
+    block = view.split("const PRODUCERS:", 1)[1].split("];", 1)[0]
+    options = re.findall(r'\{ value: "([^"]*)", label:', block)
+    assert options  # the list is present and readable
+    for producer in options:
+        assert (
+            CodeRepoAddInput(org="o", repo="acme/x", scip_producer=producer).scip_producer
+            == producer
+        ), producer

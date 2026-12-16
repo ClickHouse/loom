@@ -14,7 +14,7 @@ merge, duplicate, conflict or rejected. The verdicts and conflict policies are i
 | Save a fact                                           | `memory.set`                    | The default. Idempotent on (identity tuple, `memory_key`).                      |
 | Save many facts in one call                           | `memory.bulk_set`               | Up to 1,000 `entries`; per-entry verdicts. Not an MCP tool.                     |
 | Let the server decide what a transcript taught        | `memory.set_from_messages`      | See [extraction](./extraction.md).                                              |
-| Save a standing fact that later writes cannot replace | `memory.pin`                    | Same input as `memory.set`.                                                     |
+| Save a standing fact that later writes cannot replace | `memory.set` with `pinned`      | `memory.pin` is the same write.                                                 |
 | Correct a fact you found through search or ask        | `memory.update`                 | Resolves the key namespace-wide; keeps a pin.                                   |
 | Correct one exact row by id                           | `memory.update_by_id`           | Addressed by `(org, memory_id)`.                                                |
 | Correct what a fact says about a past period          | `memory.amend`                  | Keeps the current text; see [amend or update](#amend-or-update).                |
@@ -65,8 +65,14 @@ six-character escape. A knowledge document is chunked on its headings and search
 section. Store the document in [knowledge](../knowledge.md) and one short claim in memory.
 
 **Size limits.** No fixed value cap. The request body is capped by `LOOM_MAX_REQUEST_BYTES`
-(32 MiB, 413 `PAYLOAD_TOO_LARGE`). A caller may set `char_limit` on a row (422
-`CHAR_LIMIT_EXCEEDED`); it persists for later writes and is not offered to MCP clients.
+(32 MiB, 413 `PAYLOAD_TOO_LARGE`). A `value` argument nests at most 100 arrays and objects
+inside one another; a deeper one is refused with 422 `VALIDATION_FAILED` naming the argument
+([nesting](../../reference/http-api.md#request)). The bound counts from the argument, so a
+value inside the `entries` of `memory.bulk_set` or `memory.append_batch` nests at most 98,
+and each dot in an object's key counts as a level, since the store holds a dotted key as a
+path.
+A caller may set `char_limit` on a row (422 `CHAR_LIMIT_EXCEEDED`); it persists for later
+writes and is not offered to MCP clients.
 
 **Memory types.** `memory_type` (default `semantic`) decides whether a row is embedded and
 searched. `episodic` and `profile` rows are not embedded and never appear in
@@ -234,16 +240,16 @@ and with it off no write is changed or refused by it.
 Every route that can add content to the shared scope, and what it answers a writer who
 is not a person where the rule is on:
 
-| Route                                                                                                                                                                                                                                                              | Answer                                                                                                                                 |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.set`, `memory.pin` with a value, `memory.import_curated`, `decision.record`, `decision.outcome`, `procedure.add`, `procedure.evolve`, `procedure.revise`, `procedure.fork`, `profile.set`, `profile.append`, `profile.replace`, `run.complete`             | Stored as a proposal; 409 `KEY_HOLDS_FACT` over a key that holds an accepted fact.                                                     |
-| `memory.user_corrections.accept`                                                                                                                                                                                                                                   | Stored as a proposal and answered 200 `proposed`; a held team key or a refused write answers 200 with its code in `reason`.            |
-| `memory.bulk_set`, `memory.import`, `memory.set_from_messages`, `memory.extraction_retry_mine`                                                                                                                                                                     | Each entry on its own: a proposal, or skipped over a key that holds an accepted fact.                                                  |
-| `memory.update`, `memory.update_by_id`, `memory.amend`, `memory.append_batch`, `memory.move`, `memory.restore`, `memory.copy_to`, `memory.cross_promote`, `memory.consolidate_apply`, `memory.dedup_resolve`, `memory.resolve_orphan_duplicates`, `observe.record` | 403 `review_required` when the write would serve new shared text; nothing of its batch is stored.                                      |
-| `memory.promote`, `learnings.review` with `decision: "promote"`                                                                                                                                                                                                    | 403 `review_required`; the shared tier is unchanged and the candidate stays pending.                                                   |
-| `conflicts.resolve`, `conflicts.bulk_accept`                                                                                                                                                                                                                       | 403 `review_required` when the row or a peer it settles is shared; `conflicts.bulk_accept` answers the pair `failed` with the message. |
-| `namespace.guide_set`, `namespace.tune_apply` for a guide draft                                                                                                                                                                                                    | 403 `review_required` with "This namespace requires independent review: a person saves the guide."; the draft answers `failed`.        |
-| `namespace.rollback`, `namespace.restore` into a namespace that exists, `memory.consolidate` with no `user_id`                                                                                                                                                     | 403 `review_required`; a dry run is refused too.                                                                                       |
+| Route                                                                                                                                                                                                                                                                     | Answer                                                                                                                                 |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.set`, `memory.pin` with a value, `memory.import_curated`, `decision.record`, `decision.outcome`, `procedure.add`, `procedure.evolve`, `procedure.revise`, `procedure.fork`, `profile.set`, `profile.append`, `profile.replace`, `question.answer`, `run.complete` | Stored as a proposal; 409 `KEY_HOLDS_FACT` over a key that holds an accepted fact.                                                     |
+| `memory.user_corrections.accept`                                                                                                                                                                                                                                          | Stored as a proposal and answered 200 `proposed`; a held team key or a refused write answers 200 with its code in `reason`.            |
+| `memory.bulk_set`, `memory.import`, `memory.set_from_messages`, `memory.extraction_retry_mine`                                                                                                                                                                            | Each entry on its own: a proposal, or skipped over a key that holds an accepted fact.                                                  |
+| `memory.update`, `memory.update_by_id`, `memory.amend`, `memory.append_batch`, `memory.move`, `memory.restore`, `memory.copy_to`, `memory.cross_promote`, `memory.consolidate_apply`, `memory.dedup_resolve`, `memory.resolve_orphan_duplicates`, `observe.record`        | 403 `review_required` when the write would serve new shared text; nothing of its batch is stored.                                      |
+| `memory.promote`, `learnings.review` with `decision: "promote"`                                                                                                                                                                                                           | 403 `review_required`; the shared tier is unchanged and the candidate stays pending.                                                   |
+| `conflicts.resolve`, `conflicts.bulk_accept`                                                                                                                                                                                                                              | 403 `review_required` when the row or a peer it settles is shared; `conflicts.bulk_accept` answers the pair `failed` with the message. |
+| `namespace.guide_set`, `namespace.tune_apply` for a guide draft                                                                                                                                                                                                           | 403 `review_required` with "This namespace requires independent review: a person saves the guide."; the draft answers `failed`.        |
+| `namespace.rollback`, `namespace.restore` into a namespace that exists, `memory.consolidate` with no `user_id`                                                                                                                                                            | 403 `review_required`; a dry run is refused too.                                                                                       |
 
 A background pass that the rule refuses counts the refusal as `review_required` in its
 result and goes on to its next row: the code-link pass that follows a rename.
@@ -495,7 +501,7 @@ two endings; the table is in
 [writer-set expiry](./retention-and-erasure.md#writer-set-expiry).
 
 ```console
-$ loom call memory.set org=dev namespace=local agent=coder key=sprint-cache \
+$ loom call memory.set org=dev namespace=local agent=coder memory_key=sprint-cache \
     value='The in-process cache is a stop-gap for this sprint.' \
     ttl_seconds=1209600 on_expire=demote expire_reason='stop-gap for this sprint'
 ```
@@ -823,7 +829,8 @@ after this text was written, with the number of earlier runs set aside, and the 
 text, and holds both decisions: the tab sends the hash of the text it shows with either
 decision, and a rejection can carry a reason. The tab does not undo a rejection:
 `memory.proposal_decide` with `decision` `reopen` and the hash of the rejected text puts
-the proposal back in the queue, waiting again from that moment.
+the proposal back in the queue, waiting again from that moment. From a terminal that is
+`loom proposals reopen <key> --namespace <ns> --sha256 <hash> --apply`.
 A call decides one pending row of a key, and the tab decides each of several pending
 proposals of one key from its own row. While another proposal holds the key, a review whose
 hash would name another proposal, or none ([deciding proposals from a
@@ -1153,10 +1160,12 @@ accept: 1 of 1 decided
 
 `list` prints each pending proposal's key, proposer, age, graded runs, `advice`, the
 `verdict_counts` of its `citation_check`, the `state` of its `checks`, a source column and
-the listed hash, and takes `--key` (repeatable), `--mine`, `--order`, `--limit`,
-`--cursor`, `--all` and `--json`. A listing that leaves proposals ends, after its count, with the line
+the listed hash, and takes `--key` (repeatable), `--prefix`, `--tag` (repeatable),
+`--ready`, `--mine`, `--order`, `--limit`, `--cursor`, `--all`, `--count` and `--json`. A
+listing that leaves proposals ends, after its count, with the line
 `More: --cursor <value> lists the next page, --all lists every page.`; `--cursor <value>`
-lists that page, with the same `--key` and `--order`. `--all` reads page after page until
+lists that page, with the same `--key`, `--prefix`, `--tag`, `--ready`, `--order` and
+`--mine`. `--all` reads page after page until
 the queue ends and prints one listing that ends `<n> pending`; `--limit` is then the size
 of a page, 500 without it, and `--all --json` prints each page's answer on one line as it
 arrives. When a server a release behind ignores the cursor, the command prints nothing of
@@ -1166,8 +1175,17 @@ advice column is `-` for an empty `advice`, and the checks column is `-` where `
 is null. The source column is `unavailable` where `source.state` is, and `-` otherwise.
 The
 citations column leaves out a verdict at 0, is `-` for a proposal with no
-`citation_check` and `not checked` for one the page's check did not read. `show` prints
-each pending proposal under the key whole, with the `content_sha256` that
+`citation_check` and `not checked` for one the page's check did not read.
+
+`--prefix <text>` keeps the proposals whose key starts with the text, and `--tag <tag>`
+those that carry the tag, any of them when repeated. `--ready` keeps the proposals with
+enough graded passes for a person to review, or at the fail limit, and the listing ends
+`<n> ready`, or prints `No proposal is ready.`. `--count` lists none and prints
+`<n> pending` for the proposals that match `--key`, `--prefix`, `--tag` and `--mine`; it
+exits 2 with `--ready`, `--cursor` or `--all`. `list` and `show` take any other field of
+`memory.proposals` as `name=value` after the flags.
+
+`show` prints each pending proposal under the key whole, with the `content_sha256` that
 `memory.get_by_id` answered for that read: the command computes no hash. Under the
 `proposed` line it prints the proposal's `label` when it carries one
 (`label           (undecided, said=assistant)`), and the answer's `legend` once above
@@ -1260,9 +1278,21 @@ order as one call. The server refuses a file with more keys than
 and a line that is not such an object, or a key named twice, sends nothing. `reject`
 takes `--reason`.
 
+Under the proposer, `show` prints `copied from <namespace> by copy rule <rule>, revision <n>`
+for text a copy rule's run wrote, and under the label who said the text, how many times
+when twice or more, and `dropped within 3 days unless it is decided` when the server
+marks it so. `reopen` puts a rejected proposal back in the queue: it takes the key and
+the hash the proposal held when it was rejected, by `--sha256` or by `--from <file>` (the
+file a rejection was sent from reopens what it rejected), is a dry run until `--apply`,
+prints `proposed` for a key it reopened, and exits 1 on a server a release behind, which
+cannot reopen. After its output each of `list`, `show` and a decision prints on standard
+error the fields the server did not apply and the parts of an answer that could not be
+read; with `--json` the answer holds them.
+
 A decision prints one line per key, the status of a decided key or the `code` and
 `reason` of one left pending, and `--json` prints `decided` and `results`. The command
-exits 0 when every key named was decided, 1 when a key stays undecided, when no pending
+exits 0 when every key named was decided or reopened, 1 when a key stays undecided, when
+no pending
 proposal holds the key `show` names, when a server ignored the cursor `list` sent or when
 the server refuses the call, and 2 when a key has no hash or the batch file cannot be
 read.
@@ -1655,14 +1685,14 @@ so a secret or a fact never goes in a key. Copies into the namespace (`memory.co
 the receiver reads the namespace again. The full list of writes that send none is below
 the table.
 
-| Event               | Sent after                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.written`    | `memory.set` or `memory.bulk_set` writes a key that held no live row, or a proposal is accepted                                                                                                                                                                                                                                                                                                                             |
-| `memory.revised`    | a new value of a live key (for `memory.set`, also a new type, tags, expiry, confidence, `valid_at`, `valid_to`, sensitivity, files or source): `memory.set`, `memory.bulk_set`, `memory.update`, `memory.update_by_id`, `namespace.rollback`, the source of `memory.move` with `keep_redirect`, an expiry that demotes or anonymizes, a completed run's retention (`demote` or `expire`), the sensitivity sweep's new label |
-| `memory.tombstoned` | `memory.delete`, `memory.delete_version`, `memory.clear` (one per row it clears), `conflicts.resolve` and `memory.dedup_resolve` for the side they tombstone, `blacklist.add` and `blacklist.sweep` for each live row the sweep tombstones, `namespace.rollback` back to a tombstone or removing a key born later, the source of `memory.move` without `keep_redirect`, an expiry that tombstones                           |
-| `memory.restored`   | `memory.restore`, or `namespace.rollback` reviving a key that is tombstoned now                                                                                                                                                                                                                                                                                                                                             |
-| `memory.redacted`   | `memory.redact` scrubs a historical version, and once for each profile key with versions built from that memory, naming its newest scrubbed version                                                                                                                                                                                                                                                                         |
-| `memory.erased`     | an erasure saga completes (`erasure.request`, `collection.delete`, `code.repo.remove`, `code.repo.remove_all`)                                                                                                                                                                                                                                                                                                              |
+| Event               | Sent after                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.written`    | `memory.set` or `memory.bulk_set` writes a key that held no live row, or a proposal is accepted                                                                                                                                                                                                                                                                                                                                                                                  |
+| `memory.revised`    | a new value of a live key (for `memory.set`, also a new type, tags, expiry, confidence, `valid_at`, `valid_to`, sensitivity, files or source): `memory.set`, `memory.bulk_set`, `memory.update`, `memory.update_by_id`, `namespace.rollback`, the source of `memory.move` with `keep_redirect`, an expiry that demotes or anonymizes, a completed run's retention (`demote` or `expire`), the sensitivity sweep's new label, the peers a `conflicts.resolve` `revise` supersedes |
+| `memory.tombstoned` | `memory.delete`, `memory.delete_version`, `memory.clear` (one per row it clears), the row a `conflicts.resolve` `contract` tombstones, `memory.dedup_resolve` for the side it tombstones, `blacklist.add` and `blacklist.sweep` for each live row the sweep tombstones, `namespace.rollback` back to a tombstone or removing a key born later, the source of `memory.move` without `keep_redirect`, an expiry that tombstones                                                    |
+| `memory.restored`   | `memory.restore`, or `namespace.rollback` reviving a key that is tombstoned now                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `memory.redacted`   | `memory.redact` scrubs a historical version, and once for each profile key with versions built from that memory, naming its newest scrubbed version                                                                                                                                                                                                                                                                                                                              |
+| `memory.erased`     | an erasure saga completes (`erasure.request`, `collection.delete`, `code.repo.remove`, `code.repo.remove_all`)                                                                                                                                                                                                                                                                                                                                                                   |
 
 Ops that write through `memory.set` (procedures, profiles, learnings, decisions) send its
 events. A `memory.set` of the same value with the same type, tags, expiry, confidence,

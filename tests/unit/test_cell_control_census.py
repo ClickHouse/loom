@@ -225,11 +225,17 @@ GENERIC_SQL_EXCLUSIONS = {
         ("redeclare_statements", "ALTER TABLE", "loom.{table}"): 2
     },
     "server/core/vectors/index/state.py": {
-        ("sql", "INSERT INTO", "{t}"): 5,
+        ("sql", "INSERT INTO", "{t}"): 6,
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
     },
     # Each namespace's Postgres write stamp, only ever raised.
     "server/core/write_stamps.py": {("", "INSERT INTO", "{TABLE}"): 1},
+    # The unconfirmed markers of a clear or a direct write, and the sweep's delete.
+    "server/core/unconfirmed.py": {
+        ("", "INSERT INTO", "{TABLE}"): 1,
+        ("delete", "DELETE FROM", "{TABLE}"): 1,
+    },
+    "server/memory/store/pg_memory.py": {("_mark_sql", "INSERT INTO", "{unconfirmed.TABLE}"): 1},
     # The secret reseal over its fixed list of sealed Postgres columns.
     "server/cli/secrets.py": {("reseal_postgres", "UPDATE", "{table}"): 1},
     # Each index table, emptied when a re-embedding publishes.
@@ -258,10 +264,6 @@ GENERIC_SQL_EXCLUSIONS = {
         ("backfill_step", "UPDATE", "{set_clause}"): 1
     },
     "server/erasure/workers/retention_restamp.py": {("_submit", "UPDATE", "{set_clause}"): 1},
-    # The Postgres regression-suite tables, a fixed list (`suites.PG_TABLES`, knowledge domain).
-    "server/erasure/store/steps_ledgers.py": {
-        ("_erase_suites_locked", "DELETE FROM", "{pg_table}"): 1
-    },
     "server/knowledge/store/pg_suites.py": {
         ("_insert_sql", "INSERT INTO", "{table}"): 1,
     },
@@ -273,10 +275,38 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     "server/core/authority_copy.py": {("_forget", "DELETE FROM", "loom.{table}"): 1},
     # Worker metadata erasure binds the scope and iterates a fixed list of worker metadata
-    # tables; an erasure page deletes its memories' rows of a fixed list of memory tables.
+    # tables; the suites step, the Postgres regression-suite tables (`suites.PG_TABLES`); a
+    # learnings page deletes by key from one of the two learnings tables.
     "server/erasure/store/steps_pg.py": {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
-        ("_delete_followers", "DELETE FROM", "loom.{t}"): 1,
+        ("delete_pg_suites_by_namespace", "DELETE FROM", "{table}"): 1,
+        ("_delete_by_keys", "DELETE FROM", "{table}"): 1,
+    },
+    # An erasure page's or a decision purge's memories, in a fixed list of memory tables
+    # (`FOLLOWERS`).
+    "server/memory/domain/pg_followers.py": {
+        ("delete_followers_sql", "DELETE FROM", "loom.{t}"): 1,
+    },
+    # The privacy purges over their fixed lists of tables (`PURGED_TABLES`,
+    # `DECISION_PURGE_TABLES`), and the removal records' own table by key.
+    "server/knowledge/store/document_purge.py": {("_purge_slice", "DELETE FROM", "{table}"): 2},
+    "server/knowledge/store/document_removals.py": {
+        ("delete_finished", "DELETE FROM", "{TABLE}"): 1
+    },
+    "server/memory/store/decision_purge.py": {
+        ("delete_rows", "DELETE FROM", "{table}"): 1,
+        ("delete_graph", "DELETE FROM", "{table}"): 1,
+        ("delete_links", "DELETE FROM", "{table}"): 1,
+        ("delete_after_graph", "DELETE FROM", "{table}"): 1,
+    },
+    # The older versions of a hold released scrubbed, by literal (hold number, version).
+    "server/knowledge/store/legal_holds.py": {
+        ("delete_older_versions", "DELETE FROM", "{TABLE}"): 1
+    },
+    # A namespace erasure's source controls, changes and kept items, over the fixed list of
+    # those three tables.
+    "server/knowledge/store/source_controls.py": {
+        ("delete_namespaces", "DELETE FROM", "{table}"): 1
     },
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).
@@ -357,9 +387,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("copy_snapshot", "INSERT INTO", "{ROWS}"): 1,
         ("forget_snapshot", "DELETE FROM", "{ROWS}"): 1,
     },
-    # The turn maps of revisions no document serves: a retired version's, a failed move's copy.
+    # The turn maps of revisions no document serves: a retired version's, a failed move's
+    # copy; and a new version of a recording's map with its link set or blanked.
     "server/knowledge/store/discussion_turns.py": {
-        ("delete_revisions", "DELETE FROM", "{TABLE}"): 1
+        ("", "INSERT INTO", "{TABLE}"): 1,
+        ("delete_revisions", "DELETE FROM", "{TABLE}"): 1,
     },
     "server/knowledge/store/document_drafts.py": {("delete", "DELETE FROM", "{TABLE}"): 1},
     "server/knowledge/store/gaps.py": {
@@ -385,9 +417,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("in_database_sql", "INSERT INTO", "loom.{table}"): 1,
         ("delete_off_model", "DELETE FROM", "loom.{table}"): 1,
     },
-    # The link table, or the event refs table the same sweep and drop are given.
+    # The link table, or the event refs table the same sweep and drop are given, in each
+    # mode.
     "server/memory/store/code_links.py": {
         ("_drop_unlinkable", "DELETE FROM", "{table}"): 1,
+        ("_drop_unlinkable_pg", "DELETE FROM", "{table}"): 1,
     },
     # Any plane's RMT table whose old tombstones a sweep or purge leg pages.
     "server/core/tombstone_purge.py": {("purge_tombstones", "DELETE FROM", "{table}"): 1},

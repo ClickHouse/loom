@@ -398,9 +398,9 @@ Tree-sitter modules import lazily, so a server with the code workers off boots w
 Python search responses omit a prefixed class docstring when the skeleton already contains its text.
 
 Files without a tree fall back to whole-line windows; lanes without a grammar, Ruby, C#,
-Kotlin, Swift and PHP cut on their symbol spans (`lane_units.span_chunks`: one chunk per
-method for Ruby, C#, Kotlin, Swift and PHP, and one per C#, Kotlin, Swift or PHP type that
-holds no method). A chunk id is `uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`.
+Kotlin, Swift, PHP and Scala cut on their symbol spans (`lane_units.span_chunks`: one chunk
+per method for Ruby, C#, Kotlin, Swift, PHP and Scala, and one per C#, Kotlin, Swift, PHP or
+Scala type that holds no method). A chunk id is `uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`.
 It is content-addressed, so an unchanged chunk keeps its id and hash and the embed step
 skips it without a lookup. Identical chunks in one file get an ordinal suffix.
 
@@ -442,6 +442,15 @@ count leaves out. Constructor calls (`T x(...)`, `new T`, `make_unique<T>`) are 
 `code.callers` and `code.impact` expand a method to its base declarations through
 indexed `overrides` edges or a bounded `inherits` walk from its class. A matching
 method name or signature on an unrelated class does not establish virtual dispatch.
+A Java row spells a member after a `.` (`Type.member`, as in
+`src.main.java.com.acme.Impl::Impl.run`), so for a `.java` path the readers that split a
+method from its class, and the member fold of `code.callers` on a class, split at the
+last `.` after the `::`. The fold takes only the file's types and methods: the tables,
+columns and SQL functions that a Java file's SQL strings create are named under the same
+scope (`Analytics.events`) and are never members of a class. The walk from a JVM class
+reads the class by qualified name in both tiers and follows both tiers' `inherits` edges,
+and reads a base method under both member spellings, because Java and Kotlin classes
+extend each other's.
 Missing relationships leave the graph answer a lower bound, with the missing-dispatch
 cause disclosed when the compiler tier cannot rule it out.
 
@@ -472,16 +481,32 @@ from it: `code.tests_for` and the closest-test scoring read that table, as a bui
 release behind does, and none of them sees a contract kind
 ([rolling upgrades](rolling-upgrades.md), rule 214).
 
+A Java file's routes come from `java_routes.py`, which gives none from a file whose tree
+has a syntax error: each of its skips proves that something is absent, and a partly read
+tree cannot show an absence. Every Java file that names a route framework's package or has
+such an error takes the rule that lets the test facets ride the symbol stage, so a re-read
+that gives its routes up tombstones the routes of the earlier read.
+
 Extraction is `contract_facets(pf, path)` in `code/domain/extract/contract_facets.py`,
 regexes over the source with the import bindings read once per file:
 
 - `http_calls.py`: client calls in TypeScript and JavaScript (`fetch`, axios, a known or
   factory-made client, openapi-fetch's upper-case methods), Python (`requests`, `httpx`
-  and the sessions a file opens) and Go (`net/http`). `contracts.call_names` gives a
-  call's rows: `M /path` (1.0), each placeholder written `{}`, and up to three
-  `~M /tail` suffixes (0.6) that meet a server mounted under a prefix; or `^M /path`
-  (0.8) alone when the URL starts with a variable base. A receiver that is a client
-  only by its name and the file's imports takes 0.9 of each.
+  and the sessions a file opens), Go (`net/http`) and Java (calls on a `RestTemplate`,
+  `RestOperations`, `WebClient` or `RestClient` the file declares, a URL that is only a
+  path read as after an unknown base). `contracts.call_names` gives a call's rows:
+  `M /path` (1.0), each placeholder written `{}`, and up to three `~M /tail` suffixes (0.6)
+  that meet a server mounted under a prefix; or `^M /path` (0.8) alone when the URL starts
+  with a variable base. A receiver that is a client only by its name and the file's imports
+  takes 0.9 of each.
+- `java_clients.py`: the methods of Java declarative client interfaces (OpenFeign,
+  MicroProfile REST Client, Micronaut `@Client`), one `http_call` per method that maps one
+  verb and one path, at its annotation's line, read from the tree with
+  `java_annotations.py` rather than with regexes. A Spring HTTP interface is not read,
+  because a controller can implement one to serve its API. A file whose tree has a syntax
+  error gives none, because the base and prefix rules check that an annotation is absent,
+  which a partly read tree cannot show; `http_calls.py` reads the same file's receiver
+  calls from the text and keeps them.
 - `idl_keys.py`: protobuf, Thrift and GraphQL definitions as `idl_def`
   (`proto:<package>.<Name>`, `thrift:<namespace>.<Name>`, `graphql:<Type>` and
   `graphql:<root>.<field>`), and references to them as `idl_ref`: generated-stub
@@ -604,12 +629,13 @@ applies it. Per touched file the apply upserts what the delta emits and tombston
 file's `scip` rows it no longer emits; a deleted file is tombstoned whole. Re-applying a
 delta gives the same live set.
 
-| Producer          | Language                | Watermark        | Workers                                                | How it runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| ----------------- | ----------------------- | ---------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `scip-clang`      | C++                     | `scip_commit`    | `code_scip_full`, `code_scip_delta`, `code_scip_apply` | Changed TUs (and TUs including changed headers, capped) via `run_delta.sh`; `code_scip_full` seeds the tier and re-indexes it weekly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `scip-typescript` | TypeScript / JavaScript | `scip_commit_ts` | `code_scip_ts_delta`                                   | Indexes named projects, or the members of an umbrella root tsconfig (including explicit tsconfig file references), one process per project of their reference closures, each project once; a delta indexes only the projects that contain the window's files unless a shared config or lockfile changed, or a TypeScript file no project contains changed beside one that selects a project; a window whose only changes are TypeScript files outside every project indexes none. A project whose indexer exits with an error leaves the others: its files keep their rows, marked stale. The converter still bounds the output to the TypeScript window. |
-| `scip-go`         | Go                      | `scip_commit_go` | `code_scip_go_delta`                                   | One build per module (`run_go_monorepo_delta.sh`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `scip-python`     | Python                  | `scip_commit_py` | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`); a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Producer          | Language                | Watermark         | Workers                                                | How it runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------- | ----------------------- | ----------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scip-clang`      | C++                     | `scip_commit`     | `code_scip_full`, `code_scip_delta`, `code_scip_apply` | Changed TUs (and TUs including changed headers, capped) via `run_delta.sh`; `code_scip_full` seeds the tier and re-indexes it weekly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `scip-typescript` | TypeScript / JavaScript | `scip_commit_ts`  | `code_scip_ts_delta`                                   | Indexes named projects, or the members of an umbrella root tsconfig (including explicit tsconfig file references), one process per project of their reference closures, each project once; a delta indexes only the projects that contain the window's files unless a shared config or lockfile changed, or a TypeScript file no project contains changed beside one that selects a project; a window whose only changes are TypeScript files outside every project indexes none. A project whose indexer exits with an error leaves the others: its files keep their rows, marked stale. The converter still bounds the output to the TypeScript window. |
+| `scip-go`         | Go                      | `scip_commit_go`  | `code_scip_go_delta`                                   | One build per module (`run_go_monorepo_delta.sh`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `scip-python`     | Python                  | `scip_commit_py`  | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`); a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `scip-jvm`        | Java, Scala             | `scip_commit_jvm` | `code_scip_jvm_delta`, `code_scip_apply`               | Per-merge delta (`run_jvm_delta.sh` in job mode): one repository job builds, in the tier's own checkout, each Maven root the window touches once, with scip-java where its default reactor holds Java and plain Maven where it holds Scala alone (the SemanticDB compiler plugin writes Scala's documents); a first run indexes the tree. The worker is off by default; an upload of the same harness, run elsewhere, moves the watermark too.                                                                                                                                                                                                            |
 
 `code/domain/index/compiler_tiers.py` (`TIERS`) is the one table of watermark, label
 and workers per producer; status handlers and the dashboard read it. A delta worker
@@ -617,6 +643,46 @@ compares its watermark with `git_head`, moves the checkout (fetching from the lo
 mirror, not the network), runs the producer in a subprocess and applies the delta
 through the same path `code.scip_ingest` uses. One pass covers every merge since the
 watermark.
+
+The JVM tier's worker, `code_scip_jvm_delta`, is off by default; an operator or a CI job
+can instead run its harness with a writer token, and `code_scip_apply` applies the
+upload. A pass of the worker is one repository job: the whole harness, every Maven build
+in it, runs in the tier's checkout, which the worker first moves to the target with a
+forced checkout and `git clean -ffdxq`, each a job of its own. Because that clean removes
+everything git does not track, the worker takes only a checkout it created, one its
+marker in `.git` names, or one at a path Loom derives for the entry, and refuses any other
+tree before touching it. What a pass writes outside the checkout (the delta, the Maven
+repository, the build's `HOME`) lives in the entry's directory under
+`LOOM_CODE_SCIP_JVM_CACHE`, marked as the tier's, and is removed after the pass.
+
+The harness builds each Maven root that owns a changed source (each root that owns a
+source, on a first run) once and whole, its default reactor, each in a directory of its
+own under the pass's work directory that holds its targetroot, its index and, in the
+worker's job mode, its JVMs' temporary files. In upload and offline runs each build is a
+sandboxed job of its own, and that directory is the only path it writes beside the tree
+and the Maven repository, so no build reaches the pass's lists or another root's index;
+the index is taken out of it only as a regular file, never through a link. In the worker's
+job mode the whole pass is one repository job, and the sandbox around the pass is the
+boundary. A failed root does not stop the next one, so a pass names every failed root; it
+then publishes nothing, and the fixed line of each failed root, followed only by the
+closing line, ends the output, inside the tail the worker classifies. A root whose nearest
+`.mvn/jvm.config` (the one the mvn launcher reads, at or above the root's directory) sets
+`-Xmx` keeps the repository's heap for Maven's JVM.
+
+`scip_to_delta.py` writes `delta_version` 3 for any JVM producer (`scip-jvm`,
+`scip-java`, `jvm`), which a build that applies versions 1 and 2 only refuses instead of
+applying it as the C++ tier's. The JVM worker reads its own delta file at version 3 only;
+every other delta file that a worker or `loom code scip-full --apply-delta` reads applies
+as the reader's own tier, so it stays at versions 1 and 2. The JVM watermark's time is the
+second the fast tier reached the commit the build indexed, not the second the delta
+applied: an upload names it as `indexed_at`, and the worker reads it from the `git_head`
+row as its pass begins. A Java or Scala file row is current for the tier when the fast
+tier wrote it before that second or at that commit, so a file it rewrote while the build
+ran is stale for compiler reads. A JVM batch without `indexed_at` therefore fails before
+the apply, with no row written and no watermark moved, and the converter refuses to
+upload one. When the harness reports that no build root builds the tree (its
+`>> jvm: no build root builds this tree:` line), the entry's `jvm` record gets a note
+(kind `jvm_not_built`), not a failure, and the watermark moves.
 
 An external producer such as a CI job can upload a delta in parts with
 `code.scip_ingest`; parts are staged in `code_scip_batches` / `code_scip_parts` and
@@ -807,15 +873,15 @@ What callers see is in [freshness](../features/code-index/freshness.md).
 
 ## PR history, backports and tracker links
 
-| Table                                                  | Writer                                                      | Holds                                                                                              |
-| ------------------------------------------------------ | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `code_pr_history`, `code_pr_reviews`, `code_gh_items`  | `code_pr_history` (GitHub or Forgejo REST)                  | Merged PRs with files, review comments, issues. A rate limit or 5xx leaves the cursor unmoved.     |
-| `code_context_packs`, `code_review_briefs`             | `code_ingest` at the merge commit, or on demand             | Per-PR context pack and reviewer's brief.                                                          |
-| `code_backport_gaps`                                   | `code_backport_gaps` (nightly; needs `code_pr_history`)     | Per backport-labelled trunk PR, one row per release-branch namespace: covered, owed, not affected. |
-| `code_test_map`, `code_symbol_stats`, `code_unit_risk` | `code_graph_stats` (weekly), `loom code crossref`           | Test↔source map, symbol fan-in, per-unit risk.                                                     |
-| `code_coverage_files`                                  | `code_coverage_import` (daily), `loom code coverage-import` | Per source file, the line ranges a per-test coverage run executed.                                 |
-| `qa_link_candidates`                                   | `tracker_links` (daily)                                     | Top merged PRs per recent issue, ranked by BM25F, stack frames in the diff and closing mentions.   |
-| `qa_item_embeddings`                                   | `tracker_embed`                                             | Vectors of tracker issues and PRs in the embedding window; keys and filter facts, no text.         |
+| Table                                                  | Writer                                                                  | Holds                                                                                              |
+| ------------------------------------------------------ | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `code_pr_history`, `code_pr_reviews`, `code_gh_items`  | `code_pr_history` (GitHub or Forgejo REST, or the mirror's git history) | Merged PRs with files, review comments, issues. A rate limit or 5xx leaves the cursor unmoved.     |
+| `code_context_packs`, `code_review_briefs`             | `code_ingest` at the merge commit, or on demand                         | Per-PR context pack and reviewer's brief.                                                          |
+| `code_backport_gaps`                                   | `code_backport_gaps` (nightly; needs `code_pr_history`)                 | Per backport-labelled trunk PR, one row per release-branch namespace: covered, owed, not affected. |
+| `code_test_map`, `code_symbol_stats`, `code_unit_risk` | `code_graph_stats` (weekly), `loom code crossref`                       | Test↔source map, symbol fan-in, per-unit risk.                                                     |
+| `code_coverage_files`                                  | `code_coverage_import` (daily), `loom code coverage-import`             | Per source file, the line ranges a per-test coverage run executed.                                 |
+| `qa_link_candidates`                                   | `tracker_links` (daily)                                                 | Top merged PRs per recent issue, ranked by BM25F, stack frames in the diff and closing mentions.   |
+| `qa_item_embeddings`                                   | `tracker_embed`                                                         | Vectors of tracker issues and PRs in the embedding window; keys and filter facts, no text.         |
 
 `code.repo.set_source` links a repository to its trackers, in order; the first is the
 primary, whose numbers are the repository's issue and PR numbers. The links are the
@@ -866,6 +932,7 @@ after one on N. Other processes keep the rows they read for up to
 | `code_search_trace`, `code_search_outcome`, `code_search_memo` | MT with 180-day TTL; RMT with 60-minute TTL                                                   | Per-query traces and outcomes; a short-lived memo of served `code.search` responses.                  |
 | `code_hook_events`                                             | RMT with 180-day TTL                                                                          | One row per local read or search a code hook checked ([agent-use telemetry](agent-use-telemetry.md)). |
 | `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                          |
+| `code_repair_done`                                             | RMT, keyed by namespace, Git head, path and tombstone identity and version                    | Exact tombstones a completed repair wrote. `code.branch.diff` uses them when checking publication.    |
 
 Every column is in the generated [schema reference](../reference/schema.md). A trace or
 outcome row records who made the call: its session, client and principal
@@ -1711,8 +1778,8 @@ up reach for a changed class or module-level chunk (see Cost).
 - **These files keep the table's order.** SQL, a config file (YAML, JSON, TOML, XML,
   INI), a document (Markdown, reStructuredText, MDX, HTML), a style sheet, a Prisma
   schema, a FlatBuffers schema, an Angular component template, a file of Terraform
-  values (`.tfvars`), a file with no extension, and a language with no parser (Scala,
-  Dart, Elixir, Zig). A unit of such a file has no function of its own file to
+  values (`.tfvars`), a file with no extension, and a language with no parser (Dart,
+  Elixir, Zig, Clojure). A unit of such a file has no function of its own file to
   follow, so it stays where the table scores it, among the functions. A namespace
   whose main language has no parser is therefore ranked as for a shorter question. A
   CMake file is among them as a config file, although its functions and macros are
@@ -1794,6 +1861,36 @@ ranged `next` read. HTTP and MCP preserve that omission. Enclosing-body lookups 
 unavailable text, and verification cannot use an unread body as negative evidence.
 No source text is fetched from a network or fabricated to fill a gap.
 
+### Module facts
+
+A module document is drafted from facts the index already holds, each with the
+`path:line` that proves it (`server/code/app/draft_doc_facts.py`; the pure ranking and
+rendering are in `server/code/domain/draft_doc.py`). The scope is one file or every
+file under a path prefix. Four reads take a range of their table's
+`(org, namespace, path)` key (`src_path` for the test map): `files_in_scope` (at most
+5,000 files, plus one row to detect a cut), `scope_groups` (a tree's module groups,
+leaving out a group with no code file), `facets_in_scope` (entry points, HTTP routes,
+commands) and `test_map_in_scope` (in `test_map_for`'s order). A path the index does
+not hold is answered with the indexed names at its depth most like it, ranked from the
+distinct names under its longest parent that holds any (`live_paths_at_depth`), so a
+misspelt directory finds its sibling however many files sort ahead of it. Public
+symbols and their non-test fan-in reuse the symbol and stats reads. Call edges count at
+confidence 0.8 or above. The callers read (`edges_for_symbols` with `outside`) leaves
+out the call sites inside the scope before it keeps five a symbol, so the scope's own
+calls never crowd out a caller from outside. The callees read (`callee_site_counts`)
+counts the call sites per target in the statement, so its limit drops the least called
+targets, never the calls of the files read last. The repository root has no outside, so
+it reads neither.
+The purpose comes from the scope's `__init__.py` docstring, else the package comment
+of a Go file directly in the directory (a subpackage's describes the subpackage), else
+the first paragraph of the directory's `README.md`, the one README the index splits
+into sections. A failed callers, callees or tests read leaves that section marked
+unread and records a `code_index` degradation; the other sections still render.
+
+`verify_index_citations` is the index leg of `code.verify_citations` without its git
+and line-reference passes, public so a module document's citations resolve the same way
+as a verified answer's.
+
 ## Memory links written during a recheck
 
 A recheck pass follows a repository's links from its checked head to its indexed head
@@ -1807,6 +1904,16 @@ of the batch and moves the queue cursor on. The pending scan, which runs under t
 lease, links the parked memories at its own head. A writer that finds the lease held
 does the same. No link is stored in a state that waits for a pass, and the read side
 trusts a link only when the checked head is the indexed head.
+
+Under the Postgres memory authority the writer reads the heads Postgres holds, so a
+committed write is linked before ClickHouse holds its row, and it links a page of writes
+of every org together. It builds each repository's links first, at most
+`memory_code_links_repository_concurrency` repositories at a time, then takes their
+leases, reads their indexed heads in one sequential read and inserts the whole page in
+one statement before it releases the leases. A repository whose lease is held or whose
+head moved is parked as above. The number of statements a page makes does not grow with
+the orgs in it. The sweep's check that a memory is still linkable reads Postgres too, so
+it keeps the links of a head whose row ClickHouse does not hold yet.
 
 The indexed head and every read a pass makes of the links run under
 `sequential_reads()`, so the pass sees a head another replica indexed and a link another
@@ -1926,15 +2033,20 @@ and `--remove` deletes only an entry that carries it, since no other writer adds
 Cursor blocks a call whose hook output does not match its schema, so
 `HookClient.allow_verified` (`server/code/domain/clients.py`) gates a client's entries:
 install writes none for a client whose allow output no recorded session has confirmed.
-For Cursor a recorded Grok Build 3.34.14 session did: Cursor ran `Shell`, `Grep` and `Read`
-calls whose `preToolUse` hook printed `CURSOR_ALLOW` (`{}`), and its payloads carried a
-`Grep`'s path as `file_path`. The session did not show a refusal reaching the model or a
-call of a Loom MCP tool, so Cursor's `refusal_verified` and `tool_follow_verified` are
-false. Before it writes `hooks.json`, install runs the installed hook on an allowed
-`Shell` payload with the recorded fields, and writes the file only when the hook exits 0
-printing exactly the bundle's `CURSOR_ALLOW`. Every Cursor payload also carries the
-person's `user_email`, which the adapter never reads, so the hook neither records nor
-sends it.
+For Cursor, recorded Grok Build sessions did: in 3.34.14, Cursor ran `Shell`, `Grep` and
+`Read` calls whose `preToolUse` hook printed `CURSOR_ALLOW` (`{}`), and its payloads
+carried a `Grep`'s path as `file_path`. In 3.34.23, with the Allowlist run mode and a
+command off the allowlist, Cursor still asked the person before it ran a `Shell` call the
+hook let run with `{}`: an allow that names no permission leaves the run mode deciding.
+Neither session showed a refusal reaching the model or a call of a Loom MCP tool, so
+Cursor's `refusal_verified` and `tool_follow_verified` are false. Before it writes the
+hook's entries to `hooks.json`, install runs the installed hook on an allowed `Shell`
+payload with the recorded fields, and writes them only when the hook exits 0 printing
+exactly the bundle's `CURSOR_ALLOW`. When that step fails (no Node 18, or a failed
+self-test), a no to record-sessions still takes a stored transcript capture out of
+`hooks.json`: the entries that name the capture wrapper (`_CAPTURE`) go, the file's other
+entries stay. Every Cursor payload also carries the person's `user_email`, which the
+adapter never reads, so the hook neither records nor sends it.
 
 The repository-root packages (`.cursor-plugin/`, `plugin.json`, `gemini-extension.json`)
 carry no hooks. A root `hooks/hooks.json` would be the default hooks path of a Cursor
@@ -1952,16 +2064,18 @@ no valid output. `tests/unit/test_cursor_plugin.py` keeps a `hooks/` directory a
 - A shell command is refused only where the payload names the directory it runs in.
   Cursor runs a `Shell` command in `tool_input.cwd`, a relative one under the workspace
   root, and one with no `cwd` where the conversation's shell stands, which an earlier
-  `cd` moves: that one is only observed. Copilot CLI's `cwd` is the session's directory,
-  where a `bash` call with no `shellId` starts a new shell; a call that names a `shellId`
-  runs in that earlier shell and is only observed.
+  `cd` moves: that one is only observed. Grok Build 3.34.23 sends an empty `cwd` for a
+  `Shell` call a background subagent runs (Multitask Mode). Copilot CLI's `cwd` is the
+  session's directory, where a `bash` call with no `shellId` starts a new shell; a call
+  that names a `shellId` runs in that earlier shell and is only observed.
 - A call that lacks the field it is judged by (a path, a pattern, a command, Cursor's
   directory) is not judged, and neither is a read of a directory or of a missing path.
 - Cursor's hook reference lists `permission` as the one required `preToolUse` output and
   says output its schema rejects blocks the call. Its allow output is `{}`, which names
   no permission, where `{"permission":"allow"}` would grant one past the user's own
-  rules; in a recorded Grok Build 3.34.14 session Cursor ran `Shell`, `Grep` and `Read`
-  calls with it.
+  rules. In recorded sessions Cursor ran `Shell`, `Grep` and `Read` calls with it (Grok
+  Build 3.34.14), and still asked before a `Shell` command the Allowlist run mode does
+  not allow (Grok Build 3.34.23).
 - Copilot CLI denies a call whose hook exits non-zero, which the entry never does.
 - A call a Copilot CLI program makes (`run_program`) is judged like any other call, since
   no recorded payload shows how Copilot CLI marks one, and a refusal of one reaches the
@@ -2008,8 +2122,9 @@ reach the program, not the model. The payloads in `tests/fixtures/hook-payloads/
 and `tests/fixtures/hook-payloads/gemini/`, and Codex's Loom tool calls
 (`tests/fixtures/hook-payloads/codex/mcp-symbol.json` and `mcp-rename-plan.json`), were
 recorded from the clients' own sessions. Cursor's `Shell`, `Grep` and `Read` payloads
-(`tests/fixtures/hook-payloads/cursor/`) carry the fields a recorded session sent, with the
-tests' own values.
+(`tests/fixtures/hook-payloads/cursor/`) carry the fields recorded sessions sent, with the
+tests' own values; `shell-no-cwd.json` has the shape of a background subagent's `Shell`
+call in Grok Build 3.34.23.
 
 ### Hook events
 

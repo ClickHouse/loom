@@ -25,6 +25,7 @@ from server.knowledge.app import (
 from server.knowledge.app import sources as app
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import connected_accounts as account_store
+from server.memory.app.decision_lineage import CascadeTally, SourceTally
 from server.operations.base import Role
 from tests.unit.ch_fake import RecordingCH
 
@@ -38,6 +39,13 @@ _PREPARE = source_access.prepare
 @pytest.fixture
 def world(monkeypatch):
     events = []
+    # The decisions mined from the source's documents: a read of the memory plane's own.
+    monkeypatch.setattr(
+        app.decision_lineage, "cascade_by_source", AsyncMock(return_value=CascadeTally())
+    )
+    monkeypatch.setattr(
+        app.decision_lineage, "source_decisions", AsyncMock(return_value=SourceTally())
+    )
     plan = SimpleNamespace(marked=True, failed=False, unread=False)
     src = KnowledgeSource(
         "acme",
@@ -61,7 +69,7 @@ def world(monkeypatch):
         return src
 
     async def states(*args):
-        assert args == ("acme", "team", ["notes"])
+        assert args == ("acme", "team", {"notes": SID})
         events.append("states")
         return {}
 

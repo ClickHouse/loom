@@ -7,6 +7,7 @@ import {
   daysLeftToRestore,
   hoursSince,
   formatBytesShort,
+  momentAhead,
   relativeTime,
   restoreText,
   timeOfDay,
@@ -240,5 +241,26 @@ describe("hoursSince", () => {
     expect(hoursSince("2026-12-10T15:00:00Z", now)).toBe(1);
     expect(hoursSince("", now)).toBe(1);
     expect(hoursSince("soon", now)).toBe(1);
+  });
+});
+
+describe("momentAhead", () => {
+  const now = Date.parse("2026-12-13T13:02:00Z");
+
+  it("says the UTC clock time and the wait within a day", () => {
+    expect(momentAhead("2026-12-13T14:00:00Z", now)).toBe("at 14:00 UTC (in 58 min)");
+    expect(momentAhead("2026-12-13T14:02:00Z", now)).toBe("at 14:02 UTC (in 1 hour)");
+    expect(momentAhead("2026-12-13T16:02:00Z", now)).toBe("at 16:02 UTC (in 3 hours)");
+    expect(momentAhead("2026-12-13T15:07:00Z", now)).toBe("at 15:07 UTC (in 2 h 5 min)");
+  });
+
+  it("says the day a day ahead or more", () => {
+    expect(momentAhead("2026-12-14T14:00:00Z", now)).toBe("on Dec 14, 2026, 14:00 UTC");
+  });
+
+  it("reads a moment already past as due now, and nothing for no time", () => {
+    expect(momentAhead("2026-12-13T13:00:00Z", now)).toBe("at 13:00 UTC (in 0 min)");
+    expect(momentAhead("", now)).toBe("");
+    expect(momentAhead("not a time", now)).toBe("");
   });
 });

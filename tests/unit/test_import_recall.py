@@ -39,6 +39,7 @@ from server.cli.import_recall import (
     _recall_parse_dt,
     _recall_plan_writes,
 )
+from tests.unit.cli_commands import session_of
 
 # ---- synthetic fixture DB ------------------------------------------------
 
@@ -468,10 +469,18 @@ def test_a_write_stored_as_a_proposal_is_counted_apart_and_named(
     assert _cmd_import_recall(_Args()) == 0
     assert capsys.readouterr().out.splitlines()[-3:] == [
         "1 write is stored as a proposal and is served after an admin accepts it "
-        "(loom proposals list --namespace n):",
+        "(loom proposals list --namespace n --org o):",
         f"  {proposed[0]}",
         "✓ import complete: 7 writes ok, 1 stored as a proposal, 0 failed",
     ]
+    # An import sent to a server names it in the listing.
+    proposed.clear()
+    _Args.base_url = "http://loom.test"
+    assert _cmd_import_recall(_Args()) == 0
+    header = capsys.readouterr().out.splitlines()[-3]
+    listing = "loom proposals list --namespace n --org o --server http://loom.test"
+    assert header.endswith(f"({listing}):")
+    assert session_of(listing) == ("o", "http://loom.test", None)
 
 
 def test_cmd_import_recall_dry_run_writes_nothing(tmp_path, monkeypatch) -> None:

@@ -71,8 +71,8 @@ class RepoConfig:
     # they can and should share the bare clone (`git_dir`).
     scip_checkout_dir: str = ""
     # Which compiler-tier producer indexes this entry's checkout: "clang", "typescript",
-    # "go" or "python". One per entry, like the checkout. '' reads it from the tree's
-    # build manifests (producer_inference).
+    # "go", "python" or "jvm". One per entry, like the checkout. '' reads it from the
+    # tree's build manifests (producer_inference).
     scip_producer: str = ""
     # Further compiler tiers over the same tree, each in its own checkout
     # (`checkout_for`) so two producers never move one working tree under each other:
@@ -147,7 +147,9 @@ class RepoConfig:
     # settings.code_git_proxy_identity. Not a secret.
     git_proxy_identity: str = ""
     # `forgejo` when the entry's remote is a Forgejo host: its pull requests are then
-    # read from that host's REST API. '' = the host says (GitHub) or has no PR source.
+    # read from that host's REST API. `git` for a self-hosted server whose `#N` names a
+    # pull request: its merged PRs are read from the mirror's first-parent history.
+    # '' = the host says (`pr_source`).
     forge: str = ""
     # Who builds this entry's index: "local" (this deployment's workers clone, fetch and
     # index it) or "external" (another Loom instance ships the index, and this deployment
@@ -173,11 +175,20 @@ class RepoConfig:
 
     @property
     def pr_source(self) -> str:
-        """Where the entry's merged-PR history is read from: `github`, `forgejo`, or ''
-        for a host with no PR source."""
+        """Where the entry's merged-PR history is read from: `github`, `forgejo`, `git`
+        (the mirror's first-parent history, for an entry with `forge: git` this deployment
+        indexes itself), or '' for none."""
         if self.forge == "forgejo":
             return "forgejo"
-        return "github" if self.provider == "github" else ""
+        if self.provider == "github":
+            return "github"
+        from server.code.domain.index.remote import public_provider
+
+        # The entry says its server's `#N` names a pull request; Loom cannot tell from the
+        # remote, and every reader of the ledger takes `#N` for a PR. On gitlab.com and
+        # bitbucket.org, under any alias, `#N` is an issue whatever the entry says.
+        on_server = (public_provider(self.git_remote) or self.provider) == "git"
+        return "git" if self.forge == "git" and on_server and not externally_indexed(self) else ""
 
     @property
     def profile(self) -> str:
@@ -254,13 +265,19 @@ def sibling_checkout(base: str, producer: str) -> str:
     return f"{base.rstrip('/')}.{producer}"
 
 
+def default_checkout_dir(scalar_checkout: str, namespace: str) -> str:
+    """An operator entry's default checkout: `checkout-<namespace>` beside the scalar
+    checkout (code_scip_checkout_dir)."""
+    parent = os.path.dirname(scalar_checkout.rstrip("/")) or "."
+    return os.path.join(parent, f"checkout-{namespace}")
+
+
 def _default_checkout_dir(base: RepoConfig, ns: str) -> str:
-    """The scalar checkout for the scalar namespace; a sibling directory
-    named after the namespace for every other entry."""
+    """The scalar checkout for the scalar namespace; default_checkout_dir for every
+    other entry."""
     if ns == base.namespace:
         return base.scip_checkout_dir
-    parent = os.path.dirname(base.scip_checkout_dir.rstrip("/")) or "."
-    return os.path.join(parent, f"checkout-{ns}")
+    return default_checkout_dir(base.scip_checkout_dir, ns)
 
 
 # A configuration error is a STATE, not an event. Every code worker calls
@@ -671,10 +688,11 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                 # them. An entry that names none indexes its whole tree (the denylist
                 # governs); the scalar's prefixes belong to the scalar entry alone.
                 path_prefixes=_globs(e.get("path_prefixes")) or WHOLE_TREE,
-                # The deployment's GitHub token never goes to another forge's host
+                # The deployment's GitHub token never goes to a host the entry names as
+                # another server's (a Forgejo host, or a git server with `forge: git`)
                 github_token=str(
                     e.get("github_token")
-                    or ("" if _entry_forge(e) == "forgejo" else base.github_token)
+                    or ("" if _entry_forge(e) in ("forgejo", "git") else base.github_token)
                 ),
                 org_readable=org_readable,
                 classification=classification,

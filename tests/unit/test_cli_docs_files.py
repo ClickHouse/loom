@@ -466,6 +466,19 @@ def test_cat_of_a_replaced_address_names_its_replacer(
     assert (code, json.loads(out)["replaced_by"], err) == (2, mine, "")
 
 
+def test_cat_of_an_address_only_the_callers_draft_holds_is_no_such_document(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An agent token's own new document waits as a draft: `knowledge.get` answers the
+    draft and no document, which `cat` reads as no such document, with or without
+    `--lines` and `--json`. Fails when the answer is taken for a replaced address."""
+    held = {"found": False, "source_uri": "new.md", "your_draft": {"state": "open"}}
+    missing = "loom docs cat: new.md: no such document\n"
+    for more in ((), ("-n",), ("--json",)):
+        wired(ScriptedServer(knowledge_get=[held]))
+        assert _docs(capsys, "cat", "new.md", *more) == (2, "", missing)
+
+
 def test_cat_pages_by_the_servers_line_bound(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -697,6 +710,28 @@ def test_cat_turns_of_a_chat_links_each_message(
         0,
         "Ana · 2026-12-03 09:41 UTC · https://acme.slack.com/archives/C0123/p1701596460000100\n"
         "  Ana: shipping Friday\n",
+        "",
+    )
+
+
+def test_cat_turns_lists_the_low_confidence_words_under_each_turn(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = "Ben: we ship Rusk, eighteen.\n\nAna: fine."
+    turns = [_turn(1, 0, 28, 754_000), _turn(2, 30, 40, 760_000, speaker="Ana")]
+    spans = [
+        {"char_start": 13, "char_end": 17, "asr_confidence": 0.42, "offset_ms": 755_000},
+        {"char_start": 19, "char_end": 27, "asr_confidence": 0.31, "offset_ms": -1},
+    ]
+    page = {**_got(text), "discussion": _discussion(turns, low_confidence_spans=spans)}
+    wired(ScriptedServer(knowledge_get=[page]))
+    assert _docs(capsys, "cat", "a.md", "--turns") == (
+        0,
+        "Ben · 12:34 into the recording\n"
+        "  Ben: we ship Rusk, eighteen.\n"
+        "  low confidence: Rusk (0.42), eighteen (0.31)\n"
+        "Ana · 12:40 into the recording\n"
+        "  Ana: fine.\n",
         "",
     )
 

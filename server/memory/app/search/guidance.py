@@ -12,8 +12,15 @@ from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
+from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.code_link_reads import guidance_code_states, unlinked
+from server.memory.app.decision_trust import (
+    TrustFields,
+    apply_trust,
+    declared_trust_fields,
+    trust_fields,
+)
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.search.dispute_mark import (
     MARK_TIMEOUT_S,
@@ -151,6 +158,7 @@ def _memory_evidence(
             denied.add(i)
         elif held:
             evidence[i] = dict(row, namespace=key[1], user_id=key[3])
+            hit._memory_id = str(row.get("memory_id") or "")
             if (
                 not parked
                 and hit._row_chunk is None
@@ -231,11 +239,11 @@ async def _no_marks() -> dict[int, Mark]:
 
 
 def attach_stage(hit: _MemorySearchHit, row: dict[str, Any]) -> None:
-    """Set the hit's `said_by`, `stage` and scope (`fact_scope`, `fact_branch`, and the
-    tags they were read from, `_scope_tags`) from the head read (`row`), or, when no head
-    was read, from the tags the hit's leg read, and the head's writer (`_row_actor`).
-    Without a head the pin and the attestation are unknown, so an attested or pinned
-    assistant-only row reads undecided for that read."""
+    """Set the hit's `said_by`, `stage`, `kind_state` and scope (`fact_scope`,
+    `fact_branch`, and the tags they were read from, `_scope_tags`) from the head read
+    (`row`), or, when no head was read, from the tags the hit's leg read, and the head's
+    writer (`_row_actor`). Without a head the pin and the attestation are unknown, so an
+    attested or pinned assistant-only row reads undecided for that read."""
     if "actor" in row:
         hit._row_actor = str(row["actor"] or "")
     tags = row["tags"] if "tags" in row else hit._row_tags
@@ -243,8 +251,46 @@ def attach_stage(hit: _MemorySearchHit, row: dict[str, Any]) -> None:
         return
     hit.said_by = memory_stage.said_by_of(tags)
     hit.stage = memory_stage.row_stage(row | {"tags": tags, "memory_type": hit.memory_type})
+    hit.kind_state = kind_state(hit.memory_type, tags)
     hit._scope_tags = tuple(tags)
     hit.fact_scope, hit.fact_branch = fact_scope.wire_of(tags)
+
+
+# The trust fields a search hit serves; no quote, so no cited document is read.
+_HIT_TRUST = declared_trust_fields(_MemorySearchHit)
+
+
+def hit_trust_row(hit: _MemorySearchHit, namespace: str, index: int) -> dict[str, Any] | None:
+    """The row `trust_fields` reads for a decision hit: its identity, key, citation and its
+    head's memory id (`hit:<index>` when no head was read); None for a hit that is no
+    decision or whose identity was not read. Read as context.pack reads a hit: an
+    attribute a hit lacks is unread."""
+    if hit.memory_type != "decision" or getattr(hit, "_row_identity", None) is None:
+        return None
+    ns, agent, user_id, session_id, key = doc_key(hit, namespace)
+    return {
+        "memory_id": getattr(hit, "_memory_id", "") or f"hit:{index}",
+        "namespace": ns,
+        "agent": agent,
+        "user_id": user_id,
+        "session_id": session_id,
+        "memory_key": key,
+        "memory_type": "decision",
+        "source_resource_id": getattr(hit, "source_resource_id", ""),
+    }
+
+
+async def _hit_trust(
+    input: MemorySearchInput, hits: list[_MemorySearchHit], denied: set[int], timeout_s: float
+) -> dict[int, TrustFields]:
+    """hit index -> the trust fields of each decision hit served, under `timeout_s`."""
+    rows = {
+        i: row
+        for i, hit in enumerate(hits)
+        if i not in denied and (row := hit_trust_row(hit, input.namespace, i))
+    }
+    trust = await trust_fields(input.org, list(rows.values()), want=_HIT_TRUST, timeout_s=timeout_s)
+    return {i: trust[mid] for i, r in rows.items() if (mid := str(r["memory_id"])) in trust}
 
 
 async def attach_search_guidance(
@@ -328,6 +374,7 @@ async def attach_search_guidance(
     )
     # Never raises: an early exit leaves no failure unread.
     contradicted = asyncio.create_task(read_contradicted(input, timeout_s))
+    trusting = asyncio.create_task(_hit_trust(input, hits, denied, timeout_s))
     if usable:
         eligible = list(usable.values())
         # The event read bounds and catches itself: it never fails the others.
@@ -344,11 +391,13 @@ async def attach_search_guidance(
         # A governed definition has no head read here and may be the only hit to mark.
         marks = await marking
 
+    trust = await trusting
     kept = []
     for i, hit in enumerate(hits):
         if i in denied or (parked and _fact_row(hit) and not hit.governed and i not in authorized):
             continue
         if _fact_row(hit):
+            apply_trust(hit, trust.get(i))
             row = usable.get(i, {"status": hit.status, "source_class": hit.source_class})
             attach_stage(hit, row)
             hit.event = event_flags.get(i)

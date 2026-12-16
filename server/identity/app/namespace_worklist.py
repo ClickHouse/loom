@@ -26,6 +26,7 @@ from server.identity.api.models_worklist import (
 from server.identity.app.request_scope import request_scope
 from server.knowledge.app.drafts import open_draft_out
 from server.memory.app import worklist
+from server.memory.app.decision_trust import apply_page_trust
 from server.memory.app.search import pg_validation
 from server.memory.domain.worklist import (
     GRADED_COVERS,
@@ -77,6 +78,12 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
             upstream_key=input.upstream_key,
             count_only=input.count_only,
         )
+        items = [WorklistItem(**vars(item)) for item in found.items]
+        await worklist.apply_kind_states(input.org, input.namespace, items, request_scope())
+    # A decision's trust fields, one read for the page; the items are the namespace's.
+    await apply_page_trust(
+        input.org, [(i, {**vars(i), "namespace": input.namespace}) for i in items]
+    )
     return NamespaceWorklistOutput(
         org=input.org,
         namespace=input.namespace,
@@ -96,7 +103,7 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
             )
             for c in found.kinds
         ],
-        items=[WorklistItem(**vars(item)) for item in found.items],
+        items=items,
         entries=[_entry_out(entry) for entry in found.entries],
         not_listed=[WorklistNotListed(**vars(kind)) for kind in found.not_listed],
         unknown_kinds=found.unknown_kinds,

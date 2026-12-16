@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   addKnowledgeSource,
   checkKnowledgeSource,
+  inspectKnowledgeSource,
   removeKnowledgeSource,
   rotateKnowledgeSource,
   syncKnowledgeSourceNow,
@@ -45,6 +46,9 @@ vi.mock("../api/knowledgeSources", async (importOriginal) => {
     ...actual,
     addKnowledgeSource: vi.fn(),
     checkKnowledgeSource: vi.fn(),
+    inspectKnowledgeSource: vi.fn(async () => {
+      throw new Error("unread");
+    }),
     removeKnowledgeSource: vi.fn(),
     rotateKnowledgeSource: vi.fn(),
     syncKnowledgeSourceNow: vi.fn(),
@@ -578,6 +582,51 @@ describe("AddSourceDialog's kinds", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
+  it("sends a Zoom source's recording links, on unless turned off, and warns when they were not added", async () => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "standups" } });
+    await typeInto(/^Meetings/, "81234567890");
+    fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
+    const links = screen.getByRole("switch", { name: "Recording links" });
+    expect(links).toBeChecked();
+    expect(
+      screen.getByText(/People outside your Zoom account may be asked for the recording's passcode/),
+    ).toBeInTheDocument();
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun ? addResult(true) : { ...addResult(false), ignored_args: ["recording_links"] },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/The credential reads the meetings/);
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(1)).toMatchObject({ kind: "recording", recording_links: true, dry_run: false });
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "Added without recording links: the server that answered does not support them yet. Turn them on once every replica runs this build.",
+        "info",
+      ),
+    );
+  });
+
+  it("adds a Zoom source with its links off and warns of nothing an older server ignored", async () => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "standups" } });
+    await typeInto(/^Meetings/, "81234567890");
+    fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
+    fireEvent.click(screen.getByRole("switch", { name: "Recording links" }));
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun ? addResult(true) : { ...addResult(false), ignored_args: ["recording_links"] },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/The credential reads the meetings/);
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(1)).toMatchObject({ recording_links: false });
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("Added without recording links"), "info");
+  });
+
   it("routes Meet notes and transcripts through the shared folder form", async () => {
     renderAdd();
     fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
@@ -875,6 +924,30 @@ describe("SyncNowDialog", () => {
 });
 
 describe("RetireSourceDialog", () => {
+  it("says what retiring the documents does to the decisions mined from them", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValueOnce({
+      decisions: { unfrozen: 5, frozen: 1 },
+    } as Awaited<ReturnType<typeof inspectKnowledgeSource>>);
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="namespace"
+        onRetired={vi.fn()}
+      />,
+    );
+    const said =
+      "5 decisions mined from them will be retired; 1 a person kept stays. The documents can be restored for 89 days; restoring within 14 days also brings back their decisions.";
+    // Only once the documents go too.
+    await waitFor(() => expect(inspectKnowledgeSource).toHaveBeenCalledWith(NS, "design-docs", expect.anything()));
+    expect(screen.queryByText(said)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(await screen.findByText(said)).toBeInTheDocument();
+  });
+
   function renderRetire(enabled: boolean, onRetired: () => void, access: string) {
     render(
       <RetireSourceDialog
@@ -992,5 +1065,92 @@ describe("RetireSourceDialog", () => {
     expect(vi.mocked(toast).mock.calls[0]?.[0]).toBe(
       "Retired design-docs; its 1 document is retired once sync is on for this deployment",
     );
+  });
+});
+
+describe("RetireSourceDialog and legal holds", () => {
+  it("tells an admin the held documents stay before the documents are retired", async () => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      documents_pending: 7,
+      documents_on_hold: 3,
+    });
+    const onRetired = vi.fn();
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="namespace"
+        documentsOnHold={3}
+        onRetired={onRetired}
+      />,
+    );
+    const said = "3 documents are on legal hold; they stay until the hold is released.";
+    // Keeping the documents keeps the held ones too: nothing to say yet.
+    expect(screen.queryByText(said)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Also retire the documents/ }));
+    expect(screen.getByText(said)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toMatch(/\. 3 documents on legal hold stay\.$/);
+  });
+
+  it("tells anyone else after the retirement that documents a namespace admin preserves stay", async () => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      documents_pending: 7,
+      documents_on_hold: 3,
+    });
+    const onRetired = vi.fn();
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="namespace"
+        onRetired={onRetired}
+      />,
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: /Also retire the documents/ }));
+    // The list answers the held count to an admin alone: nothing to warn of beforehand.
+    expect(screen.queryByText(/on legal hold/)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toMatch(
+      /\. 3 documents preserved by a namespace admin stay\.$/,
+    );
+  });
+
+  it("says one held document in the singular", async () => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      documents_pending: 0,
+      documents_on_hold: 1,
+    });
+    const onRetired = vi.fn();
+    render(
+      <RetireSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        name="design-docs"
+        enabled
+        access="mirrored"
+        documentsOnHold={1}
+        onRetired={onRetired}
+      />,
+    );
+    expect(screen.getByText("1 document is on legal hold; it stays until the hold is released.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/to confirm/), { target: { value: "design-docs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retire source" }));
+    await waitFor(() => expect(onRetired).toHaveBeenCalled());
+    expect(String(vi.mocked(toast).mock.calls[0]?.[0])).toMatch(/ 1 document on legal hold stays\.$/);
   });
 });

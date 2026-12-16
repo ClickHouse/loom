@@ -29,6 +29,7 @@ from server.knowledge.domain.anchor_grammar import (
 from server.knowledge.domain.frontmatter import read_frontmatter
 from server.knowledge.domain.section_split import blank_markers
 from server.knowledge.domain.sections import DOCUMENT_KEY
+from server.memory.domain import pr_block
 
 REPO_A = "0123456789"
 REPO_B = "abcdef0123"
@@ -249,6 +250,26 @@ def test_the_markers_loom_writes_into_an_instruction_file_draw_no_warning() -> N
     typos = ["<!-- loom:learn -->", "<!-- loom:starts here -->", "<!-- loom:startx -->"]
     typo = _parse(text + "".join(f"{t}\n" for t in typos))
     assert [(w.declared, w.detail) for w in typo.warnings] == [(t, "unknown_marker") for t in typos]
+
+
+def test_decision_block_markers_are_not_unknown_markers() -> None:
+    """A document that holds a PR's Loom decisions block draws no warning for its markers,
+    and a marker that only starts like theirs still does."""
+    entry = pr_block.BlockEntry(
+        key="decision:00000000000000aa",
+        stage="decided",
+        outcome="Keep src/a.py small.",
+        scenario="Module size.",
+        reasoning="",
+        alternatives=(),
+    )
+    block = pr_block.render([entry], (), more=0, private=0, run_ids=["cc-1"]).text
+    text = f"# Guide\n\n## Change\n\n{block}\n\n{pr_block.render_empty(['cc-1']).text}\n"
+    assert _parse(text).warnings == []
+    typo = _parse(text + "<!-- loom:decisions -->\n")
+    assert [(w.declared, w.detail) for w in typo.warnings] == [
+        ("<!-- loom:decisions -->", "unknown_marker")
+    ]
 
 
 def test_a_covers_marker_with_no_entry_is_empty() -> None:

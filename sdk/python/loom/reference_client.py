@@ -26,7 +26,9 @@ Every method is fail-soft by default: a 5xx after the transport's retries, a
 429 past the wait budget, or any 4xx comes back as `CallResult(ok=False,
 code=...)` instead of an exception, so a hook inside someone else's session
 degrades to "no memory this turn" rather than a stack trace. Construct with
-`fail_soft=False` to get the SDK's typed exceptions instead.
+`fail_soft=False` to get the SDK's typed exceptions instead. Construction itself
+raises for a `base_url` or an `api_key` the transport refuses; every call after it
+is fail-soft.
 """
 
 from __future__ import annotations
@@ -40,7 +42,7 @@ from typing import Any, Literal
 
 from loom.errors import LoomError
 from loom.run import RECALL_READ_PATHS, run_header
-from loom.transport import Transport, consumer_label
+from loom.transport import Transport, consumer_label, first_key
 
 # Traffic classes `namespace.register` accepts as `traffic_class`.
 TRAFFIC_CLASSES: tuple[str, ...] = ("production", "interactive", "bench")
@@ -246,7 +248,7 @@ class ReferenceClient:
         self._labels_calls = transport is None or _takes_extra_headers(transport)
         self._transport: Any = transport or Transport(  # no timeout of its own: `_timeout_for`
             base_url or os.environ.get("LOOM_BASE_URL", "http://localhost:7777"),
-            api_key or os.environ.get("LOOM_API_KEY"),
+            first_key(api_key, os.environ.get("LOOM_API_KEY")),
             ratelimit_max_wait_s=self.max_retry_wait_s,
             consumer=self.consumer,
         )

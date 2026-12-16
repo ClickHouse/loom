@@ -9,6 +9,8 @@ d = await agent.decision.record(
 prior = await agent.decision.precedents("rollback vs hotfix on a bad image", category="deploy")
 chain = await agent.decision.chain(d["memory_key"])
 await agent.decision.outcome(d["memory_key"], "rollback took 90s; no user impact", success=True)
+await agent.decision.review(memory_id, "confirm", if_match_sha256=content_sha256)
+waiting = await agent.decision.review_queue(origin="meeting", participant_mine=True)
 """
 
 from __future__ import annotations
@@ -174,3 +176,120 @@ class DecisionClient:
         if success is not None:
             payload["success"] = success
         return await self._agent.transport.post("/v1/decision.outcome", payload)
+
+    async def review(
+        self,
+        memory_id: str,
+        action: Literal["confirm", "correct", "reject", "withdraw"],
+        *,
+        if_match_sha256: str = "",
+        outcome: str | None = None,
+        reasoning: str | None = None,
+        alternatives: Sequence[str] | None = None,
+        reason: str = "",
+        note: str = "",
+    ) -> dict[str, Any]:
+        """Confirm, correct, mark wrong or withdraw a decision. The decision `memory_id` is
+        found by its id in whichever namespace you read that holds it; the agent's
+        namespace is only where you work. Only a person confirms, corrects, marks wrong or
+        withdraws; a service account's confirm is recorded as checked by a process.
+        `confirm`, `correct` and `reject` name the `content_sha256` you read
+        (`memory.get_by_id`) in `if_match_sha256` and are refused with 409 when the text
+        changed since. Writers of the decision's namespace confirm any decision; a person
+        whose verified email is on the meeting's or Slack conversation's participant list
+        confirms with read access.
+
+        `correct` writes the `outcome`, `reasoning` or `alternatives` you give as a new
+        version under the same key and confirms it; the category and scenario stay.
+        `reject` marks the decision wrong: it leaves search and is not mined again from
+        its quote; `reason` (up to 500 characters) is kept on the record, never on the
+        memory. Marking wrong a decision another person confirmed or edited, or a pinned
+        one, needs a namespace admin. `withdraw` undoes your own confirmation, or your own
+        mark, which reopens the decision; a namespace admin's withdraw reopens a decision
+        another person marked wrong. Writers correct and mark wrong. `note`: up to 500
+        characters, kept on the record.
+
+        Returns {changed, memory_id, namespace, version, content_sha256, status,
+        confirmation, review_id, actor, check_flags_reviewed, sha256_before,
+        participant, reopened, as_admin}; `changed` is false for a repeat, which writes no
+        record, and `actor` is who the record names."""
+        if action not in ("confirm", "correct", "reject", "withdraw"):
+            raise ValueError(
+                f"action is 'confirm', 'correct', 'reject' or 'withdraw', not {action!r}"
+            )
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "memory_id": memory_id,
+            "action": action,
+        }
+        if if_match_sha256:
+            payload["if_match_sha256"] = if_match_sha256
+        fields: dict[str, Any] = {}
+        if outcome is not None:
+            fields["outcome"] = outcome
+        if reasoning is not None:
+            fields["reasoning"] = reasoning
+        if alternatives is not None:
+            fields["alternatives"] = list(alternatives)
+        if fields:
+            payload["fields"] = fields
+        if reason:
+            payload["reason"] = reason
+        if note:
+            payload["note"] = note
+        return await self._agent.transport.post("/v1/decision.review", payload)
+
+    async def review_queue(
+        self,
+        *,
+        origin: Literal["meeting", "chat"] | None = None,
+        source: str = "",
+        has_check_flags: bool | None = None,
+        needs_evidence: bool | None = None,
+        participant_mine: bool = False,
+        window_days: int = 30,
+        source_uri: str = "",
+        memory_key: str = "",
+        marked_wrong: bool = False,
+        include_quotes: bool = False,
+        limit: int = 20,
+        cursor: str = "",
+    ) -> dict[str, Any]:
+        """The meeting and Slack decisions of the agent's namespace that wait for a person,
+        newest meeting or conversation first. `origin` keeps one kind; `source` one
+        source's items; `source_uri` one meeting or conversation; `memory_key` one
+        decision. `has_check_flags` and `needs_evidence` keep the rows with (True) or
+        without (False) words to check or a request for evidence; `participant_mine` keeps
+        the items you took part in. `window_days` (0: every date) bounds the item's date.
+        `marked_wrong` lists the decisions whose mark stands instead, newest mark first,
+        filtered by `origin` or `memory_key` only. `include_quotes` serves each row's
+        other supporting quotes. Pass the answer's `next_cursor` back with the same
+        filters for the next page.
+
+        Returns {rows, total, participant_items, older_total, next_cursor, degraded};
+        each row has the decision's memory_id, content_sha256 (what `review` names),
+        outcome, item, quote, confirmation, check_flags and the review actions it offers
+        you. `total` is an upper bound: a page drops the rows its reviews settle."""
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "window_days": window_days,
+            "limit": limit,
+        }
+        if has_check_flags is not None:
+            payload["has_check_flags"] = has_check_flags
+        if needs_evidence is not None:
+            payload["needs_evidence"] = needs_evidence
+        optional: dict[str, Any] = {
+            "origin": origin,
+            "source": source,
+            "participant_mine": participant_mine,
+            "source_uri": source_uri,
+            "memory_key": memory_key,
+            "marked_wrong": marked_wrong,
+            "include_quotes": include_quotes,
+            "cursor": cursor,
+        }
+        payload.update({k: v for k, v in optional.items() if v not in (None, "", False)})
+        return await self._agent.transport.post("/v1/decision.review_queue", payload)

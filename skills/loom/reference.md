@@ -29,7 +29,7 @@ on a row.
 
 | Op | Use it to |
 |---|---|
-| `memory.set` | Store or revise one fact (`memory_key`, `value`, `tags`, `entities`, `confidence`, `valid_at`, `source_resource_id`, `ttl_seconds`). |
+| `memory.set` | Store or revise one fact (`memory_key`, `value`, `tags`, `entities`, `confidence`, `valid_at`, `source_resource_id`, `ttl_seconds`); `pinned: true` keeps it over later writes that do not pin. |
 | `memory.set_from_messages` | Hand over a transcript; the server extracts the durable facts under short keys. |
 | `memory.search`‡ | Ranked hits with scores, `abstain` and provenance. `recipe`: `fast`, `balanced`, `quality`, `verbatim`, `code`, `temporal`, `graph`. |
 | `memory.ask` | A synthesized answer with citations, or an abstain. |
@@ -37,7 +37,7 @@ on a row.
 | `memory.get`, `memory.bulk_get`‡, `memory.list` | Read by exact key, many keys, or a key `prefix` (`memory.list` matches `agent`, `user_id` and `session_id` exactly; `"*"` on a field matches every value of it). |
 | `memory.update`, `memory.update_by_id` | Revise an existing row; `if_match_sha256` refuses a stale overwrite. |
 | `memory.delete` | Retire a fact by key: yours, else the same user's row under another agent. |
-| `memory.pin`† | Save a fact and protect it: a write that does not pin never replaces it. |
+| `memory.pin`† | The same write as `memory.set` with `pinned: true`. |
 | `memory.link` | Assert an edge between two keys (`supersedes`, `supports`, `depends_on`, `caused`). |
 | `memory.move` | Rename keys and leave redirects, so old readers keep working. |
 | `memory.history`†, `memory.provenance`, `memory.lineage`† | Every version of a key; where a row came from. |

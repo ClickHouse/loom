@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.knowledge.domain.anchor_grammar import AnchorKind, AutoOffBy, Channel, WarningCode
+from server.knowledge.domain.drafts import DraftedFrom
 from server.knowledge.domain.marks import CloseHow, PartState
 
 AnchorState = Literal["fresh", "moved", "changed", "missing", "pending", "unresolved"]
@@ -132,7 +133,8 @@ class DocumentRulesOut(BaseModel):
 
 
 class DraftOut(BaseModel):
-    """A draft of a document: an agent's edit held for a person under Agent drafts."""
+    """A draft of a document: an agent's edit held for a person under Agent drafts, or a
+    document Loom drafted from code, held for a person whoever asked."""
 
     draft_id: str
     namespace: str
@@ -142,7 +144,8 @@ class DraftOut(BaseModel):
     author: str
     author_kind: Literal["person", "agent"]
     session_id: str
-    # The revision the draft builds on; 0 for a document no write numbered.
+    # The revision the draft builds on; 0 for a document no write numbered, or for a new
+    # document (`creates`).
     base_revision: int
     # Send as approved_sha256 to publish it, or as expected_draft_sha256 to build on it.
     content_sha256: str
@@ -155,8 +158,14 @@ class DraftOut(BaseModel):
     decided_by: str = ""
     decided_channel: str = ""
     decided_at: datetime | None = None
-    # The revision publishing the draft made; 0 until then.
+    # The revision publishing the draft made; 0 until then. A draft of the live text that
+    # carries links writes none: its publish records the revision it linked, its
+    # base_revision.
     published_revision: int = 0
+    # The documents the draft's write named to replace, as written; at a new address
+    # (`base_revision` 0) also those its text's frontmatter replaces. Served as its author
+    # sent them, as its text is: an entry says nothing of a document at that address.
+    replaces: list[str] = Field(default_factory=list)
     # The size of the draft's text in bytes.
     bytes: int = 0
     created_at: datetime
@@ -166,6 +175,13 @@ class DraftOut(BaseModel):
     # What publishing it does, for a person reviewing it: only with knowledge.get
     # `draft_id`, to writers of the namespace.
     review: DraftReviewOut | None = None
+    # True when publishing the draft creates its document: a draft at an address with no
+    # live document, a new page that replaces others or the first version of a document
+    # Loom drafted from code. Its review compares it with nothing ("Not published").
+    creates: bool = False
+    # "code" for a draft Loom's code drafter wrote (agent loom-code-docs) at the request of
+    # `author`, which only a person publishes. "" for any other draft.
+    drafted_from: DraftedFrom = ""
 
 
 class LastDecisionOut(BaseModel):
@@ -194,7 +210,8 @@ class PlaceOut(BaseModel):
 class ReplacedByOut(BaseModel):
     """The document that replaces this one, as you may know of it."""
 
-    # Whether you can read it; false leaves out its namespace, address and title.
+    # Whether you can read it; false leaves out its namespace, address and title, but an
+    # entry of a draft review's `replaces` names the entry as its author sent it.
     readable: bool
     namespace: str = ""
     source_uri: str = ""
@@ -314,12 +331,23 @@ class SeenSource(BaseModel):
     deleted: bool = False
 
 
+class SeenDecision(BaseModel):
+    """The version of a changed decision you read before confirming a document that
+    rests on it."""
+
+    # The decision's namespace and key, as the part names them.
+    namespace: str = Field(min_length=1, max_length=NAMESPACE_MAX_LEN)
+    key: str = Field(pattern=r"^decision:[0-9a-f]{16}$")
+    # The version you read: the part's version_now.
+    version: int = Field(ge=0)
+
+
 class PartOut(BaseModel):
-    """One anchor of a code mark, or one source of a built-from mark. `key` is opaque: it
-    matches a part across reads."""
+    """One anchor of a code mark, one source of a built-from mark, or one decision of a
+    decision mark. `key` is opaque: it matches a part across reads."""
 
     key: str
-    kind: Literal["symbol", "file", "glob", "derived_from"]
+    kind: Literal["symbol", "file", "glob", "derived_from", "decision"]
     # How the anchor was declared and the declaration as the text writes it.
     channel: Literal["frontmatter", "inline", "automatic", ""] = ""
     declared: str = ""
@@ -356,7 +384,7 @@ class MarkOut(BaseModel):
     """One stale episode of one section for one cause."""
 
     mark_id: str
-    cause: Literal["code", "source"]
+    cause: Literal["code", "source", "decision"]
     # The section's address (its heading, or the heading path joined with " > ", with [n]
     # for a repeated sibling); '' for the document level. `section_path` is the heading
     # path.
@@ -368,8 +396,8 @@ class MarkOut(BaseModel):
     # marks of a stale list (every open part moved, or a body change a repository labels).
     demotes: bool
     sorts_last: bool
-    # The repositories of a code mark's open parts (of all its parts once closed), and
-    # whether you can read the change behind every part.
+    # The repositories of a code mark's open parts (of all its parts once closed; a
+    # decision mark names none), and whether you can read the change behind every part.
     repos: list[str] = Field(default_factory=list)
     change_readable: bool
     # The commit that first marked it, the latest one and that commit's author; '' for a
@@ -435,12 +463,13 @@ class CheckStateOut(BaseModel):
 
 
 class ConfirmIn(BaseModel):
-    """One section to confirm still holds after its code changed, or one source of a page
-    built from other documents after that source changed."""
+    """One section to confirm still holds after its code changed, one source of a page
+    built from other documents after that source changed, or one decision a document
+    rests on after that decision changed."""
 
     # The section to confirm: its heading text when unique, else the heading path joined
     # with " > " (" › " accepted), "[2]" for a second duplicate; "" for the document level
-    # (always "" with seen_source or mark_id).
+    # (always "" with seen_source, seen_decision or mark_id).
     section: str = Field(max_length=1024)
     # The mark's latest commit as you read it (full sha or 7+ hex characters); the confirm
     # is refused as a conflict when the code changed again since.
@@ -449,9 +478,14 @@ class ConfirmIn(BaseModel):
     # refused as a conflict when the source changed again since.
     seen_source: SeenSource | None = None
     # A built-from page: the mark whose parts naming no source (a source no longer
-    # available) to close; send it after the seen_source entries of the same mark. An entry
-    # names one of seen_commit, seen_source and mark_id (422 forms_combined otherwise).
+    # available) to close; send it after the seen_source entries of the same mark. A
+    # document resting on decisions: the mark whose readable parts to close.
     mark_id: str = Field(default="", max_length=36)
+    # A document resting on decisions: a changed decision and its version you read; the
+    # confirm is refused 409 decision_changed when it changed again since. An entry names
+    # one of seen_commit, seen_source, seen_decision and mark_id (422 forms_combined
+    # otherwise).
+    seen_decision: SeenDecision | None = None
 
 
 class MarkRef(BaseModel):
@@ -460,7 +494,7 @@ class MarkRef(BaseModel):
     mark_id: str
     # The section's address; "" for the document level.
     section: str
-    cause: Literal["code", "source"]
+    cause: Literal["code", "source", "decision"]
     # The anchors this write settled (marks_cleared) or that stay open (marks_open), as
     # declared.
     parts: list[str] = Field(default_factory=list)
@@ -484,6 +518,8 @@ class OpenDraftOut(BaseModel):
     base_revision: int = 0
     # The draft's size in bytes minus the live revision's.
     bytes_delta: int = 0
+    # "code" for a draft Loom's code drafter wrote at `author`'s request; "" otherwise.
+    drafted_from: DraftedFrom = ""
 
 
 class DraftReviewOut(BaseModel):
@@ -495,8 +531,27 @@ class DraftReviewOut(BaseModel):
     # The open marks the draft does not address, opened or given an anchor after it was
     # written: publishing leaves them open.
     after_draft_marks: list[MarkRef] = Field(default_factory=list)
+    # The documents publishing newly marks replaced: those the draft's `replaces` and its
+    # text's frontmatter name that the document does not replace already. An unreadable
+    # one is an entry of `replaces` you cannot replace, named as the draft's `replaces`
+    # names it, which refuses your publish (422 `replaces_unknown`).
+    replaces: list[ReplacedByOut] = Field(default_factory=list)
+    # The sources publishing records the text as built from (the draft's `derived_from`),
+    # each at the revision it names, in the state its link would take now.
+    derived_from: list[DerivedFromOut] = Field(default_factory=list)
+    # The documents publishing stops marking replaced, which readers then find again
+    # while they are live: those the document replaces now that neither the draft's
+    # `replaces` nor its text's frontmatter names (a draft that sends no `replaces` keeps
+    # the field's).
+    ends_replaces: list[ReplacesOut] = Field(default_factory=list)
+    # The sources publishing stops recording the text as built from: those the document
+    # records now that the draft's `derived_from` leaves out.
+    ends_derived_from: list[DerivedFromOut] = Field(default_factory=list)
     # The other open drafts of the document publishing this one outdates.
     outdates: list[OpenDraftOut] = Field(default_factory=list)
+    # Whether publishing writes a revision: false for a draft of the live text whose
+    # links alone publishing applies, keeping the live revision.
+    writes_revision: bool = True
     # The source the document syncs from, whose next sync replaces a published edit; ""
     # when none.
     synced_from: str = ""

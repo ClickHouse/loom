@@ -77,6 +77,11 @@ vi.mock("../api", async (importOriginal) => {
     listMine: vi.fn(async () => []),
   };
 });
+// 12 memories rest on the key.
+vi.mock("../api/upstream", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/upstream")>()),
+  countDependents: vi.fn(async () => 12),
+}));
 import { getMemory, memoryHistory, pinMemory, setMemory } from "../api";
 import { toast, toastWithId } from "./Toast";
 
@@ -123,6 +128,19 @@ describe("MemoryInspector history labels", () => {
     expect(shown[0].className).toContain("whitespace-pre-wrap");
     // The rejected version is the newest: its row is the one labelled Current.
     expect(within(shown[0].parentElement as HTMLElement).getByText("Current")).toBeInTheDocument();
+  });
+
+  it("says a version a review marked wrong was marked in a review, without the review's id", async () => {
+    const reason = "marked wrong in review 0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    vi.mocked(memoryHistory).mockImplementation(async () => ({
+      rows: [row({ version: 2, status: "rejected", rejection_reason: reason }), row({ version: 1 })],
+    }));
+    useStore.setState({ identity, inspectedMemoryKey: "k" });
+    render(<MemoryInspector identity={identity} memoryKey="k" onClose={() => {}} onChanged={() => {}} />);
+    await screen.findAllByText("shared text");
+    await userEvent.click(screen.getByRole("button", { name: /History/ }));
+    const shown = await screen.findAllByTestId("history-rejection-reason");
+    expect(shown[0].textContent).toBe("Marked wrong in a review");
   });
 });
 
@@ -260,6 +278,14 @@ describe("MemoryInspector history restore", () => {
     await waitFor(() => expect(memoryHistory).toHaveBeenCalledTimes(2));
   });
 
+  it("the restore dialog says how many memories rest on the key", async () => {
+    await openVersion(/"team"/);
+    await userEvent.click(await restoreButton());
+    expect(await screen.findByRole("dialog", { name: RESTORE })).toHaveTextContent(
+      "12 memories rest on this key; restoring text other than what they stood behind flags them.",
+    );
+  });
+
   it("a restore keeps the head's tags, pin and expiry", async () => {
     const server = serve(HEAD.content_sha256 ?? "");
     await openVersion(/"team"/);
@@ -292,7 +318,9 @@ describe("MemoryInspector history restore", () => {
 
   it("a restore is refused where an edit is", async () => {
     // A read_only lock in force: the button is there, unavailable, and opens nothing.
-    await openVersion(/"team"/, { head: { ...HEAD, lock_mode: "read_only", lock_reason: "audited" } });
+    await openVersion(/"team"/, {
+      head: { ...HEAD, lock_mode: "read_only", lock_reason: "audited" },
+    });
     expect(await restoreButton()).toHaveAccessibleDescription("Locked read only: unlock it to restore a version.");
     await userEvent.click(await restoreButton());
     expect(screen.queryByRole("dialog", { name: RESTORE })).toBeNull();
@@ -440,7 +468,13 @@ const OLDEST_5 = { rows: versions(5, 5) };
 async function openList(role: MyNamespaceEntry["role"] = "writer", head: MemoryDetail = LIVE) {
   vi.mocked(getMemory).mockImplementation(async () => head);
   resetNamespaceRoleCache();
-  useStore.setState({ authed: true, whoami: person, myNamespaces: [grant(role)], identity, inspectedMemoryKey: "k" });
+  useStore.setState({
+    authed: true,
+    whoami: person,
+    myNamespaces: [grant(role)],
+    identity,
+    inspectedMemoryKey: "k",
+  });
   const view = render(<MemoryInspector identity={identity} memoryKey="k" onClose={() => {}} onChanged={() => {}} />);
   await userEvent.click(await screen.findByRole("button", { name: /History/ }));
   await waitFor(() => expect(historyRows().length).toBeGreaterThan(0));
@@ -538,7 +572,12 @@ describe("MemoryInspector history paging and rows", () => {
     const rounded = Number("1790000000000000002");
     expect(rounded).toBe(Number("1790000000000000000"));
     const pair = [
-      row({ memory_id: "m-a", version: rounded, version_text: "1790000000000000002", value: "owner is A" }),
+      row({
+        memory_id: "m-a",
+        version: rounded,
+        version_text: "1790000000000000002",
+        value: "owner is A",
+      }),
       row({
         memory_id: "m-a",
         version: rounded,
@@ -571,7 +610,12 @@ describe("MemoryInspector history paging and rows", () => {
           head,
           { ...period, valid_from: from, valid_basis: "stated", valid_to: to },
           { ...amendment, amend: true },
-          { ...redacted, value: null, redacted_at: retired, redaction_reason: "card number|human:ana" },
+          {
+            ...redacted,
+            value: null,
+            redacted_at: retired,
+            redaction_reason: "card number|human:ana",
+          },
           { ...gone, retired_at: retired },
           { ...withheld, value: null, withheld: "refused" },
           plain,
@@ -608,10 +652,24 @@ describe("MemoryInspector history paging and rows", () => {
 
   it("a delete shows no period line", async () => {
     const [head, deleted, older] = versions(3, 3);
-    const period = { valid_from: "2026-08-01T00:00:00Z", valid_basis: "stated", valid_to: "2026-08-15T00:00:00Z" };
+    const period = {
+      valid_from: "2026-08-01T00:00:00Z",
+      valid_basis: "stated",
+      valid_to: "2026-08-15T00:00:00Z",
+    };
     servePages({
       "": {
-        rows: [head, { ...deleted, ...period, amend: true, value: null, tombstoned_at: "2026-09-02T00:00:00Z" }, older],
+        rows: [
+          head,
+          {
+            ...deleted,
+            ...period,
+            amend: true,
+            value: null,
+            tombstoned_at: "2026-09-02T00:00:00Z",
+          },
+          older,
+        ],
       },
     });
     await openList();
@@ -624,7 +682,14 @@ describe("MemoryInspector history paging and rows", () => {
     // Its rows carry a redaction reason and none of the period fields, and its answer
     // carries no cursor.
     const rows = versions(20, 20).map((h, i) =>
-      i === 3 ? { ...h, value: null, redacted_at: "2026-09-02T00:00:00Z", redaction_reason: "card number|" } : h,
+      i === 3
+        ? {
+            ...h,
+            value: null,
+            redacted_at: "2026-09-02T00:00:00Z",
+            redaction_reason: "card number|",
+          }
+        : h,
     );
     servePages({ "": { rows } });
     await openList();

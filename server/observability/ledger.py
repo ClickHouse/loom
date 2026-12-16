@@ -227,6 +227,13 @@ def emit_agent_event(
     request's argument object; only its allow-listed projection reaches the
     row (event_args.project_args). Never the text.
     """
+    from server.observability.consumer import startup_recall
+
+    # The startup recall an MCP `initialize` runs is not a call the client made: a row of
+    # it would read as the caller's own pack to every reader that grades, bills or gates
+    # on the ledger. Its read receipts record what it served.
+    if startup_recall():
+        return
     from server.observability import cost_accumulator, sli
     from server.observability.event_args import (
         bounded_error,
@@ -237,12 +244,13 @@ def emit_agent_event(
     from server.operations.registry import OPERATIONS_BY_NAME, retains_no_payload
 
     # A payload-free op's row keeps only its closed outcome status; the error still sets
-    # the status class.
+    # the status class. No such op has a `memory_key` field, so one in the body is unread.
     private = retains_no_payload(op_name)
     private_status = ""
     if private:
         private_status = _private_status(result)
         raw_args = result = None
+        memory_key = ""
     acc = cost_accumulator.current()
     # A name no op has declares no `run_id`: its row takes the run bound to the request.
     op = OPERATIONS_BY_NAME.get(op_name)

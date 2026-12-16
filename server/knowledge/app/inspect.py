@@ -57,6 +57,7 @@ from server.identity.app.request_scope import request_scope
 from server.knowledge.api.models_anchors import DerivedFromOut
 from server.knowledge.api.models_inspect import (
     AnchorTotals,
+    CascadeCounts,
     ChunkModelCount,
     ChunkTotals,
     DecisionStage,
@@ -80,6 +81,7 @@ from server.knowledge.api.models_inspect import (
     KnowledgeInspectOutput,
     MemoryFindingRef,
     PostingsState,
+    RemovalEffect,
     RepoAnchorTotals,
     RepoPrecision,
     SourceJobs,
@@ -110,6 +112,7 @@ from server.knowledge.store import document_drafts, document_parses, pg_document
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import inspect as store
 from server.knowledge.store import past_time as past_store
+from server.memory.app import decision_lineage
 from server.memory.app.query import document_decision_tally
 from server.memory.app.search import pg_validation
 from server.observability import degradations
@@ -340,7 +343,9 @@ _INGEST_CHECKS: dict[str, tuple[RuleContract, str, str, list[str]]] = {
         "retrying), or running again after any outage (it keeps the last attempt's error "
         "code until the run ends). A waiting job with a cancel requested is cancelled, not "
         "counted. Search serves the source's earlier revision, or nothing for a first "
-        "ingestion, until it publishes.",
+        "ingestion, until it publishes; a published transcript's job waiting out a store "
+        "outage to write its turn map (retrying) has its document served already, and a "
+        "cancel does not stop it.",
         "Wait for the worker: it runs while document ingestion is turned on (this report "
         "says whether it is on the server that answered), and it retries a store or "
         "embedder outage up to the attempt limit." + _STATUS + " Cancel a job that is not wanted.",
@@ -1466,6 +1471,7 @@ _NAMESPACE_SECTIONS = (
     "memory_findings",
     "anchors",
     "repositories",
+    "cascade",
 )
 
 
@@ -1509,6 +1515,32 @@ async def _finding_inspect(
         if name != "findings":  # it holds the one finding
             run.skipped.append(f"{name}: not read for one finding")
     return _unread_report(run, computed_at, listed=[], findings=findings)
+
+
+async def _effects_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOutput:
+    """What removing each address `decisions_of` names would do to the decisions mined
+    from it, one entry per address in request order; every section of the namespace is
+    left unread and named in `skipped`."""
+    run = _Inspect(input)
+    computed_at = naive_utc_now()
+    uris = list(dict.fromkeys(input.decisions_of))
+    counts = await decision_lineage.removal_effects(input.org, input.namespace, uris)
+    for name in ("listed", *_NAMESPACE_SECTIONS):
+        run.skipped.append(f"{name}: not read for removal effects")
+    report = _unread_report(run, computed_at, listed=[], findings=[])
+    effects = [
+        RemovalEffect(
+            source_uri=uri, decisions_unfrozen=counts[uri][0], decisions_frozen=counts[uri][1]
+        )
+        for uri in uris
+    ]
+    return report.model_copy(update={"removal_effects": effects})
+
+
+async def _cascade(org: str, namespace: str) -> CascadeCounts:
+    """The namespace's decisions the cascade retired, deleted or kept."""
+    t = await decision_lineage.cascade_counts(org, namespace)
+    return CascadeCounts(retired=t.retired, deleted=t.deleted, kept=t.kept)
 
 
 async def _check_texts_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOutput:
@@ -1579,9 +1611,35 @@ def _check_texts_valid(input: KnowledgeInspectInput) -> None:
             )
 
 
+def _effects_valid(input: KnowledgeInspectInput) -> None:
+    """A 422 for `decisions_of` sent with another mode's field."""
+    if input.source_uri:
+        raise ValidationError(
+            "decisions_of and source_uri do not combine",
+            reason="field_combination",
+            fields=["decisions_of", "source_uri"],
+        )
+    sent = {
+        "finding": bool(input.finding),
+        "check_texts": bool(input.check_texts),
+        "sample_cursor": input.sample_cursor is not None,
+    }
+    if any(sent.values()):
+        raise ValidationError(
+            "decisions_of is answered alone: send it without finding, check_texts and "
+            "sample_cursor",
+            reason="field_combination",
+            fields=["decisions_of", *(name for name, on in sent.items() if on)],
+        )
+
+
 def _check_combination(input: KnowledgeInspectInput) -> Key | None:
     """The key `sample_cursor` resumes `finding`'s places after; a 422 for a `finding` or
-    `sample_cursor` the document check cannot answer, or for `check_texts` it cannot."""
+    `sample_cursor` the document check cannot answer, for `check_texts` it cannot, or for
+    `decisions_of` with another mode's field."""
+    if input.decisions_of:
+        _effects_valid(input)
+        return None
     if input.check_texts:
         _check_texts_valid(input)
         return None
@@ -1610,6 +1668,8 @@ def _check_combination(input: KnowledgeInspectInput) -> Key | None:
 
 async def handle_knowledge_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOutput:
     after = _check_combination(input)
+    if input.decisions_of:
+        return await _effects_inspect(input)
     if input.check_texts:
         return await _check_texts_inspect(input)
     if input.finding:
@@ -1702,6 +1762,7 @@ async def _ordinary_inspect(
         anchors, repositories = await run.living(listed, computed_at.date())
         for t in repositories:
             t.precision = run.precision.get(t.repo)
+        cascade = await run.guarded("cascade", lambda: _cascade(input.org, input.namespace), None)
         return KnowledgeInspectOutput(
             org=input.org,
             namespace=input.namespace,
@@ -1723,6 +1784,7 @@ async def _ordinary_inspect(
             memory_findings=memory_findings,
             anchors=anchors,
             repositories=repositories,
+            cascade=cascade,
             skipped=run.skipped,
         )
     finally:

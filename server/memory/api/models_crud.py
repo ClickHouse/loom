@@ -37,6 +37,13 @@ from server.memory.api.models_common import (
     without_unscoped_fields,
 )
 from server.memory.api.models_instructions import InstructionRef
+from server.memory.api.models_kinds import KindStateOptional
+from server.memory.api.models_trust import (
+    DecisionTrustOptional,
+    QuoteOut,
+    ReviewEntry,
+    without_unset_trust,
+)
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.domain import memory_stage
 from server.memory.domain.code_change import CodeState
@@ -52,6 +59,7 @@ from server.memory.domain.graph_quality import (
     fits_entity,
 )
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
+from server.memory.domain.review_state import CallerReview
 from server.memory.domain.search_text import canonicalize_verb
 from server.memory.domain.sensitivity import Sensitivity
 from server.operations.base import MCP_HIDDEN
@@ -105,6 +113,10 @@ class MemoryGetInput(_Identity):
     # served. Off by default: the exact row. A duplicate whose
     # canonical is gone, tombstoned or not live is served as itself.
     follow: bool = False
+    # True also answers the decision's review records, oldest first, with a correction's
+    # text before and after; reject reasons and notes only to writers. Unlisted on MCP:
+    # every read carries `confirmation`, and the history is for a person reading it.
+    include_reviews: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Not on the wire. An in-process read-modify-write (procedure.evolve,
     # record_run, revise) sets this so the point lookup reads with sequential
     # consistency and never sees a previous version as current.
@@ -142,7 +154,7 @@ class CodeLink(BaseModel):
     was_symbol: str = ""
 
 
-class MemoryGetOutput(ProjectedRow, PastTimeItem):
+class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindStateOptional):
     # `_projection` (a ProjectedRow) is the requested field
     # whitelist (plus `found` / `unchanged`, and `resolved_from` when set), or None =
     # every field. This row's own serializer drops two unset optionals first.
@@ -175,6 +187,7 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
             without_past_time_fields(data, "coverage")
         elif self.coverage is None:
             data.pop("coverage", None)
+        without_unset_trust(data, self)
         # Then the caller's field whitelist, when one was sent.
         return _project_fields(data, self._projection)
 
@@ -230,8 +243,8 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
     temporal_anchor: datetime | None = None
     # How precisely the source pinned `temporal_anchor`, 0..1; 0 = unscored.
     temporal_confidence: float = 0.0
-    # True when the row was saved with `memory.pin`: a write that does not pin never
-    # replaces it (409 PINNED_CONFLICT).
+    # True when the row was saved pinned (`pinned=true` or `memory.pin`): a write that
+    # does not pin never replaces it (409 PINNED_CONFLICT).
     pinned: bool = False
     # Who wrote the live version (`human:<subject>` / `process:<subject>`) and how
     # the content entered memory (asserted | extracted | observed | derived |
@@ -274,6 +287,32 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
     upstream_changes: list[UpstreamChange] = Field(default_factory=list)
     # How many more changes there are than `upstream_changes` lists.
     upstream_changes_more: int = 0
+    # The outcome quote of a mined decision with its turn, speaker, offset and link; null
+    # for a recorded decision and one mined before quotes were recorded. Left out, with
+    # `source_gone`, for a row that is no decision.
+    quote: QuoteOut | None = None
+    # True for a decision mined from a document that was removed, kept because a person
+    # stood behind it: its quotes can no longer be checked.
+    source_gone: bool = False
+    # A decision's review records, oldest first, with `include_reviews`; left out otherwise
+    # and for a row that is no decision.
+    reviews: list[ReviewEntry] | None = None
+    # The review actions you may take on a decision now (decision.review): confirm,
+    # withdraw (your own confirmation). Left out for a row that is no decision.
+    review_actions: list[str] | None = None
+    # Each review action shown closed to you -> why: writer_required, not_participant,
+    # no_participant_emails or person_required. Left out for a row that is no decision.
+    review_refusals: dict[str, str] | None = None
+    # For each action in review_refusals: the sentence to show beside it, written for you
+    # and for where the decision came from. Names your own verified email when the refusal
+    # is that you are not on the attendee list; never anyone else's.
+    review_refusal_text: dict[str, str] | None = None
+    # True when one of your verified emails is among the recorded emails of the meeting's
+    # attendees or of the people in the Slack conversation the decision was mined from.
+    caller_participant: bool | None = None
+    # Your own standing review of this decision: confirm, correct (your edit, which you
+    # confirmed) or reject (your mark); '' when none of yours stands.
+    caller_review: CallerReview | None = None
     # For a `status='superseded'` row, the memory_id of the row
     # that replaced it ('' otherwise) — the bundle turns it into a
     # `supersedes` edge on the newer row.
@@ -490,7 +529,11 @@ class MemorySetInput(_Identity):
     # interval. Read paths drop a row past its valid_to the way they drop one
     # past expires_at.
     valid_to: datetime | None = None
-    pinned: bool = False  # True when written via memory.pin (explicit-save)
+    pinned: bool = Field(
+        default=False,
+        description="Keep a standing fact ('always remember X') over later conflicting "
+        "writes; default false.",
+    )
     # Call the namespace's classify_endpoint to derive memory_type from `value`.
     # Classifier wins iff non-empty and inside tag_registry; else caller's value. Fail-open.
     classify: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
@@ -556,8 +599,8 @@ class MemorySetInput(_Identity):
 
 class MemorySetOutput(BaseModel):
     version: int  # nanosecond version assigned by the server
-    # True when the stored row is pinned: a `memory.pin`, or a restatement of a
-    # pinned row.
+    # True when the stored row is pinned: a write with `pinned=true`, or a restatement
+    # of a pinned row.
     pinned: bool = False
     memory_id: str = ""  # UUID assigned to this insert; usable with memory.get_by_id
     # SHA-256 of the just-written value; usable as if_match_sha256 on next write.
@@ -595,7 +638,8 @@ class MemorySetOutput(BaseModel):
     # holds. Empty on `clear`.
     peers: list[MemorySetPeer] = Field(default_factory=list)
     # A short machine hint naming the op to reach for: memory.update(key) on a
-    # conflict, memory.pin on a merge the store has seen before, "" otherwise.
+    # conflict, memory.set with pinned=true on a merge the store has seen before, ""
+    # otherwise.
     next: str = ""
     # True when this call wrote nothing: a `merge` (the store already held the
     # fact; its row was reinforced instead) or a dry run.
@@ -1017,7 +1061,7 @@ class MemoryListInput(_Identity):
     known_version: int | str | None = None
 
 
-class _MemoryListEntry(ProjectedRow, PastTimeItem):
+class _MemoryListEntry(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindStateOptional):
     # See MemoryGetOutput._projection; `memory_key` always rides.
     @model_serializer(mode="wrap")
     def _omit_past_time_fields_and_project(
@@ -1032,9 +1076,14 @@ class _MemoryListEntry(ProjectedRow, PastTimeItem):
         if not self.instruction_refs:
             data.pop("instruction_refs", None)
         without_unscoped_fields(data)
+        without_unset_trust(data, self)
         return _project_fields(data, self._projection)
 
     memory_key: str
+    # The row's id, as memory.get answers it: what knowledge.list `deleted_only` names in
+    # `decisions_restorable_ids`. "" where the list does not read it (a list at another
+    # time that serves no value).
+    memory_id: str = ""
     memory_type: MemoryType
     confidence: float
     version: int
@@ -1210,9 +1259,13 @@ class MemoryGetByIdInput(BaseModel):
     stated_dates_only: bool = False
     # True answers a 'high' row without its value or hash, and audits no sensitive read.
     omit_high_value: bool = False
+    # True also answers the decision's review records, oldest first, with a correction's
+    # text before and after; reject reasons and notes only to writers. Unlisted on MCP:
+    # every read carries `confirmation`, and the history is for a person reading it.
+    include_reviews: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
-class MemoryGetByIdOutput(PastTimeItem):
+class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional):
     @model_serializer(mode="wrap")
     def _omit_past_time_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
@@ -1223,7 +1276,7 @@ class MemoryGetByIdOutput(PastTimeItem):
         if not self.upstream_changes:
             data.pop("upstream_changes", None)
             data.pop("upstream_changes_more", None)
-        return data
+        return without_unset_trust(data, self)
 
     # False when no live row carries this id in the org, the caller cannot read its
     # namespace, or it can read more than one holding it (a restored namespace keeps the
@@ -1258,7 +1311,7 @@ class MemoryGetByIdOutput(PastTimeItem):
     valid_at: datetime | None = None
     # End of the fact's stated validity; None = open interval.
     valid_to: datetime | None = None
-    # True when the row was saved with `memory.pin`.
+    # True when the row was saved pinned.
     pinned: bool = False
     # SHA-256 of the live value (canonical JSON); pass back as if_match_sha256
     # on the next memory.update_by_id for a no-clobber update.
@@ -1297,6 +1350,32 @@ class MemoryGetByIdOutput(PastTimeItem):
     upstream_changes: list[UpstreamChange] = Field(default_factory=list)
     # How many more changes there are than `upstream_changes` lists.
     upstream_changes_more: int = 0
+    # The outcome quote of a mined decision with its turn, speaker, offset and link; null
+    # for a recorded decision and one mined before quotes were recorded. Left out, with
+    # `source_gone`, for a row that is no decision.
+    quote: QuoteOut | None = None
+    # True for a decision mined from a document that was removed, kept because a person
+    # stood behind it: its quotes can no longer be checked.
+    source_gone: bool = False
+    # A decision's review records, oldest first, with `include_reviews`; left out otherwise
+    # and for a row that is no decision.
+    reviews: list[ReviewEntry] | None = None
+    # The review actions you may take on a decision now (decision.review): confirm,
+    # withdraw (your own confirmation). Left out for a row that is no decision.
+    review_actions: list[str] | None = None
+    # Each review action shown closed to you -> why: writer_required, not_participant,
+    # no_participant_emails or person_required. Left out for a row that is no decision.
+    review_refusals: dict[str, str] | None = None
+    # For each action in review_refusals: the sentence to show beside it, written for you
+    # and for where the decision came from. Names your own verified email when the refusal
+    # is that you are not on the attendee list; never anyone else's.
+    review_refusal_text: dict[str, str] | None = None
+    # True when one of your verified emails is among the recorded emails of the meeting's
+    # attendees or of the people in the Slack conversation the decision was mined from.
+    caller_participant: bool | None = None
+    # Your own standing review of this decision: confirm, correct (your edit, which you
+    # confirmed) or reject (your mark); '' when none of yours stands.
+    caller_review: CallerReview | None = None
 
 
 class MemoryUpdateByIdInput(BaseModel):
@@ -1739,7 +1818,9 @@ class MemoryVerifyOutput(BaseModel):
     # The row's key; '' when not found.
     memory_key: str = ""
     namespace: str = ""
-    # The attester now on the row; '' after a revoke.
+    # The attester now on the row; '' after a revoke. For a decision, the earliest person
+    # other than its writer whose confirmation stands at this content (else the writer);
+    # `verified_at` is the newest such confirmation, or your repeat of one.
     verified_by: str = ""
     # When the attestation was made; None after a revoke.
     verified_at: datetime | None = None

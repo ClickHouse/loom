@@ -15,7 +15,7 @@ from typing import Any
 from uuid import UUID
 
 from server.core import jobs, lease_writes, leases, pg, rmt_carry
-from server.core.ch import class_timeout_s, sequential_reads, statement_timeout, write_limit_s
+from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import BackendUnavailableError
@@ -43,10 +43,10 @@ from server.erasure.store.predicates import (
     NS_IN,
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
+    PERSON_TASKS,
     RECEIPT_NS_BEFORE,
     RECEIPT_READER,
     RECEIPT_READER_UP_TO,
-    REMINDER_ACCOUNTS,
     REPORT_FILED,
     REPORT_MAINTAINED,
     REPORT_REASON_BY,
@@ -70,6 +70,7 @@ from server.knowledge.domain.schema_checks import (
 )
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.knowledge.domain.suites import PG_TABLES
+from server.memory.domain.definitions import writer_fence
 from server.observability import events_stream
 from server.observability.budget_notifications import writer_lease_name
 from server.settings import settings
@@ -164,11 +165,16 @@ async def delete_context_blobs_by_user(
 
 
 # A session brief condenses a session's work — its goal, decisions, errors
-# and file paths — so it is memory content. The current
-# revision (RMT) and the append-only history (MergeTree, filled by a view)
-# both carry the user axis; erasure deletes both outright rather than
-# tombstoning, because the history table has no tombstone to hide behind.
-_SESSION_BRIEF_TABLES = ("loom.session_briefs", "loom.session_brief_revisions")
+# and file paths — so it is memory content. The current revision (RMT), the
+# append-only history (MergeTree, filled by a view) and a person's close or
+# reopen marks (RMT) all carry the user axis; erasure deletes them outright
+# rather than tombstoning, because the history table has no tombstone to hide
+# behind.
+_SESSION_BRIEF_TABLES = (
+    "loom.session_briefs",
+    "loom.session_brief_revisions",
+    "loom.session_brief_marks",
+)
 
 
 async def _session_briefs_scoped(
@@ -926,6 +932,43 @@ async def scrub_stewardship_by_user(
     )
 
 
+async def delete_decision_reviews_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every review record of the namespace's decisions."""
+    return await delete_scoped(
+        "loom.decision_reviews", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+# The user leaves the review records that name them as the reviewer, with their reason and
+# note; the records stay, so a decision's confirmation still folds. `ALTER ... UPDATE`
+# evaluates every expression on the old row, so reason and note clear exactly where the
+# actor matched.
+DECISION_REVIEWS_SCRUB = (
+    f"UPDATE actor = if({LABEL_ACTOR}, '{ERASED}', actor), "
+    f"reason = if({LABEL_ACTOR}, '', reason), "
+    f"note = if({LABEL_ACTOR}, '', note)"
+)
+
+
+async def scrub_decision_reviews_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The review records whose reviewer is the user under any of their spellings, in
+    every namespace of the org."""
+    where = f"org = {{org:String}} AND {LABEL_ACTOR}"
+    return await erasure_mutations.count_then_mutate(
+        "loom.decision_reviews",
+        count_where=where,
+        mutation=DECISION_REVIEWS_SCRUB,
+        mutation_where=where,
+        params={"org": org, "label_actors": label_actors(spellings)},
+        final=False,
+        ch=ch,
+    )
+
+
 async def delete_schema_checks_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -1014,63 +1057,20 @@ async def delete_skills_by_namespace(
     )
 
 
-# Each ClickHouse suite table and the Postgres table that holds its rows under the
-# Postgres authority.
-_SUITE_TABLES = tuple(PG_TABLES.items())
-
-
 async def delete_knowledge_suites_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Erase the namespace's regression suites: every revision, with the cases and
-    answers its administrators wrote, every result set recorded for them and every draft
-    case filed for them, dismissed ones included. Mutations, whose rewrite costs each
-    table's size: a suite is a few rows, a result set is one row a run, and a draft is
-    one row and one more when dismissed. Under the Postgres authority, Postgres's rows
-    too, under the namespaces' suite locks (`_erase_suites_locked`)."""
-    names = sorted({namespace} if isinstance(namespace, str) else set(namespace))
-    # A name Postgres cannot store has no Postgres row.
-    storable = (
-        [] if not pg.enabled() or pg.unstorable(org) else [n for n in names if not pg.unstorable(n)]
-    )
+    """Erase the namespace's regression suites from ClickHouse: every revision, with the
+    cases and answers its administrators wrote, every result set recorded for them and every
+    draft case filed for them, dismissed ones included. Mutations, whose rewrite costs each
+    table's size: a suite is a few rows, a result set is one row a run, and a draft is one
+    row and one more when dismissed. Under the Postgres authority these are the rows a
+    ClickHouse-only deployment left; `pg_suites.delete` deletes Postgres's."""
     total = 0
-    if rest := [n for n in names if n not in storable]:
-        # With none storable, `namespace` as given: the ClickHouse authority's statements.
-        ns = rest if storable else namespace
-        for table, _ in _SUITE_TABLES:
-            total += await delete_scoped(
-                table, org=org, scope_where=NS_EQ, params={"ns": ns}, ch=ch
-            )
-    if not storable:
-        return total
-    return total + await _erase_suites_locked(org, storable, ch)
-
-
-async def _erase_suites_locked(org: str, names: list[str], ch: _CHClient | None) -> int:
-    """Under the namespaces' suite locks, the three tables' ClickHouse rows (those a
-    ClickHouse-only deployment wrote before the copy into Postgres), then their Postgres
-    rows, committed. The boot's copy reads and inserts a page under the same lock, so it
-    never brings back a row this deleted."""
-    # The saga's reserved long session: no statement timeout. The transaction sends
-    # nothing to Postgres while the three ClickHouse deletes wait for their mutations,
-    # one after another, so its idle timeout covers all three waits.
-    idle_ms = int((len(_SUITE_TABLES) * erasure_mutations.scoped_delete_bound_s() + 10) * 1000)
-    async with pg.dedicated(session_class="long") as conn, conn.transaction():
-        await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = {idle_ms}")
-        await pg.lock_suites(conn, org, names, exclusive=True)
-        total = 0
-        with statement_timeout(write_limit_s()):
-            for ch_table, _ in _SUITE_TABLES:
-                total += await delete_scoped(
-                    ch_table, org=org, scope_where=NS_EQ, params={"ns": names}, ch=ch
-                )
-        for _, pg_table in _SUITE_TABLES:
-            status = await conn.execute(
-                f"DELETE FROM {pg_table} WHERE org = $1 AND namespace = ANY($2::text[])",
-                org,
-                names,
-            )
-            total += int(status.split()[-1])
+    for ch_table in PG_TABLES:
+        total += await delete_scoped(
+            ch_table, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+        )
     return total
 
 
@@ -1150,21 +1150,25 @@ async def delete_tasks_by_namespace(
         return await _delete_many(_TASK_TABLES, org, NS_EQ, {"ns": namespace}, ch)
 
 
-async def delete_reminder_tasks_by_user(
+async def delete_person_tasks_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Every row version of every reminder task whose brief names the user under any of
-    their spellings (`REMINDER_ACCOUNTS`), in every namespace of the org: one mutation by
-    predicate, under the lease `delete_tasks_by_namespace` holds. A reminder's events
-    stay: they hold no brief."""
+    """Every row version of every task that names the user under any of their spellings
+    (`PERSON_TASKS`), in every namespace of the org: a reminder whose brief names them, a
+    question addressed to them or posted by their token. One mutation by predicate, under
+    the lease `delete_tasks_by_namespace` holds. The tasks' events stay: they hold no
+    brief and no question text."""
     async with _tasks_writer_lease(org, ch):
         return await delete_scoped(
             "loom.tasks",
             org=org,
-            scope_where=REMINDER_ACCOUNTS,
+            scope_where=PERSON_TASKS,
             # Sorted, as the label scrub's: a rerun's tag then matches its own pending
             # mutation.
-            params={"spellings": sorted(set(spellings))},
+            params={
+                "spellings": sorted(set(spellings)),
+                "label_actors": label_actors(spellings),
+            },
             ch=ch,
         )
 
@@ -1175,8 +1179,13 @@ _LEARNINGS_TABLES = ("loom.learnings_supporters", "loom.learnings_queue")
 async def delete_learnings_queue_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Promotion candidates quote the proposed value; their supporters name users."""
-    async with lease_writes.fenced(f"definition.writer/{org}", ch=ch) as uncertain:
+    """Promotion candidates quote the proposed value; their supporters name users. Under
+    the Postgres authority no build writes these tables, so no writer fence is taken:
+    the rows are what a ClickHouse-only build left, and `pg_learnings.delete` waits out
+    each namespace's private review."""
+    if pg.enabled():
+        return await _delete_many(_LEARNINGS_TABLES, org, NS_EQ, {"ns": namespace}, ch)
+    async with lease_writes.fenced(writer_fence(org), ch=ch) as uncertain:
         uncertain(True)
         count = await _delete_many(_LEARNINGS_TABLES, org, NS_EQ, {"ns": namespace}, ch)
         uncertain(False)
@@ -1275,7 +1284,12 @@ async def _delete_run_claims(
     org: str, scope_where: str, params: dict[str, Any], ch: _CHClient | None
 ) -> None:
     """agent_run_claims: the run ids and user ids of runs not yet closed. KeeperMap,
-    so a key drop rather than a part mutation (never in system.mutations)."""
+    so a key drop rather than a part mutation (never in system.mutations). Under the
+    Postgres authority, nothing: the first boot emptied the KeeperMap before its step
+    `run_claims_copied` passed, and the claims are Postgres rows
+    (`pg_run_claims.delete`)."""
+    if pg.enabled():
+        return
     ch = ch or _default_client()
     await erasure_mutations.run_keeper_delete(
         "loom.agent_run_claims",

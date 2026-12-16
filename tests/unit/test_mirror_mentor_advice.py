@@ -84,7 +84,7 @@ def test_mentor_never_inspects_or_warms_private_request_advice(world, kind, cach
             assert result == ("test-advice", "Use the ordinary advice")
             assert world.inspected == ["result"] and len(world.evaluated) == 1
             assert world.warmed == ([] if cached else [("org-a", "team-a", "reader")])
-            session = mentor._sessions.get("session-a")
+            session = mentor._sessions.get(("org-a", "team-a", "-", "session-a"))
             assert session is not None
             assert session["shown"] == {"test-advice"} and session["count"] == 1
         else:

@@ -15,12 +15,16 @@ import time
 import uuid
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Final
 
 from server.core import ch_params
 from server.core.ch import own_write_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.knowledge.domain.removals import PRIVACY_CAUSES
+from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
 from server.memory.domain.lineage import (
     DECIDABLE_STATUSES,
     ERASURE_CAUSE,
@@ -34,6 +38,7 @@ from server.memory.domain.lineage import (
     quotes_from_json,
     quotes_to_json,
 )
+from server.memory.store.sql import attested_sql
 
 TABLE: Final = "loom.decision_sources"
 # The columns a read decodes into a LineageEdge (org is the caller's).
@@ -82,6 +87,7 @@ _PREFIX: Final = (
     "org = {org:String} AND namespace = {ns:String} AND agent = 'loom-decisions'"
     " AND user_id = '-' AND session_id = '-'"
 )
+NIL_UUID: Final = "00000000-0000-0000-0000-000000000000"
 # not a setting: a read of a document's edges that answers more is a defect, not a page.
 _DOCUMENT_EDGES_MAX: Final = 100_000
 
@@ -627,16 +633,349 @@ async def kept_edges(
 
 async def edge_namespaces(
     *, refused: Collection[str], ch: _CHClient | None = None
-) -> list[tuple[str, str]]:
-    """Each (org, namespace) holding edges; read without FINAL, since a superset only
-    costs a sweep."""
+) -> list[tuple[str, str, tuple[str, ...]]]:
+    """Each (org, namespace) holding edges, with the namespaces of the documents they
+    cite, sorted; read without FINAL, since a superset only costs a sweep."""
     rows = await (ch or _default_client()).query_all(
-        """SELECT org, namespace FROM loom.decision_sources
+        """SELECT org, namespace, arraySort(groupUniqArray(doc_namespace)) AS doc_namespaces
+        FROM loom.decision_sources
         WHERE org NOT IN {refused:Array(String)}
         GROUP BY org, namespace ORDER BY org, namespace""",
         {"refused": sorted(refused)},
     )
-    return [(str(r["org"]), str(r["namespace"])) for r in rows]
+    return [
+        (str(r["org"]), str(r["namespace"]), tuple(str(d) for d in r["doc_namespaces"]))
+        for r in rows
+    ]
+
+
+async def document_fingerprints(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, tuple[int, int]]:
+    """namespace → (newest document version, document rows): what moves when a document of
+    it is deleted, moved, restored or purged. A namespace with no document is absent."""
+    if not namespaces:
+        return {}
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        """SELECT namespace, max(version) AS max_version, count() AS row_count
+        FROM loom.documents
+        WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+        GROUP BY namespace""",
+        {"org": org, "nss": sorted(set(namespaces))},
+        "nss",
+    )
+    return {str(r["namespace"]): (int(r["max_version"]), int(r["row_count"])) for r in rows}
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateEdge:
+    """One edge of a candidate key that is not deleted, with its document as ClickHouse
+    holds it (`present` 0 with no row) and whether it is an earlier incarnation's."""
+
+    doc_namespace: str
+    source_uri: str
+    state: str
+    cause: str
+    kept_by: str
+    changed_at: datetime | None
+    judged_version: int
+    present: bool
+    live: bool
+    superseded_at: datetime | None
+    doc_id: str
+    earlier: bool
+
+    @property
+    def address(self) -> tuple[str, str]:
+        return (self.doc_namespace, self.source_uri)
+
+
+@dataclass(frozen=True, slots=True)
+class Candidate:
+    """A decision key with work for the cascade; `fresh`: an own live edge whose document
+    reads gone."""
+
+    memory_key: str
+    memory_id: str
+    edges: tuple[CandidateEdge, ...]
+    fresh: bool
+
+
+# The addresses of a namespace's edges.
+_EDGE_URIS: Final = f"""SELECT source_uri FROM loom.decision_sources WHERE {_PREFIX}"""
+_EDGE_HASHES: Final = f"""SELECT lower(hex(SHA256(source_uri))) FROM loom.decision_sources
+    WHERE {_PREFIX} AND state != 'deleted'"""
+# Every arm selects only keys with work, and a key leaves once acted on, so the selected
+# set does not grow with steady state (docs/architecture/decision-lineage.md).
+_CANDIDATES: Final = f"""SELECT memory_key,
+       anyIf(memory_id, NOT earlier) AS memory_id,
+       groupArray(tuple(doc_namespace, source_uri, state, cause, kept_by, changed_at,
+                        judged_version, present, live, superseded_at, doc_id, earlier)) AS edges,
+       countIf(state = 'live' AND live = 0 AND NOT settled AND NOT earlier) > 0 AS fresh
+FROM
+(
+    SELECT e.memory_key AS memory_key, e.memory_id AS memory_id,
+           e.doc_namespace AS doc_namespace, e.source_uri AS source_uri, e.state AS state,
+           e.cause AS cause, e.kept_by AS kept_by, e.changed_at AS changed_at,
+           e.judged_version AS judged_version, d.present AS present, d.live AS live,
+           d.superseded_at AS superseded_at, d.doc_id AS doc_id,
+           m.row_live AS row_live, m.row_decidable AS row_decidable,
+           m.row_version AS row_version,
+           -- an earlier incarnation's edge: the head stands or is tombstoned under another
+           -- memory_id; with no head every edge is own (row_memory_id '')
+           (m.row_memory_id != '' AND e.memory_id != m.row_memory_id) AS earlier,
+           -- a standing row that is not served, judged at its current version (R0, R6)
+           (m.row_live = 1 AND m.row_decidable = 0 AND m.row_version <= e.judged_version)
+               AS settled,
+           -- a privacy removal of this very document; never a deferred record
+           (d.live = 0 AND (has({{privacy:Array(String)}}, e.cause)
+                            OR (notEmpty(r.removed_ids)
+                                AND (d.present = 0 OR has(r.removed_ids, d.doc_id)))))
+               AS privacy
+    FROM
+    (
+        SELECT memory_key, toString(memory_id) AS memory_id, doc_namespace, source_uri, state,
+               cause, kept_by, changed_at, judged_version
+        FROM loom.decision_sources FINAL
+        WHERE {_PREFIX} AND state IN ('live', 'refused', 'kept', 'retired')
+    ) AS e
+    LEFT JOIN
+    (
+        SELECT namespace AS doc_namespace, source_uri, toUInt8(1) AS present,
+               toUInt8(superseded_at IS NULL) AS live, superseded_at,
+               if(doc_id = toUUID('{NIL_UUID}'), '', toString(doc_id)) AS doc_id
+        FROM loom.documents FINAL
+        WHERE org = {{org:String}} AND namespace IN {{doc_nss:Array(String)}}
+          AND source_uri IN ({_EDGE_URIS})
+    ) AS d ON d.doc_namespace = e.doc_namespace AND d.source_uri = e.source_uri
+    LEFT JOIN
+    (
+        -- the head of every extractor key of the namespace, whatever its status: the
+        -- sort key's prefix reads them, where a key set would be checked against the
+        -- memory_key bloom filter granule by granule
+        SELECT memory_key, toUInt8(tombstoned_at IS NULL) AS row_live,
+               toUInt8(status IN {{decidable:Array(String)}}) AS row_decidable,
+               version AS row_version, toString(memory_id) AS row_memory_id
+        FROM loom.memory FINAL
+        WHERE {_PREFIX}
+    ) AS m ON m.memory_key = e.memory_key
+    LEFT JOIN
+    (
+        -- removed or purged privacy records of the edges' addresses, with their doc_ids
+        SELECT namespace AS doc_namespace, source_uri,
+               groupUniqArray(if(doc_id = toUUID('{NIL_UUID}'), '', toString(doc_id)))
+                   AS removed_ids
+        FROM loom.document_removals FINAL
+        WHERE org = {{org:String}} AND namespace IN {{doc_nss:Array(String)}}
+          AND address_sha256 IN ({_EDGE_HASHES})
+          AND kind = 'privacy' AND state IN ('removed', 'purged')
+        GROUP BY namespace, source_uri
+    ) AS r ON r.doc_namespace = e.doc_namespace AND r.source_uri = e.source_uri
+)
+GROUP BY memory_key
+HAVING
+       -- fresh (own edges)
+       countIf(state = 'live' AND live = 0 AND NOT settled AND NOT earlier) > 0
+       -- privacy: own refused, retired, kept edges and live edges of a standing unserved
+       -- row, and an earlier edge in any state (M); a kept edge of a served row already
+       -- carrying a privacy cause is left out (R8 wrote it)
+    OR countIf(privacy
+               AND (earlier OR state IN ('refused', 'retired', 'kept')
+                    OR (state = 'live' AND row_live = 1 AND row_decidable = 0))
+               AND NOT (state = 'kept' AND row_live = 1 AND row_decidable = 1
+                        AND has({{privacy:Array(String)}}, cause))) > 0
+       -- marked (M), own or earlier
+    OR countIf(state IN ('live', 'retired', 'refused')
+               AND has({{privacy:Array(String)}}, cause)) > 0
+       -- kept: own; an earlier one only with a privacy cause, once per row version
+    OR countIf(state = 'kept' AND row_live = 1
+               AND ((NOT earlier AND live = 1 AND NOT settled)
+                    OR (row_version > judged_version
+                        AND (NOT earlier OR has({{privacy:Array(String)}}, cause))))) > 0
+       -- retired (own edges)
+    OR countIf(state = 'retired' AND NOT earlier
+               AND ((row_live = 1 AND NOT settled)
+                    OR (row_live = 0 AND live = 1
+                        AND changed_at > now64(3) - INTERVAL 14 DAY))) > 0
+ORDER BY fresh DESC, sipHash64(memory_key, {{rotation:UInt64}})
+LIMIT {{limit:UInt32}}
+SETTINGS join_use_nulls = 0"""
+
+
+def _candidate_edge(raw: Sequence[Any]) -> CandidateEdge:
+    (dns, uri, state, cause, kept_by, changed_at, jv, present, live, gone_at, doc_id, earlier) = raw
+    return CandidateEdge(
+        doc_namespace=str(dns),
+        source_uri=str(uri),
+        state=str(state),
+        cause=str(cause),
+        kept_by=str(kept_by),
+        changed_at=changed_at,
+        judged_version=int(jv),
+        present=bool(present),
+        live=bool(live),
+        superseded_at=gone_at,
+        doc_id=str(doc_id),
+        earlier=bool(earlier),
+    )
+
+
+async def candidates(
+    org: str,
+    namespace: str,
+    doc_namespaces: Sequence[str],
+    limit: int,
+    *,
+    rotation: int,
+    ch: _CHClient | None = None,
+) -> list[Candidate]:
+    """The namespace's decision keys the cascade has work for, keys with a fresh gone
+    document first, the rest in an order `rotation` re-seeds, at most `limit`. A missing
+    document reads gone and a missing head reads as none."""
+    rows = await (ch or _default_client()).query_all(
+        _CANDIDATES,
+        {
+            "org": org,
+            "ns": namespace,
+            "doc_nss": sorted(set(doc_namespaces)),
+            "privacy": list(PRIVACY_CAUSES),
+            "decidable": list(DECIDABLE_STATUSES),
+            "rotation": rotation,
+            "limit": limit,
+        },
+    )
+    return [
+        Candidate(
+            memory_key=str(r["memory_key"]),
+            memory_id=str(r["memory_id"]),
+            edges=tuple(_candidate_edge(e) for e in r["edges"]),
+            fresh=bool(r["fresh"]),
+        )
+        for r in rows
+    ]
+
+
+_COUNTED_STATES: Final = ("retired", "deleted", "kept")
+
+
+async def cascade_counts(
+    org: str, namespace: str, *, source_name: str | None = None, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """state → edges of the namespace's decisions the cascade retired, deleted or kept;
+    with `source_name`, only those citing that source's documents of the namespace."""
+    by_source = (
+        " AND doc_namespace = {ns:String} AND source_name = {name:String}"
+        if source_name is not None
+        else ""
+    )
+    rows = await (ch or _default_client()).query_all(
+        f"""SELECT state, count() AS n FROM loom.decision_sources FINAL
+        WHERE {_PREFIX}{by_source} AND state IN {{states:Array(String)}}
+        GROUP BY state
+        LIMIT 3""",
+        {"org": org, "ns": namespace, "name": source_name, "states": list(_COUNTED_STATES)},
+    )
+    return {str(r["state"]): int(r["n"]) for r in rows}
+
+
+async def cascade_by_sources(
+    org: str, namespace: str, names: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, int]]:
+    """name → state → edges of the decisions the cascade retired, deleted or kept, citing
+    each named source's documents of the namespace: one statement for each list of names
+    one parameter carries."""
+    client = ch or _default_client()
+    out: dict[str, dict[str, int]] = {}
+    for part in ch_params.chunks(sorted(set(names))):
+        rows = await client.query_all(
+            f"""SELECT source_name, state, count() AS n FROM loom.decision_sources FINAL
+            WHERE {_PREFIX} AND doc_namespace = {{ns:String}}
+              AND source_name IN {{names:Array(String)}} AND state IN {{states:Array(String)}}
+            GROUP BY source_name, state
+            LIMIT {{limit:UInt32}}""",
+            {
+                "org": org,
+                "ns": namespace,
+                "names": part,
+                "states": list(_COUNTED_STATES),
+                "limit": len(part) * len(_COUNTED_STATES),
+            },
+        )
+        for r in rows:
+            out.setdefault(str(r["source_name"]), {})[str(r["state"])] = int(r["n"])
+    return out
+
+
+async def source_decisions(
+    org: str, namespace: str, source_name: str, *, ch: _CHClient | None = None
+) -> tuple[int, int]:
+    """(unfrozen, frozen) of the served decisions with a live own edge to the source's
+    documents of the namespace: frozen when pinned, attested or with a recorded outcome
+    (an edit by a person is not read here)."""
+    rows = await (ch or _default_client()).query_all(
+        f"""SELECT countIf(m.frozen = 0) AS unfrozen, countIf(m.frozen = 1) AS frozen
+        FROM (SELECT DISTINCT memory_key, toString(memory_id) AS memory_id
+              FROM loom.decision_sources FINAL
+              WHERE {_PREFIX} AND doc_namespace = {{ns:String}}
+                AND source_name = {{name:String}} AND state = 'live') AS e
+        INNER JOIN (SELECT memory_key, toString(memory_id) AS memory_id,
+                           toUInt8(pinned = 1 OR {attested_sql()}
+                                   OR has(tags, {{outcome:String}})) AS frozen
+                    FROM loom.memory FINAL
+                    WHERE {_PREFIX} AND tombstoned_at IS NULL
+                      AND status IN {{decidable:Array(String)}}) AS m
+        USING (memory_key, memory_id)""",
+        {
+            "org": org,
+            "ns": namespace,
+            "name": source_name,
+            "outcome": OUTCOME_KNOWN_TAG,
+            "decidable": list(DECIDABLE_STATUSES),
+        },
+    )
+    r = rows[0] if rows else {"unfrozen": 0, "frozen": 0}
+    return int(r["unfrozen"]), int(r["frozen"])
+
+
+async def orphans(org: str, *, ch: _CHClient | None = None) -> dict[str, int]:
+    """namespace → served extractor decisions with a live own edge whose every own
+    document is gone: neither retired, deleted nor kept (the cascade's M1 check; a missing
+    document reads gone). Under Postgres `loom.documents` trails the authority by its
+    delivery: read twice a pass interval apart before trusting a count."""
+    rows = await (ch or _default_client()).query_all(
+        f"""SELECT k.namespace AS namespace, count() AS orphans
+        FROM (
+            SELECT e.namespace AS namespace, e.memory_key AS memory_key,
+                   e.memory_id AS memory_id
+            FROM (
+                SELECT namespace, memory_key, toString(memory_id) AS memory_id,
+                       doc_namespace, source_uri, state
+                FROM loom.decision_sources FINAL
+                WHERE org = {{org:String}} AND agent = '{EXTRACTOR_AGENT}'
+                  AND user_id = '-' AND session_id = '-' AND state != 'deleted'
+            ) AS e
+            LEFT JOIN (
+                SELECT namespace, source_uri, toUInt8(superseded_at IS NULL) AS live
+                FROM loom.documents FINAL
+                WHERE org = {{org:String}}
+            ) AS d ON d.namespace = e.doc_namespace AND d.source_uri = e.source_uri
+            GROUP BY e.namespace, e.memory_key, e.memory_id
+            HAVING countIf(e.state = 'live') > 0 AND max(d.live) = 0
+        ) AS k
+        INNER JOIN (
+            SELECT namespace, memory_key, toString(memory_id) AS memory_id
+            FROM loom.memory FINAL
+            WHERE org = {{org:String}} AND agent = '{EXTRACTOR_AGENT}'
+              AND user_id = '-' AND session_id = '-' AND memory_type = 'decision'
+              AND tombstoned_at IS NULL AND status IN {{decidable:Array(String)}}
+        ) AS m ON m.namespace = k.namespace AND m.memory_key = k.memory_key
+              AND m.memory_id = k.memory_id
+        GROUP BY k.namespace
+        SETTINGS join_use_nulls = 0""",
+        {"org": org, "decidable": list(DECIDABLE_STATUSES)},
+    )
+    return {str(r["namespace"]): int(r["orphans"]) for r in rows}
 
 
 async def extractor_namespaces(
@@ -719,7 +1058,12 @@ async def content_authors(
 
 __all__ = [
     "TABLE",
+    "Candidate",
+    "CandidateEdge",
+    "candidates",
+    "cascade_counts",
     "content_authors",
+    "document_fingerprints",
     "drop_edges",
     "edge_key",
     "edge_namespaces",
@@ -728,8 +1072,10 @@ __all__ = [
     "extractor_namespaces",
     "kept_edges",
     "kept_ids",
+    "orphans",
     "rewrite_edges",
     "set_edge_state",
+    "source_decisions",
     "unbacked_keys",
     "write_edges",
 ]

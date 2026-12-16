@@ -18,6 +18,7 @@ from typing import Literal
 import server.memory.store as memory_repo
 from server.auth.authz import row_reach
 from server.auth.fail_closed import note_answered_unverified
+from server.core import request_work
 from server.core.ch import get_client, sequential_reads
 from server.core.errors import ValidationError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -98,7 +99,7 @@ async def _undo_tags(head: MemoryRow) -> tuple[list[str], UndoRefusal]:
     (`WHOLE_NAMESPACE`), not through memory.history, whose read scope, guards and audit are
     for the text it serves: an undo serves none."""
     # Under the Postgres authority, once ClickHouse holds the namespace's committed rows.
-    await pg_validation.admit(head.org, [head.namespace], owed=pg_memory.MEMORY_ROW, stamps=False)
+    await pg_validation.admit(head.org, [head.namespace], owed=pg_memory.MEMORY_ROW)
     with sequential_reads():  # the versions decide a write
         rows = await memory_repo.list_history(
             memory_repo.Identity(
@@ -129,12 +130,20 @@ async def _undo_tags(head: MemoryRow) -> tuple[list[str], UndoRefusal]:
     return list(before.tags), ""
 
 
+def _not_found() -> MemoryApplyEverywhereOutput:
+    """The op's answer for a memory that is not there. By id it is the answer for an id
+    no namespace holds, so the call's ledger row names no namespace the lookup noted
+    (`request_work.drop_row_namespace`)."""
+    request_work.drop_row_namespace()
+    return MemoryApplyEverywhereOutput(applied=False, reason="not_found")
+
+
 def _answer(
     out: MemoryUpdateByIdOutput, head: MemoryRow, tags: list[str]
 ) -> MemoryApplyEverywhereOutput:
     """The op's answer for the revision `out` that wrote `tags` over `head`."""
     if not out.updated:
-        return MemoryApplyEverywhereOutput(applied=False, reason="not_found")
+        return _not_found()
     before, branch_before = fact_scope.wire_of(head.tags)
     after, branch_after = fact_scope.wire_of(tags)
     return MemoryApplyEverywhereOutput(
@@ -167,7 +176,7 @@ async def handle_memory_apply_everywhere(
         )
     head = await _resolve(input)
     if head is None:
-        return MemoryApplyEverywhereOutput(applied=False, reason="not_found")
+        return _not_found()
     scope, branch = fact_scope.wire_of(head.tags)
     unchanged = MemoryApplyEverywhereOutput(
         applied=False,

@@ -258,7 +258,12 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
     body = {"org": org, "namespace": ns, "name": name, "confirm": name, "delete_documents": True}
     removed = _post(control_plane_url, "knowledge.source.remove", body)
     assert removed.status_code == 200, removed.text
-    assert removed.json() == {"name": name, "documents_pending": 0, "copies": ""}
+    assert removed.json() == {
+        "name": name,
+        "documents_pending": 0,
+        "documents_on_hold": 0,
+        "copies": "",
+    }
     rows = _query(
         ch_client,
         "SELECT kind, config_json, credential_enc, created_by, active FROM loom.knowledge_sources FINAL "
@@ -454,6 +459,22 @@ def test_the_attestation_is_refused_on_mcp(control_plane_url: str) -> None:
     assert result["isError"] is True
     assert result["structuredContent"]["code"] == "OP_NOT_ON_MCP"
     assert result["structuredContent"]["fields"] == ["members_notified"]
+
+
+def test_read_again_is_an_option_of_a_slack_source(control_plane_url: str, tenant: Any) -> None:
+    """Read again on a gdrive source is refused before any per-kind path, and its stored
+    items are unchanged."""
+    org, ns, name = tenant
+    body = {"org": org, "namespace": ns, "name": name, "read_again": ["C0123ABCD"]}
+    out = _post(control_plane_url, "knowledge.source.update", body)
+    assert out.status_code == 422, out.text
+    detail = out.json()["detail"]
+    assert detail["code"] == "BAD_CONFIG"
+    assert detail["message"] == "members_notified and read_again: options of a slack source"
+    seen = _post(
+        control_plane_url, "knowledge.source.inspect", {"org": org, "namespace": ns, "name": name}
+    )
+    assert seen.status_code == 200 and seen.json()["config"] == CONFIG
 
 
 def _document(ch: Any, repo: Any, name: str, actor: str) -> str:

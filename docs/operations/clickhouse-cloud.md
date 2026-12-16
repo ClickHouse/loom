@@ -19,7 +19,8 @@ moves memory from the ClickHouse authority to Postgres.
 - **ClickHouse Managed Postgres**: a service with **two HA standbys**, a database and a role
   that owns it, and the **direct** endpoint on port 5432
   ([Postgres, ClickHouse Managed Postgres](postgres.md#clickhouse-managed-postgres)). Grant
-  the role `pg_read_all_stats`, so Loom can see which standbys are attached:
+  the role `pg_read_all_stats`, so Loom can see which standbys are attached and time another
+  role's open transaction ([long transactions](postgres.md#long-transactions)):
 
   ```sql
   GRANT pg_read_all_stats TO loom;
@@ -89,16 +90,16 @@ the names it renders set a second time in `env`, `extraEnv`, `secrets.extra` or
 ### Connections
 
 The pods open at most what the chart counts, and with `postgres.connectionBudget` set it
-refuses values that would not fit through a rollout
-([connection budget](postgres.md#connection-budget)). The overlay sets `webWorkers` to 2,
-what the image picks for the chart's 2-CPU limit: three web pods of 2 processes at 11
-connections each and the EKS overlay's two workers pods ([on EKS](kubernetes.md#on-eks)) at
-13 open 92. A rollout adds two web pods, 44 (the new one and an old one still exiting), and
-no workers pod, since the workers StatefulSet stops each pod before it starts the
-replacement; with a hook Job and the operator reserve that is 161. The upgrade that replaces
-a workers Deployment with the StatefulSet counts every new web pod beside the old ones and
-the Deployment's 13, and needs 196 (in a render without the cluster, set
-`postgres.previousConnections: 79` for it). Set `postgres.connectionBudget` to what the
+refuses values that would not fit through a rollout ([connection
+budget](postgres.md#connection-budget)). The overlay sets `webWorkers` to 2, what the image
+picks for the chart's 2-CPU limit: three web pods of 2 processes at 12 connections each and
+the EKS overlay's two workers pods ([on EKS](kubernetes.md#on-eks)) at 13 open 98. A rollout
+adds two web pods, 48 (the new one and an old one still exiting), and no workers pod, since
+the workers StatefulSet stops each pod before it starts the replacement; with a hook Job,
+the workers election's one session and the operator reserve that is 172. The upgrade that
+replaces a workers Deployment with the StatefulSet counts every new web pod beside the old
+ones and the Deployment's 13, and needs 209 (in a render without the cluster, set
+`postgres.previousConnections: 85` for it). Set `postgres.connectionBudget` to what the
 service's `max_connections` leaves for Loom. Raising `webWorkers` needs
 `resources.limits.cpu` and memory (1 GiB per process) to match.
 
@@ -114,10 +115,11 @@ service's `max_connections` leaves for Loom. Raising `webWorkers` needs
   `GET /v1/health?include=postgres` adds a `postgres` block with `standby: synchronous`;
   the block is missing whenever `pg_ok` is false, when the check's `SELECT 1` fails for
   any reason or takes longer than 2 s.
-- A role without `pg_read_all_stats` still starts, with the boot WARNING
-  `Postgres durability: cannot see pg_stat_replication; standbys are unverified`, and
-  `standby` reads `null`. The WARNING is the reliable sign; `standby` is also `null` when
-  its read fails or takes longer than 2 s.
+- A role without `pg_read_all_stats` still starts, with two boot WARNINGs. With the first,
+  `Postgres durability: cannot see pg_stat_replication; standbys are unverified`, `standby`
+  reads `null`. With the second, `Postgres: this role lacks pg_read_all_stats, ...`,
+  `LoomSnapshotHeld` misses a long transaction of any other role. The WARNINGs are the
+  reliable sign; `standby` is also `null` when its read fails or takes longer than 2 s.
 - The document vector index uses two server settings of the ClickHouse service,
   `vector_similarity_index_cache_size` and
   `max_build_vector_similarity_index_thread_pool_size`
@@ -133,7 +135,7 @@ A cell that holds many orgs behind `loom router serve` ([cells](../architecture/
 adds `deploy/helm/loom/values-cell.yaml` over the two overlays, and
 `deploy/helm/loom/values-cell-postgres.yaml` last, as its header shows. The last one sizes
 the web pods and Postgres connections for a cell's design peak, on a Postgres with
-`max_connections` 4000 ([sizing a cell's web
+`max_connections` 4500 ([sizing a cell's web
 tier](cell-administration.md#size-a-cells-web-tier)). The cell names its bucket with
 `--set settingsFile.document_s3_bucket=...`: `values-cell.yaml` leaves it empty, so an
 install without one refuses to start. The cell's name and the router's URL are set per cell
@@ -395,8 +397,8 @@ before uninstalling: `loom sql-access revoke --user acme_sql`, run the same way.
 
 ## Restoring a service
 
-A restore of either service is followed by `loom reconcile`, run in a Job made from the
-web pod's spec while the release is stopped ([restoring one
+A restore of either service is followed by `loom migrate` and `loom reconcile`, each run
+in a Job made from the web pod's spec while the release is stopped ([restoring one
 store](backup-and-recovery.md#restoring-one-store)).
 
 ## Related

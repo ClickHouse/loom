@@ -33,6 +33,7 @@ import { fileURLToPath } from "node:url";
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
+import { withoutUserInfo } from "./code-shunt.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { readStdinText } from "./hook-stdin.mjs";
 import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
@@ -643,10 +644,13 @@ export function resolveProject(cwd, { top } = {}) {
 // and the readers can scope on it. The normalisation folds every URL shape of
 // one repository onto one string: scheme, user, `.git`, trailing slash and
 // case are dropped; ssh `host:owner/name` and https `host/owner/name` agree.
+// The remote is read without the user info of a URL (`withoutUserInfo`): the
+// string the id is a digest of, the slug and `host/owner/name` hold none.
 
-/** {id, slug, canonical} for a git remote URL, or null when it has no host/owner/name. */
+/** {id, slug, canonical} for a git remote URL read without its user info, or
+ *  null when it has no host/owner/name. */
 export function repoIdentity(remoteUrl) {
-  let u = String(remoteUrl || "").trim();
+  let u = withoutUserInfo(remoteUrl);
   if (!u) return null;
   u = u.replace(/^[a-z+]+:\/\//i, ""); // https://, ssh://, git+ssh://
   u = u.replace(/^[^@/]+@/, ""); // git@ / user@
@@ -751,12 +755,13 @@ export function pathUnder(root, p) {
 const gitSpelling = new Map();
 
 /** The checkout root for `cwd`, as realPath names it; "" outside a
- *  repository. */
-export function gitToplevel(cwd) {
+ *  repository. `timeoutMs` bounds the git read (`git`'s default when
+ *  unset). */
+export function gitToplevel(cwd, { timeoutMs } = {}) {
   // Scripts sharing a process ask about one directory: one git call for all.
   const key = String(cwd ?? "");
   if (shared && shared.tops.has(key)) return shared.tops.get(key);
-  const top = git(["rev-parse", "--show-toplevel"], cwd);
+  const top = git(["rev-parse", "--show-toplevel"], cwd, { timeoutMs });
   const real = top ? realPath(top) : "";
   if (real) gitSpelling.set(real, top);
   if (shared) shared.tops.set(key, real);
@@ -799,43 +804,48 @@ export function shuntCachePath(root, tmp = tmpdir(), asked = {}) {
  *  (`fork_of`); `origin` for an origin or override match, or when the entry names
  *  none. "" when
  *  the cache holds no indexed entry. */
-function indexedRemoteUrl(dir, tmp, root) {
+function indexedRemoteUrl(dir, tmp, root, timeoutMs) {
   if (!root) return "";
   const c = readJsonFile(shuntCachePath(root, tmp), null);
   if (!c || c.indexed !== true || !c.repo) return "";
   const via = String(c.matchedVia || "origin");
   if (via === "fork_of") return `https://github.com/${c.repo}`;
   const name = via === "upstream" ? "upstream" : via.startsWith("remote:") ? via.slice(7) : "origin";
-  return git(["config", "--get", `remote.${name}.url`], dir);
+  return git(["config", "--get", `remote.${name}.url`], dir, { timeoutMs });
 }
 
 /** The URL of the first remote in `git remote` order that has one, the order
  *  the index lookup tries the remotes other than `origin` and `upstream` in
  *  (lib/repo-scope.mjs); "" with none. */
-function firstRemoteUrl(dir) {
-  for (const name of git(["remote"], dir).split("\n").filter(Boolean)) {
-    const url = git(["config", "--get", `remote.${name}.url`], dir);
+function firstRemoteUrl(dir, timeoutMs) {
+  for (const name of git(["remote"], dir, { timeoutMs }).split("\n").filter(Boolean)) {
+    const url = git(["config", "--get", `remote.${name}.url`], dir, { timeoutMs });
     if (url) return url;
   }
   return "";
 }
 
 /** The URL the checkout's repository identity comes from ("" when not a repo
- *  / no remote); bounded. `LOOM_REPO_REMOTE` wins; then the remote the
- *  shared index resolution matched (a fork's upstream); else
- *  the `upstream` remote over `origin`, so a fork and an upstream checkout
- *  tag their memories with one `repo:<id>`; else the first remote, so a
- *  checkout that names its remotes otherwise has an identity whether or not
- *  an index match is cached. */
-export function resolveRemote(cwd, { tmp = tmpdir(), top } = {}) {
-  const override = (process.env.LOOM_REPO_REMOTE || "").trim();
-  if (override) return override;
+ *  / no remote); bounded. `LOOM_REPO_REMOTE` wins; else checkoutRemote. */
+export function resolveRemote(cwd, opts = {}) {
+  return (process.env.LOOM_REPO_REMOTE || "").trim() || checkoutRemote(cwd, opts);
+}
+
+/** The URL of the checkout's own remote that resolveRemote takes when no
+ *  `LOOM_REPO_REMOTE` is set ("" when not a repo / no remote): the remote the
+ *  shared index resolution matched (a fork's upstream); else the `upstream`
+ *  remote over `origin`, so a fork and an upstream checkout tag their
+ *  memories with one `repo:<id>`; else the first remote, so a checkout that
+ *  names its remotes otherwise has an identity whether or not an index match
+ *  is cached. `timeoutMs` bounds each git read (`git`'s default when
+ *  unset). */
+export function checkoutRemote(cwd, { tmp = tmpdir(), top, timeoutMs } = {}) {
   const dir = dirOf(cwd);
   return (
-    indexedRemoteUrl(dir, tmp, top === undefined ? gitToplevel(dir) : top) ||
-    git(["config", "--get", "remote.upstream.url"], dir) ||
-    git(["config", "--get", "remote.origin.url"], dir) ||
-    firstRemoteUrl(dir)
+    indexedRemoteUrl(dir, tmp, top === undefined ? gitToplevel(dir, { timeoutMs }) : top, timeoutMs) ||
+    git(["config", "--get", "remote.upstream.url"], dir, { timeoutMs }) ||
+    git(["config", "--get", "remote.origin.url"], dir, { timeoutMs }) ||
+    firstRemoteUrl(dir, timeoutMs)
   );
 }
 
@@ -868,6 +878,16 @@ export function resolveScope(cwd, { top } = {}) {
   if (!shared.scopes.has(key)) shared.scopes.set(key, scopeFor(cwd, top));
   const scope = shared.scopes.get(key);
   return { ...scope, tags: [...scope.tags] };
+}
+
+/** The checkout at `cwd` as the parts of one hook share it: `root()`
+ *  (gitToplevel) and `scope()` (resolveScope), each looked up once, at its
+ *  first call, so a part that needs neither runs no git. */
+export function checkoutAt(cwd) {
+  let root;
+  let scope;
+  const top = () => (root ??= gitToplevel(cwd));
+  return { root: top, scope: () => (scope ??= resolveScope(cwd, { top: top() })) };
 }
 
 // The toplevel is looked up once: project, remote and relDir all need it.
@@ -925,13 +945,25 @@ export function repoHeader(scope, client = hookClient()) {
 // Codex edits files through `apply_patch`, whose input is the patch text; the
 // shell tool's name and command are read by lib/shell-command.mjs.
 
+/** The tools that change files, past a client's prefix (normalizeToolName). */
+export const FILE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"]);
+
+/** The text of an apply_patch call: Codex sends it as `input`, some clients as `patch`. */
+export function patchText(toolInput) {
+  const ti = toolInput || {};
+  return typeof ti.input === "string" ? ti.input : typeof ti.patch === "string" ? ti.patch : "";
+}
+
 /** File paths named by an apply_patch envelope (`*** Update File: path`,
- *  `*** Add File:`, `*** Delete File:`), in order, bounded. */
-export function patchFiles(text) {
+ *  `*** Add File:`, `*** Delete File:`, and with `moves` a moved file's new
+ *  path, `*** Move to:`), in order, at most `max`. */
+export function patchFiles(text, { moves = false, max = 16 } = {}) {
   const out = [];
-  const re = /^\*\*\* (?:Update|Add|Delete) File: (.+)$/gm;
+  const re = moves
+    ? /^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+)$/gm
+    : /^\*\*\* (?:Update|Add|Delete) File: (.+)$/gm;
   let m;
-  while ((m = re.exec(String(text || ""))) !== null && out.length < 16) out.push(m[1].trim());
+  while ((m = re.exec(String(text || ""))) !== null && out.length < max) out.push(m[1].trim());
   return out;
 }
 
@@ -1074,25 +1106,43 @@ const _hookScript = new AsyncLocalStorage();
 // Set in asHookScript: the requests serve no hook call.
 const _noCall = new AsyncLocalStorage();
 const hookCall = () => (_noCall.getStore() ? NO_CALL : _hookCall);
-// The line of work of each payload, read on the first request that needs it:
-// a hook that sends nothing runs no git.
+// Each payload's checkout and line of work, by its session and directory: the
+// checkout (checkoutAt) is looked up when the hook or a request first needs
+// it, and the line on the first request, so a hook that sends nothing runs no
+// git, and a hook's requests reuse the root and scope the hook looked up.
 const _hookLines = new Map();
 const _lineHeaders = new WeakMap();
 // A host's process judges calls of many sessions and directories for as long
 // as it runs: past this many lines the memo starts again.
 export const HOOK_LINES_MAX = 256;
 
+/** The memo entry of `payload`'s session and directory: {checkout, line}. */
+function hookEntry(payload) {
+  const key = `${String(payload.session_id ?? "")}\0${dirOf(payload.cwd)}`;
+  let entry = _hookLines.get(key);
+  if (!entry) {
+    if (_hookLines.size >= HOOK_LINES_MAX) _hookLines.clear();
+    entry = { checkout: checkoutAt(dirOf(payload.cwd)), line: null };
+    _hookLines.set(key, entry);
+  }
+  return entry;
+}
+
+/** The checkout of `payload`'s directory (checkoutAt), shared by the hook's
+ *  parts and its requests' line, once per session and directory in a
+ *  process. */
+export function hookCheckout(payload) {
+  return hookEntry(payload).checkout;
+}
+
 /** The line of work of `payload`'s session and checkout (lib/line-of-work.mjs),
  *  computed once per session and directory in a process: `PreToolUse` runs on
  *  every tool call. A null line without a payload. */
 export function hookLine(payload = hookCall().payload) {
   if (!payload) return null;
-  const key = `${String(payload.session_id ?? "")}\0${dirOf(payload.cwd)}`;
-  if (!_hookLines.has(key)) {
-    if (_hookLines.size >= HOOK_LINES_MAX) _hookLines.clear();
-    _hookLines.set(key, lineOf(payload, { git, resolveScope, lineageOf }));
-  }
-  return _hookLines.get(key);
+  const entry = hookEntry(payload);
+  entry.line ??= lineOf(payload, { git, resolveScope: () => entry.checkout.scope(), lineageOf });
+  return entry.line;
 }
 
 /** The line headers a hook's requests carry: repository, branch and lineage,
@@ -1165,10 +1215,19 @@ export function httpFetch(url, { method = "GET", headers = {}, body, signal } = 
   });
 }
 
+/** The code of a failed request: a system error's, its cause's, the first of
+ *  an AggregateError's, "TIMEOUT" for an abort by the bound, else "". The
+ *  abort's DOMException has a numeric `code`, so only a string code counts. */
+function failureCode(e) {
+  for (const c of [e?.code, e?.cause?.code, e?.errors?.[0]?.code]) if (typeof c === "string" && c) return c;
+  return e?.name === "TimeoutError" || e?.name === "AbortError" ? "TIMEOUT" : "";
+}
+
 /**
- * One bounded JSON request: `{ status, body, error }`, status 0 when no
- * response arrived (refused, reset, timed out); body null when the response
- * was not JSON. The bound covers reading the body too.
+ * One bounded JSON request: `{ status, body, error, code }`, status 0 when no
+ * response arrived (refused, reset, timed out), with `error` and `code`
+ * (failureCode) saying why; body null when the response was not JSON. The
+ * bound covers reading the body too.
  */
 export async function requestJson(
   url,
@@ -1203,7 +1262,7 @@ export async function requestJson(
   } catch (e) {
     // A host whose every address refused fails with an error that has no message: its causes are in `errors`.
     const cause = e?.message || e?.errors?.map((one) => one.message).join(", ");
-    return { status: 0, body: null, error: String(cause || e) };
+    return { status: 0, body: null, error: String(cause || e), code: failureCode(e) };
   }
 }
 
@@ -1244,11 +1303,11 @@ export async function postBounded(opName, body, opts = {}) {
   return res.status >= 200 && res.status < 300 && res.body && typeof res.body === "object" ? res.body : null;
 }
 
-/** postBounded's answer with its status: 0 for no token, a timeout or a network error.
- *  `headers` are added to this one request (repoHeader). */
+/** postBounded's answer with its status: 0 for no token (code NO_TOKEN), a
+ *  timeout or a network error. `headers` are added to this one request (repoHeader). */
 export async function postBoundedResult(opName, body, { token, serverUrl, timeoutMs, headers } = {}) {
   const bearer = token || resolveToken();
-  if (!bearer) return { status: 0, body: null };
+  if (!bearer) return { status: 0, body: null, code: "NO_TOKEN" };
   const bound = Number(timeoutMs) > 0 ? Number(timeoutMs) : requestTimeoutMs();
   return requestJson(opUrl(opName, serverUrl), { body, token: bearer, timeoutMs: bound, headers });
 }

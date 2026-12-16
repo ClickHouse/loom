@@ -11,6 +11,10 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 _REPO_ID = re.compile(r"[0-9a-f]{10}")
 _SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _SCP_RE = re.compile(r"^(?P<user>[A-Za-z0-9_.-]+)@(?P<host>[A-Za-z0-9.-]+):(?P<path>[^\s]+)$")
+# The user info of a URL with a scheme: its authority up to the last `@`, after any
+# remote-helper prefixes (`<helper>::`) too. `user@host:path` has no scheme and holds an
+# SSH login name alone.
+_USER_INFO = re.compile(r"^((?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*://)[^/?#]*@", re.IGNORECASE)
 # The one host a fork lookup asks (`code.repos`), as `repo_key` spells it.
 PUBLIC_HOST = "github.com"
 _KNOWN_HOSTS = {
@@ -90,7 +94,7 @@ def parse_remote(value: str) -> RemoteSpec:
 
 
 # Hosts that serve one host's repositories under another name, and the hosts that take
-# any port for their own. Used by `repo_key` alone.
+# any port for their own. Used by `repo_key` and `public_provider`.
 _HOST_ALIASES = {
     "www.github.com": "github.com",
     "www.gitlab.com": "gitlab.com",
@@ -199,24 +203,39 @@ def forgejo_api_repo(remote: str) -> str:
     return f"{origin}/api/v1/repos/{owner}/{name}"
 
 
-def pr_web_url(repo: str, number: int, *, git_remote: str = "", forge: str = "") -> str:
-    """The web page of pull request `number`: for a Forgejo entry (`forge`), Forgejo's
-    `/pulls/N` on the host and port of its `git_remote`, the API's own; otherwise from
-    `repo` as configured, GitHub's `/pull/N` for `owner/name` and `/pulls/N` for
-    `host/owner/name`. '' without a repository or number."""
+def public_provider(remote: str) -> str:
+    """`github`, `gitlab` or `bitbucket` for a remote on one of their hosts, under any of
+    its aliases (`altssh.gitlab.com`); '' for any other host and for no URL."""
+    parts = _remote_parts((remote or "").strip())
+    return _KNOWN_HOSTS.get(_host_key(parts[0]), "") if parts else ""
+
+
+def pr_web_url(repo: str, number: int, *, git_remote: str = "", pr_source: str = "") -> str:
+    """The web page of pull request `number`, by where the entry's PR history is read
+    (`RepoConfig.pr_source`): Forgejo's `/pulls/N` on the host and port of its
+    `git_remote`, the API's own; otherwise from `repo` as configured, GitHub's `/pull/N`
+    for `owner/name`. '' for history read from git or a `host/owner/name` repository,
+    whose server's link form is not known, and without a repository or number."""
     if not number:
         return ""
-    if forge == "forgejo" and git_remote:
+    if pr_source == "forgejo" and git_remote:
         try:
             origin, owner, name = _forgejo_repo_url(git_remote)
         except ValueError:
             return ""
         return f"{origin}/{owner}/{name}/pulls/{number}"
-    if not repo:
+    if pr_source == "git" or not repo or "." in repo.split("/", 1)[0]:
         return ""
-    if "." in repo.split("/", 1)[0]:
-        return f"https://{repo}/pulls/{number}"
     return f"https://github.com/{repo}/pull/{number}"
+
+
+def without_user_info(remote: str) -> str:
+    """A checkout's git remote, stripped, without the user info of a URL with a scheme,
+    which can be a credential; nothing else of the value changes. The plugins
+    (`withoutUserInfo` in lib/code-shunt.mjs) read a remote by the same rule, and the
+    Python SDK (`without_user_info` in loom/_checkout.py) reads a remote and a repository
+    reference a person typed by it."""
+    return _USER_INFO.sub(r"\1", remote.strip())
 
 
 def remote_parts(remote: str) -> list[str]:
@@ -229,7 +248,7 @@ def remote_parts(remote: str) -> list[str]:
     return [p for p in u.split("/") if p]
 
 
-def _host_owner_name(remote: str) -> str:
+def host_owner_name(remote: str) -> str:
     """`host/owner/name` of a remote (`remote_parts`; the plugins' `repoIdentity`); ''
     when it has no owner/name."""
     parts = remote_parts(remote)
@@ -239,7 +258,7 @@ def _host_owner_name(remote: str) -> str:
 def repo_tag(remote: str) -> str:
     """The `repo:<id>` tag the coding plugins stamp on session memories for this remote:
     10 hex of sha256 over its `host/owner/name`. '' when the remote has no owner/name."""
-    path = _host_owner_name(remote)
+    path = host_owner_name(remote)
     return "repo:" + hashlib.sha256(path.encode()).hexdigest()[:10] if path else ""
 
 

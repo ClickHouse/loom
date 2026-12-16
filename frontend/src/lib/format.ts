@@ -117,7 +117,18 @@ export function utcDay(day: string): string {
   if (!d) return day;
   return d.getUTCFullYear() === new Date().getUTCFullYear()
     ? fmt("utc-month-day", { month: "short", day: "numeric", timeZone: "UTC" }).format(d)
-    : fmt("utc-month-day-year", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).format(d);
+    : utcMonthDayYear(d);
+}
+
+/** A time's UTC calendar day with its year: "Dec 3, 2026"; "" for no time or one that
+ *  does not parse. */
+export function utcDate(time: string | null | undefined): string {
+  const d = parseChTime(time);
+  return d ? utcMonthDayYear(d) : "";
+}
+
+function utcMonthDayYear(d: Date): string {
+  return fmt("utc-month-day-year", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).format(d);
 }
 
 /** The absolute time behind a `listTime`, in UTC: "Sep 20, 2026, 14:32 UTC". */
@@ -134,6 +145,21 @@ export function listTimeTitle(time: string | null | undefined): string {
     timeZone: "UTC",
   });
   return `${f.format(d)} UTC`;
+}
+
+/** A moment to come, in UTC: "at 14:00 UTC (in 58 min)" within a day, else
+ *  "on Dec 14, 2026, 14:00 UTC"; "" for no time or one that does not parse. A moment
+ *  already past reads as within a day, "(in 0 min)". */
+export function momentAhead(time: string | null | undefined, now = Date.now()): string {
+  const d = parseChTime(time);
+  if (!d) return "";
+  const ahead = d.getTime() - now;
+  if (ahead >= 86_400_000) return `on ${listTimeTitle(time)}`;
+  const clock = fmt("utc-clock", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "UTC" });
+  const minutes = Math.max(0, Math.round(ahead / 60_000));
+  const [h, m] = [Math.floor(minutes / 60), minutes % 60];
+  const span = h === 0 ? `${m} min` : m === 0 ? `${h} ${h === 1 ? "hour" : "hours"}` : `${h} h ${m} min`;
+  return `at ${clock.format(d)} UTC (in ${span})`;
 }
 
 export function formatValue(v: unknown): string {

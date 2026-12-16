@@ -1,5 +1,5 @@
-"""Edges between documents: the sources a page was built from (`derived_from`) and the
-documents it replaces (`replaces`).
+"""Edges from a document: the sources a page was built from (`derived_from`), the
+documents it replaces (`replaces`) and the decisions it rests on (`rests_on`).
 
 An edge names a target address; a `derived_from` edge also the revision the declaring
 document used. The rules here decide what an edge is now (`observe`), what a write that
@@ -17,14 +17,14 @@ import hashlib
 import posixpath
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Final, Literal, Protocol
 
 from server.code.domain.index import repo_documents
 from server.core.naming import validate_namespace_name
 from server.knowledge.domain import marks
 from server.memory.domain.use_guidance import SourceState
 
-Kind = Literal["derived_from", "replaces"]
+Kind = Literal["derived_from", "replaces", "rests_on"]
 EdgeState = Literal["live", "revised", "deleted", "gone"]
 DeclaredBy = Literal["field", "frontmatter"]
 LinkKey = Literal["replaces", "supersedes"]  # the frontmatter keys that declare replaces
@@ -33,6 +33,9 @@ LinkWarningCode = Literal["replaces_unknown", "bad_syntax", "limit_exceeded"]
 DERIVED_FROM_MAX = 50  # not a setting: sources one write may name
 REPLACES_MAX = 10  # not a setting: documents one field or one frontmatter may replace
 UNVERIFIED = "unverified"  # a replaces_unknown detail: no request could check the writer
+# not a setting: a rests_on edge is checked this long before its read, so a change between
+# the read and the insert is after its checked_at
+READ_SLACK_S: Final = 5
 KNOWLEDGE_PREFIX = "knowledge:"
 SOURCE_CAUSE: marks.Cause = "source"
 # the open source parts whose source is gone or deleted read as missing; revised or back
@@ -46,6 +49,24 @@ def target_key(org: str, namespace: str, source_uri: str) -> int:
     edge."""
     digest = hashlib.sha256(f"{org}\0{namespace}\0{source_uri}".encode()).digest()
     return int.from_bytes(digest[:8], "big") or 1
+
+
+class DecisionOwner(Protocol):
+    """What the writer of a rests_on edge reads of its decision."""
+
+    @property
+    def team_live(self) -> bool: ...
+    @property
+    def last_user_id(self) -> str: ...
+
+
+def edge_user(state: DecisionOwner) -> str:
+    """The `target_user_id` of a rests_on edge, which a user erasure deletes the edge by:
+    '-' while a team row is live at the key, else the user of its newest live row (with
+    none live, of its newest row; '' when it holds none). One rule for every writer, so a
+    user-scoped re-record beside a live team row never hands that user's erasure another
+    writer's link."""
+    return "-" if state.team_live else state.last_user_id
 
 
 @dataclass(frozen=True)
@@ -250,9 +271,17 @@ def _target_fields(s: SentSource, *, sha: str, state: EdgeState) -> dict[str, ob
     }
 
 
+def new_state(head: TargetHead, revision: int) -> EdgeState:
+    """The state a new link to `revision` of the document `head` heads takes: live when
+    that revision holds the live text, else deleted or revised."""
+    if head.holds_live_text(revision):
+        return "live"
+    return "deleted" if head.deleted else "revised"
+
+
 def _new_edge(s: SentSource, edge_id: str) -> LinkDiff:
     """A link the stored edges do not hold: live when the named revision holds the live
-    text, else revised (or deleted) with its part opened at once."""
+    text, else revised (or deleted) with its part opened at once (`new_state`)."""
     address = {
         "edge_id": edge_id,
         "kind": "derived_from",
@@ -261,11 +290,11 @@ def _new_edge(s: SentSource, edge_id: str) -> LinkDiff:
         "target_uri": s.target_uri,
         "target_key": s.target_key,
     }
-    if s.head.holds_live_text(s.revision):
+    state = new_state(s.head, s.revision)
+    if state == "live":
         return LinkDiff(
             (EdgeWrite(None, address | _target_fields(s, sha=s.head.content_sha256, state="live")),)
         )
-    state: Literal["deleted", "revised"] = "deleted" if s.head.deleted else "revised"
     part = _part(edge_id, state, s.revision, s.head.revision, 0)
     return LinkDiff((EdgeWrite(None, address | _target_fields(s, sha="", state=state)),), (part,))
 
@@ -392,6 +421,30 @@ def plan_replaces(
 def end_all(current: Sequence[EdgeFacts]) -> LinkDiff:
     """Every edge of `current` ended: a deleted document replaces nothing."""
     return LinkDiff(tuple(EdgeWrite(e, {}, end=True) for e in current))
+
+
+def ended(
+    current: Sequence[EdgeFacts],
+    *,
+    sources: Collection[tuple[str, str]] | None,
+    field: Collection[tuple[str, str]] | None,
+    frontmatter: Collection[tuple[str, str]],
+) -> list[EdgeFacts]:
+    """The live edges of `current` that still name a document and that a write of the
+    page ends, by address: a derived_from edge whose source the sent `sources` leave out
+    (`plan_derived`), and a replaces edge whose target neither the text's `frontmatter`
+    nor the `field` names, or, when the field was not sent (None), one the field did not
+    declare (`plan_replaces`). `sources` None: none sent, which keeps them."""
+
+    def ends(e: EdgeFacts) -> bool:
+        at = (e.target_namespace, e.target_uri)
+        if e.kind == "derived_from":
+            return sources is not None and at not in sources
+        if at in frontmatter:
+            return False
+        return at not in field if field is not None else e.declared_by != "field"
+
+    return [e for e in current if e.target_key and ends(e)]
 
 
 def _repository_path(raw: str, repo_path: str) -> str:

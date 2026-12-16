@@ -39,6 +39,7 @@ import {
   type AuditEntry,
 } from "../../api";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
+import { listReviewQueue } from "../../api/reviewQueue";
 import { CuratorPanel } from "./Curator";
 import {
   ACCEPTED_AND_RESOLVED,
@@ -56,7 +57,7 @@ import { restateNoteOf, restateOf, useRestates } from "./restates";
 import { STEWARDSHIP_ITEM_KEYS, setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { Panel } from "../../components/ui/Panel";
-import { LoadingSkeleton, PageHeader, SectionHeading, TabTrigger, Unavailable } from "../../components/ui";
+import { LoadingSkeleton, PageHeader, SectionHeading, TabTrigger, Tip, Unavailable } from "../../components/ui";
 import { Skeleton, TableSkeleton } from "../../components/Skeleton";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
@@ -66,6 +67,7 @@ import { ScopeBadge } from "../../components/ScopeBadge";
 import { toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
+import { ApiError } from "../../lib/errors";
 import { useAbortableEffect } from "../../lib/hooks";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
@@ -90,6 +92,11 @@ import { useRestingOn } from "../../lib/useRestingOn";
 import { PageContainer } from "../../layout/PageContainer";
 import { docsText } from "../../lib/docsText";
 
+// The Meetings and chat tab's code loads when the tab first opens, with its rows' quotes and
+// review actions; its count is read here.
+const DiscussionReviewPanel = lazy(() =>
+  import("./DiscussionReview").then((m) => ({ default: m.DiscussionReviewPanel })),
+);
 // The Stewardship tab's code loads when the tab first opens: in the page's chunk its words
 // and its client would be one more file the boot chunk names for every page load.
 const StewardshipPanel = lazy(() => import("./Stewardship").then((m) => ({ default: m.StewardshipPanel })));
@@ -113,6 +120,9 @@ const UpstreamChangesPanel = lazy(() =>
 /**
  * Review queue — the decisions of a namespace waiting for a person, one sub-tab each:
  *   - Conflicts:   pairs of memories that disagree on a value
+ *   - Meetings and chat: the meeting and Slack decisions no person confirmed yet, newest
+ *                  meeting first, and those marked wrong (a viewer's read; a participant or
+ *                  a writer confirms), with its count
  *   - Learnings:   facts the extractor proposed for promotion
  *   - Auto-resolved: memories Loom retired on its own (`memory.auto_supersede`), each
  *                    with an Undo (`memory.restore`)
@@ -148,6 +158,7 @@ const UpstreamChangesPanel = lazy(() =>
 
 type QueueTab =
   | "conflicts"
+  | "meetings_chat"
   | "learnings"
   | "auto"
   | "exceptions"
@@ -165,6 +176,7 @@ type QueueTab =
 // One name per tab, for its trigger and the document title.
 const QUEUE_TABS: Record<QueueTab, string> = {
   conflicts: "Conflicts",
+  meetings_chat: "Meetings and chat",
   learnings: "Learnings",
   auto: "Auto-resolved",
   exceptions: "Exceptions",
@@ -180,6 +192,44 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   corrections: "Corrections",
   upstream: UPSTREAM_TAB,
 };
+
+/** The Meetings and chat tab's count, as its probe read it (`limit: 1`, default filters);
+ *  `unavailable` when a replica still runs a build without the op (503 OVERLOADED). */
+interface MeetingsProbe {
+  scope: string;
+  total: number;
+  participant_items: number;
+  unavailable: boolean;
+}
+export const MEETINGS_UNAVAILABLE = "Available once every Loom replica runs this version.";
+
+/** The Meetings and chat tab's count: the decisions from the caller's conversations when any
+ *  wait, else all of them; 0 shows none. */
+export function queueCount(p: { total: number; participant_items: number }): number {
+  return p.participant_items > 0 ? p.participant_items : p.total;
+}
+
+/** The count's tooltip. "About": a page drops the rows their reviews settled since. */
+export function queueTip(p: { total: number; participant_items: number }): string {
+  const n = p.total;
+  const first = `About ${n} decision${n === 1 ? "" : "s"} wait${n === 1 ? "s" : ""} for review`;
+  return p.participant_items > 0 ? `${first}, ${p.participant_items} from conversations you were in.` : `${first}.`;
+}
+
+function MeetingsTrigger({ probe }: { probe: MeetingsProbe | null }) {
+  const count = probe && !probe.unavailable ? queueCount(probe) : 0;
+  const trigger = (
+    <Tabs.Trigger value="meetings_chat">
+      <span className="inline-flex items-center gap-1.5">
+        <Icon name="chat" size="sm" aria-hidden="true" />
+        {QUEUE_TABS.meetings_chat}
+        {count > 0 && <span className="tabular-nums">{count}</span>}
+      </span>
+    </Tabs.Trigger>
+  );
+  if (probe?.unavailable) return <Unavailable reason={MEETINGS_UNAVAILABLE}>{trigger}</Unavailable>;
+  return probe && count > 0 ? <Tip content={queueTip(probe)}>{trigger}</Tip> : trigger;
+}
 
 function isQueueTab(v: string | null): v is QueueTab {
   return v !== null && Object.hasOwn(QUEUE_TABS, v);
@@ -236,6 +286,12 @@ export function ReviewQueue() {
   const upstreamReadable = callReason("memory.health", queueRole, whoami, identity.namespace) === null;
   const [probedUpstream, setProbedUpstream] = useState<{ shown: boolean; scope: string } | null>(null);
   const upstreamAsked = useUrlParam("tab") === "upstream";
+  // The Meetings and chat tab's count, read for every role: its op is a viewer's read.
+  const [probedMeetings, setProbedMeetings] = useState<MeetingsProbe | null>(null);
+  const meetings = probedMeetings?.scope === scopeKey ? probedMeetings : null;
+  // Bumped by each review made in the tab: the count is read again, and the tab keeps
+  // showing the one it had meanwhile.
+  const [meetingsReviews, setMeetingsReviews] = useState(0);
   const showUpstream = (probedUpstream?.scope === scopeKey && probedUpstream.shown) || upstreamAsked;
   // The duplicate lists are ADMIN; the tab is there whether or not a pair waits, since its
   // repairs run over the whole namespace. Shown to every role: one below admin sees what it
@@ -284,16 +340,29 @@ export function ReviewQueue() {
   );
   useAbortableEffect(
     (_signal, live) => {
-      if (quiet?.scope !== scopeKey || !decidesSkills) return;
+      if (quiet?.scope !== scopeKey) return;
+      // Decisions from the caller's own meetings and conversations come before skill drafts:
+      // the count is waited for, and a tab picked meanwhile stays.
+      if (!meetings) return;
+      // Each move ends the first count's turn: a count read again after a review in the
+      // tab moves no tab.
+      if (!meetings.unavailable && meetings.participant_items > 0) {
+        if (picks.current === quiet.picks) setTab("meetings_chat");
+        setQuiet(null);
+        return;
+      }
+      if (!decidesSkills) return;
       // The number the sidebar's badge reads, so the page and the sidebar share one read.
       sharedSkillDraftCount({ org: identity.org, namespace: identity.namespace })
         .then((waiting) => {
+          if (!live()) return;
           // A tab picked while the count was out stays.
-          if (live() && waiting && picks.current === quiet.picks) setTab("skills");
+          if (waiting && picks.current === quiet.picks) setTab("skills");
+          setQuiet(null);
         })
         .catch(() => {});
     },
-    [quiet, scopeKey, decidesSkills],
+    [quiet, scopeKey, decidesSkills, meetings],
   );
   // A link or browser history can change the tab without remounting the page. An address
   // that asks for none leaves the tab as it is.
@@ -316,6 +385,7 @@ export function ReviewQueue() {
   }, [navSeq]);
   const offered: Record<QueueTab, boolean> = {
     conflicts: true,
+    meetings_chat: true,
     learnings: hasLearnings,
     auto: showAuto,
     exceptions: hasExceptions,
@@ -334,6 +404,7 @@ export function ReviewQueue() {
   // A tab the address asks for is held while the probe that offers it is unanswered.
   const pending: Record<QueueTab, boolean> = {
     conflicts: false,
+    meetings_chat: false,
     learnings: probedLearnings === null,
     auto: !roleKnown || (autoReadable && probedAuto?.scope !== scopeKey),
     exceptions: probedExceptions === null,
@@ -452,6 +523,28 @@ export function ReviewQueue() {
     [identity.org, identity.namespace, upstreamReadable],
   );
 
+  useAbortableEffect(
+    (signal, live) => {
+      // Another namespace's count is not shown meanwhile: `meetings` reads it by scope.
+      listReviewQueue({ org: identity.org, namespace: identity.namespace }, { limit: 1 }, { signal })
+        .then((p) => {
+          if (live())
+            setProbedMeetings({
+              scope: scopeKey,
+              total: p.total,
+              participant_items: p.participant_items,
+              unavailable: false,
+            });
+        })
+        .catch((e) => {
+          // A failed count shows the tab without one; a fleet mid-upgrade shows it closed.
+          const unavailable = e instanceof ApiError && e.status === 503 && e.code === "OVERLOADED";
+          if (live()) setProbedMeetings({ scope: scopeKey, total: 0, participant_items: 0, unavailable });
+        });
+    },
+    [identity.org, identity.namespace, meetingsReviews],
+  );
+
   return (
     <PageContainer>
       <PageHeader
@@ -467,6 +560,8 @@ export function ReviewQueue() {
       <Tabs
         value={shown}
         onValueChange={(t) => {
+          // A closed tab (a fleet mid-upgrade) takes no pick, from a click or the keyboard.
+          if (t === "meetings_chat" && meetings?.unavailable) return;
           settled.current = true;
           picks.current += 1;
           setTab(t as QueueTab);
@@ -475,7 +570,10 @@ export function ReviewQueue() {
           // An item's key belongs to the two tabs that read it: Proposals opens the pending
           // proposal under it and Reports lists the reports about it. A report belongs to
           // the Reports tab.
-          if (t !== "proposals" && t !== "reports") setViewParam("key", null);
+          // On Meetings and chat the key names one decision, so it moves with no other tab.
+          if (tab === "meetings_chat" || (t !== "proposals" && t !== "reports")) setViewParam("key", null);
+          // The meeting or conversation the Meetings and chat tab is filtered to belongs to it.
+          if (t !== "meetings_chat") setViewParam("source_uri", null);
           if (t !== "reports") setViewParam("report", null);
           // The item a link marked on the Stewardship tab: a later return marks nothing.
           if (t !== "stewardship") for (const key of STEWARDSHIP_ITEM_KEYS) setViewParam(key, null);
@@ -496,6 +594,7 @@ export function ReviewQueue() {
           <TabTrigger value="conflicts" icon="warning">
             {QUEUE_TABS.conflicts}
           </TabTrigger>
+          <MeetingsTrigger probe={meetings} />
           {hasLearnings && (
             <TabTrigger value="learnings" icon="sparkle">
               {QUEUE_TABS.learnings}
@@ -549,6 +648,23 @@ export function ReviewQueue() {
         </Tabs.TriggersList>
         <Tabs.Content value="conflicts">
           <ConflictsPanel onCount={settle} onAllowed={onAllowed} />
+        </Tabs.Content>
+        <Tabs.Content value="meetings_chat">
+          {/* Keyed by namespace: another namespace's decisions are a new panel. Mounted once
+              the count is read, which sets its participant filter. */}
+          {meetings?.unavailable ? (
+            <p className="m-0 text-sm text-text-muted">{MEETINGS_UNAVAILABLE}</p>
+          ) : meetings === null ? (
+            <TableSkeleton label="Loading decisions" />
+          ) : (
+            <Suspense fallback={<TableSkeleton label="Loading decisions" />}>
+              <DiscussionReviewPanel
+                key={scopeKey}
+                probe={meetings}
+                onReviewed={() => setMeetingsReviews((n) => n + 1)}
+              />
+            </Suspense>
+          )}
         </Tabs.Content>
         {hasLearnings && (
           <Tabs.Content value="learnings">
@@ -1209,9 +1325,10 @@ function ConflictsPanel({
       }
       toast("Resolved", "ok");
       if (decision === "allow") onAllowed();
-      // The decided row and the peers the resolve wrote (affected_memory_ids: tombstoned or
-      // made active) leave every list, on any visit; ids are org-wide, so no other queue
-      // loses a row. Each is remembered at the version on screen, so a later re-flag shows.
+      // The decided row and the peers the resolve wrote (affected_memory_ids: superseded,
+      // tombstoned or made active) leave every list, on any visit; ids are org-wide, so no
+      // other queue loses a row. Each is remembered at the version on screen, so a later
+      // re-flag shows.
       const gone = new Set([current.memory_id, ...res.affected_memory_ids]);
       decidedAt.current.set(current.memory_id, current.version);
       // An emptied page with more past it reads the queue again (the decided flag).

@@ -34,6 +34,7 @@ ALLOWED: dict[str, str] = {
     "server/tracker/app/patch_history.py": "the environment handed to git",
     "server/code/workers/scip_go_delta.py": "the environment handed to the indexer",
     "server/code/workers/scip_py_delta.py": "the environment handed to the indexer",
+    "server/code/workers/scip_jvm_delta.py": "the PATH the build's tools are found on",
     "server/code/workers/scip_ts_delta.py": "the environment handed to the indexer",
 }
 # The CLI runs on operators' and users' machines: client config, flag defaults and the

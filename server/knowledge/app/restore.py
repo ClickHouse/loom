@@ -37,17 +37,23 @@ from server.core.pg_lease import PublicationPending
 from server.core.shielded import shielded
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import may_cover
-from server.knowledge.api.models_knowledge import KnowledgeRestoreInput, KnowledgeRestoreOutput
+from server.knowledge.api.models_knowledge import (
+    DecisionsNotRestored,
+    KnowledgeRestoreInput,
+    KnowledgeRestoreOutput,
+)
 from server.knowledge.app import (
     anchoring,
     chunk_writes,
     document_effects,
     document_gate,
+    document_removals,
     document_rules,
     source_claims,
 )
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
+from server.knowledge.domain.removals import privacy_removal, record_doc_id
 from server.knowledge.store import blobs
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
@@ -55,7 +61,8 @@ from server.knowledge.store import restore as restore_repo
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
 from server.memory.app.provenance import writer_actor
-from server.observability import audit
+from server.observability import audit, degradations
+from server.observability.budget_shape import note_budget_shape
 
 log = logging.getLogger(__name__)
 
@@ -134,6 +141,9 @@ async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestor
     # Under the Postgres authority the document's head answers for the delete instead.
     with own_write_reads():
         doc = await documents_repo.get_one(org, ns, uri, include_superseded=True, own_write=True)
+        # Before `not_found`: a purged document has no row left.
+        if (purged := await _purged_answer(org, ns, uri, doc)) is not None:
+            return purged
         if doc is None:
             return KnowledgeRestoreOutput(restored=False, reason="not_found")
         if doc.superseded_at is None:
@@ -154,10 +164,63 @@ async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestor
         )
         # Run to its end under the claim; a cancelled caller's restore is taken back.
         try:
-            return await shielded(_claimed(doc, doc.superseded_at, call), name="knowledge.restore")
+            out = await shielded(_claimed(doc, doc.superseded_at, call), name="knowledge.restore")
         except asyncio.CancelledError:
             call.caller_gone.set()
             raise
+    if not out.restored:
+        return out
+    # After the claim is released: restoring up to 200 decisions outlasts its block share.
+    restored, replaced, expired = await _restore_decisions(doc)
+    return out.model_copy(
+        update={
+            "decisions_restored": restored,
+            "decisions_not_restored": DecisionsNotRestored(replaced=replaced, expired=expired),
+        }
+    )
+
+
+async def _restore_decisions(doc: DocumentRow) -> tuple[int, int, int]:
+    """The decisions the cascade retired with the document: (restored, replaced,
+    expired). Never fails the restore, which stands; the lineage worker restores the rest
+    within 14 days."""
+    from server.memory.app import decision_lineage
+
+    try:
+        counts = await decision_lineage.restore_for_document(doc.org, doc.namespace, doc.source_uri)
+    except Exception as e:  # noqa: BLE001 — the document restore stands; the lineage worker restores them
+        degradations.partial("knowledge.restore", "decisions_deferred", e)
+        return 0, 0, 0
+    if any(counts):
+        note_budget_shape("decisions")
+    return counts
+
+
+async def _purged_answer(
+    org: str, namespace: str, source_uri: str, doc: DocumentRow | None
+) -> KnowledgeRestoreOutput | None:
+    """`purged` when the address's document was removed for privacy, else None. A live
+    head never answers it. The removal must name the deleted row's doc_id; with no row
+    left, any privacy removal of the address answers. A removal a legal hold deferred
+    answers nothing: its document restores as any deleted one."""
+    if doc is not None and doc.superseded_at is None:
+        return None
+    records = (await document_removals.removed_records_of(org, namespace, [source_uri])).get(
+        source_uri, []
+    )
+    removal = privacy_removal(records, None if doc is None else record_doc_id(doc.doc_id))
+    if removal is None:
+        return None
+    # Validated: a privacy record's cause is one of the causes the answer names.
+    return KnowledgeRestoreOutput.model_validate(
+        {
+            "restored": False,
+            "reason": "purged",
+            "purge_cause": removal.cause,
+            "purged_at": removal.changed_at,
+            "doc_id": removal.doc_id,
+        }
+    )
 
 
 async def _claimed(doc: DocumentRow, at: datetime, call: _Call) -> KnowledgeRestoreOutput:
@@ -181,6 +244,9 @@ async def _claimed(doc: DocumentRow, at: datetime, call: _Call) -> KnowledgeRest
         current = await documents_repo.get_one(
             org, ns, uri, include_superseded=True, own_write=True
         )
+        # A privacy removal recorded since the first check: nothing is written.
+        if (purged := await _purged_answer(org, ns, uri, current)) is not None:
+            return purged
         if current is None or current.version != doc.version:
             raise PreconditionFailedError(
                 "the document changed while it was restored; call knowledge.restore again"

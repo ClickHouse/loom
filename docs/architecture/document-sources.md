@@ -69,11 +69,16 @@ marker it carries, and withhold its `owner_subject`, `created_by`, `items`, `con
 to a worker subject shows its items, its `sync` and who syncs and manages it, and
 accepts `sync_now` ([assigned sources](#a-source-a-worker-syncs-for-an-agent)).
 
-A source's sync state is keyed by its namespace and name, as today, and a mirrored
-source's by its mirror and source id, so the namespace's erasure covers it and a later
-source of the same name resumes none of an earlier one's listing. It lives where
-[storage layout](storage-layout.md#cursors) places it (`loom.code_index_state` today,
-Postgres `cursors` from wave 3).
+A source's sync state is keyed by its namespace and name, and a mirrored source's by its
+mirror and source id, so the namespace's erasure covers it and a later source of the same
+name resumes none of an earlier one's listing. It lives where
+[storage layout](storage-layout.md#cursors) places it: a `knowledge_source:<name>` row
+of `loom.code_index_state` under ClickHouse-only, and in Postgres mode a row of
+`loom.cursors`, with its maps keyed by document in `loom.cursor_entries`, beside the
+document heads it feeds. There the row also names the registry source id it was written
+for, and a read passes the id of the source it reads, so a state an earlier source of the
+name left, which a restore of either store can bring back, reads as none and the source
+lists in full.
 
 A sync pass reads every source's state once, to order the turns, and no turn runs on
 that read. A turn takes the source's turn lease and then, under the namespace's sources
@@ -241,15 +246,15 @@ counted on scripted upstreams: it measures no store's latency.
 | `notion`, one page and one database of two pages               | 3                        | 74                     | covers the 8 shared and crawl sources a namespace may hold      |
 | `linear`, two projects with one document each                  | 2                        | 100                    | covers the 8 shared and crawl sources a namespace may hold      |
 | `recording`, one meeting with one recording                    | 2                        | 150                    | covers the 8 shared and crawl sources a namespace may hold      |
-| `slack`, one channel the app is in                             | 2                        | 68                     | covers the 8 shared and crawl sources a namespace may hold      |
+| `slack`, one channel the app is in                             | 3                        | 45                     | covers the 8 shared and crawl sources a namespace may hold      |
 | `crawl`, one person with one document                          | 15                       | 5                      | below the 8 shared and crawl sources a namespace may hold       |
 | `snapshot`, a registered worker source with two copies         | 2                        | 75                     | covers the 64 connected and worker sources a namespace may hold |
 | `selected_refresh`, a registered worker source with two copies | 3                        | 50                     | below the 64 connected and worker sources a namespace may hold  |
 | `assigned`, one listed document its worker does not upload     | 3, and 5 Loom operations | 8 turns in one run     | covers the 8 sources one claim reads                            |
 
 A crawl source's count holds its directory and delegation calls as well as the store's.
-A `slack` source's count is its token check and one page of the app's channels; the
-token check keeps no pace.
+A `slack` source's count is its token check, one page of the app's channels and one page
+of the channel's last three UTC days (leg 1); the token check keeps no pace.
 A `selected_refresh` source's count holds the one call that asks its source worker which
 resources the server named as changed
 ([change notices](mcp-source-worker-boundary.md#change-notices)).
@@ -2151,15 +2156,18 @@ nothing. An assistant answer token carries its caller's declaration in the Boole
 cannot replace that claim with its own header, and ordinary delegation does not inherit
 the claim. A client that does not make
 it (a third-party MCP client connected straight to Loom) is refused like any other. The
-condition is the one row of `loom.knowledge_mirror_latch` or the process's own switch: a
-process refuses while its switch is on, row or no row, and writes the row whenever it
-reads the switch on and finds it absent, so neither a lost write nor a restore of a copy
-without it lifts the refusal. Only the mirror-erase command deletes the row, last, once
-no namespace of the `acl-` form holds rows in any store, and it refuses while any live
-process reports the switch on. The check fails closed: a process that cannot read the
-row refuses within 5 seconds of its last read of it (below), and the first mirrored `add`
-waits until every live process reports the switch on, as the schema check does. Since the
-refusal lifts only then, it says nothing of when another org's mirrors went.
+condition is the one row of `loom.knowledge_mirror_latch` (under the Postgres authority,
+its Postgres row, [below](#the-latch-under-the-postgres-authority)) or the process's own
+switch: a process refuses while its switch is on, row or no row, and writes the row whenever
+it reads the switch on and finds it absent, so neither a lost write nor a restore of a copy
+without it lifts the refusal. Only the mirror-erase command clears the latch: under the
+ClickHouse authority it deletes the row, and under the Postgres authority it sets `set_at`
+to NULL and keeps the row. It runs last, once no namespace of the `acl-` form holds rows in
+any store, and it refuses while any live process reports the switch on. The check fails
+closed: a process that cannot read the row refuses within 5 seconds of its last read of it
+(below), and the first mirrored `add` waits until every live process reports the switch on,
+as the schema check does. Since the refusal lifts only then, it says nothing of when another
+org's mirrors went.
 
 A process with the switch on confirms durable protection before startup can admit
 clients or start workers. Its existing instance heartbeat reasserts that state, so a
@@ -2169,20 +2177,26 @@ charge. HTTP checks once the body is parsed, before the body is checked or valid
 MCP checks after resolving the operation and before
 content validation, identity defaults, history, replay or implicit session runs. Its fixed `SESSION_PROTECTION_REQUIRED` refusal is HTTP 409 and is not
 retryable without changing the client or completing the documented cleanup. It answers
-a latch that was read as set, and a proof that failed in any way but the two below: one
-that distrusts what it read (a wrong engine, a changed Keeper identity, a nonce
-mismatch, a missing row), a connection failure, a lost coordination session, a
-statement that met its own memory limit, and a state of the latch's own store that may
-need an operator (Keeper unreachable or its session expired, a read-only table, an
-insert of unknown status).
+a latch that was read as set, and a proof that failed in any way but the two below. Under
+the ClickHouse authority that is one that distrusts what it read (a wrong engine, a
+changed Keeper identity, a nonce mismatch, a missing row), a connection failure, a lost
+coordination session, a statement that met its own memory limit, and a state of the
+latch's own store that may need an operator (Keeper unreachable or its session expired, a
+read-only table, an insert of unknown status); under the Postgres authority, a missing
+table, a statement Postgres refused (a data or privilege error) and a row of the wrong
+shape. A request under an analyst identity or inside a coordination session is refused
+this way in both.
 
-A proof that ran past its 5-second deadline, or one of whose statements the store was
-too busy to run (ClickHouse short of the memory its queries share or at its limit of
-simultaneous queries, or, for the latch write a process sends between its two sessions,
-every pooled connection of the process in use), ended
-without a decision about the latch, whichever statement of the proof met it. So did a
-request that waited 5 seconds from its arrival without an answer. The gate
-refuses that request too, before the body is validated, with 503 `BACKEND_UNAVAILABLE`,
+A proof that ran past its 5-second deadline, or one of whose statements the store could
+not run, ended without a decision about the latch, whichever statement of the proof met
+it. Under the ClickHouse authority that is ClickHouse short of the memory its queries
+share or at its limit of simultaneous queries, or, for the latch write a process sends
+between its two sessions, every pooled connection of the process in use. Under the
+Postgres authority it is Postgres unavailable: a lost or refused connection, a retryable
+SQLSTATE (a statement timeout, a read-only node), a server short of a resource or in
+recovery, or a standby wait cancelled or failed; a connection failure therefore answers
+503 there. So did a request that waited 5 seconds from its arrival without an answer. The
+gate refuses that request too, before the body is validated, with 503 `BACKEND_UNAVAILABLE`,
 `Retry-After: 5` and `retryable: true`; over MCP it is a JSON-RPC error with the same
 code and class. The answers differ because their remedies do: a 409 resent unchanged
 cannot pass, while a busy store clears and the same request can then be admitted. The
@@ -2196,9 +2210,10 @@ the decision, and a refusal's log line names the stage it ended in.
 
 Requests that wait at the same time share one proof. A request joins the group whose
 proof has not started, or starts one. A group's proof starts when it takes one of the
-process's four proof slots, and from then no request joins it: every statement of the
-proof that answers a request was sent after that request arrived, so a latch set and
-acknowledged before the request arrived is always read by that proof. Outside the window
+process's four proof slots (under the Postgres authority, its one proof connection), and
+from then no request joins it: every statement of the proof that answers a request was
+sent after that request arrived, so a latch set and acknowledged before the request
+arrived is always read by that proof. Outside the window
 below, a request that arrives after a proof started waits for the next one, and with no
 request waiting no proof runs. Each request keeps 5 seconds of its own from its arrival,
 which cover the wait for a slot and the proof; the proof has 5 seconds from its start. A
@@ -2229,8 +2244,10 @@ more each time its latch write frees a slot. `loom.knowledge.session_proof.kept`
 the requests that took the kept answer
 ([telemetry](../features/observability/telemetry.md#session-protection)). A process with
 the switch on writes the latch for its requests only through those `ensure` proofs, and on
-every heartbeat whatever it read. A proof that reads the latch absent sends five
-statements with two KeeperMap writes; the window bounds them per process.
+every heartbeat whatever it read. Under the ClickHouse authority a proof that reads the
+latch absent sends five statements with two KeeperMap writes; under the Postgres authority
+a proof is one Postgres read, or for `ensure` one transaction. The window bounds them per
+process.
 
 A latch another process sets is read by every request that arrives 5 seconds or more
 after the write was acknowledged, and a latch the mirror-erase command deletes refuses
@@ -2252,16 +2269,18 @@ the proof to the others; a group whose requests have all left before its proof s
 runs none, and a proof that has started finishes, answering nobody. A request under an
 analyst identity, or inside a coordination session, is refused with the 409 before it
 joins a group. A proof task that ends without a decision, as when the process disconnects
-from ClickHouse, answers its requests the 503. Each coordination session of a proof needs
-one of the four slots, so a process holds at most four proof sessions at a time at any
-request rate: at most four `enabled` proofs, and more `ensure` proofs only while some send
-their latch write, which holds no slot. `loom.knowledge.session_proof.members` records the
+from ClickHouse, answers its requests the 503. Under the ClickHouse authority each
+coordination session of a proof needs one of the four slots, so a process holds at most
+four proof sessions at a time at any request rate: at most four `enabled` proofs, and
+more `ensure` proofs only while some send their latch write, which holds no slot.
+`loom.knowledge.session_proof.members` records the
 requests each proof was started for that still waited when it decided ([why it drops while
 traffic does not](../features/observability/telemetry.md#session-protection)).
 
-A proof holds a slot from the entry of each coordination session to its exit. A group
-waits for a slot outside its proof's deadline and inside each of its requests' own, so a
-request that gets no proof in time is refused with the 503 above. No other work holds
+Under the ClickHouse authority a proof holds a slot from the entry of each coordination
+session to its exit. A group waits for a slot outside its proof's deadline and inside each
+of its requests' own, so a request that gets no proof in time is refused with the 503
+above. No other work holds
 those slots: streamed reads, which keep theirs for as long as their clients read, the
 request pool and the heartbeat each have a gate of their own
 ([the client's gates](clickhouse.md#statement-classes-deadlines-and-traffic-classes)).
@@ -2275,7 +2294,8 @@ It waits up to `LOOM_CH_POOL_WAIT_MS` for a slot, inside the proof's deadline, a
 on without the read when it gets none. A connection a proof returns is kept for the
 next, up to four, and a process that never runs a proof opens none.
 
-The latch is one fixed `id = 0` KeeperMap row on the default Keeper ensemble, with
+Under the ClickHouse authority the latch is one fixed `id = 0` KeeperMap row on the default
+Keeper ensemble, with
 `set_at` and no TTL, tenant identity or content. It is deployment protection, so tenant
 erasure never removes it. A fresh negative check sends five statements in one checked
 HTTP session under the service principal:
@@ -2313,6 +2333,42 @@ Mirrored sources are off for a deployment until an operator turns them on, after
 Loom client and hook that sends session content honours the flag. Each pull request that
 adds a mirror leg, writer, client or hook lists what it writes and tests each against
 these rules.
+
+#### The latch under the Postgres authority
+
+Under the Postgres authority the latch is the one `id = 0` row of the Postgres table
+`loom.knowledge_mirror_latch` (`server/knowledge/store/pg_mirror_latch.py`), and no proof
+sends a ClickHouse statement. A missing row and a NULL `set_at` both read absent; an erase
+clears `set_at` and keeps the row. A proof is one primary-key read. `ensure` is one
+transaction that sets the row where it is absent and whose commit writes a logical message,
+so it waits for the synchronous standbys whether or not it wrote: that is what confirms
+durable protection here, since a row another commit left on the primary alone would be lost
+by a failover. The window, the shared groups, the kept answers and the deadlines are the
+ones above.
+
+A proof waits for the process's one proof connection, a pooled connection beside
+`LOOM_PG_POOL_MAX_SIZE` that no request takes ([connection
+budget](../operations/postgres.md#connection-budget)): that wait is its gate, outside its
+deadline and inside its requests', so proofs take the connection in turn and the requests
+that arrive meanwhile join the one group that waits. A pool full of requests never refuses a
+proof. While Postgres is unreachable, during a failover for example, every op the gate
+covers answers the 503 above to a caller whose process must run a proof, the code-plane
+reads that send no Postgres statement included
+([failure](storage-authority.md#failure)); a declared caller with the switch off runs no
+proof. Under the ClickHouse authority the same callers depend on Keeper instead, and an
+unreachable Keeper refuses them with the 409.
+
+A deployment upgraded from 1.4, or moved from the ClickHouse authority, may hold the latch
+set in its KeeperMap row, which no build writes or deletes under the Postgres authority. A
+boot that finds the Postgres row's `keeper_copied_at` unset reads the KeeperMap latch once
+by the five-statement proof above and records it with the marker in one statement, before
+the process serves (`server/knowledge/app/latch_boot.py`); a marked boot sends nothing to
+ClickHouse. An eraser sets the marker as it clears `set_at`, so no boot copies a KeeperMap
+latch back over an erasure. A Postgres restore takes back a latch set after its point, which
+no other store keeps: `loom reconcile --restored postgres --apply` sets it again while
+ClickHouse holds a live mirror (one in `loom.knowledge_mirrors` not written `deleted`), and
+a process with its switch on sets it again at its boot
+([backup and recovery](../operations/backup-and-recovery.md#restoring-one-store)).
 
 ### The permission list
 
@@ -2655,8 +2711,9 @@ recorded statement came over HTTP; the audit row records it with the SHA-256 of 
 notice, never the text. A confirmed call whose notice cannot be built, because the
 namespace's title was not read, answers 503 `BACKEND_UNAVAILABLE` before it writes.
 
-The sync turn (`server/knowledge/app/source_sync_slack.py`) checks the token and
-each channel and reads no message. A channel's status moves as follows:
+The sync turn (`server/knowledge/app/source_sync_slack.py`) checks the token, its
+workspace, the legal holds, the exclusion list and each channel before it reads a
+message. A channel's status moves as follows:
 
 | Stored status                                                                | Slack answers                                      | New status                                                 |
 | ---------------------------------------------------------------------------- | -------------------------------------------------- | ---------------------------------------------------------- |
@@ -2678,6 +2735,120 @@ that an older build's rewrite of the row leaves in place (`slack_sources.config_
 With no `team_id` in either, a turn takes the workspace of the documents stored, and the
 token's only when none is stored, so another workspace's token is never recorded as the
 source's.
+
+### Reading and following a channel
+
+A readable channel has two legs, each listing whole UTC days of `conversations.history`
+(999 messages a call, at most 20 pages a listing), newest first:
+
+- **Leg 1** lists today and the two UTC days before on every turn. A thread parent whose
+  reply count or last reply changed is fetched (`conversations.replies`) and written as a
+  thread; the day's unthreaded messages are written as one channel-day. A channel-day
+  whose listing key equals the stored copy's (`listing_sha256`: the title and each
+  written message's ts, author id, bot name, raw text and file names; no display name,
+  edit mark, reaction or reply count) writes nothing and looks up no name. A thread's
+  reply count is compared on its own, and an edit shows as a changed text. An item that
+  only grew is rewritten at most once an hour (`REWRITE_MIN_S`), so a busy thread costs
+  one write an hour.
+- **The walk** lists every day before today down to the read floor (`read_from` less
+  `backfill_days`, or the oldest stored day after a Read again moved `read_from` up) once
+  every `knowledge_source_sync_full_interval_seconds`, resumable at a day boundary across
+  turns (`since`, `before`, `walk_started_at`). A day whose messages alone fill a
+  listing's 20 pages is given up as `too_large` (its channel-day would pass 5,000
+  messages too) and the walk goes on below it, so one busy day never keeps a walk from
+  finishing. A finished walk stamps its start as the channel's `walked_at`, and the
+  oldest of those over the readable channels is the source's served
+  `slack_changes_reflected_at`.
+
+Every write goes through one funnel, `discussion_writes.write_item`, which stores the text
+with its turn map (a speaker, time and permalink per message) and is where a suppressor
+hooks in. The revision `sync_item` compares is the newest reply's time for a thread and
+the last message's time for a channel-day; the item time stored as the source date is the
+last written message's. The description is a fixed sentence, `Slack thread in #<channel>`
+or `Slack messages in #<channel>`: one taken from the text would hold the first message
+and its author. The metadata holds ids, counts and keys, never text, a first line or a
+person: `source_item_type` (`slack_thread` or `slack_channel_day`), `source_team_id`,
+`source_channel_id`, `source_channel_name`, `source_thread_ts` or `source_day`,
+`source_first_message_at`, `source_message_count`, `source_last_message_ts`,
+`source_reply_count`, `source_listing_sha256`, `read_at` and `text_sha256`. `every_copy`
+reads them back, so the next turn compares a listing with the stored copy without reading
+its text.
+
+Both legs compare each completed day with the stored copies of that day: a stored thread
+or channel-day the listing no longer shows is looked up once more (`conversations.replies`
+for a thread, the day's history for a day), and removed as `store_deleted` through
+`privacy_remove` only when that second answer agrees. A rewrite that lost a message
+queues `slack_purge_below` (the address and the revision written), and a later turn,
+once the entry is an hour old, purges the older versions with `purge_documents(...,
+below_revision=..., vectors="window")`, so no version or restorable copy keeps a message
+Slack deleted. A reply to an unthreaded message moves it into a thread, with no removal
+record: a day that keeps other messages is rewritten without it and its older versions
+are purged the same way; a day whose messages all moved is retired through `sync.retire`
+and queued in `slack_purge_whole`, purged whole an hour later (`removed_doc_ids` the
+retired head, `vectors="window"`). Each queue holds at most 500 entries and a turn purges
+at most 100.
+
+Reply edits do not change a channel's history, so two rounds read the stored threads with
+replies again (`_recheck`, at most 60 a turn): the recent round (a last message in the
+last 7 days) every 20 hours and the older round at least 5 a turn, every 7 days. Each
+turn's quota is the round's threads left over the turns left in its target, measured from
+the turns' own spacing (`_quota`). Each round keeps marks of its progress, from which it
+serves the time before which every reply edit of its threads is reflected
+(`slack_reply_edits_reflected_at`, `slack_old_reply_edits_reflected_at`).
+
+A stopped channel's documents (private, shared or deleted) are handed to `privacy_remove`
+500 a turn, unheld first, with cause `channel_change` (or `store_deleted` for a deleted
+one); the entry's `removal` reads `done` once a turn finds none left. Held documents are
+deferred, and at a hold's release the `channel_change` evaluator
+(`server/knowledge/app/slack_release.py`) cancels a removal whose channel was read again
+after it stopped, and removes the rest; a `store_deleted` removal is always removed.
+Without readable holds nothing is removed and the next turn finds the same documents
+again. A channel removed from the source has its documents retired, restorable.
+
+A turn's Slack calls use at most `SLACK_TURN_SHARE` (a quarter) of the pass's start
+window: the channel checks and leg 1 stop with half the share left, the reply rounds
+with a quarter left, and the walks take the rest. Writes count against
+`knowledge_source_sync_documents_per_pass` like any source's. One channel's failure ends
+its legs, not the turn's, and the turn's state (cursors, rounds, purge queues) is written
+however the turn ends. Names come from `users.info` through a per-process cache (6 hours,
+10,000 members), never stored beside the token.
+
+A Slack turn never sets `TurnResult.full`: no single listing covers the source, since each
+channel's walk is its own and resumes across turns. It writes `full_listed_at` as the
+oldest finished walk's start, and `complete` says whether it served the request: a plain
+request once leg 1 ran, a full one (`sync_now(full=true)`) once every readable channel's
+walk started after it. A generic `complete` would never settle while one channel lacks
+the app.
+
+Within the turn only a channel change and a deleted item remove a document, each on
+Slack's own answers. A turn evaluates no document rule and no retention period: it sees
+one share-bounded listing of a channel at a time, and a removal on a rule or an age needs
+every stored copy, never part of a channel. Like every served source's turn, a Slack
+turn starts behind the [sync gate](source-governance.md#the-sync-gate): when the
+namespace's legal holds or the source's retention settings cannot be read, nothing is
+listed or written and the source reads `blocked` until a turn reads them. The turn
+records no `blocked` state of its own: when its own read of the holds, made once the
+token is checked, fails, it skips only the removal legs, the one act a hold can forbid,
+while listing and writing go on.
+
+### Token lanes
+
+A pass turns its sources in the rotation's order. Each run of consecutive Slack sources
+in that order turns in lanes, one per app token (`lane_of`, the token's digest, which the
+client's pacing keys too): a lane turns its sources one after another, and up to
+`SLACK_TOKEN_LANES` (16) lanes run side by side. Every lane finishes before the next
+source of another kind starts. A lane waits up to `SLACK_LANE_LEASE_WAIT_S` (30 s) for the
+namespace's sources lease, since up to 16 lanes reach it at a block's start and at the
+window's end. Once a bound stops the pass, the cursor names the first source of the order
+that did not start, Slack or not, so every source turns once per sweep of the rotation.
+
+At the defaults this covers about 5 typical sources per token and 80 in all. Past that a
+source's turns come once per sweep of the rotation rather than once per pass, its follow
+times stop advancing, and `LoomSlackFollowBehind` fires; the remedies are more Slack apps,
+a longer `knowledge_source_sync_max_pass_seconds`, or a shorter
+`knowledge_source_sync_full_interval_seconds` ([sizing](../guides/slack-channels.md#sizing)).
+The gauge `loom.knowledge.slack_follow_lag_seconds` (`check`: `walk` or `recent_replies`)
+reads the oldest follow time of the active Slack sources from their sync state.
 
 Rejected: the Events API, which needs a public signed endpoint; the MCP source worker,
 which lists no thread as JSON and is never mined; `conversations.list`, which names every
@@ -2777,15 +2948,15 @@ requests. That design has to answer what this page found:
 
 ClickHouse, additive migrations:
 
-| Table                              | Key                                                           | Holds                                                                                                                                                                                                                                                           |
-| ---------------------------------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.knowledge_sources` (columns) | `(org, namespace, name)`                                      | `source_kind`, `credential_mode` (default `shared`), `access` (default `namespace`), `owner_subject`, `items_json`, `options_json` (a crawl's `directory_subject` and `subjects`; `mine_decisions: false` on a shared source whose mining is off), `secret_enc` |
-| `loom.knowledge_mirrors`           | `(org, namespace, mirror)`                                    | `deleted` (written once a namespace erasure or the mirror-erase command has erased the mirror); at most one live mirror per namespace                                                                                                                           |
-| `loom.knowledge_mirror_latch`      | one row                                                       | `set_at`: the deployment once had the switch on; the mirror-erase command deletes it last. It stays in ClickHouse and holds no memory content.                                                                                                                  |
-| `loom.documents` (column)          | as today; in a mirror `source_uri` is `<address>#<source id>` | `access_json`: a mirrored document's permission list (`emails`, `owner`, `groups`, `domains`, `anyone`, `unread`); empty elsewhere; under the Postgres authority it rides in the head's `row` jsonb, no migration                                               |
-| `loom.knowledge_source_listings`   | `(org, namespace, source_id)`                                 | `name`, `started_at` (the start of the source's last complete listing), `version`; `namespace` is the mirror                                                                                                                                                    |
-| `loom.knowledge_group_members`     | `(org, namespace, source_id, group)`                          | `name`, `members`, `read_at`, `deleted`, `version`; `namespace` is the mirror                                                                                                                                                                                   |
-| `loom.connected_accounts`          | `(org, subject, kind)`                                        | `connection_id`, `account_id`, `workspace_id`, `account_email_enc`, `scopes`, `credential_enc`, `active`, `refresh_id`, `connected_at`, `disconnected_at`, `version`                                                                                            |
+| Table                              | Key                                                           | Holds                                                                                                                                                                                                                                                                                                                                                               |
+| ---------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.knowledge_sources` (columns) | `(org, namespace, name)`                                      | `source_kind`, `credential_mode` (default `shared`), `access` (default `namespace`), `owner_subject`, `items_json`, `options_json` (a crawl's `directory_subject` and `subjects`; `mine_decisions: false` on a shared source whose mining is off), `secret_enc`                                                                                                     |
+| `loom.knowledge_mirrors`           | `(org, namespace, mirror)`                                    | `deleted` (written once a namespace erasure or the mirror-erase command has erased the mirror); at most one live mirror per namespace                                                                                                                                                                                                                               |
+| `loom.knowledge_mirror_latch`      | one row                                                       | `set_at`: the deployment once had the switch on; the mirror-erase command deletes it last. It holds no memory content. Under the Postgres authority it is a Postgres row, which also holds the boot copy's `keeper_copied_at`, and the erase clears `set_at` and keeps the row ([the latch under the Postgres authority](#the-latch-under-the-postgres-authority)). |
+| `loom.documents` (column)          | as today; in a mirror `source_uri` is `<address>#<source id>` | `access_json`: a mirrored document's permission list (`emails`, `owner`, `groups`, `domains`, `anyone`, `unread`); empty elsewhere; under the Postgres authority it rides in the head's `row` jsonb, no migration                                                                                                                                                   |
+| `loom.knowledge_source_listings`   | `(org, namespace, source_id)`                                 | `name`, `started_at` (the start of the source's last complete listing), `version`; `namespace` is the mirror                                                                                                                                                                                                                                                        |
+| `loom.knowledge_group_members`     | `(org, namespace, source_id, group)`                          | `name`, `members`, `read_at`, `deleted`, `version`; `namespace` is the mirror                                                                                                                                                                                                                                                                                       |
+| `loom.connected_accounts`          | `(org, subject, kind)`                                        | `connection_id`, `account_id`, `workspace_id`, `account_email_enc`, `scopes`, `credential_enc`, `active`, `refresh_id`, `connected_at`, `disconnected_at`, `version`                                                                                                                                                                                                |
 
 This is an authentication control registry, keyed by canonical sign-in owner across
 namespaces, like the sign-in and revocation registries. It is not a memory-content row:

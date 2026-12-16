@@ -8,19 +8,39 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
+from datetime import datetime
 from typing import Any
 
-from server.code.domain.index.state import SCIP_STALE_PREFIX, IndexState, StateEntry
+from server.code.domain.index.state import (
+    SCIP_STALE_PREFIX,
+    IndexState,
+    StateEntry,
+)
+from server.code.store.index.repair_evidence import capture_written_rows
 from server.code.store.index.rows import (
     _TABLE_COLS,
     VERSION_INVARIANT_COLS,
     _mirror_row,
 )
+from server.core import pg
 from server.core.ch import checked_attempts, own_write_reads
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now as _now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
+from server.knowledge.domain.sources import STATE_KEY_PREFIX
+
+
+def _frozen_sync_rows() -> str:
+    """In Postgres mode, the term that leaves out the document sources' sync rows: they
+    live in loom.cursors there, and the rows here are the frozen copies its boot copy
+    read (`knowledge.source.*` serve the state). ClickHouse-only keeps them."""
+    return " AND NOT startsWith(state_key, {sync:String})" if pg.enabled() else ""
+
+
+def _frozen_sync_params() -> dict[str, str]:
+    return {"sync": STATE_KEY_PREFIX} if pg.enabled() else {}
+
 
 # The check every write below makes first while a pass holds an entry's lease
 # (`entry_lock.fenced`): once the lease is lost, the pass writes no more rows or state.
@@ -80,8 +100,10 @@ class CodeRepoBase:
 
             for target, part in twin_rows(rows).items():
                 await self._fenced_insert(target, part)
+            capture_written_rows(table, rows)
             return
         await self._fenced_insert(f"loom.{table}", rows)
+        capture_written_rows(table, rows)
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return await self.get_state_or_none(org, ns, key) or ""
@@ -170,14 +192,14 @@ class CodeRepoBase:
 
     async def all_state(self, org: str, ns: str) -> IndexState:
         rows = await self._ch.query_all(
-            """
+            f"""
             SELECT state_key, state_value, detail, updated_at
             FROM loom.code_index_state FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND NOT startsWith(state_key, {stale:String})
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND NOT startsWith(state_key, {{stale:String}}){_frozen_sync_rows()}
             ORDER BY state_key
             """,
-            {"org": org, "ns": ns, "stale": SCIP_STALE_PREFIX},
+            {"org": org, "ns": ns, "stale": SCIP_STALE_PREFIX, **_frozen_sync_params()},
         )
         return {
             str(r["state_key"]): StateEntry(
@@ -195,14 +217,18 @@ class CodeRepoBase:
         if not pairs:
             return {}
         rows = await self._ch.query_all(
-            """
+            f"""
             SELECT org, namespace, state_key, state_value, detail, updated_at
             FROM loom.code_index_state FINAL
-            WHERE (org, namespace) IN {pairs:Array(Tuple(String, String))}
-              AND NOT startsWith(state_key, {stale:String})
+            WHERE (org, namespace) IN {{pairs:Array(Tuple(String, String))}}
+              AND NOT startsWith(state_key, {{stale:String}}){_frozen_sync_rows()}
             ORDER BY org, namespace, state_key
             """,
-            {"pairs": [(str(o), str(n)) for o, n in pairs], "stale": SCIP_STALE_PREFIX},
+            {
+                "pairs": [(str(o), str(n)) for o, n in pairs],
+                "stale": SCIP_STALE_PREFIX,
+                **_frozen_sync_params(),
+            },
         )
         out: dict[tuple[str, str], IndexState] = {(str(o), str(n)): {} for o, n in pairs}
         for r in rows:
@@ -211,13 +237,17 @@ class CodeRepoBase:
             )
         return out
 
-    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+    async def set_state(
+        self, org: str, ns: str, key: str, value: str, detail: str = "", at: datetime | None = None
+    ) -> None:
         """Write the `key` row at a version past that key's newest row, on ClickHouse's
         clock (`next_version`). Workers on several hosts write one namespace's state, and
         a row written on a clock behind its key's newest would neither move
         `state_generation` nor, under FINAL, replace that row. The floor is the key's
         alone: a previous build still writes on its own clock, and another key's row
-        ahead of it must not put this build's rows past that build's next write."""
+        ahead of it must not put this build's rows past that build's next write. `at` is
+        the row's `updated_at`, naive UTC (a watermark's time from `watermark_time`),
+        default now; the version is still `next_version`."""
         version = await next_version(
             self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
         )
@@ -230,7 +260,7 @@ class CodeRepoBase:
                     "state_key": key,
                     "state_value": value,
                     "detail": detail,
-                    "updated_at": _now(),
+                    "updated_at": at or _now(),
                     "version": version,
                 }
             ],

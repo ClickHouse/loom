@@ -22,6 +22,7 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   addKnowledgeSource,
   checkKnowledgeSource,
+  inspectKnowledgeSource,
   removeKnowledgeSource,
   rotateKnowledgeSource,
   syncKnowledgeSourceNow,
@@ -29,6 +30,7 @@ import {
   type KnowledgeSourceParsedLink,
 } from "../api/knowledgeSources";
 import { docsText } from "../lib/docsText";
+import { retireEffects } from "../lib/deletedDocuments";
 import { ApiError, writeWarning } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { notApplied } from "../lib/notApplied";
@@ -64,6 +66,7 @@ import {
   normalisedName,
   NOTHING_CHANGED,
   probeCount,
+  RECORDING_LINKS_NOT_APPLIED,
   retiredMessage,
   sharedOnlyKind,
   slackFormChange,
@@ -150,6 +153,7 @@ function ProbeResult({
           ))}
         </ul>
       )}
+      {!connected && missingScopeLine(probe) && <p className="text-xs text-text-muted">{missingScopeLine(probe)}</p>}
       {children}
     </div>
   );
@@ -501,6 +505,9 @@ function SourceRegistration({
         const [unsaved] = notApplied(out, ["repo"]);
         if (unsaved) toast(docsText("ui.not_saved_write", { field: unsaved }), "info");
         if (notApplied(out, ["members_notified"]).length) toast(MEMBERS_NOTIFIED_NOT_APPLIED, "info");
+        // A server a release behind adds a recording source without the links it was sent.
+        if (form.kind === "recording" && form.recordingLinks && notApplied(out, ["recording_links"]).length)
+          toast(RECORDING_LINKS_NOT_APPLIED, "info");
         onOpenChange(false);
       }
     } catch (e) {
@@ -984,6 +991,7 @@ export function RetireSourceDialog({
   enabled,
   access,
   worker = null,
+  documentsOnHold,
   onRetired,
 }: DialogProps & {
   name: string;
@@ -991,6 +999,9 @@ export function RetireSourceDialog({
   access: KnowledgeSource["access"];
   /** The kind of a worker source: its copies always go with it, whatever the request asks. */
   worker?: WorkerKind | null;
+  /** Its documents a legal hold preserves, as the list answers a namespace admin; absent
+   *  for anyone else. */
+  documentsOnHold?: number | null;
   onRetired: () => void;
 }) {
   const [typed, setTyped] = useState("");
@@ -999,6 +1010,17 @@ export function RetireSourceDialog({
   const [error, setError] = useState<string | null>(null);
   const always = access === "mirrored" || worker !== null;
   const retireDocuments = always || deleteDocuments;
+  // What retiring its documents does to the decisions mined from them, read as it opens; a
+  // failed read says nothing of them.
+  const [decisions, setDecisions] = useState("");
+  useAbortableEffect(
+    async (signal, live) => {
+      if (!open) return;
+      const got = await inspectKnowledgeSource({ org, namespace }, name, { signal }).catch(() => null);
+      if (live()) setDecisions(retireEffects(got?.decisions));
+    },
+    [open, org, namespace, name],
+  );
   const description =
     worker === "assigned"
       ? "Loom stops syncing this source and removes the copies it wrote. Every reader of the namespace reads them until then."
@@ -1018,12 +1040,10 @@ export function RetireSourceDialog({
       // other source, keeps the sentence its kind and access give. An assigned source's
       // answer counts the copies still live, which says more than `retiring`.
       const said = worker === "assigned" && out.copies === "retiring" ? "" : copiesWords(out);
-      toast(
-        said
-          ? `Retired ${name}. ${said}`
-          : retiredMessage(name, retireDocuments, out.documents_pending, enabled, access, worker === "assigned"),
-        "ok",
-      );
+      const retired = said
+        ? `Retired ${name}. ${said}`
+        : retiredMessage(name, retireDocuments, out.documents_pending, enabled, access, worker === "assigned");
+      toast(withKept(retired, out.documents_on_hold ?? 0, documentsOnHold != null), "ok");
       onRetired();
       onOpenChange(false);
     } catch (e) {
@@ -1063,6 +1083,7 @@ export function RetireSourceDialog({
           onCheckedChange={(v) => setDeleteDocuments(v === true)}
         />
       )}
+      {retireDocuments && decisions && <p className="text-sm text-text-muted">{decisions}</p>}
       <TextField
         label={
           <>
@@ -1074,7 +1095,23 @@ export function RetireSourceDialog({
         onChange={setTyped}
         autoFocus
       />
+      {retireDocuments && documentsOnHold != null && documentsOnHold > 0 && (
+        <Alert
+          state="warning"
+          text={`${documentsOnHold.toLocaleString()} ${documentsOnHold === 1 ? "document is" : "documents are"} on legal hold; ${documentsOnHold === 1 ? "it stays" : "they stay"} until the hold is released.`}
+        />
+      )}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );
+}
+
+/** A retirement's message, then the documents a legal hold keeps, which its answer counts:
+ *  an admin, who sees the holds, reads them as on legal hold; anyone else as preserved by
+ *  a namespace admin. */
+function withKept(said: string, held: number, admin: boolean): string {
+  if (held <= 0) return said;
+  const what = `${held.toLocaleString()} ${held === 1 ? "document" : "documents"}`;
+  const by = admin ? "on legal hold" : "preserved by a namespace admin";
+  return `${said}${said.endsWith(".") ? "" : "."} ${what} ${by} ${held === 1 ? "stays" : "stay"}.`;
 }

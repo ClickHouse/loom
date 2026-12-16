@@ -21,6 +21,7 @@ from server.core.hashing import query_text, valid_unicode
 from server.memory.api.models_search import MemorySearchInput, TermLegStatus, _MemorySearchHit
 from server.memory.app.definitions import source_reasons
 from server.memory.app.read_receipts import note_memory
+from server.memory.app.search import date_window
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence import EVIDENCE_LIFT_EPS
 from server.memory.app.sensitivity_level import DEFINITION_WORK_CHARS, ON_LOOP_CHARS
@@ -53,12 +54,15 @@ class TermLeg:
 def leg_on(input: MemorySearchInput) -> bool:
     """Whether the leg runs: not for a page handle or a pass another search merges, nor
     for a field that asks for other content than a definition (a type, a hard tag or
-    category filter, a body floor, rows placed first)."""
+    category filter, a date window, a body floor, rows placed first). A governed hit is a
+    shared copy, which the date check cannot date."""
     if input._merged_into_parent:
         return False
     if input.page or input.memory_type is not None:
         return False
     if (input.tags and not input.tags_soft) or (input.category and not input.category_soft):
+        return False
+    if date_window.asked(input):
         return False
     if input.min_body_chars or input.recent_first or input.anchor_first:
         return False

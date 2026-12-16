@@ -68,6 +68,10 @@ class SearchHit:
     # The live document that replaces this one, as you may know of it ({"readable",
     # "namespace", "source_uri", "title"}): read that one instead. None when none does.
     replaced_by: dict[str, Any] | None = None
+    # Who said the cited text and when, for a chunk of a meeting or chat: its kind,
+    # title, item time, time precision, the cited turns (speaker, offset, UTC time, link,
+    # char range in `content`), `speakers` and `offset_text`. None for any other document.
+    discussion: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -125,11 +129,23 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         hidden=str(payload.get("hidden") or ""),
         derived_from_changes=list(payload.get("derived_from_changes") or []),
         replaced_by=payload.get("replaced_by") or None,
+        discussion=payload.get("discussion") or None,
     )
 
 
 # The states a knowledge.ingest job ends in; any other is still running.
 INGEST_DONE = frozenset({"ready", "partial", "failed", "cancelled"})
+
+
+# The name of a transcript upload in Loom's JSON form, whose file carries its own title.
+_TRANSCRIPT_JSON = ".transcript.json"
+
+
+def _default_title(name: str) -> str:
+    """The title `ingest_file` gives a file when its caller gives none: its name less the
+    extension; '' for a `.transcript.json` file, which the server titles by the file's
+    own `title`, else by its name."""
+    return "" if name.casefold().endswith(_TRANSCRIPT_JSON) else Path(name).stem
 
 
 def _source_fields(source_link: str | None, source_modified_at: str | None) -> dict[str, str]:
@@ -414,8 +430,9 @@ class KnowledgeClient:
         draft_id: str | None = None,
     ) -> dict[str, Any] | None:
         """Fetch a single document by source_uri. Returns None when missing, unless a
-        live document replaces the address (a rename): then the answer, with
-        `found: False` and `replaced_by` naming that document as you may know of it.
+        live document replaces the address (a rename) or you hold an open draft there (a
+        new document held for review): then the answer, with `found: False` and
+        `replaced_by` naming that document as you may know of it, or `your_draft`.
 
         `lines=(start, end)` returns only those lines of the text (from 1, both
         included, at most 2,000) in `content`, and how many lines the text holds in
@@ -445,9 +462,9 @@ class KnowledgeClient:
         answer's `draft`. `draft_id` (36 characters, from the answer's `your_draft` or
         `drafts`, or from `list`) returns that draft with its text to a writer of the
         namespace or its author; an id that names no draft you may read answers
-        `draft: None`. A deleted document's draft comes in an answer with `found: False`.
-        A read with `known_as_of` or `revision` serves no draft. Raises `NotAppliedError`
-        when the server that answered knows neither field."""
+        `draft: None`. A draft of a deleted or a new document comes in an answer with
+        `found: False`. A read with `known_as_of` or `revision` serves no draft. Raises
+        `NotAppliedError` when the server that answered knows neither field."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
@@ -471,7 +488,8 @@ class KnowledgeClient:
             payload["draft_id"] = draft_id
         result = await self._agent.transport.post("/v1/knowledge.get", payload)
         at_a_time = known_as_of is not None or revision is not None
-        answers = at_a_time or result.get("replaced_by") or result.get("draft")
+        drafting = (result.get("your_draft") or {}).get("state") == "open"
+        answers = at_a_time or result.get("replaced_by") or result.get("draft") or drafting
         if not result.get("found") and not answers:
             return None
         return result
@@ -486,6 +504,7 @@ class KnowledgeClient:
         max_answer_chars: int = 8000,
         max_windows: int = 64,
         user_id: str | None = None,
+        include_turns: bool = False,
     ) -> dict[str, Any]:
         """Complete `task` over whole documents by map-reduce and, with `datasets`
         (each `{"source_uri", "dataset_id", "alias"}`, as knowledge.query takes them),
@@ -493,7 +512,11 @@ class KnowledgeClient:
         are named. Returns `{"answer", "windows", "chunks_read", "documents",
         "reduce_rounds", "citations", "cited_chunks", "unsupported_citations",
         "truncated", "abstain", "abstain_reason", "clarification", "calculations",
-        "model"}`."""
+        "model"}`. A cited chunk of a meeting or chat names its first and last turns in
+        `cited_chunks[i].discussion`, their char ranges in the document's text;
+        `include_turns=True` lists every cited turn of a meeting or chat chunk in
+        `cited_chunks[i].discussion`, up to 20. Raises `NotAppliedError` when the server
+        that answered does not know `include_turns`."""
         body: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -506,6 +529,8 @@ class KnowledgeClient:
         }
         if datasets:  # only when named, so an older server names nothing as ignored
             body["datasets"] = list(datasets)
+        if include_turns:
+            body["include_turns"] = True
         return await self._agent.transport.post("/v1/knowledge.synthesize", body)
 
     async def outline(
@@ -621,14 +646,15 @@ class KnowledgeClient:
     ) -> dict[str, Any]:
         """Upload a local file and ingest it, named as the ingest CLI names it:
         `source_uri` defaults to its `file://` path and `title` to its name less
-        the extension. With `wait`, returns the job's final `ingest_status`;
+        the extension, or for a `.transcript.json` file to the file's own `title`,
+        else its name. With `wait`, returns the job's final `ingest_status`;
         without, the `ingest` answer. `ingest_args` are `ingest`'s keywords,
         `source_link`, `source_modified_at` and `source_class` among them."""
         file = Path(path)
         # Read off the event loop: a large file must not stall the agent's other calls.
         data = await asyncio.to_thread(file.read_bytes)
         source_uri = source_uri or f"file://{await asyncio.to_thread(file.resolve)}"
-        ingest_args.setdefault("title", file.stem)
+        ingest_args.setdefault("title", _default_title(file.name))
         up = await self.upload(data, file.name)
         job = await self.ingest(up["upload_id"], source_uri=source_uri, **ingest_args)
         if not wait:
@@ -661,6 +687,8 @@ class KnowledgeClient:
         tags_none: list[str] | None = None,
         stale: bool = False,
         repo: str = "",
+        cause: Literal["code", "source", "decision"] | None = None,
+        rests_on: str = "",
         mine: bool = False,
         holds_hidden_text: bool = False,
         hidden_not_checked: bool = False,
@@ -668,6 +696,7 @@ class KnowledgeClient:
         has_open_draft: bool = False,
         my_drafts: bool = False,
         protected: bool = False,
+        deleted_only: bool = False,
     ) -> dict[str, Any]:
         """Paginated listing of this namespace's documents, or several namespaces' as one.
 
@@ -693,12 +722,16 @@ class KnowledgeClient:
         does not combine with `order`, `stale`, `mine` or the hidden-text filters.
 
         `stale=True` keeps the documents with a section that may be stale (its code
-        changed, moved or went, or a document it was built from changed); with it,
-        `order="stale_since"` lists the oldest open mark first, and a page can then hold
-        fewer rows than `limit` while a cursor follows. `repo` (a repository's id,
-        owner/name or code namespace; only with `stale`) lists that repository's stale
-        sections in every namespace you can read, in place of `namespaces`. `mine=True`
-        keeps the documents you are responsible for under stewardship; when none is,
+        changed, moved or went, a document it was built from changed, or a decision it
+        rests on changed); with it, `cause` (`code`, `source` or `decision`) keeps only
+        those whose open mark has that cause, and `order="stale_since"` lists the oldest
+        open mark first, and a page can then hold fewer rows than `limit` while a cursor
+        follows. `repo` (a repository's id, owner/name or code namespace; only with
+        `stale`) lists that repository's stale sections in every namespace you can read,
+        in place of `namespaces`. `rests_on` keeps the documents that rest on one
+        decision: `decision:<16 hex>` in the list's one namespace, or
+        `<namespace>/decision:<16 hex>`. `mine=True` keeps the documents you are
+        responsible for under stewardship; when none is,
         `mine_note` says why. Every row carries its `text_owner` (where its text is
         changed) and open `marks`, and with `stale` or `mine` its `steward` and
         `responsible`. `checked` holds the check state of each repository the rows name
@@ -715,10 +748,21 @@ class KnowledgeClient:
         those you hold a draft of from the last 30 days; either answers the drafts in
         `drafts`, and neither combines with `delimiter`. `protected=True` keeps the
         protected documents: those a person protected one by one and those under a
-        protected prefix; it does not combine with `delimiter`. Raises `NotAppliedError`
-        when the server that answered does not know `delimiter`, `stale`, `repo`, `mine`,
-        `holds_hidden_text`, `hidden_not_checked`, `exclude_replaced`, `has_open_draft`,
-        `my_drafts` or `protected`."""
+        protected prefix; it does not combine with `delimiter`.
+
+        `deleted_only=True` lists this namespace's deleted documents a restore can still
+        bring back, newest deletion first; with `uri_prefix`, `limit`, `cursor` and
+        `fields` only. Each row adds `deleted_at`, `deleted_reason` (`person`, `moved`,
+        `excluded`, `source_retired`, `store_retired`, `copy_expired`, or ''),
+        `deleted_source`, `deleted_by` and the decisions a restore brings back
+        (`decisions_retired`, `decisions_restorable`, `decisions_restorable_until`,
+        `decisions_restorable_ids`). An `excluded` document is let back in through
+        `knowledge.source.exclude` `remove`, not restored.
+
+        Raises `NotAppliedError` when the server that answered does not know `delimiter`,
+        `stale`, `repo`, `cause`, `rests_on`, `mine`, `holds_hidden_text`,
+        `hidden_not_checked`, `exclude_replaced`, `has_open_draft`, `my_drafts`,
+        `protected` or `deleted_only`."""
         payload = self._scope()
         payload.update(
             {
@@ -747,6 +791,10 @@ class KnowledgeClient:
             payload["stale"] = True
         if repo:
             payload["repo"] = repo
+        if cause is not None:
+            payload["cause"] = cause
+        if rests_on:
+            payload["rests_on"] = rests_on
         if mine:
             payload["mine"] = True
         if holds_hidden_text:
@@ -761,6 +809,8 @@ class KnowledgeClient:
             payload["my_drafts"] = True
         if protected:
             payload["protected"] = True
+        if deleted_only:
+            payload["deleted_only"] = True
         payload.update(_date_range(since, until))
         return await self._agent.transport.post("/v1/knowledge.list", payload)
 
@@ -843,8 +893,9 @@ class KnowledgeClient:
         Answers `restored`, or why not in `reason`: `not_found`, `live` (nothing
         to restore), `revision_mismatch`, `not_restorable` (no delete retired it,
         or an erasure reached it), `expired` (the delete is past the 89-day
-        window). `original` says whether the stored original downloads again.
-        `if_revision` restores only that deleted revision."""
+        window), `purged` (deleted for good for privacy; `purge_cause` says why and
+        `purged_at` when). `original` says whether the stored original downloads
+        again. `if_revision` restores only that deleted revision."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         if if_revision is not None:
@@ -867,6 +918,7 @@ class KnowledgeClient:
         match: Literal["any", "all"] = "any",
         contains: str | None = None,
         include_hidden: bool = False,
+        include_turns: bool = False,
         **extra: Any,
     ) -> builtins.list[SearchHit]:
         """`uri_prefix` scopes the search to documents whose
@@ -887,7 +939,10 @@ class KnowledgeClient:
         string in any case (an error code, an id, a quoted line); with
         `order="recent"` and `contains` the query may be empty. `include_hidden`
         also searches the text the original file hid, each such hit naming why in
-        `hidden` (a person's token over HTTP only; anyone else gets a 403). `**extra`
+        `hidden` (a person's token over HTTP only; anyone else gets a 403). A hit of a
+        meeting or chat carries `discussion`, its first and last cited turns;
+        `include_turns=True` lists every cited turn, up to 20, and raises
+        `NotAppliedError` when the server that answered does not know it. `**extra`
         rides the body as-is: any field the server accepts is reachable without an
         SDK release; `loom.ops.KnowledgeSearchInput` names them.
 
@@ -907,6 +962,7 @@ class KnowledgeClient:
             match=match,
             contains=contains,
             include_hidden=include_hidden,
+            include_turns=include_turns,
             **extra,
         )
         return page.hits
@@ -927,6 +983,7 @@ class KnowledgeClient:
         match: Literal["any", "all"] = "any",
         contains: str | None = None,
         include_hidden: bool = False,
+        include_turns: bool = False,
         **extra: Any,
     ) -> SearchPage:
         """One page of `search` with the cursor of the next: pass `next_cursor` back as
@@ -958,6 +1015,8 @@ class KnowledgeClient:
             payload["contains"] = contains
         if include_hidden:
             payload["include_hidden"] = True
+        if include_turns:
+            payload["include_turns"] = True
         payload.update(extra)
         if order == "recent":
             # The one mode an order by date is served in; the server's default is hybrid.

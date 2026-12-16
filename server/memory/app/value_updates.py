@@ -46,7 +46,7 @@ from server.memory.app.auto_resolution import (
 )
 from server.memory.app.conflicts import _writer_scope
 from server.memory.domain.conflicts import values_differ
-from server.memory.domain.memory_types import is_definition
+from server.memory.domain.memory_types import judged_alone
 
 log = logging.getLogger(__name__)
 
@@ -249,8 +249,9 @@ async def link_value_updates(
         # canonical twin in the same batch; the twin does the linking.
         if str(row.get("status") or "") == "duplicate":
             return None
-        # A definition supersedes no row under another key.
-        if is_definition(row):
+        # A row judged alone (a definition, requirement, hypothesis or experiment)
+        # supersedes no row under another key.
+        if judged_alone(row):
             return None
         return emb
 
@@ -297,7 +298,7 @@ async def link_value_updates(
         from server.memory.domain.lock import refuses_cross_key_retirement
 
         # As the other automatic paths: a locked, pinned or no-longer-live older row, or a
-        # definition, is left as it is (the peer query reads neither the lock nor the pin),
+        # row judged alone, is left as it is (the peer query reads neither the lock nor the pin),
         # and so is one whose standing is above the newer row's: that pair goes to review.
         planned = [
             {"memory_id": older_id, "superseded_by": ln.newer_id, "superseded_by_key": ln.newer_key}

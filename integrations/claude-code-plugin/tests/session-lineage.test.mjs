@@ -5,15 +5,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { durablePath, readDurable, writeDurable } from "../lib/durable-state.mjs";
+import { durablePath, readDurable, updateDurable, writeDurable } from "../lib/durable-state.mjs";
 import {
   capSpans,
   forkParent,
   lineageOf,
   newRecord,
+  normalizeWorkName,
   offholdPath,
   sessionView,
+  setSessionWork,
   startSession,
+  workOf,
   writeOffhold,
 } from "../lib/session-lineage.mjs";
 import { withTmpdir } from "./host-env.mjs";
@@ -371,4 +374,101 @@ test("capSpans merges the two oldest past 50, so the off range only widens", () 
       [30, 40],
     ],
   );
+});
+
+const WORK = { name: "ledger-move", org: "o", namespace: "coding", at_ms: 7 };
+
+test("normalizeWorkName strips trailing punctuation and lowercases; new and close are no names", () => {
+  assert.equal(normalizeWorkName("Ledger-Move."), "ledger-move");
+  assert.equal(normalizeWorkName("v1.2_fix!?"), "v1.2_fix");
+  assert.equal(normalizeWorkName("a".repeat(60)), "a".repeat(60));
+  for (const bad of ["", "-x", "x-", "two words", "a".repeat(61), "naïve", "new", "Close.", null]) {
+    assert.equal(normalizeWorkName(bad), null, String(bad));
+  }
+});
+
+test("a resumed and a compacted session keep their workstream", (t) => {
+  const b = box(t);
+  b.put("s1", { work: WORK });
+  for (const source of ["resume", "compact"]) {
+    assert.deepEqual(start(b, { session_id: "s1", source }).work, WORK, source);
+  }
+});
+
+test("a fork copies the parent's workstream", (t) => {
+  const b = box(t);
+  b.put("parent", { work: WORK });
+  const tp = b.transcript("child", [{ type: "user", sessionId: "parent" }]);
+  assert.deepEqual(start(b, { session_id: "child", source: "startup", transcript_path: tp }).work, WORK);
+  assert.deepEqual(b.read("child").value.work, WORK, "the child's own record holds it");
+  // A fork of an unknown session has none.
+  const lost = b.transcript("lost", [{ type: "user", sessionId: "elsewhere" }]);
+  assert.equal(start(b, { session_id: "lost", source: "startup", transcript_path: lost }).work, null);
+});
+
+test("a clear starts with none", (t) => {
+  const b = box(t);
+  b.put("old", { work: WORK });
+  assert.equal(start(b, { session_id: "new", source: "clear" }, { priorHost: "old" }).work, null);
+  assert.equal(b.read("new").value.work, null);
+});
+
+test("a malformed work value reads as none and keeps the record readable", (t) => {
+  const b = box(t);
+  for (const work of [
+    5,
+    "ledger-move",
+    [],
+    { ...WORK, name: "Two Words" },
+    { ...WORK, org: "" },
+    { ...WORK, at_ms: "7" },
+  ]) {
+    b.put("s1", { off: true, ever_off: true, spans: [[1, null]], work });
+    assert.equal(b.read("s1").state, "ok", JSON.stringify(work));
+    const view = b.run(() => sessionView("s1", { env: b.env }));
+    assert.deepEqual([view.work, view.off, view.unreadable], [null, true, false], JSON.stringify(work));
+  }
+  assert.deepEqual(workOf({ ...WORK, extra: 1 }), WORK);
+});
+
+test("setSessionWork keeps every other field", (t) => {
+  const b = box(t);
+  b.put("s1", { lineage: "root", off: true, ever_off: true, spans: [[1, null]], main_root: "/r", later: "kept" });
+  const before = b.read("s1").value;
+  assert.equal(setSessionWork({ session_id: "s1" }, WORK, { env: b.env }), true);
+  assert.deepEqual(b.read("s1").value, { ...before, work: WORK });
+  assert.equal(setSessionWork({ session_id: "s1" }, null, { env: b.env }), true);
+  assert.deepEqual(b.read("s1").value, { ...before, work: null });
+  // A session with no record gets a fresh one holding the binding.
+  assert.equal(setSessionWork({ session_id: "s2" }, WORK, { env: b.env, now: NOW, client: "codex" }), true);
+  assert.deepEqual(b.read("s2").value, { ...newRecord({ session_id: "s2" }, NOW, "codex"), work: WORK });
+  assert.equal(setSessionWork({}, WORK, { env: b.env }), false);
+});
+
+/** An `update` that writes, then rewrites the record without `work` (another
+ *  writer that read it before) on the first `drops` calls. */
+function droppingUpdate(drops) {
+  let calls = 0;
+  return (file, change) => {
+    const got = updateDurable(file, change);
+    if (calls++ < drops) {
+      const { work: _dropped, ...rest } = readDurable(file).value;
+      writeDurable(file, rest);
+    }
+    return got;
+  };
+}
+
+test("setSessionWork writes again when an interleaved write dropped the binding", (t) => {
+  const b = box(t);
+  b.put("s1", {});
+  assert.equal(setSessionWork({ session_id: "s1" }, WORK, { env: b.env, update: droppingUpdate(1) }), true);
+  assert.deepEqual(b.read("s1").value.work, WORK);
+});
+
+test("setSessionWork returns false when the second write is dropped too", (t) => {
+  const b = box(t);
+  b.put("s1", {});
+  assert.equal(setSessionWork({ session_id: "s1" }, WORK, { env: b.env, update: droppingUpdate(2) }), false);
+  assert.equal(b.read("s1").value.work, undefined);
 });

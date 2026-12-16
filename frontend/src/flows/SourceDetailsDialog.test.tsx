@@ -75,6 +75,36 @@ describe("SourceDetailsDialog", () => {
     expect(screen.getByText("Sync failed")).toBeInTheDocument();
   });
 
+  it("shows a Zoom source's recording links and the scope its credential lacks for participants", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      name: "standups",
+      kind: "recording",
+      config: { provider: "zoom", ids: ["81234567890"] },
+      recording_links: false,
+      participants: "unavailable",
+      missing_scope: "meeting:read:list_past_participants:admin",
+    });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="standups"
+        noun="repository"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(
+      await screen.findByText(
+        "Participants: unavailable. Add the scope meeting:read:list_past_participants:admin to the Zoom app and rotate the credential.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Recording links")).toBeInTheDocument();
+    expect(screen.getByText("Off")).toBeInTheDocument();
+  });
+
   it("links an admin to the holds that name the source and counts its preserved documents", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
@@ -98,6 +128,52 @@ describe("SourceDetailsDialog", () => {
     expect(link).not.toHaveAttribute("tabindex");
     expect(screen.getByText("31 of its documents are preserved")).toBeInTheDocument();
   });
+
+  it("tells an admin the deletions of the source's documents that wait on holds, by cause", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      kind: "recording",
+      deferred_deletions: { retention: 2, store_deleted: 1, rule: 0 },
+    });
+    const user = userEvent.setup();
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="legal"
+        name="design-docs"
+        noun="namespace"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(
+      await screen.findByText(/3 deletions wait on legal holds \(retention passed 2, deleted at Zoom 1\)/),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Legal holds" }));
+    expect(useStore.getState().view).toBe("admin:legal_holds");
+  });
+
+  it.each([{}, { deferred_deletions: {} }, { deferred_deletions: null }])(
+    "says nothing of waiting deletions when none are answered (%j)",
+    async (fields) => {
+      vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, ...fields });
+      render(
+        <SourceDetailsDialog
+          org="acme"
+          namespace="legal"
+          name="design-docs"
+          noun="namespace"
+          caller={READER}
+          onChanged={() => {}}
+          onClose={() => {}}
+        />,
+      );
+      expect(await screen.findByText("abc, def")).toBeInTheDocument();
+      expect(screen.queryByText(/wait on legal holds/)).toBeNull();
+      expect(screen.queryByText("Legal hold")).toBeNull();
+    },
+  );
 
   it("shows another person's connected source's hidden details as not available", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({

@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from server.cli._client import jwt_claims
+from server.cli._client import jwt_claims, option, printed_command
 from server.cli._install_common import (
     RecordSessions,
     has_json_comments,
@@ -64,10 +64,12 @@ _SHUNT = "hooks/loom-code-shunt.mjs"
 _WRAPPER = "cursor/loom-session-hook.sh"
 _OPENCODE_PLUGIN = "opencode/plugin.mjs"
 # A path into an installed bundle; the group is the bundle version.
+_IN_BUNDLE = r"/\.loom/code-hook/([0-9A-Za-z.+-]+)/"
 _OURS = re.compile(
-    r"/\.loom/code-hook/([0-9A-Za-z.+-]+)/"
-    r"(?:hooks/loom-code-shunt\.mjs|cursor/loom-session-hook\.sh|opencode/plugin\.mjs)"
+    _IN_BUNDLE + r"(?:hooks/loom-code-shunt\.mjs|cursor/loom-session-hook\.sh|opencode/plugin\.mjs)"
 )
+# Cursor's capture wrapper in an installed bundle: of Loom's entries, transcript capture's.
+_CAPTURE = re.compile(_IN_BUNDLE + re.escape(_WRAPPER))
 _VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+-]*")
 # Each client's pre-tool and session-end events, as its hook configuration names them.
 _EVENTS = {
@@ -338,43 +340,53 @@ def _opencode_plugin(bundle: Path) -> str:
 
 def _wrappers(text: str) -> list[Path]:
     """The Cursor capture wrappers `text` names."""
-    return sorted(
-        {
-            bundles_dir() / m.group(1) / _WRAPPER
-            for m in _OURS.finditer(text)
-            if m.group(0).endswith(_WRAPPER)
-        }
-    )
+    return sorted({bundles_dir() / m.group(1) / _WRAPPER for m in _CAPTURE.finditer(text)})
 
 
-def _ours(value: object) -> bool:
-    return _OURS.search(json.dumps(value)) is not None
+def _drop_wrappers(before: str, *, dry_run: bool) -> None:
+    """Remove each capture wrapper `before` (hooks.json's text) names: capture is off."""
+    for wrapper in _wrappers(before):
+        if dry_run:
+            print(f"would remove transcript capture {tilde(wrapper)}")
+        else:
+            wrapper.unlink(missing_ok=True)
+            print(f"✓ cursor: removed transcript capture {tilde(wrapper)}")
 
 
-def _without_ours(entries: list[Any]) -> tuple[list[Any], int | None]:
-    """The entries without Loom's, and where the first of Loom's stood (None when there was
-    none). In a Gemini CLI matcher group only Loom's hooks go; the group goes when that
-    leaves it empty."""
+def _ours(value: object, pattern: re.Pattern[str]) -> bool:
+    return pattern.search(json.dumps(value)) is not None
+
+
+def _without_ours(entries: list[Any], pattern: re.Pattern[str]) -> tuple[list[Any], int | None]:
+    """The entries without Loom's (those `pattern` finds), and where the first of Loom's
+    stood (None when there was none). In a Gemini CLI matcher group only Loom's hooks go;
+    the group goes when that leaves it empty."""
     kept: list[Any] = []
     at: int | None = None
     for entry in entries:
         inner = entry.get("hooks") if isinstance(entry, dict) else None
-        if isinstance(inner, list) and any(_ours(h) for h in inner):
+        if isinstance(inner, list) and any(_ours(h, pattern) for h in inner):
             at = len(kept) if at is None else at
-            rest = [h for h in inner if not _ours(h)]
+            rest = [h for h in inner if not _ours(h, pattern)]
             if rest:
                 kept.append({**entry, "hooks": rest})
-        elif _ours(entry):
+        elif _ours(entry, pattern):
             at = len(kept) if at is None else at
         else:
             kept.append(entry)
     return kept, at
 
 
-def _swap(doc: dict[str, Any], ours: dict[str, list[dict[str, Any]]], path: Path) -> bool:
-    """Put `ours` in place of Loom's entries under doc["hooks"]: an event's entries go where
-    its first entry of Loom's stood, else last. An event, and `hooks` itself, that held only
-    Loom's entries and gets none goes. Whether doc held an entry of Loom's."""
+def _swap(
+    doc: dict[str, Any],
+    ours: dict[str, list[dict[str, Any]]],
+    path: Path,
+    pattern: re.Pattern[str],
+) -> bool:
+    """Put `ours` in place of Loom's entries (those `pattern` finds) under doc["hooks"]: an
+    event's entries go where its first entry of Loom's stood, else last. An event, and
+    `hooks` itself, that held only Loom's entries and gets none goes. Whether doc held an
+    entry of Loom's."""
     hooks = doc.get("hooks", {})
     if not isinstance(hooks, dict):
         raise HookInstallError(f'{tilde(path)}: "hooks" is not an object; the file was not changed')
@@ -387,7 +399,7 @@ def _swap(doc: dict[str, Any], ours: dict[str, list[dict[str, Any]]], path: Path
                     f'{tilde(path)}: "hooks.{event}" is not a list; the file was not changed'
                 )
             continue
-        kept, at = _without_ours(entries)
+        kept, at = _without_ours(entries, pattern)
         found = found or at is not None
         cut = len(kept) if at is None else at
         merged = kept[:cut] + ours.get(event, []) + kept[cut:]
@@ -456,22 +468,32 @@ def _dump(doc: dict[str, Any]) -> str:
     return json.dumps(doc, indent=2) + "\n"
 
 
-def _render(client: str, path: Path, ours: dict[str, list[dict[str, Any]]]) -> tuple[str, str]:
-    """(the hook configuration's text now, its text with `ours` in place of Loom's entries);
-    "" for no file. Copilot CLI's file is Loom's whole: it holds `ours` or goes. A file that
-    names no path of Loom's and gets none is not parsed."""
+def _render(
+    client: str,
+    path: Path,
+    ours: dict[str, list[dict[str, Any]]],
+    pattern: re.Pattern[str] = _OURS,
+) -> tuple[str, str]:
+    """(the hook configuration's text now, its text with `ours` in place of Loom's entries,
+    those `pattern` finds: every one, or Cursor's capture alone with `_CAPTURE`); "" for no
+    file. Copilot CLI's file is Loom's whole: it holds `ours` or goes. A file that names no
+    path `pattern` finds and gets none is not parsed."""
     before = _read(path)
     if client == "copilot":
         return before, _dump({"version": 1, "hooks": ours}) if ours else ""
-    if not ours and not _OURS.search(before):
+    if not ours and not pattern.search(before):
         return before, before
-    hint = (
-        'Add this under "hooks" yourself:\n' + json.dumps(ours, indent=2)
-        if ours
-        else "Delete the entries that name ~/.loom/code-hook yourself."
-    )
+    if ours:
+        hint = 'Add this under "hooks" yourself:\n' + json.dumps(ours, indent=2)
+    else:
+        named = (
+            f"~/.loom/code-hook/<version>/{_WRAPPER}"
+            if pattern is _CAPTURE
+            else "~/.loom/code-hook"
+        )
+        hint = f"Delete the entries that name {named} yourself."
     doc = _load(path, before, hint)
-    if not _swap(doc, ours, path) and not ours:
+    if not _swap(doc, ours, path, pattern) and not ours:
         return before, before
     if client == "cursor" and ours and "version" not in doc:
         doc = {"version": 1, **doc}
@@ -491,16 +513,24 @@ def _put(path: Path, text: str, *, dry_run: bool) -> None:
         raise HookInstallError(f"could not write {tilde(path)} ({e})") from e
 
 
-def _preview(client: str, path: Path, ours: dict[str, list[dict[str, Any]]], after: str) -> str:
-    """What a dry run would do to `path`: Loom's own entries only, since the rest of the
-    file can hold the token of an earlier install and other servers' credentials."""
+def _preview(
+    client: str,
+    path: Path,
+    ours: dict[str, list[dict[str, Any]]],
+    after: str,
+    pattern: re.Pattern[str] = _OURS,
+) -> str:
+    """What a dry run would do to `path`, whose new text `after` holds `ours` in place of
+    the entries `pattern` finds: Loom's own entries only, since the rest of the file can
+    hold the token of an earlier install and other servers' credentials."""
     if not after:
         return f"would remove {tilde(path)}"
     if client == "opencode":
         return f"would write the code hook plugin {tilde(path)}"
     if ours:
         return f'would set under "hooks" in {tilde(path)}:\n{json.dumps(ours, indent=2)}'
-    return f"would remove Loom's entries from {tilde(path)}"
+    whose = "transcript capture's" if pattern is _CAPTURE else "Loom's"
+    return f"would remove {whose} entries from {tilde(path)}"
 
 
 # ---- install -----------------------------------------------------------------------
@@ -547,9 +577,11 @@ class _Install:
         dry_run: bool,
         record_sessions: RecordSessions,
         config: bool | None,
+        name: str = "loom",
     ) -> None:
         self.server_url = server_url
         self.token = token
+        self.name = name  # the MCP entry's, which the printed removal names
         self.dry_run = dry_run
         self.record_sessions = record_sessions
         self._node = ""
@@ -601,10 +633,15 @@ class _Install:
         fresh = False
         verified = HOOK_CLIENTS[client].allow_verified
         if verified:
-            node = "" if client == "opencode" else self.node()
-            bundle, fresh = self.bundle(label=client)
-            if client == "cursor" and not self.dry_run:
-                _cursor_self_test(node, bundle)
+            try:
+                node = "" if client == "opencode" else self.node()
+                bundle, fresh = self.bundle(label=client)
+                if client == "cursor" and not self.dry_run:
+                    _cursor_self_test(node, bundle)
+            except (HookInstallError, OSError):
+                if client == "cursor":
+                    self._capture_without_hook(path)
+                raise
             ours = {} if client == "opencode" else _entries(client, node, bundle)
         capture = self._cursor_capture(path) if client == "cursor" else None
         if capture:
@@ -627,26 +664,63 @@ class _Install:
                 wrapper.chmod(0o700)
             if rewrite or wrapper not in _wrappers(before):
                 said = lines
-        if after != before:
-            _put(path, after, dry_run=self.dry_run)
-            if self.dry_run:
-                print(_preview(client, path, ours, after))
-            # Capture turned off: its wrapper goes. A wrapper moved to a new bundle
-            # version goes with the old version's directory (prune_bundles).
-            if not _wrappers(after):
-                for wrapper in _wrappers(before):
-                    if self.dry_run:
-                        print(f"would remove transcript capture {tilde(wrapper)}")
-                    else:
-                        wrapper.unlink(missing_ok=True)
-                        print(f"✓ {client}: removed transcript capture {tilde(wrapper)}")
+        self._write(client, path, before, after, ours)
         for line in said:
             print(line)
         if not verified:
             print(not_verified_line(client))
         elif not self.dry_run:
             assert bundle is not None  # every verified client's bundle is installed above
-            _report(client, path, node, bundle, before=before, changed=fresh or after != before)
+            _report(
+                client,
+                path,
+                node,
+                bundle,
+                before=before,
+                changed=fresh or after != before,
+                name=self.name,
+            )
+
+    def _capture_without_hook(self, path: Path) -> None:
+        """Cursor's transcript capture when the code hook step failed. Capture installs with
+        the hook, so a yes says it was not installed; a no still takes a stored capture out
+        as a working hook's run does: its entries in hooks.json's event lists, the file's
+        other entries as they are, and its wrapper once the file names it nowhere. A
+        hooks.json that cannot be parsed or written is named and left as it is; one that
+        cannot be read counts as holding no capture."""
+        answer = self.record_sessions.flag
+        if answer is None or answer == cursor_capture_installed():
+            return
+        if answer:
+            print("cursor: transcript capture was not installed: it installs with the code hook")
+            return
+        try:
+            before, after = _render("cursor", path, {}, _CAPTURE)
+            self._write("cursor", path, before, after, {}, _CAPTURE)
+        except HookInstallError as e:
+            print(f"cursor: transcript capture was not taken out: {e}", file=sys.stderr)
+
+    def _write(
+        self,
+        client: str,
+        path: Path,
+        before: str,
+        after: str,
+        ours: dict[str, list[dict[str, Any]]],
+        pattern: re.Pattern[str] = _OURS,
+    ) -> None:
+        """Put `after`, rendered from `ours` and `pattern`, in place of `before`, `path`'s
+        text, when they differ; a dry run prints what it would do instead. When `after`
+        names no capture wrapper, each one `before` names goes: capture is off. A wrapper
+        moved to a new bundle version goes with the old version's directory
+        (prune_bundles)."""
+        if after == before:
+            return
+        _put(path, after, dry_run=self.dry_run)
+        if self.dry_run:
+            print(_preview(client, path, ours, after, pattern))
+        if not _wrappers(after):
+            _drop_wrappers(before, dry_run=self.dry_run)
 
     def _cursor_capture(self, path: Path) -> tuple[Path, str, list[str]] | None:
         """Cursor's transcript capture when the person keeps it after the record-sessions
@@ -737,13 +811,39 @@ def _cursor_self_test(node: str, bundle: Path) -> None:
             ok = False
     if not ok:
         raise HookInstallError(
-            "the code hook did not print Cursor's allow output; ~/.cursor/hooks.json was not "
-            "changed"
+            "the code hook did not print Cursor's allow output, so it was not installed"
         )
 
 
+def install_line(words: Sequence[str], carried: Sequence[str] = ()) -> str:
+    """`loom install <words>` as a run prints it for the person to run next, then
+    `carried`: the words of what the printing run was given, so the pasted command
+    writes that run's entry (`install._carried`)."""
+    return printed_command(["loom", "install", *words], carried)
+
+
+def cursor_capture_line(record_sessions: bool, carried: Sequence[str]) -> str:
+    """What a run that left Cursor's code hook alone says of the transcript capture it
+    was asked for: the command that installs it, or the one that takes it out."""
+    if record_sessions:
+        command = install_line(["--client", "cursor", "--record-sessions"], carried)
+        return f"cursor: transcript capture installs with Cursor's code hook: {command}"
+    command = install_line(["--client", "cursor", "--no-record-sessions"], carried)
+    return (
+        "cursor: transcript capture stays on; a run that installs Cursor's code hook "
+        f"takes it out: {command}"
+    )
+
+
 def _report(
-    client: str, path: Path, node: str, bundle: Path, *, before: str, changed: bool
+    client: str,
+    path: Path,
+    node: str,
+    bundle: Path,
+    *,
+    before: str,
+    changed: bool,
+    name: str = "loom",
 ) -> None:
     version = bundle.name
     if not changed:
@@ -762,6 +862,9 @@ def _report(
         if client == "opencode"
         else f"{node} {tilde(bundle / _SHUNT)}"
     )
+    # `--remove` reads `--name` alone: the entry it deletes.
+    named = [] if name == "loom" else option("--name", name)
+    remove = printed_command(["loom", "install", "--remove", "--client", client], named)
     for line in (
         f"runs {runs}",
         checked_clause(client),
@@ -771,20 +874,25 @@ def _report(
         "Hook off everywhere: LOOM_CODE_SHUNT=off (reads are still recorded)",
         f"Stop recording: LOOM_SHUNT_REPORT=off (in the environment {hook.label} starts in)",
         "Check: loom doctor --client",
-        f"Remove: loom install --remove --client {client}",
+        f"Remove: {remove}",
     ):
         print(f"  {line}")
 
 
 def chosen_clients(
-    clients: Sequence[str], *, named: bool, hook: bool | None, dry_run: bool
+    clients: Sequence[str],
+    *,
+    named: bool,
+    hook: bool | None,
+    dry_run: bool,
+    carried: Sequence[str] = (),
 ) -> list[str]:
     """The clients whose code hook this run installs. A client named with --client gets it
     unless --no-hook. Auto-detect writes MCP entries only: `--hook` installs every detected
     client's hook without asking; otherwise, for each detected client whose configuration
     names no code hook (`hook_state`; Cursor's capture wrapper is not one), it asks on a
-    terminal and else prints the command that adds it. On Windows, none: the entries are
-    shell command lines."""
+    terminal and else prints the command that adds it, with `carried` after its words
+    (`install_line`). On Windows, none: the entries are shell command lines."""
     if sys.platform == "win32":
         if hook is not False:
             for client in clients:
@@ -816,7 +924,7 @@ def chosen_clients(
     new = [c for c in offered if hook_state(c).bundle is None]
     if dry_run or not sys.stdin.isatty():
         for client in new:
-            print(f"To add the code hook: loom install --client {client}")
+            print(f"To add the code hook: {install_line(['--client', client], carried)}")
         return []
     return [c for c in new if _ask(c)]
 
@@ -845,15 +953,22 @@ def install_hooks(
     dry_run: bool,
     record_sessions: RecordSessions,
     config: bool | None = None,
+    name: str = "loom",
 ) -> list[str]:
     """Install the code hook of each `chosen` client, printing what each got; the clients
     that failed. One failing client does not stop the others. Another of `clients` whose
     hook an earlier run installed reads this run's server and token from ~/.loom/config.json
     too, so the file is written for it as well. `config` is the result of this run's
     earlier write of that file (Codex's capture), which is then neither written nor
-    reported again; None when there was none."""
+    reported again; None when there was none. `name` is the MCP entry's, which the
+    removal a client's report prints names."""
     run = _Install(
-        server_url, token, dry_run=dry_run, record_sessions=record_sessions, config=config
+        server_url,
+        token,
+        dry_run=dry_run,
+        record_sessions=record_sessions,
+        config=config,
+        name=name,
     )
     failed = []
     kept = [c for c in clients if c in HOOK_INSTALL_CLIENTS and c not in chosen and _installed(c)]
@@ -1035,14 +1150,15 @@ def _written_by_install(entry: object, client: str) -> bool:
     return isinstance(headers, dict) and headers.get("X-Loom-Client") == client
 
 
-def wrote_mcp_entry(client: str) -> bool:
-    """Whether `client`'s MCP configuration holds an entry `loom install` wrote."""
+def written_entries(client: str) -> list[str]:
+    """The names of the entries of `client`'s MCP configuration that `loom install`
+    wrote, in the file's order; none for a file that cannot be read."""
     try:
         servers: object = load_object(resolve_install_path(client).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, JsoncEditError):
-        return False
+        return []
     for key in config_path_keys(client):
         servers = servers.get(key) if isinstance(servers, dict) else None
-    return isinstance(servers, dict) and any(
-        _written_by_install(entry, client) for entry in servers.values()
-    )
+    if not isinstance(servers, dict):
+        return []
+    return [str(name) for name, entry in servers.items() if _written_by_install(entry, client)]

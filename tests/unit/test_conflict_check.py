@@ -119,6 +119,19 @@ async def test_a_check_names_every_row_of_its_scope_it_reached_its_verdict_on(en
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["requirement", "hypothesis", "experiment"])
+async def test_a_kind_peer_at_0_95_gives_a_clear_verdict(env: NS, kind: str) -> None:
+    """A requirement, hypothesis or experiment is judged against no row under another key:
+    a peer of its type at cosine 0.95 is no conflict, and no peer is read."""
+    env.rows[:] = [_row(_P1, "exp:ledger-run-1", "Tried: 50 writers\nResult: p99 40 ms", dist=0.05)]
+    res = await _check(
+        "Tried: 50 writers\nResult: p99 90 ms", memory_type=kind, memory_key="exp:ledger-run-2"
+    )
+    assert (res.verdict, res.peers, res.review) == ("clear", [], False)
+    assert env.ch.sql == []
+
+
+@pytest.mark.asyncio
 async def test_a_one_word_update_is_a_conflict_not_a_duplicate(env: NS) -> None:
     env.rows[:] = [
         _row(_P1, "moshe_kahlon_profession", "Moshe Kahlon works in the field of politician", 0.02)

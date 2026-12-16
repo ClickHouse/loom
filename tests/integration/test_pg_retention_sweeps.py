@@ -27,7 +27,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
-from server.core import pg
+from server.core import election_fence, leases, pg
 from server.core.schema import pg_migrate
 from server.knowledge.workers import pg_retention_sweep as knowledge_worker
 from server.memory.workers import pg_retention_sweep as memory_worker
@@ -120,6 +120,8 @@ async def test_expired_rows_go_across_passes_and_live_ones_stay(
             "expired_evidence": 0,
             "swept_settled": 2_000,
             "swept_staged": 0,
+            "swept_delete_checks": 0,
+            "expired_delete_checks": 0,
         }
         assert await admin.fetchval("SELECT count(*) FROM loom.idempotency") == 10
         assert await admin.fetchval("SELECT count(*) FROM loom.memory_deliveries") == 0
@@ -179,10 +181,16 @@ async def test_one_sweeper_deletes_well_above_a_cells_key_rate(
 
 
 def _nodes(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    """The plan's nodes but the election's probe of a fenced statement, an InitPlan (a CTE
+    is one too, under its own name)."""
     nodes, stack = [], [plan]
     while stack:
         nodes.append(stack.pop())
-        stack.extend(nodes[-1].get("Plans", []))
+        stack.extend(
+            p
+            for p in nodes[-1].get("Plans", [])
+            if not p.get("Subplan Name", "").startswith("InitPlan")
+        )
     return nodes
 
 
@@ -240,6 +248,10 @@ async def test_a_batch_from_the_cursor_walks_no_dead_head_under_a_held_horizon(
     async with _authority(monkeypatch) as (dsn, admin):
         await admin.execute(_KEYS, "x", "3 days", 20_000)
         await admin.execute("VACUUM ANALYZE loom.idempotency")
+        # The passes run in a held term, so each batch is the fenced statement a holder sends.
+        held = await leases.take(election_fence.ELECTION, ttl_s=3600, holder="sweeper")
+        assert held is not None and held.token is not None
+        election_fence.bind(election_fence.Term(held.token))
         seen = _explain_idempotency_reads(monkeypatch, admin)
         holder = await _hold_horizon(dsn)
         try:
@@ -249,7 +261,7 @@ async def test_a_batch_from_the_cursor_walks_no_dead_head_under_a_held_horizon(
             deleted, cursor = await _until_idle(memory_worker, ctx.cursor)
             assert run.deleted["expired_keys"] + deleted["expired_keys"] == 20_000
             await admin.execute(_KEYS, "late", "1 day", 2_000)  # expire after the first ones
-            from_head = await _explain(admin, first[1].sql, 500, None)
+            from_head = await _explain(admin, first[1].sql, 500, None, *first[1].args[2:])
             seen.clear()
             # Pass 2 as a new process's supervisor binds it, with the stored cursor.
             run, _ = await _pass(memory_worker, cursor)
@@ -259,6 +271,7 @@ async def test_a_batch_from_the_cursor_walks_no_dead_head_under_a_held_horizon(
         finally:
             await holder.close()
         assert all(e.indexes == {"idempotency_expiry"} for e in first + second)
+        assert first[1].args[2:] == (False, held.token)
         first_age, *first_batches = first
         assert first_age.args == (None,) and first_batches[0].args[1] is None
         assert age.args[0] is not None and batch.args[1] == age.args[0]
@@ -489,9 +502,17 @@ async def test_the_statistics_read_against_a_real_database(
         assert row["reltuples"] == 1_000
         assert stats.dead_tuple_ratio == stats.dead_tuples / 1_000
         assert stats.vacuum_age_s is not None and stats.xid_age > 0
-        db = pg_pipeline.database_stats_from(await pg.database_stats())
+        db = pg_pipeline.database_stats_from(await pg.database_stats(), 0.0)
         assert db.xid_age > 0 and db.mxid_age >= 0
         assert set(db.oldest_xmin_age) == {"backend", "replication_slot", "prepared_xact"}
+        assert set(db.snapshot_age_s) == set(db.oldest_xmin_age)
+        # A session that holds a snapshot open is timed from its transaction's start.
+        async with admin.transaction(isolation="repeatable_read"):
+            await admin.fetchval("SELECT count(*) FROM loom.idempotency")
+            await asyncio.sleep(1.2)
+            row = await pg.database_stats()
+        assert pg_pipeline.database_stats_from(row, 0.0).snapshot_age_s["backend"] >= 1.0
+        assert row["replication_xmin"] is None  # no slot, no standby
 
 
 async def _reloptions(admin: Any, table: str, *, toast: bool = False) -> set[str]:

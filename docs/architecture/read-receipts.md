@@ -266,19 +266,19 @@ it. A bloom filter on `run_id` serves "what did this run read", and one on
 `request_id` "what did this request read". A row is filed under the
 namespace that holds the item, so one read over several namespaces writes under each.
 
-| Column                              | Meaning                                                                                                                                                                               |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ts`                                | When the receipt was built, to the second.                                                                                                                                            |
-| `org`, `namespace`                  | The namespace that holds the item.                                                                                                                                                    |
-| `kind`, `item_key`                  | `memory` and the memory key, `document` and the source URI, or `skill` and the skill's name.                                                                                          |
-| `version`                           | Memory: the version of the stored row the read held. Document: its revision, `revision` in `loom.documents`, not that table's `version`. Skill: the revision served. 0: not recorded. |
-| `content_sha256`                    | Memory: the stored content hash. Skill: the content hash of the revision's files. Empty: not recorded.                                                                                |
-| `doc_version`, `chunk_idx`          | Document: the version of the stored document the read held, which its chunks carry as `doc_version` in `loom.chunks` (0: not recorded), and the chunk; `-1` is the whole.             |
-| `operation`, `request_id`, `run_id` | The op the caller invoked, its request, and the run the request is filed under (`-`: none).                                                                                           |
-| `actor`, `token_id`                 | The token's subject and id.                                                                                                                                                           |
-| `agent`, `user_id`, `session_id`    | The identity the read ran as: the input's, else the token's read scope, else the request's.                                                                                           |
-| `as_of_ns`                          | The record time the read answered for, in epoch nanoseconds, when the request carried a time field (`known_as_of`, `as_of`, `version` or `revision`). 0: a read of the current state. |
-| `consumer`                          | The client the request named ([the consumer](#the-consumer)). Empty: it named none.                                                                                                   |
+| Column                              | Meaning                                                                                                                                                                                                       |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ts`                                | When the receipt was built, to the second.                                                                                                                                                                    |
+| `org`, `namespace`                  | The namespace that holds the item.                                                                                                                                                                            |
+| `kind`, `item_key`                  | `memory` and the memory key, `document` and the source URI, `skill` and the skill's name, or `code_catch_up` and a catch-up scope ([catch-up cursors](#catch-up-cursors)).                                    |
+| `version`                           | Memory: the version of the stored row the read held. Document: its revision, `revision` in `loom.documents`, not that table's `version`. Skill: the revision served. Catch-up: the position. 0: not recorded. |
+| `content_sha256`                    | Memory: the stored content hash. Skill: the content hash of the revision's files. Empty: not recorded.                                                                                                        |
+| `doc_version`, `chunk_idx`          | Document: the version of the stored document the read held, which its chunks carry as `doc_version` in `loom.chunks` (0: not recorded), and the chunk; `-1` is the whole.                                     |
+| `operation`, `request_id`, `run_id` | The op the caller invoked, its request, and the run the request is filed under (`-`: none).                                                                                                                   |
+| `actor`, `token_id`                 | The token's subject and id.                                                                                                                                                                                   |
+| `agent`, `user_id`, `session_id`    | The identity the read ran as: the input's, else the token's read scope, else the request's.                                                                                                                   |
+| `as_of_ns`                          | The record time the read answered for, in epoch nanoseconds, when the request carried a time field (`known_as_of`, `as_of`, `version` or `revision`). 0: a read of the current state.                         |
+| `consumer`                          | The client the request named ([the consumer](#the-consumer)). Empty: it named none.                                                                                                                           |
 
 The reader comes from the request: `actor` and `token_id` from the token, `agent` as the
 served-reads log names it (`reader` in `server/memory/app/served_reads.py`). A read that
@@ -340,6 +340,37 @@ A request that names its `run_id`, `agent`, `user_id` or `session_id` with a lon
 surrogate is refused with 422 `VALIDATION_FAILED`
 ([security invariants](security.md#invariants)). A reader string from a token's claim
 that UTF-8 cannot hold is stored with `?` in place of the surrogate.
+
+### Catch-up cursors
+
+`code.catch_up` with `remember: true` keeps a person's position in an area of a repository
+as one receipt row
+([catch up on an area](../features/code-index/history-and-prs.md#catch-up-on-an-area)).
+The row records no read of an item: no answer's receipts name its kind, and it is
+written only when the call asks.
+
+| Column      | Value                                                                                                                                   |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `namespace` | the code namespace read                                                                                                                 |
+| `kind`      | `code_catch_up`                                                                                                                         |
+| `item_key`  | the scope: `path:<file>`, `prefix:<folder>/` (`prefix:/` for the whole repository) or `symbol:<name>`                                   |
+| `version`   | the position: the newest listed pull request's `(merged_at, pr_number)` as `(unix seconds << 32) \| pr_number`, which sorts as the pair |
+| `run_id`    | `-`, inside a run too: no run's reads list a position                                                                                   |
+| `actor`     | the token's subject, whose position it is                                                                                               |
+
+The other columns are filled as for a read, with `operation` `code.catch_up`, so
+`run.reliance` with the request's `request_id` lists the row as a `code_catch_up` item of
+that request. The
+position read takes the highest `version` among the caller's rows of the scope
+(`actor` the token's subject) inside the table's 190-day TTL, so a position never moves
+back and one older than the TTL reads as none. A list from a date or a commit can end
+before the caller's position: its newest pull request is then not written, and the
+answer says `already_past`. It reads with sequential consistency: the call after a
+"mark as caught up" may land on another replica. The row is a waited async insert with
+the request window (`async_insert_settings`), never queued with the read batch, which
+can drop rows under load: an answer says `remembered: true` only once the row is
+written. The setting and the replica gate below apply as to every receipt, and a user
+erasure deletes the rows by their `actor`, a namespace erasure with the namespace.
 
 ### A read scope that does not resolve
 
@@ -1278,7 +1309,7 @@ flowchart LR
   (`LIGHTWEIGHT_PURGE_TABLES` in `server/erasure/store/mutations.py`). A namespace's or a
   reader's rows sit in every monthly part, so an `ALTER TABLE … DELETE` would rewrite the
   whole table for one erasure. The rows leave every read at once; their bytes leave at
-  the part's next merge, when the reclaim worker applies the mask, or with the part.
+  the part's next merge, when the compaction pass applies the mask, or with the part.
 - A user erasure reads `user_id` and `actor` of every receipt of the org, which no key
   or index narrows to one reader: for the step's count, for its delete when the count is
   not zero, and for the census count. The step's count and a user census's counts run
@@ -1463,7 +1494,8 @@ and the rows an older build wrote stay as they are.
   and is refused to a token narrowed to a user or a session.
 - A receipt never fails the read it describes, and receipts hold one connection of the
   process and send at most two inserts a second, so they do not take connections from
-  reads.
+  reads. A catch-up position is the one row a request inserts itself, and only when the
+  call asks.
 
 ## Source entry points
 
@@ -1474,7 +1506,9 @@ and the rows an older build wrote stay as they are.
   `server/memory/app/stack.py` (`_render`) and `server/memory/app/ask/context_blocks.py`
   (`knowledge_block`, `AskBlock`): where a packed answer names the passages it shows
 - `server/memory/domain/read_receipts.py` (`Item`, `Noted`, `revision_of`, `receipts`)
-- `server/memory/store/read_receipts.py`
+- `server/memory/store/read_receipts.py` (`insert_cursor` and `cursor_watermark`, with
+  `catch_up_watermark` and `note_catch_up` in `server/memory/app/read_receipts.py`: the
+  catch-up positions)
 - `server/memory/store/receipt_reads.py` (`READER`, `SERVED`, `served_params`: what
   every count of served reads shares; `revision_pairs`, `revision_counts`, `run_tally`: the
   statements `run.revision_runs` runs over the record; `run_comparison` and `runs_cost`:

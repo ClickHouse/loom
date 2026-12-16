@@ -2,7 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, listMine, type MyNamespaceEntry, type WhoAmI } from "../api";
-import { listAuditLog, type AuditEntry } from "../api/audit";
+import { listAuditLog, type AuditEntry } from "../api/auditLog";
 import {
   deleteCopyRule,
   listCopyRules,
@@ -33,8 +33,8 @@ vi.mock("../api/copyRules", async (importOriginal) => ({
   runCopyRule: vi.fn(),
 }));
 // Past runs reads the audit log: the read is the one the client's own function makes.
-vi.mock("../api/audit", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../api/audit")>()),
+vi.mock("../api/auditLog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/auditLog")>()),
   listAuditLog: vi.fn(),
 }));
 vi.mock("../api", async (importOriginal) => ({

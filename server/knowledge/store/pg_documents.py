@@ -17,9 +17,9 @@ from collections.abc import Mapping, Sequence, Set
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import org_quota, org_registry, pg, pg_lease, usage_counts
-from server.core.datetimes import to_naive_utc_second
-from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
+from server.core import election_fence, org_quota, org_registry, pg, pg_lease, usage_counts
+from server.core.datetimes import as_aware_utc, to_naive_utc_second
+from server.core.errors import NotFoundError, PreconditionFailedError
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
 from server.knowledge.domain.serving import Serving
 from server.observability import pg_pipeline
@@ -78,11 +78,7 @@ _ENCODED = "$loom_base64"
 
 def refuse_unstorable_keys(row: Mapping[str, Any]) -> None:
     """ValidationError (422) when a key column of `row` holds text Postgres cannot store."""
-    for col in _KEY_COLUMNS:
-        if pg.unstorable(row.get(col)):
-            raise ValidationError(
-                f"{col} holds a NUL character or a lone surrogate, which Postgres cannot store"
-            )
+    pg.refuse_unstorable({col: row.get(col) for col in _KEY_COLUMNS})
 
 
 def encode_row(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -765,17 +761,19 @@ async def sweep_erasure_evidence(
 ) -> tuple[int, datetime | None]:
     """Delete up to `limit` erased documents' ids older than LOOM_PG_ERASURE_EVIDENCE_HOURS,
     oldest first from `after` (the retention worker's cursor). Returns how many, and the
-    latest erasure time deleted."""
+    latest erasure time deleted. Leader-only: fenced by the workers election's term."""
     row = await pg.fetchrow(
         "WITH gone AS (DELETE FROM loom.erased_documents WHERE ctid IN ("
         "  SELECT ctid FROM loom.erased_documents "
         "  WHERE erased_at < now() - make_interval(hours => $1) "
         "  AND erased_at >= coalesce($3::timestamptz, '-infinity') "
+        f"  AND {election_fence.fence(4, 5)} "
         "  ORDER BY erased_at LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING erased_at) "
         "SELECT count(*), max(erased_at) FROM gone",
         settings.pg_erasure_evidence_hours,
         limit,
         after,
+        *election_fence.fence_args(),
     )
     return int(row[0]), row[1]
 
@@ -804,15 +802,17 @@ _SETTLED = (
 async def sweep_settled(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:
     """Delete up to `limit` settled deliveries (`complete`) past the insert bound, oldest
     lease first from `after` (the retention worker's cursor). Returns how many, and the
-    latest lease deleted."""
+    latest lease deleted. Leader-only: fenced by the workers election's term."""
     row = await pg.fetchrow(
         "WITH gone AS (DELETE FROM loom.knowledge_deliveries WHERE ctid IN ("
         f"  SELECT ctid FROM loom.knowledge_deliveries WHERE {_SETTLED} "
+        f"  AND {election_fence.fence(4, 5)} "
         "  ORDER BY lease_until LIMIT $3 FOR UPDATE SKIP LOCKED) RETURNING lease_until) "
         "SELECT count(*), max(lease_until) FROM gone",
         pg.insert_bound_s(),
         after,
         limit,
+        *election_fence.fence_args(),
     )
     return int(row[0]), row[1]
 
@@ -953,3 +953,196 @@ async def release_held() -> int:
         pg_lease.HELD_BY_RECONCILE,
     )
     return int(done.split()[-1])
+
+
+# A purge's addresses with their floors: every revision below `floor` goes, every
+# dataset catalog row below `vfloor` (`loom.documents` versions), and with `whole` the
+# finished jobs created before `removed_at`.
+_FLOORS = (
+    "unnest($3::text[], $4::bigint[], $5::bigint[], $6::bool[], $7::timestamptz[])"
+    " AS f(source_uri, floor, vfloor, whole, removed_at)"
+)
+# The floor of a whole purge of an address step 0 found nothing of (`document_purge.FULL`).
+WHOLE = 2**63 - 1
+_PURGE_STEPS = (
+    # deliveries below the floor, with what their publishers may still send
+    "DELETE FROM loom.knowledge_deliveries d USING "
+    + _FLOORS
+    + " WHERE d.org = $1 AND d.namespace = $2 AND d.source_uri = f.source_uri"
+    " AND COALESCE((d.row->>'revision')::bigint, 0) < f.floor"
+    f" RETURNING d.row->>'doc_id' AS doc_id, {pg.LEASE_LEFT_S} AS left_s",
+    # deleted heads below the floor; a live head never goes
+    "DELETE FROM loom.knowledge_heads h USING "
+    + _FLOORS
+    + " WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = f.source_uri AND h.deleted"
+    " AND h.revision < f.floor RETURNING h.row->>'doc_id' AS doc_id, NULL::float8 AS left_s",
+    # finished ingestion jobs of whole purges, created before the removal; an open one
+    # stays until a later pass, and one created since is a new write's
+    "DELETE FROM loom.knowledge_jobs j USING "
+    + _FLOORS
+    + " WHERE j.org = $1 AND j.namespace = $2 AND j.source_uri = f.source_uri"
+    " AND f.whole AND j.created_at < f.removed_at AND j.state NOT IN ('pending', 'processing')"
+    " RETURNING NULL AS doc_id, NULL::float8 AS left_s",
+    "DELETE FROM loom.knowledge_datasets k USING "
+    + _FLOORS
+    + " WHERE k.org = $1 AND k.namespace = $2 AND k.source_uri = f.source_uri"
+    " AND k.doc_version < f.vfloor RETURNING NULL AS doc_id, NULL::float8 AS left_s",
+)
+
+
+async def delete_pg_knowledge_by_uris(
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    *,
+    doc_ids: Sequence[str],
+    floors: Sequence[int],
+    floor_versions: Sequence[int],
+    whole: Sequence[bool],
+    removed_at: Sequence[datetime | None],
+) -> set[str]:
+    """Below each address's floor (`floors`, `floor_versions`, `whole` and `removed_at`
+    aligned with `uris`), in one transaction under the namespace's document lock: deleted
+    heads (never a live one), deliveries, finished jobs created before the removal (whole
+    purges only) and dataset catalog rows; every removed `doc_id` and each of `doc_ids`
+    kept as deletion evidence, a live head's aside, so no write built from a purged
+    revision commits. A head the lock finds that the floors did not account for
+    (`locked_floors`) keeps its revision and what is newer. Then the wait for the removed
+    deliveries' publishers. Answers the addresses of a whole purge such a head ended: a
+    write since step 0, maybe not yet in ClickHouse. A deadlock with a concurrent erasure
+    runs the transaction again, three times in all."""
+    import asyncpg
+
+    if not uris:
+        return set()
+    flags = list(whole)
+    for attempt in range(3):
+        try:
+            leases, kept = await _purge_by_uris(
+                org,
+                namespace,
+                list(uris),
+                list(doc_ids),
+                (list(floors), list(floor_versions), flags),
+                [as_aware_utc(t) for t in removed_at],
+            )
+            break
+        except asyncpg.exceptions.DeadlockDetectedError:
+            if attempt == 2:
+                raise
+    await pg.wait_out(leases)
+    return {u for u, was, now in zip(uris, flags, kept, strict=True) if was and not now}
+
+
+def locked_floors(
+    uris: Sequence[str],
+    floors: tuple[list[int], list[int], list[bool]],
+    heads: Sequence[Mapping[str, Any]],
+) -> tuple[list[int], list[int], list[bool]]:
+    """The floors as the heads locked now leave them. A live head keeps its revision and
+    its version's dataset rows (a restore or a write since step 0); a deleted head at or
+    above the floor was written since and keeps its own; a head where step 0 found none
+    (`WHOLE`) keeps everything. Each ends a whole purge of its address."""
+    revs, vers, whole = list(floors[0]), list(floors[1]), list(floors[2])
+    at = {u: i for i, u in enumerate(uris)}
+    for h in heads:
+        i, rev = at[str(h["source_uri"])], int(h["revision"])
+        if revs[i] == WHOLE:
+            revs[i] = vers[i] = 0
+        elif not h["deleted"] or rev >= revs[i]:
+            revs[i], vers[i] = min(revs[i], rev), min(vers[i], int(h["version"]))
+        else:
+            continue
+        whole[i] = False
+    return revs, vers, whole
+
+
+async def _purge_by_uris(
+    org: str,
+    namespace: str,
+    uris: list[str],
+    doc_ids: list[str],
+    floors: tuple[list[int], list[int], list[bool]],
+    removed_at: list[datetime | None],
+) -> tuple[list[float], list[bool]]:
+    """The purge's transaction: the leases of the deliveries it removed, and each
+    address's `whole` as the locked heads left it."""
+    async with pg.dedicated(session_class="long") as conn, conn.transaction():
+        await conn.execute(
+            f"SET LOCAL idle_in_transaction_session_timeout = {pg.idle_across_ch_read_ms()}"
+        )
+        await conn.execute(f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, namespace)
+        heads = await conn.fetch(
+            "SELECT source_uri, revision, version, deleted, row->>'doc_id' AS doc_id "
+            "FROM loom.knowledge_heads "
+            "WHERE org = $1 AND namespace = $2 AND source_uri = ANY($3::text[]) "
+            f"{_KEY_ORDER} FOR UPDATE",
+            org,
+            namespace,
+            uris,
+        )
+        revs, vers, whole = locked_floors(uris, floors, heads)
+        args = (org, namespace, uris, revs, vers, whole, removed_at)
+        removed = [r for sql in _PURGE_STEPS for r in await conn.fetch(sql, *args)]
+        left = [float(r["left_s"]) for r in removed if r["left_s"] is not None]
+        live = {r["doc_id"] for r in heads if not r["deleted"]}
+        fenced = sorted({*doc_ids, *(r["doc_id"] for r in removed if r["doc_id"])} - live)
+        if fenced:
+            await conn.execute(
+                "INSERT INTO loom.erased_documents AS e (org, namespace, doc_id, quiet_at) "
+                "SELECT $1, $2, id, now() + make_interval(secs => $3) "
+                "FROM unnest($4::text[]) AS g(id) "
+                "ON CONFLICT (org, namespace, doc_id) DO UPDATE SET erased_at = now(), "
+                "quiet_at = GREATEST(e.quiet_at, EXCLUDED.quiet_at)",
+                org,
+                namespace,
+                max(left) + pg.insert_bound_s() if left else 0.0,
+                fenced,
+            )
+    return left, whole
+
+
+_RESIDUE_FLOORS = (
+    "unnest($3::text[], $4::bigint[], $5::bool[], $6::timestamptz[])"
+    " AS f(source_uri, floor, whole, removed_at)"
+)
+_RESIDUE = (
+    "SELECT h.source_uri, 'pg:loom.knowledge_heads' AS tbl, count(*) AS n"
+    f" FROM loom.knowledge_heads h JOIN {_RESIDUE_FLOORS} ON h.source_uri = f.source_uri"
+    " WHERE h.org = $1 AND h.namespace = $2 AND h.deleted AND h.revision < f.floor"
+    " GROUP BY h.source_uri"
+    " UNION ALL SELECT d.source_uri, 'pg:loom.knowledge_deliveries', count(*)"
+    f" FROM loom.knowledge_deliveries d JOIN {_RESIDUE_FLOORS} ON d.source_uri = f.source_uri"
+    " WHERE d.org = $1 AND d.namespace = $2"
+    " AND COALESCE((d.row->>'revision')::bigint, 0) < f.floor GROUP BY d.source_uri"
+    " UNION ALL SELECT j.source_uri, 'pg:loom.knowledge_jobs', count(*)"
+    f" FROM loom.knowledge_jobs j JOIN {_RESIDUE_FLOORS} ON j.source_uri = f.source_uri"
+    " WHERE j.org = $1 AND j.namespace = $2 AND f.whole AND j.created_at < f.removed_at"
+    " GROUP BY j.source_uri"
+)
+
+
+async def purge_residue(
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    floors: Sequence[int],
+    whole: Sequence[bool],
+    removed_at: Sequence[datetime | None],
+) -> list[tuple[str, str, int]]:
+    """What a purge by `delete_pg_knowledge_by_uris` leaves of these addresses: deleted
+    heads and deliveries below each floor, and every job of a whole purge created before
+    the removal, open ones included. (source_uri, table, rows) for each table with a row
+    left."""
+    if not uris:
+        return []
+    rows = await pg.fetch(
+        _RESIDUE,
+        org,
+        namespace,
+        list(uris),
+        [int(f) for f in floors],
+        list(whole),
+        [as_aware_utc(t) for t in removed_at],
+    )
+    return [(str(r["source_uri"]), str(r["tbl"]), int(r["n"])) for r in rows]

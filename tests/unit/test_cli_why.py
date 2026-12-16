@@ -158,6 +158,16 @@ def test_outside_a_checkout_the_repository_must_be_named(
     assert code == 2 and "pass --repo" in err and not server.sent
 
 
+def test_a_repo_url_that_names_no_repository_is_refused_unsent(
+    monkeypatch, tmp_path, outside, capsys
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server(FOUND))
+    code, out, err = _why(capsys, "src/a.py:10", "--repo", "https://sam:tok@github.com/acme")
+    assert (code, out) == (2, "") and not server.sent
+    refusal = "--repo names no repository: owner/name, host/owner/name or a URL"
+    assert err == f"loom why: {refusal}\n"
+
+
 def test_a_server_without_the_op_exits_2(monkeypatch, tmp_path, outside, capsys) -> None:
     server = _wired(monkeypatch, tmp_path, _Server(FOUND, ops=()))
     code, _, err = _why(capsys, "src/a.py:10", "--repo", "acme/api")
@@ -319,6 +329,7 @@ def test_a_repo_other_than_the_checkouts_reads_as_outside_it(
     for named, sent in (
         ("github.com/acme/other", "github.com/acme/other"),
         ("https://user:s3cret@github.com/Acme/Other.git", "github.com/acme/other"),
+        ("https://sam@corp.example:s3cret@github.com/Acme/Other.git", "github.com/acme/other"),
         ("acme/other", "acme/other"),
         ("code-acme", "code-acme"),
     ):

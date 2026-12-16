@@ -14,10 +14,9 @@ from datetime import datetime
 from typing import Any
 
 from server.auth import authz, org_claims, revocation, subject_revocation
-from server.auth.context import current_auth, current_caller
+from server.auth.context import current_caller
 from server.core import cell, org_admins, org_names
 from server.core.errors import (
-    AuthInsufficientError,
     BackendUnavailableError,
     NotFoundError,
     OrgRegistryRequiredError,
@@ -37,7 +36,6 @@ from server.identity.api.models_org import (
 )
 from server.identity.store import org_replica
 from server.memory.app.provenance import writer_actor
-from server.operations.base import Role
 from server.settings import settings
 
 
@@ -47,16 +45,9 @@ def _admin(*, any_cell: bool = False) -> str:
     `any_cell`: `remove_org_admin`, which the org's own cell serves) or a Postgres
     deployment with no router (503, retryable while this cell has not read its cell
     state)."""
-    auth = current_auth()
-    if (
-        not settings.auth_actually_required()
-        or auth is None
-        or not auth.has_role(Role.PLATFORM_ADMIN)
-    ):
-        refused = "the org ops need a token that wields platform_admin, on a server with auth on"
-        raise AuthInsufficientError(
-            authz.unwielded_note(refused, authz.wielding_admits(auth), auth)
-        )
+    authz.require_platform_admin(
+        "the org ops need a token that wields platform_admin, on a server with auth on"
+    )
     if org_admins.local():
         return writer_actor()
     if not settings.cell:

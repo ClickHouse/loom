@@ -61,6 +61,7 @@ CACHE_NAMES = frozenset(
         "auth.org_values",
         "auth.personal_namespace",
         "auth.sa_creators",
+        "auth.suspended_refresh",
         "auth.tenancy_absent",
         "auth.tenancy_elsewhere",
         "auth.tenancy_not_held",
@@ -218,8 +219,10 @@ CACHE_NAMES = frozenset(
         "transport.budget_windows",
         "transport.mcp_agents",
         "transport.mcp_begin_failed",
+        "transport.mcp_claimed_runs",
         "transport.mcp_instructed",
         "transport.mcp_runs",
+        "transport.mcp_startup_recalls",
     }
 )
 # The caches whose `maxsize` is a callable reading a setting of their own, so a

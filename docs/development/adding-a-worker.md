@@ -122,7 +122,7 @@ That is `server/tracker/workers/embed.py`'s declaration. The check is one statem
 
 ## 5. Understand where it runs
 
-**One supervisor per deployment.** `server/workers/leader.py` elects one process across every container and host through ClickHouse: the `workers_supervisor` key in the Keeper lock table `loom._migration_lock`. The holder renews every `LOOM_SUPERVISOR_LEASE_TTL_S / 6`; a holder that loses the lease stops its workers; when the holder dies, another process takes over after `LOOM_SUPERVISOR_LEASE_TTL_S` (default 30 s).
+**One supervisor per deployment.** `server/workers/leader.py` elects one process across every container and host through the `workers_supervisor` lease: a key of the Keeper lock table `loom._migration_lock` under ClickHouse-only, a row of `loom.leases` under the Postgres authority. The holder renews every `LOOM_SUPERVISOR_LEASE_TTL_S / 6`; a holder that loses the lease stops its workers; when the holder dies, another process takes over after `LOOM_SUPERVISOR_LEASE_TTL_S` (default 30 s).
 
 | `LOOM_BACKGROUND_WORKERS` | Effect                                                                                                      |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------- |
@@ -132,7 +132,7 @@ That is `server/tracker/workers/embed.py`'s declaration. The check is one statem
 
 Run every replica in `auto`: any of them may become the leader. A `make server` or iso server runs no workers unless it sets `on`.
 
-**Two copies can briefly overlap.** A holder stops its workers at T/2 without a renewal, before another process can take over at T, but a statement it already sent still lands, and an `on` process takes no lease. Make a second copy harmless: idempotent writes, leased claims, cursors in the store. A worker that spends on an LLM doubles its spend while two copies run.
+**Two copies can briefly overlap.** A holder stops its workers at T/2 without a renewal, before another process can take over at T, but a statement it already sent still lands, and an `on` process takes no lease. Make a second copy harmless: idempotent writes, leased claims, cursors in the store. A worker that spends on an LLM doubles its spend while two copies run. Under the Postgres authority a write only leader-run code sends carries the election's term, so a deposed term's write matches nothing: add it to `LEADER_WRITES` in `server/workers/registry.py` in one of the two forms `server/core/election_fence.py` describes, or name it in `UNFENCED_LEADER_WRITES` with the reason it needs no fence.
 
 **Stop between batches.** A long loop calls `pass_context.check_stop()` before each batch it writes. It raises `PassStopped` once the pass was stopped or the lease went stale, which also reaches work running in `asyncio.to_thread`. `PassBudget.exhausted()` calls it for you.
 

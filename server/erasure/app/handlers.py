@@ -38,7 +38,9 @@ from server.erasure.api.erasure import (
     ErasureStatusInput,
     ErasureStatusOutput,
     SourceWithoutReader,
+    WaitingOnHold,
 )
+from server.erasure.app import hold_waits
 from server.erasure.app.saga import audit_namespace, begin_erasure, run_saga, saga_session
 from server.erasure.domain.failure_reason import caller_audit_subject, shown_reason
 from server.erasure.domain.receipts import codes_only
@@ -142,6 +144,7 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
             )
     if input.scope_type == "session":
         await require_session_rollout()
+    await hold_waits.require_holds_rollout(input.org, input.scope_type, input.scope_value)
 
     ignored = _removed_purge(input)
     async with saga_session():
@@ -202,6 +205,7 @@ async def erase_namespace(org: str, namespace: str, *, requester: str) -> Erasur
         scope_value=json.dumps({"namespaces": [namespace]}),
         requester=requester,
     )
+    await hold_waits.require_holds_rollout(org, input.scope_type, input.scope_value)
     async with saga_session():
         input, row, erasure_id, now = await begin_erasure(input)
         out = await run_saga(
@@ -516,15 +520,15 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
         # one's documents go no other way), so it sees that erasure's status.
         if sharing.is_collection(namespace) and authz.org_wide_admin(auth, row_org):
             return True
-        return await authz.row_in_scope(row_org, namespace, Role.VIEWER)
+        return await authz.row_in_scope(row_org, namespace, Role.VIEWER, files_row=True)
     if str(row["scope_type"]) == "user_id":
         return auth.org in ("*", row_org) and authz.org_wide_admin(auth, row_org)
     if str(row["scope_type"]) == "session":
         namespace = parse_session_scope(str(row["scope_value"])).namespace
         # Never '' here: with auth off the function answered above.
         if str(row["requester"]) == session_owner():
-            return await authz.row_in_scope(row_org, namespace, Role.VIEWER)
-        return await authz.row_in_scope(row_org, namespace, Role.ADMIN)
+            return await authz.row_in_scope(row_org, namespace, Role.VIEWER, files_row=True)
+        return await authz.row_in_scope(row_org, namespace, Role.ADMIN, files_row=True)
     # A namespace list spans namespaces, and a scoped token's authority is its
     # namespaces — org membership is a flat token's gate, never a scoped one's.
     return auth.org in ("*", row_org) and not auth.has_ns_roles()
@@ -554,6 +558,7 @@ async def handle_erasure_status(input: ErasureStatusInput) -> ErasureStatusOutpu
         residue=_parse_counts(row.get("residue")) or {},
         verified_at=row.get("verified_at"),
         census=_parse_counts(row.get("census")),
+        storage_clear_at=row.get("storage_clear_at"),
         purge=not may_have_tombstoned(row, completed=row["status"] == "completed"),
     )
     if str(row["scope_type"]) == "user_id":
@@ -564,7 +569,42 @@ async def handle_erasure_status(input: ErasureStatusInput) -> ErasureStatusOutpu
     # name no mirror or code store, and are no part of the receipt.
     if row.get("mirror_marked") and not authz.is_platform_admin(auth):
         return ErasureStatusOutput.model_validate(codes_only(out.model_dump()))
+    fields = (
+        await _hold_fields(
+            str(row["org"]), [(out.erasure_id, str(row["scope_type"]), str(row["scope_value"]))]
+        )
+    ).get(out.erasure_id)
+    if fields is not None:
+        _set_hold_fields(out, fields)
     return out
+
+
+async def _hold_fields(
+    org: str, erasures: list[tuple[str, str, str]]
+) -> dict[str, hold_waits.HoldFields]:
+    """The legal-hold fields of the erasures for the caller; none, noted in `degraded`,
+    when they cannot be read: a status read never fails on holds."""
+    erasures = [e for e in erasures if e[1] in ("user_id", "namespace", "namespace_list")]
+    if not erasures:
+        return {}
+    try:
+        return await hold_waits.hold_fields(org, erasures)
+    except Exception as e:  # noqa: BLE001 — a status read never fails on holds
+        log.warning("erasure hold fields unread: %s", type(e).__name__)
+        degradations.partial("erasure.status", "hold_fields_unread", e)
+        return {}
+
+
+def _set_hold_fields(
+    out: ErasureStatusOutput | ErasureListRow, fields: hold_waits.HoldFields
+) -> None:
+    out.held_skipped = fields.held_skipped
+    out.waiting_on_holds = (
+        None
+        if fields.waiting_on_holds is None
+        else [WaitingOnHold(**w) for w in fields.waiting_on_holds]
+    )
+    out.holds_partial = fields.holds_partial
 
 
 async def _sources_left(org: str) -> tuple[list[SourceWithoutReader] | None, bool]:
@@ -670,7 +710,16 @@ async def handle_erasure_list(input: ErasureListInput) -> ErasureListOutput:
         )
     if not authz.is_platform_admin(auth):
         rows = [codes_only(r) if r.get("mirror_marked") else r for r in rows]
-    return ErasureListOutput(
+    # One read of the page's wait rows; a withheld mirror receipt carries no hold field.
+    fields = await _hold_fields(
+        input.org,
+        [
+            (str(r["id"]), str(r["scope_type"]), str(r["scope_value"]))
+            for r in rows
+            if not (r.get("mirror_marked") and not authz.is_platform_admin(auth))
+        ],
+    )
+    out = ErasureListOutput(
         rows=[
             ErasureListRow(
                 erasure_id=str(r["id"]),
@@ -691,3 +740,7 @@ async def handle_erasure_list(input: ErasureListInput) -> ErasureListOutput:
         next_cursor=next_cursor,
         truncated=next_cursor is not None,
     )
+    for row_out in out.rows:
+        if (f := fields.get(row_out.erasure_id)) is not None:
+            _set_hold_fields(row_out, f)
+    return out

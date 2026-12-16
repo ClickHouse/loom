@@ -18,6 +18,8 @@ from pydantic import (
 
 from server.core.past_time import Coverage
 from server.memory.api.models_common import IdentityName, _Identity
+from server.memory.api.models_kinds import KindStateOptional
+from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.domain.definition_check import LapseReason
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import UseGuidance
@@ -296,7 +298,9 @@ class MemoryDefinitionsDisputesOutput(BaseModel):
 
 class MemoryRejectInput(_Identity):
     """Mark a memory as explicitly rejected (extractor / user review decided the
-    candidate fact is wrong), so it isn't re-extracted."""
+    candidate fact is wrong), so it isn't re-extracted. A decision the decision extractor
+    mined (agent `loom-decisions`, user `-`) is refused with `reason: use_decision_review`:
+    decision.review's `reject` marks it wrong."""
 
     # The memory to mark `rejected`, matched on org, namespace, agent, user and key.
     memory_key: str
@@ -457,7 +461,7 @@ class MemoryEvidenceItem(BaseModel):
     recorded: bool | None = None
 
 
-class MemoryEvidenceOutput(BaseModel):
+class MemoryEvidenceOutput(DecisionTrustOptional):
     # False when no live row has the key under the caller's identity (or a wildcard lookup).
     found: bool
     # The requested key, echoed; empty when not found.
@@ -570,7 +574,7 @@ class MemoryStackInput(_Identity):
     procedure_limit: int = Field(default=3, ge=0, le=20)
 
 
-class _StackEntry(BaseModel):
+class _StackEntry(DecisionTrustOptional, KindStateOptional):
     # Not on the wire: the document passage a knowledge entry is, for its read receipt
     # (the entry names the document's address, not its revision or the passage).
     _document: Any = PrivateAttr(default=None)
@@ -605,7 +609,7 @@ class _StackEntry(BaseModel):
         data: dict[str, Any] = handler(self)
         if self.event is None:
             data.pop("event", None)
-        return data
+        return without_unset_trust(data, self)
 
 
 class MemoryStackOutput(BaseModel):

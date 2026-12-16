@@ -30,6 +30,7 @@ import {
 import { CHECK_SUMMARY, OUTPUT_TAIL, UNITTEST, outputLines, runnerPart } from "./run-checks.mjs";
 import { commandText, normalizeToolName } from "./shell-command.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
+import { boundWorkName } from "./session-lineage.mjs";
 
 export const MAX_EVENTS = 3000;
 export const TEXT_MAX = 1500;
@@ -359,18 +360,36 @@ export function briefCheckout(cwd, head) {
   };
 }
 
-/** The session.brief_save body. brief_key is left to the server
- *  (auto/<project>/<branch>) unless LOOM_SESSION_BRIEF_KEY names one. */
+/** The checkout's branch as a brief stores it: `git rev-parse --abbrev-ref
+ *  HEAD` in `cwd`, letter case kept (`currentBranch` lowercases); `HEAD` when
+ *  detached, "" outside a repository. */
+export function briefBranch(cwd) {
+  return git(["rev-parse", "--abbrev-ref", "HEAD"], cwd);
+}
+
+/** The brief a hook or the helper saves to: LOOM_SESSION_BRIEF_KEY, then the
+ *  session's workstream `work/<name>` when it is bound in `scope`'s org and
+ *  namespace, then `autoBriefKey(project, branch)` from the raw `branch`. */
+export function resolveBriefKey({ env = process.env, view, scope, branch }) {
+  const named = String(env.LOOM_SESSION_BRIEF_KEY || "").trim();
+  if (named) return named;
+  const work = boundWorkName(view, scope);
+  return work ? `work/${work}` : autoBriefKey(scope.project, branch);
+}
+
+/** The session.brief_save body, saved to `key`. `runId`: the session's run,
+ *  whose change summary takes what the save adds to the brief; "" names none. */
 export function briefBody(
   scope,
-  { sessionId, branch, head, checkout, trigger, events, cursor, repo, env = process.env },
+  { key, sessionId, runId = "", branch, head, checkout, trigger, events, cursor, repo },
 ) {
-  const key = String(env.LOOM_SESSION_BRIEF_KEY || "").trim();
-  const body = {
+  return {
     org: scope.org,
     namespace: scope.namespace,
     agent: scope.agent,
+    brief_key: key,
     session_id: sessionId,
+    ...(runId ? { run_id: runId } : {}),
     project: String(scope.project || "").slice(0, 120),
     repo: String(repo || (scope.repo && scope.repo.slug) || "").slice(0, 300),
     branch: String(branch || "").slice(0, 200),
@@ -380,8 +399,6 @@ export function briefBody(
     events,
     event_cursor: String(cursor),
   };
-  if (key) body.brief_key = key;
-  return body;
 }
 
 /** Pointer for the SessionStart primer: the briefs this project has, so the

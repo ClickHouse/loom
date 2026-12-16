@@ -19,9 +19,11 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_search_proofs import SearchProofs
+from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutput, _StackEntry
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.app.code_link_reads import guidance_code_states
+from server.memory.app.decision_trust import apply_page_trust
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.for_file import current_file_rows
 from server.memory.app.read_receipts import document_item, note_document, note_selected
@@ -36,7 +38,7 @@ from server.memory.domain.use_guidance import (
     document_guidance,
     guidance_for_row,
 )
-from server.memory.store.sql import FILE_LISTING_VISIBLE
+from server.memory.store.sql import FILE_LISTING_VISIBLE, PINNED_KEYS_CAP
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
@@ -148,6 +150,9 @@ class _StackFill:
             ("profile", "pinned", "recent_recall", "procedure", "knowledge"), 0
         )
     )
+    # Each pinned and recent row's entry with its row, for a decision's trust fields; the
+    # procedures read after them add none.
+    rows: list[tuple[_StackEntry, dict[str, Any]]] = field(default_factory=list)
 
     def fits(self, cost: int) -> bool:
         """Whether `cost` more tokens fit; a miss marks the bundle truncated."""
@@ -156,10 +161,12 @@ class _StackFill:
             return False
         return True
 
-    def add(self, entry: _StackEntry) -> None:
+    def add(self, entry: _StackEntry, row: dict[str, Any] | None = None) -> None:
         self.entries.append(entry)
         self.used += entry.tokens
         self.section_counts[entry.section] += 1
+        if row is not None:
+            self.rows.append((entry, row))
 
 
 async def _stack_profile(input: MemoryStackInput, fill: _StackFill) -> None:
@@ -235,12 +242,23 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
           AND user_id = {{uid:String}}
           AND session_id = {{sid:String}}
           AND pinned = 1
+          -- FINAL collapses only this identity's keys holding a pinned version, found
+          -- without FINAL (whose exact mode widens the pinned index to every key range a
+          -- kept granule overlaps); every head served below is one of them.
+          AND (agent, user_id, session_id, memory_key) IN (
+              SELECT agent, user_id, session_id, memory_key
+              FROM loom.memory
+              WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                AND agent = {{agent:String}} AND user_id = {{uid:String}}
+                AND session_id = {{sid:String}} AND pinned = 1
+          )
           AND ({FILE_LISTING_VISIBLE})
           AND status IN ('active', 'conflicted')
           AND {fact_scope.in_line_sql()}
           {scope}
         ORDER BY version DESC
         LIMIT {{lim:UInt32}}
+        {PINNED_KEYS_CAP}
         """,
         params=params,
     )
@@ -256,10 +274,11 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
         cost = _est_tokens(val)
         if not fill.fits(cost):
             break
+        memory_type = str(r.get("memory_type") or "")
         entry = _StackEntry(
             section="pinned",
             memory_key=r["memory_key"],
-            memory_type=str(r.get("memory_type") or ""),
+            memory_type=memory_type,
             value=val,
             tokens=cost,
             pinned=True,
@@ -268,10 +287,11 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
             actor=str(r.get("actor") or ""),
             use_guidance=use_guidance,
             event=flag,
+            kind_state=kind_state(memory_type, r.get("tags") or ()),
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
         entry._upstream_change = changed
-        fill.add(entry)
+        fill.add(entry, r)
 
 
 async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> str:
@@ -344,10 +364,11 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
             break
         if not most_recent_excerpt:
             most_recent_excerpt = val[:200]
+        memory_type = str(r.get("memory_type") or "")
         entry = _StackEntry(
             section="recent_recall",
             memory_key=r["memory_key"],
-            memory_type=str(r.get("memory_type") or ""),
+            memory_type=memory_type,
             value=val,
             tokens=cost,
             recall_count=int(r.get("recall_count") or 0),
@@ -355,10 +376,11 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
             actor=str(r.get("actor") or ""),
             use_guidance=use_guidance,
             event=flag,
+            kind_state=kind_state(memory_type, r.get("tags") or ()),
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
         entry._upstream_change = changed
-        fill.add(entry)
+        fill.add(entry, r)
     return most_recent_excerpt
 
 
@@ -539,12 +561,15 @@ async def run_checked_stack(input: MemoryStackInput, plan: ReadPlan) -> CheckedS
             most_recent_excerpt = await _stack_recent(ch, input, fill)
             seed = (input.seed_query or "").strip() or most_recent_excerpt
             # The procedures fill the stack and the knowledge is rendered after them; the
-            # two read nothing of each other, so they are collected together. Both search:
-            # under the Postgres authority their reads share one claim on the org's scan
-            # slots, in a pack the pack's.
+            # two read nothing of each other, so they are collected together, beside the
+            # trust fields of the memory rows already in. Both search: under the Postgres
+            # authority their reads share one claim on the org's scan slots, in a pack the
+            # pack's.
             with scan_slots.counting(input.org):
-                _, knowledge = await asyncio.gather(
-                    _stack_procedures(input, fill), _stack_knowledge(input, seed, plan)
+                _, knowledge, _ = await asyncio.gather(
+                    _stack_procedures(input, fill),
+                    _stack_knowledge(input, seed, plan),
+                    apply_page_trust(input.org, list(fill.rows)),
                 )
         # held as it stands, with its groups and `unkeepable` mark
         return CheckedStack(fill, knowledge, plan.marked, degradations.hold(noted))

@@ -239,6 +239,39 @@ invariants](monitoring.md#integrity-invariants)).
 First step: the gauge that reads above 0, then its repair in the
 [integrity table](monitoring.md#integrity-invariants).
 
+## LoomSlackFollowBehind
+
+An active Slack source has not followed Slack's deletions and edits for more than 26
+hours, for an hour (gauge `loom.knowledge.slack_follow_lag_seconds`, by `check`: `walk`
+reads `slack_changes_reflected_at`, the oldest finished daily walk of the source's
+channels; `recent_replies` reads `slack_reply_edits_reflected_at`, the recent reply
+round's served time). Messages of today and the two UTC days before still leave at the
+next sync; older deletions and edits wait for the walk.
+
+First step: `loom knowledge source list` (`knowledge.source.list`) prints a line per Slack
+source with its follow times, and names the one past 26 hours. Its `status` and `error`
+say whether its turns fail or are rate limited.
+
+Causes and remedies:
+
+- **A turn larger than its share.** A Slack turn spends at most 25% of the pass's start
+  window; a source with many busy channels needs more turns for one walk. Raise
+  `knowledge_source_sync_max_pass_seconds`, or lower
+  `knowledge_source_sync_full_interval_seconds` so each walk starts sooner (every source
+  then lists in full more often). A spent `knowledge_source_sync_documents_per_pass`
+  holds writes back too.
+- **More Slack sources than one pass turns.** One Slack app token's sources turn one
+  after another, and up to 16 tokens turn side by side: about 5 typical sources per token
+  and 80 in all at the defaults. Past that, each pass starts the sources it has time for
+  and the next pass resumes at the first that did not start, so `last_synced_at` of the
+  Slack sources falls further behind than one pass plus the sync interval. Split a
+  token's sources over more Slack apps (each app is its own lane and its own Slack
+  limits), or raise `knowledge_source_sync_max_pass_seconds`: each 600 s more turns about
+  5 more sources per token.
+- **A walk that grows with the source's age.** The walk lists every message since each
+  channel was added, so an old, busy source's walk needs more turns each month
+  ([sizing](../guides/slack-channels.md#sizing)).
+
 ## LoomCodeTiersFailing
 
 Many entries of one code-index tier fail for a cause the operator owns or may own, across
@@ -280,6 +313,25 @@ Many entries of a tier have no known lag: the ingest pass has not fetched them w
 of its passes. It falls behind its entries, their fetches fail, or nothing runs it.
 
 First step: the `code_ingest` worker in `/v1/admin/workers.status`.
+
+## LoomCodeTierSweepHigh
+
+One sweep of a compiler tier on one process, over the entries that ran in the last 7 days,
+takes more than 3.5 hours for 8 hours: each of those entries waits that long between runs
+of the tier.
+
+First step: in Postgres mode, raise `workers.replicaCount`; each workers pod runs the
+entries it owns ([entry shards](code-index-operations.md#entry-shards)). ClickHouse-only,
+one process runs every entry: lower the tier's work with its `LOOM_CODE_SCIP_*` settings.
+
+## LoomCodeMirrorClaimFilling
+
+The bytes used on a workers pod's mirror disk plus the most that one other workers pod would
+hand it, were that pod lost, pass 80% of the disk, for 30 minutes. A peer's share counts the
+checkouts and build output that move with its mirrors.
+
+First step: grow the pod's claim ([the workers claims](kubernetes.md#the-workers-claims))
+or add workers pods, which take entries from every pod.
 
 ## LoomMemoryCodeLinksBehindRose
 
@@ -384,6 +436,60 @@ A lengthened namespace or org default has been missing from a table's installed 
 The reconcile pass has not installed a table's planned TTL for 30 minutes. The runbook is
 in [monitoring](monitoring.md#retention-restamp-behind).
 
+## LoomDocumentPurgeBehind
+
+The oldest document removed for privacy has waited more than 6 hours for its purge, for
+30 minutes (gauge `loom.knowledge.purge.lag_s`). The `knowledge_document_purge` worker
+deletes every version and copy of a removed document within 24 hours, and runs again
+`knowledge_document_purge_behind_interval_seconds` (30 s) after a pass that left work.
+
+Three causes: an unfinished mutation of a purged table (another writer's, or the purge's
+own postings delete), which ends each pass early; purge batches slower than 60 s, so a
+pass handles fewer than 12 of them; a record whose residue never reads clean, which the
+worker counts as `left` and retries every pass.
+
+First steps: `system.mutations` for unfinished mutations on the `loom` tables, and the
+worker's `last_outcome` in `loom workers status`: `stopped` names `mutations` or
+`deadline`, and `left` counts the records that did not read clean.
+
+## LoomDocumentPurgeStalled
+
+A privacy removal has waited more than 12 hours for its purge, for 30 minutes: half of
+the 24-hour bound is gone and the vector copies still have to leave. The causes and
+first steps are those of LoomDocumentPurgeBehind.
+
+## LoomErasureCompactionBehind
+
+No compaction pass without a failed mask has run for more than two hours past
+`LOOM_ERASURE_COMPACTION_INTERVAL_HOURS`, so rows a lightweight delete masked, erased ones
+among them, may still be in a table's parts and in every backup taken of them, and the
+receipts of the erasures whose saga deletes from that table wait for `storage_clear_at`. The
+gauge reads the interval each time the worker looks, so a changed interval needs no change
+to the alert.
+
+The `erasure_reclaim` worker runs the compaction pass on the process that holds the workers'
+lease, which alone reports the gauge ([the compaction
+pass](../features/memory/retention-and-erasure.md#the-compaction-pass)). Read its passes in
+`workers.status`:
+
+- Partial passes: a table's mask failed, and the pass's first failed leg names the table
+  (`mask of <table>`). A ClickHouse error there is the mask's own, or a server of the
+  cluster that still did not answer 90 minutes into the pass (a replica of the Replicated
+  database, or of `LOOM_CH_CLUSTER` elsewhere), and "the mask stopped before it finished"
+  means it was killed. "A mask sent before the last pass still runs on this table" means a
+  mask, or a mutation it waits behind, has not finished in an interval: find it in
+  `system.mutations` (`is_done = 0` and its `latest_fail_reason`) and fix its cause, or
+  kill it.
+- Passes that fail or time out before the end of their tables: the error is on the pass's
+  row and in the worker's log. On a Replicated database, code 497 ("Not enough
+  privileges") from a remote replica means the user of the database's cluster lacks the
+  grants of step 4 in [replicated MergeTree
+  tables](deployment.md#replicated-mergetree-tables).
+
+A mask still running when the pass stops waiting, 90 minutes in, is not a failed leg, and
+neither is a younger mask still running when a table's turn comes: the mask goes on after
+the pass, and the worker stamps the receipts it clears once it has finished.
+
 ## LoomPostgresPoolSaturated
 
 A process uses 90% or more of its pooled Postgres connections for 10 minutes. Requests
@@ -457,6 +563,81 @@ First step, by `holder`: `pg_stat_activity` (`backend_xmin`, `xact_start`, `stat
 `backend`, `pg_replication_slots` (`xmin`, `active`) for `replication_slot`, or
 `pg_prepared_xacts` for `prepared_xact`.
 
+## LoomSnapshotHeld
+
+A `holder` has held the oldest snapshot on the Postgres primary for more than 60 seconds, by
+the holders of LoomXminHorizonHeld: a session's open transaction or a standby's feedback
+(`backend`), a replication slot's xmin (`replication_slot`), or a prepared transaction
+(`prepared_xact`). A session is timed from its `xact_start`, which Postgres shows for
+another role's session only to a role with `pg_read_all_stats` (the boot warns when Loom's
+role lacks it); a prepared transaction from its prepare; a standby's or a slot's xmin from
+the first retention pass that found it behind every running transaction, so it starts again
+at 0 when the workers move. While it does, vacuum leaves the dead rows of the delivery
+queues, and the publication lanes' claims read past them and slow down.
+
+First step, by `holder`: for `backend`, the session in `pg_stat_activity` with the oldest
+`xact_start` among those with a `backend_xmin` (`usename`, `application_name`, `state`,
+`query`), then end it with `pg_terminate_backend(pid)` unless it is Loom's own and about to
+finish, or a standby's walsender in `pg_stat_replication` (`backend_xmin`): a standby
+running with `hot_standby_feedback` on; for `replication_slot`, `pg_replication_slots`
+(`xmin`, `active`): a slot whose consumer stopped; for `prepared_xact`, `pg_prepared_xacts`,
+committed or rolled back by its owner. The standing guard is the role setting in [Postgres
+operations](postgres.md#long-transactions).
+
+## LoomSyncStandbysDropped
+
+A process's lane check read an empty `synchronous_standby_names` under
+`LOOM_PG_DURABILITY=synchronous`: the HA manager dropped the synchronous requirement, and
+the primary alone acknowledges commits. A failover now can lose writes Loom already answered
+and published.
+
+First step: the HA manager's or the service's state of the standbys, then restore the
+requirement. Until it is back, any failover follows the [failover
+runbook](backup-and-recovery.md#after-a-postgres-failover).
+
+## LoomJournalPartitionRefused
+
+No memory journal partition has been added for at least 6 hours: the partitions run less
+than 42 of their 48 hours ahead, or no process has read them in the last 6 hours. A
+caught-up journal holds the current hour and the 48 after it, so it runs between 48 and 49
+hours ahead, and with no partition added that falls a second each second: it reads under 42
+hours 6 to 7 hours after the last add. The worker's DDL is refused pass after pass by its
+100 ms lock timeout, its reads fail, or it does not run. It retries every 10 seconds, so
+commits still have hours of partitions.
+
+First step: the `pg_journal_partitions` worker's status in `/v1/admin/workers.status`. With
+no reading, whether a process holds the workers lease and runs the worker, and the errors of
+its passes. Otherwise its `journal partition ... a lock was not taken` warning, which names
+the partition, then what holds it, and end that transaction: a lock on `loom.memory_journal`
+or the partition (`pg_locks` joined to `pg_stat_activity` on `relation`: a DDL, a manual
+`VACUUM` or `ANALYZE`, an index build, a `LOCK TABLE`), or, when the partition's detach is
+pending (`pg_inherits.inhdetachpending`), the oldest snapshot, which its `DETACH PARTITION
+... FINALIZE` waits for, held by any long transaction on any table: LoomSnapshotHeld names
+its holder, the session with the oldest `xact_start` in `pg_stat_activity`.
+
+## LoomJournalPartitionsShort
+
+The memory journal's partitions have run less than 24 hours ahead of the Postgres clock for
+5 minutes: the partition worker is not adding them. A commit whose hour has no partition
+fails.
+
+First step: the `pg_journal_partitions` worker's status and passes in
+`/v1/admin/workers.status`, then LoomJournalPartitionRefused.
+
+## LoomJournalPastHorizon
+
+The oldest memory journal partition's hour has ended more than 2 hours past the horizon
+(`LOOM_PG_PAYLOAD_RESTORE_HORIZON_MINUTES`, by default twice
+`LOOM_CH_BACKUP_INTERVAL_MINUTES` plus 60 minutes) for 5 minutes: the partition worker has
+not dropped it. The journal keeps growing and every statement that does not name
+`committed_at` plans one more partition.
+
+First step: the `pg_journal_partitions` worker's status, then whether the partition still
+holds rows (`SELECT count(*) FROM loom.<partition>`), which keep it. One that holds none
+waits on its detach, which waits for every snapshot older than it: the oldest snapshot's
+holder (LoomSnapshotHeld, the oldest `xact_start` in `pg_stat_activity`), or a lock on the
+journal as for LoomJournalPartitionRefused.
+
 ## LoomSearchWaitDeadline
 
 Reads that found earlier writes not yet in ClickHouse waited past
@@ -473,11 +654,17 @@ sum by (loom_operation) (increase(
 
 ## LoomDeliveryBehind
 
-The oldest pending memory delivery has been older than `deliveryOldestPendingSeconds` for
-10 minutes: the delivery worker is not keeping up, or ClickHouse refuses.
+The oldest pending memory delivery has been older than `deliveryOldestPendingSeconds` (2 s)
+for a minute: writes are not reaching ClickHouse. A write's own flush lands within
+`LOOM_PG_PUBLISH_INTERVAL_MS` and its insert, and the publication lanes take what a stopped
+writer left once its lease ends, so a backlog this old for a minute means ClickHouse
+refuses, hangs or does not answer the inserts, or no lane runs. Searches in namespaces that
+owe rows answer 503 `PROJECTION_BEHIND` after `LOOM_PG_PROJECTION_WAIT_MS`; writes keep
+committing.
 
-First step: `GET /v1/health?include=postgres` (`postgres.backlog`) and the `pg_delivery`
-worker's status.
+First step: ClickHouse's health and its errors for `loom.memory` inserts, then `GET
+/v1/health?include=postgres` (`postgres.backlog`) and LoomPublishLaneUnheld. Once ClickHouse
+takes inserts again the lanes publish the backlog with no other step.
 
 ## LoomDeliveryParked
 
@@ -487,6 +674,52 @@ holds it.
 First step: the delivery's `last_error`, which says which
 ([storage authority](../architecture/storage-authority.md#delivery)), and
 `parked_deliveries` in `GET /v1/health?include=postgres`.
+
+## LoomDeliveriesIsolated
+
+More than 100 owed memory deliveries have been sent alone (isolated) for 5 minutes: each
+went unanswered in a send of its own while other inserts landed, which points to a
+row-specific or partial ClickHouse failure rather than an outage
+([delivery](../architecture/storage-authority.md#delivery)).
+
+First step: the oldest isolated deliveries' `last_error`, then ClickHouse's errors for the
+tables they owe:
+
+```sql
+SELECT org, namespace, seq, attempts, last_error FROM loom.memory_deliveries
+WHERE isolate AND NOT settled ORDER BY lease_until LIMIT 20;
+```
+
+## LoomPublishLaneUnheld
+
+A publication lane slot (`publish_lane/<i>` in `loom.leases`) has had no live row for more
+than 20 seconds, twice its TTL, on some process's check: fewer than `LOOM_PG_PUBLISH_LANES`
+lanes publish what writers left. Each process that runs background work keeps a presence row
+(`publisher/<holder>`) and takes free slots up to its share of the lanes, counted over the
+live presence rows; a slot stays free when a process whose presence row renews does not take
+its share, because its checks fail.
+
+First step: the logs of the processes that run background work for `pg_lanes: slots not
+checked`, which names the Postgres error, and their rows in `loom.leases` (`SELECT name,
+holder, renewed_at FROM loom.leases WHERE name LIKE 'publisher/%' OR name LIKE
+'publish_lane/%'`): restart the holder with a presence row and fewer slots than its share.
+
+## LoomUnconfirmedMarkersOld
+
+The oldest unconfirmed marker the lanes' last sweeps read is older than 60 seconds: a
+replica of the replicated ClickHouse has not shown a published row for a minute ([confirmed
+publication](../architecture/storage-authority.md#confirmed-publication)). Searches in that
+namespace wait for the marker, then answer 503 `PROJECTION_BEHIND`, or read sequentially on
+SharedMergeTree.
+
+First step: the oldest markers' tables and namespaces, then the replicas that
+`LOOM_CH_CLUSTER` lists: `system.replication_queue` and `system.replicas` (`is_readonly`,
+`absolute_delay`) on each.
+
+```sql
+SELECT tbl, org, namespace, marked_at FROM loom.memory_unconfirmed
+ORDER BY marked_at LIMIT 20;
+```
 
 ## LoomBacklogNotRead
 

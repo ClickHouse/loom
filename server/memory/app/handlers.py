@@ -16,7 +16,7 @@ from fastapi import HTTPException
 
 from server.auth.context import current_auth
 from server.code.app.member_writes import assert_own_row
-from server.core import pg, tenant_slots
+from server.core import pg, request_work, tenant_slots
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -51,8 +51,10 @@ from server.memory.api.models_crud import (
     MemoryUnpinOutput,
 )
 from server.memory.api.models_instructions import InstructionRef
+from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.app import graph_write_marks, past_time, pg_admission, webhooks
+from server.memory.app.decision_trust import apply_trust, row_trust, wanted_trust_fields
 from server.memory.app.extract.line_isolation import in_line_rows
 from server.memory.app.get_output import (
     duplicate_of_shown,
@@ -76,7 +78,7 @@ from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
 from server.memory.domain.served import served_totals
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store import key_write_lock
+from server.memory.store import key_write_lock, pg_delete_checks
 from server.memory.store.delete_checks import checked_state_sha256
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import AdmissionContendedError, unchanged
@@ -721,14 +723,17 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             return [], 0
         return await upstream_changes(input.org, row, scope=request_scope(), op="memory.get")
 
-    successors, links, served_events, refs, (changed, more) = await asyncio.gather(
+    successors, links, served_events, refs, (changed, more), trust = await asyncio.gather(
         shown_successors(input.org, input.namespace, [row]),
         code(),
         events(),
         instruction_refs(),
         upstream(),
+        row_trust(
+            input.org, row, wanted_trust_fields(input.fields), with_reviews=input.include_reviews
+        ),
     )
-    return row_output(
+    out = row_output(
         row,
         sha=sha,
         canonical_key=(
@@ -746,6 +751,8 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         upstream_changes_more=more,
         **served,
     )
+    apply_trust(out, trust)
+    return out
 
 
 async def handle_memory_pin(input: MemorySetInput) -> MemorySetOutput:
@@ -956,15 +963,18 @@ async def _delete_version_locked(
     if existing is None:
         # A retry of a delete of this version whose check is owed (it answered 503)
         # runs the check now and answers as the delete would have.
-        check = await memory_repo.find_delete_check(
+        ident = (
             input.org,
             input.namespace,
             input.agent,
             input.user_id,
             input.session_id,
             input.memory_key,
-            checked=int(input.version),
         )
+        if pg.enabled():
+            check = await pg_delete_checks.find_open(*ident, checked=int(input.version))
+        else:
+            check = await memory_repo.find_delete_check(*ident, checked=int(input.version))
         if check is not None and not check["done"]:
             try:
                 answer = await rerun_delete_check(check)
@@ -982,7 +992,8 @@ async def _delete_version_locked(
     # cannot run now, a retry or the delete_version_check worker runs it, so a write it
     # would have found is never left under the tombstone. A record whose insert failed
     # leaves nothing to run, but one that timed out can still commit: it answers the
-    # same 503, and a retry or the worker finishes that delete.
+    # same 503, and a retry or the worker finishes that delete. Under Postgres the
+    # tombstone's commit inserts the check's job instead, so both land or neither does.
     check = {
         "org": existing.org,
         "namespace": existing.namespace,
@@ -994,16 +1005,23 @@ async def _delete_version_locked(
         "tombstone": version,
         "checked_state_sha256": checked_state_sha256(existing),
     }
+    owed = check if pg.enabled() else None
     try:
-        await memory_repo.record_delete_check(check, done=False)
+        if owed is None:
+            await memory_repo.record_delete_check(check, done=False)
         await _write_tombstone_row(
-            existing, version=version, trace=delete_version_trace(input.version), refuse_value=True
+            existing,
+            version=version,
+            trace=delete_version_trace(input.version),
+            refuse_value=True,
+            owed=owed,
         )
     except AdmissionContendedError:
-        # The tombstone was refused before it was sent: reconcile the newer head rather
-        # than treat it as an uncertain insert.
+        # The tombstone was refused before it was sent: reconcile the newer head rather than
+        # treat it as an uncertain insert. Under Postgres the refused commit took the
+        # check's job with it, so a tombstone written now owes one.
         try:
-            answer = await rerun_delete_check(check)
+            answer = await rerun_delete_check(check, owes_job=owed is not None)
             return answer or MemoryDeleteVersionOutput(tombstoned=False, found=False)
         except Exception as e:  # a recorded check must remain owed on an uncertain result
             raise _check_deferred(e) from e
@@ -1069,8 +1087,6 @@ async def finish_delete_check(
     done. Safe to run again: a retry and the delete_version_check worker run it for a
     delete whose own run failed. `deadline` bounds the wait for ClickHouse
     (`_history_in_clickhouse`)."""
-    import server.memory.store as memory_repo
-
     checked = int(check["checked"])
     tombstone = int(check["tombstone"]) if tombstone is None else tombstone
     # Not for the delete's own tombstone: `_after_checked` sets it aside, and one whose
@@ -1094,14 +1110,17 @@ async def finish_delete_check(
         if await webhooks.announce([("memory.tombstoned", memory_change(existing, tombstone))]):
             note_budget_shape("webhook")
     try:
-        await memory_repo.record_delete_check(check, done=True)
+        await _close_check(check)
     except Exception as e:  # noqa: BLE001 — a check left open runs again, harmlessly
         log.warning("memory.delete_version: the check ran but was not marked done: %s", e)
     return answer
 
 
 async def rerun_delete_check(
-    check: dict[str, Any], *, deadline: float | None = None
+    check: dict[str, Any],
+    *,
+    deadline: float | None = None,
+    owes_job: bool = False,
 ) -> MemoryDeleteVersionOutput | None:
     """Run an owed check (the caller holds the key lock) and answer as its delete would
     have, or close it and answer None when the removed version was erased since. When the
@@ -1110,7 +1129,9 @@ async def rerun_delete_check(
     after the removed version, at a new version so the namespace's watermark moves, or
     otherwise answers how the key moved on. An insert that timed out can still commit: it
     lands aimed at the same version and counts as this same delete (`_key_moved_on`).
-    `deadline` bounds the waits for ClickHouse (`_history_in_clickhouse`)."""
+    `deadline` bounds the waits for ClickHouse (`_history_in_clickhouse`). `owes_job`,
+    under Postgres only: no job of the check exists, so a tombstone written here commits
+    one; a retry and the worker run a check whose job exists."""
     import server.memory.store as memory_repo
 
     checked, tombstone = int(check["checked"]), int(check["tombstone"])
@@ -1136,10 +1157,10 @@ async def rerun_delete_check(
         # committed tombstone carries the content this deletion actually removed.
         removed = committed.model_copy(update={"version": checked, "tombstoned_at": None})
     if removed is None:
-        await memory_repo.record_delete_check(check, done=True)
+        await _close_check(check)
         return None
     if committed is None:
-        recovered = await _recover_missing_tombstone(removed, check, tombstone)
+        recovered = await _recover_missing_tombstone(removed, check, tombstone, owes_job=owes_job)
         if isinstance(recovered, MemoryDeleteVersionOutput):
             return recovered
         tombstone = recovered
@@ -1151,6 +1172,17 @@ async def rerun_delete_check(
                 raise BackendUnavailableError("the recovered tombstone no longer matches its check")
             removed = committed.model_copy(update={"version": checked, "tombstoned_at": None})
     return await finish_delete_check(removed, check, tombstone=tombstone, deadline=deadline)
+
+
+async def _close_check(check: dict[str, Any]) -> None:
+    """Mark `check` done once it has run to its end: ClickHouse-only's `done = 1` row, or
+    under Postgres its ready jobs deleted (`pg_delete_checks.close`)."""
+    import server.memory.store as memory_repo
+
+    if pg.enabled():
+        await pg_delete_checks.close(check)
+    else:
+        await memory_repo.record_delete_check(check, done=True)
 
 
 async def _history_in_clickhouse(
@@ -1172,11 +1204,10 @@ async def _history_in_clickhouse(
 
 
 async def _recover_missing_tombstone(
-    removed: Any, check: dict[str, Any], tombstone: int
+    removed: Any, check: dict[str, Any], tombstone: int, *, owes_job: bool = False
 ) -> int | MemoryDeleteVersionOutput:
-    """Retry known pre-send races; an uncertain send leaves the check owed."""
-    import server.memory.store as memory_repo
-
+    """Retry known pre-send races; an uncertain send leaves the check owed. `owes_job`:
+    the tombstone written here commits the check's job (`rerun_delete_check`)."""
     for _ in range(4):
         same_delete, others = await _after_checked(
             removed, checked=int(check["checked"]), tombstone=tombstone
@@ -1189,12 +1220,12 @@ async def _recover_missing_tombstone(
         if not expected or checked_state_sha256(removed) != expected:
             # No write can recover the requested full state from a numeric version.
             # Close this terminal check so it cannot starve newer recovery jobs.
-            await memory_repo.record_delete_check(check, done=True)
+            await _close_check(check)
             return MemoryDeleteVersionOutput(tombstoned=False, reason="version_changed")
         current = await _strong_head(removed)
         # A same-version collision is invisible to the history's version range.
         if not unchanged(removed, current):
-            await memory_repo.record_delete_check(check, done=True)
+            await _close_check(check)
             if current is None or current.tombstoned_at is not None:
                 return MemoryDeleteVersionOutput(tombstoned=False, found=False)
             return MemoryDeleteVersionOutput(tombstoned=False, reason="version_changed")
@@ -1205,6 +1236,7 @@ async def _recover_missing_tombstone(
                 version=replacement,
                 trace=delete_version_trace(check["checked"]),
                 refuse_value=True,
+                owed=check if owes_job else None,
             )
             return replacement
         except AdmissionContendedError:
@@ -1470,9 +1502,12 @@ async def _write_tombstone_row(
     refuse_value: bool = False,
     exact: bool = False,
     moved_to: str = "",
+    owed: dict[str, Any] | None = None,
 ) -> None:
     """The loom.memory tombstone of `existing` at `version`, `trace` as its source_trace;
-    `moved_to` names the row memory.move wrote in its place (`duplicate_of`)."""
+    `moved_to` names the row memory.move wrote in its place (`duplicate_of`). `owed`, given
+    under Postgres only: the memory.delete_version check whose job the tombstone's commit
+    inserts (`pg_delete_checks.job`)."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
@@ -1496,6 +1531,7 @@ async def _write_tombstone_row(
             ch=get_client(),
             exact=exact or refuse_value,
             refuse_values=refuse_value,
+            caused=[] if owed is None else [pg_delete_checks.job(owed)],
         )
 
 
@@ -1851,6 +1887,7 @@ def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> Memo
         verification=_trust.verification_state(
             getattr(row, "verified_by", ""), getattr(row, "verified_sha256", ""), sha
         ),
+        kind_state=kind_state(row.memory_type, row.tags),
         **extra,
     )
 
@@ -1858,7 +1895,8 @@ def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> Memo
 async def _history_namespace_of_id(org: str, memory_id: str) -> str | None:
     """The one namespace whose history holds `memory_id` and that the caller reaches;
     None when it reaches none or several, or a grant could not be read. An id deleted
-    since has no live head, so a read of the past finds its namespace here."""
+    since has no live head, so a read of the past finds its namespace here and notes
+    it for the call's ledger row (`request_work.note_row_namespace`)."""
     from server.auth.authz import row_reach
     from server.auth.fail_closed import note_answered_unverified
     from server.memory.store import past_time as past_time_store
@@ -1871,7 +1909,10 @@ async def _history_namespace_of_id(org: str, memory_id: str) -> str | None:
             return None
         if verdict:
             reachable.append(ns)
-    return reachable[0] if len(reachable) == 1 else None
+    if len(reachable) != 1:
+        return None
+    request_work.note_row_namespace(org, reachable[0])
+    return reachable[0]
 
 
 async def _memory_get_by_id_at(
@@ -1885,6 +1926,8 @@ async def _memory_get_by_id_at(
     from server.memory.app.id_namespace import namespace_for_id
 
     def missing() -> MemoryGetByIdOutput:
+        # As an id no namespace holds answers, so the call's ledger row names none.
+        request_work.drop_row_namespace()
         blank = past_time.unresolved(instants)
         verdict: Verdict = "no_recorded_assertion" if instants.settled else "pending"
         return MemoryGetByIdOutput(found=False, verdict=verdict, coverage=blank.coverage)
@@ -1965,6 +2008,15 @@ async def _memory_get_by_id_at(
     return out
 
 
+def _not_served() -> MemoryGetByIdOutput:
+    """memory.get_by_id's answer for a row its namespace holds and the read does not serve
+    (outside the caller's read scope, or `high` and past its retention). It is the answer
+    for an id no namespace holds, so the call's ledger row names no namespace either
+    (`request_work.drop_row_namespace`)."""
+    request_work.drop_row_namespace()
+    return MemoryGetByIdOutput(found=False)
+
+
 async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOutput:
     """Resolve an opaque memory_id to the full memory row (latest version,
     non-tombstoned). Returns found=False if no row matches."""
@@ -1992,7 +2044,7 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         scope=request_scope(),
     )
     if row is None:
-        return MemoryGetByIdOutput(found=False)
+        return _not_served()
     # A 'high' row past its retention window is never served, as memory.bulk_get leaves it out.
     expires_at = row.expires_at
     if (
@@ -2000,7 +2052,7 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         and expires_at
         and expires_at.replace(tzinfo=None) <= naive_utc_now()
     ):
-        return MemoryGetByIdOutput(found=False)
+        return _not_served()
     high = str(getattr(row, "sensitivity", "") or "") == "high"
     # A caller that only names the row (the dashboard's conflict peer) never reads a
     # high value, so nothing sensitive was read and nothing is audited.
@@ -2024,13 +2076,14 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         )
     from server.memory.app.instructions import instruction_refs_of
 
-    refs, (changed, more) = await asyncio.gather(
+    refs, (changed, more), trust = await asyncio.gather(
         instruction_refs_of(
             input.org, row.namespace, str(row.memory_id), sha, op="memory.get_by_id"
         ),
         upstream_changes(input.org, row, scope=request_scope(), op="memory.get_by_id"),
+        row_trust(input.org, row, with_reviews=input.include_reviews),
     )
-    return _by_id_output(
+    out = _by_id_output(
         row,
         sha=sha,
         omit_value=omit_value,
@@ -2038,3 +2091,5 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         upstream_changes=changed,
         upstream_changes_more=more,
     )
+    apply_trust(out, trust)
+    return out

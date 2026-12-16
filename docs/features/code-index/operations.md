@@ -471,7 +471,9 @@ definition's `symbol_id`. Use the nested definition's own line range to read
 its source within that body. `explain=true` returns each body separately.
 
 `code.read` reads exact indexed source lines in one file or across a batch of
-`ranges`. The reply includes lessons with verified links overlapping those
+`ranges`. Over MCP, a call in the built-in Read tool's words reads the range it names:
+`path` with `offset`, the first line (default 1), and `limit`, the line count (default
+2000); a file shorter than that window comes back whole, marked `partial`. The reply includes lessons with verified links overlapping those
 windows at the returned revision. File-wide lessons, decisions, constraints
 and pins remain eligible. A retained decision, constraint or pin with an
 unverified link is marked `unresolved`. Set `include_lessons=false`
@@ -1279,7 +1281,8 @@ on [history-and-prs.md](history-and-prs.md).
 | `code.history`           | merged PRs that touched a symbol or a path                                                                                                        |
 | `code.symbol_history`    | merged PRs that changed one symbol, between two releases                                                                                          |
 | `code.blame_range`       | merged PRs behind a line range                                                                                                                    |
-| `code.why`               | why lines exist: the merged PRs that last changed them, the runs you can read behind each, and the decisions linked to the file                   |
+| `code.why`               | why lines exist: the merged PRs that last changed them, the runs behind each you read or see as presence, and the decisions linked to the file    |
+| `code.catch_up`          | what merged in a folder, file or symbol since your last catch-up there, by module, with the runs behind each PR you read or see as presence       |
 | `code.review_brief`      | what reviewers checked on a merged PR                                                                                                             |
 | `code.conventions`       | the repository's recurring review checks, over one PR                                                                                             |
 | `code.pr_check`          | before opening a PR: does a PR like this already exist (merged, open or closed)?                                                                  |

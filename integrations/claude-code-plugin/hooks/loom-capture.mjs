@@ -13,7 +13,8 @@
 //   Stop / SessionEnd  → crystallize the finished session
 //
 // After a tool call it also reports the run's live state when a report is
-// due (run.progress: the last action, a wait cleared, the turn reopened).
+// due (run.progress: the last action, a wait cleared, the turn reopened, the
+// checks, commits and pull request the call made).
 //
 // Captures land via Loom's `observe.record` wire op (episodic plane,
 // zero-token heuristic typing). Crystallization triggers `observe.crystallize`,
@@ -35,12 +36,13 @@ import {
   codeStashPath,
   followsCodeAnswer,
   isErrorEvent,
+  observesCall,
   readCodeStash,
-  shouldObserve,
   writeCodeStash,
 } from "../lib/after-tool.mjs";
 import { hookClient } from "../lib/hook-client.mjs";
 import {
+  checkoutAt,
   envNumber,
   extractFiles,
   gitToplevel,
@@ -59,7 +61,7 @@ import {
 import { readCache } from "../lib/repo-due.mjs";
 import { commandText, normalizeToolName } from "../lib/shell-command.mjs";
 import { appendRecalledStash, runLedgerEnabled, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
-import { afterToolProgress, lookupCheckout } from "../lib/run-progress.mjs";
+import { afterToolProgress } from "../lib/run-progress.mjs";
 import { offView } from "../lib/session-switches.mjs";
 import { readJsonFile, removeFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
@@ -424,17 +426,17 @@ async function main() {
   const payload = await readStdinJson();
   const resolvedEvent = event || payload.hook_event_name || "PostToolUse";
   const afterTool = resolvedEvent === "PostToolUse" || resolvedEvent === "PostToolUseFailure";
-  const { off } = offView(payload);
+  const view = offView(payload);
+  const { off } = view;
   // The checkout is looked up once, for the run's report and the
   // observation: a Codex hook runs alone, with no process that shares git's
   // answers between scripts.
-  let checkout;
-  const checkoutOf = () => (checkout ??= lookupCheckout(payload.cwd));
+  const checkout = checkoutAt(payload.cwd);
   // The run's live state first, also off the record, where only the wait it
   // clears or the turn it reopens is sent (lib/run-progress.mjs).
   if (afterTool && planeEnabled("ledger") && runLedgerEnabled()) {
     try {
-      await afterToolProgress(resolvedEvent, payload, { off, checkout: checkoutOf });
+      await afterToolProgress(resolvedEvent, payload, { view, checkout });
     } catch {
       /* a lost report heals at the next one */
     }
@@ -474,7 +476,7 @@ async function main() {
     return;
   }
 
-  const { scope } = checkoutOf();
+  const scope = checkout.scope();
   const opts = { token, serverUrl };
 
   if (afterTool && planeEnabled("code")) {
@@ -518,9 +520,9 @@ async function main() {
       },
       opts,
     );
-  } else if (shouldObserve(payload.tool_name)) {
+  } else if (observesCall(payload)) {
     // PostToolUse / PostToolUseFailure → record one episodic observation.
-    // (A loom tool call or a meta tool is not one.)
+    // (A loom tool call, a meta tool or a run of the listing script is not one.)
     const observation = buildObservation(resolvedEvent, payload, scope);
     const key = dedupeKey(observation);
     let post = true;

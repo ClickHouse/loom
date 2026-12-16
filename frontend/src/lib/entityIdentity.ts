@@ -19,6 +19,7 @@ import type { IdentityEntry } from "../api/facts";
 import { parseChTime } from "./chTime";
 import { ApiError } from "./errors";
 import { andList, shortDay } from "./format";
+import { actorName } from "./grantSubject";
 import { stewardName } from "./stewardship";
 
 // ===== Limits =====
@@ -39,8 +40,9 @@ const DAY_MS = 86_400_000;
 
 // ===== Who and when =====
 
-/** A decision's author as a person reads it; an erased one is "a removed account". */
-export const who = (actor: string | null | undefined) => stewardName(actor || "<erased>");
+/** A decision's author as a person reads it: `human:ana@x` is ana@x, a service account
+ *  its name, an erased one "a removed account". */
+export const who = (actor: string | null | undefined) => stewardName(actor ? actorName(actor) : "<erased>");
 
 /** A decision's day, as lists print days. */
 export const day = (time: string | null | undefined) => shortDay(time);

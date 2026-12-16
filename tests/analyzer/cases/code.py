@@ -186,6 +186,18 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     # The review brief's reading order: the calls among its touched definitions
     await repo.call_edges_among(ORG, NS, ["s1", "s2"], limit=2000)
+    # A module document's callers from outside it, and its call sites per callee
+    await repo.edges_for_symbols(
+        ORG,
+        NS,
+        ["s1", "s2"],
+        direction="callers",
+        per_match=5,
+        production_only=True,
+        min_confidence=0.8,
+        outside=("", "src/"),
+    )
+    await repo.callee_site_counts(ORG, NS, ["s1", "s2"], min_confidence=0.8, limit=5000)
     await repo.live_edges_to_symbols(
         ORG,
         NS,
@@ -312,6 +324,17 @@ async def _prs(ch: RecordingCH, c: dict[str, Any]) -> None:
         bot_suffixes=["[bot]"],
     )
     await repo.test_map_for(ORG, NS, ["src/a.py"])
+    # A module document's scope reads: its files, entry points, tests, the index
+    # page's module groups, and the names closest to a path the index does not hold
+    await repo.test_map_in_scope(ORG, NS, prefix="src/", exact="src")
+    await repo.files_in_scope(ORG, NS, prefix="src/", exact="src", limit=5001)
+    await repo.live_paths_at_depth(ORG, NS, "src/", depth=2, limit=2000)
+    await repo.facets_in_scope(
+        ORG, NS, prefix="src/", exact="src", kinds=["entry_point", "http_route", "command"]
+    )
+    await repo.scope_groups(
+        ORG, NS, prefix="", root_group="", non_code=["", "doc"], after="", limit=501
+    )
 
 
 async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -408,6 +431,10 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, ["s1"], rows=[{"symbol_id": "s1", "path": "src/a.py", "start_line": 3}]
     )
     await repo.symbol_ids_for_names(ORG, NS, ["f"])
+    # The member fold's direct members (`::` and Java's `.` arm) and dispatch's read of a
+    # JVM base method under both member spellings
+    await repo.members_of(ORG, NS, ["m::A"])
+    await repo.parser_definitions(ORG, NS, qualified_names=["m::A.run", "m::A::run"])
     await repo.symbols_fuzzy(ORG, NS, "quo")
     await repo.symbols_by_ids(ORG, NS, ["s1"])
     # The commit refresh's reached set, path-only
@@ -434,6 +461,22 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.merge_commit_of(ORG, NS, 1)
     # The oldest merge a why answer's blame starts from, on any branch and on one
     await repo.ledger_horizon_row(ORG, NS, branch="" if tests_flag else "main")
+    # code.catch_up's list after a position, of files or of a folder: up to a time or to
+    # the head, on one branch or any; and the stored merged briefs of the pull requests
+    # it lists
+    for paths, dirs in ((["src/a.py"], []), ([], ["src/"])):
+        await repo.prs_merged_after(
+            ORG,
+            NS,
+            paths=paths,
+            dirs=dirs,
+            since_at=datetime(2026, 1, 1),
+            since_pr=3,
+            until_at=datetime(2026, 2, 1) if tests_flag else None,
+            branch="" if tests_flag else "main",
+            limit=101,
+        )
+    await repo.review_brief_heads(ORG, NS, [1, 2])
     # The history walk's held PRs for one UTC day
     await repo.pr_numbers_merged_on(ORG, NS, date(2026, 1, 1))
     # The bisect scan's window over the ledger

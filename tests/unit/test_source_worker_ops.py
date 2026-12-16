@@ -49,6 +49,7 @@ from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app import writes as kh
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
+from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain import source_worker_observations as observations
 from server.knowledge.domain import source_worker_schedule as schedule
@@ -175,12 +176,18 @@ class _World:
             if (row.org, row.worker_subject) == (org, subject) and row.active
         ]
         return [
-            SubjectSource(row.namespace, row.name, row.version, row.worker_history.config_json)
+            SubjectSource(
+                row.namespace,
+                row.name,
+                row.version,
+                row.worker_history.config_json,
+                row.source_id,
+            )
             for row in sorted(found, key=lambda row: (row.namespace, row.name))
         ][:SUBJECT_SOURCES_MAX]
 
     async def read_states_of(
-        self, org: str, sources: list[tuple[str, str]]
+        self, org: str, sources: dict[tuple[str, str], str], **_: Any
     ) -> dict[tuple[str, str], Any]:
         self.state_reads.append(sources)
         return {key: self.states[key[1]] for key in sources if key[1] in self.states}
@@ -192,11 +199,25 @@ class _World:
     async def list_sources(self, org: str, namespace: str) -> list[KnowledgeSource]:
         return [row for row in self.rows.values() if row.active]
 
-    async def read_states(self, org: str, namespace: str, names: list[str]) -> dict[str, Any]:
+    async def read_states(
+        self, org: str, namespace: str, names: dict[str, str], **_: Any
+    ) -> dict[str, Any]:
         return {name: self.states[name] for name in names if name in self.states}
 
+    async def read_states_across(
+        self, sources: dict[tuple[str, str, str], str], **_: Any
+    ) -> dict[tuple[str, str, str], Any]:
+        return {key: self.states[key[2]] for key in sources if key[2] in self.states}
+
     async def write_state(
-        self, org: str, namespace: str, name: str, *, state_value: str, detail: dict[str, Any]
+        self,
+        org: str,
+        namespace: str,
+        name: str,
+        *,
+        source_id: str,
+        state_value: str,
+        detail: dict[str, Any],
     ) -> None:
         self.state_writes += 1
         self.states[name] = {"state_value": state_value, "detail": json.dumps(detail)}
@@ -565,15 +586,24 @@ def test_the_org_wide_claim_is_one_statement_and_one_state_read(world: _World) -
     # The statements themselves: each is one read on the org's key prefix.
     ch = _Statements()
     asyncio.run(source_store.assigned_across(ORG, SERVICE, ch=ch))
-    asyncio.run(source_store.read_states_of(ORG, [(DOCS, "guide"), (OPS, "manual")], ch=ch))
+    asyncio.run(
+        source_store.read_states_of(ORG, {(DOCS, "guide"): "g", (OPS, "manual"): "m"}, ch=ch)
+    )
     (registry, bound), (states, keys) = ch.sent
     assert " FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND active " in registry
     assert "worker_subject = {subject:String} AND worker_subject != ''" in registry
     assert registry.endswith(f"ORDER BY namespace, name LIMIT {SUBJECT_SOURCES_MAX}")
     assert bound == {"org": ORG, "subject": SERVICE} and SUBJECT_SOURCES_MAX == 2000
-    # Narrow: the key, the version and the registration, never the items or a credential.
+    # Narrow: the key, the version, the registration and the id, never the items or a
+    # credential.
     selected = registry.split(" FROM ")[0].removeprefix("SELECT ").split(", ")
-    assert selected == ["namespace", "name", "version", "config_json"]
+    assert selected == [
+        "namespace",
+        "name",
+        "version",
+        "config_json",
+        "toString(source_id) AS source_id",
+    ]
     assert " FROM loom.code_index_state FINAL WHERE org = {org:String} " in states
     assert "(namespace, state_key) IN {keys:Array(Tuple(String, String))}" in states
     assert keys == {
@@ -581,7 +611,7 @@ def test_the_org_wide_claim_is_one_statement_and_one_state_read(world: _World) -
         "keys": [(DOCS, "knowledge_source:guide"), (OPS, "knowledge_source:manual")],
     }
     # No source, no state read.
-    asyncio.run(source_store.read_states_of(ORG, [], ch=ch))
+    asyncio.run(source_store.read_states_of(ORG, {}, ch=ch))
     assert len(ch.sent) == 2
 
 
@@ -731,8 +761,10 @@ def test_a_claim_answers_from_the_state_read_under_its_lease(world: _World) -> N
         states and its try at the lease."""
         sent: list[bool] = []
 
-        async def read(org: str, namespace: str, names: list[str]) -> dict[str, Any]:
-            found = await read_states(org, namespace, names)
+        async def read(
+            org: str, namespace: str, names: dict[str, str], **kw: Any
+        ) -> dict[str, Any]:
+            found = await read_states(org, namespace, names, **kw)
             if not sent:
                 sent.append(True)
                 await turns.handle_knowledge_source_worker_commit(
@@ -790,19 +822,20 @@ def test_a_claim_that_fails_or_is_cancelled_keeps_no_lease(
     # The read under the lease that fails or is cancelled gives the lease back too.
     read_states = world.read_states
     for stopped in (asyncio.CancelledError(), OSError("the state read did not answer")):
-        reads: list[list[str]] = []
+        reads: list[dict[str, str]] = []
 
         async def stops_under_the_lease(
             org: str,
             namespace: str,
-            names: list[str],
+            names: dict[str, str],
             stopped: BaseException = stopped,
-            reads: list[list[str]] = reads,
+            reads: list[dict[str, str]] = reads,
+            **kw: Any,
         ) -> dict[str, Any]:
             reads.append(names)
             if len(reads) == 2:
                 raise stopped
-            return await read_states(org, namespace, names)
+            return await read_states(org, namespace, names, **kw)
 
         world.read_states = stops_under_the_lease  # type: ignore[method-assign]
         with pytest.raises(type(stopped)):
@@ -841,15 +874,15 @@ def test_a_claim_cancelled_while_it_gives_a_lease_back_keeps_no_lease(world: _Wo
     world.assign()
     _done(_claim().claim)
     read_states, release_turn = world.read_states, world.release_turn
-    reads: list[list[str]] = []
+    reads: list[dict[str, str]] = []
 
     async def read_before_the_turn_ended(
-        org: str, namespace: str, names: list[str]
+        org: str, namespace: str, names: dict[str, str], **kw: Any
     ) -> dict[str, Any]:
         """The claim's first read predates the last commit of the turn before; the read
         under the lease shows it."""
         reads.append(names)
-        return {} if len(reads) == 1 else await read_states(org, namespace, names)
+        return {} if len(reads) == 1 else await read_states(org, namespace, names, **kw)
 
     async def cancelled_in_the_release() -> None:
         started, landed = asyncio.Event(), asyncio.Event()
@@ -2218,17 +2251,19 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
         HOME,
     )
     assert entry.assigned and entry.queued_at
-    assert [(row["event_type"], row["subject"]) for row in library.audits] == [
-        (
-            "knowledge.delete",
-            {
-                "source_id": src.source_id,
-                "source_name": "notes",
-                "documents": 3,
-                "reason": "revoked",
-            },
-        )
-    ]
+    ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
+    hashes = subject.pop("address_sha256s")
+    assert (event, subject) == (
+        "knowledge.delete",
+        {
+            "source_id": src.source_id,
+            "source_name": "notes",
+            "documents": 3,
+            "reason": "revoked",
+        },
+    )
+    retired = {assigned_uri(src.source_id, f"page-{n}") for n in range(3)}
+    assert sorted(hashes) == sorted(map(address_sha256, retired))
     assert world.detail()["status"] == "revoked" and world.leases == {}
     # The row stays active, so the worker must not wait for it as it does for a removal.
     assert world.rows["notes"].active
@@ -2459,8 +2494,9 @@ def test_a_turn_leaves_no_document_id_title_link_or_hash_in_the_audit_log(
     world: _World, library: _Library
 ) -> None:
     """Fails when the audit row of a commit, or of the retirement it asked for, names a
-    document: its id, title, link, address or either hash. The audit log outlives an
-    erasure of the namespace."""
+    document: its id, title, link, address or either content hash. The audit log outlives
+    an erasure of the namespace; the retirement keeps only the sha256 of the address, which
+    a document check matches."""
     src = world.assign()
     claim = _claim().claim
     sent = _upload("page-secret-id", source_link=LINK)
@@ -2489,7 +2525,13 @@ def test_a_turn_leaves_no_document_id_title_link_or_hash_in_the_audit_log(
     subject = asyncio.run(call())
     assert (subject["retired"], subject["counts"]["uploaded"]) == (1, 1)
     assert [row["subject"] for row in library.audits] == [
-        {"source_id": src.source_id, "source_name": "notes", "documents": 1, "reason": "reported"}
+        {
+            "source_id": src.source_id,
+            "source_name": "notes",
+            "documents": 1,
+            "reason": "reported",
+            "address_sha256s": [address_sha256(uri)],
+        }
     ]
     rows = json.dumps([subject, *library.audits], default=str)
     for secret in (

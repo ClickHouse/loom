@@ -1,6 +1,7 @@
-"""Facts of the git checkout a `loom docs`, `loom rename-plan` or `loom why` command runs
-in, read with `git` itself, and the comparison of a marked repository section with the
-checkout's copy.
+"""Facts of the git checkout a `loom docs`, `loom rename-plan`, `loom why`,
+`loom catch-up` or `loom pr decisions` command runs in, read with `git` itself, the
+comparison of a marked repository section with the checkout's copy, and the rule a
+repository reference, read from git or typed, is read by.
 
 Each read answers None or '' where git is missing, slow, or the directory is not a
 checkout: a command then acts as it would outside one."""
@@ -26,6 +27,10 @@ LOCAL_FILE_MAX_BYTES = 1024 * 1024
 # A commit as a person or the server names one; any other text is never passed to git,
 # which would read one starting with '-' as an option.
 COMMIT = re.compile(r"[0-9a-fA-F]{7,40}")
+# The user info of a URL with a scheme: its authority up to the last `@`, after any
+# remote-helper prefixes (`<helper>::`) too. `user@host:path` has no scheme and holds an
+# SSH login name alone.
+USER_INFO = re.compile(r"^((?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*://)[^/?#]*@", re.IGNORECASE)
 # What the checkout's copy of a section means, as tests/fixtures/checkout_compare/cases.json
 # pins it for this module and the file hook.
 Verdict = Literal["equal", "different", "predates", "changes", "still_names"]
@@ -71,10 +76,31 @@ def toplevel(cwd: str | None = None) -> str | None:
     return os.fsdecode(done[1].rstrip(b"\n")) or None
 
 
+def without_user_info(reference: str) -> str:
+    """A git remote as git prints it, or a repository reference a person typed, stripped,
+    without the user info of a URL with a scheme, which can be a credential; nothing else
+    of the value changes. An option of this package's commands that takes a repository
+    reference declares this as its `type`, so what a command sends, prints and compares
+    is the value read here."""
+    return USER_INFO.sub(r"\1", reference.strip())
+
+
 def origin_repo(cwd: str | None = None) -> str:
     """The URL of the checkout's `origin` remote, which the server matches to a configured
-    repository; '' outside a checkout or without that remote."""
-    return git(["config", "--get", "remote.origin.url"], cwd) or ""
+    repository, as `without_user_info` reads it; '' outside a checkout or without that
+    remote."""
+    return without_user_info(git(["config", "--get", "remote.origin.url"], cwd) or "")
+
+
+def push_remote(root: str, branch: str) -> str:
+    """The remote `branch` is pushed to, as `canonical_remote` gives its push URL: the one
+    git resolves for a push (`branch.<name>.pushRemote`, `remote.pushDefault`, then the
+    `branch.<name>.remote` that `git push -u` sets), a remote's name or a URL; '' when git
+    names none, or that remote names no repository."""
+    name = git(["for-each-ref", "--format=%(push:remotename)", f"refs/heads/{branch}"], root)
+    url = git(["remote", "get-url", "--push", "--", name], root) if name else None
+    # A name no remote holds is a URL, as `gh pr checkout` sets for a fork's PR
+    return canonical_remote(url or name or "")
 
 
 def trunk_ref(root: str | None = None) -> str:
@@ -142,8 +168,10 @@ def commits_ahead(root: str | None, commit: str, ref: str) -> int | None:
 def canonical_remote(url: str) -> str:
     """`host/owner/name` of a remote URL or a host/owner/name reference, lowercased, with
     the scheme, user info (credentials included), port and `.git` dropped, as the server
-    derives a repository's id from its remote; '' for a reference that states no host."""
-    u = re.sub(r"^[a-z+]+://", "", url.strip(), flags=re.I)
+    derives a repository's id from its remote; '' for a reference that states no host.
+    The user info is cut first, as `without_user_info` cuts it, so no part of it is read
+    as a host, an owner or a name."""
+    u = re.sub(r"^[a-z+]+://", "", without_user_info(url), flags=re.I)
     u = re.sub(r"^[^@/]+@", "", u)
     u = re.sub(r":(\d+)?/", "/", u, count=1).replace(":", "/", 1)
     u = re.sub(r"\.git$", "", u.rstrip("/"), flags=re.I).rstrip("/").lower()
@@ -208,17 +236,55 @@ def differs(checkout: Checkout, rel: str, commit: str) -> bool:
     return done is not None and done[0] == 1
 
 
+def reads_checkout(checkout: Checkout, repo: str, namespace: str | None) -> bool:
+    """Whether a command's paths and commit come from `checkout`: `repo` names the
+    checkout's origin (its host/owner/name, or its owner/name when it names no host), or
+    neither `repo` nor `namespace` is given. A code namespace, named by either, or another
+    repository is read as outside a checkout: the server resolves its repository."""
+    if not repo:
+        return not namespace
+    if not checkout.remote:
+        return False
+    full = canonical_remote(repo)
+    if full:
+        return full == checkout.remote
+    return owner_name(repo) == owner_name(checkout.remote)
+
+
+def repo_reference(repo: str) -> str:
+    """The repository a command's `--repo` names, as the command sends it: the
+    `host/owner/name` of a remote URL or a host/owner/name reference, read without the
+    user info of a URL, else the value itself (an owner/name or a code namespace); '' for
+    none. ValueError for a URL that names no repository, which is never sent: its user
+    info can be a credential."""
+    if full := canonical_remote(repo):
+        return full
+    if "://" in repo or "@" in repo:
+        raise ValueError("--repo names no repository: owner/name, host/owner/name or a URL")
+    return repo
+
+
+def no_repository(checkout: Checkout | None) -> str:
+    """What a command that reads one repository says when it names none and `checkout`,
+    the checkout it runs in (None outside one), has no origin to take it from."""
+    if checkout is None:
+        return "pass --repo; this directory is not a checkout of a repository"
+    return "pass --repo; this checkout has no origin that names a repository"
+
+
 def owner_name(url: str) -> str:
-    """`owner/name`, lowercased, of a remote URL or a repository name; '' for one that names
-    no owner and name."""
-    parts = [p for p in re.split(r"[:/]", url.strip().rstrip("/").removesuffix(".git")) if p]
+    """`owner/name`, lowercased, of a remote URL or a repository name, read without the
+    user info of a URL, so a URL whose path has one part is named by its host and name;
+    '' for one that names no owner and name."""
+    named = without_user_info(url).rstrip("/").removesuffix(".git")
+    parts = [p for p in re.split(r"[:/]", named) if p]
     return f"{parts[-2]}/{parts[-1]}".lower() if len(parts) >= 2 else ""
 
 
 def file_in_checkout(target: str) -> tuple[str, str] | None:
-    """(its path from the checkout root, the checkout's origin URL) when `target` is a file
-    of the checkout holding the current directory and that checkout has an origin; None
-    otherwise."""
+    """(its path from the checkout root, the checkout's origin as `origin_repo` gives it)
+    when `target` is a file of the checkout holding the current directory and that checkout
+    has an origin; None otherwise."""
     if not os.path.isfile(target) or (root := toplevel()) is None:
         return None
     path = os.path.relpath(os.path.realpath(target), os.path.realpath(root))

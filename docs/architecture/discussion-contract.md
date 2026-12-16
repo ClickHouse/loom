@@ -15,10 +15,10 @@ read serves it. The sources that write maps are in
 
 A discussion document has a kind:
 
-| Kind      | Documents                                                  | Test                              |
-| --------- | ---------------------------------------------------------- | --------------------------------- |
-| `meeting` | a transcript: a Zoom recording's, a recognized Meet export | `ingested_format` is `transcript` |
-| `chat`    | a Slack thread or channel-day                              | `source_kind` is `slack`          |
+| Kind      | Documents                                                             | Test                              |
+| --------- | --------------------------------------------------------------------- | --------------------------------- |
+| `meeting` | a transcript: a Zoom recording's, a recognized Meet export, an upload | `ingested_format` is `transcript` |
+| `chat`    | a Slack thread or channel-day                                         | `source_kind` is `slack`          |
 
 `discussion_kind(metadata)` is the one test of whether a document is a discussion; any
 other document has no map and reads no `discussion` field.
@@ -35,7 +35,10 @@ A **turn** is one speaker's contiguous speech, or one chat message. It holds:
   offset when the start is known;
 - `char_start` and `char_end`: the turn's paragraph in the document's text, speaker label
   included, end exclusive;
-- `permalink`: a chat message's link in its store.
+- `permalink`: a chat message's link in its store;
+- `asr_confidence`: the transcript vendor's confidence for the turn, 0 to 1 (the mean of
+  its scored words, else of its cues' scores weighted by their length); `null` when the
+  format gives none, as Zoom's and Meet's do.
 
 Per revision the map also holds the item's time, its participants (name, email, store
 id), the meeting's topic, the recording start and a passcode-free recording link. The
@@ -45,7 +48,7 @@ How precisely a turn is placed in time is the map's `time_precision`:
 
 | Precision | Meaning                                | Offsets       | Who writes it                                                        |
 | --------- | -------------------------------------- | ------------- | -------------------------------------------------------------------- |
-| `turn`    | each turn's own start and end          | start and end | a Zoom transcript (WebVTT cues)                                      |
+| `turn`    | each turn's own start and end          | start and end | a Zoom transcript (WebVTT cues), a transcript upload                 |
 | `marker`  | the time marker above the turn         | start only    | a recognized Meet export (`### 00:05:00` headings)                   |
 | `section` | only the transcript's 5-minute section | none          | a meeting whose turns cannot be placed, and any revision with no map |
 
@@ -67,10 +70,29 @@ A Zoom transcript's text is `transcript_markdown`: sections of five minutes, eac
 `# mm:ss–mm:ss: <first words>` heading, then one paragraph per run of one speaker
 (`<speaker>: <texts>`, escaped when it would read as Markdown structure).
 `layout_transcript` renders that text once and records where each run and cue sits in
-it, so the turns of `recording_turn_map` are exactly its paragraphs. A Meet export is
-stored as exported; `drive_export_turn_map` finds its paragraphs without rewriting it,
-and answers no map for a text it does not recognize, which is then written with a
-`section` map.
+it, so the turns of `recording_turn_map` are exactly its paragraphs. A transcript upload
+is laid out the same way (`server/knowledge/domain/transcript_upload.py`): a `.vtt` file
+through `recording_turn_map` itself, so it reads exactly as the same file synced from
+Zoom, and a `.transcript.json` file from its turns. A Meet export is stored as exported;
+`drive_export_turn_map` finds its paragraphs without rewriting it, and answers no map for
+a text it does not recognize, which is then written with a `section` map.
+
+### Low-confidence spans
+
+A transcript whose vendor scored its words (a `.transcript.json` upload) keeps the
+scores beside the text, which they never change: the map's `low_confidence` holds
+`(char_start, char_end, score, offset_ms)` for each run of words scored below
+`LOOM_KNOWLEDGE_TRANSCRIPT_LOW_CONFIDENCE`, and `confidence_available` says whether the
+transcript gave any score. A word is placed on the original text, as written or ignoring
+case one character for one (`re.IGNORECASE`), never on a case-folded copy, whose
+lengths differ (`ß` folds to two characters); a word the text does not hold is skipped.
+Words with only whitespace between them are one span, with the lowest score and the first
+word's offset. A turn scored with no words is one span over its text. The spans are made
+when the transcript is stored, so a new threshold applies to later uploads only.
+Reads serve them as `low_confidence_spans`, counted as the turns' ranges are; agent text
+prints them on a line after the passage, `loom docs cat --turns` under each turn, and the
+Library marks them in place with a hidden note for screen readers and a visible line under
+the text.
 
 ## Sources and items
 
@@ -105,13 +127,22 @@ participants.
 Who sets them: the recording source's listing (`listing_meta`) sets the item id, the
 address, the title `Meeting <meeting id> <start time>`, the meeting id, and the
 instance's start as `item_time` and `starts_at`; a listing names no topic and no
-participant, so `participants_known` is false. A recognized Meet export's meta comes
+participant, so `participants_known` is false. Before the transcript is read, the
+instance's own read (`ZoomDiscussionSource.describe`) adds its topic and, when the
+token holds a participants scope, its past participants (`participants_known` true,
+and false without the scope or on a refusal); a new instance is then titled
+`<topic> · <start> UTC`, while a stored one keeps its title. A recognized Meet export's meta comes
 from its own map after the fetch: its topic, its attendees' names (`participants_known`
 when it names any) and its last change as `item_time`.
 
 A `DiscussionItem`'s `metadata` holds the store's `source_*` keys and conversion keys
 such as `text_sha256`, and never a link, a topic, message text or a participant id. A
-recording link, the topic and the participants live in the turn map alone.
+recording link, the topic and the participants live in the turn map alone. A Zoom
+instance adds one key, `source_meeting_id`, its numeric meeting id, which keeps
+through later edits as every `source_*` key does. A transcript stored without it keeps
+none; `sources.meeting_id_of` then reads the id from its
+`Meeting <meeting id> <start time>` title. `ZoomDiscussionSource`
+(`source_sync_recording`) is the contract's reference implementation.
 
 ## Storage
 
@@ -154,6 +185,14 @@ write that stored the row:
 - `knowledge.move` writes the copy's map at its own key under both claims, and takes it
   back with the copy. An earlier move's whole copy left without its map gets it before
   the source's delete, or the source stays.
+- A transcript upload's ingest job writes the map after the document row and before the
+  row's effects. A map that did not land is written by the job's next step from the
+  original converted again, at `section` precision when the conversion no longer gives
+  the stored text; a transient failure puts the job back to wait (`turn_map_retrying`,
+  one attempt spent), and past its attempts the job ends with no map. The waiting job
+  keeps the revision it published on its own row, so a later write of the source in the
+  meantime is never written over: the job ends with no map and publishes nothing again.
+  Uploads have no backfill, so this retry is their only one.
 
 A map write that fails never fails the stored document: it is counted `deferred` on
 `loom.knowledge.turn_map.writes` and logged, and the document reads `section` until it is
@@ -179,6 +218,70 @@ failed marks read is served without marks, and `degraded` names `discussion_unre
 Participant emails go to the namespace's admins only (`authz.row_reach` with the admin
 role); anyone else reads `null`. The Python SDK's `knowledge.get(include_turns=True)`,
 `loom docs cat --turns` and the Library's turn list read the same op.
+
+## Hits
+
+Every read that serves a chunk, a passage or a quote's place answers `discussion` on it
+for a meeting or chat, `null` for any other document: `knowledge.search` (past-time
+search too), `knowledge.synthesize`'s `cited_chunks`, `knowledge.citations.check`'s
+`found` answers, `search.query`'s knowledge hits and `context.pack`'s `discussion` list
+(`server/knowledge/app/discussion_hits.py`, `attach_discussion`). It holds the
+document's fields as `knowledge.get` serves them without participants, and the turns
+the cited text covers: the first and last, or every one up to 20 with `include_turns`
+(or the sentence window's with `narrow_spans`), `turn_count`, every speaker among them
+in the order they first speak (`speakers`) and where the first starts (`offset_text`).
+`tests/unit/test_discussion_reach.py` walks the op registry and fails when an op serves
+a chunk without the field.
+
+A cited text is placed by where it stands in its document's text:
+
+- A search hit by its chunk's recorded start (`char_start`, kept only with a section
+  path; a chunk without one names no turn), and a narrowed hit by its sentence window.
+  Its turns' ranges count code points of the hit's `content`, clipped to it.
+- A synthesized answer's cited chunk by its chunk's start and end, read from the
+  document's chunks. Its ranges count the document's text.
+- A found quote by its place in the raw text. The check compares a canonical form
+  (`compared_text`), so `discussion.raw_index` maps a place in that form back to whole
+  words of the raw text, one index per document whatever the number of quotes; a text
+  whose words do not fold to the compared form maps nowhere, and a quote checked in a
+  text with a hidden passage left out is not placed: its answer carries the meeting's or
+  chat's fields with no turn. Its ranges count the document's text.
+
+The map is read by the revision the cited text was read as, in one keyed read of every
+cited revision on the page (at most one granule of each column per revision: about 32
+MB uncompressed for 50 hour-long meetings, `test_discussion_turns_read_cost.py`). The
+read has the consistency of the search that found the hits: a replica behind a revision
+just written serves its hit at `section` precision. `synthesize`, which reads no
+document fields, reads the kind, title, link and date from the documents' rows first,
+one keyed read with no text; `context.pack` takes them from the rows its passages'
+marks are read from (`hit_marks.mark_passages`), so its passages read their documents
+once. A map read that fails fails the request, and in a pack the knowledge section,
+which the pack leaves out and notes as `knowledge_dropped`: an answer without its
+speakers would misstate who said the text. A failed document read in a pack serves its
+passages' code and sources as unknown and names no speaker; a failed marks or rules
+read keeps the rows, so its passages still name their speakers. A search hit with no
+link takes its document's recording link.
+
+A recording source's link is served only while the source's `recording_links` switch is
+on (`discussion_hits.links_allowed`): a read whose page holds a stored link of a
+recording source's document reads, per namespace, the live sources and their controls
+once, and serves the link when a live recording source of that name has a controls row
+of its own `source_id` with the switch on. Anything else serves no link: no row, a row
+left by a removed source whose name was added again, a failed read (noted
+`recording_links_unread`). Turning the switch off therefore stops the link on the next
+read; the next sync pass then blanks the stored links (`_links_off_leg`, in batches of
+500 before the store is opened), and with the switch on a pass adds the link to the
+maps written without one, 20 instances a pass. A link of an upload is served as stored.
+
+Agent text carries the turns as bracket labels after `date=` (the day the first cited
+turn was said): ` speaker=` (the cited speakers, three at most), ` at=` (the UTC time the
+first cited turn starts), ` offset=` (where it starts in the recording, `N/m:ss` in file
+N of several) and ` link=` (the recording, a chat's first cited message, else the
+document's link), each left out when unknown. Names pass through `label_part`, so a
+name's own comma does not split the list. The legend explains each label in its own part
+(`served_label.LEGEND_PARTS`), printed only with a line that carries the label.
+`loom_search` prints the same labels after the hit's address, `date=` first, and leaves
+out a `link=` that is the source link the line already prints.
 
 ## People's names and speaker keys
 
@@ -206,4 +309,6 @@ a deleted one that can still be restored, keeps its map.
 
 Nothing is gated: a build that predates the table writes and reads no map, and its
 documents read `section` until their item changes in the store and a sync writes it
-again ([rule 301](rolling-upgrades.md)).
+again ([rule 301](rolling-upgrades.md)). A build that predates hit turns names
+`include_turns` in `ignored_args` (the SDKs raise `NotAppliedError`) and serves no
+`discussion` on hits and no turn labels.

@@ -45,12 +45,14 @@ from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.domain.drafts import OpenCounts, OpenDraft, OpenRow
 from server.knowledge.store import corrections as corrections_store
 from server.knowledge.store import reports as reports_store
+from server.memory.api.models_kinds import KindState
 from server.memory.api.models_lifecycle import (
     DefinitionClaim,
     DefinitionDispute,
     MemoryDefinitionsDisputesOutput,
 )
 from server.memory.api.models_stewardship import StewardshipItem, StewardshipReview
+from server.memory.api.models_trust import CheckFlagOut, Confirmation, Origin
 from server.memory.app import curator_citing, upstream_worklist, user_corrections_worklist
 from server.memory.app import definition_disputes as disputes_app
 from server.memory.app import stewardship as stewardship_app
@@ -84,7 +86,9 @@ from server.observability import degradations
 from server.observability.consumer import INSPECTOR_CONSUMERS
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings.catalog import OP_BUDGETS_P99_MS
+from server.tasks.app import questions as questions_app
 from server.tasks.domain.session_runs import SESSION_RUN_ID_SQL
+from server.tasks.store import questions as questions_store
 from server.transport import mcp_op
 from tests.unit.ch_fake import RecordingCH
 
@@ -178,6 +182,7 @@ FIXED_ORDER = [
     "skill_draft",
     "document_draft",
     "suite_draft",
+    "question",
     "correction",
 ]
 
@@ -406,6 +411,7 @@ def _open_row(n: int) -> OpenRow:
         namespace="n",
         source_uri=f"guides/{n}.md",
         draft_id=str(uuid.UUID(int=n)),
+        agent="ci-bot",
         actor="process:ci-bot",
         session_id="s-1",
         base_revision=6,
@@ -604,6 +610,26 @@ def suites_with_drafts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return rows
 
 
+@pytest.fixture(autouse=True)
+def open_questions(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The namespace's open questions for the caller or anyone, oldest first: none until a
+    test adds one."""
+    rows: list[dict[str, Any]] = []
+
+    async def me(org: str) -> list[str]:
+        return ["human:ann"]
+
+    async def listed(
+        org: str, namespace: str, me: list[str], *, limit: int
+    ) -> list[dict[str, Any]]:
+        assert (org, namespace) == ("o", "n")
+        return rows[:limit]
+
+    monkeypatch.setattr(questions_app, "own_actor_spellings", me)
+    monkeypatch.setattr(questions_store, "open_for_namespace", listed)
+    return rows
+
+
 ASSIGNED = datetime(2026, 1, 1, 9, tzinfo=UTC)
 REVIEWED = datetime(2026, 2, 1, 9, tzinfo=UTC)
 RAN_OUT = datetime(2026, 5, 2, 9, tzinfo=UTC)
@@ -747,6 +773,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "skill_draft",
         "document_draft",
         "suite_draft",
+        "question",
         "correction",
     ]
     assert [n.model_dump() for n in out.not_listed] == [
@@ -844,6 +871,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("skill_draft", 0),
         ("document_draft", 0),
         ("suite_draft", 0),
+        ("question", 0),
         ("correction", 0),
     ]
     assert [i.kind for i in out.items] == ["conflict", "proposal"]
@@ -1014,6 +1042,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("skill_draft", 0),
         ("document_draft", 0),
         ("suite_draft", 0),
+        ("question", 0),
         ("correction", 0),
     ]
     assert [n.model_dump() for n in out.not_listed] == [
@@ -1205,6 +1234,7 @@ def test_a_stale_section_names_its_documents_open_drafts_to_a_writer_only(
         source_uri="guides/1.md",
         draft_id=str(uuid.UUID(int=1)),
         author="process:ci-bot",
+        drafted_from="",
         session_id="s-1",
         age_s=7200,
         base_revision=6,
@@ -1227,6 +1257,7 @@ def test_a_stale_section_names_its_documents_open_drafts_to_a_writer_only(
             "change_note": "Says the new retry limit",
             "base_revision": 6,
             "bytes_delta": 312,
+            "drafted_from": "",
         }
     ]
     assert waiting_drafts.asked == [[("n", "guides/1.md")]]
@@ -1366,6 +1397,9 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         # A memory resting on a changed upstream is every reader's to see and a writer's
         # to settle by writing its link again.
         "upstream_changed": ("viewer", "memory.link", "writer", 1),
+        # A question is every reader's to see, for them or for anyone, and a writer's to
+        # answer.
+        "question": ("viewer", "question.answer", "writer", 1),
     }
     assert worklist_app.LISTERS["upstream_changed"] is upstream_worklist.list_upstream_changed
     assert worklist_app.LISTERS["stale_section"] is knowledge_worklist.stale_sections
@@ -2106,6 +2140,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("skill_draft", 0),
         ("document_draft", 0),
         ("suite_draft", 0),
+        ("question", 0),
         ("correction", 0),
     ]
     assert ch.statements(RANKING)[1].params["lim"] == 1
@@ -2143,6 +2178,11 @@ def test_a_row_item_keeps_every_field_it_had_and_none_is_null() -> None:
         "runs_readable": (int | None, None),
         "grades": (dict[str, int] | None, None),
         "runs_sampled": (bool | None, None),
+        "memory_type": (str, ""),
+        "origin": (Origin | None, None),
+        "check_flags": (list[CheckFlagOut] | None, None),
+        "confirmation": (Confirmation | None, None),
+        "kind_state": (KindState | None, None),
     }
     fields = WorklistItem.model_fields
     assert set(fields) == set(required) | set(optional)
@@ -2253,6 +2293,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "skill_draft",
         "document_draft",
         "suite_draft",
+        "question",
         "correction",
     ]
     assert [(i.kind, i.memory_id) for i in out.items] == [

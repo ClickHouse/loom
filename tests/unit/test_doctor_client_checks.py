@@ -11,7 +11,9 @@ import os
 import plistlib
 import pwd
 import re
+import shlex
 import shutil
+import socket
 import sys
 import time
 from pathlib import Path
@@ -988,7 +990,7 @@ def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path
                 "mcpServers": {
                     "loom": {
                         "type": "http",
-                        "url": "https://loom.test/mcp?toolset=core,coding,tracker,tasks",
+                        "url": "https://loom.test/mcp?toolset=coding",
                         "http_headers_helper": "node helper.mjs",
                     }
                 }
@@ -1472,3 +1474,129 @@ def test_an_agent_is_checked_for_no_one_against_the_doctors_server(
     assert g["client:recording"] == g["client:reads"] == "WARN"
     assert all("check auth first" not in c[2] for c in checks if c[0].startswith("client:"))
     assert all(TOKEN not in str(call) for call in seen.values())
+
+
+# ---- the commands a fix names ----
+
+
+@pytest.mark.parametrize("reachable", [True, False], ids=["answers", "no answer"])
+def test_a_doctor_run_prints_no_credential_of_its_server_address(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reachable: bool
+) -> None:
+    """Fails when a line of `loom doctor --client` holds the user name or the password
+    of the address the doctor resolved: in the server's line, in a fix that names the
+    address, or in the reason a request to it failed."""
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the doctor opened a connection")
+
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    for folder in (".claude", ".codex"):
+        (tmp_path / folder).mkdir()
+    env = {
+        "LOOM_BASE_URL": "https://robot:s3cret@loom.test",
+        "LOOM_CLIENT_ID": "ci",
+        "LOOM_WORKLOAD_TOKEN": "proof",
+    }
+    get_json, post_json, _ = _http()
+    if not reachable:
+        get_json, post_json = _client.get_json, _client.post_op
+    checks = dc.client_checks(
+        _args(),
+        get_json=get_json,
+        post_json=post_json,
+        home=tmp_path,
+        env=env,
+        tmp=tmp_path,
+        now=NOW,
+    )
+    text = "\n".join(" ".join(check) for check in checks)
+    assert "s3cret" not in text and "robot" not in text
+    assert _grades(checks)["client:server"] == ("PASS" if reachable else "FAIL")
+    assert "https://loom.test" in _detail(checks, "client:server")
+    assert "`loom call --server https://loom.test namespace.list_mine`" in _detail(
+        checks, "client:token"
+    )
+    assert "points at https://loom.test" in _detail(checks, "client:claude-code:mcp")
+    assert "<server-url>/mcp?toolset=coding" in _detail(checks, "client:claude-code:plugin")
+
+
+def test_an_address_no_request_can_be_built_from_fails_the_server_line(tmp_path: Path) -> None:
+    """Fails when an address the transport refuses to build a request from ends the
+    client checks with the transport's error, which quotes the address whole."""
+    env = {"LOOM_BASE_URL": "//robot:s3cret@loom.test", "LOOM_API_KEY": TOKEN}
+    checks = dc.client_checks(
+        _args(),
+        get_json=_client.get_json,
+        post_json=_client.post_op,
+        home=tmp_path,
+        env=env,
+        tmp=tmp_path,
+        now=NOW,
+    )
+    text = "\n".join(" ".join(check) for check in checks)
+    assert _grades(checks)["client:server"] == "FAIL"
+    assert "s3cret" not in text and "robot" not in text
+
+
+def test_an_install_fix_wires_the_server_and_the_token_the_doctor_checked(
+    tmp_path: Path,
+) -> None:
+    """Fails when the `loom install` a fix names leaves out the `--server-url` the doctor
+    was given, or lets a shell run it with another token than the one the doctor
+    checked: run as printed it would wire the server and the token this machine
+    resolves. Fails too when a run given neither prints an option."""
+    (tmp_path / ".claude").mkdir()
+    get_json, post_json, _ = _http()
+
+    def fix(**given: Any) -> str:
+        checks = dc.client_checks(
+            _args(**given),
+            get_json=get_json,
+            post_json=post_json,
+            home=tmp_path,
+            env={"LOOM_API_KEY": TOKEN},
+            tmp=tmp_path,
+            now=NOW,
+        )
+        return _detail(checks, "client:claude-code:mcp").rsplit(" or ", 1)[1]
+
+    assert fix() == "`loom install --client claude-code`."
+    other = _jwt(sub="eve", org="acme", namespaces=["coding"], exp=NOW + 30 * 86400)
+    assert fix(server_url="https://staging.test", token=other) == (
+        "`loom install --client claude-code --server-url https://staging.test --token '<token>'`."
+    )
+    assert fix(server_url="https://robot:s3cret@staging.test") == (
+        "`loom install --client claude-code --server-url '<server-url>'`."
+    )
+
+
+def test_a_fix_names_the_entry_it_replaces_as_one_word(tmp_path: Path) -> None:
+    """Fails when the `loom install` a fix names leaves out the name of the entry it
+    replaces, splits a name that holds a space into two words, or prints a name that
+    begins with a dash as a word of its own, which the parser reads as an option."""
+    (tmp_path / ".claude").mkdir()
+    stale = _jwt(sub="bob", org="acme", exp=NOW - 3600)
+    entry = {"url": "https://loom.test/mcp", "headers": {"Authorization": f"Bearer {stale}"}}
+    (tmp_path / ".claude.json").write_text(json.dumps({"mcpServers": {"my loom": entry}}))
+    checks = dc.claude_code_checks(tmp_path, "https://loom.test", now=NOW, env={})
+    command = _detail(checks, "client:claude-code:mcp-token").split("`")[3]
+    assert shlex.split(command) == [
+        "loom",
+        "install",
+        "--client",
+        "claude-code",
+        "--name",
+        "my loom",
+        "--token",
+        "<token>",
+    ]
+    [(_, _, detail)] = dc.codex_limits_check([("-staging", {})])
+    assert shlex.split(detail.split("`")[1]) == [
+        "loom",
+        "install",
+        "--client",
+        "codex",
+        "--name=-staging",
+    ]

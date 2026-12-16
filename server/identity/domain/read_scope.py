@@ -330,6 +330,9 @@ SCOPED_OPS = frozenset(
         "profile.render",
         "profile.structured",
         "search.query",
+        # A close reads and marks the brief at the stored key, which carries the owner
+        # prefix of a narrowed token: another user's brief reads as missing.
+        "session.brief_close",
         "session.brief_delete",
         "session.brief_get",
         "session.brief_list",
@@ -360,6 +363,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.backport_gaps": _CODE_INDEX,
     "code.bisect_candidates": _CODE_INDEX,
     "code.blame_range": _CODE_INDEX,
+    "code.branch.diff": _CODE_INDEX,
     "code.calibrate": _CODE_INDEX,
     "code.callees": _CODE_LESSONS,
     "code.callers": _CODE_LESSONS,
@@ -566,10 +570,11 @@ NARROW_REFUSED_OPS = frozenset(
         "code.agent_use",
         "code.hook_events",
         "code.session_timeline",
-        # The answer carries the runs linked to the lines, with their goals, summaries,
+        # The answers carry the runs linked to the lines or the area, with their goals,
         # checks and decisions, read with no user filter: a token of one user would read
         # the runs of every user of the namespaces its principal reads.
         "code.why",
+        "code.catch_up",
         # A retirement erases the namespace, every user's rows in it: as `erasure.request`,
         # only a namespace-scoped caller may start it.
         "code.repo.remove",
@@ -578,6 +583,9 @@ NARROW_REFUSED_OPS = frozenset(
         # namespace's watermark.
         "memory.instructions_sync",
         "knowledge.source.live",
+        # A source's retention deletes every reader's copies: only a namespace-scoped
+        # token sets it.
+        "knowledge.source.set_retention",
         "knowledge.source.worker.claim",
         "knowledge.source.worker.commit",
         "knowledge.source.worker.put",

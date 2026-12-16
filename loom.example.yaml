@@ -116,11 +116,12 @@ settings:
   # no-op on single-node MergeTree. [restart]
   # ch_read_your_writes: true
 
-  # Seconds a namespace counts as just written: searches of it (both storage modes), any
-  # read admitted at the Postgres barrier and facts.traverse read it with
-  # select_sequential_consistency. 0 turns the window off; the empty-pool retry and,
-  # under Postgres, the barrier's wait for an owed delivery and the sequential read
-  # after it stay. See docs/architecture/clickhouse.md#read-your-writes. [restart]
+  # Seconds a namespace counts as just written: on ClickHouse alone, searches of it read
+  # with select_sequential_consistency and a hit this recent re-reads; in both storage
+  # modes, facts.traverse and identity decisions read that way. Under Postgres a search
+  # reads no window: its barrier decides from the owed deliveries and unconfirmed
+  # markers. 0 turns the window off; the empty-pool retry stays. See
+  # docs/architecture/clickhouse.md#read-your-writes. [restart]
   # ch_read_your_writes_window_s: 20.0
 
   # Deadline, seconds, for read statements, applied as `max_execution_time` and as a
@@ -1343,6 +1344,25 @@ settings:
   # many `src/<dir>` directories (rule wide_callers_untested). [restart]
   # code_conventions_wide_caller_dirs: 5
 
+  # --- code.branch.diff ---
+
+  # Files one side's manifest may hold under the path prefix before the call asks for a
+  # narrower `path_prefix` (the largest indexed repository holds about 40 thousand).
+  # [restart]
+  # code_branch_diff_max_manifest_files: 200000
+
+  # Differing paths whose definitions are read; the rest are counted and the answer says
+  # `definitions_complete: false`. [restart]
+  # code_branch_diff_max_definition_paths: 2000
+
+  # Readable sibling namespaces `overlaps` compares; the rest are named `over_cap`.
+  # [restart]
+  # code_branch_diff_max_overlap_namespaces: 16
+
+  # Seconds each git read of `divergence` (the merge-base and the ahead/behind count)
+  # may take before the answer is `unknown`. [restart]
+  # code_branch_diff_divergence_timeout_s: 2.0
+
   # --- multi-repo and self-service ---
 
   # Repositories added from the Repositories page (loom.code_repos) merge with the
@@ -1406,7 +1426,7 @@ settings:
 
   # Seconds between this host's fetches of its mirrors and sweeps of the mirrors,
   # checkouts and lock files no active entry names. A round fetches only the branch
-  # tips, open PR heads and ledger merges the leader's pass recorded in ClickHouse that
+  # tips, open PR heads and ledger merges the ingest pass recorded in ClickHouse that
   # the mirror lacks: nothing when it is current. 0 = no fetch loop and no sweep.
   # [restart]
   # code_mirror_fetch_interval_s: 300.0
@@ -1820,6 +1840,22 @@ settings:
   # [restart]
   # code_tier_behind_interval_seconds: 5
 
+  # Postgres mode, with workers pods: seconds a workers pod stays a member of the code
+  # entry shards after its last presence renewal, longer than a restart, so a restart
+  # moves no entry; a pod gone longer owns nothing and its entries move to the others,
+  # and a pod removes a mirror it has neither kept nor run for this long (60 to 3600).
+  # [restart]
+  # code_shard_grace_s: 600
+
+  # Postgres mode, with workers pods: seconds after the first workers pod of a cell with
+  # no shard member joins (a stop longer than code_shard_grace_s, a restore, a scale
+  # from zero) during which the pods starting with it join before their mirror warm-up
+  # and wait, running no entry, so each clones only its share; set it above the pods'
+  # start spread (scheduling, image pulls, added nodes). A pod starting later warms up
+  # first. 0 = every pod warms up before it joins, as a single workers pod should; the
+  # chart sets 0 with workers.replicaCount 1 (0 to 3600). [restart]
+  # code_shard_forming_s: 300
+
   # TypeScript compiler-tier deltas: scip-typescript over an entry with `scip_producer`
   # "typescript" when git_head outruns scip_commit_ts. The worker prepares dependencies
   # with lifecycle scripts disabled; needs Node 22+ and the toolchain from
@@ -1891,10 +1927,45 @@ settings:
   # [restart]
   # code_scip_go_private: ""
 
+  # JVM compiler-tier deltas: the repository's Maven build as one repository job
+  # (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for
+  # Scala), for an entry whose scip_producer is "jvm" (explicit, or inferred from a root
+  # pom.xml). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and
+  # scip-java (scripts/install-jvm-toolchain.sh; in the image). [restart]
+  # code_scip_jvm_delta_enabled: false
+
+  # Seconds between JVM delta passes. [restart]
+  # code_scip_jvm_delta_interval_seconds: 900
+
+  # The scip-java launcher: a name looked up in code_scip_jvm_bin_dir, then on PATH; or
+  # a path. [restart]
+  # code_scip_java_path: "scip-java"
+
+  # Directory holding java, javac, mvn and scip-java, searched before PATH; empty = PATH
+  # only. [restart]
+  # code_scip_jvm_bin_dir: ""
+
+  # Seconds the JVM delta harness may run before it is killed; also the pass deadline.
+  # [restart]
+  # code_scip_jvm_delta_timeout_seconds: 7200
+
+  # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and
+  # scip-java's. Capped at three quarters of code_sandbox_memory_mb, which bounds each
+  # process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config
+  # sets. [restart]
+  # code_scip_jvm_heap_mb: 4096
+
+  # Root of the JVM tier's directories: one per entry beneath it
+  # (<root>/<org>/<namespace>), marked as the tier's and never shared between
+  # repositories. What a pass downloads and writes there is removed after the pass. Give
+  # it its own directory, not one that holds HOME, the Loom install or Loom's data, nor
+  # one that is, holds or sits in code_scip_go_modcache. [restart]
+  # code_scip_jvm_cache: "var/jvmcache"
+
   # --- PR history ---
 
-  # Merged-PR history sync (GitHub REST, or the REST API of a Forgejo host;
-  # cursor-resumable). [restart]
+  # Merged-PR history sync (GitHub REST, the REST API of a Forgejo host, or for an entry
+  # with `forge: git` the mirror's first-parent history; cursor-resumable). [restart]
   # code_pr_history_enabled: false
 
   # Seconds between PR-history sync passes. [restart]
@@ -2123,8 +2194,9 @@ settings:
   # anchors, then their owed baselines and catch-up. [restart]
   # code_doc_anchors_max_pass_seconds: 120.0
 
-  # Repositories the follow pass checks at once, in the deployment's one worker process;
-  # raise it when workers.status shows repositories trailing for lack of time. [restart]
+  # Repositories the follow pass checks at once in the process that runs it (in Postgres
+  # mode, each workers pod over the repositories it owns); raise it when workers.status
+  # shows repositories trailing for lack of time. [restart]
   # code_doc_anchors_follow_concurrency: 4
 
   # Documents the reconcile pass re-parses at once (index reads overlap; parsing shares
@@ -2892,7 +2964,8 @@ settings:
   # empty mentor.brief). [live]
   # mentor_ttl_seconds: 3600
 
-  # At most this many hints per session, each code once. [live]
+  # At most this many hints per session, each code once, counted in each namespace the
+  # session calls and for each user it names there. [live]
   # mentor_max_hints_per_session: 6
 
   # ===== Erasure: saga recovery, reclaim, purge and the external backends it cascades to =====
@@ -2906,21 +2979,14 @@ settings:
   # Seconds between passes of the erasure recovery worker. [restart]
   # erasure_recovery_interval_seconds: 60
 
-  # Physically remove purged rows: a purge of a wide table only masks its rows
-  # (lightweight DELETE), and large settled parts rarely merge, so the bytes stay. The
-  # erasure reclaim worker gives the purge table with the most dead bytes one `APPLY
-  # DELETED MASK` per pass. False = the masked rows wait for merges. [restart]
+  # The compaction pass (the erasure_reclaim worker): a lightweight delete only masks
+  # its rows, and their bytes stay in the part until a rewrite. False = the masked rows
+  # wait for merges, and no erasure receipt gets `storage_clear_at`. [restart]
   # erasure_reclaim_enabled: true
 
-  # Seconds between passes of the erasure reclaim worker. [restart]
-  # erasure_reclaim_interval_seconds: 3600
-
-  # A table is reclaimed once this share of its rows on disk are purged rows. [restart]
-  # erasure_reclaim_min_dead_fraction: 0.3
-
-  # Least bytes the deleted rows must hold before the erasure reclaim compacts a table
-  # (default 1 GiB). [restart]
-  # erasure_reclaim_min_dead_bytes: 1073741824
+  # Hours from the start of one compaction pass to the start of the next; each pass
+  # applies the deleted mask of every table with masked parts. [live]
+  # erasure_compaction_interval_hours: 24
 
   # Seconds one erasure step waits for its mutation (submitted with mutations_sync=0,
   # polled in system.mutations); past it the saga fails naming the mutation. [restart]
@@ -3272,6 +3338,11 @@ settings:
   # stopped at its 16 lists of versions or at its time budget (1 to 3600). [restart]
   # knowledge_retired_purge_behind_interval_seconds: 300
 
+  # Seconds knowledge_document_purge waits, instead of its 600, after a pass that left
+  # due records: 16 batches done, the page cut, or the deadline share reached (1 to
+  # 600). [restart]
+  # knowledge_document_purge_behind_interval_seconds: 30
+
   # Seconds knowledge_chunk_terms waits, instead of its 60, after a pass that stopped at
   # its budget with postings left to write (1 to 60). [restart]
   # knowledge_chunk_terms_behind_interval_seconds: 10
@@ -3287,6 +3358,21 @@ settings:
   # indexed: past the largest read set the exact scan was measured at. An indexed
   # namespace keeps its index until it holds fewer than half as many. [live]
   # memory_vector_index_min_rows: 600000
+
+  # --- decision lineage ---
+
+  # Runs the cascade of decision_cascade: decisions mined from a document that left
+  # every read are retired (a restorable removal), deleted (a privacy removal) or kept
+  # (a person stood behind them). False stops it in an incident: no row is retired,
+  # deleted or kept while off, edges stay as they are, and the next pass after it is
+  # turned on resumes. [live]
+  # decision_cascade_enabled: true
+
+  # Seconds decision_cascade waits, instead of its 300, after a pass that left work it
+  # can do at once: a namespace's candidate page cut at 2,000 rows, or the pass stopped
+  # at 80% of its deadline. A pass whose only leftovers are purges waiting on a mutation
+  # waits 300. [restart]
+  # decision_cascade_behind_interval_seconds: 30
 
   # --- knowledge gaps ---
 
@@ -3417,6 +3503,11 @@ settings:
   # Most chunks one source may publish; a larger extraction fails with `too_large`
   # rather than flood the embedder. [live]
   # knowledge_ingest_max_chunks: 20000
+
+  # Confidence (0 to 1) below which an uploaded transcript's words or turns are reported
+  # as low confidence beside the text; marks are made when the transcript is stored.
+  # [live]
+  # knowledge_transcript_low_confidence: 0.6
 
   # --- timeouts, budgets and caches ---
 
@@ -3650,6 +3741,11 @@ settings:
   # three quarters of it. At least 180: 90 for the sync, then 60 of read time for one
   # document's extraction and 30 for its writes before the deadline. [restart]
   # knowledge_source_sync_max_pass_seconds: 600
+
+  # Seconds the source governance worker waits after a pass that left work it could do
+  # at once (what a released legal hold let go beyond one pass's share); a pass with
+  # nothing left waits the worker's 900 s interval. [restart]
+  # knowledge_source_governance_behind_interval_seconds: 30
 
   # Documents one pass fetches, writes, retires or mines for decisions across the
   # namespace sources; the rest wait for the next pass. Also the documents the turns a
@@ -4377,9 +4473,10 @@ settings:
 
   # --- namespace health, knowledge graph, communities ---
 
-  # Seconds a namespace's health summary is cached per process (a failed lookup at most
-  # `memory_namespace_health_failure_ttl_s`). 0 disables the summary and its pack
-  # section. [restart]
+  # Seconds after which a namespace's health summary is re-audited in the background
+  # (after a failed lookup, at most `memory_namespace_health_failure_ttl_s`); the cached
+  # summary serves the pack meanwhile, up to twice that age. 0 disables the summary and
+  # its pack section. [restart]
   # namespace_health_ttl_seconds: 3600
 
   # Vector rows past which a namespace's writes note `namespace_over_scan_ceiling` on
@@ -4394,18 +4491,20 @@ settings:
   # search_scope_ceiling_rows: 1000000
 
   # Seconds each process keeps a namespace's vector row count for the
-  # `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound before
-  # counting again. [live]
+  # `namespace_scan_ceiling_rows` flag, the `search_scope_ceiling_rows` bound and the
+  # `memory_search_bm25_codes_min_rows` read before counting again. [live]
   # namespace_scan_size_ttl_s: 300
 
   # Namespaces whose vector row count each process keeps for the
-  # `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound; past
-  # it the count read least recently goes. [live]
+  # `namespace_scan_ceiling_rows` flag, the `search_scope_ceiling_rows` bound and the
+  # `memory_search_bm25_codes_min_rows` read; past it the count read least recently
+  # goes. [live]
   # namespace_scan_size_max_namespaces: 4096
 
-  # Vector row counts for the `namespace_scan_ceiling_rows` flag and the
-  # `search_scope_ceiling_rows` bound running at once per process; a write or search
-  # that finds this many skips its refresh. [live]
+  # Vector row counts for the `namespace_scan_ceiling_rows` flag, the
+  # `search_scope_ceiling_rows` bound and the `memory_search_bm25_codes_min_rows` read
+  # running at once per process; a write or search that finds this many skips its
+  # refresh. [live]
   # namespace_scan_size_max_counts: 8
 
   # Label-propagation communities over the entity co-occurrence graph, per namespace,
@@ -4562,6 +4661,10 @@ settings:
   # Rows per page of memory writes to link or pending links to recheck (at least 1).
   # [restart]
   # memory_code_links_batch: 500
+
+  # Repositories one page of memory writes links at once, and whose leases it takes at
+  # once to insert their links, under the Postgres authority (at least 1). [restart]
+  # memory_code_links_repository_concurrency: 8
 
   # Seconds the memory code-link pass stays behind the newest queued memory write, so
   # inserts running at the same moment are visible before the cursor passes them (at
@@ -4730,9 +4833,10 @@ settings:
   # namespace still in flight in this process and the others. [live]
   # memory_facts_projection_wait_s: 3.0
 
-  # Seconds a failed namespace-health lookup is remembered (never longer than
+  # Seconds after which a failed namespace-health lookup is retried (never later than
   # namespace_health_ttl_seconds), so the context pack does not re-run failing reads on
-  # every call. [live]
+  # every call. Meanwhile the pack serves the health it was to replace, if there was
+  # one. [live]
   # memory_namespace_health_failure_ttl_s: 300
 
   # The most sections one search embeds on the fly. [live]
@@ -5146,17 +5250,17 @@ settings:
   # Key-embedding axis on the fact leg: "on" scores least(value_dist, key_dist) and
   # reads both vector columns (measured 399 vs 203 MB/query on a 30k-row namespace);
   # "off" reads the value vector only; "auto" turns it on per namespace when its
-  # key-reuse share is at or above memory_search_key_axis_auto_reuse_share (cached for
-  # memory_search_key_axis_auto_ttl_seconds; a failed probe reads as off). A per-request
-  # `key_axis` wins. [live]
+  # key-reuse share is at or above memory_search_key_axis_auto_reuse_share (re-read in
+  # the background once memory_search_key_axis_auto_ttl_seconds old; a failed first
+  # probe reads as off). A per-request `key_axis` wins. [live]
   # memory_search_key_axis: "auto"
 
   # "auto" key-axis threshold: share of a namespace's keys written more than once. 0.05
   # sits between product namespaces and chat namespaces. [live]
   # memory_search_key_axis_auto_reuse_share: 0.05
 
-  # Seconds a namespace's "auto" key-axis probe result is cached before it is re-read.
-  # [live]
+  # Seconds after which a namespace's "auto" key-axis probe is re-read in the
+  # background; the cached result decides searches until the new one lands. [live]
   # memory_search_key_axis_auto_ttl_seconds: 600
 
   # No-probe fallback for the query-rewrite gate the calibration reports
@@ -5486,6 +5590,11 @@ settings:
   # on a quarter of queries). [live]
   # memory_search_fact_codes_fetch_multiplier: 3.0
 
+  # Vector rows a namespace holds past which a bm25_hybrid search that reads it whole
+  # takes its fact rows codes first, where that table's fact reads are codes first; 0 =
+  # off. [live]
+  # memory_search_bm25_codes_min_rows: 1000000
+
   # `max_threads` of the main fact statement and, under the Postgres authority, of every
   # statement under a scan slot. 0 = no pin (threads follow the marks); unpinned costs
   # more CPU and peak memory per statement. [live]
@@ -5798,6 +5907,21 @@ settings:
   # record): a crash loses at most this much metering; read at each pass. [live]
   # usage_meter_flush_interval_s: 60.0
 
+  # ClickHouse server CPU, µs, that no query_log or part_log row records, charged to an
+  # org per read statement when `usage.month` splits the cell's ClickHouse compute
+  # (Postgres authority). Fitted on one test deployment with `usage_cost_ch_read_mib_us`
+  # and `usage_cost_ch_insert_us`: fit all three again on the deployment that bills from
+  # them (docs/operations/billing.md). [live]
+  # usage_cost_ch_read_statement_us: 1252.0
+
+  # ClickHouse server CPU, µs, charged to an org per MiB its read statements read,
+  # beside `usage_cost_ch_read_statement_us`. [live]
+  # usage_cost_ch_read_mib_us: 462.0
+
+  # ClickHouse server CPU, µs, charged to an org per insert, beside
+  # `usage_cost_ch_read_statement_us`. [live]
+  # usage_cost_ch_insert_us: 2927.0
+
   # Metric export cadence, seconds. Spans keep their own 3 s batch delay, which bounds
   # span loss at SIGTERM. [restart]
   # otel_metrics_export_interval_s: 60
@@ -6091,15 +6215,18 @@ settings:
   # runtime_dir: ""
 
   # Which processes run the WorkerSupervisor: auto = the one process of the deployment
-  # holding the `workers_supervisor` lease in ClickHouse (server/workers/leader.py), and
-  # none outside the deployment (no LOOM_DEPLOYMENT); on = always (under the Postgres
+  # holding the `workers_supervisor` lease (a KeeperMap key under ClickHouse-only, a
+  # loom.leases row under the Postgres authority; server/workers/leader.py), and none
+  # outside the deployment (no LOOM_DEPLOYMENT); on = always (under the Postgres
   # authority, only while the cell gate lets the process serve); off = never (a pure web
   # replica). [restart]
   # background_workers: "auto"
 
   # auto mode: seconds a lease holder that stops renewing keeps the workers before
-  # another process takes them over (failover time). At least 24: below that a renewal
-  # blocked for its 2 s timeout leaves no retry before the holder must give up
+  # another process takes them over (failover time). At least 24: below that a
+  # ClickHouse renewal blocked for its 2 s timeout leaves no retry before the holder
+  # must give up. Under the Postgres authority each call is cut at a twelfth of it, and
+  # a synchronous standby that lags more than that stops the workers
   # (server/workers/leader.py has the timings). [restart]
   # supervisor_lease_ttl_s: 30
 
@@ -6533,6 +6660,12 @@ settings:
   # process holds at most this many divided by the live processes, rounded up. [restart]
   # pg_publish_lanes: 2
 
+  # On a replicated ClickHouse, ms a publication lane waits for every replica to show
+  # its send before it clears the deliveries with unconfirmed markers, which a read in
+  # their namespace waits on (self-managed replicas) or reads sequentially past
+  # (shared). [live]
+  # pg_publish_confirm_budget_ms: 1000
+
   # Seconds the delivery workers hold a memory revision's or a knowledge document's
   # delivery before another may take it; also how long the conflict resolver sets aside
   # a row whose flagged peer is not yet in ClickHouse. [restart]
@@ -6550,9 +6683,14 @@ settings:
   # pg_delivery_idle_interval_seconds: 10
 
   # Deliveries one publication lane pass claims (a tenth in outage mode), the audit rows
-  # one delivery pass publishes, the rows one retention sweep batch deletes, and the
-  # revisions one payload clearing batch checks. [restart]
+  # one delivery pass publishes, the jobs of each publish kind one round of its publish
+  # loop claims, the rows one retention sweep batch deletes, and the revisions one
+  # payload clearing batch checks. [restart]
   # pg_delivery_batch_rows: 500
+
+  # Rows of a projection that one insert of the delivery worker's publish loop sends at
+  # most; a round's rows go in as few inserts as it allows. [live]
+  # pg_publish_insert_rows: 20000
 
   # Seconds between a retention sweep's walks from the head of its index, which find the
   # rows left below its cursor (one a concurrent sweep skipped, a job saved with an
@@ -6587,7 +6725,8 @@ settings:
   # the outbox (a row an erasure moved there, or one a claim deferred because the holder
   # it replaced may still insert it) is parked the same way (`postgres.parked_audits`),
   # and so is a knowledge document's row (`postgres.parked_knowledge_deliveries`). An
-  # unavailable ClickHouse counts no attempt. [restart]
+  # unavailable ClickHouse counts no attempt. Publish jobs have no attempts cap and are
+  # never parked. [restart]
   # pg_delivery_max_attempts: 10
 
   # Hours an erased memory's id, or an erased knowledge document's `doc_id`, is kept as
@@ -6674,10 +6813,32 @@ settings:
   # make a run read stuck (reason repeated_failure; 0 = off). [live]
   # run_stuck_fail_streak: 3
 
-  # Advertised in GET /v1/health as run_intent_hook, for a coding plugin to call
-  # run.intent before the first edit of a file only while it is on. No plugin calls
-  # run.intent, and the op answers either way. [live]
+  # Whether the coding plugins call run.intent before the first edit of a file,
+  # advertised in GET /v1/health as run_intent_hook; the plugins read it at session
+  # start. Off: they record the path after the edit. The op answers either way. [live]
   # run_intent_hook_enabled: true
+
+  # Who sees the presence of runs in namespaces they cannot read, which shows at most
+  # the person, agent, client, namespace, branch, files and symbols, state, check
+  # results, open questions and PR numbers of an active run, and the start, outcome and
+  # requirement ids of a run linked to a PR; never goals, summaries, replies or
+  # commands. "maintainers" (admins of the repository's code namespace; its other
+  # readers get anonymous overlaps), "readers" (every reader of its code index, who then
+  # sees unpushed branch names and paths) or "off". No one outside a restricted
+  # namespace sees its runs. Advertised in GET /v1/health as run_presence_scope. [live]
+  # run_presence_scope: "maintainers"
+
+  # --- questions ---
+
+  # Similarity at or above which a person's decided precedent settles a new question
+  # without asking anyone. The search scores a precedent's whole decision statement
+  # against the question; a precedent recorded for the same question text counts as 1.
+  # [live]
+  # question_precedent_min_similarity: 0.85
+
+  # Whether a precedent an agent answered (over MCP or an agent's shell) also settles
+  # questions: for a factory whose orchestrator answers its workers. [live]
+  # question_precedent_from_agents: false
 
   # ===== The tracker plane: records, duplicate checks, bisect =====
 

@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, TypedDict, cast
 
+from server.code.domain.index.blame_range import MAX_UNMAPPED_COMMITS
 from server.code.domain.run_links import PENDING_DAYS
 from server.core.ch_writes import batched_insert_settings
 from server.core.repo_base import query_all_sliced
@@ -73,8 +74,8 @@ PENDING_BATCH = 500
 MARKERS_LIMIT = 5000
 # not a setting: a call's PR numbers, at most 50 a history page, have a handful of runs each
 PR_RUNS_LIMIT = 5000
-# not a setting: `code.why` passes at most `MAX_UNMAPPED_COMMITS` commits, a few runs each
-DIRECT_RUNS_LIMIT = 500
+# `code.why` passes a blame's unmapped commits: 25 runs a commit is room over the few each has
+DIRECT_RUNS_LIMIT = 25 * MAX_UNMAPPED_COMMITS
 # The pending scan's FINAL: every version of a key keeps its first `recorded_at`, so no key
 # spans two partitions.
 _PER_PARTITION_FINAL = {"do_not_merge_across_partitions_select_final": 1}
@@ -159,8 +160,8 @@ async def direct_for_shas(
 ) -> list[dict[str, Any]]:
     """One row per run that pushed one of `shas` straight to the trunk
     (`LINK_GROUP_COLUMNS`, `pr_number` 0). A row sums several shas of one run, so the
-    list is bound whole: a caller passes blamed commits, at most a few hundred shas, one
-    field."""
+    list is bound whole: a caller passes a blame's unmapped commits, at most
+    `MAX_UNMAPPED_COMMITS` shas, one field."""
     if not shas:
         return []
     rows = await ch.query_all(
@@ -183,13 +184,14 @@ async def markers_for_runs(
     ch: Any, org: str, repo_id: str, pairs: Sequence[tuple[str, str]]
 ) -> list[dict[str, Any]]:
     """The PR markers (`sha = ''`) of the `(namespace, run_id)` pairs in the repository,
-    with the merge time a trailer marker carries: a trailer marker an explicit one
-    replaced reads as the explicit one. The pairs are bound a slice at a time, and each
-    row depends on one pair."""
+    with the merge time a trailer marker carries and when the run first linked the PR:
+    a trailer marker an explicit one replaced reads as the explicit one, with the
+    trailer's `recorded_at`. The pairs are bound a slice at a time, and each row depends
+    on one pair."""
     return await query_all_sliced(
         ch,
         f"""
-        SELECT pr_number, namespace, run_id, branch, source, merged_at
+        SELECT pr_number, namespace, run_id, branch, source, merged_at, recorded_at
         FROM loom.code_run_links FINAL
         PREWHERE org = {{org:String}} AND repo_id = {{repo_id:String}}
         WHERE (namespace, run_id) IN {{pairs:Array(Tuple(String, String))}}

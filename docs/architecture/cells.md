@@ -1732,10 +1732,10 @@ Postgres deployment with no router has none, and its org ops answer 503
   Every write of `loom.orgs` takes `org_registry.ORGS_SEQ_LOCK`, then its `change_seq` from
   `loom.orgs_change_seq`, and commits, the writer contract of the gate's delta. A row lands
   only above the version the cell holds, and only a row written stores a new `change_seq`;
-  the cursor moves only forward within a generation. Two overlapping passes (the workers lease
-  has no fencing token) therefore never move a row back. An entry for a placement with no
-  directory row writes nothing. A created org serves on its cell within one sync interval
-  and one cell-state read.
+  the cursor moves only forward within a generation. Two overlapping writers (a pass of a
+  deposed workers term and `loom cell restore` both send this write) therefore never move a
+  row back. An entry for a placement with no directory row writes nothing. A created org
+  serves on its cell within one sync interval and one cell-state read.
 - **Configured orgs.** The configuration commit places each configured org and writes a row
   (origin `config`, `legacy_name` for a name outside the label rule or in the built-in list)
   for each of them placed on the cell that has none, so JIT sign-in and tracker writes serve
@@ -1998,9 +1998,16 @@ would then refuse its reactivation too.
   `ORG_SUSPENDED`, a worker pass takes none of the org's items, and the
   authorization-code, refresh and device grants of `/oauth/token`, which mint with no call
   the gate checks, answer 403 `access_denied` before they mint. A refresh is refused before
-  it calls the identity provider, and its token is put back, so the session refreshes again
-  once the org is active. A process refuses it within one sync interval and one cell-state
-  read, and every org once its view is older than the stale bound.
+  its token is spent or the identity provider is asked, and an org whose registry cannot be
+  read answers 503 at the same point. A process that refused a token once refuses it again
+  from the registry alone, with no read of its grant, while the org stays suspended. A
+  refresh's other answers wait for the org to be active: an ended session, a retired or
+  replayed token and a person SCIM refuses all answer `access_denied` until then, and a
+  logout still ends the session. Once the org is active, the session refreshes again if its
+  refresh token and the identity provider's are both still live; after a long suspension
+  either may have expired, and then the session ends and its user signs in again. A process
+  refuses the org within one sync interval and one cell-state read, and every org once its
+  view is older than the stale bound.
 - **The release.** The build before the one that writes a suspension already refuses every
   state but `active`, in its gate and in its workers' check, so a process of either build
   refuses a suspended org during the rollout and after a rollback

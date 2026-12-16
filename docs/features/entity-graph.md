@@ -26,7 +26,7 @@ Entity communities are off by default (`LOOM_ENTITY_COMMUNITIES_ENABLED`).
 | `loom.entity_communities`                                                | Community id per entity, per level.                                                                                                     |
 | `loom.entity_vectors`, `loom.entity_summaries`                           | Embeddings read by the entity legs of search.                                                                                           |
 | `loom.derived_facts`                                                     | Numeric facts with unit and date, for computed answers in search.                                                                       |
-| `memory.link` edges                                                      | Edges an agent or person asserts (`supports`, `depends_on`, `caused`, …); read by graph-mode search.                                    |
+| `memory.link` edges                                                      | Edges an agent or person asserts (`supports`, `refutes`, `depends_on`, `caused`, …); read by graph-mode search.                         |
 
 Edges and triples carry `valid_from` / `valid_to` (from the source memory's `valid_at` / `valid_to`) and an
 `invalid_at` stamp that retires them. A read with `as_of` sums only observations valid at that instant.
@@ -315,11 +315,14 @@ The answer names what the identity did in an `identity` list, left out when empt
 widened to more stored names (its `display_name`, up to 10 of the stored names it matched, the asked name and the
 display name first and the rest by graph degree, their count, and the `same` decision that joined it, if any), and one
 with `hidden: true` for each asked name a person hides. A search lists them per namespace, and each hit that matched
-through another name of the cluster says which in `entity_via`. Under a token whose read scope is narrowed to a user or
-a session, an entry names only the asked name and the stored names the answer's own rows matched. A cluster matches at
-most 256 stored names, the asked name first; past that the read matches the first 256 and lists `identity_capped` in
-`degraded`. When the identity cannot be read in its time slice (50 ms times `LOOM_LATENCY_BUDGET_MULTIPLIER`, which a
-ClickHouse across a WAN raises to about 20), the read matches each name as written and lists `identity_unavailable`.
+through another name of the cluster says which in `entity_via`. A search also lists a name it found in the query text
+when a person hides it. The `loom_search` text and a `context.pack`'s memories section print nothing for the list but
+one line for each hidden name, `('todo' is marked not an entity in this namespace)`, which names the namespace when it
+is another one the search read. Under a token whose read scope is narrowed to a user or a session, an entry names only
+the asked name and the stored names the answer's own rows matched. A cluster matches at most 256 stored names, the
+asked name first; past that the read matches the first 256 and lists `identity_capped` in `degraded`. When the
+identity cannot be read in its time slice (50 ms times `LOOM_LATENCY_BUDGET_MULTIPLIER`, which a ClickHouse across a
+WAN raises to about 20), the read matches each name as written and lists `identity_unavailable`.
 
 Rows keep the names they were stored under. In `facts.list`, a single-valued relation stated under two names of one
 cluster keeps the value seen last current; the other values carry `current: false` and a `not_current_reason` naming the
@@ -576,6 +579,9 @@ decision; a retry, or two admins deciding at once, write one decision.
   large to read whole answers 409 `cluster_too_large` for `same` and `different`.
 - When the identity cannot be read in time, the call answers 503 with reason `identity_unavailable` and writes
   nothing.
+- A caller below admin that reads the namespace gets 403 `AUTH_INSUFFICIENT` whose message ends with where a namespace
+  admin decides identity in the dashboard, so an HTTP or SDK client can tell its user. A caller that cannot read the
+  namespace gets the refusal any op answers it. Over MCP the op is refused with `OP_NOT_ON_MCP` and the same places.
 
 **Reading decisions.** `entity.history` with `entity` answers the name's cluster (each member with how it joined: the
 map's strategy and confidence, or the person decision that joined it, and its hidden state), the decisions that name
