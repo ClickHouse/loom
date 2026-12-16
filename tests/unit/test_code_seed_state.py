@@ -9,7 +9,8 @@ from typing import Any
 import pytest
 
 from server.code.app.index import seed_state
-from server.core import control_state as cs, election_fence
+from server.core import control_state as cs
+from server.core import election_fence
 
 pytestmark = pytest.mark.asyncio
 
