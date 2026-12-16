@@ -161,9 +161,12 @@ export function prCallOf(event, payload) {
 const SHELLS = new Set(["Bash", "PowerShell"]);
 // A program that moves the shell's directory, matched in any letter case, as PowerShell
 // matches command names. placedParts follows only a `cd` to a literal path: the others,
-// `Set-Location` with its aliases and its `cd..`, `cd\`, `cd~` and drive (`D:`) functions,
-// and `pushd` and `popd`, end its reading.
-const DIR_MOVE = /^(?:cd|cd\.\.|cd\\|cd~|chdir|sl|set-location|[a-z]:|pushd|push-location|popd|pop-location)$/i;
+// `Set-Location` with its aliases and its `cd..`, `cd\` and `cd~` functions, `pushd` and
+// `popd`, and PowerShell's drive functions (DRIVE), end its reading.
+const DIR_MOVE = /^(?:cd|cd\.\.|cd\\|cd~|chdir|sl|set-location|pushd|push-location|popd|pop-location)$/i;
+// PowerShell's drive functions (`D:`), read only in its calls: in Bash, a heredoc line such
+// as `A: yes` is a part of its own and names no program.
+const DRIVE = /^[a-z]:$/i;
 
 /** Whether `payload` is a shell call that did not fail (callFailed,
  *  MISSING_STATUS_PASSES). */
@@ -174,14 +177,16 @@ const ranOk = (event, payload) =>
  *  its program's words and the directory it runs in, as the command's `cd`
  *  parts and Codex's `workdir` place it; a part after a `cd` whose directory
  *  the shell would work out (cdTarget), or after another move
- *  (DIR_MOVE), is left out. */
+ *  (DIR_MOVE, DRIVE), is left out. */
 function* placedParts(payload) {
   const input = payload.tool_input && typeof payload.tool_input === "object" ? payload.tool_input : {};
+  const drives = normalizeToolName(payload.tool_name || "") === "PowerShell";
   let dir = path.resolve(checkoutDir(payload), typeof input.workdir === "string" ? input.workdir : "");
   for (const { part } of listParts(commandText(input))) {
     const words = programWords(part);
-    if (DIR_MOVE.test(words[0] || "")) {
-      const to = dir === null || words[0] !== "cd" ? null : cdTarget(words);
+    const program = words[0] || "";
+    if (DIR_MOVE.test(program) || (drives && DRIVE.test(program))) {
+      const to = dir === null || program !== "cd" ? null : cdTarget(words);
       dir = to === null ? null : path.resolve(dir, to);
     } else if (dir !== null) {
       yield { part, words, dir };

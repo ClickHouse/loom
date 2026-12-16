@@ -162,6 +162,8 @@ test("a gh pr create or gh pr edit that ran is a PR call; anything else is not",
   for (const move of ["cd..", "cd\\", "CD~", "D:"])
     assert.equal(call(`${move}; gh pr create --fill`, { tool_name: "PowerShell" }), null, move);
   assert.equal(call("pushd ../wt2 && gh pr create --fill"), null);
+  // A drive function exists only in PowerShell: in Bash, a heredoc line such as `A: yes` moves nothing.
+  assert.deepEqual(call("cat > n.md <<'EOF'\nA: yes\nEOF\ngh pr create --fill"), { kind: "create", dir: "/w" });
 });
 
 test("offers once per hash: the stored offer_hash, never the block's hash, decides", async (t) => {
