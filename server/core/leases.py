@@ -19,7 +19,8 @@ the TTL (a twelfth after a failed renewal), gives each attempt at most a twelfth
 the TTL, and counts the lease lost half the TTL after the last renewal it saw land,
 before another process can take it over. A renewal that waits for the event loop is
 overdue whenever a step holds the loop for half the TTL, so the deployment's own
-client renews from a thread (`renew_on_thread`) and the loop only judges the deadline
+client renews from a thread of its own, one thread and blocking client per lease
+(`renew_on_thread`, `_ThreadRenewals`), and the loop only judges the deadline
 from the renewals that landed; a client without a blocking twin is renewed by the
 loop. A key has no fencing token: a statement already sent still lands.
 
@@ -46,7 +47,7 @@ import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -290,53 +291,78 @@ def renew_on_thread(
     return stop
 
 
+def _renewal_timeout_s(ttl_s: float) -> int:
+    """One renewal statement's bound: a twelfth of this lease's TTL, at least one second."""
+    return max(1, int(ttl_s / 12))
+
+
+class _ThreadRenewal:
+    """One lease's renewal thread on a blocking client of its own, timed at a twelfth of
+    that lease's TTL. A renewal that hangs holds no other lease's deadline, and stopping
+    the worker wakes it and closes its client."""
+
+    def __init__(self, lease: Lease) -> None:
+        self.lease = lease
+        self.timeout_s = _renewal_timeout_s(lease.ttl_s)
+        self._stop = threading.Event()
+        self._client: Any = None
+        self._thread = threading.Thread(target=self._run, name="lease-renewals", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _run(self) -> None:
+        try:
+            while not self._stop.wait(self.lease.ttl_s / 12):
+                if not self.lease.renewal_due():
+                    continue
+                try:
+                    if self._client is None:
+                        from server.core.schema.migrate import client
+
+                        # one statement gets a twelfth of this lease's TTL, as the loop's own
+                        # attempt does; a hung renewal costs only this lease's thread
+                        self._client = client(
+                            receive_timeout_s=self.timeout_s,
+                            connect_timeout_s=self.timeout_s,
+                            retries=False,
+                            session=False,
+                        )
+                    self.lease.renew_blocking(self._client)
+                except Exception as e:  # noqa: BLE001 — retried until the lease's deadline
+                    log.warning("lease renewals: %s", log_value(e))
+        finally:
+            ch, self._client = self._client, None
+            if ch is not None:
+                with suppress(Exception):
+                    ch.close()
+
+
 class _ThreadRenewals:
-    """The renewals of every lease this process keeps renewed, sent from one thread on
-    one blocking client: the thread starts with the first lease and idles when none is
-    held."""
+    """The renewals of every lease this process keeps renewed, each from a thread and a
+    blocking client of its own: a renewal that hangs holds no other lease's deadline, and
+    the thread and its client end with the lease (`discard`)."""
 
     def __init__(self) -> None:
         self._mutex = threading.Lock()
-        self._held: set[Lease] = set()
-        self._started = False
-        self._wake = threading.Event()
-        self._client: Any = None
+        self._held: dict[Lease, _ThreadRenewal] = {}
 
     def add(self, lease: Lease) -> None:
         with self._mutex:
-            self._held.add(lease)
-            if not self._started:
-                self._started = True
-                renew_on_thread(
-                    self._renew_due,
-                    self._period_s,
-                    name="lease-renewals",
-                    on_error=lambda e: log.warning("lease renewals: %s", log_value(e)),
-                    wake=self._wake,
-                )
-        self._wake.set()  # the new lease's period may be shorter than the one being waited
+            if lease in self._held:
+                return
+            worker = _ThreadRenewal(lease)
+            self._held[lease] = worker
+        worker.start()
 
     def discard(self, lease: Lease) -> None:
         with self._mutex:
-            self._held.discard(lease)
-
-    def _period_s(self) -> float:
-        with self._mutex:
-            return min((lease.ttl_s / 12 for lease in self._held), default=1.0)
-
-    def _renew_due(self) -> None:
-        with self._mutex:
-            due = [lease for lease in self._held if lease.renewal_due()]
-        if due and self._client is None:
-            from server.core.schema.migrate import client
-
-            # one statement gets a twelfth of the TTL, as the loop's own attempt does
-            short = max(1, int(min(lease.ttl_s for lease in due) / 12))
-            self._client = client(
-                receive_timeout_s=short, connect_timeout_s=short, retries=False, session=False
-            )
-        for lease in due:
-            lease.renew_blocking(self._client)
+            worker = self._held.pop(lease, None)
+        if worker is not None:
+            worker.stop()
 
 
 _thread_renewals = _ThreadRenewals()
@@ -499,10 +525,14 @@ class Lease:
             deadline = self._renewed + self.ttl_s / 2
             await asyncio.sleep(max(0.0, min(pause, deadline - time.monotonic())))
             # a renewal the thread landed while this task waited for the loop moves it
-            deadline = self._renewed + self.ttl_s / 2
-            left = deadline - time.monotonic()
+            renewed = self._renewed
+            left = renewed + self.ttl_s / 2 - time.monotonic()
             if left <= 0:
-                break
+                # A thread renewal can land between the read and the comparison: one
+                # last look after the clock, so it is counted before the lease is lost.
+                left = self._renewed + self.ttl_s / 2 - time.monotonic()
+                if left <= 0:
+                    break
             if self._on_thread:
                 # The thread is the only sender: a second write would race it for the
                 # key's version, and the loser's refusal says nothing about the holder.

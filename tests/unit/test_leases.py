@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -682,9 +683,7 @@ def keeper(monkeypatch: Any) -> Iterator[_BlockingKeeper]:
     blocking = _BlockingKeeper(table)
     monkeypatch.setattr("server.core.ch.get_client", lambda: table)
     monkeypatch.setattr("server.core.schema.migrate.client", lambda **kw: blocking)
-    leases._thread_renewals._client = None  # the thread builds its client again
     yield blocking
-    leases._thread_renewals._client = None
 
 
 async def test_an_event_loop_stalled_past_half_the_ttl_does_not_cancel_the_holder(
@@ -756,3 +755,117 @@ async def test_a_key_taken_by_another_holder_loses_the_lease_at_the_deadline(
         async with leases.cluster_lease("job", ttl_s=0.6):
             keeper.table.keys["job"]["holder"] = "other"
             await asyncio.sleep(2)
+
+
+async def test_a_client_without_a_blocking_twin_keeps_loop_renewal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An explicit client whose kind has no blocking twin stays on the event loop."""
+    ch = FakeLockTable()
+
+    def no_thread_client(**_: Any) -> Any:
+        raise AssertionError("a client without a blocking twin built a thread client")
+
+    monkeypatch.setattr("server.core.schema.migrate.client", no_thread_client)
+    async with leases.cluster_lease("job", ttl_s=0.6, ch=ch) as lease:
+        assert not lease._on_thread
+        await asyncio.sleep(0.45)  # past half the TTL: the loop's own renewals hold it
+        assert lease.held and not lease.lost
+    assert ch.keys == {}
+    assert ch.sql.count(leases.LOCK_RENEW) >= 2
+
+
+async def test_a_hung_renewal_of_one_lease_does_not_hold_another(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each threaded lease has its own renewal thread and client: one hung renewal does
+    not head-of-line-block another lease past its deadline."""
+    table = FakeLockTable()
+    hang = threading.Event()
+    clients: list[Any] = []
+    timeouts: list[int] = []
+
+    class Blocking:
+        def __init__(self) -> None:
+            self.renewals = 0
+            self.closed = False
+
+        def command(self, sql: str, parameters: dict[str, Any]) -> None:
+            assert sql == leases.LOCK_RENEW
+            if parameters["name"] == "long" and not hang.is_set():
+                hang.wait(5)
+            key = table.keys.get(parameters["name"])
+            if key and key["holder"] == parameters["me"]:
+                key["renewed"] = table.now()
+                self.renewals += 1
+
+        def query(self, sql: str, parameters: dict[str, Any]) -> Any:
+            key = table.keys.get(parameters["name"])
+            row = [] if key is None else [(key["holder"], None, key["ttl"], table._stale(key))]
+            return SimpleNamespace(result_rows=row)
+
+        def close(self) -> None:
+            self.closed = True
+
+    def make_client(**kw: Any) -> Blocking:
+        timeouts.append(kw["receive_timeout_s"])
+        blocking = Blocking()
+        clients.append(blocking)
+        return blocking
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: table)
+    monkeypatch.setattr("server.core.schema.migrate.client", make_client)
+    long = await leases.take("long", ttl_s=0.6)
+    short = await leases.take("short", ttl_s=0.6)
+    assert long is not None and short is not None
+    long.keep_renewed()
+    short.keep_renewed()
+    await asyncio.sleep(0.45)  # past half the TTL of both
+    assert short.held and not short.lost
+    await short.release()
+    hang.set()
+    await long.release()
+    for _ in range(100):
+        if all(client.closed for client in clients) and len(clients) == 2:
+            break
+        await asyncio.sleep(0.01)
+    assert len(clients) == 2 and len(set(map(id, clients))) == 2
+    assert timeouts == [1, 1] and all(client.closed for client in clients)
+    assert any(client.renewals for client in clients)
+
+
+@pytest.mark.parametrize(("ttl_s", "timeout_s"), [(30.0, 2), (900.0, 75), (0.6, 1)])
+def test_each_lease_times_its_renewal_client_from_its_own_ttl(ttl_s: float, timeout_s: int) -> None:
+    assert leases._renewal_timeout_s(ttl_s) == timeout_s
+
+
+async def test_release_stops_the_renewal_thread_and_sends_no_more_renewals(
+    keeper: _BlockingKeeper,
+) -> None:
+    lease = await leases.take("job", ttl_s=0.6)
+    assert lease is not None
+    lease.keep_renewed()
+    await asyncio.sleep(0.15)
+    assert keeper.renewals >= 1
+    await lease.release()
+    after = keeper.renewals
+    await asyncio.sleep(0.3)
+    assert keeper.renewals == after
+    assert lease not in leases._thread_renewals._held
+    assert not [t for t in threading.enumerate() if t.name == "lease-renewals" and t.is_alive()]
+
+
+async def test_let_expire_stops_the_renewal_thread_and_sends_no_more_renewals(
+    keeper: _BlockingKeeper,
+) -> None:
+    lease = await leases.take("job", ttl_s=0.6)
+    assert lease is not None
+    lease.keep_renewed()
+    await asyncio.sleep(0.15)
+    assert keeper.renewals >= 1
+    lease.let_expire()
+    after = keeper.renewals
+    await asyncio.sleep(0.3)
+    assert keeper.renewals == after
+    assert lease not in leases._thread_renewals._held
+    assert not [t for t in threading.enumerate() if t.name == "lease-renewals" and t.is_alive()]
