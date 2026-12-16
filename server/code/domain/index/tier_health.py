@@ -508,8 +508,9 @@ _JVM_FIX_BY_WHY: tuple[tuple[re.Pattern[str], str], ...] = (
         "as org.gradle.toolchains.foojay-resolver-convention, gets the JDK it asks for "
         "downloaded. The operator can point LOOM_CODE_SCIP_JVM_BIN_DIR at a newer JDK, "
         "which every JVM entry of the host then uses; the tier still skips only Gradle "
-        "older than 8.5 on that JDK, so a root whose Gradle does not run on it fails its "
-        "build until the tenant raises its Gradle wrapper. The tier retries every pass.",
+        "older than 8.5 and sbt older than 1.9.0 on that JDK, so a root whose Gradle or "
+        "sbt does not run on it fails its build until the tenant raises its Gradle "
+        "wrapper or sbt version. The tier retries every pass.",
     ),
     (
         re.compile(r"\(semanticdb-scalac has no release for this Scala version\)"),

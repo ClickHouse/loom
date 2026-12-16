@@ -403,10 +403,10 @@ sbt -batch -no-colors -Dsbt.semanticdb=true -Dsbt.server.autostart=false \
 `JVM_SBT_DIR` and `JVM_COURSIER` (the coursier cache, which the build sees as
 `COURSIER_CACHE`) default to directories of their own in the pass's temporary
 directory; `jvm_build.py` mounts each writable (`--sbt-dir`, `--coursier`). An inherited
-`COURSIER_CACHE` is never used, so a build never writes an operator's own cache.
-Inside the sandbox `jvm_env.sh` gives sbt's JVM its heap, `java.io.tmpdir`,
-`user.home` and the relay in `SBT_OPTS`, and unsets `XDG_RUNTIME_DIR`, so sbt's boot
-server socket goes under that `java.io.tmpdir`, which the job writes;
+`COURSIER_CACHE` is never used, so a build never writes an operator's own cache. In job
+mode, and inside the sandbox in the other modes, `jvm_env.sh` gives sbt's JVM its heap,
+`java.io.tmpdir`, `user.home` and the relay in `SBT_OPTS`, and unsets `XDG_RUNTIME_DIR`,
+so sbt's boot server socket goes under that `java.io.tmpdir`, which the job writes;
 `-Dsbt.server.forcestart=true` runs the build without the socket where its path is too
 long for a socket's name. A build that sets `semanticdbVersion` keeps it. Every
 `META-INF/semanticdb` directory under a `target/` of the root, outside its `project/`

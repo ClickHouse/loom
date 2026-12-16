@@ -1338,6 +1338,7 @@ def test_jvm_kinds_win_over_later_kinds() -> None:
                 "toolchain resolver plugin",
                 "org.gradle.toolchains.foojay-resolver-convention",
                 "Gradle older than 8.5",
+                "sbt older than 1.9.0",
             ],
         ),
         (

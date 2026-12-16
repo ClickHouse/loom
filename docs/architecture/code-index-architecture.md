@@ -735,19 +735,18 @@ left other sources out (`>> jvm: sources left out of the build:`), the note's ki
 harness skips every sbt root with a reason the note names. The worker counts sbt among
 the build tools it stores beside the note only when the job can see it: the search-path
 directory it is found in and its home both mount in the sandbox (neither under `HOME`,
-`var/` nor the install root). So the first pass after sbt is installed where the job sees
-it rebuilds every root. An sbt
-root that owns no Scala source outside its `project/` and resources (a Java project
-built with sbt, or Scala only in the meta-build) is skipped with that reason, since its
-build documents nothing. Each project of an sbt build converts under its own SCIP
-package, `sbt/` and the project's directory, as each Maven module converts under its
-coordinate: two projects that define one name keep a symbol each, and the name depends
-on directories alone, so it holds from pass to pass. A reference carries the package of
-the project it is in, so a call into another project resolves by its descriptor alone,
-and binds no edge when two projects define that name. A Scala document's names fold with
-the fast tier's Scala lane: its path's dotted scope, `root.` before an undotted one, then
-the descriptor chain joined by `.`, without the `<File>$package` object Scala 3 wraps
-top-level definitions in.
+`var/` nor the install root). So the first pass after sbt is installed where the job
+sees it rebuilds every root. An sbt root that owns no Scala source outside its
+`project/` and resources (a Java project built with sbt, or Scala only in the
+meta-build) is skipped with that reason, since its build documents nothing. Each project
+of an sbt build converts under its own SCIP package, `sbt/` and the project's directory,
+as each Maven module converts under its coordinate: two projects that define one name
+keep a symbol each, and the name depends on directories alone, so it holds from pass to
+pass. A reference carries the package of the project it is in, so a call into another
+project resolves by its descriptor alone, and binds no edge when two projects define
+that name. A Scala document's names fold with the fast tier's Scala lane: its path's
+dotted scope, `root.` before an undotted one, then the descriptor chain joined by `.`,
+without the `<File>$package` object Scala 3 wraps top-level definitions in.
 
 An external producer such as a CI job can upload a delta in parts with
 `code.scip_ingest`; parts are staged in `code_scip_batches` / `code_scip_parts` and
