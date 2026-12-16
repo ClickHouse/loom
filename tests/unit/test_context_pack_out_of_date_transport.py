@@ -50,6 +50,8 @@ NARROWED: dict[str, tuple[AuthInfo, dict[str, Any], list[str], int]] = {
         {"session_id": "s-b"},
         *_SESSION_B,
     ),
+    # a namespace-wide token whose request narrows itself
+    "tok-request-narrows": (_token(), {"read_scope": "own_user", "user_id": "user-b"}, *_USER_B),
 }
 WHOLE = ("tok-whole-namespace", _token(), {})
 TOKENS = {**{name: case[0] for name, case in NARROWED.items()}, WHOLE[0]: WHOLE[1]}

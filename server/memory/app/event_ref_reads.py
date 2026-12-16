@@ -451,10 +451,12 @@ async def out_of_date_slot(org: str, ns: str, *, repo_tag: str) -> OutOfDateSlot
     the newest of the caller's own memories of that repository that an event made out of
     date, or, with none, the coverage gap when one is worth a line. A request narrowed to
     one user or session is listed, counted and told the gap from memories inside its read
-    scope only, and its instruction names no keep operation, since it is refused
-    `memory.verify`. None with no tag, while the registry is unread, or when the caller's
-    grant on the repository could not be read: then no memory leaves the pack. Any other
-    failed read raises."""
+    scope only, or told it with no memory read where none can be checked yet (the org
+    indexes no repository, or the link worker is off). Its instruction names no keep
+    operation (a token narrowed that way is refused `memory.verify`), and the request's
+    scope decides for every form. None with no tag, while the registry is unread, or when
+    the caller's grant on the repository could not be read: then no memory leaves the
+    pack. Any other failed read raises."""
     from server.auth.authz import row_reach
     from server.operations.base import Role
 

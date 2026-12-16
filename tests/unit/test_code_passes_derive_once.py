@@ -38,7 +38,12 @@ from server.code.workers import embed_recovery
 from server.identity.api.models import NamespaceBrowseInput
 from server.identity.app import namespace as namespace_app
 from server.identity.app import namespace_classification
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, read_filters_bound
+from server.identity.domain.read_scope import (
+    WHOLE_NAMESPACE,
+    ReadFilters,
+    read_filters_bound,
+    row_in_read_scope,
+)
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import (
     code_link_pass,
@@ -252,8 +257,9 @@ async def test_the_directory_derives_the_configured_entries_once_for_its_rows(
 async def _current(
     monkeypatch: pytest.MonkeyPatch, scopes: list[ReadFilters] | None = None
 ) -> list[tuple[str, str]]:
-    """(memory id, state) of the links that are of their stored memory as it is now;
-    `scopes` gains the read scope the heads read was handed."""
+    """(memory id, state) of the links that are of their stored memory as it is now. The
+    heads read answers the heads inside the read scope it is handed, as its statement
+    does; `scopes` gains that scope."""
     heads = [_memory(k, "x", repo) for k, (repo, _, _) in LINKED.items()]
     links = [_link(h, LINKED[h["memory_key"]][1], LINKED[h["memory_key"]][2]) for h in heads]
     retagged = _memory("retagged", "x", "acme/gears")
@@ -264,7 +270,9 @@ async def _current(
     ) -> list[dict[str, Any]]:
         if scopes is not None:
             scopes.append(scope)
-        return [*heads, retagged]
+        return [
+            h for h in (*heads, retagged) if row_in_read_scope(scope, h["user_id"], h["session_id"])
+        ]
 
     monkeypatch.setattr(code_link_reads.store, "heads_by_identity", heads_by_identity)
     kept = await code_link_reads.current_links("o", links)

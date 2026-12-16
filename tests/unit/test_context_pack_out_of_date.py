@@ -25,6 +25,7 @@ from server.code.domain.index.remote import repo_tag
 from server.code.domain.index.repos import RepoConfig
 from server.core.errors import IdentityIncompleteError
 from server.identity.domain.read_scope import (
+    WHOLE_NAMESPACE,
     ReadFilters,
     read_filters_bound,
     resolve_read_filters,
@@ -211,8 +212,8 @@ class _Marks:
     `mark` makes out of date, as every read sees them: the ref store's cued refs (the
     listing's labels and the slot), their heads, the mirror's PRs and the caller's
     grants. The namespace's refs, the cued-ref check and the heads are kept to the read
-    scope they are handed, as their statements keep them. The slot's ref reads and its
-    cued-ref checks (S8), with the scope each was handed, are recorded."""
+    scope they are handed, as their statements keep them. The slot's ref reads, its heads
+    reads and its cued-ref checks (S8) are recorded with the scope each was handed."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.refs: list[dict[str, Any]] = []
@@ -223,6 +224,8 @@ class _Marks:
         self.cued = False  # what S8 answers over the whole namespace
         self.cued_reads: list[list[str]] = []
         self.cued_scopes: list[ReadFilters] = []
+        self.ref_scopes: list[ReadFilters] = []
+        self.head_scopes: list[ReadFilters] = []
         self.slot_reads = 0
         for name in (
             "code_self_service_enabled",
@@ -310,6 +313,7 @@ class _Marks:
         self, org: str, ns: str, *, scope: ReadFilters, **kw: Any
     ) -> list[dict[str, Any]]:
         self.slot_reads += 1
+        self.ref_scopes.append(scope)
         rows = [r for r in self.refs if r["namespace"] == ns and _inside(scope, r)]
         if kw.get("cns"):
             rows = [r for r in rows if r["code_namespace"] == kw["cns"]]
@@ -330,6 +334,7 @@ class _Marks:
     async def _heads(
         self, org: str, memories: list[tuple], *, scope: ReadFilters
     ) -> list[dict[str, Any]]:
+        self.head_scopes.append(scope)
         mids = {m[5] for m in memories}
         return [h for h in self.heads if h["mid"] in mids and _inside(scope, h)]
 
@@ -1003,16 +1008,21 @@ def test_a_narrowed_request_is_listed_only_memories_inside_its_scope(
 ) -> None:
     """A request narrowed to one user lists and counts that user's out-of-date memories,
     one narrowed to a session that session's; the answer holds no key or text of a
-    memory outside the scope."""
+    memory outside the scope. The refs read and the heads read are each handed the
+    request's scope."""
     three_users_memories(marks)
+    auth = backend(**claims)
 
-    out = _start_as(world, backend(**claims), **body)
+    out = _start_as(world, auth, **body)
 
     slot = out.out_of_date
     assert [i.memory_key for i in slot.items] == keys
     assert slot.total == total and slot.gap is None
     answer = out.model_dump_json()
     assert OTHERS_KEY not in answer and "User A" not in answer and "id-a/" not in answer
+    bound, _ = _admitted(auth, body)
+    assert bound.narrowed
+    assert marks.ref_scopes == [bound] and marks.head_scopes == [bound]
 
 
 @pytest.mark.parametrize(("claims", "body", "keys", "total"), NARROWED)
@@ -1024,8 +1034,9 @@ def test_a_narrowed_request_is_named_no_keep_operation(
     keys: list[str],
     total: int,
 ) -> None:
-    """The line under a narrowed request's items says when to ask and names no
-    operation: such a request is refused `memory.verify`."""
+    """The line under a narrowed request's items says when to ask and names no keep
+    operation (a token narrowed that way is refused `memory.verify`); the request's
+    scope decides for every form."""
     three_users_memories(marks)
 
     slot = _start_as(world, backend(**claims), **body).out_of_date
@@ -1040,7 +1051,8 @@ def test_a_request_that_reads_the_whole_namespace_is_listed_every_users(
 ) -> None:
     """A namespace-wide token, also when its body names a user, lists the newest events
     of every user's memories its subject wrote, counts them all and is told how to keep
-    one."""
+    one. The refs read and the heads read are each handed the request's scope, the whole
+    namespace (`WHOLE_NAMESPACE` when the body names no user)."""
     three_users_memories(marks)
 
     slot = _start_as(world, backend(), **body).out_of_date
@@ -1048,6 +1060,8 @@ def test_a_request_that_reads_the_whole_namespace_is_listed_every_users(
     assert [i.memory_key for i in slot.items] == [OTHERS_KEY, "b/old-session"]
     assert slot.total == 3
     assert "(keep: loom_op memory.verify with the memory_id" in slot.instruction
+    whole = replace(WHOLE_NAMESPACE, user_id=body.get("user_id"))
+    assert marks.ref_scopes == [whole] and marks.head_scopes == [whole]
 
 
 def test_own_namespace_lists_a_narrowed_caller_no_other_users_memory(

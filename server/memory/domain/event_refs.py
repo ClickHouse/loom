@@ -458,12 +458,14 @@ def _cut(text: str, width: int) -> str:
     return text if len(text) <= width else text[: width - 1] + "…"
 
 
-def instruction(single_user: bool, n: int, *, verify: bool = True) -> str:
+def instruction(single_user: bool, n: int, *, verify: bool) -> str:
     """The line under the session-start lines of `n` out-of-date memories: when to ask the
     user about them, once, and how to keep one. On a server without sign-in
     (`single_user`) an MCP call carries no token, so the keep names the actor the one
     user's agent writes as; with sign-in the token decides and the keep names none.
-    Without `verify` (a caller refused `memory.verify`) it names no keep operation."""
+    Without `verify` it names no keep operation: that is the line of a request narrowed
+    to one user or session (a token narrowed that way is refused `memory.verify`), and
+    the request's scope decides for every form."""
     them, each = ("it", "it") if n == 1 else ("these", "each")
     actor = 'actor "process:you" and ' if single_user else ""
     keep = (

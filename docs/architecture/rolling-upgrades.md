@@ -7120,9 +7120,11 @@ full stop covers it.
 369. **The startup slot of a pack stays inside the read scope** (no migration, no stored
      form): on N the `out_of_date` slot of a session-start `context.pack` lists a request
      narrowed to one user or session only memories inside its read scope, counts only
-     those in `total`, sets `gap` from them alone and names no `memory.verify` in
-     `instruction`. A process answers by its own build, so this holds for every such
-     pack once every process runs N. The mixed-version gate does not check this rule.
+     those in `total`, sets `gap` from them alone, or with no memory read where none can
+     be checked yet (the org indexes no repository, or the link worker is off), and names
+     no `memory.verify` in `instruction`. A process answers by its own build, so this
+     holds for every such pack once every process runs N. The mixed-version gate does not
+     check this rule.
 
 ## What checks them
 
