@@ -453,7 +453,10 @@ def assemble_context_block(
          carries no unique number/date/proper-name (the sole-carrier guard /
          recall-safe floor — a sole carrier survives past budget).
       6. Exact-duplicate excerpts collapse (keep the higher-ranked); a row seated as
-         its key's newest (step 7) stays beside the row it repeats.
+         its key's newest (step 7) stays beside the row it repeats. A session's hint
+         note (`hint:<session>`, several claims), whatever its source, is otherwise
+         admitted like a dense row and charges neither its words nor its tokens to the
+         dedup and budget of step 5.
       7. With ``per_key_cap`` > 0, at most that many tier-1 rows share one
          (namespace, memory_key); the rest of the key's rows yield their slot to the
          next key in rank order. Above a cap of 1 the key's newest row is one of those

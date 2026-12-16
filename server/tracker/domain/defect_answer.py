@@ -21,7 +21,7 @@ Three pure transforms, no I/O:
   duplicate check reads it;
 - `drop_loom_output` removes memory and conversation hits whose text is Loom's
   own tool output, for every query (such a row is Loom quoting itself, never
-  evidence);
+  evidence), but a session's hint note;
 - `verdict_leads` narrows the other sections when the tracker leg answered.
 """
 
@@ -90,7 +90,6 @@ def drop_loom_output(payload: dict[str, Any]) -> int:
         if not isinstance(sec, dict) or not isinstance(sec.get("results"), list):
             continue
         rows = sec["results"]
-        # A hint note holds several claims: a line quoting Loom is one of them.
         kept = [
             h
             for h in rows
