@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from server.core import pg
+from server.core import election_fence, pg
 from server.core.datetimes import as_aware_utc, to_naive_utc
 
 # A row is deleted this long after it expires, as loom.knowledge_uploads' TTL drops it.
@@ -66,11 +66,12 @@ _GET = (
     " WHERE org = $1 AND namespace = $2 AND upload_id = $3"
 )
 # Oldest expiry first from the retention worker's cursor ($2), on
-# knowledge_uploads_by_expiry.
+# knowledge_uploads_by_expiry, fenced by the workers term the pass started in.
 _EXPIRE = (
     "WITH gone AS (DELETE FROM loom.knowledge_uploads WHERE ctid IN ("
     f"SELECT ctid FROM loom.knowledge_uploads WHERE {_GONE}"
     " AND expires_at >= coalesce($2::timestamptz, '-infinity')"
+    f" AND {election_fence.fence(3, 4)}"
     " ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING expires_at)"
     " SELECT count(*), max(expires_at) FROM gone"
 )
@@ -147,7 +148,7 @@ async def copy(conn: Any, rows: Sequence[dict[str, Any]]) -> int:
 async def expire(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:
     """Delete up to `limit` uploads 7 days past their expiry, oldest first from `after`
     (the retention worker's cursor). Returns how many, and the latest expiry deleted."""
-    row = await pg.fetchrow(_EXPIRE, int(limit), after)
+    row = await pg.fetchrow(_EXPIRE, int(limit), after, *election_fence.fence_args())
     return int(row[0]), row[1]
 
 

@@ -8,6 +8,7 @@ the Postgres table. The ClickHouse authority keeps its statements."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,8 +18,9 @@ import pytest
 
 from server import boot
 from server.core import authority_copy, pg
+from server.erasure.domain.held_scope import DocFilter
 from server.erasure.domain.scopes import Unfinished
-from server.erasure.store import org_scope, steps_memory, steps_pg
+from server.erasure.store import mutations, org_scope, steps_memory, steps_pg
 from server.knowledge.app import uploads_boot
 from server.knowledge.store import blobs, ingestions, pg_uploads
 from server.knowledge.workers import blob_gc
@@ -310,3 +312,56 @@ def test_the_census_and_the_knowledge_step_reach_postgres_uploads() -> None:
     assert "loom.knowledge_uploads" in steps_pg.PG_IN_USE_TABLES
     assert authority_copy.TABLE_CLASSES["knowledge_uploads"] == "empty by design"
     assert any(b.table == "loom.knowledge_uploads" for b in org_scope.PG_ORG_BATCHES)
+
+
+@pytest.mark.parametrize(
+    ("held", "deletes"),
+    [
+        (None, True),
+        (DocFilter(mode="exclude", docs=(("ns", "doc://held"),), namespaces=("ns",)), True),
+        (DocFilter(mode="include", doc_keys=((13,),), docs=(("ns", "doc://free"),)), False),
+    ],
+)
+def test_the_knowledge_step_deletes_uploads_as_clickhouse_deletes_a_pending_table(
+    monkeypatch: pytest.MonkeyPatch, held: DocFilter | None, deletes: bool
+) -> None:
+    """The saga's own run deletes the scope's uploads, held namespaces too; a release page
+    (`include`) changes only its documents' rows and leaves them."""
+    sent: list[str] = []
+
+    class _Conn:
+        async def execute(self, sql: str, *args: Any) -> None:
+            return None
+
+        async def fetch(self, sql: str, *args: Any) -> list[Any]:
+            return []
+
+        async def fetchval(self, sql: str, *args: Any) -> int | None:
+            sent.append(sql)
+            return 0 if "count(*)" in sql else None
+
+        @contextlib.asynccontextmanager
+        async def transaction(self) -> Any:
+            yield
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**_: Any) -> Any:
+        yield _Conn()
+
+    async def evidence(*a: Any, **k: Any) -> Any:
+        for page in ():
+            yield page
+
+    async def nothing(*a: Any, **k: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(pg, "idle_across_ch_read_ms", lambda: 1)
+    monkeypatch.setattr(steps_pg, "documents_in_clickhouse", evidence)
+    monkeypatch.setattr(steps_pg, "_delete_worker_metadata", nothing)
+    monkeypatch.setattr(steps_pg.pg_cursors, "delete_namespaces", nothing)
+    with mutations.doc_filter_scope(held):
+        asyncio.run(steps_pg._erase_knowledge_once("o", ["ns"], None))
+    assert any("DELETE FROM loom.knowledge_datasets" in sql for sql in sent)
+    assert any("DELETE FROM loom.knowledge_uploads" in sql for sql in sent) == deletes
+    assert mutations.DOC_FILTER_KINDS["loom.knowledge_uploads"] == "pending"

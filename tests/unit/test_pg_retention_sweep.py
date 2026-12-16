@@ -19,7 +19,7 @@ import asyncpg
 import pytest
 from pydantic import ValidationError
 
-from server.core import idempotency, pg
+from server.core import election_fence, idempotency, pg
 from server.knowledge.store import pg_documents, pg_jobs, pg_uploads
 from server.memory.store import pg_delete_checks, pg_memory
 from server.observability import pg_pipeline
@@ -699,6 +699,17 @@ async def test_erasure_evidence_is_swept_after_its_hours(monkeypatch: pytest.Mon
     # The last two arguments are the fence's: no term outside a pass.
     assert seen[0][1] == (6, 50, None, False, None)
     assert "counters AS (DELETE FROM loom.memory_usage_counters" in seen[0][0]
+
+
+async def test_the_uploads_sweep_is_fenced_by_the_workers_term(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _fetchrow(monkeypatch, (0, None))
+    assert await pg_uploads.expire(50) == (0, None)
+    # The last two arguments are the fence's: no term outside a pass.
+    assert seen[0][1] == (50, None, False, None)
+    assert election_fence.fence(3, 4) in seen[0][0]
+    assert "server.knowledge.store.pg_uploads.expire" in registry.LEADER_WRITES
 
 
 async def test_job_expiry_is_one_autocommit_statement(monkeypatch: pytest.MonkeyPatch) -> None:

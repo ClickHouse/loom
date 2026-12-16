@@ -1457,6 +1457,7 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     "server.knowledge.store.pg_documents.sweep_erasure_evidence": _KNOWLEDGE_RETENTION,
     "server.knowledge.store.pg_documents.sweep_settled": _KNOWLEDGE_RETENTION,
     "server.knowledge.store.pg_jobs.expire": _KNOWLEDGE_RETENTION,
+    "server.knowledge.store.pg_uploads.expire": _KNOWLEDGE_RETENTION,
     # In the instance_transfers worker's pass (`_clear_leftovers`).
     "server.identity.store.pg_transfers.sweep": ("server.cli.instance_jobs",),
     "server.core.jobs.sweep_expired": ("server.identity.store.pg_transfers",),
