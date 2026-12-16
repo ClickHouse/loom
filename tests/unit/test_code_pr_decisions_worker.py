@@ -332,27 +332,47 @@ async def test_a_refused_window_fails_the_read_and_a_permanent_refusal_does_not(
     assert world.queue.row(2).state == "read"
 
 
-async def test_a_failed_retire_step_fails_the_read_and_a_refused_one_does_not(
+async def test_a_retire_step_refused_for_now_fails_the_read_and_a_standing_refusal_does_not(
     world: World, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Fails when a retire step a provider error stopped is marked read (the decision the
-    description no longer states would stay), or one the server refused, such as the
-    delete of a locked decision, holds the PR for a week of reads that each get the same
-    refusal, or leaves no line in the log."""
-    world.answer = lambda n: (
-        _report("written", refused=["decision:00000000000000a1: failed: TimeoutError"])
-        if n == 1
-        else _report("written", refused=["decision:00000000000000a2: refused: LOCKED"])
+    """Fails when a retire step a provider error stopped, or one the server refused for
+    the moment (a busy pool), is marked read (the decision the description no longer
+    states would stay), or one every later read gets too, such as the delete of a locked
+    decision, holds the PR for a week of reads that each get the same refusal, or leaves
+    no line in the log."""
+    world.answer = lambda n: _report(
+        "written",
+        refused=[
+            {
+                1: "decision:00000000000000a1: failed: TimeoutError",
+                2: "decision:00000000000000a2: refused: LOCKED",
+                3: "decision:00000000000000a3: refused: OVERLOADED",
+            }[n]
+        ],
     )
-    world.queue.add(1)
-    world.queue.add(2)
+    for n in (1, 2, 3):
+        world.queue.add(n)
     with caplog.at_level(logging.INFO):
         result = await worker.run_pass()
-    assert world.queue.marks_of(1) == [{"attempts": 1}]
-    assert world.queue.row(1).state == "queued"
+    assert world.queue.marks_of(1) == world.queue.marks_of(3) == [{"attempts": 1}]
+    assert world.queue.row(1).state == world.queue.row(3).state == "queued"
     (mark,) = world.queue.marks_of(2)
     assert (mark["state"], mark["attempts"]) == ("read", 1) and result.prs_read == 1
     assert "#2 read; refusals stand: decision:00000000000000a2: refused: LOCKED" in caplog.text
+
+
+async def test_a_person_s_review_is_not_logged_as_a_refusal(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a candidate a person marked wrong, which is not mined again, is logged
+    among the refusals that stand on a read PR."""
+    reviewed = Dropped("s", "a person marked this decision wrong", permanent=True)
+    world.answer = lambda n: _report("written", dropped=[reviewed])
+    world.queue.add(1)
+    with caplog.at_level(logging.INFO):
+        await worker.run_pass()
+    assert world.queue.row(1).state == "read"
+    assert "refusals stand" not in caplog.text
 
 
 async def test_an_unwritten_edge_fails_the_read(world: World) -> None:

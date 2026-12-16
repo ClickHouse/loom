@@ -44,7 +44,7 @@ from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.logging_config import log_value
 from server.llm import customer
-from server.memory.app.decision_extract import ExtractReport, finish_writes
+from server.memory.app.decision_extract import PERMANENT_REFUSALS, ExtractReport, finish_writes
 from server.memory.app.pr_decision_extract import PrText, extract_pr
 from server.memory.domain import decision_extract as dx
 from server.memory.domain.lineage import PR_DECISIONS_ACTOR
@@ -68,9 +68,10 @@ RETRY_DAYS: Final = 7  # not a setting: how long a queued PR waits or is retried
 READ_S: Final = 180.0  # not a setting: one PR's model reads; a PR is 1-3 windows
 LEASE_TTL_S: Final = 600.0
 _BUDGET_FRACTION: Final = 0.75
-# A retire step's line in `ExtractReport.refused` that a provider error stopped; the others
-# are the server's refusals.
-_RETIRE_FAILED: Final = ": failed: "
+# The server refusals of a retire step's write that every later read gets too: those of a
+# candidate's write, and the delete of a locked decision. Any other (a busy pool, a
+# timeout) and a provider error (`<key>: failed: <error>`) are of the moment.
+_STANDING_RETIRE_CODES: Final = PERMANENT_REFUSALS | {"LOCKED"}
 # What a read raises that is no failure of the PR's: a held org's calls, a lost lease.
 _NOT_A_FAILURE: Final[tuple[type[BaseException], ...]] = (
     *customer.HOLDS,
@@ -358,27 +359,33 @@ async def _read_one(cfg: Any, row: ReadRow, lease: Any, result: PassResult) -> b
 
 def _failure(report: ExtractReport) -> str:
     """Why a read that returned must be read again, or ''. Its error (no window read, a
-    model or provider failure), a candidate's read or write refused for now, a retire
-    step a provider error stopped (`<key>: failed: <error>`), or a lineage edge left
-    unwritten, which the retry writes before it reads the rows (`_backfill_pr`): nothing
-    else writes a `pr:` edge, and a row without one would no longer read as the
-    extractor's. A refusal the next read would get too does not hold the PR
-    (`_standing_refusals`)."""
+    model or provider failure), a candidate's or a retire step's read or write that failed
+    or was refused for now, or a lineage edge left unwritten, which the retry writes
+    before it reads the rows (`_backfill_pr`): nothing else writes a `pr:` edge, and a row
+    without one would no longer read as the extractor's. A refusal the next read would
+    get too does not hold the PR (`_standing_refusals`)."""
     if report.error:
         return report.error
-    if any(_RETIRE_FAILED in r for r in report.refused) or any(
+    if any(not _retire_stands(r) for r in report.refused) or any(
         d.refused and not d.permanent for d in report.dropped
     ):
         return "a read or write failed or was refused"
     return "an edge write failed" if report.edges_unwritten else ""
 
 
+def _retire_stands(line: str) -> bool:
+    """Whether a retire step's `<key>: refused: <code>` line is a refusal every later read
+    gets too (`_STANDING_RETIRE_CODES`)."""
+    _, sep, code = line.rpartition(": refused: ")
+    return bool(sep) and code in _STANDING_RETIRE_CODES
+
+
 def _standing_refusals(report: ExtractReport) -> list[str]:
-    """The refusals of a read that is marked read anyway, each `<key>: refused: <code>`:
-    a candidate's permanent one (a blacklisted outcome) and the retire step's (a locked
-    row the server refuses to delete), which every later read would get too."""
-    return [d.reason for d in report.dropped if d.permanent] + [
-        r for r in report.refused if _RETIRE_FAILED not in r
+    """The refusals of a read that is marked read anyway, each `<key>: refused: <code>`,
+    which every later read would get too: a candidate's (a blacklisted outcome) and the
+    retire step's (a locked row the server refuses to delete)."""
+    return [d.reason for d in report.dropped if d.refused and d.permanent] + [
+        r for r in report.refused if _retire_stands(r)
     ]
 
 
