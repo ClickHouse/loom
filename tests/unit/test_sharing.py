@@ -421,6 +421,33 @@ def test_a_knowledge_search_reads_up_to_its_own_cap(monkeypatch: pytest.MonkeyPa
     assert {"collection", "personal"} <= set(settings.knowledge_search_fanout_kinds.split(","))
 
 
+def test_namespaces_skipped_names_the_cap_a_knowledge_search_stops_at(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.codegen.docs_reference import _class_comments
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
+    from server.knowledge.app import knowledge_search
+    from server.settings import settings
+
+    caps: list[int | None] = []
+
+    async def split(
+        org: str, namespace: str, scope: str | None, *, cap: int | None, kinds: str | None
+    ) -> tuple[list[str], list[str]]:
+        caps.append(cap)
+        return [namespace], []
+
+    monkeypatch.setattr(settings, "knowledge_search_max_namespaces", 40)
+    monkeypatch.setattr(knowledge_search, "namespaces_to_search", split)
+    asyncio.run(
+        knowledge_search.resolve_search(KnowledgeSearchInput(org=ORG, namespace="col-0", query="q"))
+    )
+    assert caps == [40], "an all_mine search stops at knowledge_search_max_namespaces"
+    # The reference page renders this comment as the field's description.
+    described = _class_comments(KnowledgeSearchOutput)["namespaces_skipped"]
+    assert "`knowledge_search_max_namespaces`" in described
+
+
 # ── personal collections, scoped and delegated tokens ─────────────────────
 
 
