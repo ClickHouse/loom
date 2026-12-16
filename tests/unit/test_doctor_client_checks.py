@@ -23,6 +23,7 @@ import pytest
 
 import server.cli.doctor_client as dc
 from server.cli import _client
+from tests.unit.sdk_signin_header import NOT_HEADER_TEXT, no_part
 
 
 def _jwt(**claims: Any) -> str:
@@ -327,6 +328,69 @@ def test_token_lines_expired_soon_and_missing() -> None:
         agent=False,
     )
     assert sa[1] == "PASS" and sa[2].startswith("service account sa:x @ o")
+
+
+@pytest.mark.parametrize("copy", ["no copy", "the same token", "another token"])
+def test_a_token_a_header_cannot_carry_fails_the_token_line_and_is_presented_to_no_one(
+    tmp_path: Path, copy: str
+) -> None:
+    """Fails when the client checks hand a token that holds a character outside
+    printable ASCII to a request, grade it other than FAIL with the line that names its
+    source and the fix, hold a part of it in a line, or leave out the checks after it;
+    or when a copy of the same token in the config file is reported as a different one,
+    or a copy that differs is not reported."""
+    head, claims, _signature = _jwt(sub="bob", org="acme", exp=NOW + 30 * 86400).split(".")
+    token = f"{head}.{claims}.sk-made\nup-key"
+    if copy != "no copy":
+        (tmp_path / ".loom").mkdir()
+        saved = token if copy == "the same token" else TOKEN
+        (tmp_path / ".loom" / "config.json").write_text(json.dumps({"token": saved}))
+    presented: list[str] = []
+
+    def get_json(url: str, token: str, timeout: float) -> tuple[int, dict[str, Any]]:
+        presented.append(token)
+        return 200, {"status": "ok", "build_commit": "abcdef1234", "problems": []}
+
+    def post_json(
+        base_url: str, op: str, body: dict[str, Any], token: str, timeout: float
+    ) -> tuple[int, dict[str, Any]]:
+        presented.append(token)
+        return 200, {"rows": []}
+
+    checks = dc.client_checks(
+        _args(),
+        get_json=get_json,
+        post_json=post_json,
+        home=tmp_path,
+        env={"LOOM_API_KEY": token},
+        tmp=tmp_path,
+        now=NOW,
+    )
+    g = _grades(checks)
+    line = f"the token from LOOM_API_KEY {NOT_HEADER_TEXT}"
+    assert (g["client:token"], _detail(checks, "client:token")) == (
+        "FAIL",
+        f"{line}. Fix: re-copy it.",
+    )
+    assert (g["client:auth"], _detail(checks, "client:auth")) == (
+        "WARN",
+        "skipped: no token to present",
+    )
+    assert presented and not any(presented)
+    assert all(no_part(detail) for _name, _grade, detail in checks)
+    assert {"client:namespace", "client:recording", "client:reads", "client:flush"} <= set(g)
+    assert ("client:token-shadow" in g) == (copy == "another token")
+
+
+def test_a_refused_token_gets_an_agent_the_agents_fix() -> None:
+    """Fails when the token line of a token a header cannot carry tells an agent to copy
+    it again: an agent drops the flag and the variable."""
+    line = f"the token from --token {NOT_HEADER_TEXT}"
+    check = dc.token_check(
+        "", "--token", {}, NOW, _client.DEFAULT_BASE_URL, agent=True, refused=line
+    )
+    assert check[:2] == ("client:token", "FAIL") and check[2].startswith(f"{line}. Fix: drop ")
+    assert "re-copy" not in check[2]
 
 
 def test_degraded_server_warns_with_the_error_codes() -> None:

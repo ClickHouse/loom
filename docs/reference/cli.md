@@ -30,7 +30,12 @@ Commands fall into three kinds:
   repairs). They run with the deployment's credentials, so run them where those
   credentials live.
 - **Client commands** talk to a running server over HTTP with a URL and a token.
-  `LOOM_CONFIG_FILE` moves `~/.loom/config.json` for all of them.
+  `LOOM_CONFIG_FILE` moves `~/.loom/config.json` for all of them. A token from `--token`,
+  `LOOM_API_KEY`, a token file or the config file is sent without the white space at its
+  ends. One that holds a character outside printable ASCII, such as a line break inside it,
+  ends the command (exit 1) before a request is built or an entry is written, with a line
+  that names where the token came from and holds no part of it; `loom doctor --client`
+  reports it as a failed `client:token` check and presents no token.
   - `install`, `init` and `demo` take `--server-url` (`--base-url` on `demo`) and, except
     `init`, `--token`, resolved in the plugin hooks' order: the URL from `LOOM_BASE_URL`, then
     `~/.loom/config.json` `url`, else `http://localhost:7777`; the token from `LOOM_API_KEY`,

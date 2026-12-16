@@ -960,6 +960,127 @@ def test_both_command_families_refuse_one_stored_token_with_one_reason(
     assert sdk.out == ours.out == ""
 
 
+# ---- a token that is no session, which a header cannot carry --------------------------
+
+# Where a command finds a token that is no session, in the order it reads them.
+_SOURCES = ("--token", "LOOM_API_KEY", "LOOM_API_KEY_FILE", "config file", "token file")
+_KEY = "LOOM_API_KEY"
+# Commands that resolve a token before they print, as the words that reach it first:
+# through `connect`, and `demo` and `install` through `resolve_token`.
+_KEYED = {
+    "workers status": ["workers", "status"],
+    "memory-search": ["memory-search", "--namespace", "n", "--query", "q"],
+    "knowledge source list": _LIST,
+    "ingest-transcript": ["ingest-transcript", "--file", "chat.md", "--namespace", "docs"],
+    "export-okf": ["export-okf", "--namespace", "docs", "--org", "acme", "--out", "bundle"],
+    "demo": ["demo"],
+    # Its entry is a JSON file under the home.
+    "install": ["install", "--client", "cursor"],
+}
+# One sender of each HTTP client from every source, the other commands from one.
+_KEYED_CASES = [
+    *((command, source) for command in ("workers status", "memory-search") for source in _SOURCES),
+    *((command, _KEY) for command in _KEYED if command not in ("workers status", "memory-search")),
+]
+
+
+def _token_from(
+    source: str, token: str, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[list[str], str]:
+    """Put `token` where `source` is read: the words the command line gains, and the
+    source as a line names it."""
+    if source == "--token":
+        return ["--token", token], "--token"
+    if source == _KEY:
+        monkeypatch.setenv(_KEY, token)
+        return [], _KEY
+    if source == "LOOM_API_KEY_FILE":
+        named = home / "named.tok"
+        named.write_text(token, encoding="utf-8")
+        monkeypatch.setenv("LOOM_API_KEY_FILE", str(named))
+        return [], str(named)
+    if source == "config file":
+        (home / ".loom" / "config.json").write_text(json.dumps({"token": token}))
+        return [], "~/.loom/config.json"
+    saved = home / ".loom" / "token"
+    saved.write_text(token, encoding="utf-8")
+    return [], str(saved)
+
+
+def _files(home: Path) -> list[str]:
+    return sorted(str(path.relative_to(home)) for path in home.rglob("*"))
+
+
+@pytest.mark.parametrize("inside", _INSIDE.values(), ids=_INSIDE)
+@pytest.mark.parametrize(("command", "source"), _KEYED_CASES)
+def test_a_token_that_is_not_printable_ascii_ends_the_command_before_a_request(
+    command: str,
+    source: str,
+    inside: str,
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a command given, from the flag, the environment, a token file or the
+    config file, a token that holds a character outside printable ASCII builds a request
+    on it or opens a connection (the fixture fails the case if one is opened), writes a
+    file under the home (`loom install` its client's entry or the config file), ends
+    other than with exit 1 and the one line that names the source alone on standard
+    error, or prints a part of the token."""
+    (home / "chat.md").write_text("# user\nhello\n")
+    token = f"sk-made{inside}up-key"
+    words, named = _token_from(source, token, home, monkeypatch)
+    before = _files(home)
+    assert _exit_code([*_KEYED[command], *words]) == 1
+    out = capsys.readouterr()
+    assert out.err == f"the token from {named} {NOT_HEADER_TEXT}\n" and out.out == ""
+    assert no_part(out.err)
+    assert _files(home) == before
+
+
+def test_a_refused_token_file_is_named_on_one_line(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the refusal of a token read from a file whose name holds a line feed
+    is more than one line, shows the name other than with that character escaped, or
+    holds a part of the token."""
+    named = home / "to\nken"
+    token = "sk-made\nup-key"
+    named.write_text(token)
+    monkeypatch.setenv("LOOM_API_KEY_FILE", str(named))
+    assert _exit_code(["workers", "status"]) == 1
+    out = capsys.readouterr()
+    shown = str(home / "to\\nken")
+    assert out.err == f"the token from {shown} {NOT_HEADER_TEXT}\n" and out.out == ""
+    assert no_part(out.err)
+
+
+def test_a_dry_run_that_resolves_a_token_is_refused(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a dry run that resolves a token, the session import's listing, goes
+    on with one that holds a character outside printable ASCII."""
+    token = "sk-made\nup-key"
+    monkeypatch.setenv(_KEY, token)
+    assert _exit_code(["ingest-transcript", "--discover"]) == 1
+    out = capsys.readouterr()
+    assert out.err == f"the token from {_KEY} {NOT_HEADER_TEXT}\n" and out.out == ""
+
+
+def test_a_run_that_resolves_no_token_is_not_refused(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the refusal is made outside the place a token is resolved: a dry run
+    of a file resolves none and sends nothing, whatever `LOOM_API_KEY` holds."""
+    (home / "chat.md").write_text("# user\nhello\n")
+    token = "sk-made\nup-key"
+    monkeypatch.setenv(_KEY, token)
+    argv = ["ingest-transcript", "--file", "chat.md", "--namespace", "docs", "--dry-run"]
+    assert _exit_code(argv) == 0
+    out = capsys.readouterr()
+    assert "would ingest 1 turns" in out.out and NOT_HEADER_TEXT not in out.err
+
+
 # The names this package reads a server address under.
 _ADDRESS_NAMES = frozenset({"server_url", "base_url", "base"})
 # The values read under one of those names that are no client's address, as

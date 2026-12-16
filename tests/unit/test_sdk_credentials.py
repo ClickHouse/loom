@@ -1774,10 +1774,13 @@ def _spells_the_header_test(tree: ast.Module) -> bool:
     return False
 
 
-def test_one_function_spells_the_printable_ascii_test() -> None:
-    """Fails when a module of the SDK or of the server package's commands holds its own
-    copy of the test `_header_text` makes: two copies can come to disagree on what a
-    header carries."""
+def test_each_package_spells_the_printable_ascii_test_once() -> None:
+    """Fails when a module of the SDK or of the server package's commands, other than
+    the one module of each package that holds the rule, spells the test `_header_text`
+    makes: copies can come to disagree on what a header carries. The server package
+    installs without the SDK, so `server/cli/_client.py` holds the rule for a token that
+    is no session, and `test_the_rule_and_the_words_of_the_refusal_are_the_sdks` of
+    `test_cli_client_resolution.py` holds the two equal."""
     root = Path(__file__).resolve().parents[2]
     spelled = {
         path.relative_to(root).as_posix()
@@ -1785,4 +1788,4 @@ def test_one_function_spells_the_printable_ascii_test() -> None:
         for path in sorted((root / folder).rglob("*.py"))
         if _spells_the_header_test(ast.parse(path.read_text(encoding="utf-8")))
     }
-    assert spelled == {"sdk/python/loom/credentials.py"}
+    assert spelled == {"sdk/python/loom/credentials.py", "server/cli/_client.py"}

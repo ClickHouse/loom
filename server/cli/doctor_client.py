@@ -44,14 +44,15 @@ from server.cli._client import (
     REASON_NOT_SHOWN,
     TOKEN_PLACEHOLDER,
     agent_mode,
+    found_token,
     jwt_claims,
     loom_config,
     option,
     printed_command,
     resolve_server_url,
-    resolve_token,
     server_shown,
     server_stored,
+    token_refusal,
 )
 from server.cli.install import printed_server, printed_token
 from server.cli.install_hooks import (
@@ -335,10 +336,19 @@ def token_check(
     *,
     agent: bool,
     server: Sequence[str] = (),
+    refused: str = "",
 ) -> Check:
     """The line of the token the doctor resolved. `server` is how a `loom init` a line
-    names carries the server the doctor checked (`install.printed_server`)."""
+    names carries the server the doctor checked (`install.printed_server`). `refused` is
+    the line of `token_refusal` for a token a header cannot carry, which the checks
+    present to no request."""
     name = "client:token"
+    if refused:
+        return (
+            name,
+            FAIL,
+            f"{refused}. Fix: {_agent_token_fix(base_url) if agent else 're-copy it'}.",
+        )
     if not token and source == AGENT_SOURCE:
         return (
             name,
@@ -1934,6 +1944,18 @@ def _code_check_lines(node: str, script: Path, cwd: Path, env: dict[str, str]) -
 # ---- the driver ----------------------------------------------------------------------
 
 
+def _checked_token(
+    args: argparse.Namespace, home: Path, env: dict[str, str]
+) -> tuple[str, str, str, str]:
+    """The token as found, the token the checks present, its source, and the line of
+    `token_refusal`. A token a header cannot carry is presented to no request ('' in its
+    place), is reported by that line, and is still what its other copies are compared
+    with."""
+    found, source = found_token(getattr(args, "token", None), home, env)
+    refusal = token_refusal(found, source)
+    return found, "" if refusal else found, source, refusal
+
+
 def client_checks(
     args: argparse.Namespace,
     *,
@@ -1953,7 +1975,7 @@ def client_checks(
     tmp = tmp or Path(env.get("TMPDIR") or "/tmp")
     now = time.time() if now is None else now
     base_url, url_src = resolve_server_url(getattr(args, "server_url", None), home, env)
-    token, tok_src = resolve_token(getattr(args, "token", None), home, env)
+    found, token, tok_src, refusal = _checked_token(args, home, env)
     claims = jwt_claims(token) if token else {}
     # What a fix carries so that, run as printed, it acts where these checks looked.
     named = tuple(printed_server(base_url, home, env))
@@ -1965,8 +1987,12 @@ def client_checks(
     checks.extend(server_warning_checks(health))
     checks.extend(session_gap_checks(health))
     agent = agent_mode(env)
-    checks.append(token_check(token, tok_src, claims, now, base_url, agent=agent, server=named))
-    checks.extend(token_shadow_check(token, tok_src, home, env))
+    checks.append(
+        token_check(
+            token, tok_src, claims, now, base_url, agent=agent, server=named, refused=refusal
+        )
+    )
+    checks.extend(token_shadow_check(found, tok_src, home, env))
     project = _claude_start_dir(home, env)
     checks.extend(hook_override_check(home, env, project))
     auth, rows = (

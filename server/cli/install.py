@@ -19,6 +19,7 @@ from server.cli._client import (
     TOKEN_PLACEHOLDER,
     agent_mode,
     default_base_url,
+    found_token,
     option,
     placeholder_left,
     resolve_server_url,
@@ -728,8 +729,10 @@ def printed_token(
     """`--token` with `TOKEN_PLACEHOLDER`, the last words of a printed `loom install`
     line, unless a run given no `--token` resolves `token` now: the pasted command would
     store another token, or stop for want of one. `loom install` refuses the word until
-    the person writes the token in its place. The token is never printed."""
-    saved = resolve_token(None, home, env)[0]
+    the person writes the token in its place. The token is never printed. The saved
+    token is only compared, so one a header cannot carry is refused by the run that
+    resolves it, not here."""
+    saved = found_token(None, home, env)[0]
     return [] if saved and saved == token else option("--token", TOKEN_PLACEHOLDER)
 
 

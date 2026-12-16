@@ -870,6 +870,166 @@ def test_an_sdk_without_the_header_rule_ends_the_command_before_a_token_is_read(
     assert _client._session is None
 
 
+# ---- a token that is no session, as a header carries it -------------------------------
+
+_KEY_SOURCES = ("--token", "LOOM_API_KEY", "LOOM_API_KEY_FILE", "config file", "token file")
+_BY_SOURCE = pytest.mark.parametrize("source", _KEY_SOURCES)
+
+
+def _keyed(source: str, token: str, home: Path) -> tuple[str | None, dict[str, str], str]:
+    """Put `token` where `source` is read under `home`: the flag's value, the
+    environment, and the source as it is named."""
+    if source == "--token":
+        return token, {}, "--token"
+    if source == "LOOM_API_KEY":
+        return None, {"LOOM_API_KEY": token}, "LOOM_API_KEY"
+    if source == "LOOM_API_KEY_FILE":
+        named = home / "named.tok"
+        named.write_text(token, encoding="utf-8")
+        return None, {"LOOM_API_KEY_FILE": str(named)}, str(named)
+    if source == "config file":
+        (home / ".loom" / "config.json").write_text(json.dumps({"token": token}))
+        return None, {}, _client.CONFIG_SOURCE
+    saved = home / ".loom" / "token"
+    saved.write_text(token, encoding="utf-8")
+    return None, {}, str(saved)
+
+
+@_BY_SOURCE
+def test_a_token_a_header_cannot_carry_is_refused_where_it_is_resolved(
+    home: Path, capsys: pytest.CaptureFixture[str], source: str
+) -> None:
+    """Fails when `resolve_token` answers, from any of its sources, a token that holds a
+    character outside printable ASCII, or ends other than with exit 1 and the one line
+    that names the source; or when `found_token`, whose callers put the token on no
+    header, refuses it or prints."""
+    token = "sk-made\nup-key"
+    explicit, env, named = _keyed(source, token, home)
+    assert _client.found_token(explicit, home, env) == (token, named)
+    quiet = capsys.readouterr()
+    assert quiet.out == quiet.err == ""
+    with pytest.raises(SystemExit) as refused:
+        _client.resolve_token(explicit, home, env)
+    assert refused.value.code == 1
+    out = capsys.readouterr()
+    assert out.err == f"the token from {named} {NOT_HEADER_TEXT}\n" and out.out == ""
+    assert no_part(out.err)
+
+
+def test_a_refused_flag_token_reads_no_session_and_no_saved_token(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `connect`, given a `--token` a header cannot carry, reads the stored
+    session's token or goes on with it or with a saved one."""
+    from loom import credentials
+
+    sign_in(home, default=(SESSION, "T1"))
+    _saved(home, config={"token": "cfg.tok"}, token="file.tok")
+
+    def access_token(*args: Any, **kwargs: Any) -> str:
+        raise AssertionError("the session's token was read")
+
+    monkeypatch.setattr(credentials, "access_token", access_token)
+    token = "sk-made\nup-key"
+    with pytest.raises(SystemExit) as refused:
+        _client.connect(_ns(token=token))
+    assert refused.value.code == 1
+    out = capsys.readouterr()
+    assert out.err == f"the token from --token {NOT_HEADER_TEXT}\n" and out.out == ""
+    assert _client._session is None
+
+
+def test_without_the_sdk_the_refusal_is_the_same(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the refusal reads the SDK's rule: an install without the SDK, whose
+    only credential is a token that is no session, would send what the SDK refuses."""
+    monkeypatch.setitem(sys.modules, "loom", None)
+    monkeypatch.setitem(sys.modules, "loom.credentials", None)
+    token = "sk-made\nup-key"
+    monkeypatch.setenv("LOOM_API_KEY", token)
+    with pytest.raises(SystemExit) as refused:
+        _client.connect(_ns())
+    assert refused.value.code == 1
+    out = capsys.readouterr()
+    assert out.err == f"the token from LOOM_API_KEY {NOT_HEADER_TEXT}\n" and out.out == ""
+
+
+def test_the_rule_and_the_words_of_the_refusal_are_the_sdks() -> None:
+    """Fails when this package, which installs without the SDK and so holds the rule
+    itself, refuses a token the SDK sends, sends one the SDK refuses, or words the
+    refusal other than the SDK does."""
+    from loom import credentials
+    from loom.errors import AuthInvalid
+
+    for point in (*range(0x250), 0x2028, 0x20AC, 0xFEFF, 0x1F600):
+        for value in (chr(point), f"sk-made{chr(point)}up-key"):
+            carried = _client.token_refusal(value, "LOOM_API_KEY") == ""
+            assert carried == credentials._header_text(value), hex(point)
+    stored = "word-a\nword-b"
+    with pytest.raises(AuthInvalid) as refused:
+        credentials.header_token("work", stored)
+    assert _client.token_refusal(stored, "login:work") == str(refused.value)
+
+
+def test_only_the_callers_that_send_no_token_read_one_unjudged() -> None:
+    """Fails when a module of `server/cli` other than the one that defines it and the
+    two whose callers compare or report a token reads one through `found_token`, which
+    refuses nothing: that module could put the token on a header."""
+    root = Path(_client.__file__).parent
+    named = set()
+    for path in root.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            name = getattr(node, "id", None) or getattr(node, "attr", None)
+            if isinstance(node, (ast.alias, ast.FunctionDef)):
+                name = node.name
+            if name == "found_token":
+                named.add(str(path.relative_to(root)))
+    assert named == {"_client.py", "install.py", "doctor_client.py"}
+
+
+def test_a_saved_token_a_header_cannot_carry_is_never_the_runs(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the end of a printed `loom install` line, which only compares the
+    run's token with the saved one, ends the command on a saved token a header cannot
+    carry, prints, or leaves the option out."""
+    from server.cli import install
+
+    token = "sk-made\nup-key"
+    _saved(home, token=token)
+    assert install.printed_token("clean") == ["--token", "<token>"]
+    out = capsys.readouterr()
+    assert out.out == out.err == ""
+
+
+def test_a_token_of_printable_ascii_is_answered_without_its_ends(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the refusal judges a token before its ends are stripped, or refuses a
+    space inside one."""
+    assert _client.resolve_token("  sk-madeup-key\n", home, {}) == ("sk-madeup-key", "--token")
+    assert _client.resolve_token("sk-made up-key", home, {}) == ("sk-made up-key", "--token")
+    assert capsys.readouterr().err == ""
+
+
+@_BY_SOURCE
+def test_a_padded_token_is_sent_without_the_white_space_at_its_ends(
+    home: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    """Fails when `connect` refuses, from any of its sources, a token that is printable
+    ASCII once its ends are stripped, or a request carries the white space."""
+    flag, env, named = _keyed(source, "  sk-madeup-key\n", home)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    args = _ns(server_url=SESSION, token=flag)
+    token, found_in = _client.connect(args)
+    assert (token, found_in) == ("sk-madeup-key", named)
+    seen = bearer_server(monkeypatch, {"sk-madeup-key"})
+    assert _client.post_op(args.server_url, "memory.get", {}, token) == (200, {"ok": True})
+    assert seen == [(_MEMORY_GET, "sk-madeup-key")]
+
+
 # ---- the three flags, on every client command -----------------------------------------
 
 

@@ -158,8 +158,12 @@ def resolve_token(
     An agent's Loom token lives minutes and is bound to the server it was
     exchanged at, so these commands neither borrow the plugin's copy nor take
     a person's saved one; `loom call` (the SDK's `Agent`) exchanges the
-    workload token itself."""
-    return _given_token(explicit, env) or _named_file_token(env) or _saved_token(home, env)
+    workload token itself.
+
+    Exits 1, with the line `token_refusal` words on standard error, when the first
+    source that holds a token holds one that is not printable ASCII: no later source
+    stands in for it."""
+    return _sendable(found_token(explicit, home, env))
 
 
 def _given_token(explicit: str | None, env: Mapping[str, str] | None) -> tuple[str, str] | None:
@@ -201,6 +205,44 @@ def _saved_token(home: Path | None, env: Mapping[str, str] | None) -> tuple[str,
     p = (home or Path.home()) / ".loom" / "token"
     saved = _file_token(p)
     return (saved, str(p)) if saved else ("", "none")
+
+
+# Why a token goes on no `Authorization` header, as the refusal says it after the
+# token's source. The rule and the words are `loom.credentials`'s (`_header_text`,
+# `_bearer`), written here because this package installs without the SDK; a test holds
+# the two equal.
+_NOT_HEADER_TEXT: Final = (
+    "must be printable ASCII: it holds a line break or another character outside printable ASCII"
+)
+
+
+def token_refusal(token: str, source: str) -> str:
+    """The line that refuses `token`, found at `source`, as a header value: it names the
+    source and holds no part of the token. '' for a token that is printable ASCII, and
+    for no token. Nothing is stripped here: the finders answer a token without the white
+    space at its ends."""
+    if token.isascii() and token.isprintable():
+        return ""
+    return f"the token from {_shown(source)} {_NOT_HEADER_TEXT}"
+
+
+def found_token(
+    explicit: str | None, home: Path | None = None, env: Mapping[str, str] | None = None
+) -> tuple[str, str]:
+    """(token, source) in the order of `resolve_token`, with no token refused: for a
+    caller that puts the token on no header. `install.printed_token` compares it with
+    the run's, and the client checks of `loom doctor` report one `token_refusal` refuses
+    as a failed check."""
+    return _given_token(explicit, env) or _named_file_token(env) or _saved_token(home, env)
+
+
+def _sendable(found: tuple[str, str]) -> tuple[str, str]:
+    """`found`, a (token, source) pair, or exit 1 with the line of `token_refusal`."""
+    refusal = token_refusal(*found)
+    if refusal:
+        print(refusal, file=sys.stderr)
+        raise SystemExit(1)
+    return found
 
 
 # ---- the `loom login` session ---------------------------------------------------
@@ -301,8 +343,10 @@ def connect(args: argparse.Namespace) -> tuple[str, str]:
     in its place (`placeholder_left`), before a session is read, and on a `--profile`
     that cannot be used; exits 1 when a stored session cannot give a token, or gives one
     that is not printable ASCII: no saved token stands in for a session that ended or
-    for a token a header cannot carry. An agent and an install without the SDK read no
-    session."""
+    for a token a header cannot carry. A token from any other source that is not
+    printable ASCII exits 1 as in `resolve_token`, and one from the flag, `LOOM_API_KEY`
+    or the named file does so with no session read. An agent and an install without the
+    SDK read no session."""
     url, token = getattr(args, "server_url", None), getattr(args, "token", None)
     if not hasattr(args, "server_url_given"):
         # The first call alone holds the flag's value: a second one reads the resolved
@@ -324,7 +368,8 @@ def connect(args: argparse.Namespace) -> tuple[str, str]:
     # What a printed command of the SDK names (`sdk_words`): the profile this run read
     # from `LOOM_PROFILE`, when its session signs the call.
     args.profile_signed = os.environ.get("LOOM_PROFILE", "").strip() if signed else ""
-    return found or _saved_token(None, None)
+    # A session's token is as `_take` gave it: header text already.
+    return signed or _sendable(found or _saved_token(None, None))
 
 
 def _server(explicit: str | None, sessions: ModuleType | None) -> str:
