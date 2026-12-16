@@ -558,7 +558,7 @@ same value on `memory.set`, or on `memory.bulk_set` for an active row, or a new 
 `memory.set`, `memory.update` or `memory.update_by_id`, confirms the row the same way. A
 batch's restatement that changes nothing else writes the stored row again with only the
 time moved, as `memory.verify` does: the entry's own tags, files, validity and
-confidence do not replace the row's. A batch's restatement leaves the time of a
+confidence do not replace the row's, and the entry answers as unchanged. A batch's restatement leaves the time of a
 conflicted row, of a row past its expiry or its `valid_to`, and of every row while the
 review rule or a writer's review decides the batch; a batch entry that writes a version
 over such a row confirms it, as `memory.set` does. On a row with a one-off `recheck_at`

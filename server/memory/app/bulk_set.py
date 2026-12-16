@@ -508,7 +508,6 @@ def _apply_verdicts(
             s
             for s in state.steps
             if s.outcome in (StepOutcome.LAND, StepOutcome.RELABEL, StepOutcome.KEPT_OUT)
-            and id(s.row) not in state.confirmed
         ),
         key=lambda s: position[s.repeats or s],
     )
@@ -524,12 +523,6 @@ def _apply_verdicts(
             id(s.row) for s in judged if s.outcome in (StepOutcome.LAND, StepOutcome.RELABEL)
         },
     )
-    # A confirmation passes the verdicts by, as memory.verify takes none.
-    for s in state.steps:
-        if id(s.row) in state.confirmed and s.repeats is None:
-            plan.memory_rows.append(s.row)
-            if s.embedding is not None:
-                plan.embedding_rows.append(s.embedding)
     write_step_results(state, plan)
     if state.review:
         # A substitution a proposal cannot make answers `conflict`, before the insert.
@@ -1301,8 +1294,7 @@ def _projected(
     """The entries and results the graph projections see: only entries that wrote a
     live row that may hold graph facts. An entry that wrote nothing (refused, pinned,
     locked, a byte-identical restatement, an identity duplicate, a merge, a pinned
-    reject), one that only confirmed its stored row (`state.confirmed`), or one whose row
-    is 'high' projects nothing, and so records nothing for a
+    reject), or whose row is 'high' projects nothing, and so records nothing for a
     replay; a re-ingest of a fact already stored no longer re-counts its edges.
     `declared_high` (the edges leg): a 'high' entry stays with only the entities its
     writer declared and no facet nodes, as memory.set projects a high row."""
@@ -1314,7 +1306,7 @@ def _projected(
     }
     kept = []
     for entry, res in zip(input.entries, state.results, strict=True):
-        if not res.version or id(res) in state.confirmed:
+        if not res.version:
             continue
         if (res.memory_id, res.version) not in high:
             kept.append((entry, res))
@@ -1408,16 +1400,14 @@ async def _bulk_run_projections(
         _legs.append(lambda: _write_types(ch, p_input, p_results, state))
     await asyncio.gather(*(leg() for leg in _legs))
     # A revised value drops the walks remembered before it, as memory.set does.
-    for row in _revisions(state):
+    for row in state.memory_rows:
         previous = state.existing_rows.get(str(row["memory_key"]))
         if previous is not None:
             graph_write_marks.note_revision(previous, row, str(row["content_sha256"]))
     # A row revised in place keeps its id: what it held before is judged against its
     # new value, once its new links are in ('high' and judged-superseded included: it
     # now holds none). A brand-new row held nothing, unless this batch wrote it twice.
-    written = Counter(
-        r.memory_id for r in state.results if r.version and id(r) not in state.confirmed
-    )
+    written = Counter(r.memory_id for r in state.results if r.version)
     existed = set(state.existing_ids.values())
     revised = [m for m, n in written.items() if m in existed or n > 1]
     if revised:
@@ -1804,6 +1794,7 @@ async def _bulk_phases(
         e.mark_value_carried()
         raise
     _bulk_clock.mark("insert")
+    await _bulk_confirm(ch, state)
     try:
         await _bulk_follow_ups(
             ch,
@@ -1822,6 +1813,47 @@ async def _bulk_phases(
         raise state.unpublished
     _bulk_clock.finish()
     return _bulk_output(state, plan, _bulk_work)
+
+
+async def _bulk_confirm(ch: Any, state: _BulkWriteState) -> None:
+    """Phase 10b: each stored row an unchanged restatement of the batch confirms
+    (`state.confirms`) is written again with its recheck time moved and every other column
+    carried, and its vectors are re-emitted at the new version with every column kept, as
+    memory.verify confirms. The batch's verdicts, projections and webhooks pass it by, as
+    they pass any unchanged restatement. A refusal (the head moved since the lookup, the
+    recheck rollout gate) leaves the time where it was: the row stays due."""
+    import server.memory.store as memory_repo
+    from server.memory.domain import recheck
+    from server.memory.store.rows import version_over
+
+    heads = list(state.confirms.values())
+    if not heads:
+        return
+    now = naive_utc_now()
+    rows = [
+        memory_repo.build_memory_version_row(
+            head, version=version_over(head), **recheck.next_columns(head, confirmed=True, now=now)
+        )
+        for head in heads
+    ]
+    try:
+        await memory_repo.insert_versions_over_heads(rows, heads, ch=ch, exact=True)
+    except pg_lease.PublicationPending:
+        pass  # committed; its vectors follow
+    except Exception as e:  # noqa: BLE001 — the batch is in; the rows stay due
+        degradations.partial("memory", "recheck_unconfirmed", e)
+        return
+    try:
+        await memory_repo.reemit_embedding_rows_for_keys(
+            [
+                (identity_key(head), {"version": int(row["version"])})
+                for head, row in zip(heads, rows, strict=True)
+            ],
+            ch=ch,
+            of_content={identity_key(head): str(head.content_sha256 or "") for head in heads},
+        )
+    except Exception as e:  # noqa: BLE001 — the vector mirror is best-effort, as verify's
+        degradations.partial("memory", "recheck_vectors_unmirrored", e)
 
 
 def _bulk_output(
@@ -1908,20 +1940,14 @@ async def _bulk_follow_ups(
     await restates.flag_bulk(input, state, plan, embedder, clock, same_key_pairs)
 
 
-def _revisions(state: _BulkWriteState) -> list[dict[str, Any]]:
-    """The rows the batch writes, without those a restatement only confirms
-    (`state.confirmed`): they hold the stored row's columns again."""
-    return [r for r in state.memory_rows if id(r) not in state.confirmed]
-
-
 async def _bulk_announce(state: _BulkWriteState) -> None:
     """The written rows, to the namespace's webhooks: a key that was live, or
     that an earlier entry of this batch wrote, is revised; any other is
     written. An unchanged restatement writes no row and sends nothing, and neither
-    does one that only confirms the row or a proposal, as on memory.set."""
+    does a proposal, as on memory.set."""
     seen = set(state.existing_ids)
     changes: list[tuple[EventType, dict[str, Any]]] = []
-    for row in _revisions(state):
+    for row in state.memory_rows:
         if row.get("status") == "proposed":
             continue
         key = str(row["memory_key"])

@@ -714,24 +714,26 @@ def test_a_batch_revision_confirms_and_a_batch_first_write_has_no_time() -> None
 
 def test_a_batch_restatement_confirms_a_time_a_confirmation_moves() -> None:
     """Fails when a batch entry restating an active row whose cadence, or passed one-off
-    date, a confirmation would move counts unchanged and writes no version, so the time
-    stays where a single memory.set would have moved it. A time a confirmation keeps (a
-    one-off date ahead), no time, and a conflicted row still count unchanged."""
-    from server.memory.app.bulk_rows import _restates_stored_row
+    date, a confirmation would move confirms nothing (`bulk_rows._confirms`, which
+    `bulk_set._bulk_confirm` writes), so the time stays where a single memory.set would
+    have moved it. A time a confirmation keeps (a one-off date ahead), no time, and a
+    conflicted row confirm nothing. The batch counts each restatement unchanged."""
+    from server.memory.app.bulk_rows import _confirms, _restates_stored_row
 
     entry = SimpleNamespace(memory_key="k", tags=(), sensitivity="", pinned=False, ttl_seconds=None)
 
-    def restates(**over: Any) -> bool:
+    def confirms(**over: Any) -> bool:
         live = _row(memory_key="k", **over)
         state = _BulkWriteState(existing_rows={"k": live}, now_utc=_NOW.replace(tzinfo=UTC))
-        return _restates_stored_row(state, entry)
+        assert _restates_stored_row(state, entry)
+        return _confirms(state, live)
 
     passed, ahead = _NOW - timedelta(days=1), _NOW + timedelta(days=1)
-    assert not restates(recheck_at=ahead, recheck_after_seconds=_WEEK)
-    assert not restates(recheck_at=passed)
-    assert restates(recheck_at=ahead)
-    assert restates()
-    assert restates(recheck_at=passed, recheck_after_seconds=_WEEK, status="conflicted")
+    assert confirms(recheck_at=ahead, recheck_after_seconds=_WEEK)
+    assert confirms(recheck_at=passed)
+    assert not confirms(recheck_at=ahead)
+    assert not confirms()
+    assert not confirms(recheck_at=passed, recheck_after_seconds=_WEEK, status="conflicted")
 
 
 def test_a_merged_row_is_due_when_its_first_source_is_at_the_shortest_cadence() -> None:

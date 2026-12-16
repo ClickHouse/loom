@@ -230,21 +230,30 @@ async def test_a_restatement_moves_a_cadence_forward_and_an_update_clears_it(ns:
 
 @pytest.mark.asyncio
 async def test_a_batch_restatement_moves_a_cadence_forward(ns: _Ns) -> None:
-    """Fails when a memory.bulk_set entry restating a due row's value writes no version,
-    so the row stays due where a memory.set restatement moves it on."""
+    """Fails when a memory.bulk_set entry restating a due row's value leaves the row due
+    where a memory.set restatement moves it on, or when the entry's own fields replace the
+    stored row's: the batch counts it unchanged, and only the time moves."""
     week = 7 * 86_400
+    until = _at(days=30)
     await ns.call(
         "memory.set",
         memory_key=AHEAD,
         value=AHEAD_TEXT,
+        tags=["vendor"],
+        valid_to=until,
         recheck_after_seconds=week,
         recheck_at=_at(hours=-1),
     )
-    assert (await ns.get(AHEAD))["recheck_due"] is True
-    out = await ns.call("memory.bulk_set", entries=[{"memory_key": AHEAD, "value": AHEAD_TEXT}])
-    assert out["written"][0]["version"] > 0, out  # a version, not a skip
+    before = await ns.get(AHEAD)
+    assert before["recheck_due"] is True
+    entry = {"memory_key": AHEAD, "value": AHEAD_TEXT, "tags": ["restated"], "confidence": 0.5}
+    out = await ns.call("memory.bulk_set", entries=[entry])
+    assert out["written"][0]["version"] == 0, out  # unchanged for the batch
     after = await ns.get(AHEAD)
     assert after["recheck_due"] is False and after["recheck_after_seconds"] == week
+    assert after["version"] > before["version"]
+    kept = ("tags", "valid_to", "confidence", "memory_id")
+    assert {k: after.get(k) for k in kept} == {k: before.get(k) for k in kept}
     moved = _when(after["recheck_at"]) - datetime.now(UTC).replace(tzinfo=None)
     assert timedelta(days=6, hours=23) < moved <= timedelta(days=7)
 

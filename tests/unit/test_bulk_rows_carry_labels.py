@@ -303,10 +303,12 @@ async def test_a_replayed_repeat_of_a_row_not_served_active_leaves_its_recheck_t
     again = {"memory_key": "k", "value": value}
     state, plan = await _settled(monkeypatch, stored, merge, other, again)
     assert [s.outcome for s in state.steps] == [StepOutcome.KEPT_OUT, StepOutcome.UNCHANGED]
-    assert plan.memory_rows == []
+    assert plan.memory_rows == [] and state.confirms == {}
 
 
 async def test_a_replayed_repeat_of_an_active_row_confirms_its_recheck_time(monkeypatch) -> None:
+    # The repeat is unchanged for the batch, which writes nothing for it, and confirms the
+    # stored row once the batch is in (`_bulk_confirm`).
     from server.memory.app.bulk_rows import StepOutcome
 
     value = "Alice lives in Berlin"
@@ -317,19 +319,30 @@ async def test_a_replayed_repeat_of_an_active_row_confirms_its_recheck_time(monk
     state, plan = await _settled(
         monkeypatch, stored, merge, other, {"memory_key": "k", "value": value}
     )
-    assert [s.outcome for s in state.steps] == [StepOutcome.KEPT_OUT, StepOutcome.RELABEL]
+    assert [s.outcome for s in state.steps] == [StepOutcome.KEPT_OUT, StepOutcome.UNCHANGED]
+    assert plan.memory_rows == [] and state.confirms == {"k": stored}
+
+
+async def test_a_later_value_of_the_key_takes_the_place_of_a_confirmation(monkeypatch) -> None:
+    value = "Alice lives in Berlin"
+    stored = _stored(value, recheck_at=(NOW - timedelta(days=1)).replace(tzinfo=None))
+    again = {"memory_key": "k", "value": value}
+    state, plan = await _settled(
+        monkeypatch, stored, {}, again, {"memory_key": "k", "value": "Alice lives in Paris"}
+    )
+    assert state.confirms == {}
     (row,) = plan.memory_rows
-    week = NOW.replace(tzinfo=None, microsecond=0) + timedelta(days=7)
-    assert row["status"] == "active" and row["recheck_at"] == week
+    assert row["content_sha256"] == sha256_value("Alice lives in Paris")
 
 
 async def test_a_repeat_that_only_confirms_writes_the_stored_row_with_its_time_moved(
     monkeypatch,
 ) -> None:
-    # Without the recheck time the repeat writes nothing, so the stored row stays; the
-    # confirmation lands that row again, its vector too, with only the time moved.
+    # The batch counts the repeat unchanged and builds no row for it; the confirmation
+    # writes the stored row again with only the time moved, and re-emits its vectors at the
+    # new version, as memory.verify does.
+    import server.memory.store as memory_repo
     from server.memory.app import bulk_set
-    from server.memory.app.bulk_rows import StepOutcome
 
     value = "Alice lives in Berlin"
     day = timedelta(days=1)
@@ -345,7 +358,7 @@ async def test_a_repeat_that_only_confirms_writes_the_stored_row_with_its_time_m
         "valid_at": clock - 10 * day,
         "valid_to": clock + day,
     }
-    stored = _stored(value, recheck_at=clock - day, **kept)
+    stored = _stored(value, recheck_at=clock - day, recheck_after_seconds=7 * 86_400, **kept)
     entry = {
         "memory_key": "k",
         "value": value,
@@ -355,35 +368,60 @@ async def test_a_repeat_that_only_confirms_writes_the_stored_row_with_its_time_m
         "entities": ["Berlin"],
     }
     state, plan = await _settled(monkeypatch, stored, {}, entry)
-    assert [s.outcome for s in state.steps] == [StepOutcome.RELABEL]
-    (row,) = plan.memory_rows
-    (vector,) = plan.embedding_rows
-    assert row["recheck_at"] is None and row["version"] > stored.version
+    assert (state.steps, plan.memory_rows, plan.embedding_rows) == ([], [], [])
+    assert state.skipped_unchanged == 1 and state.results[0].version == 0
+    assert state.confirms == {"k": stored}
+
+    written: list[tuple[list, list]] = []
+    mirrored: list[tuple[list, dict]] = []
+
+    async def insert(rows: list, heads: list, **_kw: Any) -> int:
+        written.append((rows, heads))
+        return len(rows)
+
+    async def reemit(items: list, *, of_content: dict, **_kw: Any) -> int:
+        mirrored.append((items, of_content))
+        return len(items)
+
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert)
+    monkeypatch.setattr(memory_repo, "reemit_embedding_rows_for_keys", reemit)
+    await bulk_set._bulk_confirm(None, state)
+    ((rows, heads),) = written
+    (row,) = rows
+    assert heads == [stored] and row["version"] > stored.version
+    assert row["recheck_after_seconds"] == 7 * 86_400 and row["recheck_at"] > clock
     assert {c: row[c] for c in kept} == kept
-    assert {c: vector[c] for c in kept} == kept
     assert row["source_trace"] == stored.source_trace
-    # Like the attestation, it takes no verdict, and the graph projections, the webhooks
-    # and the revision legs pass it by, as they pass an unchanged restatement.
-    assert state.results[0].conflict_verdict == "clear"
-    inp = MemoryBulkSetInput(org="o", namespace="n", agent="a", entries=[entry])
-    projected, results = bulk_set._projected(inp, state)
-    assert (projected.entries, results) == ([], [])
-    assert bulk_set._revisions(state) == []
+    ((items, of_content),) = mirrored
+    key = (stored.org, stored.namespace, stored.agent, stored.user_id, stored.session_id, "k")
+    assert items == [(key, {"version": row["version"]})]
+    assert of_content == {key: stored.content_sha256}
 
 
-async def test_a_confirmation_lands_whatever_the_conflict_check_says(monkeypatch) -> None:
-    # A merge verdict keeps a new value out; a restatement that only confirms its own
-    # stored row takes no verdict, as memory.verify takes none.
-    from server.memory.app.bulk_rows import StepOutcome
+async def test_a_refused_confirmation_leaves_the_row_due(monkeypatch) -> None:
+    # The batch is in; a head that moved since the lookup refuses the copy, and the time
+    # stays where it was.
+    import server.memory.store as memory_repo
+    from server.core.errors import OverloadedError
+    from server.memory.app import bulk_set
+    from server.observability import degradations
 
     value = "Alice lives in Berlin"
     stored = _stored(value, recheck_at=(NOW - timedelta(days=1)).replace(tzinfo=None))
-    merge = {0: ConflictResult(verdict="merge", peers=[], existing_memory_id="X")}
-    state, plan = await _settled(monkeypatch, stored, merge, {"memory_key": "k", "value": value})
-    assert [s.outcome for s in state.steps] == [StepOutcome.RELABEL]
-    (row,) = plan.memory_rows
-    assert row["status"] == "active" and row["recheck_at"] is None
-    assert plan.merged == []
+    state, _plan = await _settled(monkeypatch, stored, {}, {"memory_key": "k", "value": value})
+
+    async def refuse(*_a: Any, **_kw: Any) -> int:
+        raise OverloadedError("moved")
+
+    async def reemit(*_a: Any, **_kw: Any) -> int:
+        raise AssertionError("no vector follows a refused copy")
+
+    noted: list[tuple] = []
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", refuse)
+    monkeypatch.setattr(memory_repo, "reemit_embedding_rows_for_keys", reemit)
+    monkeypatch.setattr(degradations, "partial", lambda *a: noted.append(a[:2]))
+    await bulk_set._bulk_confirm(None, state)
+    assert noted == [("memory", "recheck_unconfirmed")]
 
 
 @pytest.mark.parametrize("verdict", ["merge", "duplicate", "conflict"])
@@ -392,7 +430,6 @@ async def test_another_entry_is_judged_against_a_row_a_confirmation_writes_again
 ) -> None:
     # The confirmation keeps the stored bytes, so a verdict another entry of the batch got
     # against them still stands, as it does when the repeat writes nothing.
-    from server.memory.app.bulk_rows import StepOutcome
     from server.memory.domain.conflicts import ConflictPeer
 
     value = "Alice lives in Berlin"
@@ -407,10 +444,10 @@ async def test_another_entry_is_judged_against_a_row_a_confirmation_writes_again
     }[verdict]
     again = {"memory_key": "k", "value": value}
     other = {"memory_key": "k2", "value": "Alice is based in Berlin"}
-    state, plan = await _settled(monkeypatch, stored, {1: judged}, again, other)
-    assert state.steps[0].outcome is StepOutcome.RELABEL
+    state, plan = await _settled(monkeypatch, stored, {0: judged}, again, other)
+    assert state.confirms == {"k": stored}
     keys = {str(r["memory_key"]): r for r in plan.memory_rows}
-    assert keys["k"]["recheck_at"] is None and keys["k"]["status"] == "active"
+    assert "k" not in keys
     if verdict == "merge":
         assert "k2" not in keys and plan.merged
     elif verdict == "duplicate":
@@ -448,7 +485,7 @@ async def test_a_reviewed_batch_leaves_a_due_fact_it_restates_unchanged(monkeypa
     await _bulk_existing_lookup(None, inp, state)
     await _bulk_build_rows(inp, state, {})
     assert state.memory_rows == [] and state.skipped_unchanged == 1
-    assert state.skipped_review_required == []
+    assert state.skipped_review_required == [] and state.confirms == {}
 
 
 @pytest.mark.parametrize("lapsed", ["expires_at", "valid_to"])
@@ -458,7 +495,7 @@ async def test_a_repeat_of_a_lapsed_row_confirms_nothing(monkeypatch, lapsed) ->
     gone = (NOW - timedelta(hours=1)).replace(tzinfo=None)
     stored = _stored(value, recheck_after_seconds=7 * 86_400, **{lapsed: gone})
     state, plan = await _settled(monkeypatch, stored, {}, {"memory_key": "k", "value": value})
-    assert plan.memory_rows == [] and state.skipped_unchanged == 1
+    assert plan.memory_rows == [] and state.skipped_unchanged == 1 and state.confirms == {}
 
 
 @pytest.mark.parametrize(

@@ -208,11 +208,10 @@ class _BulkWriteState:
     # A byte-identical restatement of the SAME key is the frequency signal: it reinforces the
     # live row instead of vanishing. These are the rows to reinforce.
     restated_ids: list[str] = field(default_factory=list)
-    # The `id()` of each row and result a restatement only confirms (`_confirm_stored_row`):
-    # it lands the stored row's columns again, so it takes no verdict, rewrites nothing the
-    # replay or the verdicts judge, and projects, announces and revises nothing. By object,
-    # as a write fence may lift the row's version.
-    confirmed: set[int] = field(default_factory=set)
+    # The stored rows the batch's restatements only confirm, by key (`_confirm`): each
+    # entry answers unchanged, and once the batch is in, `bulk_set._bulk_confirm` writes
+    # the row again with its recheck time moved, as memory.verify confirms.
+    confirms: dict[str, Any] = field(default_factory=dict)
     # One per entry that reaches the replay, in entry order, and each key's latest built step.
     steps: list[_Step] = field(default_factory=list)
     built: dict[str, _Step] = field(default_factory=dict)
@@ -450,6 +449,7 @@ def _bulk_skip_gate(
         _refuse_locked(state, entry.memory_key)
         return True
     if latest is None and restated and _restates_stored_row(state, entry):
+        _confirm(state, entry.memory_key, _stored_held(state, entry.memory_key))
         state.skipped_unchanged += 1
         _note_restatement(state, state.existing_ids.get(entry.memory_key, ""))
         state.results.append(_BulkSetResult(memory_key=entry.memory_key, version=0))
@@ -511,14 +511,11 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
     extraction must not revive a row a later write retired. An entry that does change one
     of the three writes the row as active, as memory.set does. Only a level the entry names
     counts: an extracted fact names none, and keeps the stored one. The same bytes under
-    another scope key are a revision: the user restated the fact with another limit. So is
-    a restatement that confirms the row (`_confirms`)."""
+    another scope key are a revision: the user restated the fact with another limit."""
     live = state.existing_rows.get(entry.memory_key)
     if live is not None and fact_scope.scope_key(
         entry.tags or (), live.session_id
     ) != fact_scope.scope_key(live.tags, live.session_id):
-        return False
-    if _confirms(state, live):
         return False
     stored_level = str(getattr(live, "sensitivity", "") or "")
     named_level = str(getattr(entry, "sensitivity", "") or "")
@@ -690,8 +687,9 @@ def settle_steps(state: _BulkWriteState) -> None:
         if step.outcome in (StepOutcome.LAND, StepOutcome.RELABEL):
             landed = step.repeats or step
             held[key] = _held_by(landed)
-            if id(landed.row) not in state.confirmed:  # a confirmation keeps the bytes
-                rewritten.add(str(landed.row["memory_id"]))
+            rewritten.add(str(landed.row["memory_id"]))
+            # A later value of the key replaces the row a restatement confirmed.
+            state.confirms.pop(key, None)
 
 
 def _settle_step(
@@ -710,12 +708,9 @@ def _settle_step(
     level = str(row.get("sensitivity") or "")
     sets_ttl = getattr(step.entry, "ttl_seconds", None) is not None
     unchanged = same_bytes and not sets_ttl and level == held.level
-    # A restatement that moves the recheck time confirms the row (`_confirms`).
     if unchanged and bool(row["pinned"]) == held.pinned:
-        if not held.confirms:
-            return StepOutcome.UNCHANGED
-        _confirm_stored_row(state, step)
-        return StepOutcome.RELABEL
+        _confirm(state, step.result.memory_key, held)
+        return StepOutcome.UNCHANGED
     if held.pinned and not same_bytes and not row["pinned"]:
         return StepOutcome.PINNED
     sha, expires_at = str(row["content_sha256"]), row.get("expires_at")
@@ -729,49 +724,12 @@ def _settle_step(
     return StepOutcome.RELABEL if same_bytes else StepOutcome.LAND
 
 
-# The columns a vector shares with its memory row that describe the fact: a confirmation
-# carries them from the stored row (`_confirm_stored_row`).
-_VECTOR_FACT_COLUMNS = (
-    "memory_type",
-    "run_id",
-    "source_class",
-    "source_resource_id",
-    "confidence",
-    "tags",
-    "entities",
-    "files",
-    "concepts",
-    "temporal_anchor",
-    "temporal_confidence",
-    "valid_at",
-    "valid_to",
-    "invalid_at",
-    "expires_at",
-    "mentioned_at",
-    "reinforcement_count",
-    "last_reinforced_at",
-)
-
-
-def _confirm_stored_row(state: _BulkWriteState, step: _Step) -> None:
-    """A restatement that only confirms the stored row writes that row again with its
-    recheck time moved and every other column carried, as `memory.verify` confirms: with
-    no time to move the unchanged skip keeps the row, so the entry's own tags, files,
-    validity or confidence do not replace it. Its vector takes the same columns. Like
-    the attestation it takes no verdict, and the graph projections, the webhooks and the
-    revision legs pass it by (`state.confirmed`), as they pass an unchanged one."""
-    import server.memory.store as memory_repo
-
-    row = step.row
-    moved = {c: row[c] for c in ("version", "updated_at", "recheck_at", "recheck_after_seconds")}
-    live = state.existing_rows[step.result.memory_key]
-    row.update(memory_repo.build_memory_version_row(live, **moved))
-    if step.embedding is not None:
-        step.embedding.update({c: row[c] for c in _VECTOR_FACT_COLUMNS})
-    step.verdict = None
-    res = step.result
-    res.conflict_verdict, res.peers, res.next = "clear", [], set_next("clear", [])
-    state.confirmed.update((id(row), id(res)))
+def _confirm(state: _BulkWriteState, memory_key: str, held: _Held) -> None:
+    """An unchanged restatement of the stored row confirms it when its recheck time would
+    move (`held.confirms`): the batch writes nothing for it, and `bulk_set._bulk_confirm`
+    writes the stored row again once the batch is in."""
+    if held.confirms:
+        state.confirms[memory_key] = state.existing_rows[memory_key]
 
 
 def _settle_repeat(step: _Step, src: _Step, held: _Held, rewritten: set[str]) -> StepOutcome:
