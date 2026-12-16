@@ -6,7 +6,13 @@ import { ConfirmViewport } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { listTimeTitle } from "../lib/format";
-import { copyCountsLine, silentLine, type KnowledgeSource, type KnowledgeSourceList } from "../lib/knowledgeSources";
+import {
+  copyCountsLine,
+  NO_CONTROLS_REASON,
+  silentLine,
+  type KnowledgeSource,
+  type KnowledgeSourceList,
+} from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { entry } from "../test/libraryCollections";
 import { SourcesList } from "./SourcesList";
@@ -180,7 +186,7 @@ describe("SourcesList", () => {
     expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2);
   });
 
-  it("shows a crawl source's withheld sync state as not available, with only Retire", async () => {
+  it("shows a crawl source's withheld sync state as not available, with only Retire to use", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
       enabled: true,
@@ -194,7 +200,7 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Retire"]);
+    ).toEqual(["Privacy and retention…", "Retire"]);
   });
 
   it("shows a reader no section when the read fails", async () => {
@@ -411,7 +417,7 @@ describe("SourcesList", () => {
   it.each([
     ["a shared source its namespace does not read", { access: "mirrored" }],
     ["a source of a mode this build does not know", { credential_mode: "delegated" }],
-  ])("offers only Retire on %s", async (_name, change) => {
+  ])("offers only Retire to use on %s", async (_name, change) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
       enabled: true,
@@ -424,13 +430,19 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Retire"]);
+    ).toEqual(["Privacy and retention…", "Retire"]);
+    // Its copies live elsewhere: the item stays focusable and says why it takes no retention.
+    expect(within(menu).getByRole("menuitem", { name: "Privacy and retention…" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    expect(within(menu).getByText(NO_CONTROLS_REASON)).toBeInTheDocument();
   });
 
   it.each([
     ["a worker connection", { credential_mode: "worker", kind: "mcp" }],
     ["a shared row carrying the worker kind", { kind: "mcp" }],
-  ])("offers an administrator only Retire on %s that carries no paused field", async (_name, change) => {
+  ])("offers an administrator only Retire to use on %s that carries no paused field", async (_name, change) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
       enabled: true,
@@ -444,7 +456,7 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Retire"]);
+    ).toEqual(["Privacy and retention…", "Retire"]);
     expect(screen.getByText("Sync state is not shown for worker sources")).toBeInTheDocument();
   });
 
@@ -549,7 +561,7 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Pause", "Sync now", "What this server supports", "Retire"]);
+    ).toEqual(["Pause", "Sync now", "What this server supports", "Privacy and retention…", "Retire"]);
     await userEvent.click(within(menu).getByRole("menuitem", { name: "What this server supports" }));
     const panel = await screen.findByRole("dialog", { name: "What this server supports" });
     expect(await within(panel).findByText("Not available for this account")).toBeInTheDocument();
@@ -673,7 +685,7 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Edit assignment", "Pause", "Sync now", "Retire"]);
+    ).toEqual(["Edit assignment", "Pause", "Sync now", "Privacy and retention…", "Retire"]);
     await userEvent.click(within(menu).getByRole("menuitem", { name: "Edit assignment" }));
     const dialog = await screen.findByRole("dialog", { name: "Edit the assignment of notes" });
     const field = await within(dialog).findByRole<HTMLTextAreaElement>("textbox", { name: "Documents" });
@@ -721,7 +733,7 @@ describe("SourcesList", () => {
       };
     };
     const first = await offered();
-    expect(first.labels).toEqual(["Edit assignment", "Pause", "Sync now", "Retire"]);
+    expect(first.labels).toEqual(["Edit assignment", "Pause", "Sync now", "Privacy and retention…", "Retire"]);
     await userEvent.click(within(first.menu).getByRole("menuitem", { name: "Edit assignment" }));
     const dialog = await screen.findByRole("dialog", { name: "Edit the assignment of notes" });
     await userEvent.type(await within(dialog).findByRole("textbox", { name: "Documents" }), "{Enter}page-2");
@@ -734,13 +746,19 @@ describe("SourcesList", () => {
     expect(within(dialog).queryByRole("button", { name: "Save" })).toBeNull();
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect((await offered()).labels).toEqual(["Pause", "Sync now", "Retire"]);
+    expect((await offered()).labels).toEqual(["Pause", "Sync now", "Privacy and retention…", "Retire"]);
     await userEvent.keyboard("{Escape}");
     expect(sources.assignSource).not.toHaveBeenCalled();
     // The browser learns it only from a review: a section mounted again offers the item again.
     view.unmount();
     render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
-    expect((await offered()).labels).toEqual(["Edit assignment", "Pause", "Sync now", "Retire"]);
+    expect((await offered()).labels).toEqual([
+      "Edit assignment",
+      "Pause",
+      "Sync now",
+      "Privacy and retention…",
+      "Retire",
+    ]);
   });
 
   // Fails when a paused source's Sync now can be chosen, or says nothing of why it cannot.
@@ -760,7 +778,7 @@ describe("SourcesList", () => {
       within(registered)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Resume", "Sync now", "Retire"]);
+    ).toEqual(["Resume", "Sync now", "Privacy and retention…", "Retire"]);
     expect(within(registered).getByRole("menuitem", { name: "Sync now" })).toHaveAttribute("aria-disabled", "true");
     expect(within(registered).getByText("Paused")).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
@@ -1034,7 +1052,7 @@ describe("SourcesList", () => {
       within(mine)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Edit assignment", "Sync now", "Retire"]);
+    ).toEqual(["Edit assignment", "Sync now", "Privacy and retention…", "Retire"]);
     // Its copies always go with it: the dialog says so and offers no choice.
     await userEvent.click(within(mine).getByRole("menuitem", { name: "Retire" }));
     expect(await screen.findByText(/removes the copies it wrote/)).toBeInTheDocument();
@@ -2200,7 +2218,7 @@ describe("SourcesList", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Check", "Sync now", "Retire"]);
+    ).toEqual(["Check", "Sync now", "Privacy and retention…", "Retire"]);
   });
 
   it("gives a writer no mutation controls for another owner's connection or an admin's shared source", async () => {
@@ -3035,46 +3053,71 @@ describe("a source's retention", () => {
     );
   });
 
-  // Fails when an unreadable settings row is saved with anything but the defaults, or
-  // when a pending change Loom couldn't read is not cancelled, once per id, before the
-  // save is sent again.
-  it("saves unreadable settings again, cancelling each unreadable change first", async () => {
+  // Fails when Save the retention settings again writes anything by itself (no build with
+  // the dialog saves defaults the admin did not pick), or opens anything but Privacy and
+  // retention… at its unreadable step.
+  it("Save the retention settings again opens Privacy and retention… with nothing picked", async () => {
     admin();
-    sources.listKnowledgeSources.mockResolvedValue(
-      listed({
-        retention_days: 0,
-        retention_unreadable: true,
-        sync: { ...LISTED.sources[0]!.sync, status: "blocked", reason: "retention_unreadable" },
-      }),
-    );
-    const unreadable = new ApiError({
-      status: 409,
-      code: "PRECONDITION_FAILED",
-      message: "Loom couldn't read a pending change of this source (pc_7, pc_8).",
-      detail: { reason: "change_unreadable", change_ids: ["pc_7", "pc_8"] },
+    const blocked = listed({
+      retention_days: 0,
+      retention_unreadable: true,
+      sync: { ...LISTED.sources[0]!.sync, status: "blocked", reason: "retention_unreadable" },
     });
-    sources.setSourceRetention
-      .mockRejectedValueOnce(unreadable)
-      .mockResolvedValueOnce({ restored: "A change Loom couldn't read was cancelled." })
-      .mockResolvedValueOnce({ restored: "A change Loom couldn't read was cancelled." })
-      .mockResolvedValueOnce({ changed: true, restored: "" });
+    sources.listKnowledgeSources.mockResolvedValue(blocked);
+    sources.inspectKnowledgeSource.mockResolvedValue({ ...blocked.sources[0]!, documents: [] });
     render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
     const user = userEvent.setup();
     await user.click(within(await row()).getByRole("button", { name: "Save the retention settings again" }));
-    let dialog = await screen.findByRole("dialog", { name: "Save the retention settings again?" });
-    expect(dialog).toHaveTextContent("saved as 'no retention'");
-    await user.click(within(dialog).getByRole("button", { name: "Save the retention settings again" }));
-    dialog = await screen.findByRole("dialog", { name: "Cancel the unreadable change?" });
-    expect(dialog).toHaveTextContent("Loom couldn't read a pending change of this source. Cancel it?");
-    await user.click(within(dialog).getByRole("button", { name: "Cancel the unreadable change" }));
-    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
-    expect(sources.setSourceRetention.mock.calls.map(([, , body]) => body)).toEqual([
-      {},
-      { cancel_pending: "pc_7" },
-      { cancel_pending: "pc_8" },
-      {},
-    ]);
-    expect(toast).toHaveBeenCalledWith("Saved the retention settings of board-calls as no retention.", "ok");
+    const dialog = await screen.findByRole("dialog", { name: "Privacy and retention" });
+    expect(await within(dialog).findByText(/The values below are defaults, not what was saved/)).toBeInTheDocument();
+    for (const radio of within(dialog).getAllByRole("radio")) expect(radio).not.toBeChecked();
+    expect(within(dialog).getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(sources.setSourceRetention).not.toHaveBeenCalled();
+  });
+
+  // Fails when a source with no retention says nothing of what keeps its documents, says
+  // it in another kind's words, or claims a value Loom could not read.
+  it.each([
+    ["recording", "No retention: kept until someone deletes them in Loom"],
+    ["gdrive", "No retention: kept while Drive has them"],
+    ["slack", "No retention: kept while Slack has them"],
+    ["notion", "No retention: kept while Notion has them"],
+    ["linear", "No retention: kept while Linear has them"],
+  ])("labels a %s source with no retention", async (kind, label) => {
+    sources.listKnowledgeSources.mockResolvedValue(listed({ kind, retention_days: 0 }));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    expect(within(await row()).getByText(label)).toBeInTheDocument();
+    cleanup();
+    sources.listKnowledgeSources.mockResolvedValue(listed({ kind, retention_days: 0, retention_unreadable: true }));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    expect(within(await row()).queryByText(/No retention/)).toBeNull();
+    cleanup();
+    sources.listKnowledgeSources.mockResolvedValue(listed({ kind, retention_days: 0, access: "mirrored" }));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    expect(within(await row()).queryByText(/No retention/)).toBeNull();
+  });
+
+  // Fails when an admin's menu leaves out Privacy and retention…, puts it after Retire, or
+  // a viewer is offered it.
+  it("offers an admin Privacy and retention… before Retire", async () => {
+    admin();
+    sources.listKnowledgeSources.mockResolvedValue(listed({}));
+    sources.inspectKnowledgeSource.mockResolvedValue({ ...listed({}).sources[0]!, documents: [] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Actions for board-calls" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for board-calls" });
+    const labels = within(menu)
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent);
+    expect(labels.slice(-2)).toEqual(["Privacy and retention…", "Retire"]);
+    await user.click(within(menu).getByRole("menuitem", { name: "Privacy and retention…" }));
+    expect(await screen.findByRole("dialog", { name: "Privacy and retention" })).toBeInTheDocument();
+    cleanup();
+    useStore.setState({ whoami: { authenticated: true, subject: "bob", org: "acme", roles: ["viewer"] } });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    await row();
+    expect(screen.queryByRole("button", { name: "Actions for board-calls" })).toBeNull();
   });
 
   // Fails when an admin is not told how many deletions legal holds defer, or a row with

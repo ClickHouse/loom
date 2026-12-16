@@ -973,6 +973,7 @@ async def _fill_conflicts(org: str, pairs: Sequence[tuple[Hold, HoldOut]]) -> No
         found = await source_governance.hold_conflicts(org, targets)
     except Exception as e:  # noqa: BLE001 — a hold's answer must not fail on its warning
         log.warning("legal holds: conflicts not counted: %s", e)
+        degradations.partial("knowledge", "hold_conflicts_unread", e)
         return
     for hold, out in active:
         out.conflicts = found.get(_conflict_key(hold))

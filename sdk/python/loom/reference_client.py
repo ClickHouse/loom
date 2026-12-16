@@ -40,6 +40,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from loom._address import op_name_shown, op_path
 from loom.errors import LoomError
 from loom.run import RECALL_READ_PATHS, run_header
 from loom.transport import Transport, consumer_label, first_key
@@ -135,9 +136,11 @@ class CallResult:
 
     def require(self, *fields: str) -> dict[str, Any]:
         """The response with the named fields asserted present. Unknown fields
-        are never an error — a client ignores what it does not know."""
+        are never an error — a client ignores what it does not know. The text of a
+        failed call names `op` as the refusal of an op name does: only when it is 1 to
+        64 characters of printable ASCII."""
         if not self.ok:
-            raise MissingField(f"{self.op}: call failed [{self.code}] {self.error}")
+            raise MissingField(f"{op_name_shown(self.op)}: call failed [{self.code}] {self.error}")
         missing = [f for f in fields if f not in self.data]
         if missing:
             raise MissingField(f"{self.op}: response lacks {missing}")
@@ -304,7 +307,8 @@ class ReferenceClient:
                 ident["session_id"] = self.session_id
             # On a recall read (RECALL_READ_PATHS) a body run_id filters to the run's own
             # rows; `call` labels every call with the run's header, those reads included.
-            if self.run_id and op.startswith("memory.") and f"/v1/{op}" not in RECALL_READ_PATHS:
+            # The path is joined, not formatted: a `str` subclass may format as another text.
+            if self.run_id and op.startswith("memory.") and "/v1/" + op not in RECALL_READ_PATHS:
                 ident["run_id"] = self.run_id
         return ident
 
@@ -339,16 +343,28 @@ class ReferenceClient:
         `client_timeout_s` where that is longer, which the transport this client built
         applies to the read alone (`_timeout_for`). The transport retries per its policy
         and waits out a 429 for at most `max_retry_wait_s`; a failure is a
-        `CallResult(ok=False)` unless `fail_soft=False`."""
+        `CallResult(ok=False)` unless `fail_soft=False`. A value that is no dotted
+        identifier fails with a `ValueError` and nothing is sent: the result's `op` is the
+        value as given, and `calls_by_op` counts it under that value when it is a text,
+        else under the words the refusal names it by."""
+        t0 = time.perf_counter()
+        try:
+            # The first statement that reads `op`: nothing below is given a value that is
+            # no op name, and its refusal is a failed call like any other.
+            path = op_path(op)
+        except ValueError as e:
+            counted = op if isinstance(op, str) else op_name_shown(op)
+            self.calls_by_op[counted] = self.calls_by_op.get(counted, 0) + 1
+            self.attempts += 1
+            return self._fail(op, "ValueError", str(e), 1, t0, (), exc=e)
         body: dict[str, Any] = dict(payload or {})
         if with_identity:
             body = {**self.identity(op), **body}
         body, dropped = self.guard_request(op, body)
         self.calls_by_op[op] = self.calls_by_op.get(op, 0) + 1
-        t0 = time.perf_counter()
         try:
             r = await self._transport.post_with_meta(
-                f"/v1/{op}",
+                path,
                 body,
                 timeout_s=timeout_s if timeout_s is not None else self._timeout_for(op),
                 **self._run_label(),

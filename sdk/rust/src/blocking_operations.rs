@@ -1191,6 +1191,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::MemoryProposalDecideOutput>, crate::CallFailure> {
         self.call("memory.proposal_decide", &request, options)
     }
+    /// Call `memory.suggestions`.
+    pub fn memory_suggestions(
+        &self,
+        request: crate::MemorySuggestionsInput,
+    ) -> Result<crate::MemorySuggestionsOutput, crate::Error> {
+        self.memory_suggestions_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.suggestions` with per-request options and metadata.
+    pub fn memory_suggestions_with_options(
+        &self,
+        request: crate::MemorySuggestionsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemorySuggestionsOutput>, crate::CallFailure> {
+        self.call("memory.suggestions", &request, options)
+    }
     /// Call `memory.consolidate`.
     pub fn memory_consolidate(
         &self,
@@ -7596,6 +7613,40 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::CodeRenamePlanOutput>, crate::CallFailure> {
         self.call("code.rename_plan", &request, options)
+    }
+    /// Call `code.draft_doc`.
+    pub fn code_draft_doc(
+        &self,
+        request: crate::CodeDraftDocInput,
+    ) -> Result<crate::CodeDraftDocOutput, crate::Error> {
+        self.code_draft_doc_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.draft_doc` with per-request options and metadata.
+    pub fn code_draft_doc_with_options(
+        &self,
+        request: crate::CodeDraftDocInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeDraftDocOutput>, crate::CallFailure> {
+        self.call("code.draft_doc", &request, options)
+    }
+    /// Call `code.draft_targets`.
+    pub fn code_draft_targets(
+        &self,
+        request: crate::CodeDraftTargetsInput,
+    ) -> Result<crate::CodeDraftTargetsOutput, crate::Error> {
+        self.code_draft_targets_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.draft_targets` with per-request options and metadata.
+    pub fn code_draft_targets_with_options(
+        &self,
+        request: crate::CodeDraftTargetsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeDraftTargetsOutput>, crate::CallFailure> {
+        self.call("code.draft_targets", &request, options)
     }
     /// Call `policy.set`.
     pub fn policy_set(

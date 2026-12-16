@@ -197,7 +197,7 @@ async def test_a_failed_read_and_a_lagging_namespace_write_one_note(
     assert degraded == [("memory.search", "upstream_unavailable", "RuntimeError, projection_lag")]
 
 
-def _edge_row(to_key: str) -> dict[str, Any]:
+def _edge_row(to_key: str, **over: Any) -> dict[str, Any]:
     """A `memory.link` row from the decision, as the handler builds it."""
     return {
         "org": "o",
@@ -214,7 +214,8 @@ def _edge_row(to_key: str) -> dict[str, Any]:
         "run_id": "-",
         "created_at": T0.replace(tzinfo=None),
         "tombstoned_at": None,
-    }
+        "declared_at": T0.replace(tzinfo=None),
+    } | over
 
 
 async def test_a_key_the_history_has_not_caught_up_with_is_written_and_live(
@@ -257,6 +258,93 @@ async def test_a_key_the_history_has_not_caught_up_with_is_written_and_live(
         ("assumption/pg-v2", None),
         ("assumption/pg", None),
     ]
+
+
+# When the decision first rested on the upstream, before the link the tests make at T0.
+DECLARED = (T0 - timedelta(days=3)).replace(tzinfo=None, microsecond=250)
+
+
+async def _plan(
+    monkeypatch: pytest.MonkeyPatch,
+    stored: list[dict[str, Any]],
+    row: dict[str, Any],
+    *,
+    reaffirm: bool = False,
+    successor_key: str | None = None,
+) -> Any:
+    """`plan_link` for `row` over the stored edges `stored`."""
+    from server.memory.app import upstream_settle
+
+    async def watched_edge_rows(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return [dict(r) for r in stored]
+
+    monkeypatch.setattr(operator_edges, "watched_edge_rows", watched_edge_rows)
+    return await upstream_settle.plan_link(row, reaffirm=reaffirm, successor_key=successor_key)
+
+
+async def test_a_reaffirm_keeps_the_declaration(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a re-affirm or a re-point writes the edge as declared at its write time:
+    # it only says the dependency still holds.
+    from server.memory.domain.upstream import Successor
+
+    stored = [_edge_row("assumption/pg", created_at=DECLARED, declared_at=DECLARED)]
+    plan = await _plan(monkeypatch, stored, _edge_row("assumption/pg"), reaffirm=True)
+    assert [(w["to_key"], w["declared_at"]) for w in plan.writes] == [("assumption/pg", DECLARED)]
+
+    up = store.versions[2]
+    store.versions.append(
+        replace(up, version=up.version + 1, status="superseded", superseded_by="s2")
+    )
+
+    async def successor_chains(*_: Any, **__: Any) -> dict[str, Any]:
+        return {"s2": (Successor("assumption/pg-v2", "s2", "a", "-", "-"), "human:a")}
+
+    monkeypatch.setattr(upstream, "successor_chains", successor_chains)
+    plan = await _plan(
+        monkeypatch,
+        stored,
+        _edge_row("assumption/pg"),
+        reaffirm=True,
+        successor_key="assumption/pg-v2",
+    )
+    assert [(w["to_key"], w["tombstoned_at"] is None, w["declared_at"]) for w in plan.writes] == [
+        ("assumption/pg-v2", True, DECLARED),
+        ("assumption/pg", False, DECLARED),
+    ]
+
+
+async def test_a_plain_relink_of_a_live_edge_keeps_the_declaration(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when re-linking a live edge declares it again: the caller's fields are written,
+    # and the write time alone is what settles.
+    stored = [_edge_row("assumption/pg", author="ana", declared_at=DECLARED)]
+    row = _edge_row("assumption/pg", author="bo", explanation="still the lock order")
+    plan = await _plan(monkeypatch, stored, row)
+    (written,) = plan.writes
+    assert (written["author"], written["explanation"]) == ("bo", "still the lock order")
+    assert written["declared_at"] == DECLARED and written["created_at"] == T0.replace(tzinfo=None)
+
+
+async def test_a_relink_of_a_removed_edge_declares_it_again(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    removed = _edge_row("assumption/pg", declared_at=DECLARED, tombstoned_at=DECLARED)
+    plan = await _plan(monkeypatch, [removed], _edge_row("assumption/pg"))
+    assert [w["declared_at"] for w in plan.writes] == [T0.replace(tzinfo=None)]
+
+
+async def test_an_edge_without_a_declaration_stays_without_one(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An edge an older build wrote has no declaration; writing it again gives it none, so
+    # the time the upstream rule reads for it does not move.
+    stored = [_edge_row("assumption/pg", declared_at=None)]
+    for reaffirm in (False, True):
+        plan = await _plan(monkeypatch, stored, _edge_row("assumption/pg"), reaffirm=reaffirm)
+        assert [w["declared_at"] for w in plan.writes] == [None]
 
 
 async def test_other_writers_rows_at_the_key_are_counted(store: Store) -> None:

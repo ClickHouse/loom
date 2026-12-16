@@ -100,7 +100,9 @@ from server.transport.mcp_identity import (
     _client_name_to_agent,
     _remember_client_for_session,
     _resolve_client_name,
+    client_name_of,
     new_session_id,
+    session_id_of,
 )
 from server.transport.mcp_ledger import emit_token_refusal
 from server.transport.mcp_op import (
@@ -220,12 +222,14 @@ async def _gate_and_observe(
     dispatch: Callable[[Any], Awaitable[dict[str, Any] | None]],
     auth: Any,
 ) -> dict[str, Any] | None:
-    """Refuse an id no answer can return first, then an unsupported protocol
-    version, then dispatch; a `tools/call` runs in its own call span."""
+    """A message with no `id` runs nothing; then refuse an id no answer can return, then
+    an unsupported protocol version, then dispatch; a `tools/call` runs in its own call
+    span."""
     if not isinstance(payload, dict):
         return await dispatch(payload)
-    # A notification gets no answer, and a read nobody receives is not run.
-    if "id" not in payload and private_op_name(payload) is not None:
+    # A message with no `id` is a notification whatever its method: it gets no answer,
+    # and what nobody receives is not run.
+    if "id" not in payload:
         return None
     # Before anything runs and any answer that repeats the id: an id no answer can return.
     if invalid_request_id(payload):
@@ -337,7 +341,8 @@ async def _dispatch_request(
                 await _emit_initialize_event(auth, client_name)
         return _ok(req_id, result)
 
-    # Notifications (no response by JSON-RPC spec)
+    # These two methods get no answer with or without an `id`; a message with no `id`
+    # is dropped before it reaches here (`_gate_and_observe`).
     if method == "notifications/initialized":
         return None
     if method == "notifications/cancelled":
@@ -451,13 +456,6 @@ async def _discover_result(
     return result
 
 
-def _initialize_client_name(req: dict[str, Any]) -> str | None:
-    params = req.get("params")
-    info = params.get("clientInfo") if isinstance(params, dict) else None
-    name = info.get("name") if isinstance(info, dict) else None
-    return name if isinstance(name, str) else None
-
-
 def _accepted(response: Response) -> Response:
     """202 with an empty body — the Streamable HTTP answer to a notification.
     FastAPI does not merge the injected response's headers
@@ -474,7 +472,8 @@ _TIMED_METHODS = ("tools/call", "prompts/get")
 async def _dispatch_batch(
     payload: list[Any], dispatch: Callable[[Any], Awaitable[dict[str, Any] | None]]
 ) -> list[dict[str, Any]]:
-    """Each entry of a JSON-RPC batch in turn, its answers in order.
+    """Each entry of a JSON-RPC batch in turn, its answers in order; an entry with no
+    `id` has none.
 
     One span per entry: a call's tenant identity is stamped on the span it
     runs under, so without an entry span every entry's namespace would land
@@ -489,13 +488,16 @@ async def _dispatch_batch(
     responses: list[dict[str, Any]] = []
     with one_refusal_row_each():
         for i, req in enumerate(payload):
+            if isinstance(req, dict) and "id" not in req:
+                # It runs nothing and files no row, so it holds none of the request's
+                # time: the clock is not restarted after it.
+                continue
             private = private_op_name(req) if len(payload) > 1 and isinstance(req, dict) else None
             if private is not None:
-                # Refused for its framing before any dispatch, so like a single live
-                # notification or bad request id it writes no ledger row.
-                if "id" in req:
-                    req_id = _TRANSPORT_ERROR_ID if invalid_request_id(req) else req["id"]
-                    responses.append(_err(req_id, INVALID_REQUEST, _SEND_ALONE))
+                # Refused for its framing before any dispatch, so like a bad request id
+                # it writes no ledger row.
+                req_id = _TRANSPORT_ERROR_ID if invalid_request_id(req) else req["id"]
+                responses.append(_err(req_id, INVALID_REQUEST, _SEND_ALONE))
                 continue
             request_work.begin()
             method = (shown_name(req.get("method")) or "") if isinstance(req, dict) else ""
@@ -547,9 +549,9 @@ async def _admitted_entry(
 
 def _busy_answer(req: Any, e: ServerBusyError) -> dict[str, Any] | None:
     """An entry the process could not admit: a tool result for a `tools/call`, which MCP
-    hosts show the model, a JSON-RPC error frame for any other method, nothing for a
-    notification."""
-    if not isinstance(req, dict) or "id" not in req:
+    hosts show the model, a JSON-RPC error frame for any other method, nothing for an
+    entry that is no object."""
+    if not isinstance(req, dict):
         return None
     if req.get("method") == "tools/call":
         return classify_tool_errors(_ok(req["id"], refusal_result(e)))
@@ -568,14 +570,12 @@ def _tool_name(req: dict[str, Any], op: Operation | None) -> str:
 
 def _early_refused(
     req: dict[str, Any], op: Operation | None, auth: Any, error: LoomServerError
-) -> dict[str, Any] | None:
+) -> dict[str, Any]:
     """A `tools/call` refused at its early rate charge, for its org's in-flight slots, or
     for an identity field UTF-8 cannot encode: a tool result at once, with no server-side
     wait (the entry holds a process slot, and sleeping refusals would fill the pool),
     ledgered with the token's identity and no body."""
     emit_token_refusal(_tool_name(req, op), auth, error_code=error.code)
-    if "id" not in req:
-        return None
     return classify_tool_errors(_ok(req["id"], refusal_result(error)))
 
 
@@ -648,10 +648,10 @@ def _startup_recall_call() -> dict[str, Any]:
 _RECALL_TOOLSETS = frozenset({"core", "atomic", "readonly", "all"})
 # What the recall may add to the handshake, its gates included.
 _RECALL_WAIT_S = 1.5  # not a setting: the pack's deadline_ms above is sized under it
-# (org, subject, token, client, default namespace) of the recalls this process answered
+# (org, subject, token, agent, default namespace) of the recalls this process answered
 # lately: a client that opens a session for every tool call pays one pack, not one per
-# call, while another client or a token of another read scope is another key. A refused
-# or failed recall gives its key back. It holds no memory content.
+# call, while the agent of another client or a token of another read scope is another
+# key. A refused or failed recall gives its key back. It holds no memory content.
 # ponytail: per process, so each replica may run one; share it if that ever matters.
 _RECALLED: TtlCache[tuple[str, str, str, str, str], bool] = TtlCache(
     300.0, name="transport.mcp_startup_recalls", maxsize=4096
@@ -696,7 +696,7 @@ async def _with_startup_recall(
             str(caller_org(auth) or ""),
             str(auth.subject),
             str(auth.token_id or ""),
-            str(client_name),
+            _client_name_to_agent(client_name),
             namespace,
         )
         # With no default namespace the pack would be refused for naming none.
@@ -744,8 +744,9 @@ def attach(app: FastAPI) -> None:
         # `clientInfo.name`) with later `tools/call` POSTs. Assigned at initialize
         # when the client sent none (in _dispatch_one) and echoed on every answer this
         # endpoint returns, refusals included, so clients keep sending it — that
-        # round-trip drives the provenance cache.
-        session_id = request.headers.get("mcp-session-id")
+        # round-trip drives the provenance cache. A header outside the id's rule
+        # (`session_id_of`) is no header.
+        session_id = session_id_of(request.headers.get("mcp-session-id"))
         if session_id:
             response.headers["Mcp-Session-Id"] = session_id
 
@@ -816,7 +817,7 @@ def attach(app: FastAPI) -> None:
                 # Session ids are server-assigned at initialize; without
                 # issuing one here clients never send the header back and the
                 # session→agent cache can never be read.
-                client = _initialize_client_name(req)
+                client = client_name_of(req)
                 if not session_id:
                     session_id = new_session_id(client)
                 response.headers["Mcp-Session-Id"] = session_id
@@ -913,7 +914,7 @@ def attach(app: FastAPI) -> None:
             response.headers["Retry-After"] = str(wait)
             msg = f"MCP session end rate limit exceeded (retry in {wait}s)"
             return classified({"error": msg, "code": "RATE_LIMITED", "retry_after_s": wait}, 429)
-        session_id = request.headers.get("mcp-session-id")
+        session_id = session_id_of(request.headers.get("mcp-session-id"))
         closed = await _mcp_runs.close_session(session_id, org, _mcp_runs.subject_of(auth))
         if session_id:
             _MCP_AGENT_BY_SESSION.pop(session_id, None)

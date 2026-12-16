@@ -31,7 +31,7 @@ from server.memory.app.serve_line import current_serve_line, line_scope_label
 from server.memory.app.stack_knowledge import StackKnowledge
 from server.memory.app.upstream import row_flags
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
-from server.memory.domain import fact_scope, memory_stage, served_label
+from server.memory.domain import fact_scope, memory_stage, record_kinds, served_label
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import (
     UseGuidance,
@@ -127,6 +127,9 @@ async def _recall_guidance(
             procedure_status=status,
             event_state="closed" if flag else "not_applicable",
             upstream_state=note[0],
+            pursuit=record_kinds.state_value(
+                str(row.get("memory_type") or ""), row.get("tags") or ()
+            ),
         )
         for row, code, source, status, flag, note in zip(
             rows, code_states, source_states, statuses, flags, notes, strict=True
@@ -254,6 +257,9 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
           )
           AND ({FILE_LISTING_VISIBLE})
           AND status IN ('active', 'conflicted')
+          -- a pin keeps a row in the stack, but a refuted or set-aside one is no current
+          -- context: it stays findable by search
+          AND NOT {record_kinds.NOT_CURRENT_SQL}
           AND {fact_scope.in_line_sql()}
           {scope}
         ORDER BY version DESC
@@ -295,9 +301,9 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
 
 
 async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> str:
-    """Section 3: recent recall (excludes pinned, already returned, and undecided rows,
-    which are standing context in no mode). Returns the most recent recalled excerpt, the
-    knowledge section's fallback query."""
+    """Section 3: recent recall (excludes pinned, already returned, and undecided, refuted
+    or set-aside rows, which are standing context in no mode). Returns the most recent
+    recalled excerpt, the knowledge section's fallback query."""
     pinned_keys = {e.memory_key for e in fill.entries if e.section == "pinned"}
     # Recent recall is query-independent: it replays whatever was recalled
     # lately into every pack. A `medium` row (a contact detail) recalled by an
@@ -340,6 +346,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
           AND (sensitivity != 'medium' OR {{medium_ok:UInt8}} = 1)
           AND pinned = 0
           AND NOT {memory_stage.UNDECIDED_SQL}
+          AND NOT {record_kinds.NOT_CURRENT_SQL}
           AND {fact_scope.in_line_sql()}
           AND {usage_counters.RECALL_COUNT} > 0
           {scope}

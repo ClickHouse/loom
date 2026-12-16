@@ -1921,7 +1921,15 @@ describe("RepositoryCard — sources", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((m) => m.textContent),
-    ).toEqual(["Check", "Edit items", "Sync now", "Push notifications", "Rotate credential", "Retire"]);
+    ).toEqual([
+      "Check",
+      "Edit items",
+      "Sync now",
+      "Push notifications",
+      "Rotate credential",
+      "Privacy and retention…",
+      "Retire",
+    ]);
   });
 });
 
@@ -2139,5 +2147,42 @@ describe("RepositoryCard: a failing tier", () => {
   it("reads a note without text as the kind alone", () => {
     mount([branch({ tier_health: [{ ...notBuilt, error: "" }] })], []);
     expect(screen.getByTestId("repo-tier-failures")).toHaveTextContent("master: no build root built, since 5h ago");
+  });
+
+  const buildFailed = {
+    ...failing,
+    tier: "jvm",
+    kind: "jvm_build",
+    error: "jvm harness: a build failed — nothing written, the window retries",
+    error_line: "app: [ERROR] app/src/main/java/com/acme/App.java:[12,9] cannot find symbol",
+    fix: "The repository's build failed: the error names the root and the line of its build log that says why.",
+    failed_passes: 3,
+    lag_commits: -1,
+  };
+
+  it("names a failed JVM build's root and cause after the kind word", async () => {
+    const { container } = mount([branch({ tier_health: [buildFailed] })], []);
+    const list = screen.getByTestId("repo-tier-failures");
+    expect(list).toHaveTextContent(
+      "master: 3 failed passes (JVM build failed): app: [ERROR] app/src/main/java/com/acme/App.java:[12,9] cannot find symbol, first failed 5h ago",
+    );
+    expect(list).toHaveTextContent("Fix: The repository's build failed");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("reads a failure without an error line as the kind alone", () => {
+    const { error_line: _, ...older } = buildFailed;
+    mount([branch({ tier_health: [older, { ...buildFailed, tier: "go", kind: "module", error_line: "" }] })], []);
+    const list = screen.getByTestId("repo-tier-failures");
+    expect(list).toHaveTextContent("master: 3 failed passes (JVM build failed), first failed 5h ago");
+    expect(list).toHaveTextContent("master: 3 failed passes (module failed to build), first failed 5h ago");
+  });
+
+  it("names a partly built JVM tree with the roots the note gives", () => {
+    const note = { ...notBuilt, kind: "jvm_partly_built", error: "svc (maven: no Java or Scala in its default build)" };
+    mount([branch({ tier_health: [note] })], []);
+    expect(screen.getByTestId("repo-tier-failures")).toHaveTextContent(
+      "master: some sources not built: svc (maven: no Java or Scala in its default build), since 5h ago",
+    );
   });
 });

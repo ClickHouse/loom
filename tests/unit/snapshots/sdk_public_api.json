@@ -396,6 +396,14 @@
               "body",
               "options"
             ],
+            "draft_doc": [
+              "body",
+              "options"
+            ],
+            "draft_targets": [
+              "body",
+              "options"
+            ],
             "edit_context": [
               "body",
               "options"
@@ -1774,6 +1782,10 @@
               "options"
             ],
             "statuses": [
+              "body",
+              "options"
+            ],
+            "suggestions": [
               "body",
               "options"
             ],
@@ -4281,6 +4293,7 @@
           "reminder_inbox",
           "proposal_policy",
           "user_corrections",
+          "link_suggestions",
           "coverage_sweep",
           "document_review"
         ],

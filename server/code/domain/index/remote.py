@@ -210,12 +210,12 @@ def public_provider(remote: str) -> str:
     return _KNOWN_HOSTS.get(_host_key(parts[0]), "") if parts else ""
 
 
-def pr_web_url(repo: str, number: int, *, git_remote: str = "", pr_source: str = "") -> str:
+def pr_web_url(repo: str, number: int, *, git_remote: str, pr_source: str) -> str:
     """The web page of pull request `number`, by where the entry's PR history is read
     (`RepoConfig.pr_source`): Forgejo's `/pulls/N` on the host and port of its
-    `git_remote`, the API's own; otherwise from `repo` as configured, GitHub's `/pull/N`
-    for `owner/name`. '' for history read from git or a `host/owner/name` repository,
-    whose server's link form is not known, and without a repository or number."""
+    `git_remote`, the API's own; GitHub's `/pull/N` for an `owner/name` GitHub entry.
+    '' for any other source, whose server's link form is not known, and without a
+    repository or number."""
     if not number:
         return ""
     if pr_source == "forgejo" and git_remote:
@@ -224,7 +224,7 @@ def pr_web_url(repo: str, number: int, *, git_remote: str = "", pr_source: str =
         except ValueError:
             return ""
         return f"{origin}/{owner}/{name}/pulls/{number}"
-    if pr_source == "git" or not repo or "." in repo.split("/", 1)[0]:
+    if pr_source != "github" or not repo or "." in repo.split("/", 1)[0]:
         return ""
     return f"https://github.com/{repo}/pull/{number}"
 

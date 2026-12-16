@@ -170,6 +170,14 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.memory_user_corrections"),
         ),
     ),
+    (
+        "link_suggestions.delete",
+        (
+            (D, "loom.memory_suggestion_jobs"),
+            (D, "loom.memory_suggestions"),
+            (D, "loom.memory_suggestion_rejections"),
+        ),
+    ),
     ("memory_chunks.tombstone", ((L, "loom.memory_chunks"),)),
     (
         "source_links.tombstone",
@@ -402,6 +410,14 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.memory_evidence"),
             (D, "loom.memory_extraction_queue"),
             (D, "loom.memory_user_corrections"),
+        ),
+    ),
+    (
+        "link_suggestions.delete",
+        (
+            (D, "loom.memory_suggestion_jobs"),
+            (D, "loom.memory_suggestions"),
+            (D, "loom.memory_suggestion_rejections"),
         ),
     ),
     ("memory_chunks.tombstone", ((L, "loom.memory_chunks"), (L, "loom.memory_chunks"))),

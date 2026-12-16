@@ -6,9 +6,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { leasePath, releaseLease, takeLease } from "../lib/cursor-lease.mjs";
+import { leasePath, readLease, releaseLease, takeLease } from "../lib/cursor-lease.mjs";
+import { durablePath } from "../lib/durable-state.mjs";
 import { reportFor, runFlushJob } from "../lib/flush-job.mjs";
-import { noticesPath, readNotices, reportExitMs } from "../lib/save-report.mjs";
+import { REPORT_REQUEST_MS, noticesPath, readNotices, reportExitMs } from "../lib/save-report.mjs";
 import { offView } from "../lib/session-switches.mjs";
 import { readCursor, writeCursor } from "../lib/tmp-state.mjs";
 
@@ -259,9 +260,30 @@ test("a hand-off waits leaseWaitMs for a held lease and answers busy past it", a
   assert.equal(r.status, "sent");
   const lease = JSON.parse(fs.readFileSync(memoryLease(s.sid), "utf8"));
   assert.equal(f.jobs[0].lease.id, lease.id);
-  // The wait does not shorten the lease: it lasts the post's bound plus slack from its take.
+  // The wait does not shorten the lease: from its take, it lasts a save's order
+  // check (a report request), the post's bound and slack.
   assert.ok(lease.at >= releasedAt, "taken after the release");
-  assert.equal(lease.until, lease.at + 1000 + 10_000);
+  assert.equal(lease.until, lease.at + REPORT_REQUEST_MS + 1000 + 10_000);
+});
+
+test("a save yields to no timer while it holds the lease, so none sees it held without a flusher", async () => {
+  const s = session();
+  say(s, 2);
+  const holder = takeLease("memory", s.sid, { trigger: "Stop", holdMs: 25_000 });
+  setTimeout(() => releaseLease(holder.path, holder.lease.id), 150);
+  // The spawn fails, so the save releases the lease: a timer that sees it saw it held across a wait.
+  let seen = false;
+  const watch = setInterval(() => {
+    seen ||= readLease(memoryLease(s.sid))?.trigger === "save";
+  }, 1);
+  const view = offView(s.payload);
+  let r;
+  try {
+    r = await memoryHandOff("save", s.payload, { view, dispatch: flusher(false).dispatch, leaseWaitMs: 2000 });
+  } finally {
+    clearInterval(watch);
+  }
+  assert.deepEqual([r.status, seen, fs.existsSync(memoryLease(s.sid))], ["failed", false, false]);
 });
 
 test("the lease lasts the request bound plus slack", async () => {
@@ -495,6 +517,80 @@ test("a brief window whose post timed out is not sent again", async () => {
   assert.equal(events.includes("First:"), false);
   assert.ok(events.includes("Second:"));
   assert.equal(f.jobs[1].posts[0].body.trigger, "precompact");
+});
+
+test("briefHandOff with rollback false sends no rollbackTo and keeps the cursor on a spawn failure", async () => {
+  const s = session();
+  ask(s, "Rename the parser's header field.");
+  const view = offView(s.payload);
+  const size = fs.statSync(s.transcript).size;
+  const failed = flusher(false);
+  const r = await briefHandOff("save", s.payload, { view, dispatch: failed.dispatch, rollback: false });
+  assert.equal(r.status, "failed");
+  assert.equal("rollbackTo" in failed.jobs[0], false);
+  assert.equal(readCursor(briefCursorPath(s.sid)), size, "the turns before a switch stay passed");
+  assert.equal(fs.existsSync(leasePath("brief", s.sid)), false);
+  // A refused post moves no cursor back either.
+  const t = session();
+  ask(t, "Rename the parser's header field.");
+  const f = flusher();
+  await briefHandOff("save", t.payload, { view: offView(t.payload), dispatch: f.dispatch, rollback: false });
+  await deliver(f.jobs[0], { status: 403, body: { detail: { code: "FORBIDDEN", message: "no" } } });
+  assert.equal(readCursor(briefCursorPath(t.sid)), fs.statSync(t.transcript).size);
+});
+
+test("briefHandOff with rollback false moves the cursor past a window below the bar or with no events, and holds it on an unrecorded line", async () => {
+  // Below a first save's bar: one ask and no edit.
+  const s = session();
+  ask(s, "Rename the parser's header field.");
+  const f = flusher();
+  const below = await briefHandOff("PreCompact", s.payload, {
+    view: offView(s.payload),
+    dispatch: f.dispatch,
+    rollback: false,
+  });
+  assert.equal(below.status, "nothing");
+  assert.equal(readCursor(briefCursorPath(s.sid)), fs.statSync(s.transcript).size);
+  // The default keeps the cursor before it, so the window grows.
+  const d = session();
+  ask(d, "Rename the parser's header field.");
+  await briefHandOff("PreCompact", d.payload, { view: offView(d.payload), dispatch: f.dispatch });
+  assert.equal(fs.existsSync(briefCursorPath(d.sid)), false);
+  // No events: a window of switch lines alone.
+  const e = session();
+  fs.appendFileSync(
+    e.transcript,
+    `${JSON.stringify({ type: "user", timestamp: new Date().toISOString(), message: { role: "user", content: "loom: help" } })}\n`,
+  );
+  await briefHandOff("save", e.payload, { view: offView(e.payload), dispatch: f.dispatch, rollback: false });
+  assert.equal(readCursor(briefCursorPath(e.sid)), fs.statSync(e.transcript).size);
+  // An off-record line that cannot be kept holds the cursor, whatever rollback says.
+  const u = session();
+  const view = offView(u.payload);
+  fs.appendFileSync(
+    u.transcript,
+    `${JSON.stringify({ type: "user", timestamp: new Date().toISOString(), message: { role: "user", content: "loom: off-record\nOFF-SECRET" } })}\n`,
+  );
+  ask(u, "Rename the parser's header field.");
+  fs.mkdirSync(durablePath("sessions", u.sid), { recursive: true });
+  const held = await briefHandOff("save", u.payload, { view, dispatch: f.dispatch, rollback: false });
+  assert.equal(held.status, "nothing");
+  assert.equal(fs.existsSync(briefCursorPath(u.sid)), false);
+  assert.deepEqual(f.jobs, []);
+});
+
+test("a refused Stop brief post still rolls back", async () => {
+  const s = session();
+  // Over a first save's bar: an ask and a dozen events.
+  for (let i = 0; i < 6; i++) ask(s, `Step ${i}: rename the parser's header field.`);
+  const f = flusher();
+  assert.equal(
+    (await briefHandOff("Stop", s.payload, { view: offView(s.payload), dispatch: f.dispatch })).status,
+    "sent",
+  );
+  assert.equal(f.jobs[0].rollbackTo, 0);
+  await deliver(f.jobs[0], { status: 403, body: { detail: { code: "FORBIDDEN", message: "no" } } });
+  assert.equal(readCursor(briefCursorPath(s.sid)), 0);
 });
 
 test("a hand-off that throws before its flusher starts releases the lease and keeps the cursor", async () => {

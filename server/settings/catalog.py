@@ -563,10 +563,15 @@ class AuthSettings(BaseModel):
     grant_cache_ttl_seconds: float = 10.0
     # Seconds between each process's reads of the per-org grant watermark
     # (loom.acl_versions): a revoke on one replica is enforced on every other
-    # within about this long.
+    # within about this long. Under Postgres a change is heard at once on each
+    # web process's listen session, which sends a ping after this long without
+    # a notice, and a process with no verified session reads loom.cache_generations
+    # this often instead.
     acl_watermark_poll_seconds: float = Field(default=1.0, ge=0.1)
     # Oldest grant watermark a process still trusts, seconds. Past it (polls keep
-    # failing) cached grants are not served and every request reads its own.
+    # failing; under Postgres, nothing heard on the listen session or read by its
+    # poll) cached grants are not served and every request reads its own. Also
+    # the longest pause before a lost listen session is opened again.
     acl_watermark_max_stale_seconds: float = Field(default=10.0, gt=0)
 
     # Sign-ins, sign-ups and workload-token exchanges one process counts at once
@@ -1729,6 +1734,9 @@ class CodeSettings(BaseModel):
     code_pr_history_enabled: bool = False
     # Seconds between PR-history sync passes.
     code_pr_history_interval_seconds: int = 900
+    # Characters of a merged PR's title and description, stripped of the Loom block,
+    # HTML comments, checkbox lines and CI blocks, below which read-back calls no model.
+    code_pr_decisions_min_chars: int = Field(default=280, ge=0)
 
     # --- the set-wide backport report ----------------------------------------
     # Nightly pass: runs `code.backport_gap(exact, history)` for every trunk PR of the
@@ -2671,6 +2679,12 @@ class ExtractionSettings(BaseModel):
     observe_extract_max_pass_seconds: float = Field(default=900.0, gt=0)
     # Most transition events written per distilled session.
     observe_extract_max_events_per_session: Annotated[int, LIVE] = 12
+    # Seconds a failed or empty ready session waits before a pass retakes it, doubled per
+    # further failure up to the cap; the default outlasts a pass and its interval. Above 0.
+    observe_extract_backoff_base_seconds: Annotated[int, LIVE] = Field(default=1800, gt=0)
+    # Longest wait, in seconds, of a ready session whose distillation keeps failing.
+    # Above 0.
+    observe_extract_backoff_cap_seconds: Annotated[int, LIVE] = Field(default=6 * 3600, gt=0)
     # Tool names (case-insensitive globs, comma-separated) whose
     # observations are stored content-less and already distilled: loom's own MCP tools
     # (observing one copies a memory outside the key the user can delete) and the
@@ -4014,7 +4028,8 @@ class MemorySettings(BaseModel):
     memory_set_chunk_max_chunks: int = 48
     # ---- decision extraction (loom decisions extract) ----
     # Decisions already recorded from a document that a re-run lists and judges against the
-    # text; one past this many is never flagged or retired. 0 = none.
+    # text (one past this many is never flagged or retired), and the decisions a person
+    # deleted that it lists. 0 = none.
     memory_decision_extract_known_max: Annotated[int, LIVE] = Field(default=30, ge=0)
     # Characters one extraction read takes: a shorter document is read whole, a longer one in
     # windows of whole sections. Sized so a dense window's reply fits the decision_extract cap.
@@ -4460,7 +4475,8 @@ class MemorySearchSettings(BaseModel):
     # Places a memory or knowledge search hit moves down within the served results when
     # its linked code (or a knowledge hit's section's described code) changed, was not
     # found again or is gone, and a memory hit when a memory it rests on changed after it
-    # was written or last confirmed (0 moves nothing).
+    # was written or last confirmed, or when it is a refuted hypothesis or a row set aside
+    # (0 moves nothing).
     memory_search_code_changed_places: Annotated[int, LIVE] = Field(default=3, ge=0)
     # Key-embedding axis on the fact leg: "on" scores least(value_dist,
     # key_dist) and reads both vector columns (measured 399 vs 203 MB/query on
@@ -4998,6 +5014,10 @@ class ModelSettings(BaseModel):
     code_bisect_llm_rerank_model: str = "gpt-6-luna"
     # File and module summary cards.
     code_summary_model: str = ""
+    # code.draft_doc's Purpose paragraph, when no docstring or README states it. "" = the
+    # deployment's llm_model; with the fake provider or a provider without its key, no
+    # model writes a purpose and the document says it is not stated in the code.
+    code_draft_doc_model: str = ""
 
     # --- tracker ----------------------------------------------------------------
     # tracker.duplicate_check's rerank call.
@@ -6728,27 +6748,37 @@ class StorageSettings(BaseModel):
     # Seconds each process keeps its own backlog reading for
     # `GET /v1/health?include=postgres`.
     pg_backlog_health_cache_seconds: float = Field(default=10.0, ge=0, allow_inf_nan=False)
-    # Seconds the writing request holds its revisions' delivery; past it, a publication
-    # lane or a waiting admission in the namespace publishes them instead.
+    # Seconds a request that sends rows to ClickHouse itself holds their delivery, past
+    # which it sends nothing more; a memory write also waits this long for the publication
+    # lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it
+    # answers PUBLICATION_PENDING.
     pg_request_lease_seconds: int = Field(default=5, ge=1)
-    # Average ms between a process's publication flushes (one insert per table each),
-    # capped at half `LOOM_PG_PROJECTION_WAIT_MS`; bursts up to a second's worth; 0: none.
-    # Also the ms between the starts of a publication lane's passes, at least 50.
-    pg_publish_interval_ms: Annotated[int, LIVE] = Field(default=250, ge=0, le=2000)
-    # Publication lanes a cell runs, which publish the revisions a request did not; a
+    # Ms between the starts of a publication lane's passes, at least 50: how long a
+    # commit can wait for its first send.
+    pg_publish_interval_ms: Annotated[int, LIVE] = Field(default=100, ge=0, le=2000)
+    # Publication lanes a cell runs, which publish every committed memory revision; a
     # process holds at most this many divided by the live processes, rounded up.
     pg_publish_lanes: int = Field(default=2, ge=1)
     # On a replicated ClickHouse, ms a publication lane waits for every replica to show
     # its send before it clears the deliveries with unconfirmed markers, which a read in
     # their namespace waits on (self-managed replicas) or reads sequentially past (shared).
+    # A memory write's answer waits for the confirm too.
     pg_publish_confirm_budget_ms: Annotated[int, LIVE] = Field(default=1000, ge=0)
-    # Seconds the delivery workers hold a memory revision's or a knowledge document's
-    # delivery before another may take it; also how long the conflict resolver sets aside
-    # a row whose flagged peer is not yet in ClickHouse.
+    # Seconds a publication lane holds the memory revisions' deliveries it claimed, for
+    # each send, before another may take them.
+    pg_publish_lease_seconds: int = Field(default=5, ge=5)
+    # Seconds the knowledge delivery worker holds a knowledge document's delivery before
+    # another may take it; also the lease of each publish job the delivery worker's publish
+    # loop claims, and half of it bounds that loop's pass; also how long the conflict
+    # resolver sets aside a row whose flagged peer is not yet in ClickHouse.
     pg_delivery_lease_seconds: int = Field(default=30, ge=5)
-    # Background delivery of committed memory revisions and knowledge documents a request
-    # did not publish (the publication lanes, the pg_delivery and knowledge_pg_delivery
-    # workers). The retention sweep workers run whatever it says.
+    # Publication of committed memory revisions (the publication lanes, which every
+    # serving process runs) and knowledge documents a request did not publish (the
+    # pg_delivery and knowledge_pg_delivery workers). Off, a memory write's publication
+    # stays pending: memory.set and the other writes answer PUBLICATION_PENDING at their
+    # commit, a copy of a head (a pin, a restore) answers done, and the rows reach
+    # ClickHouse only when an admission or a search waiting on their namespace sends them.
+    # The retention sweep workers run whatever it says.
     pg_delivery_enabled: bool = True
     # Seconds between delivery and retention sweep passes while there is work.
     pg_delivery_interval_seconds: int = 2
@@ -6832,14 +6862,16 @@ class StorageSettings(BaseModel):
 
     @model_validator(mode="after")
     def _check_pg_lease_margin(self) -> StorageSettings:
-        """A margin as long as a lease ends every lease before its first send: each write
-        would answer PUBLICATION_PENDING and leave all publication to the worker."""
+        """A margin as long as a lease ends every lease before its first send: no send
+        would start, and each write would answer PUBLICATION_PENDING."""
         if self.storage_authority == "postgres" and self.pg_lease_margin_seconds >= min(
-            self.pg_request_lease_seconds, self.pg_delivery_lease_seconds
+            self.pg_request_lease_seconds,
+            self.pg_publish_lease_seconds,
+            self.pg_delivery_lease_seconds,
         ):
             raise ValueError(
-                "LOOM_PG_LEASE_MARGIN_SECONDS must be smaller than LOOM_PG_REQUEST_LEASE_SECONDS "
-                "and LOOM_PG_DELIVERY_LEASE_SECONDS"
+                "LOOM_PG_LEASE_MARGIN_SECONDS must be smaller than LOOM_PG_REQUEST_LEASE_SECONDS, "
+                "LOOM_PG_PUBLISH_LEASE_SECONDS and LOOM_PG_DELIVERY_LEASE_SECONDS"
             )
         return self
 
@@ -7402,6 +7434,16 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # and each statement's p99 at most 82 ms, reading at most 96,256 rows. A change
     # diagram is the "change" shape below.
     "code.diagram": 2500,
+    # One document: the facts gathered at a stable head, up to about 200 citations
+    # verified in groups of 50 paths, the decisions (two statements side by side, then
+    # the Postgres heads and one record read), two draft-state reads and the write. Not
+    # measured; estimated at about 3 s p95 at 500 files. A purpose model's wait is not
+    # Loom time. A tree call is the "tree" shape.
+    "code.draft_doc": 60000,
+    # Explore's draft buttons: one key-range count over the file's module (the whole
+    # repository's files for a root file), a cached role read and, for a maintainer, two
+    # draft-state reads of at most two addresses. Not measured.
+    "code.draft_targets": 1000,
     # <=200 locations -> <=10 batched symbol-table reads
     "code.enclosing": 800,
     "code.examples": 500,
@@ -8048,6 +8090,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # each identity-scoped point-lookups.
     "memory.stack": 200,
     "memory.statuses": 80,
+    # One FINAL read of at most 500 pending suggestions, their count beside the two reads
+    # of their ends by id, then the kind suggestions an evidence link needs.
+    "memory.suggestions": 300,
     "memory.sweep_expired": 2000,
     "memory.timeline": 120,
     "memory.touch": 40,
@@ -8398,6 +8443,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # parse `code_pr_overlay_parse_window_s` bounds at 10 s); the same miss on a warm
     # overlay under 1 s; a hit under 0.6 s.
     "code.diagram": {"change": 12000},
+    # "tree": a tree call, up to `max_documents` documents one after another, none started
+    # past 90 s (`draft_doc.START_CUTOFF_S`), then the index page. Not measured.
+    "code.draft_doc": {"tree": 120000},
     # "named_batch": up to eight `names` read side by side, names that reach the same
     # definition the same way reading it once; four runs of 40 batches of a merged pull
     # request's changed `path:line` lines, with `include_lessons=false`, measured p50
@@ -8603,6 +8651,8 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # most 50 stored tokens under the caller's token: the listing's 400 ms and the
     # check's 300 ms.
     "memory.proposals": {"citations": 700},
+    # "count_only": the count of the pending suggestions alone, with no end read.
+    "memory.suggestions": {"count_only": 100},
     "memory.restore": {"undo": 130, "webhook": 130},
     "memory.update": {"webhook": 220},
     "memory.update_by_id": {"webhook": 180},

@@ -47,7 +47,7 @@ class CodeReposInput(_CodeIdentity):
     # The output fields the caller reads (a whitelist resolved against the row model; an
     # unknown name is a 422); unset, every field. `namespace`, `tier_health`, `groups`,
     # `default_branch` and `documents` are always returned. Every list operation is projectable.
-    fields: list[str] | None = None
+    fields: list[str] | None = Field(default=None, fail_fast=True)
 
     @field_validator("repos")
     @classmethod
@@ -250,10 +250,10 @@ class CodeRepoAddInput(BaseModel):
     )
     # Path prefixes to index (`src/`, `lib/`); blank entries are dropped, [] indexes the
     # whole tree.
-    path_prefixes: list[str] = Field(default_factory=list)
+    path_prefixes: list[str] = Field(default_factory=list, fail_fast=True)
     # Globs never indexed for this repository (`vendor/`, `*.generated.go`); [] keeps the
     # deployment's default exclude list.
-    exclude: list[str] = Field(default_factory=list)
+    exclude: list[str] = Field(default_factory=list, fail_fast=True)
     # Refuse generated content (Go's `// Code generated … DO NOT EDIT.` header, the
     # `@generated` marker, the repository's `.gitattributes` linguist rules) — on unless
     # the maintainer says otherwise

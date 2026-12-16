@@ -1171,3 +1171,220 @@ async def test_a_failed_git_step_keeps_its_output_for_the_record(tmp_path: Path)
     with pytest.raises(Exception) as ei:
         await compiler_tier.git(tmp_path, "rev-parse", "HEAD")
     assert "rev-parse" in recorder.error_text(ei.value)
+
+
+# --- the JVM tier's failure kinds -----------------------------------------------------
+
+_JVM_CLOSING = "jvm harness: a build failed — nothing written, the window retries"
+_EXIT_LINES = (
+    ">> jvm build failed: ./ (exit 152: a process used its CPU time limit, "
+    "LOOM_CODE_SANDBOX_CPU_SECONDS)",
+    ">> jvm build failed: ./ (exit 137: killed, often out of memory; "
+    "LOOM_CODE_SCIP_JVM_HEAP_MB, LOOM_CODE_SANDBOX_MEMORY_MB)",
+)
+
+
+# what a build prints before its failure, with the tree's path as the tools print it
+_JVM_PROGRESS = "".join(f"[INFO] Compiling /work/tree/src/main/java/F{n}.java\n" for n in range(40))
+
+
+def _jvm_output(*failed: tuple[str, str]) -> str:
+    """The JVM harness's output as `print_failures` prints it: for each failed root, the
+    last 40 lines of its log, then its fixed line; the closing line after the last."""
+    parts = []
+    for log, line in failed:
+        parts += [*(_JVM_PROGRESS + log).splitlines()[-40:], line]
+    return "\n".join([*parts, _JVM_CLOSING]) + "\n"
+
+
+def _jvm_record(out: str) -> tier_health.TierHealth:
+    """The record the worker writes for the harness exit that printed `out`."""
+    from server.code.app.index import tier_health as health_app
+
+    err = compiler_tier.harness_failure(1, out, Unmasked(out.encode()))
+    return tier_health.failed(None, "jvm", health_app.error_text(err), T0, kind=err.kind)
+
+
+def _jvm_cases() -> list[tuple[str, str]]:
+    """Each log of test_jvm_roots.py with the fixed line `failure` prints for it, and the
+    sandbox limits' lines over a Maven log."""
+    from tests.unit.test_jvm_roots import FAILED_LOGS, MAVEN_COMPILE
+
+    return [*FAILED_LOGS.values(), *((MAVEN_COMPILE, line) for line in _EXIT_LINES)]
+
+
+def _without_marker(line: str) -> str:
+    return line.split(": ", 1)[1]
+
+
+def test_jvm_error_line_from_the_kept_record() -> None:
+    """The record keeps 600 characters, which hold the last fixed line: the error line is
+    that line after its marker, the root, the why and the cause the harness read."""
+    for log, line in _jvm_cases():
+        rec = _jvm_record(_jvm_output((log, line)))
+        assert rec.kind == ("jvm_dependency" if "dependencies unavailable" in line else "jvm_build")
+        assert len(rec.error) == tier_health.ERROR_CHARS
+        assert line in rec.error
+        expected = _without_marker(line)
+        if len(expected) > tier_health.ERROR_LINE_CHARS:
+            expected = "…" + expected[-(tier_health.ERROR_LINE_CHARS - 1) :]
+        assert tier_health.error_line(rec.kind, rec.error) == expected
+        assert "/work/tree" not in tier_health.error_line(rec.kind, rec.error)
+
+
+def test_jvm_fix_agrees_between_the_record_and_the_banner() -> None:
+    """The stored fix reads the whole output, the problems banner the kept record: both
+    hold the same last fixed line, so the fixes are one."""
+    for log, line in _jvm_cases():
+        rec = _jvm_record(_jvm_output((log, line)))
+        assert tier_health.fix_for(rec.kind, rec.error, name_where=False) == rec.fix
+
+
+def test_jvm_kind_with_two_roots() -> None:
+    from tests.unit.test_jvm_roots import MAVEN_COMPILE, MAVEN_DEPENDENCY
+
+    build = (MAVEN_COMPILE, ">> jvm build failed: a: [ERROR] a/App.java:[1,1] cannot find symbol")
+    dependency = (
+        MAVEN_DEPENDENCY,
+        ">> jvm dependencies unavailable: b: [ERROR] Could not transfer",
+    )
+    rec = _jvm_record(_jvm_output(build, dependency))
+    assert rec.kind == "jvm_dependency"
+    assert tier_health.error_line(rec.kind, rec.error) == "b: [ERROR] Could not transfer"
+    assert rec.fix == tier_health.fix_for("jvm_dependency", "")
+    assert rec.fix.startswith("The build could not download a dependency or plugin")
+
+
+def test_jvm_kind_is_the_last_fixed_lines() -> None:
+    """A failed root's log tail comes before its fixed line and can hold a line that reads
+    as a fixed line: the last fixed line gives the kind, as it gives the error line."""
+    from tests.unit.test_jvm_roots import MAVEN_COMPILE, MAVEN_COMPILE_LINE
+
+    forged = f"{MAVEN_COMPILE}>> jvm dependencies unavailable: x\n"
+    rec = _jvm_record(_jvm_output((forged, MAVEN_COMPILE_LINE)))
+    assert rec.kind == "jvm_build"
+    assert tier_health.error_line(rec.kind, rec.error) == _without_marker(MAVEN_COMPILE_LINE)
+    assert rec.fix.startswith("The repository's build failed")
+    out = f">> jvm build failed: x\n>> jvm dependencies unavailable: ./: y\n{_JVM_CLOSING}\n"
+    assert tier_health.classify(out) == "jvm_dependency"
+
+
+def test_jvm_kinds_win_over_later_kinds() -> None:
+    """A build's log tail comes before the fixed lines and can read as any later kind;
+    a full disk stays the disk."""
+    refused = "Connection refused\n>> jvm dependencies unavailable: ./: Could not GET 'x'\n"
+    assert tier_health.classify(refused) == "jvm_dependency"
+    built = "fatal: could not read Username for 'https://h'\n>> jvm build failed: ./: x\n"
+    assert tier_health.classify(built) == "jvm_build"
+    for marker in (">> jvm build failed: ./", ">> jvm dependencies unavailable: ./"):
+        assert tier_health.classify(f"No space left on device\n{marker}: x\n") == "disk"
+
+
+@pytest.mark.parametrize(
+    ("why", "names"),
+    [
+        ("exit 152: a process used its CPU time limit", ["LOOM_CODE_SANDBOX_CPU_SECONDS"]),
+        (
+            "exit 137: killed, often out of memory",
+            ["LOOM_CODE_SCIP_JVM_HEAP_MB", ".mvn/jvm.config", "lowers it there"],
+        ),
+        ("a JVM ran out of heap", ["LOOM_CODE_SCIP_JVM_HEAP_MB", ".mvn/jvm.config", "raises"]),
+        ("a JVM could not reserve its memory", ["LOOM_CODE_SANDBOX_MEMORY_MB"]),
+        ("a JVM the build started was killed", ["the javac Maven forks"]),
+        ("a thread could not start", ["LOOM_CODE_SANDBOX_MAX_PIDS"]),
+        ("the build asks for a JDK the tier does not have", ["LOOM_CODE_SCIP_JVM_BIN_DIR"]),
+        (
+            "semanticdb-scalac has no release for this Scala version",
+            ["the plugin's version in the pom"],
+        ),
+        (
+            "com.acme:core is built in this repository, not by this root's default build",
+            ["the root's default build"],
+        ),
+    ],
+)
+def test_jvm_fix_by_why(why: str, names: list[str]) -> None:
+    """Each why the harness writes has its own fix, naming the side that acts and what
+    it changes; the why counts right after the root, not in the cause after it."""
+    cause = "[ERROR] (a JVM ran out of heap) in a test name"
+    fix = tier_health.fix_for(
+        "jvm_build", f"log\n>> jvm build failed: app ({why}): {cause}\n{_JVM_CLOSING}"
+    )
+    for name in names:
+        assert name in fix
+    assert fix.endswith("retries every pass.")
+    without_why = tier_health.fix_for("jvm_build", f">> jvm build failed: app: {cause}\n")
+    assert without_why.startswith("The repository's build failed")
+    assert fix != without_why
+
+
+def test_jvm_fix_without_a_why_is_the_builds() -> None:
+    """A why counts only at the line's first ` (`, before any `: `: a why's words in the
+    cause, or after a directory that holds ` (`, leave the build's fix."""
+    for line in (
+        ">> jvm build failed: app: [ERROR] cannot find symbol",
+        ">> jvm build failed: app (scip-java wrote no index)",
+        ">> jvm build failed: app: [ERROR] (a JVM ran out of heap) x",
+        ">> jvm build failed: app: [ERROR] x (a JVM ran out of heap)",
+        ">> jvm build failed: mods (old): [ERROR] (a JVM ran out of heap) x",
+    ):
+        fix = tier_health.fix_for("jvm_build", line)
+        assert fix.startswith("The repository's build failed: the error names the root")
+
+
+def test_jvm_fix_whys_are_the_harness_words() -> None:
+    """The fixes read the whys in the words `jvm_roots.py failure` writes them."""
+    from tests.unit.test_jvm_roots import jvm_roots
+
+    whys = [why for why, _ in jvm_roots._WORDS]
+    whys += list(jvm_roots.EXIT_WHYS.values()) + [f"g:a {jvm_roots.SIBLING_WHY}"]
+    generic = tier_health.fix_for("jvm_build", ">> jvm build failed: a: x")
+    fixes = {tier_health.fix_for("jvm_build", f">> jvm build failed: a ({why}): x") for why in whys}
+    assert generic not in fixes
+    assert len(fixes) == len(whys)
+
+
+def test_jvm_kinds_owners_and_reasons() -> None:
+    assert tier_health.REASONS["jvm_build"] == "JVM build failed"
+    assert tier_health.REASONS["jvm_dependency"] == "JVM dependency unavailable"
+    assert tier_health.REASONS["jvm_partly_built"] == "some sources not built"
+    assert tier_health.OWNER_BY_KIND["jvm_build"] == "tenant"
+    assert tier_health.OWNER_BY_KIND["jvm_partly_built"] == "tenant"
+    assert tier_health.OWNER_BY_KIND["jvm_dependency"] == "shared"
+
+
+def test_jvm_fixed_line_stays_in_the_classified_tail() -> None:
+    """A reactor of sixty modules keeps the fixed line in the tail the worker classifies."""
+    blocks = "".join(
+        f"[INFO] Building mod-{n} 1.0 [{n}/60]\n"
+        f"[INFO] --- maven-compiler-plugin:3.11.0:compile (default-compile) @ mod-{n} ---\n"
+        "[INFO] Compiling 12 source files with javac [debug target 17] to target/classes\n"
+        for n in range(1, 61)
+    )
+    error = (
+        "[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.11.0"
+        ":compile (default-compile) on project mod-60: Compilation failure"
+    )
+    out = f"{blocks}{error}\n>> jvm build failed: ./: {error}\n{_JVM_CLOSING}\n"
+    assert tier_health.classify(out[-compiler_tier.HARNESS_TAIL_CHARS :]) == "jvm_build"
+
+
+def test_partly_built_note() -> None:
+    error = "g (gradle: not built by this Loom version)"
+    note = tier_health.unavailable(None, "jvm", error, T0, kind="jvm_partly_built")
+    assert (note.state, note.kind, note.error) == ("unavailable", "jvm_partly_built", error)
+    assert not note.failing and note.failed_passes == 0
+    assert tier_health.owner(note.kind) == "tenant"
+    assert tier_health.reason(note.kind) == "some sources not built"
+    assert note.fix.startswith("Part of this repository was not built")
+    assert "Gradle and sbt roots are not built by this Loom version" in note.fix
+    assert note.fix.endswith("The note clears at the first pass that leaves no source out.")
+    later = T0 + timedelta(hours=1)
+    after = tier_health.unavailable(
+        tier_health.unavailable(None, "jvm", "./ (x)", T0, kind="jvm_not_built"),
+        "jvm",
+        error,
+        later,
+        kind="jvm_partly_built",
+    )
+    assert after.failing_since == later.isoformat(timespec="seconds")

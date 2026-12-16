@@ -14,17 +14,18 @@
   loom docs enable --repo widgets
   loom docs recheck-hidden --namespace team --apply
   loom docs check --changed
+  loom docs from-code services/upload --repo widgets
   loom docs drafts
   loom docs publish --row 1
   loom docs deleted docs/
 
 Every command acts in `--namespace` (default: the first namespace of your token, as
-`loom call` reads it). `--repo` names a repository by its code namespace, owner/name,
-host/owner/name, remote URL or id. A document is its source_uri, its
-`knowledge:<namespace>/<source_uri>` address, or with `--repo` its path in the
-repository; with neither `--namespace` nor `--repo`, a file of the current checkout is
-that repository's document when the checkout's origin is a repository this server
-indexes.
+`loom call` reads it; for `from-code`, the repository's trunk). `--repo` names a
+repository by its code namespace, owner/name, host/owner/name, remote URL or id. A
+document is its source_uri, its `knowledge:<namespace>/<source_uri>` address, or with
+`--repo` its path in the repository; with neither `--namespace` nor `--repo`, a file of
+the current checkout is that repository's document when the checkout's origin is a
+repository this server indexes.
 
 What the server did not apply or could not read is printed on standard error after the
 output; with `--json`, only when standard output does not hold the answer, which carries
@@ -464,6 +465,73 @@ CLI_TEXT: Mapping[str, str] = {
     ),
     "cli.deleted.let_in": "  let back in: {command}",
     "cli.deleted.more": "more: {command}",
+    # `loom docs from-code`: a drafted document, who publishes it and the review commands;
+    # a tree's rows, why it stopped and the command that goes on; what was left out.
+    "cli.from_code.one": (
+        "{uri} in {namespace}  draft {id}  {facts} facts, {checked} citations checked, "
+        "{dropped} dropped, {purpose}"
+    ),
+    "cli.from_code.held": (
+        "Held as a draft; nobody's search returns it until {publisher} publishes it."
+    ),
+    "cli.from_code.review": "Review:  loom docs diff {id} --uri knowledge:{namespace}/{uri}",
+    "cli.from_code.publish": "Publish: loom docs publish {id} --uri knowledge:{namespace}/{uri}",
+    "cli.from_code.row": "{head} {detail}",
+    "cli.from_code.label.draft": "drafted",
+    "cli.from_code.label.unchanged": "unchanged",
+    "cli.from_code.label.skipped": "skipped",
+    "cli.from_code.label.edited_since_draft": "not drafted",
+    "cli.from_code.detail.draft": "{facts} facts, {purpose}",
+    "cli.from_code.detail.cost": ", model ${cost}",
+    "cli.from_code.detail.index": "the index of the modules",
+    "cli.from_code.detail.skipped": (
+        'rejected by {by} on {date}: "{note}"; to draft it anyway: {command}'
+    ),
+    "cli.from_code.detail.edited": (
+        "edited after it was drafted; update the marked sections by hand, or replace the "
+        "edits: {command}"
+    ),
+    "cli.from_code.stopped.author_drafts_max": (
+        "stopped: {n} drafts by you wait for review in {namespace}, the most one author may have."
+    ),
+    "cli.from_code.stopped.namespace_drafts_max": (
+        "stopped: {n} drafts wait for review in {namespace}, the most one namespace may hold."
+    ),
+    "cli.from_code.stopped_then": (
+        "Publish or reject some (loom docs drafts --namespace {namespace}), then run: {command}"
+    ),
+    "cli.from_code.left": "{n} modules left: {command}",
+    "cli.from_code.index_left": "the index page is left: {command}",
+    "cli.from_code.degraded.purpose_model_skipped": (
+        "purpose: no model wrote it this time (the namespace's daily cost cap is reached, or "
+        "the model call failed); the next run asks again."
+    ),
+    "cli.from_code.degraded.files_truncated": (
+        "files: only the first 5,000 files under the path were read."
+    ),
+    "cli.from_code.degraded.called_by_unread": (
+        "Called by: the code index did not answer; redraft to fill it."
+    ),
+    "cli.from_code.degraded.calls_into_unread": (
+        "Calls into: the code index did not answer; redraft to fill it."
+    ),
+    "cli.from_code.degraded.tests_unread": (
+        "Tests: the code index did not answer; redraft to fill it."
+    ),
+    "cli.from_code.degraded.decisions_truncated": (
+        "Decisions: more decided decisions touch these files than one draft reads; the newest "
+        "200 were read."
+    ),
+    "cli.from_code.degraded.protected_skipped": (
+        "protected: a person protected some of these documents against agents' writes; "
+        "they were passed over."
+    ),
+    "cli.from_code.degraded.paths_refused_skipped": (
+        "paths: some modules' paths cannot be written as a document's paths entry; they were "
+        "passed over."
+    ),
+    "cli.from_code.degraded.other": "{code}: left out this time.",
+    "cli.from_code.not_served": "this server does not draft documents from code yet; update it",
 }
 # The address form that names a document's namespace: namespace names never hold '/'.
 KNOWLEDGE_ADDRESS = "knowledge:"
@@ -496,6 +564,7 @@ def add_parser(sub: Any) -> None:
         cli_docs_covering,
         cli_docs_deleted,
         cli_docs_files,
+        cli_docs_from_code,
         cli_docs_hidden,
         cli_docs_marks,
         cli_docs_review,
@@ -509,19 +578,7 @@ def add_parser(sub: Any) -> None:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument(
-        "--namespace", help="the namespace to act in (default: your token's first namespace)"
-    )
-    common.add_argument("--org", help="its org (default: the token's)")
-    common.add_argument(
-        "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
-    )
-    common.add_argument(
-        "--profile", help="credentials profile (default: LOOM_PROFILE or 'default')"
-    )
-    common.add_argument("--json", action="store_true", help="print the operation's answer")
+    common = common_options("the namespace to act in (default: your token's first namespace)")
     actions = p.add_subparsers(dest="action", required=True)
     cli_docs_files.add_ls_parser(actions, common)
     cli_docs_files.add_cat_parser(actions, common)
@@ -531,10 +588,29 @@ def add_parser(sub: Any) -> None:
     cli_docs_marks.add_confirm_parser(actions, common)
     cli_docs_covering.add_covering_parser(actions, common)
     cli_docs_check.add_check_parser(actions, common)
+    cli_docs_from_code.add_parser(
+        actions, common_options("write into this namespace instead of the repository's trunk")
+    )
     _add_enable_parser(actions, common)
     cli_docs_hidden.add_parser(actions, common)
     cli_docs_review.add_parsers(actions, common)
     cli_docs_deleted.add_parser(actions, common)
+
+
+def common_options(namespace_help: str) -> argparse.ArgumentParser:
+    """The options every `loom docs` command takes, with what `--namespace` means for it."""
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--namespace", help=namespace_help)
+    common.add_argument("--org", help="its org (default: the token's)")
+    common.add_argument(
+        "--server",
+        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+    )
+    common.add_argument(
+        "--profile", help="credentials profile (default: LOOM_PROFILE or 'default')"
+    )
+    common.add_argument("--json", action="store_true", help="print the operation's answer")
+    return common
 
 
 def add_command(
@@ -639,6 +715,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         cli_docs_covering,
         cli_docs_deleted,
         cli_docs_files,
+        cli_docs_from_code,
         cli_docs_hidden,
         cli_docs_marks,
         cli_docs_review,
@@ -654,6 +731,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         "confirm": (cli_docs_marks.run_confirm, "changed"),
         "covering": (cli_docs_covering.run_covering, "listed"),
         "check": (cli_docs_check.run_check, "checked"),
+        "from-code": (cli_docs_from_code.run_from_code, "changed"),
         "enable": (run_enable, "changed"),
         "recheck-hidden": (cli_docs_hidden.run_recheck, "changed"),
         "drafts": (cli_docs_review.run_drafts, "listed"),

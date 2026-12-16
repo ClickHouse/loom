@@ -7,6 +7,7 @@ store, except the case that runs the real claim on the Keeper fake."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
@@ -250,7 +251,9 @@ def test_a_save_whose_insert_is_unanswered_keeps_the_claim_until_it_cannot_land(
     with pytest.raises(BackendUnavailableError) as cut:
         _save(sections=_sections("ours"))
     assert cut.value.extra["outcome_unknown"] is True
-    assert reads == [2] and len(keeper.keys) == 1
+    assert reads == [2]
+    digest = hashlib.sha256(KEY.encode()).hexdigest()
+    assert set(keeper.keys) == {f"session.brief/o/ns/{digest}"}
 
     monkeypatch.setattr(mem, "insert", insert)
     with pytest.raises(OverloadedError):

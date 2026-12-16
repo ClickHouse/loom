@@ -27,6 +27,7 @@ from server.knowledge.store import source_controls as store_controls
 from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.source_governance import StoredState
+from server.observability import degradations
 from tests.unit.legal_holds_fake import NS, ORG, HoldsWorld
 from tests.unit.legal_holds_fake import world as world  # the fixture
 
@@ -213,10 +214,11 @@ def test_a_failed_count_leaves_conflicts_null_and_the_hold_placed(
         raise RuntimeError("down")
 
     monkeypatch.setattr(source_governance, "hold_conflicts", down)
-    with caplog.at_level(logging.WARNING):
+    with degradations.scoped() as notes, caplog.at_level(logging.WARNING):
         out = _place(dry_run=False)
     assert out.placed and out.hold.conflicts is None
     assert sum("conflicts not counted" in r.getMessage() for r in caplog.records) == 1
+    assert notes == ["knowledge: hold_conflicts_unread (RuntimeError)"]
 
 
 # ---- import direction ----

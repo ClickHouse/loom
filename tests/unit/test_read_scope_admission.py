@@ -501,7 +501,9 @@ async def test_history_conflicts_and_briefs_carry_the_scope() -> None:
     await conflicts.conflicted_keys("o", "n", scope=U1, ch=ch)
     await session_briefs.current(ch, "o", "n", "b", scope=U1)
     await session_briefs.by_revision(ch, "o", "n", "b", 2, scope=U1)
-    await session_briefs.listing(ch, "o", "n", scope=U1)
+    await session_briefs.listing(
+        ch, "o", "n", filters=session_briefs.ListFilters(owner_prefix=""), limit=10, scope=U1
+    )
     _bound_to_u1(ch)
 
 
@@ -710,7 +712,13 @@ def _set_write(**body: Any) -> Any:
     inp = MemorySetInput(org="o", namespace="n", agent="a", user_id="u1", value="v", **body)
     # a first write of the key: no live row (`existing`) to revise
     return SimpleNamespace(
-        input=inp, existing=None, retyped_from="", version=1, new_sha="new", memory_id="mine"
+        input=inp,
+        existing=None,
+        retyped_from="",
+        version=1,
+        new_sha="new",
+        memory_id="mine",
+        memory_row={},
     )
 
 

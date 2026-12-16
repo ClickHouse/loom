@@ -26,7 +26,8 @@ LIST_FORMAT = "%H%x1f%P%x1f%ct%x1f%an%x1f%s%x1f%b"
 # The `git log -z --numstat` format `parse_numstat` reads.
 NUMSTAT_FORMAT = "%x1e%H"
 TITLE_CHARS = 500
-FILES_CAP = 600  # what GitHub's client keeps of a PR's files (`github.pr_files`)
+# not a setting: what GitHub's client keeps of a PR's files (`github.pr_files`)
+FILES_CAP = 600
 
 # GitHub and GitHub Enterprise: the title is the body's first line.
 _N = r"([1-9]\d{0,8})"  # a PR number; 0 names none

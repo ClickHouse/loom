@@ -35,7 +35,7 @@ from server.memory.app.search.user_contradicted import (
 )
 from server.memory.app.serve_line import current_serve_line, mark_hits
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
-from server.memory.domain import fact_scope, memory_stage
+from server.memory.domain import fact_scope, memory_stage, record_kinds
 from server.memory.domain.code_change import UNLINKED, worst
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.redaction_lineage import is_content_hash
@@ -409,6 +409,7 @@ async def attach_search_guidance(
                 stage=hit.stage,
                 event_state="closed" if hit.event else "not_applicable",
                 upstream_state=hit._upstream_flag,
+                pursuit=record_kinds.pursuit(hit.kind_state),
             )
             if parked:
                 # Link state can change while the served memory revision stays the same.

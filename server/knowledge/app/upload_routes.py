@@ -162,9 +162,10 @@ async def _store(
     sha256: str,
 ) -> JSONResponse:
     """Read, check and store the file; answers the upload."""
+    from server.core import pg
     from server.knowledge.app import document_rules
     from server.knowledge.app.writes import authorship_of
-    from server.knowledge.store import blobs, ingestions
+    from server.knowledge.store import blobs, ingestions, pg_uploads
 
     data = await _read_body(request, settings.knowledge_upload_max_bytes)
     if not data:
@@ -175,7 +176,6 @@ async def _store(
     author = authorship_of(
         agent="", session_id="", source_class=None, actor=document_rules.review_actor()
     )
-    await blobs.put(org, namespace, data, uploader=author["user_id"])
     row = ingestions.upload_row(
         org=org,
         namespace=namespace,
@@ -187,7 +187,18 @@ async def _store(
         author=author,
         ttl_s=settings.knowledge_upload_ttl_seconds,
     )
-    await ingestions.insert_upload(row)
+    # Refused before the bytes are stored, so a refused upload writes nothing.
+    if pg.enabled() and not pg_uploads.storable(row):
+        raise _refuse(
+            422,
+            "VALIDATION_FAILED",
+            "the file name, media type or author holds a NUL or a lone surrogate",
+        )
+    await blobs.put(org, namespace, data, uploader=author["user_id"])
+    if pg.enabled():
+        await pg_uploads.insert(row)
+    else:
+        await ingestions.insert_upload(row)
     return JSONResponse(
         {
             "upload_id": row["upload_id"],

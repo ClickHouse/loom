@@ -22,6 +22,7 @@
  */
 
 import type { AccountClient } from "./account.js";
+import { checkOpName } from "./address.js";
 import { LoomClient, type LoomClientOptions, type OpInput, type OpOutput } from "./client.js";
 import type { OpName } from "./generated/ops.js";
 import { blockFor, searchRequest } from "./pointers.js";
@@ -179,7 +180,9 @@ export class Agent {
    * the run; `opts.runId` labels a call without putting the run in its body,
    * where on a read it would filter to the run's own rows.
    */
-  call<K extends OpName>(name: K, body: Body<K>, scope: Scope = {}, opts?: CallOptions): Promise<OpOutput<K>> {
+  async call<K extends OpName>(name: K, body: Body<K>, scope: Scope = {}, opts?: CallOptions): Promise<OpOutput<K>> {
+    // Before the mentor brief can start: a refused name sends nothing.
+    checkOpName(name);
     if (name !== "mentor.brief") this.startMentorBrief();
     const input = { ...this.identity(scope), ...(body as object) } as OpInput<K>;
     const runId = opts?.runId ?? scope.runId;

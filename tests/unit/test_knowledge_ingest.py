@@ -39,7 +39,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeIngestStatusInput,
 )
 from server.knowledge.app import ingest, ingest_run
-from server.knowledge.store import ingestions, pg_jobs
+from server.knowledge.store import ingestions, pg_jobs, pg_uploads
 from server.knowledge.store.documents import DocumentRow
 from tests.unit.source_claims_fake import heads_from_reads
 
@@ -399,6 +399,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(ingestions, "insert_ingestion", insert_ingestion)
     monkeypatch.setattr(ingestions, "get_ingestion", get_ingestion)
     monkeypatch.setattr(ingestions, "get_upload", get_upload)
+    monkeypatch.setattr(pg_uploads, "get", get_upload)  # the uploads under either authority
     monkeypatch.setattr(blobs, "read", read)
     monkeypatch.setattr(blobs, "put", put)
     monkeypatch.setattr(blobs, "locate", locate)
@@ -946,6 +947,49 @@ def test_a_job_whose_holds_cannot_be_read_waits_to_retry(
     assert _run(world, job_id) == "pending"
     assert world.job(job_id)["error_code"] == "retrying"  # type: ignore[index]
     assert len(world.documents) == 1
+
+
+def test_the_upload_is_read_with_sequential_consistency(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The upload's replica wrote its row, and the ingest may land on another replica."""
+    from server.core.ch import sequential_reads_active
+
+    get_upload = ingestions.get_upload
+    consistent: list[bool] = []
+
+    async def recording(*a: Any, **k: Any) -> Any:
+        consistent.append(sequential_reads_active())
+        return await get_upload(*a, **k)
+
+    monkeypatch.setattr(ingestions, "get_upload", recording)
+    _ingest(world, _upload(world))
+    assert consistent == [True]
+
+
+def test_the_original_is_read_with_sequential_consistency(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The upload's replica wrote the original's row, and a worker on another replica may
+    take the job at once."""
+    from server.core.ch import sequential_reads_active
+    from server.knowledge.store import blobs
+
+    modes: list[str] = []
+    locate, read = blobs.locate, blobs.read
+
+    async def seen_locate(*a: Any, **k: Any) -> Any:
+        modes.append(f"locate:{sequential_reads_active()}")
+        return await locate(*a, **k)
+
+    async def seen_read(*a: Any, **k: Any) -> Any:
+        modes.append(f"read:{sequential_reads_active()}")
+        return await read(*a, **k)
+
+    monkeypatch.setattr(blobs, "locate", seen_locate)
+    monkeypatch.setattr(blobs, "read", seen_read)
+    assert _run(world, _ingest(world, _upload(world))) == "ready"
+    assert modes[:2] == ["locate:True", "read:True"]
 
 
 def test_a_missing_original_fails_original_gone(world: World) -> None:
@@ -2509,6 +2553,61 @@ def _status(job_id: str) -> Any:
             KnowledgeIngestStatusInput(org="o", namespace="ns", ingestion_id=job_id)
         )
     )
+
+
+def test_under_postgres_an_upload_is_stored_and_ingested_from_postgres_alone(
+    world: World, client: Any, on_pg: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The upload's row goes to Postgres and knowledge.ingest reads it there; neither sends
+    a statement to ClickHouse's loom.knowledge_uploads."""
+
+    async def clickhouse(*_a: Any, **_k: Any) -> None:
+        raise AssertionError("a statement on ClickHouse's loom.knowledge_uploads")
+
+    held: dict[str, dict[str, Any]] = {}
+
+    async def insert(row: dict[str, Any]) -> None:
+        held[row["upload_id"]] = dict(row)
+
+    async def get(org: str, ns: str, upload_id: str) -> dict[str, Any] | None:
+        row = held.get(upload_id)
+        return dict(row) if row and (row["org"], row["namespace"]) == (org, ns) else None
+
+    monkeypatch.setattr(ingestions, "insert_upload", clickhouse)
+    monkeypatch.setattr(ingestions, "get_upload", clickhouse)
+    monkeypatch.setattr(pg_uploads, "insert", insert)
+    monkeypatch.setattr(pg_uploads, "get", get)
+    r = _post(client, SQL, content_type="application/sql")
+    assert r.status_code == 201, r.text
+    upload_id = r.json()["upload_id"]
+    assert held[upload_id]["sha256"] == hashlib.sha256(SQL).hexdigest()
+    job_id = _ingest(world, upload_id)
+    job = world.held[job_id]["row"]
+    assert (job["upload_id"], job["sha256"]) == (upload_id, held[upload_id]["sha256"])
+    with pytest.raises(NotFoundError):
+        _ingest(world, upload_id, namespace="other")
+
+
+@pytest.mark.parametrize("text", [{"filename": "a\x00b.sql"}, {"content_type": "text/\x00sql"}])
+def test_under_postgres_an_upload_postgres_cannot_store_is_refused_before_its_bytes(
+    world: World, client: Any, monkeypatch: pytest.MonkeyPatch, text: dict[str, str]
+) -> None:
+    """Under Postgres the refusal comes before the original is stored, so it writes nothing;
+    ClickHouse stores the same upload."""
+    from server.core import pg
+
+    async def insert(row: dict[str, Any]) -> None:
+        raise AssertionError("sent to Postgres")
+
+    monkeypatch.setattr(pg_uploads, "insert", insert)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    r = _post(client, SQL, **text)
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["code"] == "VALIDATION_FAILED"
+    assert world.originals == {} and world.uploads == {}
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert _post(client, SQL, **text).status_code == 201
+    assert len(world.originals) == len(world.uploads) == 1
 
 
 def test_under_postgres_a_job_is_committed_run_and_projected(world: World, on_pg: None) -> None:

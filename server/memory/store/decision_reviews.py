@@ -26,12 +26,13 @@ from server.memory.store.sql import attested_sql
 log = logging.getLogger(__name__)
 
 TABLE: Final = "loom.decision_reviews"
-# not a setting: the most records one decision's fold reads; past it that decision's read
-# fails closed. Records grow only with state changes (repeats write none), so a decision
-# holds a few, rarely tens; 500 is about 250 confirm-withdraw cycles of people.
+# The most records one decision's fold reads. Records grow only with state changes
+# (repeats write none), so a decision holds a few, rarely tens; 500 is about 250
+# confirm-withdraw cycles of people.
+# not a setting: past it the decision's read fails closed; sized to what one can hold
 MAX_RECORDS_PER_DECISION: Final = 500
-# not a setting: the most rows one records_of statement answers (about 4 MB); past it the
-# read goes on from the pair the answer was cut at
+# The most rows one records_of statement answers.
+# not a setting: about 4 MB an answer; the read goes on from the pair it was cut at
 MAX_RECORDS_READ: Final = 20_000
 ZERO_UUID: Final = "00000000-0000-0000-0000-000000000000"
 # The review leg's state row of one org (namespace '') in loom.code_index_state.

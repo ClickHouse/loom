@@ -11,6 +11,7 @@ import {
   signOut,
   signedOut,
   subscribeInflight,
+  whoami,
 } from "./api";
 import { ApiError } from "./lib/errors";
 
@@ -129,6 +130,30 @@ function jwtFor(sub: string, iat = 1): string {
 }
 const ALICE_1 = jwtFor("alice", 1);
 const ALICE_2 = jwtFor("alice", 2);
+
+it("whoami leaves authorization to the proxy even with an explicit token", async () => {
+  vi.stubGlobal("__LOOM_PROXY_AUTH", true);
+  vi.resetModules();
+  const api = await import("./api");
+  const fetchMock = stubFetch(403, "");
+  await expect(api.whoami(ALICE_1)).resolves.toEqual({ authenticated: false });
+  expect(new Headers(fetchMock.mock.calls[0][1]?.headers).has("Authorization")).toBe(false);
+});
+
+it("whoami uses the stored token only when the caller omits the token", async () => {
+  const fetchMock = stubFetch(200, '{"authenticated":false}');
+  setToken(ALICE_1);
+  try {
+    await whoami("");
+    await whoami(null);
+    await whoami(ALICE_2);
+    await whoami();
+    const sent = fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get("Authorization"));
+    expect(sent).toEqual([null, null, `Bearer ${ALICE_2}`, `Bearer ${ALICE_1}`]);
+  } finally {
+    clearToken();
+  }
+});
 
 describe("a refused sign-in token", () => {
   afterEach(() => {

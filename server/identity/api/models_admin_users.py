@@ -1,8 +1,9 @@
-"""admin.users — org-wide membership view for platform admins.
+"""admin.users — org-wide membership view for an org admin.
 
 Surfaces every subject that has held a namespace grant or owned a
 namespace, with their (namespace, role) pairs and last-active time.
-Admin-only: this enumerates the entire user base.
+Admin-only: this enumerates the org's users, but for the memberships of the
+restricted namespaces the caller may not read.
 """
 
 from __future__ import annotations
@@ -45,7 +46,8 @@ class UserSummary(BaseModel):
 
 
 class AdminUsersOutput(BaseModel):
-    # The page of users in subject order, each with its grants and owned namespaces.
+    # The page of users in subject order, each with its grants and owned namespaces,
+    # without those of a restricted namespace the caller may not read.
     users: list[UserSummary]
     # Users matching the filters across every page.
     total: int

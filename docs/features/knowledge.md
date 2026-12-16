@@ -1398,16 +1398,24 @@ loom sources retention --namespace legal --name board-calls --cancel-pending pc_
 loom sources show --namespace legal --name board-calls
 ```
 
-`loom sources` is the Python SDK's CLI, signed in with `loom login`. The dashboard shows
-each source's retention and pending deletions on its row, with **Cancel** for an admin.
+`loom sources` is the Python SDK's CLI, signed in with `loom login`. A source can start
+with a retention: `loom knowledge source add --retention-days 30` (and
+`--retention-scope`), or **Delete automatically** in the dashboard's add form. In the
+dashboard a namespace admin changes it with **Privacy and retention…** in the source's
+row menu, which previews the counts and asks for the source's name before a change that
+deletes documents. Each source's row shows its retention, or what keeps its documents
+without one while no deletion is pending ("No retention: kept while Drive has them"), and
+its pending deletions, with
+**Cancel** for an admin; Source details summarise the same.
 A document under a legal hold is not deleted until the hold is released; the hold's
 answers count such documents (`conflicts.past_retention`). In Recently deleted, a
 document past its source's retention offers no restore, since the next pass would delete
 it for good.
 
 A source whose retention or legal holds Loom cannot read is `blocked`: it reads, writes
-and deletes nothing until they read again. Saving the retention again rewrites an
-unreadable setting as "no retention"; a sync request checks the holds again. The design,
+and deletes nothing until they read again. Setting the retention again, on or off,
+rewrites an unreadable setting; Loom saves no value the admin did not pick. A sync
+request checks the holds again. The design,
 including the preview hash and the pass, is in
 [source governance](../architecture/source-governance.md).
 
@@ -2220,6 +2228,24 @@ recording files, and with `include_turns: true` a page of 200 turns and a
 `agent.knowledge.get(uri, include_turns=True)`; `loom docs cat --turns <address>`
 prints each turn's speaker, offset, UTC time and text; the Library's preview lists the
 turns above the extracted text.
+
+**Transcripts stored before turn maps.** A transcript an older build stored has no turn
+map. The `discussion_turn_backfill` worker, on with the sync, reads each such Zoom
+transcript from the store once more, up to 20 a source every 10 minutes, and stores its
+map only when the transcript renders to the stored text exactly (or, for one written from
+its first file alone, when that file does): its text, title, metadata, chunks and the
+decisions citing it never change. A transcript Zoom no longer has keeps its five-minute
+sections as its only times (`time_precision: "section"`), and so does one whose read
+failed on five passes. A refused read (403, 400 or 422) counts one try and stops the
+source's rereads until the next pass, so a credential that lost its recording scope,
+which every recording refuses, loses nothing for many passes (with 30 transcripts
+waiting, none reads `section` before the 121st pass, about 20 hours): rotate it. A Drive
+source's Meet exports get their time markers from their stored text, with no request to
+Google. `knowledge.source.inspect` answers the progress in `time_precision_counts`
+(`turn`, `marker`, `section`, and `pending` for a transcript not reached yet) and each
+listed document's `time_precision` and `item_time`; `loom knowledge source inspect`
+prints them, and the source's details in the dashboard show a **Turn times** line. A
+mirrored source answers no counts.
 
 A credential whose token answer holds any scope that is not `<resource>:read…`, or
 names no scope, is refused: `add` and `rotate` answer `CREDENTIAL_REFUSED`, `check`

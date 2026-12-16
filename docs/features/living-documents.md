@@ -1650,6 +1650,40 @@ registered. The commands exit 0 when done, also when `drafts` lists none, 1 when
 person answered no, and 2 without a terminal, on a refusal, or against a server that does
 not apply a field they send.
 
+### Documents drafted from code
+
+`code.draft_doc` and `loom docs from-code` draft a module's document from the code index
+([draft a document from code](code-index/operations.md#draft-a-document-from-code)). Each
+write is a draft by Loom's code drafter at the caller's request, whatever the namespace's
+review policy, the first version included, and counts against the caller's drafts caps.
+Its metadata carries `loom_code_doc`: the digest of the inputs it was drafted from, the
+commit, the hash of the drafted text and the scope it covers.
+
+A redraft compares the new digest before it asks a model or writes anything:
+
+- equal to an open draft's or the live document's: `unchanged`, nothing written, and the
+  row names the draft that still waits;
+- equal to the digest of a draft a person rejected: `skipped`, with who rejected it, when
+  and the note, until a call sends `again`;
+- different, while people edited the live text since its last draft (its hash is not the
+  drafted one), or the live document was not drafted by Loom: `edited_since_draft`,
+  nothing written, until a call sends `replace_edits`; that draft's change note ends
+  `It replaces text edited after the last draft.`;
+- otherwise a new draft, over the caller's own open one, which publishing turns into the
+  next revision.
+
+`again` and `replace_edits` act on every document of a call, so the row's `command`
+names the one path; an index page's runs its whole tree again.
+Nothing redrafts a document on its own: a change to the code it cites marks it, as any
+anchored document is marked. While its live text is the drafted text, a mark's note ends
+with the command that drafts it again, such as
+``redraft it with `loom docs from-code src/pkg/storage --repo code-shop` ``, with
+`--namespace` when the document is outside the repository's trunk and `--tree` on an
+index page; a decision mark adds `publish it, then confirm it is still accurate` when a
+decision it names was revised or its outcome recorded. On a protected document, and once
+people edit the text, the note names the usual fix. On the Repositories page, Explore
+offers the same draft for a file no section covers ([the dashboard](dashboard.md#the-pages)).
+
 ### The change note
 
 Every text write takes `change_note`: what it changes and why, up to 500 characters. It

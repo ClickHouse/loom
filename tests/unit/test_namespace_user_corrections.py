@@ -18,7 +18,7 @@ from server.identity.api.models import (
     NamespaceRegisterInput,
 )
 from server.identity.app import namespace as h
-from server.identity.app import user_corrections_switch as switch
+from server.identity.app.capture_switches import USER_CORRECTIONS
 from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
 from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.memory.domain import user_corrections as uc
@@ -119,10 +119,10 @@ async def test_a_created_namespace_waits_only_to_turn_counting_off(fleet: _Fleet
             org="o", namespace="n", owner_email="o@x", user_corrections=on
         )
 
-    await switch.admit_user_corrections_change(sent(True), None, ch=None)
+    await USER_CORRECTIONS.admit(sent(True), None, ch=None)
     assert fleet.asked == []
     with pytest.raises(OverloadedError, match="user_corrections"):
-        await switch.admit_user_corrections_change(sent(False), None, ch=None)
+        await USER_CORRECTIONS.admit(sent(False), None, ch=None)
     assert fleet.asked == [uc.MIGRATION]
 
 

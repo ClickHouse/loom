@@ -1023,6 +1023,95 @@ export function knowledgeSourcesFixture(): Record<string, unknown>[] {
   ];
 }
 
+/** A Zoom source whose retention Privacy and retention… sets, with `knowledge.source.list`,
+ *  `inspect` and `set_retention` answered from one state: a dry run counts 214 transcripts,
+ *  a confirm with the source's name and the dry run's hash opens a pending change the row
+ *  shows, and `cancel_pending` takes it away. Routed after `installApi`, so it answers
+ *  those three ops. Returns the bodies `set_retention` was sent. */
+export async function routeSourceRetention(page: Page, name: string): Promise<Record<string, unknown>[]> {
+  const sent: Record<string, unknown>[] = [];
+  const hash = "a".repeat(64);
+  let pending: Record<string, unknown> | null = null;
+  const source = () => ({
+    ...knowledgeSourcesFixture()[0],
+    name,
+    kind: "recording",
+    config: { provider: "zoom", ids: ["81234567890"] },
+    items: [],
+    retention_days: 0,
+    retention_scope: "all",
+    effective_retention: null,
+    retention_unknown_time: 0,
+    retention_pending: 0,
+    pending_changes: pending ? [pending] : [],
+    retention_unreadable: false,
+    recording_links: false,
+    participants: "available",
+    missing_scope: "",
+  });
+  const answer = (over: Record<string, unknown>) => ({
+    name,
+    retention_days: 0,
+    retention_scope: "all",
+    effective_retention: null,
+    changed: false,
+    would_delete: null,
+    pending_change: null,
+    previous: null,
+    restored: "",
+    retention_unreadable: false,
+    ...over,
+  });
+  await page.route(/\/v1\/knowledge\.source\.(list|inspect|set_retention)$/, async (route) => {
+    const op = new URL(route.request().url()).pathname.split(".").pop();
+    if (op === "list") return route.fulfill({ json: { enabled: true, sources: [source()] } });
+    if (op === "inspect") return route.fulfill({ json: { ...source(), documents: [] } });
+    const body = (route.request().postDataJSON() ?? {}) as Record<string, unknown>;
+    sent.push(body);
+    if (body.cancel_pending) {
+      pending = null;
+      return route.fulfill({
+        json: answer({ changed: true, restored: "Retention goes back to none, and nothing is deleted." }),
+      });
+    }
+    if (body.dry_run)
+      return route.fulfill({
+        json: answer({
+          would_delete: {
+            documents: 214,
+            by_type: { meeting_transcript: 214 },
+            decisions_deleted: 37,
+            restorable: false,
+            decisions_kept: 5,
+            decisions_exact: true,
+            documents_on_hold: 0,
+            unknown_time: 0,
+            as_of: new Date().toISOString(),
+            expires_at: new Date(Date.now() + 600_000).toISOString(),
+            preview_sha256: hash,
+          },
+        }),
+      });
+    if (body.confirm !== name || body.preview_sha256 !== hash)
+      return route.fulfill({
+        status: 422,
+        json: { detail: { code: "CONFIRM_REQUIRED", message: "Type the source's name." } },
+      });
+    pending = {
+      id: "pc_1",
+      cause: "retention",
+      deletes_at: new Date(Date.now() + 3_600_000).toISOString(),
+      documents: 214,
+      by_type: { meeting_transcript: 214 },
+      previous: { retention_days: 0, retention_scope: "all" },
+      next: { retention_days: body.retention_days, retention_scope: "all" },
+      confirmed_by: "admin",
+    };
+    return route.fulfill({ json: answer({ changed: true, pending_change: pending }) });
+  });
+  return sent;
+}
+
 /** A token with the flat VIEWER role and no admin claim. */
 const WHOAMI_VIEWER = { ...WHOAMI, roles: ["VIEWER"] };
 
