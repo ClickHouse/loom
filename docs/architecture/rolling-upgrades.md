@@ -7030,7 +7030,7 @@ full stop covers it.
      `tests/integration/test_speaker_preview.py` check N's side; the mixed-version gate
      does not check this rule.
 
-365. **A repository's PR decision offers switch** (`code.repo.set_pr_decisions`, no
+364. **A repository's PR decision offers switch** (`code.repo.set_pr_decisions`, no
      migration): the op is N's only; N-1 answers 404 for it. N-1's `code.repos` sends no
      `pr_decisions`, which the card reads as no **Decisions and pull requests** group, and
      N-1 reads no `pr_decisions` row of a trunk's index state. N stores `read_back` off
