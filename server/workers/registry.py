@@ -756,6 +756,12 @@ _WORKERS: tuple[_Worker, ...] = (
         sharded=True,
     ),
     _Worker(
+        "code_pr_decisions",
+        "server.code.workers.pr_decisions",
+        "code_pr_history_enabled",
+        "code_pr_decisions_interval_seconds",
+    ),
+    _Worker(
         "knowledge_source_sync",
         "server.knowledge.workers.source_sync",
         "knowledge_source_sync_enabled",
@@ -1369,6 +1375,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "code_scip_full": _CODE_TIER,
     "code_crossref": _picks("server.code.workers.crossref.run_pass"),
     "code_pr_history": _picks("server.code.workers.pr_history._run"),
+    "code_pr_decisions": _picks("server.code.workers.pr_decisions._run"),
     "knowledge_source_sync": _picks("server.knowledge.app.source_sync.run_sync"),
     "discussion_turn_backfill": _picks("server.knowledge.app.turn_backfill.run_backfill"),
     "knowledge_source_requests": _picks("server.knowledge.app.source_requests.run_once"),

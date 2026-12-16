@@ -1617,10 +1617,12 @@ def _with_ids(hit: _MemoryForFileHit, row: dict[str, Any]) -> dict[str, Any]:
     `code_changed_since` (the commit that put its worst link in a changed, unresolved or
     missing state), `code_rev` (the commit that link was anchored at), `created_at`
     (when the row was first written), `links` (its links to code in the file, which
-    the line of a fix record names) and `contradicted_by_user` (the day a user said the
-    row is wrong, `user_contradicted.mark_rows`)."""
+    the line of a fix record names), `contradicted_by_user` (the day a user said the
+    row is wrong, `user_contradicted.mark_rows`) and `source_class` (which marks an
+    unverified PR author's row, `_unverified_pr`)."""
     return hit.model_dump() | {
         "memory_id": str(row.get("memory_id") or ""),
+        "source_class": str(row.get("source_class") or ""),
         "supersedes_ids": row.get("supersedes_ids") or [],
         "code_changed_since": row.get("code_changed_since", ""),
         "code_rev": row.get("code_rev", ""),

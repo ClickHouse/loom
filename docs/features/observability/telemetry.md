@@ -335,7 +335,11 @@ id, `memory.redact`, `decision.review`, `blacklist.remove` of a namespace's patt
 `erasure.status` of the erasure of a namespace or of a session, read with a token) is
 recorded under the namespace that holds the row once the handler has admitted the caller on
 it, and `memory.copy_to` and `memory.cross_promote` under the namespace they write to, so
-that namespace's counts and cost cap include them. A call the handler admitted on no
+that namespace's counts and cost cap include them, and its history rules judge them. The
+history rules of the namespace a handler admitted the caller on judge `audit.list`,
+`code.why`, `code.catch_up` and `code.draft_targets` too: for a code read that names a
+repository, its trunk, or for `code.why` and `code.catch_up` the branch namespace of that
+repository the call names. A call the handler admitted on no
 namespace, one answered as for an id no namespace holds (a row outside the caller's read
 scope, past its retention or gone), one answered from a stored result, and the row of a call
 that ended with no answer (`REQUEST_INTERRUPTED`) are recorded where the gate admitted them:

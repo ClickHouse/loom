@@ -25,7 +25,7 @@ the ledger as `out_hint_code` through `hint_context`, so whether hints are
 followed is a query.
 
 A profile counts the calls every user made under the agent, and its hints quote
-a repository name and counts from them. So it reaches only a call that reads the
+counts from them. So it reaches only a call that reads the
 whole namespace. A call narrowed to one user or session gets no `mentor` section
 and only the hints fired by its own arguments and result, and its session's
 earlier calls for the same user. A token narrowed to one user or session gets no
@@ -318,7 +318,9 @@ class _Read:
         inherits its creator's live grants (auth.context). Counted as
         DISTINCT repositories: nine release tiers of one repo are one repo."""
         if not self.code_entries:
-            self.facts["repos"] = 0
+            # An org with no entry reads none; a registry that was not read leaves it unknown.
+            if "repos_total" in self.facts:
+                self.facts["repos"] = 0
             return
         subjects = await self.store.subjects()
         granted = await self.store.granted_namespaces(subjects) if subjects else set()
@@ -326,7 +328,6 @@ class _Read:
         names = list(dict.fromkeys(str(getattr(c, "repo", "")) for c in readable))
         self.facts["repos"] = len(names)
         self.facts["repo_entries"] = len(readable)
-        self.facts["repo_names"] = names[:3]
         self.code_subjects = subjects
         self.code_namespaces = list(
             dict.fromkeys(str(getattr(c, "namespace", "")) for c in readable)
@@ -345,7 +346,7 @@ class _Read:
 
     def in_process_facts(self) -> None:
         # Indexed repos in the org (which of them this agent may read is
-        # `code_access`, a ledger + grants read) and the tracker source registry.
+        # `code_access`, a ledger + grants read) and the tracker org's sources.
         try:
             from server.code.domain.index.repos import configured_repos
 
@@ -358,7 +359,8 @@ class _Read:
         try:
             from server.tracker.domain import sources
 
-            eps = sources.endpoints()
+            # The sources belong to `tracker_org`; an empty setting matches no org.
+            eps = sources.endpoints() if self.org == str(settings.tracker_org) else {}
             names = [n for n in sorted(eps) if sources.credential_configured(n)]
             self.facts["tracker_sources"] = names
         except Exception as exc:  # noqa: BLE001 — optional fact source: named in skipped
