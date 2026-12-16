@@ -710,18 +710,27 @@ async def _session_erasures(
 async def _open_sessions(
     ch: Any, held: list[dict[str, Any]], kept: Callable[[str], bool], since: datetime
 ) -> list[dict[str, Any]]:
-    """The session erasures the ledger read leaves out that may have deleted turns with no
-    receipt to carry: each run of a session saga writes an `erasure.started` row before
-    any step (`begin_erasure`, `run_saga`), and one whose receipt failed until the
-    recovery worker abandoned it, or that the ledger dropped unfinished, has no
-    `erasure.completed` row after its last start. Another
-    request's receipt stands for it only once it deletes no more (`_SESSIONS_OPEN`). Each
-    names its org's `state` when the org is not active."""
+    """The session erasures that may have deleted turns with no receipt to carry: each run
+    of a session saga writes an `erasure.started` row before any step (`begin_erasure`,
+    `run_saga`), and one whose receipt failed until the recovery worker abandoned it, or
+    that the ledger dropped unfinished, has no `erasure.completed` row after its last
+    start. Another request's receipt stands for it only once it deletes no more
+    (`_SESSIONS_OPEN`). A completed row the ledger read holds closes it only from its
+    last start on: the recovery worker can run again a saga it listed before a run
+    completed it, which writes its start and may delete before its first checkpoint (to
+    the second, the row's precision). Each names its org's `state` when the org is not
+    active."""
     from server.cli.instance_export import stream_rows
     from server.core import org_names
     from server.erasure.domain.ledger_sql import SESSION_RUN_DAYS
 
-    read = {str(r["id"]) for r in held}
+    # The export refused an unfinished one: each is completed.
+    completed = {str(r["id"]): _at(r["completed_at"]) for r in held if r["completed_at"]}
+
+    def closed(r: dict[str, Any]) -> bool:
+        done = completed.get(str(r["id"]))
+        return done is not None and done >= _at(r["last_started"]).replace(microsecond=0)
+
     # A deleted org's sessions go with its deletion, which an operator runs again after a
     # restore from before it, and no request may name the org to close one. Read from the
     # store, whatever this process's auth settings.
@@ -730,7 +739,7 @@ async def _open_sessions(
     return [
         {**r, "state": states.get(str(r["org"]))}
         async for r in stream_rows(ch, _SESSIONS_OPEN, params)
-        if str(r["id"]) not in read
+        if not closed(r)
         and kept(str(r["org"]))
         and states.get(str(r["org"])) not in org_names.RETIRED
     ]
@@ -857,7 +866,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             listed = ", ".join(_start_line(r) for r in open_)
             print(
                 "loom restore-carry: refused: session erasures have no erasure.completed "
-                f"audit row after their last start, and the ledger no longer holds them: {listed}. "
+                f"audit row or completed ledger row after their last start: {listed}. "
                 "Start the deployment, resume a suspended org, send `erasure.request` for "
                 "each session again until it completes from the time named on, when the "
                 "started saga deletes no more (for one that completed, it also removes the "

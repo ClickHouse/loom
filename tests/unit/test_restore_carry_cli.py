@@ -1905,15 +1905,21 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
 ) -> None:
     """A session saga whose receipt failed until it was abandoned, or that the ledger
     dropped unfinished, may have deleted turns the record would not name: its started row
-    outlives the ledger's, and the export refuses until a request completes for it. One
-    the ledger still holds is the ledger's, another org's is not this export's, and a
+    outlives the ledger's, and the export refuses until a request completes for it. A
+    completed row the ledger still holds closes it from its last start on, to the second:
+    the recovery worker can run again a saga it listed before a run completed it, and that
+    run may delete before its first checkpoint. Another org's is not this export's, and a
     deleted org's goes with its deletion. One run again is closed by another request's
     receipt only from 7 days after its last start."""
 
     scope = json.dumps({"namespace": "n", "session_id": "s1"})
 
-    def row(erasure_id: str, org: str, last: str = "2000-01-01 00:00:05.000") -> dict[str, Any]:
-        at = "2000-01-01 00:00:05.000"
+    def row(
+        erasure_id: str,
+        org: str,
+        last: str = "2000-01-01 00:00:05.000",
+        at: str = "2000-01-01 00:00:05.000",
+    ) -> dict[str, Any]:
         return {
             "id": erasure_id,
             "org": org,
@@ -1923,15 +1929,20 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
         }
 
     out = tmp_path / "carry.jsonl"
-    held = _store(started=[row("e-1", "o"), row("e-x", "x")])
+    # e-1 completed at 00:00:00 in the ledger, after a last start in that second.
+    ledger_run = row("e-1", "o", at="1999-12-31 23:59:00.000", last="2000-01-01 00:00:00.400")
+    held = _store(started=[ledger_run, row("e-x", "x")])
     assert asyncio.run(restore_carry.export(held, out, orgs={"o"})) == 0
     capsys.readouterr()
     out.unlink()
     again = row("e-r", "o", last="2000-01-31 00:00:05.000")
-    ch = _store(started=[row("e-1", "o"), row("e-s", "o"), row("e-x", "x"), again])
+    ch = _store(started=[ledger_run, row("e-s", "o"), row("e-x", "x"), again])
     assert asyncio.run(restore_carry.export(ch, out, orgs={"o"})) == 2
     err = capsys.readouterr().err
-    assert "session erasures have no erasure.completed audit row after their last start" in err
+    assert (
+        "session erasures have no erasure.completed audit row or completed ledger row after "
+        "their last start" in err
+    )
     started = (
         "started 2000-01-01T00:00:05+00:00, closed by a receipt from 2000-01-08T00:00:05+00:00"
     )
@@ -1943,6 +1954,12 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
     assert f"e-r (o {scope}, {last})" in err
     assert "e-1" not in err and "e-x" not in err
     assert "send `erasure.request` for each session again until it completes from" in err
+    assert not out.exists()
+    # A run again after the ledger's completed row, which stopped before its first
+    # checkpoint: the ledger's row of the saga is the earlier run's.
+    rerun = _store(started=[row("e-1", "o", at="1999-12-31 23:59:00.000")])
+    assert asyncio.run(restore_carry.export(rerun, out, orgs={"o"})) == 2
+    assert "e-1 (o " in capsys.readouterr().err
     assert not out.exists()
     (read,) = ch.statements("event_type = 'erasure.started'")
     assert read.kind == "raw_stream"
