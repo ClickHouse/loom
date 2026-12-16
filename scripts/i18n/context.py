@@ -102,6 +102,9 @@ _FIELDS = {
         "planned",
         "cites",
         "rows",
+        "served",
+        "lacking",
+        "not_provided",
     ),
     ("docs/reference/operations/tracker.md", "verdict"): (
         "planned",

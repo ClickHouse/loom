@@ -242,3 +242,35 @@ async def test_a_source_with_only_the_incident_minimum_projects_every_column_it_
     assert lacking and all(f"{rc.default_expr(f)} AS {c}" in head for c, f in lacking.items())
     assert not any("slack_incidents" in q or "rel_instance_mentions" in q for q in seen)
     assert ctx["doc"]["source_id"] == INC and "rca" not in ctx and "lifecycle" not in ctx
+
+
+@pytest.mark.asyncio
+async def test_beside_a_read_incident_an_undescribed_lifecycle_table_is_left_out(
+    monkeypatch,
+) -> None:
+    """A credential refused the first optional table's DESCRIBE leaves the lifecycle
+    table undescribed. Beside the incident its row is a part of the answer, left out
+    unread where a refused read would fail the whole context. Without the incident the
+    row is the whole answer, and it is read."""
+    from server.tracker.domain.errors import TrackerUnavailable
+    from tests.unit.test_tracker_sources import _full_schema, _hidden_catalogue
+
+    def _rows(sql, params):
+        if params.get("sid") == INC:
+            return [{**_head(rca=False), "rca_confidence": ""}]
+        return []
+
+    seen = _hidden_catalogue(
+        monkeypatch,
+        _full_schema(),
+        refused="checks",
+        unreadable=frozenset({"slack_incidents"}),
+        rows=_rows,
+    )
+    s = src.TrackerSource(ORG, PRIV)
+    ctx = await s.incident_context(ORG, PRIV, number=2124)
+    assert ctx["doc"]["source_id"] == INC and "lifecycle" not in ctx
+    assert not any("slack_incidents" in q or "rel_instance_mentions" in q for q in seen)
+    with pytest.raises(TrackerUnavailable):
+        await s.incident_context(ORG, PRIV, number=2125)
+    assert "FROM qa_intelligence.slack_incidents FINAL" in seen[-1]

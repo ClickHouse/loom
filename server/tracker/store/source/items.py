@@ -297,15 +297,15 @@ class ItemReads(SourceBase):
         ]
 
     async def component_risk_latest(
-        self, org: str, ns: str, components: list[str]
+        self, org: str, ns: str, components: list[str], *, unknown_lacks: bool = False
     ) -> dict[str, dict[str, Any]]:
         """The newest nightly snapshot row per component (≤ 64). Snapshots
         are repository-agnostic aggregates (counts, ratios); any tracker namespace
         serves them. An empty dict when the source lacks the snapshot's counts:
         `tracker.component` and the ask route call this outside the router's
-        `needs`."""
+        `needs`, as a part of their answer (`unknown_lacks`, see `lacking`)."""
         comps = sorted({str(c) for c in components if c})[:64]
-        if not comps or await self.lacking(RISK_SNAPSHOT):
+        if not comps or await self.lacking(RISK_SNAPSHOT, unknown_lacks=unknown_lacks):
             return {}
         sql = f"""
             SELECT component, toDate(computed_at) AS snapshot_date, computed_at, total_bugs,

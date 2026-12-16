@@ -292,8 +292,10 @@ class ContractReport:
     type_mismatches: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     optional_present: list[str] = field(default_factory=list)
     optional_incomplete: dict[str, list[str]] = field(default_factory=dict)
-    # optional tables a failed DESCRIBE left unknown (a hidden catalogue is
-    # described table by table): neither provided nor known to be absent
+    # A hidden catalogue is described table by table: the optional table the
+    # credential was refused a DESCRIBE of, not provided, and those a failed
+    # DESCRIBE left unknown, neither provided nor known to be absent
+    refused: list[str] = field(default_factory=list)
     undescribed: list[str] = field(default_factory=list)
     features: dict[str, bool] = field(default_factory=dict)
     # Contract columns the source expresses another way
@@ -458,6 +460,8 @@ class ContractReport:
             "type_mismatches": dict(self.type_mismatches),
             "optional_present": list(self.optional_present),
             "optional_incomplete": dict(self.optional_incomplete),
+            "refused": list(self.refused),
+            "undescribed": list(self.undescribed),
             "features": dict(self.features),
             "aliased": {t: dict(c) for t, c in self.aliased.items()},
             "defaulted": {t: dict(c) for t, c in self.defaulted.items()},
@@ -535,17 +539,20 @@ def diff(
     described: Described,
     columns: dict[str, dict[str, str]] | None = None,
     *,
+    refused: Iterable[str] = (),
     undescribed: Iterable[str] = (),
 ) -> ContractReport:
     """Compare a described schema with the contract — pure. `columns` is the
     source's configured renames, table → {contract column: live column}: a live
     column serves the contract column it names, verified like the column itself.
-    `undescribed`: the tables `describe` left unknown."""
+    `refused` and `undescribed`: the optional tables `describe` was refused and
+    left unknown."""
     rep = ContractReport(
         source=source,
         database=database,
         checked_at=time.monotonic(),
         described=described,
+        refused=list(refused),
         undescribed=list(undescribed),
     )
     described = _renamed(rep, described, columns or {})

@@ -30,6 +30,8 @@ log = logging.getLogger("loom.tracker.contract")
 
 # UNKNOWN_TABLE, UNKNOWN_DATABASE: the table is not there, which the contract answers.
 _ABSENT_CODES = frozenset({60, 81})
+# ACCESS_DENIED: the credential may not read the table, so it does not provide it.
+_REFUSED_CODE = 497
 
 
 def _tables_of_interest() -> list[str]:
@@ -38,13 +40,13 @@ def _tables_of_interest() -> list[str]:
 
 async def describe(
     credential: str, database: str, *, budget_s: float = 5.0, query: Any | None = None
-) -> tuple[Described, list[str]]:
+) -> tuple[Described, list[str], list[str]]:
     """table → column → type for the contract's tables, through the source's
     credential: `system.columns` in one statement, and `DESCRIBE` per table
-    when the catalogue is not readable by that user; and the tables a failed
-    `DESCRIBE` left unknown. `query` (`async (sql, params) -> rows`) replaces
-    the configured client — the onboarding probe describes a source before it
-    is configured."""
+    when the catalogue is not readable by that user; then the optional tables
+    a `DESCRIBE` was refused, and those a failed one left unknown. `query`
+    (`async (sql, params) -> rows`) replaces the configured client — the
+    onboarding probe describes a source before it is configured."""
     from server.tracker.store.source import qa_intel
 
     async def _q(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -69,12 +71,13 @@ async def describe(
             r.get("type") or ""
         )
     if any(t in out for t in REQUIRED):
-        return out, []
+        return out, [], []
     # The catalogue is hidden from this user: ask each table, the required ones
-    # first. An absent optional table is passed over. A failed DESCRIBE of one
-    # (refused, timed out) leaves it and the rest unasked and unknown, neither
-    # present nor absent: a user denied them all costs the source's breaker one
-    # failure, not one per table.
+    # first. An absent optional table is passed over. The first failed DESCRIBE
+    # of one leaves the rest unasked and unknown, neither present nor absent: a
+    # user denied them all costs the source's breaker one failure, not one per
+    # table. The table itself is refused when the user may not read it, and
+    # unknown when its DESCRIBE failed another way (a timeout).
     order = [*REQUIRED, *(t for t in tables if t not in REQUIRED)]
     for i, table in enumerate(order):
         try:
@@ -82,15 +85,18 @@ async def describe(
                 _q(f"DESCRIBE TABLE {database}.{table}"), timeout=budget_s
             )
         except Exception as e:  # noqa: BLE001 — an unknown table is "missing"
-            absent = error_code(e) in _ABSENT_CODES
+            code = error_code(e)
+            absent = code in _ABSENT_CODES
             if not absent:  # a read that failed, not an answer
                 degradations.partial("tracker", "contract_table_undescribed", e)
             log.info("contract[%s] DESCRIBE %s.%s: %s", credential, database, table, e)
             if absent or table in REQUIRED:
                 continue
-            return out, order[i:]
+            if code == _REFUSED_CODE:
+                return out, [table], order[i + 1 :]
+            return out, [], order[i:]
         out[table] = {str(r.get("name") or ""): str(r.get("type") or "") for r in desc}
-    return out, []
+    return out, [], []
 
 
 async def describe_mapped(
@@ -163,12 +169,13 @@ async def check(credential: str, database: str) -> ContractReport:
         live = await describe_mapped(credential, database, mp)
         rep = diff_mapped(credential, database, mp, live)
     else:
-        described, undescribed = await describe(credential, database)
+        described, refused, undescribed = await describe(credential, database)
         rep = diff(
             credential,
             database,
             described,
             _sources.column_renames(credential),
+            refused=refused,
             undescribed=undescribed,
         )
     reports.remember(credential, rep)

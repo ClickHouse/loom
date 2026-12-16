@@ -278,7 +278,8 @@ they decide on as a default:
   `test_gaps` and `component_risk` (`component_risk_snapshot.total_bugs` and
   `gap_ratio`), without a read;
 - `incident_context`, when it can read neither the incident (`core_incidents`, under
-  the configured incident repository) nor the incident lifecycle table.
+  the repository `LOOM_TRACKER_RESTRICTED_REPOS_JSON.incident` names) nor the incident
+  lifecycle table.
 
 A `not_provided` section of `tracker.answer` lists what its read needs and does not have
 under `lacking`, and its line names them.
@@ -447,11 +448,13 @@ schema through the source's own credential (`system.columns`, or `DESCRIBE` per 
 that is hidden) and caches the verdict for `LOOM_TRACKER_CONTRACT_TTL_S` (3,600 s), a
 failed one for 60 s so a fixed view is picked up within a minute. A source that fails
 answers every read `tracker_unavailable` naming what is missing, never a partial answer.
-When a `DESCRIBE` of an optional table fails for a reason other than its absence, such as
-a refusal or a timeout, that table and the ones not yet described are unknown: a
-`tracker.answer` section that needs one is read, not answered `not_provided`, and the
-parts of a read listed under [optional tables](#optional-tables) are left out.
-`tracker.source.check` runs the check on demand.
+When a `DESCRIBE` of an optional table fails for a reason other than its absence, the
+check describes no further table. A table the credential is refused is not provided, as
+if absent, and the report lists it under `refused`. A table whose `DESCRIBE` failed
+another way, such as a timeout, and the tables not yet described are unknown, listed
+under `undescribed`: a `tracker.answer` section that needs one is read, not answered
+`not_provided`, and the parts of a read listed under [optional tables](#optional-tables)
+are left out. `tracker.source.check` runs the check on demand.
 
 ## Related
 

@@ -612,6 +612,33 @@ async def test_the_snapshot_reads_need_its_counts_not_only_the_table(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_the_component_routes_leave_out_an_undescribed_risk_snapshot(monkeypatch) -> None:
+    """A credential refused the first optional table's DESCRIBE leaves the risk snapshot
+    undescribed. `tracker.component` and the ask route answer the component's open
+    issues without the risk row, unread, where a refused read would answer
+    `tracker_unavailable`; the `component_risk` section, which is that row, reads it."""
+    from server.tracker.api.models import TrackerComponentInput
+    from tests.unit.test_tracker_sources import _full_schema, _hidden_catalogue
+
+    seen = _hidden_catalogue(
+        monkeypatch,
+        _full_schema(),
+        refused="checks",
+        unreadable=frozenset({"component_risk_snapshot"}),
+    )
+    out = await h.handle_tracker_component(
+        TrackerComponentInput(org=ORG, namespace=PUB, component="Storage")
+    )
+    assert not out.tracker_unavailable and out.risk == {}
+    assert await ask._component(src.TrackerSource(ORG, PUB), ORG, PUB, "Storage") == ([], "")
+    assert seen and all("FROM qa_intelligence.github_issues" in q for q in seen)
+    step = cat.Step("component_risk", {"components": ["Storage"]}, "component named")
+    sec = await router._run_step(src.TrackerSource(ORG, PUB), ORG, PUB, step, False)
+    assert sec.status == "tracker_unavailable"
+    assert "FROM qa_intelligence.component_risk_snapshot" in seen[-1]
+
+
+@pytest.mark.asyncio
 async def test_a_section_reads_as_before_on_a_source_not_checked_yet(monkeypatch) -> None:
     """The first section of a process finds no report: its admission runs the contract
     check before the verdict, so a source that provides the template's data is read,
@@ -667,7 +694,7 @@ async def test_an_incident_context_is_not_provided_without_either_incident_table
     ans = await router.answer("incident #2124", org=ORG, tracker_namespace=PRIV)
     (sec,) = ans.sections
     assert sec.status == "not_provided" and seen == []
-    assert sec.lacking == ["incident repository", "slack_incidents"]
+    assert sec.lacking == ["LOOM_TRACKER_RESTRICTED_REPOS_JSON.incident", "slack_incidents"]
 
 
 def test_op_is_registered_experimental_viewer_read() -> None:

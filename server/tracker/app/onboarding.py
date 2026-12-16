@@ -220,7 +220,9 @@ class ProbeResult:
     unreadable: dict[str, str] = field(default_factory=dict)
     # With `inspect`, the database's tables and their columns
     tables: list[dict[str, Any]] = field(default_factory=list)
-    # the tables a failed DESCRIBE left unknown (`contract.describe`)
+    # the optional tables a DESCRIBE was refused, and those a failed one left
+    # unknown (`contract.describe`)
+    refused: list[str] = field(default_factory=list)
     undescribed: list[str] = field(default_factory=list)
 
 
@@ -296,6 +298,7 @@ async def probe_credential(
         tables: list[dict[str, Any]] = []
         if inspect:
             tables = await _inspect_tables(query, database, timeout_s)
+        refused: list[str] = []
         undescribed: list[str] = []
         if mapping is not None:
             described = await contract.describe_mapped(
@@ -305,7 +308,7 @@ async def probe_credential(
                 query, database, mapping, described, timeout_s
             )
         else:
-            described, undescribed = await contract.describe(
+            described, refused, undescribed = await contract.describe(
                 f"probe:{user}", database, budget_s=timeout_s, query=query
             )
             unreadable = await _read_one_row_each(query, database, described, timeout_s)
@@ -319,6 +322,7 @@ async def probe_credential(
         described=described,
         unreadable=unreadable,
         tables=tables,
+        refused=refused,
         undescribed=undescribed,
     )
 

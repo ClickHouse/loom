@@ -222,7 +222,7 @@ class RestrictedReads(SourceBase):
         repo = restricted_repo("incident")
         lacking = await self.lacking(("core_incidents", "slack_incidents"))
         if not repo:  # Loom's setting, not the source: no number names an incident
-            lacking.insert(0, "incident repository")
+            lacking.insert(0, "LOOM_TRACKER_RESTRICTED_REPOS_JSON.incident")
         head = bool(repo) and "core_incidents" not in lacking
         if not head and "slack_incidents" in lacking:
             raise NotProvided(lacking)
@@ -231,7 +231,11 @@ class RestrictedReads(SourceBase):
             if head
             else {}
         )
-        if "slack_incidents" in lacking:
+        # beside the incident read, the lifecycle row is a part of the answer:
+        # a lifecycle table not known to be there leaves it out
+        if "slack_incidents" in lacking or (
+            ctx and await self.lacking(("slack_incidents",), unknown_lacks=True)
+        ):
             return ctx
         rows = await self._rows(
             "slack_incident",

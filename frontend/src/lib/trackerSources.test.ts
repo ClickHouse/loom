@@ -261,4 +261,30 @@ describe("contractRows", () => {
       { table: "slack_threads", required: false, state: "ok", detail: "optional, present" },
     ]);
   });
+
+  it("tells a refused optional table and the undescribed ones from absent ones", () => {
+    const report: TrackerContractReport = {
+      ok: true,
+      summary: "ok",
+      optional_present: ["release_items"],
+      refused: ["checks"],
+      undescribed: ["component_risk_snapshot", "core_incidents"],
+    };
+    expect(contractRows(report).filter((r) => !r.required)).toEqual([
+      { table: "release_items", required: false, state: "ok", detail: "optional, present" },
+      { table: "checks", required: false, state: "refused", detail: "optional, not read: access refused to this user" },
+      {
+        table: "component_risk_snapshot",
+        required: false,
+        state: "unknown",
+        detail: "optional, not described: reads that need it run",
+      },
+      {
+        table: "core_incidents",
+        required: false,
+        state: "unknown",
+        detail: "optional, not described: reads that need it run",
+      },
+    ]);
+  });
 });

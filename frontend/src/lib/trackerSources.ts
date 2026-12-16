@@ -271,6 +271,10 @@ export interface TrackerContractReport {
   type_mismatches?: Record<string, Record<string, [string, string]>>;
   optional_present?: string[];
   optional_incomplete?: Record<string, string[]>;
+  /** A hidden catalogue: the optional table the credential was refused (not read) and
+   *  those the check could not describe (unknown, read as written). */
+  refused?: string[];
+  undescribed?: string[];
   features?: Record<string, boolean>;
   aliased?: Record<string, Record<string, string>>;
   defaulted?: Record<string, Record<string, string>>;
@@ -379,7 +383,7 @@ export function formFingerprint(f: TrackerSourceForm): string {
   return JSON.stringify({ ...f, repos: [...f.repos].sort() });
 }
 
-export type ContractTableState = "ok" | "aliased" | "missing" | "incomplete" | "absent";
+export type ContractTableState = "ok" | "aliased" | "missing" | "incomplete" | "absent" | "refused" | "unknown";
 
 export interface ContractTableRow {
   table: string;
@@ -392,8 +396,9 @@ export interface ContractTableRow {
 const LOGICAL_TABLES = ["github_issues", "github_prs", "edges"] as const;
 
 /** The report, table by table: the required three always, then the optional
- *  tables the source holds (complete or not). A present table's columns the
- *  source spells another way or lacks (read as a default) make it `aliased`. */
+ *  tables the source holds (complete or not), refuses the credential, or the check
+ *  could not describe. A present table's columns the source spells another way or
+ *  lacks (read as a default) make it `aliased`. */
 export function contractRows(r: TrackerContractReport): ContractTableRow[] {
   const rows: ContractTableRow[] = [];
   const joined = (m?: Record<string, string>) => (m ? Object.keys(m).join(", ") : "");
@@ -434,6 +439,12 @@ export function contractRows(r: TrackerContractReport): ContractTableRow[] {
   }
   for (const [table, what] of Object.entries(r.optional_incomplete ?? {})) {
     rows.push({ table, required: false, state: "incomplete", detail: `optional, not read: ${what.join("; ")}` });
+  }
+  for (const table of r.refused ?? []) {
+    rows.push({ table, required: false, state: "refused", detail: "optional, not read: access refused to this user" });
+  }
+  for (const table of r.undescribed ?? []) {
+    rows.push({ table, required: false, state: "unknown", detail: "optional, not described: reads that need it run" });
   }
   return rows;
 }
