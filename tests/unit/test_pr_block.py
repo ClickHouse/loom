@@ -359,12 +359,26 @@ def test_the_block_ends_where_html_ends_its_end_comment(end: str, runs: tuple[st
     assert pb.splice(body, rendered, found).body == f"a\n{rendered.text}{after}"
 
 
+def test_an_end_comment_that_lost_its_close_runs_to_the_next_one() -> None:
+    """HTML hides the text up to the next `-->`, another comment's close included, so the
+    block runs to it and reads as edited."""
+    end = "<!-- loom:decisions-end\nLoom-Run: cc-1\n\nMore text\n<!-- note -->"
+    body = f"a\n{_start()}\nx\n{end}\nAfter\n"
+    found = pb.find_block(body)
+    assert isinstance(found, pb.Found) and found.edited
+    assert (body[found.end :], found.run_ids) == ("\nAfter\n", ("cc-1",))
+    assert pb.strip_block(body) == "a\n\nAfter\n"
+
+
 def test_a_block_closed_by_hand_with_a_bang_reads_as_edited() -> None:
     rendered = pb.render([RETRY], (), more=0, private=0, run_ids=["cc-1"]).text
     assert rendered.endswith("\n-->")
     sent, bang = pb.find_block(rendered), pb.find_block(rendered[:-3] + "--!>")
     assert isinstance(sent, pb.Found) and isinstance(bang, pb.Found)
     assert (sent.edited, bang.edited) == (False, True)
+    # Spaces after the close are outside the comment, so outside the block.
+    spaced = pb.find_block(f"{rendered}  \n")
+    assert isinstance(spaced, pb.Found) and not spaced.edited
 
 
 def test_block_claims() -> None:
