@@ -7,6 +7,9 @@ until the hold ends, so its next selections skip the work instead of picking it
 again, ahead of other identities' work, only to be held again. The conflict resolver
 also sets aside a row whose flagged peer is behind its delivery, for
 `LOOM_PG_DELIVERY_LEASE_SECONDS`.
+
+The embedding recovery workers tell a provider that is down from texts it cannot answer
+by counting the calls it leaves unanswered (`Outage`).
 """
 
 from __future__ import annotations
@@ -16,12 +19,18 @@ import weakref
 from collections.abc import Hashable, Iterable
 from typing import Any
 
-from server.core.errors import ModelCallRefused
+from server.core.errors import ModelCallRefused, ProviderUnavailableError
 
 # How long work is left when what names its identity could not be read, its org was
 # switched off since the job picked it, or the embedding provider did not answer after
 # its retries: the next pass may well find it readable, or the provider back.
-UNREAD_HOLD_S = 30.0  # not a setting: the identity reads retry within a minute anyway
+# not a setting: none of these says when it ends, and asking again costs one read or call
+UNREAD_HOLD_S = 30.0
+# Calls of one text in a row the provider left unanswered, with no answer between, that
+# say it is down, as the conflict resolver stops after SAME_REFUSAL_STOP outage rows. A
+# batch does not count toward it: one text in it can draw a 5xx or a timeout every time,
+# and the texts sent alone then tell that text apart.
+OUTAGE_STOP = 3  # not a setting: trades a few calls of an outage pass, nothing a deployment sizes
 _MAX = 10_000  # not a setting: bounds memory; work dropped from it is only tried again
 
 # Every registry, for the test suite to empty between tests.
@@ -66,6 +75,31 @@ class Held[K: Hashable]:
         now = time.monotonic()
         for key in [k for k, until in self._until.items() if until <= now]:
             del self._until[key]
+
+
+class Outage:
+    """The calls of one text a pass sent that the provider did not answer after the
+    client's own retries (`ProviderUnavailableError`), in a row. At `OUTAGE_STOP` the
+    provider is down, not the texts; before that each such text waits on its own, with
+    no attempt spent. Any call the provider answers starts the count over."""
+
+    def __init__(self) -> None:
+        self.run = 0
+        # The failure the last unanswered call ended on, for the pass's failed leg.
+        self.error: ProviderUnavailableError | None = None
+
+    @property
+    def down(self) -> bool:
+        return self.run >= OUTAGE_STOP
+
+    def answered(self) -> None:
+        self.run = 0
+
+    def unanswered(self, e: ProviderUnavailableError) -> bool:
+        """Counts a call of one text that `e` ended; True once the provider is down."""
+        self.run += 1
+        self.error = e
+        return self.down
 
 
 def _reset_for_tests() -> None:

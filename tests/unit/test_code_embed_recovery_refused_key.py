@@ -14,6 +14,7 @@ import pytest
 from server.code.workers import embed_recovery as w
 from server.llm import customer
 from server.settings import settings
+from server.workers.holds import Outage
 from tests.unit.test_code_embed_credentials import _gemini_compatible_bad_key, _status
 from tests.unit.test_code_embed_recovery_reuse import _Repo
 
@@ -74,13 +75,15 @@ def test_a_refused_org_keeps_its_stubs_and_the_others_embed(monkeypatch) -> None
 )
 def test_the_refusal_names_no_key_text(answer: int | Exception, label: str) -> None:
     with pytest.raises(w.CredentialsRefused) as got:
-        asyncio.run(w._vectors_for(_RefusesOrg("", answer), ["def f(): pass"]))
+        asyncio.run(w._vectors_for(_RefusesOrg("", answer), ["def f(): pass"], Outage()))
     assert str(got.value) == label
 
 
 def test_another_provider_error_is_still_each_texts_failure() -> None:
     emb = _RefusesOrg("", 500)
-    vectors, failures = asyncio.run(w._vectors_for(emb, ["def f(): pass", "class A: ..."]))
+    vectors, failures = asyncio.run(
+        w._vectors_for(emb, ["def f(): pass", "class A: ..."], Outage())
+    )
     assert vectors == {} and set(failures) == {0, 1}
     assert emb.calls[""] == 3  # the batch, then each text
 
@@ -238,7 +241,9 @@ def test_a_403_stays_each_texts_failure_with_no_key_text() -> None:
     """A proxy can answer 403 to one text's content: parking the org on it would stall
     it for good, so the text is charged, as any provider error is."""
     emb = _RefusesOrg("", 403)
-    vectors, failures = asyncio.run(w._vectors_for(emb, ["def f(): pass", "class A: ..."]))
+    vectors, failures = asyncio.run(
+        w._vectors_for(emb, ["def f(): pass", "class A: ..."], Outage())
+    )
     assert vectors == {} and failures == {
         0: "HTTP 403 invalid_api_key",
         1: "HTTP 403 invalid_api_key",

@@ -594,11 +594,18 @@ oldest such refusal is one full-scan interval old
 (`LOOM_CODE_EMBED_RECOVERY_FULL_SCAN_SECONDS`, its default when that is 0), so its stubs
 do not fill the version-ordered page every pass reads. Every waiting org is then asked
 again in one scan from version 0. A 403 stays each text's failure, since a proxy can
-answer one text's content that way. A provider that did not answer after the client's own
-retries (no connection, a timeout, a 429 or a 5xx) charges no row either: the pass leaves
-the stubs as they are, records a failed leg, sends no other embed call, and puts the scan's
-watermark back so the next pass reads them again; `loom code backfill --phase embed`
-stops and exits 1.
+answer one text's content that way. A call the provider did not answer after the client's
+own retries (no connection, a timeout, a 429 or a 5xx) charges no row either. Its batch is
+sent per text like any failed batch, since one text can draw a 5xx or a timeout every time,
+and a text it does not answer alone is left as it is while its neighbours embed. Once three
+texts sent alone go unanswered in a row with no answer between, the org's calls count as
+unanswered: the pass records a failed leg, sends none of its other calls, and leaves it out
+of the next pass's scans, so its stubs cannot hold back the other orgs'. A second org's call
+unanswered after that means the provider is down, and the pass sends no other call. When
+nothing answered after the last such org, the table's watermark goes back to the floor of
+the scan that read the page, so a later pass reads those stubs again without waiting for a
+scan from version 0. `loom code backfill --phase embed` stops and exits 1 once its org's
+calls count as unanswered.
 Until `LOOM_CODE_READY_EMBED_COVERAGE` of a namespace's chunks have vectors,
 `code.search` answers from its lexical legs and says so.
 

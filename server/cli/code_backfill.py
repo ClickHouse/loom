@@ -1484,7 +1484,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
                 file=sys.stderr,
             )
             return await _finish(1)
-        if result.provider_unavailable:
+        if result.unanswered:
             # Its rows stay as they are, so the next page would be the same one.
             print(
                 "  the embedding provider did not answer after its retries — "
@@ -1492,7 +1492,8 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
                 file=sys.stderr,
             )
             return await _finish(1)
-        if n == 0 and result.failed:
+        # A text the provider did not answer alone stays on the page, as a failed one does.
+        if n == 0 and (result.failed or result.provider_unavailable):
             print("  stalling on failures — stopping; re-run to retry", file=sys.stderr)
             return await _finish(1)
         rows = await _pending()
