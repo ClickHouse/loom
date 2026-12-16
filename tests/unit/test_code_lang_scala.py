@@ -15,7 +15,7 @@ pytest.importorskip("tree_sitter_scala")
 from server.code.app.index.ingest_chunks import _chunks_for
 from server.code.app.index.ingest_edges import _lane_site_edges
 from server.code.app.index.ingest_parse import parse_for_ingest
-from server.code.app.index.ingest_resolve import _LIVE_PATHS_CACHE
+from server.code.app.index.ingest_resolve import _LIVE_PATHS_CACHE, _resolve_lane_includes
 from server.code.domain.extract import jvm_imports, lang_scala
 from server.code.domain.extract.lane_units import bind_lane_sites
 from server.code.domain.extract.lang_detect import detect_by_extension
@@ -79,6 +79,20 @@ class _LiveRepo(NameRepo):
 
     async def live_path_set(self, org: str, ns: str) -> list[str]:
         return sorted(self.live)
+
+
+def _ingested(
+    pf: ParsedFile, table: dict[str, list[tuple[str, str, str]]], live: set[str]
+) -> set[tuple[str, str, str, float]]:
+    """The file's site edges as the ingest derives them over the live path set `live`: its
+    imports resolved first (`pf.includes` then holds the files), then F1 reading them."""
+    _LIVE_PATHS_CACHE.clear()
+    try:
+        repo = _LiveRepo(table, live)
+        asyncio.run(_resolve_lane_includes(repo, "o", "scala-imports", pf))  # type: ignore[arg-type]
+        return edge_rows(asyncio.run(_lane_site_edges(repo, "o", "scala-imports", pf)))  # type: ignore[arg-type]
+    finally:
+        _LIVE_PATHS_CACHE.clear()
 
 
 def test_detects_scala_and_sc() -> None:
@@ -252,12 +266,6 @@ def test_heritage_and_f1_implicit_types() -> None:
     }
 
 
-def test_f1_a_single_import_binds_nothing_while_scala_imports_do_not_resolve() -> None:
-    item = ("item", "src.main.scala.com.acme.model.Item::Item", "class")
-    pf = _use("object Use { val i = Item(1) }", head="import com.acme.model.Item")
-    assert _bound(pf, {"Item": [item]}, {"src/main/scala/com/acme/model/Item.scala"}) == set()
-
-
 def test_f1_a_library_wildcard_shadows_the_package() -> None:
     table = {
         "IO": [OWN_IO],
@@ -425,15 +433,18 @@ def test_qualified_types_give_no_site() -> None:
     assert sites == [("Base", "heritage")]
 
 
-def test_f1_a_repository_object_wildcard_is_foreign_while_its_file_is_unresolved() -> None:
+def test_a_repository_object_wildcard_stops_blocking_once_resolved() -> None:
     item = ("item", "src.main.scala.com.acme.billing.Item::Item", "class")
-    present = {f"{PKG}/Item.scala", "src/main/scala/com/acme/syntax.scala"}
+    table, own = {"Item": [item]}, {f"{PKG}/Item.scala"}
     body = "object Use { val i = Item(1) }"
-    # `object syntax` of extension methods declares no `Item`: its wildcard is foreign
-    assert _bound(_use(body, head="import com.acme.syntax._"), {"Item": [item]}, present) == set()
-    assert _bound(_use(body), {"Item": [item]}, present) == {
-        ("calls", _qn("Use", USE), item[1], 0.6)
-    }
+    binds = {("calls", _qn("Use", USE), item[1], 0.6)}
+    # `object syntax` of extension methods declares no `Item`: in a file named otherwise
+    # its wildcard resolves to nothing and stays foreign; in `syntax.scala` it resolves
+    assert _ingested(_use(body, head="import com.acme.syntax._"), table, own) == set()
+    resolved = _use(body, head="import com.acme.syntax._")
+    assert _ingested(resolved, table, own | {"src/main/scala/com/acme/syntax.scala"}) == binds
+    assert resolved.includes == ["src/main/scala/com/acme/syntax.scala"]
+    assert _ingested(_use(body), table, own) == binds
 
 
 def test_f1_allows_no_file_on_a_tree_with_an_error() -> None:
@@ -501,6 +512,133 @@ import scala.concurrent._
     assert records[1].specs[0] == f"{root}/cats/effect/*"
     # a file with no package clause reads the empty package
     assert import_list(parse_scala("Use.scala", b"object A\n")) == ([""], [])
+
+
+# A file of the empty package directly under its source root: one specifier per JVM root
+ROOT_USE = "src/main/scala/Use.scala"
+ROOTS = ("src/main/scala", "src/main/java", "src/main/kotlin")
+
+
+@pytest.mark.parametrize(
+    ("written", "stems", "bindings", "resolves_to"),
+    [
+        ("import a.b.C", ["a/b/C"], [("C", "a.b.C")], "src/main/java/a/b/C.java"),
+        (
+            "import a.b.{C, D => E, F as G, H => _}",
+            ["a/b/C", "a/b/D", "a/b/F"],
+            [("C", "a.b.C"), ("E", "a.b.D"), ("G", "a.b.F")],
+            "src/main/scala/a/b/D.scala",
+        ),
+        # a member's object: the ladder's upper-case parent rule finds its file
+        (
+            "import a.b.C.{x, y}",
+            ["a/b/C/x", "a/b/C/y"],
+            [("x", "a.b.C.x"), ("y", "a.b.C.y")],
+            "src/main/scala/a/b/C.scala",
+        ),
+        ("import a.b.C.x", ["a/b/C/x"], [("x", "a.b.C.x")], "src/main/kotlin/a/b/C.kt"),
+        ("import a.b._", ["a/b/*"], [("", "a.b")], "src/main/scala/a/b/package.scala"),
+        ("import a.b.*", ["a/b/*"], [("", "a.b")], "src/main/scala/a/b.scala"),
+        ("import a.b.{given, *}", ["a/b/*"], [("", "a.b")], "src/main/scala/a/b/package.scala"),
+        ("import a.b.{C => _, *}", ["a/b/*"], [("", "a.b")], "src/main/scala/a/b/package.scala"),
+        # given instances: an include of what holds them, never a type
+        ("import a.b.given", ["a/b/*"], [], "src/main/scala/a/b.scala"),
+        ("import a.b.{given Ordering[?]}", ["a/b/*"], [], "src/main/scala/a/b/package.scala"),
+        ("import _root_.a.b.C", ["a/b/C"], [("C", "a.b.C")], "src/main/scala/a/b/C.scala"),
+        ("class U(ctx: Ctx) { import ctx.implicits._ }", [], [("", "ctx.implicits")], ""),
+        ("import $ivy.`cats`", [], [], ""),
+        ("import scala.concurrent._", [], [("", "scala.concurrent")], ""),
+    ],
+)
+def test_import_forms_to_specifiers_and_bindings(
+    written: str, stems: list[str], bindings: list[tuple[str, str]], resolves_to: str
+) -> None:
+    pf = parse_scala(ROOT_USE, f"{written}\n".encode())
+    assert pf.includes == [f"{r}/{stem}" for stem in stems for r in ROOTS]
+    assert [(r.name, r.dotted) for r in import_list(pf)[1]] == bindings
+    present = {resolves_to} if resolves_to else set()
+    assert lang_scala.resolve_imports(ROOT_USE, pf.includes, present) == sorted(present)
+
+
+def test_package_relative_import() -> None:
+    path = "src/main/scala/com/acme/Use.scala"
+    pf = parse_scala(path, b"package com.acme\nimport model.Item\nobject Use { val i = Item(1) }\n")
+    # the path's own specifiers, then those under the package
+    assert pf.includes == [
+        *(f"{r}/model/Item" for r in ROOTS),
+        *(f"{r}/com/acme/model/Item" for r in ROOTS),
+    ]
+    item = ("item", "src.main.scala.com.acme.model.Item::Item", "class")
+    other = ("other", "src.main.scala.com.acme.other.Item::Item", "class")
+    live = {"src/main/scala/com/acme/model/Item.scala", "src/main/scala/com/acme/other/Item.scala"}
+    # F1 reads the record's own specifiers, so the package-relative form counts
+    assert _ingested(pf, {"Item": [item, other]}, live) == {
+        ("calls", _qn("Use", path), item[1], 0.6)
+    }
+    assert pf.includes == ["src/main/scala/com/acme/model/Item.scala"]
+
+
+def test_inner_packaging_block_import() -> None:
+    path = "src/main/scala/com/acme/model/Use.scala"
+    src = b"""package com.acme {
+  package model {
+    import sub.Part
+    object Use { val p = Part(1) }
+  }
+}
+"""
+    pf = parse_scala(path, src)
+    # the relative specifiers are built under the block's package
+    assert "src/main/scala/com/acme/model/sub/Part" in pf.includes
+    part = ("part", "src.main.scala.com.acme.model.sub.Part::Part", "class")
+    live = {"src/main/scala/com/acme/model/sub/Part.scala"}
+    assert _ingested(pf, {"Part": [part]}, live) == {("calls", _qn("Use", path), part[1], 0.6)}
+
+
+def test_scala_imports_a_java_class() -> None:
+    every = {FOLIO, BILLING, f"{PKG}/package.scala", DAYBOOK, SPEC, REPORT}
+    folio, spec, report = _fixture(FOLIO), _fixture(SPEC), _fixture(REPORT)
+    _ingested(folio, {}, every)
+    assert folio.includes == [DAYBOOK]
+    # a library's class names no file; nor does an import of a script outside every
+    # source root
+    _ingested(spec, {}, every)
+    _ingested(report, {}, every)
+    assert (spec.includes, report.includes) == ([], [])
+
+
+def test_a_resolved_import_binds_its_file() -> None:
+    acme_io = ("acme-io", "src.main.scala.com.acme.IO::IO", "class")
+    table = {"IO": [acme_io, OWN_IO]}
+    live = {"src/main/scala/com/acme/IO.scala", OWN_IO_FILE}
+    body = "object Use { val io = IO(1) }"
+    # the imported `IO`, not the own package's
+    assert _ingested(_use(body, head="import com.acme.IO"), table, live) == {
+        ("calls", _qn("Use", USE), acme_io[1], 0.6)
+    }
+    # a library's `IO` binds nothing, and neither does one declared in a file not named
+    # after it: its import resolves to no file
+    assert _ingested(_use(body, head="import cats.effect.IO"), table, live) == set()
+    models = ("models", "src.main.scala.com.acme.model.Models::IO", "class")
+    elsewhere = {"src/main/scala/com/acme/model/Models.scala", OWN_IO_FILE}
+    assert (
+        _ingested(_use(body, head="import com.acme.model.IO"), {"IO": [models, OWN_IO]}, elsewhere)
+        == set()
+    )
+
+
+def test_a_package_object_wildcard_is_a_repository_package() -> None:
+    path = "src/main/scala/com/acme/shop/Use.scala"
+    src = b"package com.acme.shop\nimport com.acme.billing._\nobject Use { val c = Cart(1) }\n"
+    cart = ("cart", "src.main.scala.com.acme.shop.Cart::Cart", "class")
+    table, live = {"Cart": [cart]}, {"src/main/scala/com/acme/shop/Cart.scala"}
+    # `com.acme.billing` declares no `Cart`: foreign until its package object resolves
+    assert _ingested(parse_scala(path, src), table, live) == set()
+    pf = parse_scala(path, src)
+    assert _ingested(pf, table, live | {f"{PKG}/package.scala"}) == {
+        ("calls", _qn("Use", path), cart[1], 0.6)
+    }
+    assert pf.includes == [f"{PKG}/package.scala"]
 
 
 def test_scala3_comment_between_indented_definitions() -> None:

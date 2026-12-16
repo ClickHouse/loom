@@ -128,4 +128,16 @@ describe("a deleted decision's footer", () => {
       expect.objectContaining({ deletedOnly: true, limit: 500, cursor: "c1" }),
     );
   });
+
+  // Fails when a decision offers to restore a document past its source's retention, whose
+  // restore the next retention pass would delete for good.
+  it("maps no decision to a document past its source's retention", async () => {
+    api.listKnowledge.mockResolvedValueOnce({
+      rows: [{ ...DOC, past_retention: true, retention_days: 30 }],
+      next_cursor: null,
+    });
+    const { result } = renderHook(() => useDocumentsOfDecisions("acme", "eng", true, 0));
+    await waitFor(() => expect(result.current).not.toBeNull());
+    expect(result.current?.get("m1")).toBeUndefined();
+  });
 });

@@ -90,6 +90,10 @@ export interface KnowledgeEntry {
   decisions_restorable?: number;
   decisions_restorable_until?: string | null;
   decisions_restorable_ids?: string[];
+  /** Its source's retention has passed for it: a restore would be deleted for good at the
+   *  next retention pass. `retention_days` is that retention, 0 when it has not passed. */
+  past_retention?: boolean;
+  retention_days?: number;
 }
 
 /** Why a deleted document was deleted (`knowledge.list` `deleted_only`). */
@@ -209,7 +213,7 @@ export interface CloseOut {
 /** One anchor of a mark. */
 export interface PartOut {
   key: string;
-  kind: "symbol" | "file" | "glob" | "derived_from";
+  kind: "symbol" | "file" | "glob" | "derived_from" | "decision";
   channel?: "frontmatter" | "inline" | "automatic" | "";
   declared?: string;
   /** The frontmatter key that declared it; "" otherwise. */
@@ -228,12 +232,23 @@ export interface PartOut {
   closed?: CloseOut | null;
   /** A built-from part's source; null for a code part. */
   source?: DerivedFromOut | null;
+  /** A decision part's decision; null for another part. */
+  decision?: DecisionPartOut | null;
+}
+
+/** The decision of a decision part, as the caller may know of it: with `readable` false
+ *  every other field is empty. A confirm sends `version_now` as `seen_decision.version`. */
+export interface DecisionPartOut {
+  readable: boolean;
+  namespace?: string;
+  key?: string;
+  version_now?: number;
 }
 
 /** One stale episode of one section for one cause. */
 export interface MarkOut {
   mark_id: string;
-  cause: "code" | "source";
+  cause: "code" | "source" | "decision";
   /** The section's address; "" for the document level. */
   section: string;
   section_path?: string[];
@@ -284,12 +299,13 @@ export interface ConfirmResultOut {
 }
 
 /** One confirm entry: a section at the commit read, or a built-from page's changed source at
- *  the revision read, or the mark whose sources are no longer available (after its
- *  `seen_source` entries). */
+ *  the revision read, or a decision the document rests on at the version read, or the mark
+ *  whose sources are no longer available (after its `seen_source` entries). */
 export interface ConfirmIn {
   section: string;
   seen_commit?: string;
   seen_source?: { namespace: string; source_uri: string; revision: number; deleted: boolean };
+  seen_decision?: { namespace: string; key: string; version: number };
   mark_id?: string;
 }
 

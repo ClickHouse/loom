@@ -6878,6 +6878,112 @@ def test_a_viewer_of_another_namespace_sees_no_service_workers_source_or_copy(
     assert after.json()["sync"]["status"] == "ok"
 
 
+def test_a_sources_retention_change_is_shown_to_its_namespaces_readers_only(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """A source's pending retention change is shown to every reader of its namespace,
+    and its values, who confirmed it and the deletions holds defer to its admins alone.
+    A viewer, writer and admin of another namespace of the org and an admin of another
+    org get the gate's refusal for `list`, `inspect` and `set_retention` (a dry run and
+    a cancel) on it, none of the answers names the source, its id or the confirmer, an
+    admin naming the change from its own namespace is answered as for a missing source,
+    and the change stays pending."""
+    org, nonce = unique_org("leak-retention"), _canary()
+    home, other = f"calls-{nonce[-6:]}", f"other-{nonce[-6:]}"
+    name, source_id, confirmer = f"s{nonce[-12:]}", str(uuid.uuid4()), f"{nonce}@acme.com"
+    config = {"provider": "zoom", "ids": ["84512345678"]}
+    source = [org, home, name, source_id, "recording", json.dumps(config), "not-sealed", "ana"]
+    ch_client.insert(
+        "loom.knowledge_sources",
+        [[*source, True, "shared"]],
+        column_names=[
+            "org",
+            "namespace",
+            "name",
+            "source_id",
+            "kind",
+            "config_json",
+            "credential_enc",
+            "created_by",
+            "active",
+            "credential_mode",
+        ],
+    )
+    now = datetime.now(UTC).replace(tzinfo=None)
+    values = {"previous": 0, "next": 30}
+    change = {
+        "org": org,
+        "namespace": home,
+        "source_name": name,
+        "source_id": source_id,
+        "change_id": "pc_1",
+        "cause": "retention",
+        "state": "pending",
+        "deletes_at": now + timedelta(hours=1),
+        "documents": 2,
+        "by_type": json.dumps({"meeting_transcript": 2}),
+        **{
+            k: json.dumps({"retention_days": days, "retention_scope": "all"})
+            for k, days in values.items()
+        },
+        "confirmed_by": confirmer,
+        "created_at": now,
+        "changed_at": now,
+        "version": 1,
+    }
+    ch_client.insert(
+        "loom.knowledge_source_changes", [list(change.values())], column_names=list(change)
+    )
+    human = {"is_service_account": False}
+    admin = mint_test_token(org=org, namespaces=[home], roles=["admin"], subject="ana", **human)
+    reader = mint_test_token(org=org, namespaces=[home], roles=["viewer"], subject="rita", **human)
+    at = {"org": org, "namespace": home}
+    named = {**at, "name": name}
+
+    # Positive control: an admin of the namespace is shown the values and the confirmer.
+    for entry in _source_answers(control_plane_url, admin, at, name):
+        (pending,) = entry["pending_changes"]
+        assert (pending["id"], pending["confirmed_by"]) == ("pc_1", confirmer), entry
+        assert pending["next"] == {"retention_days": 30, "retention_scope": "all"}
+    # A viewer is shown the change, its count and time, and nothing an admin decides on.
+    for entry in _source_answers(control_plane_url, reader, at, name):
+        (pending,) = entry["pending_changes"]
+        assert (pending["id"], pending["documents"]) == ("pc_1", 2), entry
+        assert (pending["previous"], pending["next"], pending["confirmed_by"]) == (None,) * 3
+        assert entry.get("deferred_deletions") is None
+        assert confirmer not in json.dumps(entry)
+
+    secrets = (nonce, name, source_id)
+    principals = {
+        f"other_{role}": mint_test_token(
+            org=org, namespaces=[other], roles=[role], subject=f"{role}-b", **human
+        )
+        for role in ("viewer", "writer", "admin")
+    }
+    principals["other_org"] = mint_test_token(
+        org=unique_org("leak-retention-other"), namespaces=["*"], roles=["admin"], **human
+    )
+    for who, token in principals.items():
+        for op, body in (
+            ("knowledge.source.list", at),
+            ("knowledge.source.inspect", named),
+            ("knowledge.source.set_retention", {**named, "retention_days": 7, "dry_run": True}),
+            ("knowledge.source.set_retention", {**named, "cancel_pending": "pc_1"}),
+        ):
+            r = _post(control_plane_url, token, op, body)
+            assert r.status_code == 403, f"{who} {op}: {r.status_code} {r.text[:200]}"
+            # The body echoes the namespace the caller named; nothing of the row.
+            assert not any(s in r.text.replace(home, "") for s in secrets), f"{who} {op}"
+    # The change named from the admin's own namespace: no source there, so a missing one.
+    mine = {"org": org, "namespace": other, "name": name, "cancel_pending": "pc_1"}
+    r = _post(control_plane_url, principals["other_admin"], "knowledge.source.set_retention", mine)
+    assert r.status_code == 404, r.text[:300]
+    assert not any(s in r.text.replace(name, "") for s in (nonce, source_id, confirmer))
+    # The refused calls changed nothing.
+    after = _post(control_plane_url, admin, "knowledge.source.inspect", named)
+    assert [c["id"] for c in after.json()["pending_changes"]] == ["pc_1"], after.text[:300]
+
+
 async def _registered_sources(*found: Any) -> None:
     """Write each of `found` as a registry row, the way a registration leaves it: a
     connected one without a connection id gets one minted as an account's is, the only

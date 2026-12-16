@@ -224,6 +224,7 @@ async def resolve_list(input: KnowledgeListInput) -> ListRequest:
     cannot: a list of the documents agents must not write never leaves a prefix out."""
     date_range(input.since, input.until)  # refuses `until` earlier than `since`
     list_living.refuse_unpaired(input)
+    list_living.refuse_bad_rests_on(input)
     input = input.model_copy(deep=True)
     repo_id, namespaces = "", []
     if input.repo:
@@ -392,11 +393,12 @@ async def checked_knowledge_list(input: KnowledgeListInput) -> CheckedList:
     from server.knowledge.app import source_access
 
     request = await resolve_list(input)
-    # A stale, `mine`, hidden-text or drafts list lists the namespaces' own documents: no
-    # mirrored leg (a mirrored copy holds no drafts).
+    # A stale, `mine`, `rests_on`, hidden-text or drafts list lists the namespaces' own
+    # documents: no mirrored leg (a mirrored copy holds no drafts and links no decision).
     if (
         input.stale
         or input.mine
+        or input.rests_on
         or list_living.hidden_filters(input)
         or input.has_open_draft
         or input.my_drafts

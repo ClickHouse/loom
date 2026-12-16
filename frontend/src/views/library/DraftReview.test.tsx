@@ -94,14 +94,18 @@ describe("DraftReview", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
-  // Fails if the marks the draft does not address are listed with those it clears, or the
-  // drafts it outdates and the syncing source are not said.
+  // Fails if the marks the draft does not address are listed with those it clears, a mark
+  // is worded for another cause, or the drafts it outdates and the syncing source are not
+  // said.
   it("says what publishing does", async () => {
     vi.mocked(draftsApi.getDraft).mockResolvedValue(
       read(
         draft({
           review: review({
-            clears_marks: [{ mark_id: "m1", section: "Deploy", cause: "code", parts: [] }],
+            clears_marks: [
+              { mark_id: "m1", section: "Deploy", cause: "code", parts: [] },
+              { mark_id: "m3", section: "", cause: "decision", parts: [] },
+            ],
             after_draft_marks: [{ mark_id: "m2", section: "", cause: "source", parts: [] }],
             outdates: [{ draft_id: "x", author: "process:helper", author_kind: "agent", age_s: 60, clears_marks: [] }],
             synced_from: "wiki",
@@ -112,6 +116,7 @@ describe("DraftReview", () => {
     view();
     expect(await screen.findByText("Publishing clears")).toBeInTheDocument();
     expect(screen.getByText("Deploy: its code changed")).toBeInTheDocument();
+    expect(screen.getByText("The whole document: a decision it rests on changed")).toBeInTheDocument();
     expect(screen.getByText("Opened after this draft; publishing does not address it")).toBeInTheDocument();
     expect(screen.getByText("The whole document: a source changed")).toBeInTheDocument();
     expect(screen.getByText(/Publishing outdates 1 other open draft \(helper \(agent\)\)/)).toBeInTheDocument();

@@ -303,6 +303,11 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/knowledge/store/legal_holds.py": {
         ("delete_older_versions", "DELETE FROM", "{TABLE}"): 1
     },
+    # A namespace erasure's source controls, changes and kept items, over the fixed list of
+    # those three tables.
+    "server/knowledge/store/source_controls.py": {
+        ("delete_namespaces", "DELETE FROM", "{table}"): 1
+    },
     # A user erasure's alias map rows: a mention whose canonical name the erasure removes
     # is mapped as itself first (`_KEEP_MEMBERS`, a module constant).
     "server/erasure/store/steps_memory.py": {

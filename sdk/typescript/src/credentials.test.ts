@@ -1030,6 +1030,56 @@ describe("logout and whoami", () => {
       org: "acme",
     });
   });
+
+  /** A whoami endpoint that keeps the `Authorization` value it is handed, as handed. */
+  function asked(applyHeaderRule = false) {
+    const handed: unknown[] = [];
+    const fetch = async (url: string, init: RequestInit): Promise<Response> => {
+      handed.push((init.headers as Record<string, unknown>).Authorization);
+      // The runtime's Request applies the header rule its fetch applies.
+      if (applyHeaderRule) new Request(url, init);
+      return Response.json({ subject: "ada", org: "acme" });
+    };
+    return { handed, fetch };
+  }
+  /** Whether `text` holds no part of the made-up token these cases store. */
+  const noPart = (text: string) => !text.includes("sk-made") && !text.includes("up-key");
+
+  it.each([
+    ["a line feed", "\n"],
+    ["a tab", "\t"],
+    ["U+00E9", "\u00e9"],
+    ["U+20AC", "\u20ac"],
+  ])("whoami refuses a profile's token with %s inside before any request", async (_, inside) => {
+    store("p", { access_token: `sk-made${inside}up-key` });
+    const srv = asked(true);
+    const err = (await whoami("p", { fetch: srv.fetch }).catch((e: unknown) => e)) as LoomError;
+    expect(err).toBeInstanceOf(AuthError);
+    expect([err.category, err.retryable]).toEqual(["auth", false]);
+    expect(err.message).toBe(
+      "the token from login:p must be printable ASCII: " +
+        "it holds a line break or another character outside printable ASCII",
+    );
+    expect(err.cause).toBeUndefined();
+    expect(noPart(inspect(err, { depth: 5, showHidden: true }))).toBe(true);
+    expect(noPart(String(err))).toBe(true);
+    expect(srv.handed).toEqual([]);
+  });
+
+  it("whoami sends a profile's token with its ends trimmed", async () => {
+    store("p", { access_token: " \tsk-madeup-key\r\n" });
+    const srv = asked();
+    await whoami("p", { fetch: srv.fetch });
+    expect(srv.handed).toEqual(["Bearer sk-madeup-key"]);
+  });
+
+  it("whoami sends a stored token that is not a string as its text", async () => {
+    // The credentials file is read unvalidated.
+    store("p", { access_token: 12345 as unknown as string });
+    const srv = asked();
+    await whoami("p", { fetch: srv.fetch });
+    expect(srv.handed).toEqual(["Bearer 12345"]);
+  });
 });
 
 describe("StoredLogin through the transport", () => {

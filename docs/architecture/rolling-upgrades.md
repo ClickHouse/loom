@@ -6280,11 +6280,14 @@ full stop covers it.
      as a `loom.jobs` row of kind `delete_version_check` that the tombstone's commit
      inserts, and its delete and worker neither write nor read `loom.delete_version_checks`,
      where erasure still deletes rows an earlier build left; N-1 records and reads every
-     check there. Neither build would run the other's checks. N is the first release after
-     1.4, whose upgrade is a full stop, so no N-1 process serves beside N and the full stop
-     covers the move. Under the ClickHouse authority nothing changes. A rollback is the full
-     stop's restore: the checks N left owed are in Postgres jobs alone, which N-1 does not
-     read. The mixed-version gate does not check this rule.
+     check there. Before the first process of N serves under the Postgres authority, its
+     boot carries once the checks the table still owes as jobs (the one-time step
+     `queue_carried:delete_version_checks`), and no later boot reads the table, so no check
+     N-1 left is lost. N is the first release after 1.4, whose upgrade is a full stop, so no
+     N-1 process serves beside N and the full stop covers the move. Under the ClickHouse
+     authority nothing changes. A rollback is the full stop's restore: the checks N left
+     owed are in Postgres jobs alone, which N-1 does not read. The mixed-version gate does
+     not check this rule.
 
 324. **An MCP `decision.record` carries the caller's claimed run** (no migration): N
      stamps a `decision.record` that names no run with the run the `X-Loom-Run-Id`
@@ -6445,6 +6448,96 @@ full stop covers it.
      reject beats a later extractor write, and a deleted one stays deleted with its quote
      refused. Nothing is done by hand, and the mixed-version gate does not check this
      rule.
+
+333. **`refutes` and `tests` are canonical relations, and `refutes` opens no conflict**
+     (no migration): N stores a `memory.link` with `refutes` or `refute` as `refutes` and
+     with `tests` or `test` as `tests`, from `from_key` to `to_key`, and `refuted_by` and
+     `tested_by` as the same relations from `to_key` to `from_key`. It opens a conflict
+     only for `contradicts`. An N-1 replica stores `refutes` as `contradicts`, which
+     opens a conflict between two live memories that waits for a person as any other
+     does, and stores `refute`, `test`, `refuted_by` and `tested_by` each as itself. N-1
+     reads an edge N wrote as it reads any other relation. A tombstone reaches only the
+     relation the build serving it stores: one an N-1 replica serves for `refutes` leaves
+     N's `refutes` edge live. An edge stored as `contradicts` for `refutes`, before N or
+     by an N-1 replica, stays `contradicts` and is rescinded with a `contradicts`
+     tombstone; one N-1 stored under its other four verbs cannot be rescinded through N,
+     which folds each onto `refutes` or `tests`. A rollback leaves the `refutes` and
+     `tests` edges. The mixed-version gate does not check this rule.
+
+334. **Source controls wait for the whole fleet** (migration 254,
+     `knowledge_source_controls`, `knowledge_source_changes`,
+     `knowledge_source_kept_items`): N-1 reads none of the three tables and never rewrites
+     them, so it cannot drop a retention N set: the values are not fields of the source
+     row's `options_json`, which every writer rewrites whole. Every write of source
+     controls (`knowledge.source.set_retention` that writes, and `knowledge.source.add`
+     with `retention`) answers 503 `OVERLOADED` with `retry_after_s` 30 until every live
+     replica runs migration 254 (`machines.fleet_at`), so no N-1 sync turn fetches an item
+     past a retention it does not read; a dry run is answered. N-1 names `retention` of an
+     add in `ignored_args` and has no `set_retention` route, which the SDKs and the CLI
+     report as not supported. The governance worker's sources leg runs on an N leader only;
+     the release leg's `("*", "retention")` evaluator is N's, and an N-1 leader leaves a
+     deferral of that cause waiting. A rollback leaves the tables, which N-1 never reads:
+     documents past a retention set by N stay until N runs again
+     ([source governance](source-governance.md)). The mixed-version gate does not check this
+     rule.
+
+335. **The one-time steps of the first Postgres-mode boot** (`loom.mode_step_passes`,
+     Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before
+     a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
+     passed, and N's CLI refuses a command that runs an erasure saga until every one has
+     ([how a table moves](storage-layout.md#how-a-table-moves)). N names one step,
+     `queue_carried:delete_version_checks`, which carries the owed delete_version checks
+     into Postgres jobs. A step may be added only by a release whose upgrade is a full
+     stop: a process of the build before it would run sagas while the step copies. N is
+     the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
+     beside N's first boot.
+     Under the ClickHouse authority N runs no step and reads no record. A rollback is the
+     full stop's restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
+     `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
+     mixed-version gate does not check this rule.
+
+336. **Decision marks and `rests_on` links are read before they are written** (migration
+     `255_decision_mark_cause.sql`): the migration appends `decision` to the mark `cause`
+     enums of `document_open_marks`, `document_marks` and `document_mark_events`, and
+     `rests_on` to the link `kind` enums of `document_links` and `document_link_targets`.
+     N reads both values on every path (marks, `knowledge.list` `cause` and `rests_on`,
+     the confirm's `seen_decision`, the purge and the erasure) and writes neither. The
+     builds that write them wait for `fleet_at(ch, DECISION_LINKS_MIGRATION)`
+     (`server/knowledge/domain/decision_links.py`), so no replica reads a value its types
+     refuse. Because that gate opens once every replica holds the migration, the build
+     beside a writer may be N, and N carries every reader-side tolerance of those writes:
+     `anchoring._links` skips `decisions` pairs, and a write that keeps a writer's parse
+     record keeps its `decisions` link warnings; `LinkWave.load` reads `rests_on` edges
+     and the planners of the other kinds leave them alone, so a revision that keeps the
+     `decisions` key keeps them (its version-6 parse record names decisions, which a
+     writer re-parses once); a revision that removes the whole key ends them and closes
+     the decision parts `decision_dropped` (`LinkItem.drops_decisions`), since a writer
+     reads that record as current; a revision whose frontmatter cannot be read keeps
+     them and the mark, and a record whose frontmatter was not read
+     (`anchor_grammar.frontmatter_unread`) counts as naming decisions, so the next
+     revision that is read and names none ends them (a writer applies the same two
+     tests: a record N wrote outlives the rollout); a delete ends them, a new document
+     written over a deleted one ends any the delete left live when its effects did not
+     land and closes their parts `decision_dropped` (`LinkItem.drops_rests_on`), a
+     restore that revives the parse record revives the edges the delete ended, and an
+     identity move and a `knowledge.move` carry them. N writes a `rests_on` edge only on an edge a writer
+     made: those tolerances, a confirm of a decision mark (`seen_decision`), which closes
+     its parts and records the version read on the edge, and the links leg's reindex of
+     an edge whose reverse row is missing. **Rollback** to any build at or above this
+     rule is safe, also after the gate opened. No rollback goes below it once any
+     `rests_on` link row or `decision` mark row exists, live or ended, open or closed:
+     the enum values stay, an older build's types refuse those rows, and its keyed
+     statements bind two-value enum types that cannot hold them (a user erasure binds its
+     edge keys as two-value tuples, so one ended `rests_on` edge fails the saga; the
+     tombstone purge binds the link kind and the open-marks cause). Roll back to the
+     newest release that holds the migration. Going further is supported only while the
+     gate never opened and each count answers 0 (no `FINAL`: every version counts):
+     `SELECT count() FROM loom.document_links WHERE kind = 'rests_on'`, the same over
+     `loom.document_link_targets`, and
+     `SELECT count() FROM loom.<table> WHERE cause = 'decision'` over
+     `document_open_marks`, `document_marks` and `document_mark_events`. Loom
+     ships no statement that deletes those rows: they hold documents' declared links and
+     their mark history. The mixed-version gate does not check this rule.
 
 ## What checks them
 

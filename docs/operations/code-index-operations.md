@@ -945,7 +945,10 @@ the branch head in the entry's mirror is past `scip_commit_jvm`, a pass runs
 `run_jvm_delta.sh` in job mode as one repository job in the tier's checkout, converts the
 index to a delta of the JVM files the window touched and applies it in process. A first
 run indexes the whole tree and retires the compiler rows of every Java and Scala file it
-no longer indexes. The watermark is dated when the fast tier reached `git_head` as the pass
+no longer indexes. A pass builds only a module the entry keeps a source of, by the rule an
+upload follows (_Uploads_ below): the worker lists the target commit's paths that the
+entry's `path_prefixes`, `exclude` globs and denylist keep, and passes that list to the
+harness. The watermark is dated when the fast tier reached `git_head` as the pass
 began, so a file the fast tier rewrote while the build ran reads as stale against the
 build's rows. In this release the build is the harness's Maven build: a root
 `mvn install` with every plugin the poms bind, then scip-java in each module, as
@@ -981,6 +984,17 @@ gets no credentials: no writer token, entry token or `LOOM_*` setting, and no
 `~/.m2/settings.xml` of the server's user, so a build that resolves through a private
 mirror or a repository that needs credentials fails. An operator's entry gets the
 variables `LOOM_CODE_TIER_ENV_PASSTHROUGH` names, as every tier does.
+
+**In a container.** Run the worker's container with the
+[repository-job sandbox's options](#repository-job-sandbox): the colours' `security_opt`
+block (the shipped seccomp profile, the `loom-repo-sandbox` AppArmor profile loaded on the
+host, and `systempaths=unconfined`) and their `pids_limit` of 8192, which leaves room for
+the threads of the build's JVMs. The container needs a network with a route to the
+repositories the build resolves from: the job's relay connects from the container, so on
+`--network none` every download fails and so does the build. The CI `sandbox-profile`
+job runs the tier this way with `LOOM_CODE_SANDBOX_REQUIRED=true`: in the production
+image, `scripts/gates/docker_jvm_smoke.py` builds a Maven reactor through the worker's
+harness, moves and cleans the checkout to the next commit, and builds a one-file window.
 
 Each JVM the build starts gets `LOOM_CODE_SCIP_JVM_HEAP_MB` as its heap, capped at three
 quarters of `LOOM_CODE_SANDBOX_MEMORY_MB` (the cap is logged at info). Up to three JVMs
@@ -1059,11 +1073,13 @@ fails. Inside the sandbox Maven reaches public repositories through the job's re
 `~/.m2/settings.xml`, so a build that resolves through a private mirror or a repository
 that needs credentials fails. A failed build uploads nothing. Scala needs the SemanticDB
 compiler plugin declared in the module's pom; the harness README has the setup and the
-module rules. An upload builds only a module the entry keeps a source of: one whose sources
-all lie outside its `path_prefixes` or are refused by its `exclude` globs, or by the
-built-in denylist when `LOOM_CODE_INGEST_DENYLIST_BUILTIN` is on, is a skip line with no
-scip-java build of its own. The root `mvn install` still builds every module the root pom
-lists, so a refused module that fails there fails the pass when a kept module is
+module rules. An upload, like the worker, builds only a module the entry keeps a source
+of: one whose sources all lie outside its `path_prefixes` or are refused by its `exclude`
+globs, or by the built-in denylist when `LOOM_CODE_INGEST_DENYLIST_BUILTIN` is on, is a
+skip line with no scip-java build of its own. The list of kept paths decides what a pass
+builds and retires, not what the build can read: a kept module's build still reads the
+whole checkout. The root `mvn install` still builds every module the root pom lists,
+so a refused module that fails there fails the pass when a kept module is
 Scala-only or resolves a sibling the install left out: take such a module out of the root
 pom's `<modules>`. A JVM upload from any other uploader
 (`scip_to_delta.py --producer scip-java` in a CI job) must name `--indexed-at`, the Unix
@@ -1420,9 +1436,9 @@ sudo apparmor_parser -r -W /etc/apparmor.d/loom-repo-sandbox
 under it is known only once a host has loaded it. CI is where that first happens: the
 `sandbox-profile` job in `.github/workflows/docker-smoke.yml` loads the profile on
 Ubuntu 24.04 with `kernel.apparmor_restrict_unprivileged_userns=1` left on and runs the
-probe and the hostile suite in the production image with the colours' options. On a
-deploy host, check it in a throwaway container from the build about to be deployed, not
-the serving one (`True` means the sandbox runs):
+probe, the hostile suite and the [JVM tier](#jvm-tier) in the production image with the
+colours' options. On a deploy host, check it in a throwaway container from the build
+about to be deployed, not the serving one (`True` means the sandbox runs):
 
 ```bash
 docker build -q -t loom:sandbox-check .
@@ -1905,7 +1921,10 @@ answer shows whether it ran; when unsure, run it again, which is harmless. A bui
 resolves JVM imports owes this step: Java and Kotlin files indexed before it keep their
 earlier include edges. A build that reads Java annotation routes owes this step: until
 then a Java file indexed before the build holds no route, and `cross_repo.keys` is 0 on
-its handlers. So does a build that reads Spring functional routes. A build that reads Java
+its handlers. So does a build that reads Spring functional routes. So does a build that
+gives up a Java route, inheritance edge or client call an earlier build read, such as the
+route of a method with two mapping annotations: until the run, a file indexed before it
+keeps that row. A build that reads Java
 inheritance owes this step for Java inheritance; when the Kotlin files were already
 re-read after the newest build that resolves JVM imports, `grep -E '\.java$'` suffices. A
 Java class that lists its base under `code.symbol`'s `hierarchy.supertypes` does not show
@@ -1925,7 +1944,8 @@ Scala owes this step after `--languages scala` in a repository that also holds `
 Kotlin call or base that names a Scala definition binds only when its own file is read
 again. The re-read command `code.coverage` and the Health tab give for Scala covers the
 Scala files only. On a build that also owes this step for another reason, one run after
-`--languages scala` covers both.
+`--languages scala` covers both. A build that resolves Scala imports owes
+`--languages scala` once more (`--embed` is harmless).
 
 **Contract facts.** The [contract facts](../architecture/code-index-architecture.md#contract-facets)
 that tie a call in one repository to what another defines or publishes (HTTP client

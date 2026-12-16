@@ -705,3 +705,24 @@ def test_off_a_terminal_the_preview_prints_no_list_line(
     wired((422, refusal))
     _, out, _ = _run(capsys, "release", "H-7", "--namespace", "legal")
     assert "List them with" not in out
+
+
+@pytest.mark.parametrize(
+    ("conflicts", "documents", "said"),
+    [
+        ({"past_retention": 0}, 3, None),
+        (None, 3, None),
+        ({"past_retention": 1}, 1, "This document is past its source's retention."),
+        ({"past_retention": 1}, 3, "1 of these documents is past its source's retention."),
+        ({"past_retention": 214}, 300, "214 of these documents are past their source's retention."),
+    ],
+)
+def test_a_hold_warns_of_what_it_keeps_past_its_sources_retention(
+    conflicts: dict[str, int] | None, documents: int, said: str | None
+) -> None:
+    lines = cli_holds.conflicts_lines({"conflicts": conflicts, "documents": documents})
+    if said is None:
+        assert lines == []
+    else:
+        (line,) = lines
+        assert line.startswith(said) and "until it is released" in line

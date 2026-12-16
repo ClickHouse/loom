@@ -16,6 +16,10 @@
  * answers a member's own worker accounts, the Library's open section shows "Worker
  * accounts"; whatever they answer, it says once how a connection the person started there
  * ended.
+ * A source whose copies live in the place shows its retention and each confirmed change
+ * that deletes documents when its hour has passed, which an admin stops from the row
+ * (Cancel); a source whose sync stopped because Loom couldn't read its retention, its
+ * legal holds or the words kept out after erasures says so, with the admin's remedy.
  * Read once when the card is opened (a folded card asks nothing) or the Library's place
  * view opens, the read deciding whether its button shows; the dialogs load on first
  * use. The counts are information only; the one thing a row waits for a person to confirm
@@ -38,6 +42,8 @@ import { ApiError } from "../lib/errors";
 import { useAbortableEffect } from "../lib/hooks";
 import {
   ACCEPT_ABSENT_LABEL,
+  BLOCKED_ACTION,
+  BLOCKED_LINE,
   absentHeldLine,
   absentHeldSourcesWords,
   actorScope,
@@ -58,6 +64,8 @@ import {
   slackLimitLine,
   slackRowLine,
   outsideBound,
+  retentionLine,
+  typedCounts,
   workerModeWords,
   silentLine,
   sourceActions,
@@ -69,6 +77,7 @@ import {
   withheldSourcesWords,
   workerKind,
   type KnowledgeSource,
+  type PendingChange,
   type PlaceNoun,
   type SourceAction,
   type SourceCaller,
@@ -81,7 +90,15 @@ import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { NameBadge } from "../components/AgentBadge";
 import { LegalHoldBadge, orderedHolds } from "../components/LegalHoldBadge";
 import type { LegalHold } from "../api/legalHolds";
-import { holdLink, openHoldItems, placeHoldItems, useHoldFacts, usePlacement } from "../lib/legalHolds";
+import {
+  holdLink,
+  openHoldItems,
+  placeHoldItems,
+  useHoldFacts,
+  usePlacement,
+  waitingDeletions,
+} from "../lib/legalHolds";
+import { momentAhead } from "../lib/format";
 import { Skeleton } from "../components/Skeleton";
 import { IconButton } from "../components/IconButton";
 import { BusyButton } from "../components/ui/BusyButton";
@@ -124,6 +141,12 @@ const RetireSourceDialog = lazy(() =>
 );
 const PauseSourceDialog = lazy(() =>
   import("../flows/PauseSourceDialog").then((m) => ({ default: m.PauseSourceDialog })),
+);
+const StopDeletionDialog = lazy(() =>
+  import("../flows/SourceRetentionDialogs").then((m) => ({ default: m.StopDeletionDialog })),
+);
+const SaveRetentionAgainDialog = lazy(() =>
+  import("../flows/SourceRetentionDialogs").then((m) => ({ default: m.SaveRetentionAgainDialog })),
 );
 const WorkerAccountsDialog = lazy(() =>
   import("../flows/WorkerAccounts").then((m) => ({ default: m.WorkerAccountsDialog })),
@@ -177,7 +200,9 @@ type State =
 
 // `edit` edits a native source's items; `edit-selection` a registered worker source's
 // selection; `edit-assignment` an assigned source's documents and document limit;
-// `accept-absent` accepts the loss of the copies an assigned source's held retirement keeps.
+// `accept-absent` accepts the loss of the copies an assigned source's held retirement keeps;
+// `stop-deletion` stops a pending retention change and `save-retention` saves retention
+// settings Loom couldn't read again.
 type Verb =
   | "check"
   | "sync"
@@ -190,24 +215,39 @@ type Verb =
   | "edit-assignment"
   | "pause"
   | "resume"
-  | "hold";
+  | "hold"
+  | "stop-deletion"
+  | "save-retention";
 
 function SourceRow({
   s,
   namespace,
   items,
   holdFacts,
+  admin,
+  idle,
   onOpen,
   onMenu,
+  onStopDeletion,
+  onSaveRetention,
+  onCheckAgain,
 }: {
   s: KnowledgeSource;
   namespace: string;
   items: RowMenuItem[];
   /** The page's read of the namespace's holds, for the badge's tooltip. */
   holdFacts: ReadonlyMap<string, LegalHold>;
+  /** The caller is the namespace's admin: they stop a pending deletion and act on a
+   *  source whose sync stopped because Loom couldn't read what governs it. */
+  admin: boolean;
+  /** No other change runs on the page: the row's actions may start. */
+  idle: boolean;
   onOpen: () => void;
   /** The row's menu opens. */
   onMenu?: () => void;
+  onStopDeletion: (change: PendingChange) => void;
+  onSaveRetention: () => void;
+  onCheckAgain: () => void;
 }) {
   // The server shows a connected source's sync state only to its verified owner, a
   // crawl source's only to a current operator, an assigned source's to every reader of
@@ -246,14 +286,24 @@ function SourceRow({
   // after Slack limited it, and a warning once it follows Slack's deletions and edits
   // more than 26 hours late. The follow times themselves are in its details.
   const slack = s.kind === "slack" && !privateSync;
-  const stopped = slack ? slackChannelsOf(s).filter((c) => c.status !== "ok") : [];
-  const channelLine = stopped.length
-    ? `${channelStatusWords(stopped[0].status, channelName(stopped[0]))}${stopped.length > 1 ? ` +${stopped.length - 1} more` : ""}`
+  const stoppedChannels = slack ? slackChannelsOf(s).filter((c) => c.status !== "ok") : [];
+  const channelLine = stoppedChannels.length
+    ? `${channelStatusWords(stoppedChannels[0].status, channelName(stoppedChannels[0]))}${stoppedChannels.length > 1 ? ` +${stoppedChannels.length - 1} more` : ""}`
     : "";
   const limit = slack ? slackLimitLine(s.sync) : "";
   const follow = slack ? slackFollowLine(s.sync) : null;
   const errorShown =
-    !!s.sync.error && s.sync.status !== "ok" && (s.kind !== "slack" || slackErrorShown(s.sync, stopped));
+    !!s.sync.error && s.sync.status !== "ok" && (s.kind !== "slack" || slackErrorShown(s.sync, stoppedChannels));
+  // Its retention, each confirmed change that deletes documents once its hour has passed
+  // (an admin stops one from here), and the documents in scope that have no date.
+  const retention = retentionLine(s);
+  const changes = s.pending_changes ?? [];
+  const undated = retention ? (s.retention_unknown_time ?? 0) : 0;
+  // Its sync stopped because Loom couldn't read what governs its documents.
+  const reason = s.sync.status === "blocked" ? (s.sync.reason ?? "") : "";
+  const stopped = BLOCKED_ACTION.get(reason);
+  // Answered to a namespace admin alone: the deletions of its documents that wait on holds.
+  const deferred = waitingDeletions(s.deferred_deletions, s.kind);
   return (
     <li className="flex items-start gap-2 text-sm min-w-0" data-source={s.name}>
       <div className="min-w-0 flex-1">
@@ -347,6 +397,65 @@ function SourceRow({
             ) : (
               counts
             )}
+          </div>
+        )}
+        {(retention || changes.length > 0) && (
+          <div className="text-xs text-text-muted break-words">
+            {retention}
+            {changes.map((c, i) => (
+              <span key={c.id}>
+                {retention || i > 0 ? " · " : ""}
+                {typedCounts(c.by_type, c.documents)} will be deleted {momentAhead(c.deletes_at)}
+                {/* An exclusion rule's change is stopped where the rule is removed. */}
+                {admin && !c.cause.startsWith("rule") && (
+                  <>
+                    {" · "}
+                    <Link
+                      component="button"
+                      type="button"
+                      size="sm"
+                      disabled={!idle}
+                      aria-label={`Cancel the deletion of ${typedCounts(c.by_type, c.documents)} from ${s.name}`}
+                      onClick={() => onStopDeletion(c)}
+                    >
+                      Cancel
+                    </Link>
+                  </>
+                )}
+              </span>
+            ))}
+          </div>
+        )}
+        {undated > 0 && (
+          <div className="text-xs text-text-muted">
+            {undated} {undated === 1 ? "document has" : "documents have"} no date and {undated === 1 ? "is" : "are"}{" "}
+            kept.
+          </div>
+        )}
+        {stopped && (
+          <div className="text-xs text-text-muted break-words">
+            {BLOCKED_LINE[reason]}
+            {admin && stopped !== "rules" && (
+              <>
+                {" "}
+                <Link
+                  component="button"
+                  type="button"
+                  size="sm"
+                  disabled={!idle}
+                  onClick={stopped === "retention" ? onSaveRetention : onCheckAgain}
+                >
+                  {stopped === "retention" ? "Save the retention settings again" : "Check again"}
+                </Link>
+              </>
+            )}
+          </div>
+        )}
+        {deferred.total > 0 && (
+          <div className="text-xs text-text-muted">
+            <TipTarget tip={deferred.byCause} underline>
+              {deferred.total} {deferred.total === 1 ? "deletion" : "deletions"} deferred by legal holds
+            </TipTarget>
           </div>
         )}
         {waits && <div className="text-xs text-text-muted break-words">{waits}</div>}
@@ -462,7 +571,8 @@ function ScopedSourcesList({
   // never opens on items the server may no longer hold.
   const [itemsStale, setItemsStale] = useState(false);
   const [adding, setAdding] = useState(false);
-  const [acting, setActing] = useState<{ verb: Verb; source: KnowledgeSource } | null>(null);
+  // `change` is the pending change a `stop-deletion` stops.
+  const [acting, setActing] = useState<{ verb: Verb; source: KnowledgeSource; change?: PendingChange } | null>(null);
   // A review found that this server knows no assignment preview: Edit assignment is not
   // offered again while the section stays mounted. No call says it before the first review.
   const [previewUnserved, setPreviewUnserved] = useState(false);
@@ -704,6 +814,18 @@ function ScopedSourcesList({
     reload();
   };
 
+  // A source whose sync stopped because Loom couldn't read its legal holds or the words
+  // kept out after erasures: a sync request checks again at the next turn.
+  const checkAgain = (name: string) => {
+    syncKnowledgeSourceNow(id, name, false).then(
+      (out) => {
+        toast(syncRequestWords(out), "ok");
+        reload();
+      },
+      (e: unknown) => toastError(`Couldn't request a sync of ${name}`, e),
+    );
+  };
+
   // A source assigned to a worker subject from Add a source. One saved to another place
   // leaves this list alone. Here the list is read again, also when the save's answer was
   // lost, and an answered save's row takes the focus once that read lists it.
@@ -812,11 +934,16 @@ function ScopedSourcesList({
               namespace={namespace}
               items={menu(s)}
               holdFacts={holdFacts}
+              admin={manageable}
+              idle={!blocked}
               onOpen={() => {
                 setDetailsChannels(false);
                 setDetails(s.name);
               }}
               onMenu={askPlacement}
+              onStopDeletion={(change) => setActing({ verb: "stop-deletion", source: s, change })}
+              onSaveRetention={() => setActing({ verb: "save-retention", source: s })}
+              onCheckAgain={() => checkAgain(s.name)}
             />
           ))}
         </ul>
@@ -968,6 +1095,26 @@ function ScopedSourcesList({
                 });
                 reload();
               }}
+            />
+          )}
+          {acting.verb === "stop-deletion" && acting.change && (
+            <StopDeletionDialog
+              org={org}
+              namespace={namespace}
+              name={acting.source.name}
+              change={acting.change}
+              onClose={() => setActing(null)}
+              onDone={reload}
+            />
+          )}
+          {acting.verb === "save-retention" && (
+            <SaveRetentionAgainDialog
+              org={org}
+              namespace={namespace}
+              name={acting.source.name}
+              settingsUnreadable={acting.source.retention_unreadable === true}
+              onClose={() => setActing(null)}
+              onDone={reload}
             />
           )}
           {acting.verb === "push" && (

@@ -121,6 +121,16 @@ def row_lines(row: Mapping[str, Any], *, namespace: str, session: Sequence[str])
             f"{head}  {words}",
             CLI_TEXT["cli.deleted.let_in"].format(command=printed_command(command, session)),
         ]
+    if row.get("past_retention"):
+        # A restored copy would be live again past its source's retention, and deleted for
+        # good at the source's next pass: no command restores it.
+        name = _retention_source(row)
+        days = int(row.get("retention_days") or 0)
+        past = CLI_TEXT["cli.deleted.past_retention"].format(source=name, days=days)
+        return [
+            f"{head}  {words}{past}",
+            CLI_TEXT["cli.deleted.not_restorable"].format(source=name),
+        ]
     out = [f"{head}  {words}{_decisions(row)}"]
     if reason in _NOTES:
         out.append(CLI_TEXT[_NOTES[reason]].format(source=source))
@@ -129,6 +139,17 @@ def row_lines(row: Mapping[str, Any], *, namespace: str, session: Sequence[str])
     command = ["loom", "call", "knowledge.restore", field, *listed]
     out.append(CLI_TEXT["cli.deleted.restore"].format(command=printed_command(command, session)))
     return out
+
+
+def _retention_source(row: Mapping[str, Any]) -> str:
+    """The source whose retention the server judged: the row's first `source:` tag, by
+    name."""
+    names = sorted(
+        str(t).removeprefix("source:")
+        for t in row.get("tags") or []
+        if str(t).startswith("source:")
+    )
+    return names[0] if names else str(row.get("deleted_source") or "")
 
 
 def _decisions(row: Mapping[str, Any]) -> str:

@@ -1355,3 +1355,74 @@ def test_the_kind_help_names_every_kind() -> None:
     add = parser._subparsers._group_actions[0].choices["source"]  # type: ignore[union-attr]
     text = add._subparsers._group_actions[0].choices["add"].format_help()  # type: ignore[union-attr]
     assert "gdrive, linear, notion, recording or slack" in " ".join(text.split())
+
+
+def _pending(confirmed_by: str | None = "human:ana@acme.com", **over: Any) -> dict[str, Any]:
+    return {
+        "id": "pc_31",
+        "cause": "retention",
+        "deletes_at": "2026-12-13T15:05:00Z",
+        "documents": 214,
+        "confirmed_by": confirmed_by,
+        **over,
+    }
+
+
+def _governed_answer(*changes: dict[str, Any], deferred: dict[str, int] | None = None) -> Any:
+    source: dict[str, Any] = {"name": "board calls", "kind": "recording", "sync": {"status": "ok"}}
+    source["pending_changes"] = list(changes)
+    if deferred is not None:
+        source["deferred_deletions"] = deferred
+    return {"sources": [source]}
+
+
+def test_list_prints_each_pending_deletion_with_the_command_that_stops_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an admin's pending change prints no command, or one that names another
+    namespace, source, change, org or server than the run read."""
+    from tests.unit.cli_commands import parsed
+
+    answer = _governed_answer(_pending(), deferred={"store_deleted": 2, "retention": 1})
+    _answers(monkeypatch, 200, answer)
+    assert _run(["list", "--namespace", "team docs", "--org", "acme"]) == 0
+    pending, deferred = capsys.readouterr().err.splitlines()
+    line, stop = pending.split(" To stop the deletion: ")
+    assert line == "board calls: 214 documents will be deleted at 2026-12-13 15:05 UTC (pc_31)."
+    again = parsed(stop)
+    assert (again.namespace, again.name, again.cancel_pending) == (
+        "team docs",
+        "board calls",
+        "pc_31",
+    )
+    assert (again.org, again.server) == ("acme", "http://x")
+    assert deferred == (
+        "board calls: 3 deletions deferred by legal holds (retention passed 1, deleted at Zoom 2)"
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [_pending(confirmed_by=None), _pending(cause="rule:r_4"), _pending(cause="rule")],
+)
+def test_a_viewer_s_or_a_rule_s_pending_deletion_prints_no_retention_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], change: dict[str, Any]
+) -> None:
+    _answers(monkeypatch, 200, _governed_answer(change))
+    assert _run(["list", "--namespace", "legal", "--org", "acme"]) == 0
+    [line] = capsys.readouterr().err.splitlines()
+    assert line == "board calls: 214 documents will be deleted at 2026-12-13 15:05 UTC (pc_31)."
+
+
+def test_inspect_prints_pending_rows_and_deferred_deletions_in_words(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    [source] = _governed_answer(_pending(), deferred={"store_deleted": 2})["sources"]
+    _answers(monkeypatch, 200, source | {"retention_days": 30, "retention_unreadable": False})
+    assert _run(["inspect", "--namespace", "legal", "--org", "acme", "--name", "board calls"]) == 0
+    printed = capsys.readouterr()
+    out = printed.out.splitlines()
+    assert "retention_days: 30" in out and not any("retention_unreadable" in x for x in out)
+    assert "deferred_deletions: 2" in out and "  deleted at Zoom\t2" in out
+    assert any(x.startswith("pending_changes") for x in out)
+    assert "--cancel-pending pc_31" in printed.err

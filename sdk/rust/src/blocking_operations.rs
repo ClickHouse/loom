@@ -2239,6 +2239,24 @@ impl crate::blocking::Client {
     > {
         self.call("knowledge.source.worker_assign_preview", &request, options)
     }
+    /// Call `knowledge.source.set_retention`.
+    pub fn knowledge_source_set_retention(
+        &self,
+        request: crate::KnowledgeSourceSetRetentionInput,
+    ) -> Result<crate::KnowledgeSourceSetRetentionOutput, crate::Error> {
+        self.knowledge_source_set_retention_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.set_retention` with per-request options and metadata.
+    pub fn knowledge_source_set_retention_with_options(
+        &self,
+        request: crate::KnowledgeSourceSetRetentionInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceSetRetentionOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.source.set_retention", &request, options)
+    }
     /// Call `knowledge.legal_hold.place`.
     pub fn knowledge_legal_hold_place(
         &self,

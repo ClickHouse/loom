@@ -40,7 +40,7 @@ import {
   NETWORK_ERROR_CODE,
 } from "./errors.js";
 import type { TokenProvider } from "./machine.js";
-import { envVar, proc } from "./runtime.js";
+import { envVar, HEADER_TEXT, proc } from "./runtime.js";
 import { trimTrailingSlashes } from "./slashes.js";
 
 export const DEFAULT_SERVER = "http://localhost:7777";
@@ -1053,7 +1053,15 @@ export async function whoami(profile?: string, opts: CredentialOptions = {}): Pr
   const name = profile || defaultProfile();
   const server = entryFor(nodeOrThrow(), name).server;
   const token = await accessToken(name, { ...opts, server }); // this server's token, or none
-  const r = await exchange(opts.fetch, `${server}/v1/whoami`, { headers: { Authorization: `Bearer ${token}` } });
+  // The credentials file is read unvalidated: a stored value of another type goes out as its text.
+  const sent = String(token).trim();
+  // Refused before a request is built on it; the refusal holds no part of the token.
+  if (sent && !HEADER_TEXT.test(sent))
+    throw new AuthError(
+      `the token from login:${name} must be printable ASCII: ` +
+        "it holds a line break or another character outside printable ASCII",
+    );
+  const r = await exchange(opts.fetch, `${server}/v1/whoami`, { headers: { Authorization: `Bearer ${sent}` } });
   if (r.status !== 200) throw failed(r, "asking the server who you are");
   return { profile: name, server: serverShown(server), ...json(r) } as WhoAmI;
 }

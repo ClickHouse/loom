@@ -433,17 +433,15 @@ def _ts_routes(text: str) -> object:
     )
 
 
-def _routes(path: str) -> Callable[[str], object]:
-    """The route facets of a C#, PHP or Java file. The parse is kept per text, as in `_edges`,
-    so the pairs `walk_cost` judges time the route walk alone. A Java text must parse with no
-    error: the route reader gives such a file up after one flag read, so a text with a syntax
-    slip would time nothing."""
+def _parsed(path: str, read: Callable[[ParsedFile], object]) -> Callable[[str], object]:
+    """`read` over a text parsed as the file at `path`. The parse is kept per text, as in
+    `_edges`, so the pairs `walk_cost` judges time `read` alone. A Java text must parse with
+    no error: the Java readers give such a file up after one flag read, so a text with a
+    syntax slip would time nothing."""
     parsed: dict[str, ParsedFile] = {}
 
     def walk(text: str) -> object:
         from server.code.app.index.ingest_parse import parse_for_ingest
-        from server.code.domain.extract.java_routes import route_facets
-        from server.code.domain.extract.lane_units import lane_module
         from server.settings import settings
 
         if text not in parsed:
@@ -452,12 +450,29 @@ def _routes(path: str) -> Callable[[str], object]:
             assert pf is not None and pf.tree is not None, err
             assert pf.lang != "java" or not pf.tree.root_node.has_error, path
             parsed[text] = pf
-        pf = parsed[text]
-        if pf.lang == "java":
-            return route_facets(pf)
-        return lane_module(pf.lang).facets(pf)  # type: ignore[attr-defined]
+        return read(parsed[text])
 
     return walk
+
+
+def _route_facets(pf: ParsedFile) -> object:
+    from server.code.domain.extract.java_routes import route_facets
+    from server.code.domain.extract.lane_units import lane_module
+
+    if pf.lang == "java":
+        return route_facets(pf)
+    return lane_module(pf.lang).facets(pf)  # type: ignore[attr-defined]
+
+
+def _routes(path: str) -> Callable[[str], object]:
+    """The route facets of a C#, PHP or Java file (`_parsed`)."""
+    return _parsed(path, _route_facets)
+
+
+def _java_client_calls(pf: ParsedFile) -> object:
+    from server.code.domain.extract.java_clients import client_calls
+
+    return client_calls(pf)
 
 
 def _cs_route_product(prefix: str) -> Callable[[int], str]:
@@ -519,6 +534,37 @@ def _java_route_product(value: str) -> Callable[[int], str]:
         )
 
     return text
+
+
+def _java_constant_references(head: str, end: str) -> Callable[[int], str]:
+    """About n characters of a Java type opened by `head`: one constant, `A0`, whose `+`
+    chain (`A0 = A1 + A1` … `A3 = "/x"`) reaches `java_annotations.MAX_CONSTANT_DEPTH` when
+    it is read afresh, and one method, ended by `end`, whose `@GetMapping` names `A0` k
+    times."""
+
+    def text(n: int) -> str:
+        k = n // 4
+        return (
+            head
+            + "".join(f"  static final String A{i} = A{i + 1} + A{i + 1};\n" for i in range(3))
+            + '  static final String A3 = "/x";\n  @GetMapping({'
+            + ", ".join(["A0"] * k)
+            + "}) void m()"
+            + end
+            + "\n}\n"
+        )
+
+    return text
+
+
+_JAVA_SPRING_CONTROLLER = (
+    "import org.springframework.web.bind.annotation.*;\n@RestController\nclass A {\n"
+)
+_JAVA_FEIGN_CLIENT = (
+    "import org.springframework.cloud.openfeign.FeignClient;\n"
+    "import org.springframework.web.bind.annotation.*;\n"
+    '@FeignClient("x")\ninterface A {\n'
+)
 
 
 _JAVA_ROUTER_HEAD = (
@@ -803,6 +849,18 @@ WALKS: list[tuple[str, Callable[[str], object], Callable[[int], str]]] = [
     # written as literals or as constants of the class
     ("java-route-product-class", _routes("src/A.java"), _java_route_product('"/b{}"')),
     ("java-route-product-constants", _routes("src/A.java"), _java_route_product("B{}")),
+    # one constant named once per four characters, its value a chain to the depth limit, in
+    # a controller's route and in a Feign client's call
+    (
+        "java-route-constant-references",
+        _routes("src/A.java"),
+        _java_constant_references(_JAVA_SPRING_CONTROLLER, " {}"),
+    ),
+    (
+        "java-client-constant-references",
+        _parsed("src/A.java", _java_client_calls),
+        _java_constant_references(_JAVA_FEIGN_CLIENT, ";"),
+    ),
     # roots' chains of routes and nested routes, read whole under a bound above the text's size
     ("java-route-functional", _java_router_walk, _java_router),
     ("php-unread-route-cross-product", _routes("src/A.php"), _php_route_product("R::A{}")),
@@ -869,7 +927,9 @@ WALKS: list[tuple[str, Callable[[str], object], Callable[[int], str]]] = [
 _WALK_N = 100_000
 # The walks also held under BOUND_S at 4N: a cost per name that a file repeats is linear
 # at any size, so the growth alone does not bound it
-BOUNDED_WALKS = frozenset({"php-deep-group-uses"})
+BOUNDED_WALKS = frozenset(
+    {"php-deep-group-uses", "java-route-constant-references", "java-client-constant-references"}
+)
 
 
 def walk_cost(

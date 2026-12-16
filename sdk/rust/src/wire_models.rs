@@ -820,6 +820,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "knowledge.source.set_retention",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.legal_hold.place",
         false,
         false,
@@ -3916,6 +3923,8 @@ pub enum MarkRefCause {
     Code,
     #[serde(rename = "source")]
     Source,
+    #[serde(rename = "decision")]
+    Decision,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4429,6 +4438,8 @@ pub enum MarkOutCause {
     Code,
     #[serde(rename = "source")]
     Source,
+    #[serde(rename = "decision")]
+    Decision,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4463,6 +4474,8 @@ pub enum PartOutKind {
     Glob,
     #[serde(rename = "derived_from")]
     DerivedFrom,
+    #[serde(rename = "decision")]
+    Decision,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4547,6 +4560,12 @@ pub enum CloseOutHow0 {
     Moved,
     #[serde(rename = "scope_changed")]
     ScopeChanged,
+    #[serde(rename = "decision_dropped")]
+    DecisionDropped,
+    #[serde(rename = "decision_returned")]
+    DecisionReturned,
+    #[serde(rename = "decision_gone")]
+    DecisionGone,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4798,6 +4817,8 @@ pub enum KnowledgeGetOutputMarkRefCause {
     Code,
     #[serde(rename = "source")]
     Source,
+    #[serde(rename = "decision")]
+    Decision,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39969,6 +39990,13 @@ pub struct WaitingErasure {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct HoldConflicts {
+    #[serde(default = "default_hold_conflicts_past_retention")]
+    pub past_retention: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Hold {
     pub hold_id: String,
     pub namespace: String,
@@ -39992,6 +40020,8 @@ pub struct Hold {
     pub deferred_deletions: Option<std::collections::HashMap<String, Integer>>,
     #[serde(default = "default_hold_waiting_erasures")]
     pub waiting_erasures: Option<Vec<WaitingErasure>>,
+    #[serde(default = "default_hold_conflicts")]
+    pub conflicts: Option<HoldConflicts>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40886,6 +40916,18 @@ pub struct KnowledgeListEntry {
         deserialize_with = "present_value"
     )]
     pub decisions_restorable_ids: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub past_retention: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub retention_days: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40928,6 +40970,17 @@ pub enum KnowledgeListInputOrder {
 pub enum KnowledgeListInputDelimiter {
     #[serde(rename = "/")]
     Solidus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeListInputCause {
+    #[serde(rename = "code")]
+    Code,
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "decision")]
+    Decision,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -41068,6 +41121,18 @@ pub struct KnowledgeListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cause: Option<Option<KnowledgeListInputCause>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub rests_on: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub mine: Option<bool>,
@@ -41120,6 +41185,8 @@ impl KnowledgeListInput {
             protected: None,
             stale: None,
             repo: None,
+            cause: None,
+            rests_on: None,
             mine: None,
             holds_hidden_text: None,
             hidden_not_checked: None,
@@ -41235,6 +41302,18 @@ impl KnowledgeListInput {
     }
     pub fn repo(mut self, repo: impl Into<String>) -> Self {
         self.repo = Some(repo.into());
+        self
+    }
+    pub fn cause(mut self, cause: KnowledgeListInputCause) -> Self {
+        self.cause = Some(Some(cause));
+        self
+    }
+    pub fn cause_null(mut self) -> Self {
+        self.cause = Some(None);
+        self
+    }
+    pub fn rests_on(mut self, rests_on: impl Into<String>) -> Self {
+        self.rests_on = Some(rests_on.into());
         self
     }
     pub fn mine(mut self, mine: bool) -> Self {
@@ -44590,6 +44669,61 @@ impl KnowledgeSourceCrawlOptions {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SourceRetentionInputRetentionScope {
+    #[serde(rename = "discussions")]
+    Discussions,
+    #[serde(rename = "all")]
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SourceRetentionInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub retention_days: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub retention_scope: Option<Option<SourceRetentionInputRetentionScope>>,
+}
+impl Default for SourceRetentionInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl SourceRetentionInput {
+    pub fn new() -> Self {
+        Self {
+            retention_days: None,
+            retention_scope: None,
+        }
+    }
+    pub fn retention_days(mut self, retention_days: impl Into<Integer>) -> Self {
+        self.retention_days = Some(Some(retention_days.into()));
+        self
+    }
+    pub fn retention_days_null(mut self) -> Self {
+        self.retention_days = Some(None);
+        self
+    }
+    pub fn retention_scope(mut self, retention_scope: SourceRetentionInputRetentionScope) -> Self {
+        self.retention_scope = Some(Some(retention_scope));
+        self
+    }
+    pub fn retention_scope_null(mut self) -> Self {
+        self.retention_scope = Some(None);
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceAddInput {
@@ -44676,6 +44810,12 @@ pub struct KnowledgeSourceAddInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub retention: Option<Option<SourceRetentionInput>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub dry_run: Option<bool>,
@@ -44698,6 +44838,7 @@ impl KnowledgeSourceAddInput {
             repo: None,
             members_notified: None,
             backfill_days: None,
+            retention: None,
             dry_run: None,
         }
     }
@@ -44778,6 +44919,14 @@ impl KnowledgeSourceAddInput {
     }
     pub fn backfill_days_null(mut self) -> Self {
         self.backfill_days = Some(None);
+        self
+    }
+    pub fn retention(mut self, retention: SourceRetentionInput) -> Self {
+        self.retention = Some(Some(retention));
+        self
+    }
+    pub fn retention_null(mut self) -> Self {
+        self.retention = Some(None);
         self
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
@@ -45108,6 +45257,63 @@ pub struct KnowledgeSourceExclusion {
     pub title: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum EffectiveRetentionOwner {
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "namespace")]
+    Namespace,
+    #[serde(rename = "org")]
+    Org,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum EffectiveRetentionClock {
+    #[serde(rename = "item_time")]
+    ItemTime,
+    #[serde(rename = "ingest_time")]
+    IngestTime,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct EffectiveRetention {
+    pub days: Integer,
+    pub owner: EffectiveRetentionOwner,
+    pub clock: EffectiveRetentionClock,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RetentionByType {
+    #[serde(default = "default_retention_by_type_meeting_transcript")]
+    pub meeting_transcript: Integer,
+    #[serde(default = "default_retention_by_type_slack_thread")]
+    pub slack_thread: Integer,
+    #[serde(default = "default_retention_by_type_slack_channel_day")]
+    pub slack_channel_day: Integer,
+    #[serde(default = "default_retention_by_type_other_document")]
+    pub other_document: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PendingChange {
+    pub id: String,
+    pub cause: String,
+    pub deletes_at: String,
+    pub documents: Integer,
+    pub by_type: RetentionByType,
+    #[serde(default = "default_pending_change_previous")]
+    pub previous: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_pending_change_next")]
+    pub next: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_pending_change_confirmed_by")]
+    pub confirmed_by: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SourceDecisions {
@@ -45186,6 +45392,20 @@ pub struct KnowledgeSourceInspectOutput {
     pub documents_on_hold: Option<Integer>,
     #[serde(default = "default_knowledge_source_inspect_output_deferred_deletions")]
     pub deferred_deletions: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_knowledge_source_inspect_output_retention_days")]
+    pub retention_days: Integer,
+    #[serde(default = "default_knowledge_source_inspect_output_retention_scope")]
+    pub retention_scope: String,
+    #[serde(default = "default_knowledge_source_inspect_output_effective_retention")]
+    pub effective_retention: Option<EffectiveRetention>,
+    #[serde(default = "default_knowledge_source_inspect_output_retention_unknown_time")]
+    pub retention_unknown_time: Integer,
+    #[serde(default = "default_knowledge_source_inspect_output_retention_pending")]
+    pub retention_pending: Integer,
+    #[serde(default = "default_knowledge_source_inspect_output_pending_changes")]
+    pub pending_changes: Vec<PendingChange>,
+    #[serde(default = "default_knowledge_source_inspect_output_retention_unreadable")]
+    pub retention_unreadable: bool,
     #[serde(default = "default_knowledge_source_inspect_output_cascade")]
     pub cascade: CascadeCounts,
     #[serde(default = "default_knowledge_source_inspect_output_decisions")]
@@ -45299,6 +45519,22 @@ pub struct KnowledgeSourceEntry {
     pub documents_on_hold: Option<Integer>,
     #[serde(default = "default_knowledge_source_entry_deferred_deletions")]
     pub deferred_deletions: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_knowledge_source_entry_retention_days")]
+    pub retention_days: Integer,
+    #[serde(default = "default_knowledge_source_entry_retention_scope")]
+    pub retention_scope: String,
+    #[serde(default = "default_knowledge_source_entry_effective_retention")]
+    pub effective_retention: Option<EffectiveRetention>,
+    #[serde(default = "default_knowledge_source_entry_retention_unknown_time")]
+    pub retention_unknown_time: Integer,
+    #[serde(default = "default_knowledge_source_entry_retention_pending")]
+    pub retention_pending: Integer,
+    #[serde(default = "default_knowledge_source_entry_pending_changes")]
+    pub pending_changes: Vec<PendingChange>,
+    #[serde(default = "default_knowledge_source_entry_retention_unreadable")]
+    pub retention_unreadable: bool,
+    #[serde(default = "default_knowledge_source_entry_cascade")]
+    pub cascade: Option<CascadeCounts>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -45930,6 +46166,203 @@ impl KnowledgeSourceRotateInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<KnowledgeSourceRotateOutput>, crate::CallFailure> {
         client.call("knowledge.source.rotate", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WouldDeleteRestorable;
+impl Serialize for WouldDeleteRestorable {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let value: Value = serde_json::from_str("false").expect("schema constant");
+        value.serialize(serializer)
+    }
+}
+impl<'de> Deserialize<'de> for WouldDeleteRestorable {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        let expected: Value = serde_json::from_str("false").expect("schema constant");
+        if value != expected {
+            return Err(serde::de::Error::custom("unexpected constant"));
+        }
+        Ok(Self)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WouldDelete {
+    pub documents: Integer,
+    pub by_type: RetentionByType,
+    pub decisions_deleted: Integer,
+    #[serde(default = "default_would_delete_restorable")]
+    pub restorable: WouldDeleteRestorable,
+    pub decisions_kept: Integer,
+    #[serde(default = "default_would_delete_decisions_exact")]
+    pub decisions_exact: bool,
+    #[serde(default = "default_would_delete_documents_on_hold")]
+    pub documents_on_hold: Option<Integer>,
+    pub unknown_time: Integer,
+    pub as_of: String,
+    pub expires_at: String,
+    #[serde(default = "default_would_delete_preview_sha256")]
+    pub preview_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RetentionValues {
+    pub retention_days: Integer,
+    pub retention_scope: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceSetRetentionOutput {
+    pub name: String,
+    pub retention_days: Integer,
+    pub retention_scope: String,
+    #[serde(default = "default_knowledge_source_set_retention_output_effective_retention")]
+    pub effective_retention: Option<EffectiveRetention>,
+    pub changed: bool,
+    #[serde(default = "default_knowledge_source_set_retention_output_would_delete")]
+    pub would_delete: Option<WouldDelete>,
+    #[serde(default = "default_knowledge_source_set_retention_output_pending_change")]
+    pub pending_change: Option<PendingChange>,
+    #[serde(default = "default_knowledge_source_set_retention_output_previous")]
+    pub previous: Option<RetentionValues>,
+    #[serde(default = "default_knowledge_source_set_retention_output_restored")]
+    pub restored: String,
+    #[serde(default = "default_knowledge_source_set_retention_output_retention_unreadable")]
+    pub retention_unreadable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceSetRetentionInputRetentionScope {
+    #[serde(rename = "discussions")]
+    Discussions,
+    #[serde(rename = "all")]
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceSetRetentionInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub retention_days: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub retention_scope: Option<Option<KnowledgeSourceSetRetentionInputRetentionScope>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cancel_pending: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub confirm: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub preview_sha256: Option<String>,
+}
+impl KnowledgeSourceSetRetentionInput {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+            retention_days: None,
+            retention_scope: None,
+            cancel_pending: None,
+            dry_run: None,
+            confirm: None,
+            preview_sha256: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn retention_days(mut self, retention_days: impl Into<Integer>) -> Self {
+        self.retention_days = Some(Some(retention_days.into()));
+        self
+    }
+    pub fn retention_days_null(mut self) -> Self {
+        self.retention_days = Some(None);
+        self
+    }
+    pub fn retention_scope(
+        mut self,
+        retention_scope: KnowledgeSourceSetRetentionInputRetentionScope,
+    ) -> Self {
+        self.retention_scope = Some(Some(retention_scope));
+        self
+    }
+    pub fn retention_scope_null(mut self) -> Self {
+        self.retention_scope = Some(None);
+        self
+    }
+    pub fn cancel_pending(mut self, cancel_pending: impl Into<String>) -> Self {
+        self.cancel_pending = Some(cancel_pending.into());
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn confirm(mut self, confirm: impl Into<String>) -> Self {
+        self.confirm = Some(confirm.into());
+        self
+    }
+    pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
+        self.preview_sha256 = Some(preview_sha256.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeSourceSetRetentionOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.set_retention", &self, options)
+            .await
     }
 }
 
@@ -49691,6 +50124,27 @@ impl SeenSource {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct SeenDecision {
+    pub namespace: String,
+    pub key: String,
+    pub version: Integer,
+}
+impl SeenDecision {
+    pub fn new(
+        namespace: impl Into<String>,
+        key: impl Into<String>,
+        version: impl Into<Integer>,
+    ) -> Self {
+        Self {
+            namespace: namespace.into(),
+            key: key.into(),
+            version: version.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ConfirmIn {
     pub section: String,
     #[serde(
@@ -49711,6 +50165,12 @@ pub struct ConfirmIn {
         deserialize_with = "present_value"
     )]
     pub mark_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub seen_decision: Option<Option<SeenDecision>>,
 }
 impl ConfirmIn {
     pub fn new(section: impl Into<String>) -> Self {
@@ -49719,6 +50179,7 @@ impl ConfirmIn {
             seen_commit: None,
             seen_source: None,
             mark_id: None,
+            seen_decision: None,
         }
     }
     pub fn seen_commit(mut self, seen_commit: impl Into<String>) -> Self {
@@ -49735,6 +50196,14 @@ impl ConfirmIn {
     }
     pub fn mark_id(mut self, mark_id: impl Into<String>) -> Self {
         self.mark_id = Some(mark_id.into());
+        self
+    }
+    pub fn seen_decision(mut self, seen_decision: SeenDecision) -> Self {
+        self.seen_decision = Some(Some(seen_decision));
+        self
+    }
+    pub fn seen_decision_null(mut self) -> Self {
+        self.seen_decision = Some(None);
         self
     }
 }
@@ -102874,6 +103343,12 @@ fn default_waiting_erasure_turns() -> Integer {
 fn default_hold_waiting_erasures() -> Option<Vec<WaitingErasure>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_hold_conflicts_past_retention() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_hold_conflicts() -> Option<HoldConflicts> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_held_document_item_time() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -103665,6 +104140,48 @@ fn default_knowledge_source_inspect_output_deferred_deletions(
 ) -> Option<std::collections::HashMap<String, Integer>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_retention_days() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_retention_scope() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_effective_retention() -> Option<EffectiveRetention> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_retention_unknown_time() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_retention_pending() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_retention_by_type_meeting_transcript() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_retention_by_type_slack_thread() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_retention_by_type_slack_channel_day() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_retention_by_type_other_document() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_pending_change_previous() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_pending_change_next() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_pending_change_confirmed_by() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_pending_changes() -> Vec<PendingChange> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_retention_unreadable() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_cascade() -> CascadeCounts {
     serde_json::from_str("{\"retired\":0,\"deleted\":0,\"kept\":0}").expect("schema default")
 }
@@ -103765,6 +104282,30 @@ fn default_knowledge_source_entry_deferred_deletions(
 ) -> Option<std::collections::HashMap<String, Integer>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_entry_retention_days() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_entry_retention_scope() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_entry_effective_retention() -> Option<EffectiveRetention> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_entry_retention_unknown_time() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_entry_retention_pending() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_entry_pending_changes() -> Vec<PendingChange> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_entry_retention_unreadable() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_entry_cascade() -> Option<CascadeCounts> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_list_output_sources() -> Vec<KnowledgeSourceEntry> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -103855,6 +104396,37 @@ fn default_knowledge_source_rotate_output_probe() -> KnowledgeSourceProbe {
 }
 fn default_knowledge_source_rotate_output_rotated_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_set_retention_output_effective_retention() -> Option<EffectiveRetention>
+{
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_would_delete_restorable() -> WouldDeleteRestorable {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_would_delete_decisions_exact() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_would_delete_documents_on_hold() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_would_delete_preview_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_set_retention_output_would_delete() -> Option<WouldDelete> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_set_retention_output_pending_change() -> Option<PendingChange> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_set_retention_output_previous() -> Option<RetentionValues> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_set_retention_output_restored() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_set_retention_output_retention_unreadable() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_sync_now_output_enabled() -> bool {
     serde_json::from_str("false").expect("schema default")

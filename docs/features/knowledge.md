@@ -1368,6 +1368,49 @@ Each page of retired copies writes one `knowledge.delete` audit row with the sou
 id, the count and the reason. When the namespace's sources are retired with the
 namespace, an assigned source's copies are queued the same way.
 
+### Retention of a source
+
+A namespace admin sets how many days a source keeps each document after the item's own
+time: a meeting's start on a `recording` source, a file's or page's last change on
+`gdrive`, `notion` and `linear`. A document past it is deleted for good with the
+decisions mined only from it (a decision a person kept stays, marked 'Source gone'),
+cannot be restored, and is never fetched again. A document with no item time is never
+deleted by retention. Retention applies to a shared source, whose copies live in the
+namespace; Slack sources take none yet.
+
+What it reaches is its scope: `discussions` (meeting transcripts; the default on
+`gdrive`, where it reaches Meet transcripts and leaves other files) or `all` (every
+document; `notion` and `linear` need it named). Below the source's own retention,
+namespace and org retention still apply, counted from when Loom stored the copy;
+`effective_retention` on `knowledge.source.list` and `inspect` names the one that
+deletes first.
+
+A change that deletes nothing (a longer retention, or none) is in force at once. One that
+deletes stored documents is previewed, confirmed with the source's name and the
+preview's hash, and waits one hour as a pending change, which a namespace admin cancels
+with `cancel_pending`:
+
+```bash
+loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run
+loom sources retention --namespace legal --name board-calls --retention-days 30 \
+  --confirm board-calls --preview-sha256 <the hash the dry run printed>
+loom sources retention --namespace legal --name board-calls --cancel-pending pc_31
+loom sources show --namespace legal --name board-calls
+```
+
+`loom sources` is the Python SDK's CLI, signed in with `loom login`. The dashboard shows
+each source's retention and pending deletions on its row, with **Cancel** for an admin.
+A document under a legal hold is not deleted until the hold is released; the hold's
+answers count such documents (`conflicts.past_retention`). In Recently deleted, a
+document past its source's retention offers no restore, since the next pass would delete
+it for good.
+
+A source whose retention or legal holds Loom cannot read is `blocked`: it reads, writes
+and deletes nothing until they read again. Saving the retention again rewrites an
+unreadable setting as "no retention"; a sync request checks the holds again. The design,
+including the preview hash and the pass, is in
+[source governance](../architecture/source-governance.md).
+
 ### Excluding a document of a source
 
 A source brings in whole folders, spaces or tables, so deleting one copy does not keep
@@ -2176,9 +2219,11 @@ stored credential can never change the store.
 A recording its store no longer lists retires nothing: the store deletes recordings
 and transcripts on its own retention schedule, so absence is not the writer asking. A recording's document goes with
 `remove(delete_documents=true)` or `knowledge.delete`; while the store still lists it, a
-full listing writes it again. So a recording source only grows, and at
-`LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` it holds back every new recording until the
-setting is raised or some of its documents are deleted.
+full listing writes it again. At `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` a source holds
+back every new recording until the setting is raised or some of its documents are
+deleted. A recording source's [retention](#retention-of-a-source) counts from each
+meeting's start: a transcript past it is deleted for good, and a listing that still has
+the recording never fetches it again.
 
 Speaker names are text of the transcript like any other, under the same rules as every
 document: the document is written as the sync worker with `user_id` `-`, so a

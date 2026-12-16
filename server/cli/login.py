@@ -1,7 +1,7 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | review | history | corrections | reports | worklist | holds |
-memory | namespace | instructions | repo-group | docs | agent-use | rename-plan | suites |
-definitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why |
+sources | memory | namespace | instructions | repo-group | docs | agent-use | rename-plan |
+suites | definitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why |
 pr | catch-up | questions`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
@@ -44,6 +44,8 @@ SDK_COMMANDS = {
     "kind's rows (`loom worklist --help`).",
     "holds": "Place, change, list, read and release a namespace's legal holds, with what each "
     "covers and what a release lets run (`loom holds --help`).",
+    "sources": "Read and change one source's retention, previewed and confirmed (`loom sources "
+    "--help`); adding a source or its channels is the server CLI's `loom knowledge source`.",
     "memory": "Preview one change over a set of memories and apply a plan file; preview the "
     "merges of an agent's near-duplicates and merge the clusters named by hash; make a "
     "memory kept for one session, branch or person apply everywhere; list, dismiss and "

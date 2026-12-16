@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import HTTPException
 
 from server.code.app.member_writes import assert_own_row
-from server.core import pg, pg_lease
+from server.core import pg, pg_lease, request_work
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, PreconditionFailedError
@@ -227,9 +227,18 @@ async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpda
         scope=WHOLE_NAMESPACE,
     )
     if existing is None:
-        return MemoryUpdateByIdOutput(updated=False)
+        return _no_live_row()
     with _value_carried(input.value is not None):
-        return await _update_live_row(input, existing, ch, op="memory.update_by_id")
+        out = await _update_live_row(input, existing, ch, op="memory.update_by_id")
+    return out if out.updated else _no_live_row()
+
+
+def _no_live_row() -> MemoryUpdateByIdOutput:
+    """memory.update_by_id's answer for an id whose namespace the caller writes and that
+    names no live row there. It is the answer for an id no namespace holds, so the call's
+    ledger row names no namespace either (`request_work.drop_row_namespace`)."""
+    request_work.drop_row_namespace()
+    return MemoryUpdateByIdOutput(updated=False)
 
 
 async def revise_fetched_row(

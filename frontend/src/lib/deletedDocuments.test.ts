@@ -172,6 +172,49 @@ describe("a Recently deleted row", () => {
   });
 });
 
+describe("a Recently deleted row past its source's retention", () => {
+  const past = (over: Partial<KnowledgeEntry> = {}) =>
+    row({
+      deleted_reason: "source_retired",
+      deleted_source: "board-calls",
+      tags: ["topic:q4", "source:weekly", "source:board-calls"],
+      past_retention: true,
+      retention_days: 30,
+      decisions_retired: 4,
+      decisions_restorable: 4,
+      decisions_restorable_until: "2026-12-17T14:12:00Z",
+      ...over,
+    });
+  const REASON =
+    "Past board-calls's 30-day retention: restoring it would delete it for good at the next retention pass";
+
+  // Fails when the line offers decisions back, or names a source the server did not judge.
+  it("says retention has passed in place of the decisions", () => {
+    expect(deletedLine(past())).toBe(`Deleted Dec 3, 2026 · source retired: board-calls was removed · ${REASON}`);
+    expect(deletedLine(past())).not.toMatch(/come back/);
+  });
+
+  // Fails when Restore or Let back in stays available on a copy the next pass would delete.
+  it("keeps the button unavailable with its reason", () => {
+    expect(deletedAction(past())).toEqual({ kind: "disabled", reason: REASON, letIn: false });
+    expect(deletedAction(past({ deleted_reason: "excluded" }))).toEqual({
+      kind: "disabled",
+      reason: REASON,
+      letIn: true,
+    });
+    expect(deletedAction(past({ past_retention: false })).kind).toBe("restore");
+  });
+
+  // Fails when a decision offers to restore a document whose restore would be deleted.
+  it("maps none of its decisions", () => {
+    const got = documentsOfDecisions([
+      past({ decisions_restorable_ids: ["m1"] }),
+      row({ decisions_restorable_ids: ["m2"] }),
+    ]);
+    expect([...got.keys()]).toEqual(["m2"]);
+  });
+});
+
 describe("a restore's notice", () => {
   it("says what came back of the decisions", () => {
     expect(restoreToast("Q4 review", {})).toBe("Restored Q4 review");

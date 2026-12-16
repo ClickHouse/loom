@@ -837,8 +837,10 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `has_open_draft` | `bool` | `False` | Only documents with an open draft (writers of their namespace only); `drafts` then lists every author's drafts of the last 30 days. |
 | `my_drafts` | `bool` | `False` | Only documents you hold a draft of from the last 30 days; `drafts` then lists your drafts (open, outdated, published or rejected) with their notes. |
 | `protected` | `bool` | `False` | Only protected documents: protected one by one, or under a protected prefix. |
-| `stale` | `bool` | `False` | Only documents with an open mark: a section whose described code changed, moved or went, or a source it was built from changed. |
+| `stale` | `bool` | `False` | Only documents with an open mark: a section whose described code changed, moved or went, a source it was built from changed, or a decision it rests on changed. |
 | `repo` | `str` | `''` | With `stale`: the stale sections of this repository (its id, owner/name or a code namespace), in its trunk code namespace and every namespace you can read, in place of `namespace` and `namespaces`; an unknown repository lists nothing. ''… |
+| `cause` | `Literal['code', 'source', 'decision'] \| None` | `None` | With stale: only documents whose open mark has this cause: code (their code changed), source (a document they are built from changed) or decision (a decision they rest on changed). 422 cause_needs_stale without stale. |
+| `rests_on` | `str` | `''` | Only documents that rest on this decision: <namespace>/decision:<16 hex>, memory:<namespace>/decision:<16 hex>, or decision:<16 hex> in a list of one namespace without `repo`. |
 | `mine` | `bool` | `False` | Only documents you are responsible for, as stewardship.list's `mine` means it. |
 | `holds_hidden_text` | `bool` | `False` | Only documents holding text their original hid (white text, hidden runs, invisible PDF text): the Library's Holds hidden text. |
 | `hidden_not_checked` | `bool` | `False` | Only DOCX, HTML and PDF documents whose latest extraction did not check for hidden text (loom docs recheck-hidden reads it). |
@@ -1331,6 +1333,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `repo` | `str` | `''` | Shared credential only: the repository the source's documents describe (a repository id, `owner/name` or a remote URL you read); each document is tagged with it, so the names it writes as code become anchors there. |
 | `members_notified` | `bool` | `False` | slack only: true says the person adding the source posted the notice (the dry run's `notice`) in each channel; required for a slack source unless dry_run, recorded in the audit log with the caller and time, and refused on MCP: a person… |
 | `backfill_days` | `int \| None` | `None` | slack only: how many days before each channel is added its threads are also read, 0-365; default 30; fixed once the source is added, and used for channels added later. |
+| `retention` | `SourceRetentionInput \| None` | `None` | Shared credential only: retention in force before the source's first sync pass; default none. |
 | `dry_run` | `bool` | `False` | Probe and write nothing. |
 
 | Output field | Type | Meaning |
@@ -1445,6 +1448,13 @@ One document source: its items, sync state, documents and who reads its copies.
 | `hold_ids` | `list[str] \| None` |  |
 | `documents_on_hold` | `int \| None` |  |
 | `deferred_deletions` | `dict[str, int] \| None` |  |
+| `retention_days` | `int` | Days after an item's own time its copy is deleted for good; 0: none. |
+| `retention_scope` | `str` | What retention reaches: discussions or all; '' for a source that takes no retention. |
+| `effective_retention` | `EffectiveRetention \| None` | The retention that deletes the source's documents first: its own, its namespace's or its org's; null: none. |
+| `retention_unknown_time` | `int` | Documents in scope with no item time, which retention never deletes, as of the source's last governance pass. |
+| `retention_pending` | `int` | Documents past retention and not deleted yet, as of the source's last governance pass; held documents count for namespace admins only. |
+| `pending_changes` | `list[PendingChange]` | Confirmed changes that delete the source's documents when their hour has passed; previous, next and confirmed_by for namespace admins only. |
+| `retention_unreadable` | `bool` | True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source stays blocked until its retention is saved again. |
 | `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed. |
 | `decisions` | `SourceDecisions` | Decisions mined from this source's live documents: those a removal would retire or delete, and those a person stands behind that would stay. |
 
@@ -1627,6 +1637,37 @@ Replace a registered document source's credential.
 | `name` | `str` | The source whose credential was replaced. |
 | `probe` | `KnowledgeSourceProbe` | What the probe with the new credential found. |
 | `rotated_at` | `str` | When the credential was replaced, ISO UTC. |
+
+## `knowledge.source.set_retention`
+
+Set, preview or cancel one source's retention: a partial update.
+
+`POST /v1/knowledge.source.set_retention` · not served over MCP · role `admin` · write · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace the source's documents live in. |
+| `name` | `str` | required | The source name. |
+| `retention_days` | `int \| None` | `None` | Days after an item's own time its copy is deleted for good; 0 clears source retention; unset leaves it. |
+| `retention_scope` | `Literal['discussions', 'all'] \| None` | `None` | discussions or all; unset leaves it. |
+| `cancel_pending` | `str` | `''` | The id of the source's pending retention change to cancel; nothing else may be sent with it; default none. |
+| `dry_run` | `bool` | `False` | Answer would_delete and a preview_sha256, and write nothing. |
+| `confirm` | `str` | `''` | The source's name; needed when the change deletes at least one document. |
+| `preview_sha256` | `str` | `''` | The hash of an unexpired dry run of the same values. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` | The source name. |
+| `retention_days` | `int` | Days in force now; a pending change's value is in pending_change.next. |
+| `retention_scope` | `str` | The scope in force now. |
+| `effective_retention` | `EffectiveRetention \| None` | The retention that deletes the source's documents first; null: none. |
+| `changed` | `bool` | Whether the call wrote anything. |
+| `would_delete` | `WouldDelete \| None` | A dry run's counts; null otherwise. |
+| `pending_change` | `PendingChange \| None` | The source's pending retention change; null: none. |
+| `previous` | `RetentionValues \| None` | The values in force before a call that changed them at once; null otherwise. |
+| `restored` | `str` | What a cancel kept, as a sentence. |
+| `retention_unreadable` | `bool` | True when Loom could not read the source's stored retention: retention_days and retention_scope then show the defaults, not the stored values, and the source stays blocked until its retention is saved again. |
 
 ## `knowledge.source.sync_now`
 

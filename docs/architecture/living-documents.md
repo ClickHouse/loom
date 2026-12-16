@@ -383,7 +383,8 @@ the mirror's answer to be used. Memories' links read
 
 A mark says that a section may describe code that has since changed. Each section has at
 most one open mark per cause (`code` for a change to the code its anchors name; `source`
-for a change to the source it was copied from), held in `loom.document_open_marks`. Each
+for a change to the source it was copied from; `decision`, at the document level, for a
+change to a decision the document rests on), held in `loom.document_open_marks`. Each
 opening starts an episode, a row of `loom.document_marks` keyed by a `mark_id` derived
 from the change that opened it (`marks.episode_id`), so a crash retry that reads the same
 rows writes the same episode and a later opening of the same section gets a new one.
@@ -1198,10 +1199,12 @@ whose effects were deferred (`AnchorOutcome.deferred`) answers neither list from
 
 **Close precedence.** A part one write closes for several reasons records one: the first
 in `marks.CLOSE_ORDER`, `moved` > `document_deleted` > `section_removed` >
-`auto_anchors_off` > `text_changed` > `anchor_changed` > `scope_changed`, an explicit
-tuple, never the order the reasons are declared in. The plan closes each reason's group
-once, lowest precedence first (`anchor_plan._Closes.apply`), so a mark the write closes
-records its highest-precedence close.
+`auto_anchors_off` > `text_changed` > `anchor_changed` > `scope_changed` >
+`decision_gone` > `decision_dropped` > `replaced` > `confirmed` > `decision_returned` >
+`rebuilt` > `source_dropped`, an explicit tuple, never the order the reasons are declared
+in. The plan closes each reason's group once, lowest precedence first
+(`anchor_plan._Closes.apply`), so a mark the write closes records its highest-precedence
+close.
 
 **Write order and crashes.** Every writer inserts marks (episodes, then open marks), then
 anchors, then the parse record ([when it runs](#when-it-runs)). What a cut leaves:
@@ -1301,12 +1304,14 @@ derived or it holds more than one read derives.
 
 **`repo`.** `code_readers.readable_repo` resolves it, and an unknown repository and one
 the caller cannot read are both `None`: the list reads nothing and answers one check
-state with reason `unknown`. A readable one is listed in the namespaces that may hold an
-open mark in it (`document_marks.repo_namespaces_page`, a page of 1,000 namespaces at a
-time without `FINAL`), each kept only when the caller reads it, before the cap of 200,
-so unreadable namespaces never crowd out readable ones; a cut list notes
-`repo_namespaces_capped`. Every repository filter is `has(repo_ids, {repo})`, so a
-section open in two repositories lists under both.
+state with reason `unknown`. A readable one is listed in the namespaces that may hold a
+mark the filter keeps (`document_marks.repo_namespaces_page`, a page of 1,000 namespaces
+at a time without `FINAL`), each kept only when the caller reads it, before the cap of
+200, so unreadable namespaces never crowd out readable ones; a cut list notes
+`repo_namespaces_capped`. Every repository filter (`document_marks._repo_term`) keeps a
+mark with an open part in the repository (`has(repo_ids, {repo})`), so a section open in
+two repositories lists under both, and a decision mark of one of the repository's own
+documents (`repo-doc:<id>:`), since a decision part names no repository.
 
 **`checked`.** The page's one marks read (`marks_read.marks_for`, with `repos`) adds the
 check states of the repositories a stale list names whatever its rows: those the
@@ -2209,6 +2214,67 @@ adds S5 (`document_links.replaced_targets_sql`: a `NOT IN` over the reverse tabl
 of the listed namespaces, decided on `document_links FINAL`, binding its own org and
 namespaces) to the list and folder statements and to a stale list's document term; a
 mirrored copy is never a target, so the mirror leg is unchanged.
+
+## Resting on decisions
+
+A `rests_on` link is an edge of kind `rests_on` in the same tables, from a document to a
+decision of the memory plane: its `target_namespace` is the decision's namespace and its
+`target_key` the hash of its `decision:<hex>` key (`target_key(org, namespace, key)`),
+never a document. Its decision mark is a document-level mark of cause `decision`, one part
+per decision keyed by the decision's address (`<namespace>/decision:<hex>`), closed
+`confirmed`, `decision_dropped` (the document no longer names it), `decision_returned`
+(back as the document last saw it) or `decision_gone` (its key holds no row: erased or
+purged). Feature:
+[resting on decisions](../features/living-documents.md#resting-on-decisions).
+
+**Readers before writers.** Migration `255_decision_mark_cause.sql` appends the two enum
+values, and a build that writes them waits for `fleet_at(ch, DECISION_LINKS_MIGRATION)`
+([rolling upgrades](./rolling-upgrades.md), rule 336). Every build at or above it reads
+them: `anchoring._links` keeps only the `LINK_KEYS` pairs of a parse record and
+`_decision_pairs` reads the `decisions` ones, and a write that keeps a record writes it
+again with the record's `decisions` link warnings beside its own
+(`RevisionPlan.with_link_warnings`); `LinkWave.load` reads `rests_on` edges, and the
+planners of `replaces` and `derived_from` read only their kind, so a revision that keeps
+the `decisions` frontmatter key leaves the edges as they are. A revision that removes the
+whole key (`anchoring.drops_decisions`: the previous live record named decisions, the
+new parse names none) ends them and closes the decision parts `decision_dropped`
+(`LinkItem.drops_decisions`, `LinkWave.close_decisions`). A revision whose frontmatter
+cannot be read removes nothing: the edges and the mark stay, and its record counts as
+naming decisions, so the next revision that is read and names none ends them. A delete
+ends them, a new document written over a deleted one ends any the delete left live when
+its effects did not land, and closes their parts the same way
+(`LinkItem.drops_rests_on`), and a restore that revives the parse record revives the
+edges the delete ended (`anchoring.revive`), since every build reads that record as
+current and none links them again. An identity
+move carries them to the new identity (`_item_diff`), and a `knowledge.move` copies them
+to the destination with its derived_from edges (`link_effects.carry_on_move`). The links
+leg observes no `rests_on` edge against a document head: it only writes one again whose
+reverse row is missing (`link_pass._page_effects`). The tombstone purge and the erasure
+bind the three-value enums (`document_purge._KIND`, `steps_living_documents._EDGE_KEY`).
+
+**Confirm.** A confirm entry with `seen_decision` (or a `mark_id` of a decision mark) is
+planned by `decision_confirm.plan` under the document's claim. It refuses a `section`
+other than the document level (422 `section_not_document`), checks VIEWER on each named
+decision's namespace (`authz.row_reach`, then `decision_targets.reader_view`; an
+unverifiable grant is a 503) and answers a decision the caller cannot read with 403
+`cannot_read_change` naming no key. It reads each decision's state now
+(`decision_targets.key_states`): a version that is not the decision's ordinal now is 409
+`decision_changed` with `version_now`, and nothing of the call is stored. Otherwise each
+named part closes `confirmed` and its edge gets a new version at the decision's version
+and digest now, its `target_user_id` from `document_links.edge_user`, so a user erasure
+deletes the edges to that user's decisions and never another writer's. Of two entries
+that name one part, the first closes it and the second answers `not_open`.
+
+**Reads.** `knowledge.list` narrows a stale list by `cause` (one predicate on the open
+marks) and lists the documents that rest on one decision with `rests_on`
+(`document_links.resting_term`, a prefix read of the reverse table by
+`(org, target_namespace, target_key, kind)`). A decision part serves no `change_kind`
+and no repository: a decision's change is named only in its reader's scope, so the
+caller is served `change_readable: false` and the mark's `cannot_check_note`, and the
+mark's `note` and a hit's `stale_note` carry the unreadable decision line
+(`hit.decision_unreadable`, added by `mark_notes._clauses`): " (may be stale: a decision
+this document rests on changed; treat it as unverified, or ask someone who can read its
+decisions)".
 
 ## Invariants
 

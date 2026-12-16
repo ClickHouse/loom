@@ -29,7 +29,7 @@ from typing import Any
 
 import httpx
 
-from loom.credentials import _handed_to, _origin
+from loom.credentials import _bearer, _handed_to, _origin
 from loom.errors import AuthInvalid, BackendUnavailable, LoomError, _busy
 
 ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
@@ -186,23 +186,26 @@ class MachineLogin(httpx.Auth):
     def sync_auth_flow(
         self, request: httpx.Request
     ) -> Generator[httpx.Request, httpx.Response, None]:
+        source = f"the token from bot:{self.profile}"
+        # The header takes the stripped form; a 401 hands back the token as issued.
         token = self._request_token(request)
-        request.headers["Authorization"] = f"Bearer {token}"
+        request.headers["Authorization"] = _bearer(token, source)
         response = yield request
         if response.status_code == 401:
-            request.headers["Authorization"] = f"Bearer {self._request_token(request, token)}"
+            request.headers["Authorization"] = _bearer(self._request_token(request, token), source)
             yield request
 
     async def async_auth_flow(
         self, request: httpx.Request
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
         # The token request blocks; keep it off the loop.
+        source = f"the token from bot:{self.profile}"
         token = await asyncio.to_thread(self._request_token, request)
-        request.headers["Authorization"] = f"Bearer {token}"
+        request.headers["Authorization"] = _bearer(token, source)
         response = yield request
         if response.status_code == 401:
             token = await asyncio.to_thread(self._request_token, request, token)
-            request.headers["Authorization"] = f"Bearer {token}"
+            request.headers["Authorization"] = _bearer(token, source)
             yield request
 
 
@@ -268,7 +271,7 @@ def _workload_token(audience: str) -> str:
     if path:
         return Path(path).read_text().strip()
     url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "")
-    bearer = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
+    bearer = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "").strip()
     if not (url and bearer and audience):
         raise AuthInvalid(
             "LOOM_CLIENT_ID is set but there is no key (LOOM_CLIENT_KEY_FILE, LOOM_CLIENT_KEY "
@@ -279,7 +282,8 @@ def _workload_token(audience: str) -> str:
     # The runner's URL carries its own query (an API version): the audience joins it.
     asked = httpx.URL(url).copy_merge_params({"audience": audience})
     what = "the CI job's OIDC token"
-    headers = {"Authorization": f"Bearer {bearer}"}
+    # Refused before the runner is asked: asking again cannot change the environment.
+    headers = {"Authorization": _bearer(bearer, "ACTIONS_ID_TOKEN_REQUEST_TOKEN")}
     value = _answer(lambda: httpx.get(str(asked), headers=headers, timeout=30.0), what).get("value")
     if not isinstance(value, str) or not value:
         raise AuthInvalid(f"{what}: no value in the answer")

@@ -36,9 +36,11 @@
 #
 # Env: LOOM_API_KEY (writer; upload mode), SCIP_JAVA (the scip-java command:
 #      a launcher on PATH or the release jar's), MAVEN (mvn), PYTHON (venv
-#      python), MODULES (offline output only: a newline list of module dirs
-#      to run instead of every pom.xml; the delta still covers the whole
-#      window), JVM_BUILD_TIMEOUT (the seconds each Maven or scip-java job
+#      python), JVM_KEPT (the DELTA_OUT modes: a file of the tracked paths to
+#      build, NUL-separated; a module holding none of them is not built and the
+#      run retires nothing outside them; without it every source is kept; an
+#      upload computes the list from the entry's prefixes and denylist),
+#      JVM_BUILD_TIMEOUT (the seconds each Maven or scip-java job
 #      may run, default 7200), JVM_JOB (job mode), JVM_M2 (the Maven local
 #      repository, default one in the pass's temp dir). In job mode the builds
 #      see this script's environment, so these reach them too: MAVEN_USER_HOME
@@ -76,21 +78,24 @@ if [[ -n "${DELTA_OUT:-}" ]]; then
   LOOM_BASE_URL=""
   ORG=""
   NS=""
-  KEEP="" # no entry: every module builds
+  # KEPT_FILE: the tracked paths the pass builds, NUL-separated in byte order, as
+  # `comm` reads them; empty, every source is kept. Sorted here, so a list written
+  # by hand need not be.
+  KEPT_FILE=""
+  if [[ -n "${JVM_KEPT:-}" ]]; then
+    if [[ ! -f "$JVM_KEPT" || ! -r "$JVM_KEPT" ]]; then
+      echo "jvm harness: JVM_KEPT names no readable file" >&2
+      exit 2
+    fi
+    KEPT_FILE=$WORK/kept.txt
+    LC_ALL=C sort -zu "$JVM_KEPT" >"$KEPT_FILE"
+  fi
 else
   LOOM_BASE_URL=${2:?loom url}
   # Optional: address one configured repo entry (multi-repo). Defaults to the
   # scalar LOOM_CODE_ORG / LOOM_CODE_NAMESPACE.
   ORG_ARG=${3:-}
   NS_ARG=${4:-}
-  # A partial module selection cannot advance the repository-wide watermark:
-  # modules outside MODULES keep their changed sources unindexed at head. It is
-  # safe only for offline output, where the caller owns what it does with the
-  # delta; an upload refuses it before reading the store or fetching.
-  if [[ -n "${MODULES:-}" ]]; then
-    echo "jvm harness: MODULES selects part of the tree — use DELTA_OUT for offline output, or omit it for an upload" >&2
-    exit 2
-  fi
   # watermark read needs the server package + .env — run from the loom root,
   # NOT the checkout (a cwd of the indexed repo can import neither).
   # One read: org, namespace, watermark (org/namespace MUST reach the
@@ -255,6 +260,25 @@ head_files() {
     "$EMPTY_TREE" "$HEAD_SHA" -- "$@"
 }
 
+# An upload builds only what the entry keeps: the apply drops every row of a path
+# outside the entry's prefixes or refused by its denylist (an `exclude` glob, or
+# `vendor/` with LOOM_CODE_INGEST_DENYLIST_BUILTIN on), so building such a module
+# is wasted, and its failure (an IT fixture's pom) would fail every pass. The list
+# holds every tracked path of the commit the entry keeps.
+if [[ -z "${DELTA_OUT:-}" ]]; then
+  KEPT_FILE=$WORK/kept.txt
+  head_files | (cd "$LOOM_ROOT" && KEEP="$KEEP" "$PYTHON" -c '
+import json, os, sys
+from server.code.app.index.denylist import Denylist, takes_path
+rules = json.loads(os.environ["KEEP"])
+prefixes = tuple(rules.pop("path_prefixes"))
+deny = Denylist(**{k: tuple(v) if isinstance(v, list) else v for k, v in rules.items()})
+for name in sys.stdin.buffer.read().split(b"\0")[:-1]:
+    if takes_path(prefixes, deny, name.decode("utf-8", "surrogateescape"), declared=False):
+        sys.stdout.buffer.write(name + b"\0")
+') | LC_ALL=C sort -z >"$KEPT_FILE"
+fi
+
 # A window with no JVM change at all: no module would contribute, and without
 # a batch the watermark never reaches head — each pass would rebuild the root
 # build again. An upload carries one empty delta (the python tier's
@@ -306,7 +330,7 @@ else
   # javac compiles out of untracked derived sources (target/generated-sources),
   # and those rows would land and never be re-emitted or tombstoned
   head_files '*.java' '*.scala' >"$WORK/tracked.txt"
-  : >"$WORK/deleted.txt" # the retirement rule adds to it; a MODULES run leaves it empty
+  : >"$WORK/deleted.txt" # the retirement rule adds to it
   # every tracked source is the change list, so the retirement rule after the
   # merge still retires one no build documents (a module without the plugin)
   CHANGE_LIST=$WORK/tracked.txt
@@ -342,14 +366,10 @@ fi
 # tombstones them.
 git_paths -C "$TREE" ls-files -z -- '*.java' '*.scala' >"$WORK/jvm_files.txt"
 jvm_files=$(path_count "$WORK/jvm_files.txt")
-if [[ -n "${MODULES:-}" ]]; then
-  mapfile -t DIRS <<<"$MODULES"
-else
-  mapfile -d '' -t DIRS < <(
-    git_paths -C "$TREE" ls-files -z -- '**/pom.xml' 'pom.xml' \
-      | while IFS= read -r -d '' m; do printf '%s\0' "$(parent_dir "$m")"; done | LC_ALL=C sort -zu
-  )
-fi
+mapfile -d '' -t DIRS < <(
+  git_paths -C "$TREE" ls-files -z -- '**/pom.xml' 'pom.xml' \
+    | while IFS= read -r -d '' m; do printf '%s\0' "$(parent_dir "$m")"; done | LC_ALL=C sort -zu
+)
 # JVM sources and no pom at all (an sbt or Gradle build, or a Maven build whose
 # last pom was deleted): the Maven harness has nothing to build, and failing
 # holds the watermark rather than retiring every source. A source outside every
@@ -357,26 +377,6 @@ fi
 if ((jvm_files > 0 && ${#DIRS[@]} == 0)); then
   echo "jvm harness: JVM sources and no pom.xml in the tree — nothing for the Maven harness to build" >&2
   exit 1
-fi
-
-# An upload builds only the modules the entry keeps a source of: the apply drops
-# every row of a path outside the entry's prefixes or refused by its denylist
-# (an `exclude` glob, or `vendor/` with LOOM_CODE_INGEST_DENYLIST_BUILTIN on), so
-# such a module's own build is wasted, and its failure (an IT fixture's pom)
-# would fail every pass. The root install below still builds every module the
-# root pom lists, refused or not. kept.txt: the tracked sources the entry
-# keeps, sorted for `comm`.
-if [[ -n "$KEEP" ]]; then
-  (cd "$LOOM_ROOT" && KEEP="$KEEP" "$PYTHON" -c '
-import json, os, sys
-from server.code.app.index.denylist import Denylist, takes_path
-rules = json.loads(os.environ["KEEP"])
-prefixes = tuple(rules.pop("path_prefixes"))
-deny = Denylist(**{k: tuple(v) if isinstance(v, list) else v for k, v in rules.items()})
-for name in sys.stdin.buffer.read().split(b"\0")[:-1]:
-    if takes_path(prefixes, deny, name.decode("utf-8", "surrogateescape"), declared=False):
-        sys.stdout.buffer.write(name + b"\0")
-' <"$WORK/jvm_files.txt" | LC_ALL=C sort -z) >"$WORK/kept.txt"
 fi
 
 # The root build: sibling artifacts into the local repository (a module's
@@ -469,9 +469,9 @@ except Exception:  # a malformed pom must not kill the module: the fallback stan
     echo "skip $dir (no JVM sources)"
     return 0
   fi
-  if [[ -n "$KEEP" ]]; then
+  if [[ -n "$KEPT_FILE" ]]; then
     local n_kept
-    n_kept=$(LC_ALL=C comm -z -12 "$WORK/kept.txt" "$WORK/module_sources.txt" | tr -cd '\0' | wc -c)
+    n_kept=$(LC_ALL=C comm -z -12 "$KEPT_FILE" "$WORK/module_sources.txt" | tr -cd '\0' | wc -c)
     if ((n_kept == 0)); then
       echo "skip $dir (the entry keeps none of its sources)"
       return 0
@@ -597,13 +597,14 @@ fi
 # moved source directory, a module without the SemanticDB plugin): its earlier
 # compiler rows would otherwise read as current. The apply tombstones only
 # the compiler tier's rows of a deleted path; the fast tier's stay. A failed
-# module never gets here: the pass exited above. A MODULES run builds part of
-# the tree, so the rest of its window has no document by design.
-if [[ -z "${MODULES:-}" ]]; then
-  LC_ALL=C comm -z -23 <(grep -zE '\.(java|scala)$' "$CHANGE_LIST" | LC_ALL=C sort -zu) \
-    <(LC_ALL=C sort -zu "$WORK/indexed.txt") >>"$WORK/deleted.txt"
-  LC_ALL=C sort -zu "$WORK/deleted.txt" -o "$WORK/deleted.txt"
-fi
+# module never gets here: the pass exited above.
+# A kept list bounds what a pass retires: a source outside it is no source of this pass.
+retirable() {
+  grep -zE '\.(java|scala)$' "$CHANGE_LIST" | LC_ALL=C sort -zu \
+    | if [[ -n "$KEPT_FILE" ]]; then LC_ALL=C comm -z -12 - "$KEPT_FILE"; else cat; fi
+}
+LC_ALL=C comm -z -23 <(retirable) <(LC_ALL=C sort -zu "$WORK/indexed.txt") >>"$WORK/deleted.txt"
+LC_ALL=C sort -zu "$WORK/deleted.txt" -o "$WORK/deleted.txt"
 
 # upload mode addresses the entry the watermark was read for (ORG / NS)
 convert_delta --indexed-at "$INDEXED_AT" --index "$INDEX" --commit "$HEAD_SHA" ${BASE:+--base "$BASE"} \

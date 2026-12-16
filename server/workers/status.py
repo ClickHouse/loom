@@ -137,7 +137,17 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
     ),
     "knowledge_document_purge": frozenset({"purged", "deferred", "left", "records_cleared"}),
     "knowledge_source_governance": frozenset(
-        {"released", "cancelled", "held_unreadable", "erasures_finished"}
+        {
+            "released",
+            "cancelled",
+            "held_unreadable",
+            "erasures_finished",
+            "removed",
+            "deferred",
+            "candidates_cancelled",
+            "sources",
+            "blocked",
+        }
     ),
     "audit_verifier": frozenset({"lag_seconds", "pending_windows", "windows_closed"}),
     "oauth_signin_state_sweep": frozenset(

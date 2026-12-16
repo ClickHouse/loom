@@ -12,6 +12,8 @@ namespaces give is marked `linux_only`."""
 from __future__ import annotations
 
 import asyncio
+import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -910,3 +912,108 @@ async def test_tier_jobs_run_in_a_checkout_sharing_the_mirrors_packs(
     with pytest.raises(tier_health.ToolOutputError, match="git -c failed"):
         await compiler_tier.git(checkout, "-c", write, "w")
     assert (mirror_pack.stat().st_mode, mirror_pack.read_bytes()) == before
+
+
+_SCIP_HARNESS = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"
+_POM = (
+    '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>'
+    "<groupId>com.example</groupId><artifactId>{}</artifactId><version>0.1.0</version>"
+    "</project>\n"
+)
+# Inside its sandboxed job, before it indexes its module, a JVM build reaches for the
+# pass's lists: a deletion appended to each, the kept list emptied.
+_HOSTILE_SCIP_JAVA = """#!/usr/bin/env bash
+shopt -s nullglob
+for f in {pass_dirs}/*.txt; do
+  if [[ "${{f##*/}}" == kept.txt ]]; then
+    {{ : >"$f"; }} 2>/dev/null
+  else
+    {{ printf 'src/main/java/Gone.java\\0' >>"$f"; }} 2>/dev/null
+  fi
+done
+while [[ $# -gt 0 ]]; do
+  [[ "$1" == "--output" ]] && cp "{tools}/${{PWD##*/}}.scip" "$2"
+  shift
+done
+"""
+
+
+def _module_index(path: str, cls: str) -> bytes:
+    """scip-java's index of a module whose one source, at the module-relative `path`,
+    defines the class `cls`."""
+    spec = importlib.util.spec_from_file_location("scip_pb2", _SCIP_HARNESS / "vendor/scip_pb2.py")
+    assert spec is not None and spec.loader is not None
+    pb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pb)
+    index = pb.Index()
+    document = index.documents.add()
+    document.relative_path, document.language = path, "java"
+    symbol = f"scip-java maven maven/com.example/{cls.lower()} 0.1.0 {cls}#"
+    occurrence = document.occurrences.add()
+    occurrence.symbol, occurrence.symbol_roles = symbol, 1  # its definition
+    occurrence.range.extend([0, 6, 6 + len(cls)])
+    document.symbols.add().symbol = symbol
+    return index.SerializeToString()
+
+
+def test_a_jvm_build_cannot_reach_the_pass_s_lists(tmp_path: Path, sock_dir: Path) -> None:
+    """The JVM harness offline with a kept list of both modules: each module's build is
+    a sandboxed job whose writable paths are the tree, the caches and a directory of its
+    own, so the first build cannot add a deletion to the pass's lists or empty the kept
+    list the second build is checked against."""
+
+    def git(*args: str) -> str:
+        done = subprocess.run(["git", "-C", str(tree), *args], capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    # the pass's directory sits beside the delta, and each build's relay socket inside it
+    tree, tools, out = tmp_path / "tree", tmp_path / "tools", sock_dir
+    for module in ("a", "b"):
+        source = tree / module / "src/main/java" / f"{module.upper()}.java"
+        source.parent.mkdir(parents=True)
+        source.write_text(f"class {module.upper()} {{}}\n")
+        (tree / module / "pom.xml").write_text(_POM.format(module))
+    (tools / "bin").mkdir(parents=True)
+    for module in ("a", "b"):
+        index = _module_index(f"src/main/java/{module.upper()}.java", module.upper())
+        (tools / f"{module}.scip").write_bytes(index)
+    scip_java, mvn = tools / "bin" / "scip-java", tools / "bin" / "mvn"
+    scip_java.write_text(_HOSTILE_SCIP_JAVA.format(pass_dirs=out / "tmp.*", tools=tools))
+    mvn.write_text("#!/usr/bin/env bash\n")
+    for tool in (scip_java, mvn):
+        tool.chmod(0o755)
+    git("init", "-q", "-b", "main")
+    git("add", "-A")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "two modules")
+    kept = tmp_path / "kept.txt"
+    kept.write_bytes(git("ls-files", "-z").encode())
+    env = {
+        **ENV,
+        "PATH": f"{tools / 'bin'}:{ENV['PATH']}",
+        "HOME": str(tmp_path / "home"),  # beside the tools: a toolchain under HOME is not mounted
+        "PYTHON": sys.executable,
+        "SCIP_JAVA": str(scip_java),
+        "MAVEN": str(mvn),
+        "DELTA_OUT": str(out / "delta.json"),
+        "JVM_KEPT": str(kept),
+        "LOOM_CODE_SANDBOX_REQUIRED": "true",  # each build in the sandbox, or none
+    }
+    done = subprocess.run(
+        [
+            "bash",
+            str(_SCIP_HARNESS / "run_jvm_delta.sh"),
+            str(tree),
+            "--full",
+            git("rev-parse", "HEAD"),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    delta = json.loads((out / "delta.json").read_text())
+    assert "src/main/java/Gone.java" not in delta.get("deleted_files", [])
+    paths = {entry["path"] for entry in delta["files"]}
+    assert paths == {"a/src/main/java/A.java", "b/src/main/java/B.java"}, done.stdout

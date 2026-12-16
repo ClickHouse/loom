@@ -71,7 +71,7 @@ export const OP_MIN_ROLE = {
   // date chip read it on open for a role that reaches it.
   "memory.health": VIEWER,
   // A repository card's Docs and Sources facets (`canCallOn`): Add a document and Remove,
-  // and every verb on a document source; the Library's Sources section (`canCall`) and its
+  // and every verb on a document source, its retention included; the Library's Sources section (`canCall`) and its
   // writes (`needsLine`).
   "knowledge.add": WRITER,
   "knowledge.delete": WRITER,
@@ -80,6 +80,7 @@ export const OP_MIN_ROLE = {
   "knowledge.source.rotate": ADMIN,
   "knowledge.source.remove": WRITER,
   "knowledge.source.sync_now": WRITER,
+  "knowledge.source.set_retention": ADMIN,
   // The card's Markdown files as documents (`canCallOn`): the switch and its Save.
   "code.repo.set_documents": ADMIN,
   // The card's Check documents (`canCallOn`), and the Library's Checks and the Assistant
@@ -133,6 +134,7 @@ export type RowOp = Extract<
   | "knowledge.source.rotate"
   | "knowledge.source.remove"
   | "knowledge.source.sync_now"
+  | "knowledge.source.set_retention"
   | "code.repo.set_documents"
 >;
 

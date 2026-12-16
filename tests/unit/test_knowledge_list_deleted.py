@@ -253,3 +253,38 @@ async def test_the_page_reads_inside_the_restore_window(world: _World) -> None:
         <= call["window_start"]
         <= datetime.now(UTC) - timedelta(days=89)
     )
+
+
+async def test_a_copy_past_its_sources_retention_says_so(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import source_controls as controls_store
+
+    sid = "11111111-2222-4333-8444-555555555555"
+    world.sources = [
+        KnowledgeSource(org="acme", namespace="eng", name="calls", kind="recording", source_id=sid)
+    ]
+    old = (NOW - timedelta(days=40)).isoformat()
+    young = (NOW - timedelta(days=3)).isoformat()
+    world.rows = [
+        doc("old.md", tags=("source:calls",)) | {"source_modified_at": old},
+        doc("young.md", tags=("source:calls",)) | {"source_modified_at": young},
+    ]
+    row = {
+        "source_id": sid,
+        "retention_days": 30,
+        "retention_scope": "",
+        "follow_store": 0,
+        "recording_links": 0,
+        "optout_reaction": "",
+        "version": 1,
+    }
+
+    async def read_controls(org: str, ns: str, names: Any) -> dict[str, Any]:
+        return {"calls": row}
+
+    monkeypatch.setattr(controls_store, "read_controls", read_controls)
+    rows = {r["source_uri"]: r for r in (await world.page()).rows}
+    assert (rows["old.md"]["past_retention"], rows["old.md"]["retention_days"]) == (True, 30)
+    assert not rows["young.md"]["past_retention"]

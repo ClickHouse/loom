@@ -465,7 +465,10 @@ class PreconditionFailedError(LoomServerError):
     `reaffirm` without `successor_key`.
     `knowledge.update_metadata` answers it for `protected: true` on a repository's
     document (`reason: "mirrored_from_repository"`, with `repo` and `repo_path`): it is
-    read-only in Loom already; protect the file in the repository.
+    read-only in Loom already; protect the file in the repository. It answers it to a
+    `confirm` whose decision changed again since the version it names (`reason:
+    "decision_changed"`, with `index`, `namespace`, `key` and `version_now`): read the
+    decision again and confirm with `version_now`.
     `entity.decide` answers it with `blocking_decisions`, each `{decision_id, decision,
     names, actor, decided_at, reason}`: for a `same` or a `different` a decision in force
     refuses (`reason: "blocking_decisions"`; revoke the one named, then decide again),
@@ -484,6 +487,10 @@ class PreconditionFailedError(LoomServerError):
     "preview_stale"`, a fresh `would_run`, no hash): show the new counts and preview again.
     `decision.review` answers it to a confirm whose `if_match_sha256` is not the
     decision's content: read the decision again and confirm what it says.
+    `knowledge.source.set_retention` answers it with `reason` `preview_stale` (a fresh
+    `would_delete`, no hash), `change_pending` (with `pending_change`), `change_applied`
+    or `change_unreadable` (with `change_ids`: cancel each with `cancel_pending`): show
+    the new counts to the person and preview again.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
