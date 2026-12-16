@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import logging
 import re
+import string
 import sys
 import traceback
 import uuid
@@ -15,7 +17,10 @@ from email.utils import format_datetime
 from pathlib import Path
 from typing import Any
 
+import hpack
+import httpcore
 import httpx
+import hyperframe.frame
 import loom
 import pytest
 from loom import Agent, CallResult
@@ -206,6 +211,30 @@ async def test_a_route_that_is_no_path_is_refused_naming_the_server_address_alon
         async with t.stream("v1/x", json={}):
             pass
     assert str(streamed.value) == f"not a path on {_SHOWN}: 'v1/x'"
+    await t.close()
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["https://other.example/v1/memory.get", "//other.example/v1/memory.get", "v1/memory.get"],
+    ids=["a whole address", "two leading slashes", "no leading slash"],
+)
+async def test_a_call_to_a_route_that_is_no_path_is_refused_and_nothing_is_sent(path: str) -> None:
+    """Fails when `post` or `post_with_meta` sends a call whose route is not a path on the
+    server, or refuses it in another class or text than `request` and `stream` do."""
+    sent: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append(req)
+        return httpx.Response(200, json={})
+
+    t = Transport(_ADDRESS)
+    _mock(t, handler)
+    for call in (t.post, t.post_with_meta):
+        with pytest.raises(ValueError) as refused:
+            await call(path, {})
+        assert str(refused.value) == f"not a path on {_SHOWN}: {path!r}"
     await t.close()
     assert sent == []
 
@@ -532,6 +561,282 @@ def test_a_token_file_that_starts_with_a_byte_order_mark_gives_the_key_after_the
             await a.close()
 
     assert asyncio.run(sent()) == "Bearer sk-madeup-key"
+
+
+# ---- the headers of a call and of a stream --------------------------------
+
+#: The transport's own key in the cases below, made up.
+_OWN_KEY = "made-up-token-0001"
+#: A part of each made-up value and of each header name the cases below give. No text of
+#: a refusal and no log record holds one.
+_GIVEN_PARTS = ("made-up", "word-", "12345678901", "X-Api", "X-Auth", "X-T", "Team")
+#: The loggers of the SDK and of the HTTP stack under it.
+_STACK_LOGGERS = frozenset({"loom", "httpx", "httpcore", "h11", "h2", "hpack"})
+_VALUE_RULE = "must be printable ASCII text with no space at either end"
+_CALL_PATH = "/v1/memory.get"
+_STREAM_PATH = "/v1/assistant.chat"
+#: A header whose value is a key as a file holds it, line break included.
+_KEY_FROM_A_FILE = {"X-Api-Key": "pw-made-up-key-0123456789\n"}
+#: The header the assistant's stream builds from its `namespace` argument.
+_A_NAMESPACE = {"X-Loom-Namespace": "word-a\nword-b"}
+
+#: Header values a request cannot carry.
+_REFUSED_VALUES: dict[str, Any] = {
+    "a number": 12345678901,
+    "None": None,
+    "a list": ["pw-made-up-key-0123456789"],
+    "a line break inside": "made-up-first\nmade-up-second",
+    "a line break at the end": "pw-made-up-key-0123456789\n",
+    "a carriage return": "made-up-first\rmade-up-second",
+    "a NUL": "made-up-first\0made-up-second",
+    "a tab inside": "made-up-first\tmade-up-second",
+    "a space at the start": " pw-made-up-key-0123456789",
+    "a space at the end": "pw-made-up-key-0123456789 ",
+    "a Latin-1 character": "made-up-firstémade-up-second",
+    "a character beyond Latin-1": "made-up-first€made-up-second",
+    "bytes with a line break": b"made-up-first\nmade-up-second",
+    "bytes outside ASCII": b"made-up-first\xe9made-up-second",
+}
+
+#: Header names a request cannot carry.
+_REFUSED_NAMES: dict[str, Any] = {
+    "a number": 5,
+    "None": None,
+    "a space inside": "X Team",
+    "a colon at the end": "X-Team:",
+    "a colon at the start": ":X-Team",
+    "a line break at the end": "X-Team\n",
+    "a character outside ASCII": "X-Téam",
+    "the empty name": "",
+    "bytes with a space": b"X Team",
+}
+
+#: Idempotency keys a header cannot carry.
+_REFUSED_KEYS: dict[str, Any] = {
+    "a line break inside": "word-a\nword-b",
+    "a character outside ASCII": "word-a€word-b",
+    "a number": 12345678901,
+    "a space at its start": " word-a",
+}
+
+#: Headers a request carries, each a name and a value.
+_CARRIED: dict[str, tuple[Any, Any]] = {
+    "a bytes name": (b"X-Team", "made-up-team"),
+    "a bytes value": ("X-Team", b"made-up-team"),
+    "an empty value": ("X-Team", ""),
+    "a space inside a value": ("X-Team", "made-up team"),
+    "a name of every token character": (
+        "!#$%&'*+-.^_`|~" + string.digits + string.ascii_letters,
+        "made-up-team",
+    ),
+}
+
+
+async def _in_extra_headers(t: Transport, given: Any) -> None:
+    await t.post_with_meta(_CALL_PATH, {}, extra_headers=given)
+
+
+async def _in_stream_headers(t: Transport, given: Any) -> None:
+    async with t.stream(_STREAM_PATH, json={}, headers=given):
+        pass
+
+
+async def _from_the_hook(t: Transport, given: Any) -> None:
+    async def hook(op_path: str, payload: dict[str, Any]) -> Any:
+        return given
+
+    t.before_post = hook
+    await t.post_with_meta(_CALL_PATH, {})
+
+
+#: Each way a caller's headers reach a request: what sends them, the path they are sent
+#: to and what a refusal calls their source.
+_ENTRIES: dict[str, tuple[Any, str, str]] = {
+    "extra_headers of a call": (_in_extra_headers, _CALL_PATH, "extra_headers"),
+    "headers of a stream": (_in_stream_headers, _STREAM_PATH, "headers"),
+    "what a before_post hook returns": (_from_the_hook, _CALL_PATH, "the before_post hook"),
+}
+
+
+def _recording(sent: list[httpx.Request]) -> Transport:
+    """A transport built on a made-up key whose requests land in `sent`."""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append(req)
+        return httpx.Response(200, json={})
+
+    t = Transport("http://x", api_key=_OWN_KEY, retry={"max_attempts": 1})
+    # The transport alone is swapped, so the client keeps its default headers.
+    t._client._transport = httpx.MockTransport(handler)
+    return t
+
+
+def _is_the_refusal(err: BaseException, caplog: pytest.LogCaptureFixture) -> None:
+    """`err` is the SDK's own refusal of a header: a plain `LoomError` classed `input`,
+    with no cause and no context, that no log record goes with, and no text of it holds a
+    part of a value or of a header name that was given."""
+    assert type(err) is LoomError
+    assert (err.category, err.retryable, err.status, err.request_id) == ("input", False, 0, "")
+    assert err.code == LoomError.code
+    assert err.__cause__ is None and err.__context__ is None
+    shown = "\n".join([str(err), repr(err), repr(err.args), *traceback.format_exception(err)])
+    assert not any(part in shown for part in _GIVEN_PARTS)
+    assert [r.name for r in caplog.records if r.name.partition(".")[0] in _STACK_LOGGERS] == []
+    for record in caplog.records:
+        logged = record.getMessage() + repr(record.args)
+        assert not any(part in logged for part in _GIVEN_PARTS)
+
+
+async def _refusal(
+    entry: tuple[Any, str, str], given: Any, caplog: pytest.LogCaptureFixture
+) -> str:
+    """The text of the error a call or a stream raises for the headers `given`, once it is
+    shown to be the refusal and that no request was sent. Records are captured on the
+    root logger at DEBUG, so a line of the HTTP stack counts."""
+    send = entry[0]
+    sent: list[httpx.Request] = []
+    t = _recording(sent)
+    with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
+        await send(t, given)
+    await t.close()
+    _is_the_refusal(refused.value, caplog)
+    assert sent == []
+    return str(refused.value)
+
+
+@pytest.mark.parametrize("entry", _ENTRIES.values(), ids=_ENTRIES.keys())
+@pytest.mark.parametrize("value", _REFUSED_VALUES.values(), ids=_REFUSED_VALUES.keys())
+async def test_a_header_value_a_request_cannot_carry_raises_one_error_and_nothing_is_sent(
+    entry: tuple[Any, str, str], value: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a header value that is not printable ASCII text with no space at either
+    end, in `str` or in `bytes`, is sent, raises another error than the SDK's refusal, or
+    when the refusal, its printed traceback or a log record holds a part of a header."""
+    given = {"X-Auth-Token": "made-up-token-0002", "X-Api-Key": value}
+    said = await _refusal(entry, given, caplog)
+    assert said == f"{entry[1]}: not sent: a header value of {entry[2]} {_VALUE_RULE}"
+
+
+@pytest.mark.parametrize("entry", _ENTRIES.values(), ids=_ENTRIES.keys())
+@pytest.mark.parametrize("name", _REFUSED_NAMES.values(), ids=_REFUSED_NAMES.keys())
+async def test_a_header_name_a_request_cannot_carry_raises_one_error_and_nothing_is_sent(
+    entry: tuple[Any, str, str], name: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a header whose name is not an HTTP token, in `str` or in `bytes`, is
+    sent, raises another error than the SDK's refusal, or when the refusal, its printed
+    traceback or a log record holds a part of a header."""
+    given = {"X-Auth-Token": "made-up-token-0002", name: "made-up-team"}
+    said = await _refusal(entry, given, caplog)
+    assert said == f"{entry[1]}: not sent: a header name of {entry[2]} is not an HTTP token"
+
+
+@pytest.mark.parametrize("key", _REFUSED_KEYS.values(), ids=_REFUSED_KEYS.keys())
+async def test_an_idempotency_key_a_header_cannot_carry_is_refused_naming_the_argument(
+    key: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a call whose `idempotency_key` a header cannot carry is sent, or when
+    its refusal names anything but the argument or holds a part of the key."""
+    sent: list[httpx.Request] = []
+    t = _recording(sent)
+    with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
+        await t.post("/v1/memory.set", {}, key)
+    await t.close()
+    _is_the_refusal(refused.value, caplog)
+    assert str(refused.value) == f"/v1/memory.set: not sent: idempotency_key {_VALUE_RULE}"
+    assert sent == []
+
+
+async def test_a_stream_for_a_namespace_a_header_cannot_carry_is_refused_naming_the_argument(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when the header the assistant's stream builds from `namespace` is sent with a
+    value a header cannot carry, or when its refusal names anything but the argument."""
+    said = await _refusal(_ENTRIES["headers of a stream"], _A_NAMESPACE, caplog)
+    assert said == f"{_STREAM_PATH}: not sent: namespace {_VALUE_RULE}"
+
+
+async def test_a_call_whose_extra_headers_are_refused_does_not_run_the_before_post_hook() -> None:
+    """Fails when the headers a caller gives are checked after the `before_post` hook
+    ran."""
+    ran: list[str] = []
+
+    async def hook(op_path: str, payload: dict[str, Any]) -> dict[str, str]:
+        ran.append(op_path)
+        return {}
+
+    sent: list[httpx.Request] = []
+    t = _recording(sent)
+    t.before_post = hook
+    with pytest.raises(LoomError):
+        await _in_extra_headers(t, _KEY_FROM_A_FILE)
+    await t.close()
+    assert (ran, sent) == ([], [])
+
+
+class _CountingBackend(httpcore.AsyncMockBackend):
+    """A network backend that answers with canned bytes and counts the connections
+    opened on it."""
+
+    connects = 0
+
+    async def connect_tcp(self, *args: Any, **kwargs: Any) -> Any:
+        self.connects += 1
+        return await super().connect_tcp(*args, **kwargs)
+
+
+def _answer(http2: bool) -> list[bytes]:
+    """The bytes of a 200 with the body `{}`, as each HTTP version frames it."""
+    if not http2:
+        return [b"HTTP/1.1 200 OK\r\n", b"Content-Length: 2\r\n", b"\r\n", b"{}"]
+    frame = hyperframe.frame
+    status = hpack.Encoder().encode([(b":status", b"200")])
+    return [
+        frame.SettingsFrame().serialize(),
+        frame.HeadersFrame(stream_id=1, data=status, flags=["END_HEADERS"]).serialize(),
+        frame.DataFrame(stream_id=1, data=b"{}", flags=["END_STREAM"]).serialize(),
+    ]
+
+
+@pytest.mark.parametrize("http2", [False, True], ids=["HTTP/1.1", "HTTP/2"])
+async def test_a_header_a_request_cannot_carry_opens_no_connection_on_either_http_version(
+    http2: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a call whose header a request cannot carry is refused in another way
+    on one HTTP version than on the other, opens a connection, or when a text or a
+    record holds the value."""
+    t = Transport("https://x" if http2 else "http://x", api_key=_OWN_KEY, retry={"max_attempts": 1})
+    backend = _CountingBackend(_answer(http2), http2=http2)
+    # The library's own path over canned bytes: no socket.
+    real = httpx.AsyncHTTPTransport(http2=http2)
+    real._pool = httpcore.AsyncConnectionPool(http2=http2, network_backend=backend)
+    t._client._transport = real
+    with caplog.at_level(logging.DEBUG), pytest.raises(LoomError) as refused:
+        await _in_extra_headers(t, _KEY_FROM_A_FILE)
+    await t.close()
+    _is_the_refusal(refused.value, caplog)
+    assert str(refused.value) == (
+        f"{_CALL_PATH}: not sent: a header value of extra_headers {_VALUE_RULE}"
+    )
+    assert backend.connects == 0
+
+
+@pytest.mark.parametrize(("name", "value"), _CARRIED.values(), ids=_CARRIED.keys())
+async def test_a_header_a_request_can_carry_is_sent_as_given_by_a_call_and_by_a_stream(
+    name: Any, value: Any
+) -> None:
+    """Fails when a header whose name is an HTTP token and whose value is printable ASCII
+    text with no space at either end, in `str` or in `bytes`, is refused, or reaches the
+    server under another name or with another value."""
+
+    def as_bytes(text: Any) -> bytes:
+        return text if isinstance(text, bytes) else text.encode("ascii")
+
+    sent: list[httpx.Request] = []
+    t = _recording(sent)
+    for send in (_in_extra_headers, _in_stream_headers):
+        await send(t, {name: value})
+    await t.close()
+    assert [(as_bytes(name), as_bytes(value)) in req.headers.raw for req in sent] == [True, True]
 
 
 # ---- identifying headers and the response envelope ----------------------
