@@ -204,8 +204,8 @@ SWITCH_MARKERS = (
     "Keep the rest of a session out of Loom",
     "# Loom: asked not to save or recall something",
     "## Loom: needs attention",
-    "memories from your save",
-    "memory from your save",
+    "Loom kept 1 memory from your save",
+    "memories from your save: ",
     "Loom: nothing new to keep from your save",
     "wait for your review; other sessions see them",
     "waits for your review; other sessions see it",
@@ -272,12 +272,15 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
         ("12 Claude Code auto memory notes for this project sit beside Loom; if asked", True),
         ("1 Codex memory summary (all projects) sits beside Loom; if asked", True),
         ("Codex memories were written although settings say off; if asked", True),
+        ("[assistant] Loom kept 2 memories from your save: Use one header a line.", True),
         # A person's sentence that shares the line's short phrases stays evidence.
         ("[user] the sidecar sits beside Loom; it proxies writes", False),
         ("[user] the job ran although settings say off; check the loader", False),
+        ("[user] load the memory from your save file before the test", False),
+        ("[user] drop the memories from your save slot when it resets", False),
     ],
 )
-def test_the_native_memory_line_is_loom_output_and_a_like_sentence_is_not(
+def test_the_native_memory_and_save_lines_are_loom_output_and_a_like_sentence_is_not(
     text: str, junk: bool
 ) -> None:
     assert (fact_quality.chunk_junk_class(text) == "loom_output") is junk

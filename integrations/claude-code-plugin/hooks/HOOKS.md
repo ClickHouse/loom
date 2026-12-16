@@ -3267,10 +3267,12 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   namespace, agent and session id and the rows held for review included,
   right after an inline reply, once memory.extraction_status_mine (asked every
   15 seconds) says a deferred batch is done, or every 30 seconds after a post
-  whose outcome is unknown until one finds rows, for at most 10 minutes, each
-  request bounded at 15 seconds. It writes the counts kept and held, the first
-  three titles and the first 20 keys, or why the save failed, or that its
-  outcome could not be learned. SessionEnd removes the file. The
+  whose outcome is unknown until one finds rows, for at most 10 minutes from
+  the post's answer, each request bounded at 15 seconds. It writes the counts
+  kept and held, the first three titles and the first 20 keys, or why the save
+  failed, or that its outcome could not be learned: at the deadline, or at
+  once for a batch that failed or that the server does not know for the
+  token. SessionEnd removes the file. The
   server keeps the facts of a session's earlier windows
   ahead of a later one's in the session summary; one that predates windows
   writes each window's own, so the summary there holds the last window's

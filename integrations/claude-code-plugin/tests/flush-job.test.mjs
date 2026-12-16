@@ -470,17 +470,45 @@ test("a deferred reply writes queued, polls status every 15 s, then lists", asyn
   );
 });
 
-test("a failed batch writes unknown", async () => {
-  const { job, events } = saveJob();
-  const { calls, post } = fakePost({
-    "memory.extraction_status_mine": () => answer(200, { batches: [{ queue_id: "q1", status: "failed" }] }),
-  });
-  await report(job, answer(200, { deferred: true, queue_id: "q1" }), post);
-  assert.deepEqual(
-    events().map((e) => e.e),
-    ["unknown"],
-  );
-  assert.equal(calls.length, 1, "no list for a batch that failed");
+test("a failed batch, or a queue id the server does not know for the token, writes unknown at once", async () => {
+  for (const status of [
+    { batches: [{ queue_id: "q1", status: "failed" }], unknown: [] },
+    { batches: [], unknown: ["q1"] },
+  ]) {
+    const { job, events } = saveJob();
+    const { calls, post } = fakePost({ "memory.extraction_status_mine": () => answer(200, status) });
+    await report(job, answer(200, { deferred: true, queue_id: "q1" }), post);
+    assert.deepEqual(
+      events().map((e) => e.e),
+      ["unknown"],
+    );
+    assert.equal(calls.length, 1, "one status call and no list");
+  }
+});
+
+test("a deferred save's status polls stop a request bound before the deadline, leaving one for the list", async () => {
+  for (const [deadline, outcome] of [
+    [T0 + 45_000, "done"],
+    [T0 + 44_999, "unknown"],
+  ]) {
+    const { job, events } = saveJob();
+    const states = ["running", "done"];
+    const clock = fakeClock();
+    const asked = [];
+    const { post } = fakePost({
+      "memory.extraction_status_mine": () => {
+        asked.push(clock.t);
+        return answer(200, { batches: [{ queue_id: "q1", status: states.shift() }] });
+      },
+      "memory.list": () => listed(row("k1", "Kept")),
+    });
+    await report(job, answer(200, { deferred: true, queue_id: "q1" }), post, clock, deadline);
+    assert.ok(Math.max(...asked) <= deadline - 15_000, String(asked));
+    assert.deepEqual(
+      events().map((e) => e.e),
+      [outcome],
+    );
+  }
 });
 
 test("an unknown outcome polls the list every 30 s and stops at the first rows", async () => {
@@ -511,7 +539,7 @@ test("polling stops at the deadline with unknown", async () => {
     "memory.extraction_status_mine": () => answer(200, { batches: [{ queue_id: "q1", status: "running" }] }),
   });
   const clock = fakeClock();
-  await report(waiting.job, answer(200, { deferred: true, queue_id: "q1" }), status.post, clock, T0 + 40_000);
+  await report(waiting.job, answer(200, { deferred: true, queue_id: "q1" }), status.post, clock, T0 + 45_000);
   assert.deepEqual(clock.sleeps, [15_000, 15_000]);
   assert.deepEqual(
     waiting.events().map((e) => e.e),

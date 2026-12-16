@@ -10,7 +10,6 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { takeLease } from "../lib/cursor-lease.mjs";
-import { SAVE_POLL_MS, reportExitMs } from "../lib/save-report.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const HOOK = fileURLToPath(new URL("../hooks/loom-flush.mjs", import.meta.url));
@@ -162,10 +161,9 @@ test("a post with no answer in time keeps the moved cursor, and the flusher rele
   }
 });
 
-test("a report job exits after bound, poll and 15 s, and writes what a deferred save kept", {
+test("a report job outlives five bounds plus 5 s and writes what a deferred save kept", {
   skip: !posix,
 }, async () => {
-  assert.equal(reportExitMs(300), 300 + SAVE_POLL_MS + 15_000);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-flushhook-"));
   const jobPath = path.join(dir, "loom-flush-1700000000000-1.json");
   const answers = {

@@ -59,20 +59,19 @@ async function main() {
   // ends by the fifth: five bounds, plus slack. No host waits on this process,
   // and the first failed append ends the batch, so a dead server still costs
   // one bound. Appends left unsent keep the cursor where it was for a later
-  // Stop, and a session's last batch has none. A save's job has one post and
-  // then polls for SAVE_POLL_MS, so the exit waits for those and the last
-  // poll's request.
+  // Stop, and a session's last batch has none. A save's job has one post,
+  // answered within a bound, and then polls for SAVE_POLL_MS from that answer,
+  // so the exit waits for those and the last poll's request.
   const bound = requestTimeoutMs();
   const appendsStartBy = start + 4 * bound;
   scheduleExit(0, job?.report ? reportExitMs(bound) : 5 * bound + 5000);
   const token = resolveToken();
-  let report = null;
+  const serverUrl = resolveServerUrl();
+  // Without a token every post answers NO_TOKEN, so an optimistic cursor rolls back.
+  const post = (op, body, headers, timeoutMs) => postBoundedResult(op, body, { token, serverUrl, headers, timeoutMs });
+  let results = null;
   if (planeEnabled("memory") && job && typeof job === "object") {
-    const serverUrl = resolveServerUrl();
-    // Without a token every post answers NO_TOKEN, so an optimistic cursor rolls back.
-    const post = (op, body, headers, timeoutMs) =>
-      postBoundedResult(op, body, { token, serverUrl, headers, timeoutMs });
-    const { results } = await runFlushJob(job, {
+    ({ results } = await runFlushJob(job, {
       post,
       cursor,
       appendsStartBy,
@@ -82,13 +81,15 @@ async function main() {
         const first = appends[0] || {};
         writeRecording(serverUrl, first.org, first.namespace, recordingFromAppends(replies));
       },
-    });
-    if (job.report) report = () => runReport(job, results[0], { post, deadline: start + bound + SAVE_POLL_MS });
+    }));
   }
   // Removed before a save's report polls: the file holds the session's turns,
   // and the client status check counts a job file ten minutes old as stranded.
   removeFile(jobPath);
-  if (report) await report();
+  // The polling counts from the post's answer, which the exit allows by a bound after start.
+  if (results && job.report) {
+    await runReport(job, results[0], { post, deadline: Math.min(Date.now(), start + bound) + SAVE_POLL_MS });
+  }
 }
 
 runHookMain(main);

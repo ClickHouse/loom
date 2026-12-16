@@ -282,14 +282,20 @@ export function reportFor(id, body) {
 const NOT_EXTRACTED = new Set(["pending", "running", "held"]);
 
 /** One memory.extraction_status_mine of `queueIds`: whether any is not
- *  extracted yet (a held batch included) and the done and failed ids, or null
- *  when the call failed. */
+ *  extracted yet (a held batch included), the done and failed ids, and the
+ *  ids it lists as unknown (no batch this token may read), or null when the
+ *  call failed. */
 export async function queueStatus(post, report, queueIds, headers) {
   const body = { org: report.org, namespace: report.namespace, queue_ids: queueIds.slice(0, QUEUE_IDS_MAX) };
   const out = bodyOf(await post("memory.extraction_status_mine", body, headers, REPORT_REQUEST_MS).catch(() => null));
   if (!Array.isArray(out?.batches)) return null;
   const ids = (status) => out.batches.filter((b) => b?.status === status).map((b) => b.queue_id);
-  return { pending: out.batches.some((b) => NOT_EXTRACTED.has(b?.status)), done: ids("done"), failed: ids("failed") };
+  return {
+    pending: out.batches.some((b) => NOT_EXTRACTED.has(b?.status)),
+    done: ids("done"),
+    failed: ids("failed"),
+    unknown: Array.isArray(out.unknown) ? out.unknown : [],
+  };
 }
 
 /** One memory.list of the rows a save inserted, the only rows its tag is on:
@@ -336,7 +342,8 @@ async function pollUntil(everyMs, deadline, { now, sleep }, poll) {
  *            outcome is unknown, at the first list (every LIST_POLL_MS) that finds any,
  *            since the inline write lands as one bulk write
  *   unknown  none of that by `deadline`, a list that failed, or a failed batch, whose
- *            turns are in the queue, not after the cursor
+ *            turns are in the queue, not after the cursor; a queue id the server lists
+ *            as unknown ends the polling at once, since asking again changes nothing
  */
 export async function runReport(job, result, { post, now = Date.now, sleep = delay, deadline }) {
   const { report, notice } = job ?? {};
@@ -357,11 +364,12 @@ export async function runReport(job, result, { post, now = Date.now, sleep = del
     });
   } else if (result.body.deferred === true || result.body.queue_id) {
     const queueId = String(result.body.queue_id || "");
+    // The last status poll ends by the deadline, so a done batch's list still ends before the exit.
     const status =
       queueId &&
-      (await pollUntil(STATUS_POLL_MS, deadline, clock, async () => {
+      (await pollUntil(STATUS_POLL_MS, deadline - REPORT_REQUEST_MS, clock, async () => {
         const s = await queueStatus(post, report, [queueId], headers);
-        return s?.done.length ? "done" : s?.failed.length ? "failed" : undefined;
+        return s?.done.length ? "done" : s?.failed.length || s?.unknown.length ? "failed" : undefined;
       }));
     if (status === "done") listed = await listSaved(post, report, headers);
   } else listed = await listSaved(post, report, headers);
