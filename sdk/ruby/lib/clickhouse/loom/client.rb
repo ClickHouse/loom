@@ -79,10 +79,7 @@ module ClickHouse
       # for each level, and a value that holds itself recurses to the bound before it is
       # refused.
       WRITE_DEPTH_LIMIT = 256
-      # An op name: two or more parts joined by a dot, each an ASCII letter followed by
-      # ASCII letters, digits and underscores. \A and \z: ^ and $ end at a line.
-      OP_NAME = /\A[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+\z/
-      private_constant :UNCHECKED, :BYTE_ORDER_MARK, :WRITE_DEPTH_LIMIT, :OP_NAME
+      private_constant :UNCHECKED, :BYTE_ORDER_MARK, :WRITE_DEPTH_LIMIT
 
       # The bound identity sent with every call ("org", "namespace", "agent"; blank ones left out).
       attr_reader :identity
@@ -175,6 +172,8 @@ module ClickHouse
       # ArgumentError before anything is sent and before the store is read; the message
       # repeats +op+ only when it is 1 to 64 characters of printable ASCII.
       def call(op, input = nil, idempotency_key: nil, retry_policy: nil, automatic_capture: false)
+        # One frozen plain copy: the name that is checked is the name every attempt sends.
+        op = String.new(op).freeze if op.is_a?(String)
         check_op_name!(op)
         spec = Generated::OPS[op]
         sent = @identity.merge((input || {}).transform_keys(&:to_s))
@@ -597,10 +596,24 @@ module ClickHouse
       def check_op_name!(op)
         # A String that is not ASCII, or whose bytes are no valid text, reaches no pattern.
         ascii = op.is_a?(String) && op.ascii_only?
-        return if ascii && op.match?(OP_NAME)
+        return if ascii && op_name?(op)
 
         shown = ascii && op.match?(/\A[\x20-\x7E]{1,64}\z/)
         raise ArgumentError, "#{shown ? op : "the op name given"}: not an op name a request can carry", cause: nil
+      end
+
+      # Whether +op+, an ASCII String, is an op name: two or more parts joined by a dot,
+      # each an ASCII letter followed by ASCII letters, digits and underscores. A part is
+      # tested as it is cut and neither test repeats, so the check keeps nothing of what
+      # it has read, whatever the length of the name.
+      def op_name?(op)
+        parts = 0
+        op.split(".", -1) do |part|
+          return false unless part.match?(/\A[A-Za-z]/) && !part.match?(/[^A-Za-z0-9_]/)
+
+          parts += 1
+        end
+        parts >= 2
       end
 
       # A 2xx answer is decoded as the check of a client with a store decodes it.

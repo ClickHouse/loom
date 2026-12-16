@@ -25,6 +25,25 @@ class OpNameVectorsTest < LoomTest
     end
   end
 
+  # A token provider that changes the caller's String in place when it is asked.
+  class Changing
+    def initialize(op, changed)
+      @op = op
+      @changed = changed
+    end
+
+    def token(_refused)
+      @op.replace(@changed)
+      "made-up"
+    end
+  end
+
+  # A String whose own tests call it an op name.
+  class SaysOpName < String
+    def ascii_only? = true
+    def match?(*) = true
+  end
+
   # An application's store, in memory, that counts its reads and marks.
   class Store
     attr_reader :reads, :marks
@@ -113,5 +132,29 @@ class OpNameVectorsTest < LoomTest
   def test_a_string_whose_bytes_are_no_valid_text_is_refused
     assert_nil wrong_refusal("memory.get\xFF", NOT_REPEATED)
     assert_nil wrong_refusal("memory.get\xFF".b, NOT_REPEATED)
+  end
+
+  def test_a_string_changed_during_the_call_is_sent_as_it_was_checked
+    ["memory get", "memory/get"].each do |changed|
+      op = +"memory.get"
+      respond_json(200, {})
+      client(token_provider: Changing.new(op, changed)).call(op, {})
+
+      assert_equal %w[POST /v1/memory.get], [sent.method, sent.path], changed
+      assert_equal changed, op
+    end
+  end
+
+  def test_a_string_subclass_is_checked_by_its_characters
+    assert_nil wrong_refusal(SaysOpName.new("memory get"), "memory get: not an op name a request can carry")
+    assert_nil wrong_refusal(SaysOpName.new("memory.get\nmemory.set"), NOT_REPEATED)
+    assert_nil wrong_send(SaysOpName.new("memory.get"))
+  end
+
+  def test_a_name_of_many_parts_gets_the_outcome_of_the_rule
+    name = "a#{".a" * 100_000}"
+
+    assert_nil wrong_send(name)
+    assert_nil wrong_refusal("#{name}-", NOT_REPEATED)
   end
 end

@@ -21,8 +21,8 @@ export const SERVER_PLACEHOLDER = "<server-url>";
  */
 const USER_INFO = /^([a-z][a-z0-9+.-]*:\/\/)[^/\\?#]*@/i;
 
-/** An op name: two or more parts joined by `.`, each an ASCII letter followed by ASCII letters, digits and `_`. */
-const OP_NAME = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/;
+/** A part of an op name: an ASCII letter followed by ASCII letters, digits and `_`. */
+const OP_NAME_PART = /^[A-Za-z][A-Za-z0-9_]*$/;
 
 /** The longest op name a refusal repeats: a line of a log holds it whole. */
 const MAX_OP_NAME_SHOWN = 64;
@@ -72,11 +72,20 @@ export function checkBaseUrl(baseUrl: string, who = "Transport"): void {
 }
 
 /**
+ * Whether `name` is an op name: two or more parts joined by `.`, each an `OP_NAME_PART`.
+ * Each part is tested alone, so no test reads more than one part, whatever their number.
+ */
+function isOpName(name: string): boolean {
+  const parts = name.split(".");
+  return parts.length >= 2 && parts.every((part) => OP_NAME_PART.test(part));
+}
+
+/**
  * Refuse a value that is no op name before a request is built on it. The refusal
  * repeats the value only when it is 1 to `MAX_OP_NAME_SHOWN` characters of printable ASCII.
  */
 export function checkOpName(name: unknown): void {
-  if (typeof name === "string" && OP_NAME.test(name)) return;
+  if (typeof name === "string" && isOpName(name)) return;
   const shown = typeof name === "string" && name.length <= MAX_OP_NAME_SHOWN && HEADER_TEXT.test(name);
   throw classed(
     new LoomError(`${shown ? name : "the op name given"}: not an op name a request can carry`),

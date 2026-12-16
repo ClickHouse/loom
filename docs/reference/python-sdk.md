@@ -236,7 +236,8 @@ process.
   letter followed by ASCII letters, digits and underscores. Any other value raises
   `ValueError` and nothing is sent; the message repeats the value only when it is 1 to 64
   characters of printable ASCII. A route of the server that is no op goes through
-  `bot.transport.request(method, path)`.
+  `bot.transport.request(method, path)`, where `path` is the whole path, such as
+  `/v1/example/route`, and the body goes as given in `json=`.
 - **Response metadata.** `call_with_meta(...)` returns a `CallResult` with
   `data`, `status`, `request_id` (finds the call in the server's ledger),
   `schema_version`, `server_timing_ms`, `rate_limit`, `attempts`, `hint`

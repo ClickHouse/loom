@@ -32,6 +32,12 @@
       "text": "memory.9get: not an op name a request can carry"
     },
     {
+      "name": "part-starts-with-an-underscore",
+      "op": "memory._get",
+      "sent": false,
+      "text": "memory._get: not an op name a request can carry"
+    },
+    {
       "name": "hyphen",
       "op": "memory.get-all",
       "sent": false,
@@ -39,7 +45,7 @@
     },
     { "name": "slash", "op": "memory/get", "sent": false, "text": "memory/get: not an op name a request can carry" },
     {
-      "name": "parent-path",
+      "name": "two-dots-and-a-slash",
       "op": "../memory.set",
       "sent": false,
       "text": "../memory.set: not an op name a request can carry"
@@ -69,6 +75,12 @@
       "text": "memory.g%65t: not an op name a request can carry"
     },
     { "name": "space", "op": "memory get", "sent": false, "text": "memory get: not an op name a request can carry" },
+    {
+      "name": "space-at-start",
+      "op": " memory.get",
+      "sent": false,
+      "text": " memory.get: not an op name a request can carry"
+    },
     {
       "name": "space-at-end",
       "op": "memory.get ",
@@ -127,6 +139,12 @@
     {
       "name": "non-ascii-letter",
       "op": "memory.g\u00e9t",
+      "sent": false,
+      "text": "the op name given: not an op name a request can carry"
+    },
+    {
+      "name": "kelvin-sign",
+      "op": "memory.Keys",
       "sent": false,
       "text": "the op name given: not an op name a request can carry"
     },

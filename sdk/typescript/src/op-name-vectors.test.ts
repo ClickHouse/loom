@@ -53,6 +53,8 @@ function wrongRefusal(error: unknown, text: string | undefined): string | undefi
   if (!(error instanceof LoomError) || error.constructor !== LoomError) return `threw ${String(error)}`;
   if (error.message !== text) return `said ${JSON.stringify(error.message)}`;
   if (error.cause !== undefined) return "has a cause";
+  // The message is the one text of a refusal that names the value.
+  if (error.op !== "") return "names an op in its op field";
   if (error.category !== "input" || error.retryable) return `is ${error.category}, retryable ${error.retryable}`;
   return undefined;
 }
@@ -91,6 +93,25 @@ it("callRaw gives each vector its outcome", async () => {
     if (wrong !== undefined) failures.push(`${row.name}: ${wrong}`);
   }
   expect(failures).toEqual([]);
+});
+
+it("a name of very many parts gets the outcome of the rule", async () => {
+  const name = `a${".a".repeat(5_000_000)}`;
+  const { client, seen, asked } = counted();
+  const sent = await client.callRaw(name, {}).then(
+    () => undefined,
+    (reason: unknown) => reason,
+  );
+  // Compared here, so a failure prints no name.
+  expect(sent === undefined ? "sent" : String(sent)).toBe("sent");
+  expect(seen.map((request) => request === `POST ${BASE}/v1/${name}`)).toEqual([true]);
+  const refused = await client.callRaw(`${name}-`, {}).then(
+    () => undefined,
+    (reason: unknown) => reason,
+  );
+  expect(wrongRefusal(refused, NOT_REPEATED)).toBeUndefined();
+  expect(seen.length).toBe(1);
+  expect(asked.tokens).toBe(1);
 });
 
 it("call and callWithResponse refuse a name as callRaw does", async () => {

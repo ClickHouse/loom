@@ -25,11 +25,15 @@ SERVER_PLACEHOLDER = "<server-url>"
 _CREDENTIAL_MARKS = "@?#"
 
 # An op name: two or more parts joined by `.`, each an ASCII letter followed by ASCII
-# letters, digits and `_`.
-_OP_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+")
+# letters, digits and `_`. The quantifiers are possessive, so the test keeps nothing of
+# a part it has read, whatever the number of parts.
+_OP_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*+(?:\.[A-Za-z][A-Za-z0-9_]*+)++")
 
 # The longest op name a refusal repeats: a line of a log holds it whole.
 _MAX_OP_NAME_SHOWN = 64
+
+# A value a refusal repeats: 1 to `_MAX_OP_NAME_SHOWN` characters of printable ASCII.
+_OP_NAME_SHOWN = re.compile(rf"[\x20-\x7e]{{1,{_MAX_OP_NAME_SHOWN}}}")
 
 
 def sendable(url: str) -> bool:
@@ -61,16 +65,20 @@ def server_shown(server: str) -> str:
     return re.split("[?#]", shown, maxsplit=1)[0]
 
 
+def op_name_shown(op: object) -> str:
+    """What a refusal names for `op`: the value when it is a text of 1 to
+    `_MAX_OP_NAME_SHOWN` characters of printable ASCII, else fixed words. The text is cut
+    from the characters that were tested, so it is those whatever a `str` subclass says
+    of itself."""
+    shown = _OP_NAME_SHOWN.fullmatch(op) if isinstance(op, str) else None
+    return shown.group() if shown else "the op name given"
+
+
 def op_path(op: object) -> str:
     """The path a call by name posts `op` to. Raises ValueError for a value that is no
-    op name; its text repeats the value only when that is 1 to `_MAX_OP_NAME_SHOWN`
-    characters of printable ASCII."""
-    if isinstance(op, str) and _OP_NAME.fullmatch(op):
-        return f"/v1/{op}"
-    shown = (
-        isinstance(op, str)
-        and 1 <= len(op) <= _MAX_OP_NAME_SHOWN
-        and op.isascii()
-        and op.isprintable()
-    )
-    raise ValueError(f"{op if shown else 'the op name given'}: not an op name a request can carry")
+    op name; its text names the value as `op_name_shown` does. The path is cut from the
+    characters that were tested, so it is those whatever a `str` subclass formats as."""
+    name = _OP_NAME.fullmatch(op) if isinstance(op, str) else None
+    if name:
+        return "/v1/" + name.group()
+    raise ValueError(f"{op_name_shown(op)}: not an op name a request can carry")

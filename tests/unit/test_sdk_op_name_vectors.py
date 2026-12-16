@@ -1,18 +1,20 @@
 """The shared op name vectors: `Agent.call` posts each name the table marks as sent to
 `/v1/<op>` and refuses every other name with the row's text before anything reaches the
 transport. `call_with_meta`, an Agent that runs the mentor brief and `ReferenceClient.call`
-refuse the same way, a value that is not a text is refused, and every op the server
-registers is a name the client sends."""
+refuse the same way, a value that is not a text is refused, a `str` subclass is sent and
+named by the characters that were checked, a name of very many parts gets the outcome of
+the rule, and every op the server registers is a name the client sends."""
 
 from __future__ import annotations
 
 import asyncio
+import enum
 import json
 from typing import Any
 
 import pytest
 from loom import Agent, _address
-from loom.reference_client import ReferenceClient
+from loom.reference_client import MissingField, ReferenceClient
 from loom.transport import CallResult as WireResult
 
 from server.core.paths import REPO_ROOT
@@ -23,6 +25,33 @@ _FILE = REPO_ROOT / "sdk/testdata/op_name_vectors.json"
 _VECTORS: list[dict[str, Any]] = json.loads(_FILE.read_text())["vectors"]
 _BY_NAME = {vector["name"]: vector for vector in _VECTORS}
 _NOT_REPEATED = "the op name given: not an op name a request can carry"
+
+
+class _Op(str, enum.Enum):  # noqa: UP042 — the mixed form is the case: it formats as its name
+    GET = "memory.get"
+
+
+class _Renders(str):
+    """A text whose string form and whose format are other texts."""
+
+    def __str__(self) -> str:
+        return "memory/str"
+
+    def __format__(self, spec: str) -> str:
+        return "memory/format"
+
+
+class _SaysShortAndPrintable(str):
+    """A text whose own methods call it one character of printable ASCII."""
+
+    def __len__(self) -> int:
+        return 1
+
+    def isascii(self) -> bool:
+        return True
+
+    def isprintable(self) -> bool:
+        return True
 
 
 class _FakeTransport:
@@ -146,6 +175,47 @@ async def test_a_value_that_is_not_a_text_is_refused(value: Any) -> None:
         assert transport.paths == [], method
 
 
+async def test_a_member_of_an_enum_mixed_with_str_posts_its_value() -> None:
+    agent, transport = _agent()
+    await agent.call(_Op.GET, {})
+    assert transport.paths == ["/v1/memory.get"]
+    assert type(transport.paths[0]) is str
+
+
+async def test_a_str_subclass_is_sent_and_named_by_the_characters_that_were_checked() -> None:
+    agent, transport = _agent()
+    await agent.call(_Renders("memory.get"), {})
+    assert transport.paths == ["/v1/memory.get"]
+    assert type(transport.paths[0]) is str
+    with pytest.raises(ValueError) as refused:
+        await agent.call(_Renders("memory get"), {})
+    assert _refusal(refused.value, "memory get: not an op name a request can carry") is None
+    assert transport.paths == ["/v1/memory.get"]
+
+
+@pytest.mark.parametrize(
+    "op", ["memory.get\nmemory.set", "memory get " + "x" * 54], ids=["line-break", "65-characters"]
+)
+async def test_a_str_subclass_is_repeated_only_within_the_rule(op: str) -> None:
+    agent, transport = _agent()
+    with pytest.raises(ValueError) as refused:
+        await agent.call(_SaysShortAndPrintable(op), {})
+    assert _refusal(refused.value, _NOT_REPEATED) is None
+    assert transport.paths == []
+
+
+async def test_a_name_of_many_parts_gets_the_outcome_of_the_rule() -> None:
+    name = "a" + ".a" * 100_000
+    agent, transport = _agent()
+    await agent.call(name, {})
+    # Compared here, so a failure prints no name.
+    assert [path == "/v1/" + name for path in transport.paths] == [True]
+    with pytest.raises(ValueError) as refused:
+        await agent.call(name + "-", {})
+    assert _refusal(refused.value, _NOT_REPEATED) is None
+    assert len(transport.paths) == 1
+
+
 async def test_reference_client_answers_a_refused_name_as_a_failed_call() -> None:
     vector = _BY_NAME["slash"]
     transport = _FakeTransport()
@@ -155,6 +225,54 @@ async def test_reference_client_answers_a_refused_name_as_a_failed_call() -> Non
     assert result.op == vector["op"]
     assert client.failures_by_code == {"ValueError": 1}
     assert client.attempts == 1
+    assert transport.paths == []
+    with pytest.raises(MissingField) as failed:
+        result.require("found")
+    assert str(failed.value) == f"{vector['op']}: call failed [ValueError] {vector['text']}"
+
+
+@pytest.mark.parametrize(
+    "op", ["memory.get\nmemory.set", "x" * 5000], ids=["line-break", "5000-letters"]
+)
+async def test_a_failed_result_names_a_refused_name_as_the_refusal_does(op: str) -> None:
+    transport = _FakeTransport()
+    client = ReferenceClient("o", "ns", consumer="c", agent="ag", transport=transport)
+    result = await client.call(op)
+    assert (result.ok, result.code, result.error) == (False, "ValueError", _NOT_REPEATED)
+    with pytest.raises(MissingField) as failed:
+        result.require("found")
+    assert str(failed.value) == f"the op name given: call failed [ValueError] {_NOT_REPEATED}"
+    # The result and the counters hold the value as given.
+    assert result.op == op
+    assert client.stats()["calls_by_op"] == {op: 1}
+    assert transport.paths == []
+
+
+@pytest.mark.parametrize("value", [None, b"memory.get"], ids=["none", "bytes"])
+async def test_reference_client_answers_a_value_that_is_not_a_text_as_a_failed_call(
+    value: Any,
+) -> None:
+    transport = _FakeTransport()
+    client = ReferenceClient("o", "ns", consumer="c", agent="ag", transport=transport)
+    result = await client.call(value)
+    assert (result.ok, result.code, result.error) == (False, "ValueError", _NOT_REPEATED)
+    assert result.op is value
+    assert client.failures_by_code == {"ValueError": 1}
+    assert client.attempts == 1
+    # Counted as one call under the words a refusal names it by: the counters' keys are texts.
+    assert client.stats()["calls_by_op"] == {"the op name given": 1}
+    assert client.stats()["retries"] == 0
+    assert transport.paths == []
+    with pytest.raises(MissingField) as failed:
+        result.require()
+    assert str(failed.value) == f"the op name given: call failed [ValueError] {_NOT_REPEATED}"
+
+    strict = ReferenceClient(
+        "o", "ns", consumer="c", agent="ag", transport=transport, fail_soft=False
+    )
+    with pytest.raises(ValueError) as refused:
+        await strict.call(value)
+    assert _refusal(refused.value, _NOT_REPEATED) is None
     assert transport.paths == []
 
 
