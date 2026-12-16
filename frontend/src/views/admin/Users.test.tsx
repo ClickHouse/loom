@@ -5,10 +5,13 @@ import { invalidateShared } from "../../lib/sharedReads";
 import { useStore } from "../../lib/state";
 import { Users } from "./Users";
 import { ApiError } from "../../lib/errors";
+import { ToastViewport } from "../../components/Toast";
 
 // The page reads up to 1,000 accounts at a time, adds the next ones on "Load more
 // accounts", and pages them in Click UI's Table, 50 at a time. A filter starts again from
-// the first page; the first read is the Table's header over a skeleton.
+// the first page; the first read is the Table's header over a skeleton. An answer whose
+// note says the listing could not check which namespaces the reader can read is a read
+// that failed; any other note is shown above the accounts.
 
 const adminListUsers = vi.fn();
 vi.mock("../../api", async (importOriginal) => {
@@ -76,6 +79,19 @@ describe("Users gate", () => {
     expect(screen.getByText("Operators only")).toBeInTheDocument();
     await new Promise((r) => setTimeout(r, 20));
     expect(adminListUsers).not.toHaveBeenCalled();
+  });
+
+  it("tells a caller without the role which accounts the view lists", () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "op@example.com", org: "acme", roles: ["ADMIN"], namespaces: [] },
+    });
+    render(<Users />);
+    expect(
+      screen.getByText(
+        "The Users view shows who can access the org, outside the restricted namespaces an admin cannot read. It's gated to platform / org admins — the operators running this Loom. Your token doesn't carry that role.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/every account/)).toBeNull();
   });
 });
 
@@ -195,10 +211,166 @@ describe("Users count, times and failure", () => {
     render(<Users />);
     expect(await screen.findByText("Couldn't load users")).toBeInTheDocument();
     expect(screen.getByText(/req-7/)).toBeInTheDocument();
-    expect(screen.queryByText("No accounts yet")).toBeNull();
+    expect(screen.queryByText("No accounts to show")).toBeNull();
     adminListUsers.mockResolvedValue(result([user(1)]));
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("user-1@example.com")).toBeInTheDocument();
+  });
+});
+
+const UNREAD_LINE = "Loom couldn't check which namespaces you can read just now, so it listed no account. Try again.";
+/** The answer of a listing that could not check which namespaces the reader can read. */
+const unread = (): AdminUsersResult => ({
+  ...result([]),
+  next_cursor: null,
+  degraded: ["identity: restricted_unread"],
+});
+const countRegion = () => toolbar()?.querySelector('[aria-live="polite"]');
+const notice = () => screen.getByText("Part of this answer is missing:").closest<HTMLElement>('[role="status"]');
+
+describe("Users, what the list holds", () => {
+  it("describes the list as outside the restricted namespaces the reader cannot read", async () => {
+    adminListUsers.mockResolvedValue(result([user(1)]));
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    expect(
+      screen.getByText(
+        "See who can access the organization outside the restricted namespaces you cannot read, what they can reach, and when they were last active.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says a complete answer with no account has no accounts to show", async () => {
+    adminListUsers.mockResolvedValue(result([]));
+    render(<Users />);
+    expect(await screen.findByText("No accounts to show")).toBeInTheDocument();
+    expect(
+      screen.getByText("People who sign up in the dashboard or are granted on a namespace you can read appear here."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByText("No accounts yet")).toBeNull();
+  });
+
+  it("draws no notice for a complete answer", async () => {
+    adminListUsers.mockResolvedValue(result([user(1)]));
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    expect(screen.queryByText("Part of this answer is missing:")).toBeNull();
+  });
+});
+
+describe("Users, a list that could not be read", () => {
+  it("says the list could not be read, with Retry, and draws no empty state, filters or count", async () => {
+    adminListUsers.mockResolvedValueOnce(unread());
+    render(<Users />);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Couldn't load users");
+    expect(alert).toHaveTextContent(UNREAD_LINE);
+    expect(screen.queryByText("No accounts to show")).toBeNull();
+    expect(screen.queryByLabelText("Filter users")).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Include service accounts" })).toBeNull();
+    expect(countRegion()).toBeEmptyDOMElement();
+    expect(document.body).not.toHaveTextContent("restricted_unread");
+
+    adminListUsers.mockResolvedValueOnce(result([user(1)]));
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("user-1@example.com")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(adminListUsers).toHaveBeenCalledTimes(2);
+  });
+
+  it("draws a Refresh that could not be read as the failed read, with no account and no count", async () => {
+    adminListUsers.mockResolvedValueOnce(result([user(1), user(2)]));
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    adminListUsers.mockResolvedValueOnce(unread());
+    fireEvent.click(screen.getByRole("button", { name: /Refresh/ }));
+    expect(await screen.findByText("Couldn't load users")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(UNREAD_LINE);
+    expect(screen.queryByText("user-1@example.com")).toBeNull();
+    expect(screen.queryByText("No accounts to show")).toBeNull();
+    expect(countRegion()).toBeEmptyDOMElement();
+  });
+
+  it("draws the service-accounts read that could not be read as the failed read, and Retry reads with them", async () => {
+    adminListUsers.mockResolvedValueOnce(result([user(1), user(2)]));
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    adminListUsers.mockResolvedValueOnce(unread());
+    fireEvent.click(screen.getByRole("checkbox", { name: "Include service accounts" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Couldn't load users");
+    expect(screen.queryByText("user-1@example.com")).toBeNull();
+    expect(countRegion()).toBeEmptyDOMElement();
+
+    adminListUsers.mockResolvedValueOnce(result([user(3)]));
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("user-3@example.com")).toBeInTheDocument();
+    expect(adminListUsers).toHaveBeenCalledTimes(3);
+    expect(adminListUsers.mock.calls[2][0]).toMatchObject({ include_service_accounts: true });
+  });
+
+  it("adds nothing from a Load more that could not be read, says so, and sends its cursor again", async () => {
+    adminListUsers
+      .mockResolvedValueOnce({ ...result([user(1), user(2)]), total: 2500, next_cursor: "c1" })
+      .mockResolvedValueOnce(unread())
+      .mockResolvedValueOnce({ ...result([user(3)]), total: 2500, next_cursor: "c2" });
+    render(
+      <>
+        <Users />
+        <ToastViewport />
+      </>,
+    );
+    await screen.findByText("user-1@example.com");
+    fireEvent.click(screen.getByRole("button", { name: "Load more accounts" }));
+    expect(
+      await screen.findByText(
+        "Loading more accounts failed: Loom couldn't check which namespaces you can read just now. Try again.",
+      ),
+    ).toBeInTheDocument();
+    expect(bodyRows()).toHaveLength(2);
+    expect(toolbar()).toHaveTextContent("the first 2 of 2,500 accounts");
+    expect(screen.queryByText("Couldn't load users")).toBeNull();
+    expect(document.body).not.toHaveTextContent("restricted_unread");
+
+    fireEvent.click(screen.getByRole("button", { name: "Load more accounts" }));
+    expect(await screen.findByText("user-3@example.com")).toBeInTheDocument();
+    expect(adminListUsers.mock.calls[2][0]).toMatchObject({ cursor: "c1" });
+    expect(bodyRows()).toHaveLength(3);
+  });
+});
+
+describe("Users, an answer with part missing", () => {
+  it("says so above the accounts, and lists a note once after Load more", async () => {
+    adminListUsers
+      .mockResolvedValueOnce({
+        ...result([user(1), user(2)]),
+        total: 3,
+        next_cursor: "c1",
+        degraded: ["identity: restricted_unverified"],
+      })
+      .mockResolvedValueOnce({ ...result([user(3)]), total: 3, next_cursor: null });
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    expect(notice()).toHaveTextContent("identity: restricted_unverified");
+    expect(screen.queryByRole("alert")).toBeNull();
+    // The notice is above the accounts.
+    const table = screen.getByRole("table", { name: "Users" });
+    expect(notice()?.compareDocumentPosition(table)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    fireEvent.click(screen.getByRole("button", { name: "Load more accounts" }));
+    expect(await screen.findByText("user-3@example.com")).toBeInTheDocument();
+    expect(within(notice() as HTMLElement).getAllByText("identity: restricted_unverified")).toHaveLength(1);
+  });
+
+  it("says so above the empty state when the answer lists no account", async () => {
+    adminListUsers.mockResolvedValue({ ...result([]), degraded: ["identity: restricted_unverified"] });
+    render(<Users />);
+    const empty = await screen.findByText("No accounts to show");
+    expect(notice()).toHaveTextContent("identity: restricted_unverified");
+    expect(notice()?.compareDocumentPosition(empty)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.queryByText("Couldn't load users")).toBeNull();
   });
 });
 

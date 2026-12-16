@@ -590,11 +590,15 @@ export interface AdminUsersResult {
   next_cursor?: string | null;
   /** Inputs this server does not know (a release behind), named rather than refused. */
   ignored_args?: string[];
+  /** Absent from a complete answer. `identity: restricted_unread`: the listing could not
+   *  check which restricted namespaces the caller may read and lists nobody (`users` empty,
+   *  `total` 0, no cursor). Any other note: part of the listing is left out. */
+  degraded?: string[];
 }
 
-/** Org-wide user list (platform admin only; the op refuses non-admin
- *  callers server-side). Aggregates subjects from namespace_grants +
- *  namespaces.owner_email + last-active on agent_events. */
+/** An org admin's listing of every subject with a grant or an owned namespace outside the
+ *  restricted namespaces the caller cannot read, with those grants and its last activity
+ *  from the audit log. */
 export async function adminListUsers(
   id: Pick<Identity, "org"> & {
     namespace?: string;

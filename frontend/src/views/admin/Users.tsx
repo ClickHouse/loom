@@ -13,6 +13,7 @@ import { hasOrgAdminClaim } from "../../lib/role";
 import { adminListUsers, claimRelease, type AdminUserRow, type AdminUsersResult } from "../../api";
 import { EmptyState } from "../../components/EmptyState";
 import { parseChTime } from "../../lib/chTime";
+import { DegradedNotes } from "../../components/ui/DegradedNotes";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
@@ -39,7 +40,7 @@ import {
 type Filter = "all" | "pending" | "active7d";
 
 /**
- * Users — org-admin view. Aggregates every subject in the
+ * Users — org-admin view. Aggregates every subject the caller can read in the
  * org with the set of namespaces they hold + role on each + last
  * activity. Service accounts hidden by default; toggle to surface.
  *
@@ -83,6 +84,11 @@ export function Users() {
     )
       .then((d) => {
         if (!live()) return;
+        // An answer that lists nobody because the listing could not be read is a failed read.
+        if (listingUnread(d)) {
+          setError(UNREAD);
+          return;
+        }
         setData(d);
         setDataWithServiceAccounts(includeServiceAccounts);
       })
@@ -105,7 +111,14 @@ export function Users() {
       .then((d) => {
         // A server a release behind answers the first accounts again: none are added.
         if (d.ignored_args?.includes("cursor")) throw new Error("This server does not page accounts yet.");
-        setData((cur) => (cur && cur.next_cursor === sent ? { ...d, users: [...cur.users, ...d.users] } : cur));
+        // A page that could not be read adds nothing: the next press sends its cursor again.
+        if (listingUnread(d)) throw new Error(UNREAD_MORE);
+        // The notes of every page loaded stay with the accounts.
+        setData((cur) =>
+          cur && cur.next_cursor === sent
+            ? { ...d, users: [...cur.users, ...d.users], degraded: [...(cur.degraded ?? []), ...(d.degraded ?? [])] }
+            : cur,
+        );
       })
       .catch((e) => toastError("Loading more accounts failed", e, { read: true }))
       .finally(() => setLoadingMore(false));
@@ -121,7 +134,7 @@ export function Users() {
         <EmptyState
           icon="secure"
           title="Operators only"
-          description="The Users view shows every account in the org. It's gated to platform / org admins — the operators running this Loom. Your token doesn't carry that role."
+          description="The Users view shows who can access the org, outside the restricted namespaces an admin cannot read. It's gated to platform / org admins — the operators running this Loom. Your token doesn't carry that role."
         />
       </PageContainer>
     );
@@ -171,7 +184,7 @@ export function Users() {
       <div className="mb-6">
         <PageHeader
           title="Users"
-          description="See who can access the organization, what they can reach, and when they were last active."
+          description="See who can access the organization outside the restricted namespaces you cannot read, what they can reach, and when they were last active."
           actions={
             <BusyButton
               type="secondary"
@@ -224,6 +237,7 @@ export function Users() {
       {data && phone && <div className="mb-3">{serviceAccounts}</div>}
 
       {!!error && <ListState kind="error" things="users" error={error} onRetry={() => setReads((n) => n + 1)} />}
+      {!error && data !== null && dataCurrent && <DegradedNotes notes={data.degraded ?? []} className="mb-3" />}
       {!error && (data === null || !dataCurrent) && (
         <Table
           aria-label="Users"
@@ -238,8 +252,8 @@ export function Users() {
         <ListState
           kind="empty"
           icon="users"
-          title="No accounts yet"
-          description="When users sign up in the dashboard or get granted on a namespace, they'll appear here."
+          title="No accounts to show"
+          description="People who sign up in the dashboard or are granted on a namespace you can read appear here."
         />
       )}
       {!error && data !== null && dataCurrent && data.users.length > 0 && (
@@ -293,6 +307,15 @@ export function Users() {
 }
 
 const SEVEN_DAYS_MS = 7 * 24 * 3600 * 1000;
+
+/** The note of a listing that could not check which restricted namespaces the caller may
+ *  read: it lists nobody, so the page draws the answer as a read that failed. */
+const UNREAD_NOTE = "identity: restricted_unread";
+const UNREAD = "Loom couldn't check which namespaces you can read just now, so it listed no account. Try again.";
+const UNREAD_MORE = "Loom couldn't check which namespaces you can read just now. Try again.";
+
+/** Whether the answer says the listing could not be read. */
+const listingUnread = (d: AdminUsersResult): boolean => (d.degraded ?? []).some((n) => n.startsWith(UNREAD_NOTE));
 
 /** The loaded accounts the filter keeps; the pages are cut here. */
 function filtered(data: AdminUsersResult | null, filter: Filter): AdminUserRow[] {
