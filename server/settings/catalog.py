@@ -7692,11 +7692,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # As decision.record, plus the kinds gate's fleet read and the row's read-back; with
     # `status`, or over a row not yet assessed, one writing recompute: two passes of three
     # reads around a version write of the status tags and its vector-row mirror (26
-    # statements on ClickHouse, 75 in all with one depends_on). Against a local server,
-    # timed over HTTP after 20 warm-up calls, three runs of 200 calls alternating `status`
-    # measured p50 1,080, 1,116 and 1,091 ms, p99 2,652, 1,411 and 1,830 ms, at a
-    # statement p99 of 40 to 42 ms. Priced as statements times the statement p99, it would
-    # be 75 at 41 ms, about 3,100 ms; it stays 1,500 because the same machine runs
+    # statements on ClickHouse, 74 in all with one depends_on). Against a local server,
+    # timed over HTTP after 20 warm-up calls, four runs of 200 calls alternating `status`
+    # measured p50 1,080, 1,116, 1,091 and 1,097 ms, p99 2,652, 1,411, 1,830 and 2,333 ms,
+    # at a statement p99 of 40 to 43 ms. Priced as statements times the statement p99, it
+    # would be 74 at 42 ms, about 3,100 ms; it stays 1,500 because the same machine runs
     # memory.set at p50 410 ms against its 250 ms budget, and a reference run re-prices it.
     "hypothesis.record": 1500,
     "inbox.list": 800,
@@ -8264,10 +8264,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # search, which embeds the question), the blacklist check, then the task's insert.
     "question.ask": 1500,
     # As decision.record with a second edge insert, the kinds gate's fleet read and the
-    # row's read-back, and none of its similar-decision reads (50 statements on ClickHouse
+    # row's read-back, and none of its similar-decision reads (49 statements on ClickHouse
     # with one depends_on and one derived_from). Against a local server, timed over HTTP
-    # after 20 warm-up calls, two runs of 200 calls measured p50 695 and 694 ms, p99 1,042
-    # and 1,112 ms.
+    # after 20 warm-up calls, three runs of 200 calls measured p50 695, 694 and 702 ms, p99
+    # 1,042, 1,112 and 895 ms.
     "requirement.record": 1500,
     # One read of the live state of up to 5,000 runs by the namespaces' key prefix, then
     # two pairs reads side by side, four slices at a time: the run rows, and the check

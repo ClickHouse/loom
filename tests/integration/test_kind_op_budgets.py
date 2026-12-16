@@ -43,12 +43,12 @@ CLAIM = "Warming the cache before a deploy halves the first-minute latency"
 RECOMPUTE = 26
 ADDED = {("hypothesis.record", "status"): RECOMPUTE}
 # requirement.record with one depends_on and one derived_from, on ClickHouse: the kinds
-# gate's fleet read (1); the writer's head and active record (2); the edge check's reads
-# of the edges out of the key and of the upstream keys' history and live rows (3); the
-# kind schema check (1); the memory write, as memory.set's (31); the record write: the
-# schema and its fields, the active record, the record, its fields and conflicts, and the
+# gate's fleet read (1); the writer's head (1); the edge check's reads of the edges out
+# of the key and of the upstream keys' history and live rows (3); the kind schema check
+# (1); the memory write, as memory.set's (31); the record write: the schema and its
+# fields, the writer's active record, the record, its fields and conflicts, and the
 # supersede (8); the two edge inserts (2); the read-back (1); the audit row (1).
-STATEMENTS = {("requirement.record", ""): 50}
+STATEMENTS = {("requirement.record", ""): 49}
 # Registries a process reads again once its copy is older than a period, by whichever
 # request comes first after it: no statement of the op.
 REFRESH_READS = (
