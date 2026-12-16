@@ -1,8 +1,9 @@
 /**
  * Exclude from its source… on a source that takes exclusion rules: the choice it opens
- * on, the restorable exclusion, Delete for good now with its typed confirm and a dry run
- * that went stale, a held copy that offers no restorable exclusion, the meeting series
- * of a Zoom transcript, and the outcome each choice reports.
+ * on, the restorable exclusion, Delete for good now with its typed confirm, a dry run
+ * that went stale and a refused confirm, a held copy that offers no restorable exclusion,
+ * a rule the source already has, the meeting series of a Zoom transcript, and the
+ * outcome each choice reports.
  */
 import { render, screen, waitFor } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -38,6 +39,7 @@ const FRESH_HASH = "b".repeat(64);
 const DOCUMENT_RULE = { kind: "document", value: { address: DOC.source_uri }, note: TITLE };
 const SERIES_RULE = { kind: "meeting", value: { meeting_id: "84512345678" } };
 const HELD_REASON = "It's on legal hold, so it can't be excluded now. Deleting for good waits until no hold covers it.";
+const STALE = "The stored items changed since this preview. Review the new counts and confirm again.";
 
 function would(over: Partial<WouldDelete> = {}): WouldDelete {
   return {
@@ -92,6 +94,20 @@ const HELD = answer({
   would_delete: would({ documents: 0, by_type: {}, decisions_deleted: 0, documents_on_hold: 1 }),
 });
 const ZOOM = answer({ previews: [preview({ meeting_id: "84512345678" })] });
+// A copy a stored document rule already deletes, still listed: the dry run names the rule
+// and counts nothing.
+const REPEATED = answer({ previews: [preview({ rule_id: "r_16", matches: 0 })], would_delete: null });
+const SERIES_PREVIEW = preview({ kind: "meeting", matches: 2 });
+const SERIES_WOULD = would({
+  documents: 2,
+  by_type: { meeting_transcript: 2 },
+  decisions_deleted: 0,
+  decisions_kept: 0,
+});
+
+function refusal(status: number, code: string, detail: Record<string, unknown> = {}): ApiError {
+  return new ApiError({ status, code, message: code, detail });
+}
 
 function open(props: Partial<Parameters<typeof ExcludeDialog>[0]> = {}) {
   const onDone = vi.fn<(outcome: ExcludeOutcome) => void>();
@@ -129,6 +145,7 @@ describe("startingChoice", () => {
     expect(startingChoice(null, "delete")).toBe("restorable");
     expect(startingChoice(HELD)).toBe("delete");
     expect(startingChoice(HELD, "restorable")).toBe("delete");
+    expect(startingChoice(REPEATED)).toBe("delete");
     expect(startingChoice(answer())).toBe("restorable");
     expect(startingChoice(answer(), "delete")).toBe("delete");
   });
@@ -187,14 +204,7 @@ describe("ExcludeDialog", () => {
   // second confirm sends the first hash.
   it("a stale dry run counts again and keeps the choice", async () => {
     vi.mocked(setSourceRules)
-      .mockRejectedValueOnce(
-        new ApiError({
-          status: 409,
-          code: "PRECONDITION_FAILED",
-          message: "stale",
-          detail: { reason: "preview_stale" },
-        }),
-      )
+      .mockRejectedValueOnce(refusal(409, "PRECONDITION_FAILED", { reason: "preview_stale" }))
       .mockResolvedValueOnce(answer({ would_delete: would({ decisions_deleted: 5, preview_sha256: FRESH_HASH }) }))
       .mockResolvedValueOnce(answer({ previews: [preview({ rule_id: "r_16" })], changed: true }));
     const { user, onDone } = open({ initialChoice: "delete" });
@@ -203,9 +213,7 @@ describe("ExcludeDialog", () => {
     expect(
       await screen.findByText(/Loom deletes this transcript and 5 decisions mined only from it now/),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText("The stored items changed since this preview. Review the new counts and confirm again."),
-    ).toBeInTheDocument();
+    expect(screen.getByText(STALE)).toBeInTheDocument();
     expect(vi.mocked(setSourceRules).mock.calls[1]![2]).toEqual({ add: [DOCUMENT_RULE], dry_run: true });
     expect(radio("Delete for good now")).toBeChecked();
     expect(typedName()).toHaveValue("");
@@ -368,6 +376,119 @@ describe("ExcludeDialog", () => {
     ]);
   });
 
+  // Fails when a confirm the server refuses closes the dialog, loses its words, or counts
+  // again as for a stale preview.
+  it("a refused confirm stays open with its words", async () => {
+    vi.mocked(setSourceRules).mockRejectedValueOnce(refusal(503, "HOLDS_UNREADABLE"));
+    const { user, onDone } = open({ initialChoice: "delete" });
+    await user.type(typedName()!, SOURCE);
+    await user.click(screen.getByRole("button", { name: "Delete for good" }));
+    expect(
+      await screen.findByText("Loom couldn't read this namespace's legal holds. Try again in a minute."),
+    ).toBeInTheDocument();
+    expect(setSourceRules).toHaveBeenCalledTimes(1);
+    expect(onDone).not.toHaveBeenCalled();
+    expect(typedName()).toHaveValue(SOURCE);
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  // Fails when a copy a stored document rule already deletes, which only a legal hold keeps
+  // listed, offers the restorable exclusion the hold refuses, or a rule to add again.
+  it("a copy a stored document rule already deletes is held, with nothing to add", async () => {
+    const { user } = open({ probe: REPEATED });
+    const restorable = radio("Keep a restorable copy for 89 days");
+    expect(restorable).toHaveAttribute("aria-disabled", "true");
+    expect(restorable).toHaveAccessibleDescription(HELD_REASON);
+    expect(radio("Delete for good now")).toBeChecked();
+    expect(
+      screen.getByText(
+        "Rule r_16 already says this. It's on legal hold: Loom deletes it for good once no hold covers it.",
+      ),
+    ).toBeInTheDocument();
+    expect(typedName()).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete for good" })).toBeNull();
+    await user.click(restorable);
+    expect(screen.queryByRole("button", { name: "Exclude" })).toBeNull();
+    expect(excludeFromSource).not.toHaveBeenCalled();
+    expect(setSourceRules).not.toHaveBeenCalled();
+  });
+
+  // Fails when a series rule the source already has is offered to add again.
+  it("a series the source already excludes names its rule and adds nothing", async () => {
+    vi.mocked(setSourceRules).mockResolvedValueOnce(
+      answer({ previews: [preview({ kind: "meeting", rule_id: "r_15", matches: 0 })], would_delete: null }),
+    );
+    const { user } = open({ probe: ZOOM });
+    await user.click(radio("Never read this meeting series (meeting 84512345678)"));
+    expect(await screen.findByText("Rule r_15 already says this.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /add rule/i })).toBeNull();
+    expect(typedName()).toBeNull();
+  });
+
+  // Fails when a series rule that matched nothing at its dry run asks for the name, or,
+  // when it matches by its confirm (CONFIRM_REQUIRED), adds it without counting again and
+  // asking for the name with the new hash.
+  it("a series that matched nothing adds without the name, and counts again when it now matches", async () => {
+    vi.mocked(setSourceRules)
+      .mockResolvedValueOnce(answer({ previews: [preview({ kind: "meeting", matches: 0 })], would_delete: null }))
+      .mockRejectedValueOnce(refusal(409, "CONFIRM_REQUIRED", { would_delete: SERIES_WOULD }))
+      .mockResolvedValueOnce(answer({ previews: [SERIES_PREVIEW], would_delete: SERIES_WOULD }))
+      .mockResolvedValueOnce(answer({ previews: [preview({ kind: "meeting", rule_id: "r_15" })], changed: true }));
+    const { user, onDone } = open({ probe: ZOOM });
+    await user.click(radio("Never read this meeting series (meeting 84512345678)"));
+    const add = await screen.findByRole("button", { name: "Add rule" });
+    expect(typedName()).toBeNull();
+    await user.click(add);
+    expect(
+      await screen.findByText(
+        "Its 2 stored transcripts, this one included, will be deleted for good 1 hour after you confirm.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(STALE)).toBeInTheDocument();
+    expect(vi.mocked(setSourceRules).mock.calls[1]![2]).toEqual({ add: [SERIES_RULE] });
+    expect(vi.mocked(setSourceRules).mock.calls[2]![2]).toEqual({ add: [SERIES_RULE], dry_run: true });
+    const go = screen.getByRole("button", { name: "Delete and add rule" });
+    expect(go).toBeDisabled();
+    await user.type(typedName()!, SOURCE);
+    await user.click(go);
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith({ kind: "rule_added", rule_id: "r_15" }));
+    expect(vi.mocked(setSourceRules).mock.calls[3]![2]).toEqual({
+      add: [SERIES_RULE],
+      confirm: SOURCE,
+      preview_sha256: HASH,
+    });
+  });
+
+  // Fails when a stale series confirm is not counted again, keeps the typed name, or sends
+  // the first hash again.
+  it("a stale series confirm counts the series again", async () => {
+    vi.mocked(setSourceRules)
+      .mockResolvedValueOnce(answer({ previews: [SERIES_PREVIEW], would_delete: SERIES_WOULD }))
+      .mockRejectedValueOnce(refusal(409, "PRECONDITION_FAILED", { reason: "preview_stale" }))
+      .mockResolvedValueOnce(
+        answer({
+          previews: [preview({ kind: "meeting", matches: 3 })],
+          would_delete: would({ documents: 3, by_type: { meeting_transcript: 3 }, preview_sha256: FRESH_HASH }),
+        }),
+      )
+      .mockResolvedValueOnce(answer({ previews: [preview({ kind: "meeting", rule_id: "r_15" })], changed: true }));
+    const { user, onDone } = open({ probe: ZOOM });
+    await user.click(radio("Never read this meeting series (meeting 84512345678)"));
+    await user.type(await screen.findByRole("textbox", { name: `Type ${SOURCE} to confirm` }), SOURCE);
+    await user.click(screen.getByRole("button", { name: "Delete and add rule" }));
+    expect(await screen.findByText(/^Its 3 stored transcripts, this one included,/)).toBeInTheDocument();
+    expect(screen.getByText(STALE)).toBeInTheDocument();
+    expect(typedName()).toHaveValue("");
+    await user.type(typedName()!, SOURCE);
+    await user.click(screen.getByRole("button", { name: "Delete and add rule" }));
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith({ kind: "rule_added", rule_id: "r_15" }));
+    expect(vi.mocked(setSourceRules).mock.calls[3]![2]).toEqual({
+      add: [SERIES_RULE],
+      confirm: SOURCE,
+      preview_sha256: FRESH_HASH,
+    });
+  });
+
   // Fails when a document with no meeting series is offered one.
   it("offers no series choice for a document with no meeting id", () => {
     open();
@@ -375,8 +496,8 @@ describe("ExcludeDialog", () => {
     expect(screen.queryByRole("radio", { name: /Never read this meeting series/ })).toBeNull();
   });
 
-  // Fails when a title, choice or toast names the action "keep out" rather than #3825's
-  // "Exclude", or the dialog breaks an accessibility rule.
+  // Fails when a title, choice or toast names the action "keep out" rather than the
+  // restorable exclusion's "Exclude", or the dialog breaks an accessibility rule.
   it("says Exclude, never keep out, and passes axe", async () => {
     vi.mocked(setSourceRules).mockResolvedValue(answer({ previews: [preview({ rule_id: "r_16" })], changed: true }));
     const { user } = open({ probe: ZOOM });

@@ -832,12 +832,9 @@ export function SourceDetailsDialog({
                             <span className={`min-w-0 flex-1 ${r.note ? "break-words" : "break-all font-mono"}`}>
                               {label}
                             </span>
-                            <Badge
-                              text={r.removed > 0 ? DELETED_FOR_GOOD_CHIP : deletedForGoodCount(0)}
-                              state="neutral"
-                              size="sm"
-                            />
-                            <span className="shrink-0 text-text-muted">{documentRuleWhen(r)}</span>
+                            <Badge text={DELETED_FOR_GOOD_CHIP} state="neutral" size="sm" />
+                            {/* A held copy's words wrap here rather than crowd out the title. */}
+                            <span className="max-w-[40%] text-text-muted">{documentRuleWhen(r)}</span>
                           </>
                         ) : (
                           <>

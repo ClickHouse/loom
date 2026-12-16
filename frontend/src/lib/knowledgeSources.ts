@@ -2778,9 +2778,13 @@ export function letBackInRuleConfirm(title: string, source: string, kind: string
   };
 }
 
-/** Exclude from its source…'s choices on a source that takes exclusion rules. */
+/** Exclude from its source…'s choices on a source that takes exclusion rules, and the
+ *  group that holds them. */
+export const EXCLUDE_CHOICES_LABEL = "How to exclude it";
 export const RESTORABLE_CHOICE = "Keep a restorable copy for 89 days";
 export const DELETE_FOR_GOOD = "Delete for good now";
+/** The button that confirms Delete for good now. */
+export const DELETE_FOR_GOOD_BUTTON = "Delete for good";
 /** The choice of a Zoom transcript's meeting rule. */
 export function neverReadSeries(meetingId: string): string {
   return `Never read this meeting series (meeting ${meetingId})`;
@@ -2790,9 +2794,29 @@ export function neverReadSeries(meetingId: string): string {
 export const HELD_NOT_RESTORABLE =
   "It's on legal hold, so it can't be excluded now. Deleting for good waits until no hold covers it.";
 
-/** The title of Exclude from its source… on a source that takes exclusion rules. */
+/** A rule an add asked for that a stored rule already says, as its dry run names it. */
+export function ruleAlreadySays(ruleId: string): string {
+  return `Rule ${ruleId} already says this.`;
+}
+
+/** Delete for good now on a copy a stored document rule already deletes: the copy is still
+ *  listed, so a legal hold keeps it. */
+export function heldByRuleBody(ruleId: string): string {
+  return `${ruleAlreadySays(ruleId)} It's on legal hold: Loom deletes it for good once no hold covers it.`;
+}
+
+/** The title of Exclude from its source… on a source that takes exclusion rules, and the
+ *  line under it. */
 export function excludeTitle(title: string, source: string): string {
   return `Exclude '${title}' from ${source}?`;
+}
+export function excludeDescription(source: string): string {
+  return `${source} won't write it again.`;
+}
+
+/** While the series choice's dry run counts. */
+export function countingSeries(meetingId: string): string {
+  return `Counting the stored transcripts of meeting ${meetingId}`;
 }
 
 /** The toast after a document rule deleted its document. */

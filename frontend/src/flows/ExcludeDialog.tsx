@@ -16,17 +16,23 @@ import { Alert, ChoiceGroup, Loading, type ChoiceOption } from "../components/ui
 import { ApiError } from "../lib/errors";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import {
+  countingSeries,
   DELETE_FOR_GOOD,
+  DELETE_FOR_GOOD_BUTTON,
   deletedForGoodToast,
   deleteForGoodBody,
   EXCLUDE,
+  EXCLUDE_CHOICES_LABEL,
+  excludeDescription,
   excludeTitle,
   HELD_NOT_RESTORABLE,
+  heldByRuleBody,
   heldDeletedToast,
   heldDeleteBody,
   neverReadSeries,
   RESTORABLE_CHOICE,
   restorableChoiceBody,
+  ruleAlreadySays,
   seriesBody,
   seriesRuleToast,
 } from "../lib/knowledgeSources";
@@ -46,18 +52,23 @@ export type ExcludeChoice = "restorable" | "delete" | "series";
 
 /** The samples the series choice shows of its matches. */
 const SERIES_SAMPLES = 5;
-/** Delete for good now's reason when a caller opens the dialog with no dry run and no
- *  words for it. */
-const NOT_COUNTED = "Loom couldn't count what deleting it for good removes.";
 
-/** Whether a legal hold covers the copy, as the document rule's dry run counts it. */
+/** The stored rule a dry run names in place of the rule it was asked to add; "" when it
+ *  would add one. A dry run's preview carries a rule id only for such a repeat. */
+function existingRuleId(out: SetRulesResult | null): string {
+  return out?.previews[0]?.rule_id ?? "";
+}
+
+/** Whether a legal hold keeps the copy: the document rule's dry run counts it held, or
+ *  names a stored document rule while the copy is still listed, whose deletion only a
+ *  hold defers. */
 function heldCopy(probe: SetRulesResult | null): boolean {
-  return (probe?.would_delete?.documents_on_hold ?? 0) > 0;
+  return (probe?.would_delete?.documents_on_hold ?? 0) > 0 || existingRuleId(probe) !== "";
 }
 
 /** The choice selected on open: the restorable one when the dry run was refused, which
  *  leaves Delete for good now unavailable; Delete for good now on a copy a legal hold
- *  covers, which cannot be excluded; else what the caller asks. The series choice needs
+ *  keeps, which cannot be excluded; else what the caller asks. The series choice needs
  *  its own dry run, so it is never selected on open. */
 export function startingChoice(
   probe: SetRulesResult | null,
@@ -112,6 +123,7 @@ export function ExcludeDialog({
 
   const counted = fresh ?? probe;
   const held = heldCopy(counted);
+  const documentRuleId = existingRuleId(counted);
   const meetingId = counted?.previews[0]?.meeting_id ?? "";
   const transcript = !!meetingId || (counted?.would_delete?.by_type.meeting_transcript ?? 0) > 0;
   const seriesRule: RuleInput = { kind: "meeting", value: { meeting_id: meetingId } };
@@ -228,14 +240,14 @@ export function ExcludeDialog({
 
   const options: ChoiceOption<ExcludeChoice>[] = [
     { value: "restorable", label: RESTORABLE_CHOICE, unavailable: held ? HELD_NOT_RESTORABLE : undefined },
-    { value: "delete", label: DELETE_FOR_GOOD, unavailable: counted ? undefined : probeError || NOT_COUNTED },
+    { value: "delete", label: DELETE_FOR_GOOD, unavailable: counted ? undefined : probeError },
     ...(meetingId ? [{ value: "series" as const, label: neverReadSeries(meetingId) }] : []),
   ];
   const would = counted?.would_delete ?? null;
   const ready = series.step === "ready" ? series.out : null;
   const seriesWould = ready?.would_delete ?? null;
-  // A rule the source already has: nothing to add.
-  const repeated = (out: SetRulesResult | null) => (out && !out.would_delete ? out.previews[0]?.rule_id || "" : "");
+  // A meeting rule the source already has: nothing to add.
+  const seriesRuleId = existingRuleId(ready);
 
   const typedName = (
     <TextField
@@ -277,22 +289,22 @@ export function ExcludeDialog({
         disabled={!confirmed}
         onClick={() => void deleteForGood(would.preview_sha256)}
       >
-        Delete for good
+        {DELETE_FOR_GOOD_BUTTON}
       </Button>
     );
-  } else if (choice === "delete" && repeated(counted)) {
-    body = <p className="text-sm">Rule {repeated(counted)} already says this.</p>;
+  } else if (choice === "delete" && documentRuleId) {
+    body = <p className="text-sm">{heldByRuleBody(documentRuleId)}</p>;
   } else if (choice === "series") {
     body = (
       <SeriesStep
         series={series}
         meetingId={meetingId}
         thisHeld={held}
-        repeated={repeated(ready)}
+        existingRule={seriesRuleId}
         typedName={typedName}
       />
     );
-    if (ready && !repeated(ready)) {
+    if (ready && !seriesRuleId) {
       const deletes = (seriesWould?.documents ?? 0) > 0;
       action = (
         <Button
@@ -320,7 +332,7 @@ export function ExcludeDialog({
         if (done.current) event.preventDefault();
       }}
       title={excludeTitle(doc.title, source)}
-      description={`${source} won't write it again.`}
+      description={excludeDescription(source)}
       footer={
         <>
           <CancelButton disabled={busy} />
@@ -328,7 +340,7 @@ export function ExcludeDialog({
         </>
       }
     >
-      <ChoiceGroup label="How to exclude it" value={choice} onChange={pick} options={options} disabled={busy} />
+      <ChoiceGroup label={EXCLUDE_CHOICES_LABEL} value={choice} onChange={pick} options={options} disabled={busy} />
       {body}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
@@ -341,21 +353,21 @@ function SeriesStep({
   series,
   meetingId,
   thisHeld,
-  repeated,
+  existingRule,
   typedName,
 }: {
   series: Series;
   meetingId: string;
   thisHeld: boolean;
   /** The id of the stored rule that already says this; "" when none. */
-  repeated: string;
+  existingRule: string;
   typedName: ReactNode;
 }) {
   if (series.step === "idle") return null;
-  if (series.step === "counting") return <Loading label={`Counting the stored transcripts of meeting ${meetingId}`} />;
+  if (series.step === "counting") return <Loading label={countingSeries(meetingId)} />;
   if (series.step === "failed") return <ErrorNote>{series.error}</ErrorNote>;
   const { out, stale } = series;
-  if (repeated) return <p className="text-sm">Rule {repeated} already says this.</p>;
+  if (existingRule) return <p className="text-sm">{ruleAlreadySays(existingRule)}</p>;
   const samples = out.previews[0]?.sample.slice(0, SERIES_SAMPLES) ?? [];
   return (
     <>

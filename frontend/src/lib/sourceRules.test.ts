@@ -15,8 +15,10 @@ import {
   type RulePreview,
 } from "./knowledgeSources";
 import {
+  documentRule,
   documentRulesNewestFirst,
   documentRuleWhen,
+  NOTE_CHARS,
   occurrenceWindow,
   previewLines,
   removeRuleLine,
@@ -257,7 +259,9 @@ describe("Exclude from its source…'s words", () => {
   });
 
   // Fails when a document rule's row in Excluded leaves its order after the other rules,
-  // or its date says it was deleted while a hold keeps it.
+  // its date says it was deleted while a hold keeps it, or a held copy's words stop being
+  // true once the hold is released and the copy deleted (the release adds nothing to
+  // `removed`).
   it("document rules list newest first, dated as deleted or added", () => {
     const rules = [
       RULE({ rule_id: "r_2", kind: "document", created_at: "2026-12-01T00:00:00Z" }),
@@ -266,7 +270,23 @@ describe("Exclude from its source…'s words", () => {
     ];
     expect(documentRulesNewestFirst(rules).map((r) => r.rule_id)).toEqual(["r_3", "r_2"]);
     expect(documentRuleWhen(RULE({ removed: 1 }))).toBe("on Dec 3, 2026");
-    expect(documentRuleWhen(RULE({ removed: 0 }))).toBe("added on Dec 3, 2026");
-    expect(documentRuleWhen(RULE({ created_at: null }))).toBe("");
+    expect(documentRuleWhen(RULE({ removed: 0 }))).toBe("once no legal hold covers it · added on Dec 3, 2026");
+    expect(documentRuleWhen(RULE({ removed: 1, created_at: null }))).toBe("");
+    expect(documentRuleWhen(RULE({ removed: 0, created_at: null }))).toBe("once no legal hold covers it");
+  });
+
+  // Fails when a long title's note is cut by UTF-16 unit: an emoji across the bound leaves
+  // a lone surrogate, which the server can neither parse nor store, and the server counts
+  // the bound in code points.
+  it("cuts a document rule's note at the server's bound by code point", () => {
+    const title = `${"a".repeat(NOTE_CHARS - 1)}😀 and more`;
+    const { note } = documentRule({ source_uri: "zoom/board", title });
+    expect(note).toBe(`${"a".repeat(NOTE_CHARS - 1)}😀`);
+    expect(Array.from(note!)).toHaveLength(NOTE_CHARS);
+    expect(documentRule({ source_uri: "zoom/board", title: "Board prep" })).toEqual({
+      kind: "document",
+      value: { address: "zoom/board" },
+      note: "Board prep",
+    });
   });
 });

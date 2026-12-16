@@ -59,12 +59,14 @@ describe("ChoiceGroup", () => {
   });
 
   // Fails when an option that cannot be picked leaves the tab order, loses its reason, or
-  // can still be picked by a click.
+  // can still be picked by a click. styles.css draws Click UI's disabled radio from
+  // `aria-disabled` on a radio Radix has not disabled (no `data-disabled`).
   it("keeps an unavailable option focusable, described by its reason, and never picks it", async () => {
     const onChange = vi.fn();
     render(<Harness onChange={onChange} unavailable="Out of stock." />);
     const large = screen.getByRole("radio", { name: "Large" });
     expect(large).toHaveAttribute("aria-disabled", "true");
+    expect(large).not.toHaveAttribute("data-disabled");
     expect(large).not.toBeDisabled();
     expect(large).toHaveAccessibleDescription("Out of stock.");
     expect(screen.queryByText("Needs a desk.")).toBeNull();
@@ -74,8 +76,11 @@ describe("ChoiceGroup", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it("passes axe", async () => {
-    const { container } = render(<Harness />);
+  it("passes axe, with an unavailable option too", async () => {
+    const { container, unmount } = render(<Harness />);
     expect(await axeViolations(container)).toEqual([]);
+    unmount();
+    const unavailable = render(<Harness unavailable="Out of stock." />);
+    expect(await axeViolations(unavailable.container)).toEqual([]);
   });
 });

@@ -374,8 +374,10 @@ and the dry run's hash) and, with a meeting id, **Never read this meeting series
 `meeting` rule whose own dry run is sent only when it is picked. A held copy cannot be
 excluded, since excluding retires it and the hold refuses that, while a `document` rule's
 deletion waits for the hold: the dialog opens on **Delete for good now** with the
-restorable choice unavailable. A refused dry run leaves **Delete for good now**
-unavailable with its words.
+restorable choice unavailable. A dry run that names a stored `document` rule for the copy
+counts nothing, and a copy that rule names is still listed only while a hold keeps it, so
+the dialog treats it as held, with nothing to add. A refused dry run leaves **Delete for
+good now** unavailable with its words.
 
 A recording source's dialog adds a Links section: turning **Recording links** on asks for
 the source's name under the number of transcripts the server counted; turning them off

@@ -469,7 +469,9 @@ number ("Rule r_14 · Title contains '[privileged]'") with how many items it del
 good and **Open the rule**, which opens **Privacy and retention…** with the focus on that
 rule's **Remove…**; then each document deleted for good, newest first, under its title
 with "Deleted for good", the date and **Open the rule**, where **Remove…** lets it back
-in. Anyone else reads how many rules there are ("3 exclusion rules"), never their values
+in. A document whose deletion waited on a legal hold reads "Deleted for good once no legal
+hold covers it" and the date the rule was added, which stays true after the hold is
+released. Anyone else reads how many rules there are ("3 exclusion rules"), never their values
 or notes. "No document is excluded." shows when there is nothing. Where the details list
 the source's documents, each has **Exclude**. An assigned source's details list none:
 opened from the Library they read "This source's documents are listed in the Library."
@@ -491,7 +493,9 @@ the decisions mined only from it at once, after the source's name is typed; and 
 Zoom transcript **Never read this meeting series** previews a `meeting` rule for its
 series, counted when it is picked, and adds it after the typed name. A copy under a
 legal hold cannot be excluded, so the restorable choice is unavailable with the reason
-and **Delete for good now**, whose deletion waits for the hold, is selected. Anyone else,
+and **Delete for good now**, whose deletion waits for the hold, is selected; a copy a
+stored `document` rule already deletes is still listed only under a hold, so it opens the
+same way, naming the rule, with nothing to add. Anyone else,
 and a source that takes no rule, gets the one-step confirm. An assigned source's details
 show **Assigned to**, **Reader**, **Reads**, **Document limit**, **Assigned by** and
 **Address prefix**. A source whose exclusion list Loom cannot read is not synced, and its

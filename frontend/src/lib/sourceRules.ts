@@ -9,6 +9,7 @@ import { humanizeError } from "./errorWords";
 import { momentAhead, utcDate } from "./format";
 import {
   PRIVACY_WORDS,
+  ruleAlreadySays,
   ruleLabel,
   storeStill,
   typedCounts,
@@ -83,9 +84,11 @@ export const NOTE_CHARS = 200;
 const FLEET_WAIT_S = 30;
 
 /** The rule that deletes one stored document for good: its address, and its title as the
- *  note, which the source's Excluded list shows in its row. */
+ *  note, which the source's Excluded list shows in its row. The note is cut by code point,
+ *  as the server counts it, so a cut never splits a surrogate pair. */
 export function documentRule(doc: { source_uri: string; title: string }): RuleInput {
-  return { kind: "document", value: { address: doc.source_uri }, note: doc.title.slice(0, NOTE_CHARS) };
+  const note = Array.from(doc.title).slice(0, NOTE_CHARS).join("");
+  return { kind: "document", value: { address: doc.source_uri }, note };
 }
 
 /** Whether a confirm was refused because the stored items moved since its dry run. */
@@ -130,12 +133,15 @@ export function documentRulesNewestFirst(rules: readonly RuleOut[]): RuleOut[] {
   return rules.filter((r) => r.kind === "document").sort((a, b) => at(b) - at(a));
 }
 
-/** When a document rule's row in Excluded says it was added: "on Dec 3, 2026" beside
- *  "Deleted for good", "added on Dec 3, 2026" while a legal hold still keeps the document;
- *  "" without a time. */
+/** What follows "Deleted for good" in a document rule's row in Excluded: "on Dec 3, 2026"
+ *  once the rule deleted its document. A rule whose deletion a legal hold deferred reads
+ *  "once no legal hold covers it · added on Dec 3, 2026", which stays true after the
+ *  release: the release deletes the copy without adding to the rule's `removed`. */
 export function documentRuleWhen(rule: Pick<RuleOut, "created_at" | "removed">): string {
   const when = utcDate(rule.created_at);
-  return when ? `${rule.removed > 0 ? "on" : "added on"} ${when}` : "";
+  if (rule.removed > 0) return when ? `on ${when}` : "";
+  const held = "once no legal hold covers it";
+  return when ? `${held} · added on ${when}` : held;
 }
 
 /** "2 stored transcripts", "1 stored document": a source's stored items by its kind, as the
@@ -175,7 +181,7 @@ function uncheckedLine(n: number, reason: string, sourceKind: string): string {
 /** What an added rule's preview found, a line for each count and warning. */
 export function previewLines(preview: RulePreview, sourceKind: string, rule: RuleInput): string[] {
   const lines: string[] = [];
-  if (preview.rule_id && preview.matches === 0) lines.push(`Rule ${preview.rule_id} already says this.`);
+  if (preview.rule_id && preview.matches === 0) lines.push(ruleAlreadySays(preview.rule_id));
   else if (preview.matches > 0) lines.push(`Matches ${storedItems(sourceKind, preview.matches)}.`);
   else lines.push(`Matches no ${storedItems(sourceKind, 1).replace(/^1 /, "")}.`);
   if (preview.partial > 0)

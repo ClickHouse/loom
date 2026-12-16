@@ -1685,7 +1685,8 @@ describe("Excluded: exclusion rules beside the restorable exclusions", () => {
 
   // Fails when a document deleted for good is listed by its rule's number instead of its
   // title, leaves its place after the other rules, newest first, loses its date, badge or
-  // undo, or a rule added without a note shows nothing where its address belongs.
+  // undo, a rule added without a note shows nothing where its address belongs, or a held
+  // copy's row says something its hold's release makes false.
   it("documents deleted for good follow the other rules, newest first, titled by their note", async () => {
     const user = open({
       ...GOVERNED,
@@ -1715,7 +1716,7 @@ describe("Excluded: exclusion rules beside the restorable exclusions", () => {
     expect(rows.map((r) => r.textContent)).toEqual([
       "Rule r_14 · Title contains '[privileged]'2 deleted for goodOpen the rule",
       "Board prep · 2026-11-04 15:00 UTCDeleted for goodon Dec 5, 2026Open the rule",
-      "Legal syncnothing deleted yetadded on Dec 4, 2026Open the rule",
+      "Legal syncDeleted for goodonce no legal hold covers it · added on Dec 4, 2026Open the rule",
       "zoom/cliDeleted for goodon Dec 3, 2026Open the rule",
     ]);
     expect(within(rows[3]!).getByText("zoom/cli")).toHaveClass("font-mono");

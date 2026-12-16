@@ -252,8 +252,8 @@ describe("Library: Exclude from its source… for a namespace admin", () => {
     expect(screen.queryByRole("dialog", { name: "Exclude this document from notes?" })).toBeNull();
   });
 
-  // Fails when the restorable choice sends anything but #3825's exclusion, loses its
-  // toast, or leaves the row on the list.
+  // Fails when the restorable choice sends anything but the restorable exclusion, loses
+  // its toast, or leaves the row on the list.
   it("Keep a restorable copy excludes the copy as before", async () => {
     const user = show("admin");
     await exclude(user);
@@ -294,7 +294,7 @@ describe("Library: Exclude from its source… for a namespace admin", () => {
   });
 
   // Fails when a source that takes no rule (one whose copies live elsewhere, Slack before
-  // its rules, a server without the op) loses #3825's confirm and exclusion.
+  // its rules, a server without the op) loses the restorable exclusion's one-step confirm.
   it.each([
     ["a worker's source", refusal(422, "BAD_CONFIG", "not_governable")],
     ["a Slack source", refusal(422, "BAD_CONFIG", "kind_not_ready")],
