@@ -696,12 +696,12 @@ recovery worker would resume that row with a census.
 
 It refuses before writing anything when the point is later than now, when a worker reported
 a pass within two workers-lease terms (`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute by default;
-after a Postgres restore a run under `--allow-live` empties `loom.leases` under live
-processes, so a second process can take the workers election and run the workers beside its
-holder until the holder's next renewal finds no row), with `--allow-live` after a ClickHouse
-restore (the republication holds no lease an erasure waits on) or on a cell, when the point
-is older than `LOOM_ERASURE_LEDGER_DAYS` (ClickHouse's ledger reads keep 89 days), when a
-source worker row cannot be verified or read
+`--allow-live` runs anyway, and after a Postgres restore it then empties `loom.leases` under
+live processes, so a second process can take the workers election and run the workers beside
+its holder until the holder's next renewal finds no row), with `--allow-live` after a
+ClickHouse restore (the republication holds no lease an erasure waits on) or on a cell, when
+the point is older than `LOOM_ERASURE_LEDGER_DAYS` (ClickHouse's ledger reads keep 89 days),
+when a source worker row cannot be verified or read
 ([above](#connected-account-authority-after-a-restore)), after a Postgres restore when
 Postgres holds a write committed after an erasure it would run again completed, in that
 erasure's scope ([after a Postgres failover](#after-a-postgres-failover)), and for
