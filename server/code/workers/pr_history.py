@@ -55,7 +55,8 @@ _SEARCH_GAP_S = 2.5  # not a setting: GitHub's search limit sets it
 # The newest first-parent commits a git-history entry's first pass lists: a year of the
 # busiest repositories. No pass reads the window's older commits.
 _GIT_LIST_MAX = 20_000  # not a setting: a bound on one listing
-_GIT_BATCH = 100  # commits whose files one `git log --numstat` reads, and one insert writes
+# Commits whose files one `git log --numstat` reads, and one insert writes.
+_GIT_BATCH = 100  # not a setting: a bound on one git call and one insert
 
 
 @dataclass
