@@ -2707,6 +2707,7 @@ export function Documents() {
             icon={passagesOpen ? "chevron-down" : "search"}
             type="secondary"
             label="Find a passage"
+            className="mr-auto"
             {...passageDisclosure}
           />
         )}

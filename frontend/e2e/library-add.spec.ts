@@ -270,6 +270,23 @@ test("bulk actions fit the toolbar beside the sidebar and Ask AI", async ({ page
   }
 });
 
+test.describe("phone passage search", () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  for (const width of [375, 540]) {
+    test(`Find a passage stays at the leading edge at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 812 });
+      await open(page);
+      const passage = page.getByRole("button", { name: "Find a passage" });
+      await expect(passage).toBeVisible();
+      const inset = await passage.evaluate(
+        (button) => button.getBoundingClientRect().left - button.parentElement!.getBoundingClientRect().left,
+      );
+      expect(Math.abs(inset)).toBeLessThanOrEqual(1);
+    });
+  }
+});
+
 test.describe("wide touch selection", () => {
   test.use({ viewport: { width: 1440, height: 900 }, hasTouch: true, isMobile: true });
 
