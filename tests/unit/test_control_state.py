@@ -1693,6 +1693,59 @@ async def test_a_child_cancelled_predicate_or_delete_skips_its_key_and_goes_on(
     assert cs._sweep_predicates == {} and cs._sweep_deletes == {}
 
 
+async def test_cancelling_the_sweep_cancels_an_in_flight_predicate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The dev′ sibling of the page-fetch cancel test, on the new child-cancel arm: a
+    cancellation of the sweep itself lands on the `wait` arm of `_bounded` and must
+    still propagate as `CancelledError` (the sweep stops, the cursor stays) — the
+    failed-document conversion is only for a child that was cancelled on its own. The
+    in-flight predicate is cancelled by the sweep's cancel path; one that swallows the
+    cancel stays tracked for the drain, never leaked untracked."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "_sweep_deletes", {})
+    monkeypatch.setattr(cs, "_sweep_retry", {})
+    monkeypatch.setattr(cs, "_sweep_fetches", {})
+    predicates: dict[str, asyncio.Task[bool]] = {}
+    monkeypatch.setattr(cs, "_sweep_predicates", predicates)
+    release = asyncio.Event()
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            return [cs.Versioned("f:k0", 1, "g0", "x", {"dead": True})]
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        while not release.is_set():
+            try:
+                await asyncio.shield(release.wait())
+            except asyncio.CancelledError:
+                pass  # a predicate awaiting an event nobody sets swallows the cancel
+        return True
+
+    cs.register_dead("f:", is_dead)
+    try:
+        sweep = asyncio.create_task(cs.sweep_dead(max_docs=10, budget_s=0.5))
+        await asyncio.sleep(0.05)  # the predicate is in flight, tracked
+        assert "f:k0" in predicates, "the in-flight predicate is not tracked"
+        stalled = predicates["f:k0"]
+        sweep.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await sweep  # the sweep's own cancel propagates; it is not a failed document
+        assert "f:k0" in predicates, "a swallowed cancel dropped the live predicate untracked"
+        assert not stalled.done(), "a cancel-swallowing predicate died on a swallowed cancel"
+        release.set()
+        await asyncio.sleep(0.05)  # the released predicate lands; its callback pops it
+        assert predicates == {}, "a landed predicate stayed tracked"
+        assert stalled.done() and not stalled.cancelled(), "the predicate never ended"
+    finally:
+        release.set()
+        await asyncio.sleep(0.05)
+
+
 async def test_a_stalled_predicate_is_tracked_once_bounded_and_drained(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
