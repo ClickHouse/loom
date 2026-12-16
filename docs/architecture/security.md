@@ -850,7 +850,7 @@ token that wields `platform_admin`, and `loom bot list`, for an operator on the 
 every bot with each namespace and role it is registered with, in every org the deployment
 holds, a restricted namespace's included. Where `admin.users` leaves a restricted
 namespace's memberships out, the registry is listed whole, because a registration is the
-operator's configuration and not membership: only those two callers write one, and they
+operator's configuration and not membership: only those two callers register one, and they
 replace or disable a bot from what the listing shows. A registration on a restricted
 namespace admits no bot. The bot's token names the namespace with the registered role, and
 the gate still asks for a live direct grant on the token's own subject, which an admin of
