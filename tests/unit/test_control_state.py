@@ -1641,6 +1641,54 @@ async def test_a_repeated_pass_starts_no_second_copy_of_a_stalled_page_read(
         await asyncio.sleep(0.05)  # let the abandoned fetch finish on the released gate
 
 
+async def test_a_failing_page_read_rotates_past_and_starves_no_later_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """QA′ probe 11: a `read_prefix` that raises anything but the driver's own
+    `TimeoutError` (a broken query, a decoder error) must not escape `sweep_dead` and
+    pin the cursor on its prefix — every later prefix would be starved on every beat.
+    The failed read rotates past like a timed-out one: the pass visits the later
+    prefixes, the failing prefix keeps its saved position for the pass that returns to
+    it, and the landed-with-exception fetch is already dropped from the tracked set."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "_sweep_deletes", {})
+    monkeypatch.setattr(cs, "_sweep_retry", {})
+    monkeypatch.setattr(cs, "_sweep_fetches", {})
+    calls: list[str] = []
+    deleted: list[str] = []
+    dead = cs.Versioned("f:f0", 1, "g2", "x", {"dead": True})
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            calls.append(prefix)
+            if prefix == "a:":
+                raise RuntimeError("query failed")  # a broken query, not a slow one
+            return [] if deleted else [dead]
+
+        async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+            deleted.append(key)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        return bool(doc.body["dead"])
+
+    cs.register_dead("a:", is_dead)
+    cs.register_dead("f:", is_dead)
+    # three beats: the failing `a:` must not stop `f:`'s dead key from being deleted
+    for _ in range(3):
+        assert await cs.sweep_dead(max_docs=10, budget_s=1.0) <= 1
+    assert deleted == ["f:f0"], f"a failing prefix starved the later one: {calls} {deleted}"
+    assert calls.count("a:") == 3 and calls.count("f:") == 3, calls
+    # the failed read saved its position like a timed-out one and re-armed for the next
+    # pass: the fetch landed with its exception, so it left the tracked set on landing.
+    assert cs._sweep_fetches == {}, "a read that landed with an exception stayed tracked"
+    assert cs._sweep_retry == {0: None}, "the failing prefix lost its saved position"
+
+
 async def test_a_replaced_registry_cancels_the_abandoned_page_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

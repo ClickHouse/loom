@@ -699,8 +699,11 @@ async def _fetch_page(
     stays tracked in `_sweep_fetches` so a later pass starts no second copy of it, and
     the cursor rotates past this prefix: the slow prefix keeps its page position
     (`_sweep_retry`) for the pass that wraps back to it, and this pass goes on to the
-    next prefix — a slow prefix starves none. `"rotated"` answers the rotation; a plain
-    list, even an empty one, is a page that arrived."""
+    next prefix — a slow prefix starves none. A read that raises anything else (a
+    broken query, a decoder error) rotates the same way, its exception retrieved and
+    logged here rather than escaping the pass and pinning the cursor on its prefix.
+    `"rotated"` answers the rotation; a plain list, even an empty one, is a page that
+    arrived."""
     fetch = asyncio.create_task(
         state.read_prefix(prefix, limit=remaining, after_key=page_after),
         name="loom-sweep-page-fetch",
@@ -727,6 +730,14 @@ async def _fetch_page(
         return docs
     except TimeoutError:
         # the driver's own read timeout: the same rotation, the same retained position
+        _rotate_past(i, page_after, prefixes)
+        return "rotated"
+    except Exception:  # noqa: BLE001 — one failing prefix must not starve the later ones
+        # a broken read (a failed query, a decoder error) is retrieved here so the
+        # fetch's exception is consumed; the same rotation and retained position a
+        # timeout gets — the cursor moves past this prefix and the next beat retries
+        # it — and the fetch landed, so `_forget_fetch` already dropped it.
+        log.warning("control state sweep page read failed for %s: the pass goes on", prefix)
         _rotate_past(i, page_after, prefixes)
         return "rotated"
 
