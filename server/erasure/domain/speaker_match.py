@@ -396,8 +396,9 @@ def change_lines(
     `gone` holds each address of `earlier` that `now` lacks, None for one with no row
     left. A live document at the revision the earlier preview read did not change: a turn
     matched or selected only now, or the document left off the list, comes from the
-    request (its identifiers, its selection, the list's cap). In one that moved, a turn selected only now is new when the
-    earlier preview selected turns of its label that are still there; else a name added
+    request (its identifiers, its selection, the list's cap). In one that moved, a turn
+    selected only now is new when the earlier preview selected turns of its label that
+    are still there; else a name added
     since may select it, and the line says only that it is selected. The turns the
     selection leaves out are never compared, so a moved document that holds some is never
     said to have new turns by others only."""
