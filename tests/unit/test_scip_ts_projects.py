@@ -594,6 +594,38 @@ def test_a_tracked_config_that_is_a_link_counts_the_file_it_names(tmp_path: Path
     assert _run("has-config", tmp_path, "project.json").returncode == 0
 
 
+def test_a_tsconfig_a_members_references_reach_outside_it_rebuilds_every_member(
+    tmp_path: Path,
+) -> None:
+    """The root references `app` and `lib`, and `app` references `../config` and `../lib`.
+    `config`'s project holds `app/consumer.ts` and both targets of its alias, whose import
+    TypeScript 5.9.3 resolves by that project's alias (`tsc --traceResolution`), and the
+    merge keeps its documents for `app`, which does not own `config`. A window that moves
+    only that alias rebuilds every member, and so does one that changes `lib`'s
+    tsconfig.json: the merge keeps `lib`'s documents for `app` while its files reach into
+    `app`, before the change or after it. One that changes `app`'s, which only the root
+    references, selects `app` alone."""
+    root = {"files": [], "references": [{"path": "app"}, {"path": "lib"}]}
+    _write(tmp_path, "tsconfig.json", json.dumps(root))
+    app = {"files": ["main.ts"], "references": [{"path": "../config"}, {"path": "../lib"}]}
+    _write(tmp_path, "app/tsconfig.json", json.dumps(app))
+    aliases = {"baseUrl": "../app", "paths": {"@t": ["./red.ts"]}}
+    files = ["../app/consumer.ts", "../app/red.ts", "../app/blue.ts"]
+    config = {"compilerOptions": aliases, "files": files}
+    _write(tmp_path, "config/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "lib/tsconfig.json", json.dumps({"include": ["src"]}))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    projects = ["app", "lib"]
+    for changed, selected in (
+        ("config/tsconfig.json", projects),
+        ("lib/tsconfig.json", projects),
+        ("app/tsconfig.json", ["app"]),
+    ):
+        out = _run("filter", tmp_path, changed, "--", *projects)
+        assert out.stdout == b"".join(os.fsencode(p) + b"\0" for p in selected), changed
+
+
 @pytest.mark.parametrize("path", ["packages/a/src/index.TS", "packages/a/src/x.Mjs"])
 def test_the_project_filter_reads_a_typescript_suffix_in_any_case(path: str) -> None:
     assert _MOD.select_projects_for_delta(["packages/a", "packages/b"], [path]) == ["packages/a"]

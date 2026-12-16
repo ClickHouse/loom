@@ -1557,6 +1557,43 @@ def test_a_referenced_project_that_matches_no_file_does_not_fail_the_pass(
     assert _git(repo, "status", "--porcelain", "--ignored") == ""
 
 
+def test_an_alias_change_in_a_tsconfig_a_member_references_outside_it_converts_every_member(
+    tmp_path: Path,
+) -> None:
+    """`app` references `config`, whose tsconfig.json no member owns. Its project holds
+    `app`'s consumer.ts, which `app`'s own does not, and both targets of the alias that
+    file imports through, so the merge keeps its documents for `app`. A window that moves
+    only the alias runs that project and converts every member, instead of selecting
+    none."""
+    repo = _repo(tmp_path)
+    app = {"files": ["src/a.ts"], "references": [{"path": "../../config"}]}
+    aliases = {"compilerOptions": {"baseUrl": "../packages/app/src", "paths": {"@t": ["red.ts"]}}}
+    files = [f"../packages/app/src/{name}.ts" for name in ("consumer", "red", "blue")]
+    for rel, text in {
+        "packages/app/tsconfig.json": json.dumps(app),
+        "packages/app/src/consumer.ts": 'import { f } from "@t";\nf();\n',
+        "packages/app/src/red.ts": "export function f() {}\n",
+        "packages/app/src/blue.ts": "export function f() {}\n",
+        "config/tsconfig.json": json.dumps({**aliases, "files": files}),
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    base = _commit(repo, "alias to red")
+    aliases["compilerOptions"]["paths"] = {"@t": ["blue.ts"]}
+    (repo / "config/tsconfig.json").write_text(json.dumps({**aliases, "files": files}))
+    head = _commit(repo, "alias to blue")
+    log = _run(tmp_path, repo, base, head)
+    runs = _runs(log)
+    targets = [re.sub(r"\.scip-norefs\.\w{8}\.", ".scip-norefs.*.", t) for t in _targets(runs)]
+    assert targets == [
+        str(repo / "config"),
+        "packages/app/.scip-norefs.*.tsconfig.json",
+        "packages/lib",
+    ]
+    assert (tmp_path / "delta.json").is_file()
+    assert "--changed-files" not in _convert_args(log)
+
+
 def test_a_referenced_indexer_killed_before_its_output_fails_the_pass(tmp_path: Path) -> None:
     """`tools` owns no member and is killed before it writes: the pass fails with
     the indexer's exit status instead of converting an index without `tools`."""

@@ -988,17 +988,20 @@ def extended_configs(checkout: Path, projects: Iterable[str] = ()) -> ExtendedCo
     `projects` (`_indexer_config`), and follows each config's `references`
     (`_referenced_configs`) and `extends`. A config it starts from, or one a reference
     names, counts under every name it is reported by (`_reported_names`), whether the
-    checkout holds it or not, unless that name counts already: TypeScript reads the file
-    a tracked link names through it, the indexer indexes a project through a referenced
-    config (`_walk_references`), and TypeScript reads that config to build the project
-    that references it. The files an `extends` entry can name count up to the one
-    TypeScript reads, the first that exists (`_extends_candidates`, `_extended_config`),
-    whether the checkout holds them or not: a window that adds one before it, or changes
-    or deletes it, changes the config. The one it reads is followed in turn, where
-    TypeScript reads it (`_read_at`). When none exists, or the one read is unknown, each
-    counts and each that exists is followed. A config outside the checkout, or one that
-    cannot be read, adds nothing. An entry that can resolve through a bare `imports`
-    target (`_unfollowed`) leaves the walk not `followed`."""
+    checkout holds it or not: TypeScript reads the file a tracked link names through it,
+    the indexer indexes a project through a referenced config (`_walk_references`), and
+    TypeScript reads that config to build the project that references it. A name that
+    counts already is left out, as a change to it selects the projects that own it,
+    unless the references of one of `projects` reach it from outside that project, whose
+    merge can keep the documents of the project it names (`_merge_can_keep`). The files
+    an `extends` entry can name count up to the one TypeScript reads, the first that
+    exists (`_extends_candidates`, `_extended_config`), whether the checkout holds them or
+    not: a window that adds one before it, or changes or deletes it, changes the config.
+    The one it reads is followed in turn, where TypeScript reads it (`_read_at`). When
+    none exists, or the one read is unknown, each counts and each that exists is
+    followed. A config outside the checkout, or one that cannot be read, adds nothing. An
+    entry that can resolve through a bare `imports` target (`_unfollowed`) leaves the
+    walk not `followed`."""
     root = checkout.resolve()
     listed = subprocess.run(
         ["git", "-C", str(checkout), "ls-files", "-z", "--"]
@@ -1007,30 +1010,39 @@ def extended_configs(checkout: Path, projects: Iterable[str] = ()) -> ExtendedCo
         capture_output=True,
     ).stdout
     tracked = [checkout / os.fsdecode(name) for name in listed.split(b"\0") if name]
-    todo: list[Path] = []
+    # Each config with the project whose references reach it, if any; an extended
+    # config's own references are none of that project's.
+    todo: list[tuple[Path, str | None]] = []
     found: set[str] = set()
-    seen: set[Path] = set()
+    seen: set[tuple[Path, str | None]] = set()
     followed = True
 
-    def read(config: Path) -> None:
+    def read(config: Path, reader: str | None) -> None:
         names = _reported_names(config, checkout, root)
-        found.update(name for name in names if not is_project_config_change(name))
+        found.update(
+            name
+            for name in names
+            if not is_project_config_change(name)
+            or (reader is not None and not project_owns(reader, name))
+        )
         if os.path.isfile(config):
-            todo.append(config)
+            todo.append((config, reader))
 
-    for config in [*tracked, *(_indexer_config(checkout, project) for project in projects)]:
-        read(config)
+    for config in tracked:
+        read(config, None)
+    for project in projects:
+        read(_indexer_config(checkout, project), project)
     while todo:
-        config = todo.pop()
-        if config in seen:
+        config, reader = item = todo.pop()
+        if item in seen:
             continue
-        seen.add(config)
+        seen.add(item)
         try:
             data = load_tsconfig(config)
         except (OSError, ValueError):
             continue
         for referenced in _referenced_configs(config, data):
-            read(referenced)
+            read(referenced, reader)
         extends = data.get("extends") or []
         specs = [extends] if isinstance(extends, str) else extends
         for spec in specs if isinstance(specs, list) else []:
@@ -1044,7 +1056,7 @@ def extended_configs(checkout: Path, projects: Iterable[str] = ()) -> ExtendedCo
             for manifest in _manifests_read(config, spec):
                 found |= _reported_names(manifest, checkout, root)
             todo += [
-                _read_at(path, linked=i >= in_place)
+                (_read_at(path, linked=i >= in_place), None)
                 for i, path in enumerate(candidates)
                 if os.path.isfile(path)
             ]
