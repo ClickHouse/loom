@@ -195,9 +195,11 @@ def test_no_rebuild_when_no_released_document_had_vectors(w: World) -> None:
     assert _run() == (1, False) and w.rebuilds == []
 
 
-def test_a_stop_before_a_page_leaves_it_waiting_and_keeps_what_finished(
+def test_a_stop_before_a_page_leaves_it_and_what_finished_waiting(
     w: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A stop means no further write: another replica may hold the lease by now. The page
+    that finished stays waiting, and the next pass runs it again."""
     monkeypatch.setattr(hold_waits, "RELEASE_PAGE", 1)
     w.rows = [_row("doc://a"), _row("doc://b")]
     calls = {"n": 0}
@@ -211,15 +213,15 @@ def test_a_stop_before_a_page_leaves_it_waiting_and_keeps_what_finished(
     with pytest.raises(pass_context.PassStopped):
         _run()
     assert w.runs == [(E1, ["doc://a"])]
-    assert [r["source_uri"] for r in w.written] == ["doc://a"]
+    assert w.written == [] and w.audits == [] and w.finished == []
 
 
-def test_a_stop_marks_done_only_what_needs_no_rebuild_and_rebuilds_nothing(
+def test_a_stop_marks_nothing_done_and_rebuilds_or_deletes_nothing(
     w: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Pages finished before the stop: one whose runner asked for an index rebuild waits
-    for the next pass, which rebuilds; the other is done. Nothing is rebuilt or deleted
-    after the stop."""
+    """Pages finished before the stop, one whose runner asked for an index rebuild: both
+    wait for the next pass, which runs them again and rebuilds. Nothing is written,
+    rebuilt or deleted after the stop."""
     monkeypatch.setattr(hold_waits, "RELEASE_PAGE", 1)
     w.rows = [_row("doc://a"), _row("doc://b"), _row("doc://c")]
     w.expired = {(E1, "doc://old"): 7}
@@ -235,7 +237,7 @@ def test_a_stop_marks_done_only_what_needs_no_rebuild_and_rebuilds_nothing(
     with pytest.raises(pass_context.PassStopped):
         _run()
     assert [d for _, d in w.runs] == [["doc://a"], ["doc://b"]]
-    assert [r["source_uri"] for r in w.written] == ["doc://b"]
+    assert w.written == [] and w.audits == []
     assert w.rebuilds == [] and w.deleted == []
 
 
@@ -271,7 +273,7 @@ def test_a_stop_while_halving_runs_no_further_half(
     w: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each half of an overflowing page is checked against the stop as a page is: a stop
-    after the first half writes nothing more, and the finished half is done."""
+    after the first half runs no other half and writes nothing."""
     w.rows = [_row(f"doc://{i}") for i in range(4)]
     w.behaviour = lambda docs: _overflow_past(docs, 2)
     calls = {"n": 0}
@@ -285,7 +287,7 @@ def test_a_stop_while_halving_runs_no_further_half(
     with pytest.raises(pass_context.PassStopped):
         _run()
     assert [len(d) for _, d in w.runs] == [4, 2]
-    assert [r["source_uri"] for r in w.written] == ["doc://0", "doc://1"]
+    assert w.written == []
 
 
 def test_stop_at_passing_while_halving_leaves_the_other_half_for_a_later_call(

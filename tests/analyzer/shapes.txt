@@ -809,7 +809,6 @@
 3389964c493e	WITH {terms:Array(String)} AS ts, arrayMap(t -> cityHash64(t), ts) AS hs SELECT namespace, if(term_hash = ?, ?, ts[indexOf(hs, term_hash)]) AS term, uniqCombined64Merge(?)(df_state) AS df, sum(rows) A
 33a09efa811f	DELETE FROM loom.entity_vectors WHERE (org = {org:String} AND namespace = {ns:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS lightweight_deletes_sync = ?
 33a47f3ea7fe	ALTER TABLE loom.memory_record_conflicts DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)} AND tombstoned_at <= {cut:DateTime}) AND ({erasure_mutation_tag:String} = {erasure_mutatio
-33a7f9c9cf07	SELECT erasure_id, namespace, source_uri, source_name, hold_ids, turns FROM loom.erasure_hold_waits FINAL WHERE org = {org:String} AND erasure_id IN {ids:Array(UUID)} AND namespace IN {held_ns:Array(S
 33bb6d3ee095	SELECT DISTINCT subject FROM loom.namespace_grants FINAL WHERE org = {org:String} AND namespace = {ns:String} -- both sides lowered by ClickHouse, as the grant map lowers them AND has(arrayMap(s -> lo
 33bdfb31c03a	SELECT count() AS n FROM loom.memory_record_versions WHERE org = {org:String} AND user_id = {uid:String}
 33d1508fdce3	SELECT count() AS n FROM loom.memory_instruction_refs WHERE org = {org:String} AND namespace IN {ns:Array(String)}
@@ -3003,6 +3002,7 @@ b9204be0ab6a	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.
 b9417cace153	SELECT count() AS n FROM loom.code_hook_events WHERE org = {org:String} AND namespace = {ns:String}
 b954ca0e2dc9	SELECT count() AS n FROM loom.dataset_rows WHERE (org = {org:String} AND namespace = {ns:String}) AND cityHash64(namespace, source_uri) NOT IN {f_d0:Array(UInt64)}
 b96ed2c4b7e2	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
+b96edcc1acf7	SELECT erasure_id, namespace, source_uri, source_name, hold_ids, turns FROM loom.erasure_hold_waits FINAL WHERE org = {org:String} AND erasure_id IN {ids:Array(UUID)} AND namespace IN {held_ns:Array(S
 b9729d27c396	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.agent AS agent, c.user
 b97cf55bd0f6	SELECT count() AS n FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} AND status != ? AND tombstoned_at IS NULL AND status != ? AND user_id = {uid:String} AND session_id = {s
 b99460ae4f51	SELECT count() AS n FROM loom.datasets WHERE (org = {org:String} AND user_id = {uid:String}) AND cityHash64(namespace, source_uri) NOT IN {f_d0:Array(UInt64)}

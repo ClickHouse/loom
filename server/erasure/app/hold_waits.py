@@ -235,22 +235,42 @@ async def _held_sets(org: str, namespaces: Sequence[str]) -> dict[str, HeldSet |
     return dict(zip(namespaces, sets, strict=True))
 
 
-def _keeper(name: str, uri: str, stored: Sequence[int], held: HeldSet | None) -> int | None:
-    """The hold waiting documents are shown under: the lowest active hold covering them
-    now by `name`, their recorded source (a head's first `source:` tag), or by `uri`;
-    else the lowest hold they recorded that still holds a source, as a document held
-    through another tag of its head is; the lowest they recorded when the namespace's
-    holds are unread; None when no active hold covers them any more, whose erasure the
-    release leg finishes on its next pass."""
-    if held is None:
-        ids: Collection[int] = stored
-    else:
-        ids = held.covers(name or None, uri) or _source_holds(held).intersection(stored)
+def _keeper(name: str, stored: Sequence[int], held: HeldSet | None) -> int | None:
+    """The hold a group of waiting documents counted together is shown under: the lowest
+    active hold of `name`, their recorded source (a head's first `source:` tag); the
+    lowest they recorded when the namespace's holds are unread; None when no active hold
+    keeps them any more, whose erasure the release leg finishes on its next pass. A
+    document kept otherwise is read one by one (`_holds_keeping`)."""
+    ids = stored if held is None else held.covers(name or None, "")
     return min(ids) if ids else None
 
 
-def _source_holds(held: HeldSet) -> set[int]:
-    return {n for numbers in held.sources.values() for n in numbers}
+def _read_apart(held: HeldSet, names: Collection[str]) -> bool:
+    """Whether a waiting document of the namespace may be kept otherwise than through the
+    source it recorded (`names`: the sources its rows recorded): a hold names a document,
+    or names a source while some row recorded one no hold names, whose head may carry
+    the held one too."""
+    return bool(held.docs) or (held.has_sources() and any(n not in held.sources for n in names))
+
+
+async def _holds_keeping(
+    org: str, rows: Sequence[Mapping[str, Any]], sets: Mapping[str, HeldSet]
+) -> dict[tuple[str, str], tuple[int, ...]]:
+    """(namespace, address) -> the active holds keeping each of `rows`: by the source it
+    recorded or its address, else through the `source:` tags of its head, read once per
+    namespace. HoldsUnreadable when a head read fails."""
+    out: dict[tuple[str, str], tuple[int, ...]] = {}
+    by_head: dict[str, set[str]] = defaultdict(set)
+    for r in rows:
+        ns, uri = str(r["namespace"]), str(r["source_uri"])
+        if holds := sets[ns].covers(str(r["source_name"]) or None, uri):
+            out[(ns, uri)] = holds
+        else:
+            by_head[ns].add(uri)
+    for ns, uris in by_head.items():
+        found = await legal_holds.held_documents(org, ns, sorted(uris), held=sets[ns])
+        out.update({(ns, uri): holds for uri, holds in found.items()})
+    return out
 
 
 # (erasure_id, namespace, recorded source, recorded holds): a group of waiting rows.
@@ -267,8 +287,8 @@ async def hold_fields(org: str, erasures: Sequence[tuple[str, str, str]]) -> dic
     caller: the documents it skipped in namespaces whose holds the caller reads, those
     still waiting by the hold that keeps them, and whether the scope reaches namespaces
     the caller may not read. Empty fields for a caller who reads no namespace's holds.
-    Counted in SQL per group of rows that attribute alike; only the rows at a document
-    target of an active hold are read one by one."""
+    Counted in SQL per group of rows that attribute alike; only the rows an active hold
+    keeps otherwise than through their recorded source are read one by one."""
     ids = [e for e, _, _ in erasures]
     counts = await store.hold_counts(org, ids)
     namespaces = {str(r["namespace"]) for r in counts}
@@ -280,12 +300,16 @@ async def hold_fields(org: str, erasures: Sequence[tuple[str, str, str]]) -> dic
     if admitted is None or (not org_wide and not admitted):
         return {}
     counts = [r for r in counts if str(r["namespace"]) in admitted]
-    waiting_ns = sorted({str(r["namespace"]) for r in counts if r["state"] == WAITING})
-    sets = await _held_sets(org, waiting_ns)
-    # Rows at a document target are attributed by address; a namespace whose holds are
-    # unread attributes by the holds its rows recorded.
-    by_address = [ns for ns in waiting_ns if (h := sets[ns]) is not None and h.docs]
-    targeted = await store.waiting_rows_at_targets(org, ids, by_address)
+    recorded: dict[str, set[str]] = defaultdict(set)  # namespace -> recorded sources waiting
+    for r in counts:
+        if r["state"] == WAITING:
+            recorded[str(r["namespace"])].add(str(r["source_name"]))
+    sets = await _held_sets(org, sorted(recorded))
+    # A namespace whose holds are unread attributes by the holds its rows recorded.
+    read = {ns: h for ns, h in sets.items() if h is not None}
+    apart = sorted(ns for ns, h in read.items() if _read_apart(h, recorded[ns]))
+    targeted = await store.waiting_rows_held_otherwise(org, ids, apart)
+    keeping = await _holds_keeping(org, targeted, read)
     skipped: dict[str, int] = defaultdict(int)
     # (erasure_id, keeper, namespace) -> [documents, turns]
     waits: dict[tuple[str, int | None, str], list[int]] = defaultdict(lambda: [0, 0])
@@ -297,15 +321,16 @@ async def hold_fields(org: str, erasures: Sequence[tuple[str, str, str]]) -> dic
             group[0] += int(r["documents"])
             group[1] += int(r["turns"] or 0)
     for r in targeted:
-        eid, ns, name, stored = key = _group(r)
+        eid, ns, _, _ = key = _group(r)
         untargeted[key][0] -= 1
         untargeted[key][1] -= int(r["turns"] or 0)
-        w = waits[(eid, _keeper(name, str(r["source_uri"]), stored, sets.get(ns)), ns)]
+        holds = keeping.get((ns, str(r["source_uri"])))
+        w = waits[(eid, min(holds) if holds else None, ns)]
         w[0] += 1
         w[1] += int(r["turns"] or 0)
     for (eid, ns, name, stored), (d, t) in untargeted.items():
         if d > 0:
-            w = waits[(eid, _keeper(name, "", stored, sets.get(ns)), ns)]
+            w = waits[(eid, _keeper(name, stored, sets.get(ns)), ns)]
             w[0] += d
             w[1] += t
     by_erasure: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -496,21 +521,16 @@ async def run_released(org: str, namespace: str, *, stop_at: float | None = None
     """Finish the waiting documents of `namespace` no active hold covers, a page at a time
     until `stop_at` (monotonic): run their erasure's steps, rebuild the document index
     once when any had vectors, mark the finished ones done, and delete the done rows past
-    DONE_KEPT_DAYS. HoldsUnreadable when the holds cannot be read. A stopped pass marks
-    done only the finished rows whose vectors no rebuild is owed for, and rebuilds or
-    deletes nothing more before PassStopped."""
+    DONE_KEPT_DAYS. HoldsUnreadable when the holds cannot be read. A stopped pass writes
+    nothing more before PassStopped (another replica may hold the lease by now): the rows
+    it finished stay waiting, and the next pass runs them again, which deletes nothing new,
+    finds no residue and marks them done once."""
     load_runners()
     groups = await _free_groups(org, namespace)
     run = await _run_groups(org, namespace, groups, stop_at)
-    finished = run.finished
     if run.stopped is not None:
-        owed = run.indexed  # finished, but their vector copies wait for a rebuild
-        await _mark_done(
-            org,
-            namespace,
-            {st: [r for r in rs if _key(r) not in owed] for st, rs in finished.items()},
-        )
         raise run.stopped
+    finished = run.finished
     if run.indexed:
         indexed = [r for rs in finished.values() for r in rs if _key(r) in run.indexed]
         vectors_left = await _rebuild(org, namespace, indexed)

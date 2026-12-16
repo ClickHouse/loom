@@ -710,12 +710,14 @@ def _released(finished: int, left: bool) -> Any:
     [
         (_released(0, False), False),
         (_released(2, False), True),
+        # Progress with free waits left: the pass is behind, and the round stays dirty.
+        (_released(1, True), True),
         # Free waits not run before the deadline, a runner's failure or residue left: the
         # round stays dirty, so the namespace is walked again next round.
-        (_released(1, True), None),
+        (_released(0, True), None),
         (ConnectionError("down"), None),
     ],
-    ids=["none", "finished", "left", "failed"],
+    ids=["none", "finished", "finished-and-left", "left", "failed"],
 )
 def test_a_namespaces_waits_say_whether_it_finished(
     leg: Leg, monkeypatch: pytest.MonkeyPatch, answer: Any, expected: bool | None
@@ -737,7 +739,8 @@ def test_failing_deferred_records_still_finish_the_waits(
     leg.broken = {NS: ConnectionError("down")}
     out, result = _walk()
     assert ran == [NS] and result.erasures_finished == 1
-    assert out is None and noted == ["release leg namespace"]
+    # A wait finished: progress, so the pass is behind and the round stays dirty.
+    assert out is True and noted == ["release leg namespace"]
 
 
 def test_unread_holds_run_neither_the_records_nor_the_waits(
@@ -747,6 +750,27 @@ def test_unread_holds_run_neither_the_records_nor_the_waits(
     leg.unreadable = {(ORG, NS)}
     out, result = _walk()
     assert out is None and ran == [] and result.held_unreadable == 1
+
+
+def test_a_release_that_finishes_part_of_its_waits_is_behind_and_keeps_the_round_dirty(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A large release finishes one slice of its waits a pass: the next pass comes at the
+    behind interval, and `since` stays until a round finds the namespace finished."""
+    from server.erasure.app import hold_waits
+
+    async def waiting_versions() -> dict[tuple[str, str], int]:
+        return {(ORG, NS): 1}
+
+    monkeypatch.setattr(hold_waits, "waiting_versions", waiting_versions)
+    _waits(monkeypatch, _released(1, True))
+    r = _run_pass(leg)
+    c = hold_release.parse_cursor(r.cursor)
+    assert r.erasures_finished == 1 and r.behind
+    assert c.since == 0 and c.round == 0  # the round closed dirty: `since` stays
+    _waits(monkeypatch, _released(0, False))
+    r = _run_pass(leg, r.cursor)
+    assert not r.behind and hold_release.parse_cursor(r.cursor).since > 0
 
 
 # ---- the cursor ----

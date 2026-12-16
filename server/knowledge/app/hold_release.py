@@ -270,19 +270,19 @@ async def run_pass(*, stop_at: float | None = None) -> LegResult:
         if time.monotonic() >= stop_at:
             stopped = True
             break
-        unfinished = await _walk_key(
+        moved = await _walk_key(
             key, pass_id=pass_id, result=result, waits=key in waiting, stop_at=stop_at
         )
         if key in changed:
             cursor.cafter = digest(key)
-            cursor.dirty = cursor.dirty or unfinished is not False
+            cursor.dirty = cursor.dirty or moved is not False
             if key == walk.changed[-1] and not walk.pending_left:
                 _close_round(cursor)
         else:
             cursor.after = digest(key) if key != walk.hot else cursor.after
-            if unfinished and not hot:
+            if moved and not hot:
                 hot = digest(key)
-        result.behind = result.behind or bool(unfinished)
+        result.behind = result.behind or bool(moved)
         cursor.hot = hot
         pass_context.set_cursor(cursor.text())
     if not walk.changed and not walk.pending_left and cursor.round:
@@ -311,10 +311,11 @@ async def _walk_key(
 ) -> bool | None:
     """Run one namespace's free records and, with `waits`, the erasures waiting there on
     released holds (`hold_waits.run_released`), each whatever the other did: True when a
-    record left `deferred` or a wait finished (more may run now), False when none did,
-    None when the namespace could not finish: its holds could not be read, a write stayed
-    busy, a statement failed, or free waits were left. A None key keeps the round dirty,
-    so the next round walks it again."""
+    record left `deferred` or a wait finished (more may run now: the pass is behind), None
+    when neither did and the namespace could not finish (its holds could not be read, a
+    write stayed busy, a statement failed, or free waits were left), False when it has
+    nothing left. A True or None key keeps the round dirty, so the next round walks it
+    again."""
     org, namespace = key
     set_worker_identity(WORKER, org=org, namespace=namespace)
     result.namespaces += 1
@@ -334,21 +335,24 @@ async def _walk_key(
     if not waits:
         return moved
     finished = await _guarded(where, result, _finish_waits(org, namespace, stop_at, result))
-    if moved is None or finished is None:
-        return None
-    return moved or finished
+    if moved or finished:
+        return True
+    return None if moved is None or finished is None else False
 
 
 async def _finish_waits(
     org: str, namespace: str, stop_at: float | None, result: LegResult
 ) -> bool | None:
-    """The erasures waiting in the namespace on released holds: True when a wait finished,
-    None when free waits were left for a later pass."""
+    """The erasures waiting in the namespace on released holds: True when a wait finished
+    (free waits may be left too), None when none did and free waits were left for a later
+    pass, False when none did and none were left."""
     from server.erasure.app import hold_waits
 
     released = await hold_waits.run_released(org, namespace, stop_at=stop_at)
     result.erasures_finished += released.finished
-    return None if released.left else released.finished > 0
+    if released.finished:
+        return True
+    return None if released.left else False
 
 
 async def _guarded(where: str, result: LegResult, leg: Awaitable[bool | None]) -> bool | None:

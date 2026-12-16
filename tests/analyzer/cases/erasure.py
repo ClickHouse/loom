@@ -491,7 +491,7 @@ async def _hold_waits(ch: RecordingCH, c: dict[str, Any]) -> None:
     with contextlib.suppress(RuntimeError):
         await hold_waits.delete_done(ORG, "n", {(_ID, "doc://a"): 2}, ch=ch)
     await hold_waits.hold_counts(ORG, [_ID], ch=ch)
-    await hold_waits.waiting_rows_at_targets(ORG, [_ID], ["n"], ch=ch)
+    await hold_waits.waiting_rows_held_otherwise(ORG, [_ID], ["n"], ch=ch)
     for user_id in ("", "alice"):  # a namespace's runner, and a user's
         await hold_waits.released_vectors_left(ORG, "n", ["doc://a"], user_id=user_id, ch=ch)
     await hold_waits.visible_namespaces(

@@ -641,14 +641,15 @@ E2 = "00000000-0000-0000-0000-0000000000e2"
 
 @pytest.fixture
 def fields(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The grouped counts, the waiting rows at a document target, the holds of each
-    namespace ("lost" unreadable) and the reads made."""
+    """The grouped counts, the waiting rows, the source names of their heads, the holds of
+    each namespace ("lost" unreadable) and the reads made."""
     from server.knowledge.app import legal_holds
     from server.knowledge.domain.legal_holds import HeldSet
 
     state: dict[str, Any] = {
         "counts": [],
         "targeted": [],
+        "heads": {},
         "sets": {"legal": HeldSet(sources={"planning": (1,)}, docs={"doc://x": (3,)})},
         "asked": [],
     }
@@ -657,13 +658,21 @@ def fields(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["asked"].append(("counts", list(ids)))
         return state["counts"]
 
-    async def waiting_rows_at_targets(_org: str, ids: Any, names: Any, **_k: Any) -> list[Any]:
+    def kept_otherwise(r: dict[str, Any]) -> bool:
+        """At a document target, or held through a head tag when its source is not."""
+        held = state["sets"][r["namespace"]]
+        names = state["heads"].get(r["source_uri"], ())
+        return r["source_uri"] in held.docs or (
+            r["source_name"] not in held.sources and any(n in held.sources for n in names)
+        )
+
+    async def waiting_rows_held_otherwise(_org: str, ids: Any, names: Any, **_k: Any) -> list[Any]:
         state["asked"].append(("targeted", list(names)))
-        return [
-            r
-            for r in state["targeted"]
-            if r["namespace"] in names and r["source_uri"] in state["sets"][r["namespace"]].docs
-        ]
+        return [r for r in state["targeted"] if r["namespace"] in names and kept_otherwise(r)]
+
+    async def source_tags_of(_org: str, ns: str, uris: list[str], **_k: Any) -> dict[str, Any]:
+        state["asked"].append(("heads", ns, list(uris)))
+        return {u: (frozenset(state["heads"][u]), "") for u in uris if u in state["heads"]}
 
     async def held_set(_org: str, ns: str) -> HeldSet:
         if ns not in state["sets"]:
@@ -671,7 +680,8 @@ def fields(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return state["sets"][ns]
 
     monkeypatch.setattr(wait_store, "hold_counts", hold_counts)
-    monkeypatch.setattr(wait_store, "waiting_rows_at_targets", waiting_rows_at_targets)
+    monkeypatch.setattr(wait_store, "waiting_rows_held_otherwise", waiting_rows_held_otherwise)
+    monkeypatch.setattr(legal_holds.store, "source_tags_of", source_tags_of)
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     return state
 
@@ -724,24 +734,64 @@ def test_hold_fields_count_groups_and_attribute_each_by_the_hold_that_keeps_it(
         {"hold_id": "H-4", "namespace": "lost", "documents": 1, "turns": 0},
     ]
     assert out[E2].held_skipped == 1 and out[E2].waiting_on_holds is None
-    # One grouped read; the rows read one by one are those at a document target only,
-    # picked in the statement, which binds the namespaces with such targets alone.
+    # One grouped read; the rows read one by one are picked in the statement, which binds
+    # only the namespaces whose holds may keep a row otherwise than by its recorded source.
+    # The row at a document target needs no head read.
     assert fields["asked"] == [("counts", [ERASURE, E2]), ("targeted", ["legal"])]
 
 
-def test_a_document_held_through_another_source_tag_shows_its_recorded_hold(
-    fields: dict[str, Any],
+@pytest.mark.parametrize(
+    ("sources", "hold_id"),
+    [
+        ({"b": (5,)}, "H-5"),  # held through b, as recorded
+        ({"b": (6,)}, "H-6"),  # H-5 released, H-6 placed on b since
+        ({"c": (5,)}, None),  # b removed from H-5, which still holds c: free
+    ],
+    ids=["recorded", "another-hold", "target-removed"],
+)
+def test_a_document_held_through_another_source_tag_shows_the_hold_that_keeps_it(
+    fields: dict[str, Any], sources: dict[str, tuple[int, ...]], hold_id: str | None
 ) -> None:
     """Tagged source:a and source:b, held through b: the row records source a and hold
-    H-5. Its hold reads H-5, never null (null says the release leg erases it next)."""
+    H-5. Its hold reads the one that keeps b now, by its head's tags; null (the release
+    leg erases it next) once none does."""
     from server.knowledge.domain.legal_holds import HeldSet
 
-    fields["sets"]["legal"] = HeldSet(sources={"b": (5,)}, docs={})
+    fields["sets"]["legal"] = HeldSet(sources=sources, docs={})
+    fields["heads"] = {"doc://d": ("a", "b")}
     fields["counts"] = [_group(ERASURE, "legal", "waiting", "a", [5], 1)]
+    fields["targeted"] = [
+        {
+            "erasure_id": ERASURE,
+            "namespace": "legal",
+            "source_uri": "doc://d",
+            "source_name": "a",
+            "hold_ids": [5],
+            "turns": 0,
+        }
+    ]
     out = asyncio.run(hold_waits.hold_fields("o", [(ERASURE, "namespace", "legal")]))
     assert out[ERASURE].waiting_on_holds == [
-        {"hold_id": "H-5", "namespace": "legal", "documents": 1, "turns": 0}
+        {"hold_id": hold_id, "namespace": "legal", "documents": 1, "turns": 0}
     ]
+    heads = [a for a in fields["asked"] if a[0] == "heads"]
+    assert heads == ([("heads", "legal", ["doc://d"])] if hold_id else [])
+
+
+def test_rows_whose_recorded_source_is_held_are_counted_without_a_row_read(
+    fields: dict[str, Any],
+) -> None:
+    """With no document target and every waiting row's recorded source held, no row can
+    be kept otherwise: the statement binds no namespace."""
+    from server.knowledge.domain.legal_holds import HeldSet
+
+    fields["sets"]["legal"] = HeldSet(sources={"planning": (1,)}, docs={})
+    fields["counts"] = [_group(ERASURE, "legal", "waiting", "planning", [1], 4)]
+    out = asyncio.run(hold_waits.hold_fields("o", [(ERASURE, "namespace", "legal")]))
+    assert out[ERASURE].waiting_on_holds == [
+        {"hold_id": "H-1", "namespace": "legal", "documents": 4, "turns": 0}
+    ]
+    assert fields["asked"] == [("counts", [ERASURE]), ("targeted", [])]
 
 
 def test_hold_fields_leave_out_a_namespace_the_caller_does_not_administer(

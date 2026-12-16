@@ -303,10 +303,13 @@ the index state kept; an unheld namespace's index is dropped with its state as b
 `waiting` row per held document of the scope in `loom.erasure_hold_waits`, with the holds
 that cover it and the source its head names. `erasure.status` and `erasure.list` answer
 an admin of the namespaces `held_skipped`, the documents the erasure skipped, and
-`waiting_on_holds`, per hold the documents not erased yet. An entry's `hold_id` is null
-when no active hold keeps its documents any more: their hold was released, and the release
-leg erases them on its next pass. `holds_partial` says the scope reaches namespaces whose
-holds the caller may not read, so both count only the others.
+`waiting_on_holds`, per hold the documents not erased yet. A document counts under the
+lowest active hold that keeps it now: through the source it recorded, its address, or
+another `source:` tag of its head. Rows are counted in groups, and only a row that a hold
+keeps by address or by another tag is read on its own. An entry's `hold_id` is null when
+no active hold keeps its documents any more: their hold was released or the target
+removed, and the release leg erases them on its next pass. `holds_partial` says the scope
+reaches namespaces whose holds the caller may not read, so both count only the others.
 `knowledge.legal_hold.get` answers `waiting_erasures` on the hold and `waiting_erasure` on
 each document, and a release's `would_run.erasures` names the erasures it lets finish.
 
@@ -318,8 +321,10 @@ documents, then their residue per address (`census.document_residue`). The index
 rebuilt once per call when any released document had vectors. A page whose documents
 overflow one filter runs as two halves, down to one document. A finished row is written
 `done`, with one `erasure.hold_wait.finished` audit row (an address hash, no user id); a
-document left, or a runner that fails, stays `waiting` for the next pass. A pass stopped
-early writes `done` only the finished rows whose vector copies need no rebuild. Done rows are
+document left, or a runner that fails, stays `waiting` for the next pass. A stopped pass
+writes nothing more, since another replica may hold the worker by then: the rows it
+finished stay `waiting`, and the next pass runs them again, deleting nothing new and
+finding no residue, then writes them `done` once. Done rows are
 deleted 90 days after they finished, every version at or below the `done` one, never by
 TTL: a TTL could leave an older `waiting` version for `FINAL`.
 

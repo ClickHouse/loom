@@ -12,7 +12,7 @@ from server.core import ch_params
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.store.mutations import delete_scoped
-from server.knowledge.domain.legal_holds import HELD_TARGETS_SQL, covered_sql
+from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL, HELD_TARGETS_SQL, covered_sql
 
 TABLE: Final = "loom.erasure_hold_waits"
 # `erasure_id` is read as the column, never aliased to its text: an alias would shadow the
@@ -188,16 +188,18 @@ async def hold_counts(
     return _texts(rows)
 
 
-async def waiting_rows_at_targets(
+async def waiting_rows_held_otherwise(
     org: str,
     erasure_ids: Sequence[str],
     namespaces: Sequence[str],
     *,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The waiting rows of the erasures in `namespaces` whose address a `document` target
-    of an active hold of its namespace names: a hold attributes those by address. The
-    targets are read inside the statement, so only the namespaces are bound."""
+    """The waiting rows of the erasures in `namespaces` that an active hold of their
+    namespace keeps otherwise than through the source they recorded: at a `document`
+    target, or through another `source:` tag of their head when no hold targets the
+    recorded source. The holds are read inside the statement, so only the namespaces are
+    bound."""
     if not erasure_ids or not namespaces:
         return []
     rows = await query_all_sliced(
@@ -205,8 +207,11 @@ async def waiting_rows_at_targets(
         "SELECT erasure_id, namespace, source_uri, source_name, hold_ids, turns "
         f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND erasure_id IN {{ids:Array(UUID)}} "
         "AND namespace IN {held_ns:Array(String)} AND state = 'waiting' "
-        "AND (namespace, source_uri) IN (SELECT namespace, value FROM "
-        f"({HELD_TARGETS_SQL}) WHERE kind = 'document')",
+        "AND ((namespace, source_uri) IN (SELECT namespace, value FROM "
+        f"({HELD_TARGETS_SQL}) WHERE kind = 'document') "
+        "OR ((namespace, source_name) NOT IN (SELECT namespace, value FROM "
+        f"({HELD_TARGETS_SQL}) WHERE kind = 'source') "
+        f"AND (namespace, source_uri) IN ({HELD_DOCUMENTS_SQL})))",
         {"org": org, "ids": list(erasure_ids), "held_ns": sorted(set(namespaces))},
         "ids",
     )
