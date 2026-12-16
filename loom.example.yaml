@@ -6666,6 +6666,12 @@ settings:
   # on ClickHouse's copy ends at LOOM_PG_ADMISSION_DEADLINE_MS instead. [restart]
   # pg_projection_wait_ms: 2000
 
+  # Seconds a ClickHouse read of a security mirror waits for the orgs it reads to owe
+  # nothing more to it before answering 503 MIRROR_BEHIND, and an explicit write of a
+  # mirrored head waits for its row to land before answering 503 PUBLICATION_PENDING.
+  # [live]
+  # pg_mirror_wait_s: 2.0
+
   # The most deliveries one backlog reading counts per source (`loom.pg.backlog`,
   # health's `postgres.backlog`); past it the reading stops counting and says so
   # (`capped`). [restart]
@@ -6707,12 +6713,14 @@ settings:
   # pg_delivery_lease_seconds: 30
 
   # Publication of committed memory revisions (the publication lanes, which every
-  # serving process runs) and knowledge documents a request did not publish (the
-  # pg_delivery and knowledge_pg_delivery workers). Off, a memory write's publication
-  # stays pending: memory.set and the other writes answer PUBLICATION_PENDING at their
-  # commit, a copy of a head (a pin, a restore) answers done, and the rows reach
-  # ClickHouse only when an admission or a search waiting on their namespace sends them.
-  # The retention sweep workers run whatever it says. [restart]
+  # serving process runs), of the security mirrors' rows (their senders) and of
+  # knowledge documents a request did not publish (the pg_delivery and
+  # knowledge_pg_delivery workers). Off, a memory write's publication stays pending:
+  # memory.set and the other writes answer PUBLICATION_PENDING at their commit, a copy
+  # of a head (a pin, a restore) answers done, and the rows reach ClickHouse only when
+  # an admission or a search waiting on their namespace sends them; a mirror's rows stay
+  # owed and its reads answer MIRROR_BEHIND. The retention sweep workers run whatever it
+  # says. [restart]
   # pg_delivery_enabled: true
 
   # Seconds between delivery and retention sweep passes while there is work. [restart]
