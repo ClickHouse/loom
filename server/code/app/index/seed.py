@@ -828,8 +828,18 @@ async def _retire_payload(repo: Any, cfg: Any, paths: list[str], *, keep_row: bo
     model = get_embedder().model_name
     await repo.seed_retire_chunks(cfg.org, cfg.namespace, paths)
     for path in paths:
+        # A seed retirement requires the copied call and guard rows to go before the
+        # manifest: a swallowed failure would retire the manifest anyway, the next heal
+        # could not find the path, and `code.callers` would count a copied row from a
+        # deleted file.
         await tombstone_file(
-            repo, cfg.org, cfg.namespace, path=path, embedding_model=model, keep_row=keep_row
+            repo,
+            cfg.org,
+            cfg.namespace,
+            path=path,
+            embedding_model=model,
+            keep_row=keep_row,
+            strict_disclosure=True,
         )
 
 
