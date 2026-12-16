@@ -208,9 +208,11 @@ class _BulkWriteState:
     # A byte-identical restatement of the SAME key is the frequency signal: it reinforces the
     # live row instead of vanishing. These are the rows to reinforce.
     restated_ids: list[str] = field(default_factory=list)
-    # (memory_id, version) of the rows a restatement only confirms (`_confirm_stored_row`):
-    # they land the stored row's columns again, and project, announce and revise nothing.
-    confirmed: set[tuple[str, int]] = field(default_factory=set)
+    # The `id()` of each row and result a restatement only confirms (`_confirm_stored_row`):
+    # it lands the stored row's columns again, so it takes no verdict, rewrites nothing the
+    # replay or the verdicts judge, and projects, announces and revises nothing. By object,
+    # as a write fence may lift the row's version.
+    confirmed: set[int] = field(default_factory=set)
     # One per entry that reaches the replay, in entry order, and each key's latest built step.
     steps: list[_Step] = field(default_factory=list)
     built: dict[str, _Step] = field(default_factory=dict)
@@ -688,7 +690,8 @@ def settle_steps(state: _BulkWriteState) -> None:
         if step.outcome in (StepOutcome.LAND, StepOutcome.RELABEL):
             landed = step.repeats or step
             held[key] = _held_by(landed)
-            rewritten.add(str(landed.row["memory_id"]))
+            if id(landed.row) not in state.confirmed:  # a confirmation keeps the bytes
+                rewritten.add(str(landed.row["memory_id"]))
 
 
 def _settle_step(
@@ -768,7 +771,7 @@ def _confirm_stored_row(state: _BulkWriteState, step: _Step) -> None:
     step.verdict = None
     res = step.result
     res.conflict_verdict, res.peers, res.next = "clear", [], set_next("clear", [])
-    state.confirmed.add((str(row["memory_id"]), int(row["version"])))
+    state.confirmed.update((id(row), id(res)))
 
 
 def _settle_repeat(step: _Step, src: _Step, held: _Held, rewritten: set[str]) -> StepOutcome:

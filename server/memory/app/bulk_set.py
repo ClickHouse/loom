@@ -508,6 +508,7 @@ def _apply_verdicts(
             s
             for s in state.steps
             if s.outcome in (StepOutcome.LAND, StepOutcome.RELABEL, StepOutcome.KEPT_OUT)
+            and id(s.row) not in state.confirmed
         ),
         key=lambda s: position[s.repeats or s],
     )
@@ -523,6 +524,12 @@ def _apply_verdicts(
             id(s.row) for s in judged if s.outcome in (StepOutcome.LAND, StepOutcome.RELABEL)
         },
     )
+    # A confirmation passes the verdicts by, as memory.verify takes none.
+    for s in state.steps:
+        if id(s.row) in state.confirmed and s.repeats is None:
+            plan.memory_rows.append(s.row)
+            if s.embedding is not None:
+                plan.embedding_rows.append(s.embedding)
     write_step_results(state, plan)
     if state.review:
         # A substitution a proposal cannot make answers `conflict`, before the insert.
@@ -1306,7 +1313,7 @@ def _projected(
     }
     kept = []
     for entry, res in zip(input.entries, state.results, strict=True):
-        if not res.version or (res.memory_id, res.version) in state.confirmed:
+        if not res.version or id(res) in state.confirmed:
             continue
         if (res.memory_id, res.version) not in high:
             kept.append((entry, res))
@@ -1408,9 +1415,7 @@ async def _bulk_run_projections(
     # new value, once its new links are in ('high' and judged-superseded included: it
     # now holds none). A brand-new row held nothing, unless this batch wrote it twice.
     written = Counter(
-        r.memory_id
-        for r in state.results
-        if r.version and (r.memory_id, r.version) not in state.confirmed
+        r.memory_id for r in state.results if r.version and id(r) not in state.confirmed
     )
     existed = set(state.existing_ids.values())
     revised = [m for m, n in written.items() if m in existed or n > 1]
@@ -1905,11 +1910,7 @@ async def _bulk_follow_ups(
 def _revisions(state: _BulkWriteState) -> list[dict[str, Any]]:
     """The rows the batch writes, without those a restatement only confirms
     (`state.confirmed`): they hold the stored row's columns again."""
-    return [
-        r
-        for r in state.memory_rows
-        if (str(r["memory_id"]), int(r["version"])) not in state.confirmed
-    ]
+    return [r for r in state.memory_rows if id(r) not in state.confirmed]
 
 
 async def _bulk_announce(state: _BulkWriteState) -> None:

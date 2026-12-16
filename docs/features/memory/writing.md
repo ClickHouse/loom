@@ -1796,9 +1796,10 @@ same fields is a restatement and sends nothing; a retry that recomputes a relati
 (`ttl_seconds`, a type's retention, the sensitive-data retention) moves `expires_at` and
 is `memory.revised`. `memory.bulk_set` skips any entry whose value equals the live row's:
 it writes no version and sends no event, even when the entry's tags or confidence differ.
-An entry that sets `ttl_seconds`, names another sensitivity, adds a pin, carries tags
-that change its scope, or confirms the row's recheck time
-([facts to recheck](#facts-to-recheck)) writes a version, which is `memory.revised`.
+An entry that sets `ttl_seconds`, names another sensitivity, adds a pin or carries tags
+that change its scope writes a version, which is `memory.revised`. One that only confirms
+the row's recheck time ([facts to recheck](#facts-to-recheck)) writes the stored row again
+with the time moved and sends no event, as `memory.verify` does.
 In one `memory.bulk_set`, a key that an earlier entry of the batch wrote is
 `memory.revised`; if the batch's lookup of live keys fails, its revisions are announced as
 `memory.written`. A merge (`merged_into_key`) writes no version at your key and sends no

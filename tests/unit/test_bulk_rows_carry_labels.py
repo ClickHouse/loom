@@ -386,6 +386,41 @@ async def test_a_confirmation_lands_whatever_the_conflict_check_says(monkeypatch
     assert plan.merged == []
 
 
+@pytest.mark.parametrize("verdict", ["merge", "duplicate", "conflict"])
+async def test_another_entry_is_judged_against_a_row_a_confirmation_writes_again(
+    monkeypatch, verdict
+) -> None:
+    # The confirmation keeps the stored bytes, so a verdict another entry of the batch got
+    # against them still stands, as it does when the repeat writes nothing.
+    from server.memory.app.bulk_rows import StepOutcome
+    from server.memory.domain.conflicts import ConflictPeer
+
+    value = "Alice lives in Berlin"
+    stored = _stored(value, recheck_at=(NOW - timedelta(days=1)).replace(tzinfo=None))
+    peer = ConflictPeer(
+        memory_id=STORED_ID, memory_key="k", similarity=0.95, pinned=False, canonical=""
+    )
+    judged = {
+        "merge": ConflictResult(verdict="merge", peers=[peer], existing_memory_id=STORED_ID),
+        "duplicate": ConflictResult(verdict="duplicate", peers=[peer], duplicate_of_id=STORED_ID),
+        "conflict": ConflictResult(verdict="conflict", peers=[peer]),
+    }[verdict]
+    again = {"memory_key": "k", "value": value}
+    other = {"memory_key": "k2", "value": "Alice is based in Berlin"}
+    state, plan = await _settled(monkeypatch, stored, {1: judged}, again, other)
+    assert state.steps[0].outcome is StepOutcome.RELABEL
+    keys = {str(r["memory_key"]): r for r in plan.memory_rows}
+    assert keys["k"]["recheck_at"] is None and keys["k"]["status"] == "active"
+    if verdict == "merge":
+        assert "k2" not in keys and plan.merged
+    elif verdict == "duplicate":
+        assert keys["k2"]["status"] == "duplicate" and plan.duplicates == ["k2"]
+    else:
+        assert plan.conflicted == ["k2"]
+        assert plan.conflict_marks == [(str(keys["k2"]["memory_id"]), [STORED_ID])]
+    assert plan.unchecked == 0
+
+
 async def test_a_reviewed_batch_leaves_a_due_fact_it_restates_unchanged(monkeypatch) -> None:
     # Under review a confirmation would be refused as review_required: the repeat of an
     # accepted fact stays unchanged.
