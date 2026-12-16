@@ -8,6 +8,30 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 <!-- prettier-ignore-start -->
 
+## `session.brief_close`
+
+Close a workstream brief (`work/<name>`) or reopen it.
+
+`POST /v1/session.brief_close` · not served over MCP · role `writer` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
+| `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
+| `brief_key` | `str` | required | The workstream brief, as session.brief_list shows it. |
+| `state` | `Literal['closed', 'open']` | required | `closed` records a person's close of the workstream; `open` reopens it. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `brief_key` | `str` | Echo of the input `brief_key`. |
+| `state` | `Literal['closed', 'open']` | The state now recorded. |
+| `at` | `datetime` | When the state was recorded. |
+| `by` | `str` | The principal that recorded it (`human:<subject>` or `process:<subject>`). |
+
 ## `session.brief_delete`
 
 Delete a session brief by brief_key when the user asks for it to be forgotten.
@@ -59,7 +83,7 @@ Load a brief: by `brief_key`, else the newest brief a given session wrote (`from
 | `revision` | `int` | The revision returned (the current one unless `revision` was asked for). |
 | `snapshot_id` | `str` | The stored version and content digest of the returned snapshot. |
 | `snapshot_key` | `str` | The stored key used to address this snapshot across caller scopes. |
-| `rendered` | `str` | The brief as text, with the client's compaction summary appended when `full`. |
+| `rendered` | `str` | The brief as text: for a workstream brief (`work/<name>`) a first line names it, its state and its branches; the client's compaction summary is appended when `full`. |
 | `sections` | `BriefSections \| None` | The structured brief; None unless `include_sections` was set. |
 | `project` | `str` | Project stored on the brief. |
 | `branch` | `str` | Branch stored on the brief. |
@@ -75,6 +99,10 @@ Load a brief: by `brief_key`, else the newest brief a given session wrote (`from
 | `source_chars` | `int` | Characters of event text condensed into the brief over its whole life. |
 | `brief_chars` | `int` | Length of `rendered` as stored, in characters. |
 | `deleted` | `bool` | True when the brief was deleted by its writer; nothing else is served then. |
+| `closed_at` | `datetime \| None` | When a person closed this workstream brief; None while open and for any other brief. |
+| `closed_by` | `str` | Who closed it, as `actor` reads. |
+| `branches` | `list[str]` | The branches its revisions were saved from since it was created, first reached first. |
+| `repos` | `list[str]` | The repositories its revisions were saved from since it was created, first reached first. |
 
 ## `session.brief_list`
 

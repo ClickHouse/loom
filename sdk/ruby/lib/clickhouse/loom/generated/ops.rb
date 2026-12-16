@@ -138,6 +138,7 @@ module ClickHouse
         "decision.precedents" => OpSpec.new("decision.precedents", "decision", "precedents", true, true, "viewer", "experimental", %w[org namespace agent query category top_k with_outcome_only namespaces].freeze, %w[org namespace query].freeze),
         "decision.record" => OpSpec.new("decision.record", "decision", "record", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id category scenario reasoning outcome alternatives confidence stage decision_maker caused_by influenced_by depends_on tags valid_at files source_class source_resource_id answered_via].freeze, %w[org namespace agent category scenario reasoning outcome].freeze),
         "decision.review" => OpSpec.new("decision.review", "decision", "review", true, false, "viewer", "experimental", %w[org namespace memory_id action if_match_sha256 fields reason note].freeze, %w[org namespace memory_id action].freeze),
+        "decision.review_queue" => OpSpec.new("decision.review_queue", "decision", "review_queue", true, true, "viewer", "experimental", %w[org namespace origin source has_check_flags needs_evidence participant_mine window_days source_uri memory_key marked_wrong include_quotes limit cursor].freeze, %w[org namespace].freeze),
         "entity.decide" => OpSpec.new("entity.decide", "entity", "decide", true, false, "admin", "experimental", %w[org namespace decision entity other keep decision_id reason dry_run allow_identifier_mismatch allow_unknown].freeze, %w[org namespace decision].freeze),
         "entity.history" => OpSpec.new("entity.history", "entity", "history", true, true, "viewer", "experimental", %w[org namespace entity prefix decided_by gate_reason exclude_restored exclude_decided include_revoked only limit cursor].freeze, %w[org namespace].freeze),
         "erasure.export" => OpSpec.new("erasure.export", "erasure", "export", true, false, "admin", "stable", %w[org scope_type scope_value requester include_tombstoned section_limit].freeze, %w[org scope_type scope_value requester].freeze),
@@ -475,6 +476,7 @@ module ClickHouse
         "run.retract_credit" => OpSpec.new("run.retract_credit", "run", "retract_credit", true, false, "writer", "experimental", %w[org namespace run_id since until dry_run].freeze, %w[org namespace].freeze),
         "run.revision_runs" => OpSpec.new("run.revision_runs", "run", "revision_runs", true, true, "viewer", "experimental", %w[org namespace kind key report_id since until limit run_namespaces].freeze, %w[org namespace].freeze),
         "search.query" => OpSpec.new("search.query", "search", "query", true, true, "viewer", "experimental", %w[org namespace agent query phrase top_k tags kinds_first namespace_scope known_as_of as_of since until recipe bodies explain live reviewed_only include_scoped page include_turns].freeze, %w[org namespace query].freeze),
+        "session.brief_close" => OpSpec.new("session.brief_close", "session", "brief_close", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id brief_key state].freeze, %w[org namespace agent brief_key state].freeze),
         "session.brief_delete" => OpSpec.new("session.brief_delete", "session", "brief_delete", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id brief_key].freeze, %w[org namespace agent brief_key].freeze),
         "session.brief_get" => OpSpec.new("session.brief_get", "session", "brief_get", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id brief_key from_session project revision snapshot_id include_sections full].freeze, %w[org namespace agent].freeze),
         "session.brief_list" => OpSpec.new("session.brief_list", "session", "brief_list", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id project mine_only from_session limit].freeze, %w[org namespace agent].freeze),
@@ -1450,6 +1452,12 @@ module ClickHouse
         # Required: org, namespace, memory_id, action.
         def review(body = nil, request_options: nil, **fields)
           call_op("decision.review", body, fields, request_options)
+        end
+
+        # `decision.review_queue` (viewer, read-only, experimental).
+        # Required: org, namespace.
+        def review_queue(body = nil, request_options: nil, **fields)
+          call_op("decision.review_queue", body, fields, request_options)
         end
       end
 
@@ -3776,6 +3784,13 @@ module ClickHouse
 
       # The `session.*` operations.
       class SessionOps < OpGroup
+        # `session.brief_close` (writer, Idempotency-Key, experimental).
+        # Close a workstream brief (`work/<name>`) or reopen it. A person's act: MCP refuses it.
+        # Required: org, namespace, agent, brief_key, state.
+        def brief_close(body = nil, request_options: nil, **fields)
+          call_op("session.brief_close", body, fields, request_options)
+        end
+
         # `session.brief_delete` (writer, Idempotency-Key, experimental).
         # Required: org, namespace, agent, brief_key.
         def brief_delete(body = nil, request_options: nil, **fields)

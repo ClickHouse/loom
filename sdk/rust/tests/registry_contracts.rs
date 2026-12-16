@@ -8964,6 +8964,32 @@ fn decision_review() {
     );
 }
 #[test]
+fn decision_review_queue() {
+    let value: clickhouse_loom::DecisionReviewQueueInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::DecisionReviewQueueOutput =
+        serde_json::from_str("{\"rows\":[],\"total\":1,\"participant_items\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["older_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "decision.review_queue:older_total"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "decision.review_queue:next_cursor"
+    );
+    assert_eq!(
+        encoded["degraded"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "decision.review_queue:degraded"
+    );
+}
+#[test]
 fn decision_pr_block() {
     let value: clickhouse_loom::DecisionPrBlockInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
@@ -11686,6 +11712,26 @@ fn session_brief_get() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "session.brief_get:deleted"
     );
+    assert_eq!(
+        encoded["closed_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "session.brief_get:closed_at"
+    );
+    assert_eq!(
+        encoded["closed_by"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "session.brief_get:closed_by"
+    );
+    assert_eq!(
+        encoded["branches"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "session.brief_get:branches"
+    );
+    assert_eq!(
+        encoded["repos"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "session.brief_get:repos"
+    );
 }
 #[test]
 fn session_brief_list() {
@@ -11721,6 +11767,22 @@ fn session_brief_delete() {
         encoded["revision"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "session.brief_delete:revision"
+    );
+}
+#[test]
+fn session_brief_close() {
+    let value: clickhouse_loom::SessionBriefCloseInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"brief_key\":\"sample\",\"state\":\"closed\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::SessionBriefCloseOutput =
+        serde_json::from_str("{\"brief_key\":\"sample\",\"state\":\"closed\",\"at\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["by"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "session.brief_close:by"
     );
 }
 #[test]
