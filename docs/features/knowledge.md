@@ -1398,16 +1398,23 @@ loom sources retention --namespace legal --name board-calls --cancel-pending pc_
 loom sources show --namespace legal --name board-calls
 ```
 
-`loom sources` is the Python SDK's CLI, signed in with `loom login`. The dashboard shows
-each source's retention and pending deletions on its row, with **Cancel** for an admin.
+`loom sources` is the Python SDK's CLI, signed in with `loom login`. A source can start
+with a retention: `loom knowledge source add --retention-days 30` (and
+`--retention-scope`), or **Delete automatically** in the dashboard's add form. In the
+dashboard a namespace admin changes it with **Privacy and retention…** in the source's
+row menu, which previews the counts and asks for the source's name before a change that
+deletes documents. Each source's row shows its retention, or what keeps its documents
+without one ("No retention: kept while Drive has them"), and its pending deletions, with
+**Cancel** for an admin; Source details summarise the same.
 A document under a legal hold is not deleted until the hold is released; the hold's
 answers count such documents (`conflicts.past_retention`). In Recently deleted, a
 document past its source's retention offers no restore, since the next pass would delete
 it for good.
 
 A source whose retention or legal holds Loom cannot read is `blocked`: it reads, writes
-and deletes nothing until they read again. Saving the retention again rewrites an
-unreadable setting as "no retention"; a sync request checks the holds again. The design,
+and deletes nothing until they read again. Setting the retention again, on or off,
+rewrites an unreadable setting; Loom saves no value the admin did not pick. A sync
+request checks the holds again. The design,
 including the preview hash and the pass, is in
 [source governance](../architecture/source-governance.md).
 

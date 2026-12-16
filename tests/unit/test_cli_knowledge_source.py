@@ -38,6 +38,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
     base |= {"no_mining": False, "mining": None, "paused": None, "read_again": []}
     base |= {"meeting_id": [], "recording_links": False}
+    base |= {"retention_days": None, "retention_scope": None}
     return SimpleNamespace(**(base | kw))
 
 
@@ -1490,6 +1491,41 @@ def test_a_recording_add_whose_links_were_not_applied_ends_with_1(
     assert printed.err.strip() == cli._LINKS_NOT_ADDED
     # Without the flag, the same answer names a field the command did not send.
     assert _run(argv[:-1]) == 0
+
+
+def test_an_add_sends_the_retention_keys_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _answers(monkeypatch, 200, {"name": "weekly", "kind": "recording"})
+    argv = [*ADD_ZOOM, "--credential-file", _zoom_key(tmp_path)]
+    assert _run(argv) == 0 and "retention" not in sent[-1]
+    assert _run([*argv, "--retention-days", "30"]) == 0
+    assert sent[-1]["retention"] == {"retention_days": 30}
+    assert _run([*argv, "--retention-days", "30", "--retention-scope", "all"]) == 0
+    assert sent[-1]["retention"] == {"retention_days": 30, "retention_scope": "all"}
+    with pytest.raises(SystemExit) as refused:
+        _run([*argv, "--retention-scope", "some"])
+    assert refused.value.code == 2
+
+
+def test_an_add_whose_retention_was_not_applied_ends_with_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A replica a release behind adds the source and drops the retention it does not read.
+    answer = {"name": "weekly", "kind": "recording", "ignored_args": ["retention"]}
+    _answers(monkeypatch, 200, answer)
+    argv = [*ADD_ZOOM, "--credential-file", _zoom_key(tmp_path), "--retention-days", "30"]
+    assert _run(argv) == 1
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer
+    lead, command = printed.err.strip().split("\n")
+    assert lead == "This server can't apply retention yet. Set it after the upgrade with:"
+    # The SDK CLI's command, in the run's namespace and org, with the retention it asked for.
+    words = shlex.split(command)
+    assert words[:3] == ["loom", "sources", "retention"]
+    assert {"--namespace", "calls", "--name", "weekly", "--org", "acme"} <= set(words)
+    assert words[words.index("--retention-days") + 1] == "30"
+    assert _run(argv[:-2]) == 0
 
 
 def test_update_takes_no_recording_links_flag(

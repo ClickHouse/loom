@@ -4538,6 +4538,8 @@
                 "recording_links",
                 "recording_links",
                 "credential_file",
+                "retention_days",
+                "retention_scope",
                 "dry_run",
                 "no_mining",
                 "backfill_days",
@@ -4780,6 +4782,39 @@
                "type": null,
                "required": true,
                "help": "The file holding the source's read-only credential (slack: the app's xoxb- bot token, bare or as JSON); - reads it from stdin",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--retention-days"
+               ],
+               "dest": "retention_days",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "Delete each document for good D days after its own time (a meeting's start, a document's last change); default none",
+               "metavar": "D"
+              },
+              {
+               "option_strings": [
+                "--retention-scope"
+               ],
+               "dest": "retention_scope",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "discussions",
+                "all"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "What retention reaches: meeting transcripts and Slack items, or every document (notion and linear need all); default the kind's",
                "metavar": null
               },
               {

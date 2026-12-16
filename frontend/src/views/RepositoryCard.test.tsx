@@ -1921,7 +1921,15 @@ describe("RepositoryCard — sources", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((m) => m.textContent),
-    ).toEqual(["Check", "Edit items", "Sync now", "Push notifications", "Rotate credential", "Retire"]);
+    ).toEqual([
+      "Check",
+      "Edit items",
+      "Sync now",
+      "Push notifications",
+      "Rotate credential",
+      "Privacy and retention…",
+      "Retire",
+    ]);
   });
 });
 

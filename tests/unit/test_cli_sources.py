@@ -367,13 +367,36 @@ def test_show_with_no_retention_or_an_unreadable_one(
         ScriptedServer(
             knowledge_source_inspect=[
                 _inspect(retention_days=0, retention_scope="all"),
+                _inspect(kind="gdrive", retention_days=0, retention_scope="discussions"),
                 _inspect(retention_days=0, retention_scope="all", retention_unreadable=True),
+                # A source whose copies live elsewhere takes no retention.
+                _inspect(kind="gdrive", retention_days=0, retention_scope=""),
             ]
         )
     )
-    assert "Retention: none." in _run(capsys, "show")[1]
+    out = _run(capsys, "show")[1]
+    assert "No retention: kept until someone deletes them in Loom." in out
+    assert "Retention: none." not in out
+    assert "No retention: kept while Drive has them." in _run(capsys, "show")[1]
     out = _run(capsys, "show")[1]
     assert "couldn't read this source's retention settings" in out and "Retention:" not in out
+    assert "No retention" not in out
+    assert "retention" not in _run(capsys, "show")[1].lower()
+
+
+@pytest.mark.parametrize(
+    ("kind", "label"),
+    [
+        ("recording", "No retention: kept until someone deletes them in Loom"),
+        ("gdrive", "No retention: kept while Drive has them"),
+        ("slack", "No retention: kept while Slack has them"),
+        ("notion", "No retention: kept while Notion has them"),
+        ("linear", "No retention: kept while Linear has them"),
+        ("mcp", "No retention"),
+    ],
+)
+def test_the_no_retention_label_says_what_keeps_the_documents(kind: str, label: str) -> None:
+    assert cli_sources.no_retention_label(kind) == label
 
 
 def test_show_json_prints_the_answer(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
