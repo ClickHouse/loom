@@ -39,7 +39,7 @@ from server.memory.app.past_time_records import query_at
 from server.memory.domain import record_constraints
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.record_values import FIELD_RE, _check_record_fields, coerce_record_value
-from server.memory.store import active_record, next_version, supersede_active_record
+from server.memory.store import active_record, next_version, record_schemas, supersede_active_record
 from server.memory.store.record_query import _build_record_query, active_record_tally
 
 _FIELD_TYPES = {"string", "number", "integer", "boolean"}
@@ -84,34 +84,11 @@ def _validate_schema_fields(fields: list[SchemaFieldInput]) -> None:
 
 
 async def _schema_by_name(org: str, namespace: str, name: str) -> dict[str, Any] | None:
-    return await get_client().query_one(
-        """
-        SELECT toString(schema_id) AS schema_id, name, description, status
-        FROM loom.memory_schemas FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND name = {name:String}
-          AND tombstoned_at IS NULL
-        LIMIT 1
-        """,
-        params={"org": org, "ns": namespace, "name": name},
-    )
+    return await record_schemas.by_name(org, namespace, name)
 
 
 async def _schema_fields(org: str, namespace: str, schema_id: str) -> list[dict[str, Any]]:
-    return await get_client().query_all(
-        """
-        SELECT field_name, field_type, required, identity, enum_values, constraints,
-               description
-        FROM loom.memory_schema_fields FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND schema_id = {schema_id:UUID}
-          AND tombstoned_at IS NULL
-        ORDER BY field_name
-        """,
-        params={"org": org, "ns": namespace, "schema_id": schema_id},
-    )
+    return await record_schemas.fields(org, namespace, schema_id)
 
 
 def _stamped_author(body_value: str) -> str:
@@ -126,37 +103,44 @@ def _stamped_author(body_value: str) -> str:
 async def handle_memory_schema_register(
     input: MemorySchemaRegisterInput,
 ) -> MemorySchemaRegisterOutput:
+    schema, field_rows = _schema_rows(input)
+    await record_schemas.register(schema, field_rows)
+    return _registered(input, schema)
+
+
+def _schema_rows(input: MemorySchemaRegisterInput) -> record_schemas.SchemaRows:
+    """The schema's `loom.memory_schemas` row under a new schema id, and its field rows;
+    400 on a field it cannot have."""
     _validate_schema_fields(input.fields)
-    ch = get_client()
     now = naive_utc_now()
     schema_id = str(uuid.uuid4())
     version = next_version()
-    await ch.insert(
-        "loom.memory_schemas",
-        [
-            {
-                "schema_id": schema_id,
-                "org": input.org,
-                "namespace": input.namespace,
-                "name": input.name,
-                "description": input.description,
-                "status": input.status,
-                "version": version,
-                "created_at": now,
-                "created_by": _stamped_author(input.created_by),
-                "tombstoned_at": None,
-            }
-        ],
+    schema = {
+        "schema_id": schema_id,
+        "org": input.org,
+        "namespace": input.namespace,
+        "name": input.name,
+        "description": input.description,
+        "status": input.status,
+        "version": version,
+        "created_at": now,
+        "created_by": _stamped_author(input.created_by),
+        "tombstoned_at": None,
+    }
+    fields = _field_rows(
+        input.org, input.namespace, schema_id, input.fields, version=version, now=now
     )
-    await ch.insert(
-        "loom.memory_schema_fields",
-        _field_rows(input.org, input.namespace, schema_id, input.fields, version=version, now=now),
-    )
+    return schema, fields
+
+
+def _registered(
+    input: MemorySchemaRegisterInput, schema: dict[str, Any]
+) -> MemorySchemaRegisterOutput:
     return MemorySchemaRegisterOutput(
-        schema_id=schema_id,
+        schema_id=str(schema["schema_id"]),
         name=input.name,
         field_count=len(input.fields),
-        status=input.status,
+        status=str(schema["status"]),
     )
 
 
@@ -195,17 +179,17 @@ async def add_schema_fields(
 ) -> int:
     """Add `fields` to the schema `schema_id`; how many were written. A schema in use only
     gains optional fields, since a writer of a build that predates them leaves them out:
-    ValueError for a required or identity field. Two concurrent calls write the same
-    keys `(org, namespace, schema_id, field_name)`, which the table's merge folds."""
+    ValueError for a required or identity field. Two concurrent calls keep both: ClickHouse
+    folds a field name written twice, and Postgres appends under the schema row's lock."""
     refused = [f.name for f in fields if f.required or f.identity]
     if refused:
         raise ValueError(f"a schema in use gains optional fields only: {refused}")
-    if fields:
-        rows = _field_rows(
-            org, namespace, schema_id, fields, version=next_version(), now=naive_utc_now()
-        )
-        await get_client().insert("loom.memory_schema_fields", rows)
-    return len(fields)
+    if not fields:
+        return 0
+    rows = _field_rows(
+        org, namespace, schema_id, fields, version=next_version(), now=naive_utc_now()
+    )
+    return await record_schemas.add_fields(org, namespace, schema_id, rows)
 
 
 async def handle_memory_schema_list(
@@ -213,23 +197,11 @@ async def handle_memory_schema_list(
 ) -> MemorySchemaListOutput:
     """List a namespace's record schemas, active ones only unless `include_proposed`."""
 
-    status_filter = "" if input.include_proposed else "AND status = 'active'"
-    rows = await get_client().query_all(
-        f"""
-        SELECT toString(schema_id) AS schema_id, name, description, status
-        FROM loom.memory_schemas FINAL
-        WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
-          AND tombstoned_at IS NULL
-          {status_filter}
-        ORDER BY name
-        LIMIT {{lim:UInt32}}
-        """,
-        params={"org": input.org, "ns": input.namespace, "lim": input.limit},
+    rows = await record_schemas.namespace_schemas(
+        input.org, input.namespace, include_proposed=input.include_proposed, limit=input.limit
     )
     schemas: list[MemorySchemaSummary] = []
     for row in rows:
-        fields = await _schema_fields(input.org, input.namespace, str(row["schema_id"]))
         schemas.append(
             MemorySchemaSummary(
                 schema_id=str(row["schema_id"]),
@@ -246,7 +218,7 @@ async def handle_memory_schema_list(
                         constraints=record_constraints.loads(f.get("constraints")),
                         description=str(f.get("description") or ""),
                     )
-                    for f in fields
+                    for f in row["fields"]
                 ],
             )
         )
@@ -263,8 +235,11 @@ async def handle_memory_schema_propose(
     proposal would demote an admin-registered schema (record writes then answer
     SCHEMA_NOT_FOUND) and approving it would activate the writer's fields. Refused (409);
     an admin changes an active schema with memory_schema.register."""
-    existing = await _schema_by_name(input.org, input.namespace, input.name)
-    if existing is not None and str(existing.get("status") or "") == "active":
+    proposal = input.model_copy(update={"status": "proposed"})
+    written = await record_schemas.propose(
+        input.org, input.namespace, input.name, lambda: _schema_rows(proposal)
+    )
+    if written is None:
         raise HTTPException(
             status_code=409,
             detail={
@@ -275,7 +250,7 @@ async def handle_memory_schema_propose(
                 ),
             },
         )
-    return await handle_memory_schema_register(input.model_copy(update={"status": "proposed"}))
+    return _registered(proposal, written[0])
 
 
 async def handle_memory_schema_approve(
@@ -283,28 +258,18 @@ async def handle_memory_schema_approve(
 ) -> MemorySchemaDecisionOutput:
     """Approve (make active) or reject a proposed record schema."""
 
-    row = await _schema_by_name(input.org, input.namespace, input.name)
-    if not row:
-        return MemorySchemaDecisionOutput(name=input.name, status="", updated=False)
     status = "active" if input.decision == "approve" else "rejected"
-    now = naive_utc_now()
-    await get_client().insert(
-        "loom.memory_schemas",
-        [
-            {
-                "schema_id": row["schema_id"],
-                "org": input.org,
-                "namespace": input.namespace,
-                "name": input.name,
-                "description": str(row.get("description") or ""),
-                "status": status,
-                "version": next_version(),
-                "created_at": now,
-                "created_by": _stamped_author(input.reviewed_by),
-                "tombstoned_at": None,
-            }
-        ],
+    updated = await record_schemas.approve(
+        input.org,
+        input.namespace,
+        input.name,
+        status=status,
+        version=next_version(),
+        created_by=_stamped_author(input.reviewed_by),
+        now=naive_utc_now(),
     )
+    if not updated:
+        return MemorySchemaDecisionOutput(name=input.name, status="", updated=False)
     return MemorySchemaDecisionOutput(name=input.name, status=status, updated=True)
 
 

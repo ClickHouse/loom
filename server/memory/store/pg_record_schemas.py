@@ -1,0 +1,217 @@
+"""The record schemas under the Postgres authority: loom.record_schemas, one row per schema
+name holding its current schema id and that schema's fields as one JSON text list
+(schemas/pg_migrations/070_record_schemas.sql). `server/memory/store/record_schemas.py`
+branches here; its callers hand in and get back rows in the shape of the ClickHouse
+tables loom.memory_schemas and loom.memory_schema_fields.
+
+A register replaces the name's row with a new schema id, as the ClickHouse version row
+replaces it. A proposal is one upsert that changes nothing while an active schema holds the
+name, so a register and a proposal of one name cannot both win. An added field is appended
+under the row's lock, so two concurrent additions keep both. Times are the Postgres
+clock's; a copied row keeps its ClickHouse times.
+
+`description`, `created_by` and `fields` hold JSON text (json.dumps), so any string the
+ClickHouse authority stores round-trips byte for byte. A key (org, namespace, name) holding
+text Postgres cannot store is refused 422 before a write, and a read binding one answers
+as for no row, since no row holds it.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from server.core import pg
+from server.core.datetimes import as_aware_utc
+
+KEY = ("org", "namespace", "name")
+# The columns of loom.memory_schema_fields a schema's field list keeps for each field.
+FIELD_COLUMNS = (
+    "field_name",
+    "field_type",
+    "required",
+    "identity",
+    "enum_values",
+    "constraints",
+    "description",
+)
+# What a write binds, in order; a register and a proposal leave `created_at` and
+# `tombstoned_at` to their defaults (now, NULL), and the copy binds both.
+_WRITTEN = (*KEY, "schema_id", "description", "status", "version", "created_by", "fields")
+_COPIED = (*_WRITTEN, "created_at", "tombstoned_at")
+
+
+def _insert(columns: Sequence[str]) -> str:
+    places = ", ".join(f"${i}" for i in range(1, len(columns) + 1))
+    return f"INSERT INTO loom.record_schemas AS s ({', '.join(columns)}) VALUES ({places}) "
+
+
+# A register's update writes every column but the key, `created_at` and `tombstoned_at`
+# from their defaults.
+_REGISTER = (
+    _insert(_WRITTEN)
+    + "ON CONFLICT (org, namespace, name) DO UPDATE SET "
+    + ", ".join(f"{c} = EXCLUDED.{c}" for c in _COPIED if c not in KEY)
+)
+# A proposal never replaces a live active schema: an upsert whose update matches nothing
+# returns no row.
+_PROPOSE = _REGISTER + " WHERE s.status <> 'active' OR s.tombstoned_at IS NOT NULL RETURNING 1"
+_COPY = _insert(_COPIED) + "ON CONFLICT DO NOTHING"
+_APPROVE = (
+    "UPDATE loom.record_schemas SET status = $4, version = $5, created_at = now(), created_by = $6 "
+    "WHERE org = $1 AND namespace = $2 AND name = $3 AND tombstoned_at IS NULL RETURNING 1"
+)
+_SUMMARY = "schema_id::text AS schema_id, name, description, status"
+_BY_NAME = (
+    f"SELECT {_SUMMARY} FROM loom.record_schemas "
+    "WHERE org = $1 AND namespace = $2 AND name = $3 AND tombstoned_at IS NULL"
+)
+# A schema id is unique in its org: the key `record_schemas_id` reads it.
+_BY_ID = "FROM loom.record_schemas WHERE org = $1 AND schema_id = $3 AND namespace = $2"
+_FIELDS = f"SELECT fields {_BY_ID}"
+_LOCK_FIELDS = f"SELECT fields {_BY_ID} FOR UPDATE"
+_SET_FIELDS = (
+    "UPDATE loom.record_schemas SET fields = $4 "
+    "WHERE org = $1 AND schema_id = $3 AND namespace = $2"
+)
+_LIST = (
+    f"SELECT {_SUMMARY}, fields FROM loom.record_schemas "
+    "WHERE org = $1 AND namespace = $2 AND tombstoned_at IS NULL{active} ORDER BY name LIMIT $3"
+)
+_LIVE = "status <> 'tombstoned' AND tombstoned_at IS NULL"
+
+
+def storable(row: Mapping[str, Any]) -> bool:
+    """Whether Postgres can store the key of `row`, a loom.memory_schemas row; its other
+    text is stored as JSON text, which holds any string."""
+    return not pg.unstorable([row[c] for c in KEY])
+
+
+def _refuse_unstorable(row: Mapping[str, Any]) -> None:
+    pg.refuse_unstorable({c: row[c] for c in KEY})
+
+
+def _fields_text(fields: Sequence[Mapping[str, Any]]) -> str:
+    """A schema's field list as stored: each field's columns, in field-name order."""
+    kept = [{c: f[c] for c in FIELD_COLUMNS} for f in fields]
+    return json.dumps(sorted(kept, key=lambda f: f["field_name"]))
+
+
+def _values(
+    schema: Mapping[str, Any], fields: Sequence[Mapping[str, Any]], columns: Sequence[str]
+) -> tuple[Any, ...]:
+    """What `columns` bind for `schema`, a loom.memory_schemas row, and `fields`, the
+    loom.memory_schema_fields rows of its schema id."""
+    out: dict[str, Any] = {
+        **{c: schema[c] for c in (*KEY, "schema_id", "status", "version")},
+        "description": json.dumps(schema["description"]),
+        "created_by": json.dumps(schema["created_by"]),
+        "fields": _fields_text(fields),
+    }
+    if "created_at" in columns:
+        out["created_at"] = as_aware_utc(schema["created_at"])
+        out["tombstoned_at"] = as_aware_utc(schema["tombstoned_at"])
+    return tuple(out[c] for c in columns)
+
+
+def _summary(row: Any) -> dict[str, Any]:
+    """A row as the ClickHouse read of a schema by name answers it."""
+    return {
+        "schema_id": row["schema_id"],
+        "name": row["name"],
+        "description": json.loads(row["description"]),
+        "status": row["status"],
+    }
+
+
+async def by_name(org: str, namespace: str, name: str) -> dict[str, Any] | None:
+    """The name's schema unless tombstoned: its id, name, description and status."""
+    if pg.unstorable([org, namespace, name]):
+        return None
+    row = await pg.fetchrow(_BY_NAME, org, namespace, name)
+    return None if row is None else _summary(row)
+
+
+async def fields(org: str, namespace: str, schema_id: str) -> list[dict[str, Any]]:
+    """The fields of the schema `schema_id`, in field-name order; none once a register
+    replaced it."""
+    if pg.unstorable([org, namespace]):
+        return []
+    stored = await pg.fetchval(_FIELDS, org, namespace, schema_id)
+    return [] if stored is None else list(json.loads(stored))
+
+
+async def register(schema: Mapping[str, Any], fields: Sequence[Mapping[str, Any]]) -> None:
+    """Make `schema` with `fields` the schema of its name."""
+    _refuse_unstorable(schema)
+    await pg.execute(_REGISTER, *_values(schema, fields, _WRITTEN))
+
+
+async def propose(schema: Mapping[str, Any], fields: Sequence[Mapping[str, Any]]) -> bool:
+    """`register`, unless an active schema holds the name: whether it wrote."""
+    _refuse_unstorable(schema)
+    return await pg.fetchval(_PROPOSE, *_values(schema, fields, _WRITTEN)) is not None
+
+
+async def approve(
+    org: str, namespace: str, name: str, *, status: str, version: int, created_by: str
+) -> bool:
+    """Set the name's schema to `status`, stamped by `created_by`: whether it has one."""
+    _refuse_unstorable({"org": org, "namespace": namespace, "name": name})
+    found = await pg.fetchval(
+        _APPROVE, org, namespace, name, status, version, json.dumps(created_by)
+    )
+    return found is not None
+
+
+async def add_fields(
+    org: str, namespace: str, schema_id: str, added: Sequence[Mapping[str, Any]]
+) -> int:
+    """Append to the schema `schema_id` each field of `added` it lacks, under the row's
+    lock, so a concurrent addition is kept: how many were appended."""
+    if pg.unstorable([org, namespace]):
+        return 0
+    async with pg.transaction() as conn:
+        stored = await conn.fetchval(_LOCK_FIELDS, org, namespace, schema_id)
+        if stored is None:
+            return 0
+        have = list(json.loads(stored))
+        names = {f["field_name"] for f in have}
+        new = [f for f in added if f["field_name"] not in names]
+        if new:
+            await conn.execute(_SET_FIELDS, org, namespace, schema_id, _fields_text(have + new))
+        return len(new)
+
+
+async def namespace_schemas(
+    org: str, namespace: str, *, include_proposed: bool, limit: int
+) -> list[dict[str, Any]]:
+    """The namespace's schemas in name order, each with its `fields`, in one read: the
+    active ones, or every one not tombstoned with `include_proposed`."""
+    if pg.unstorable([org, namespace]):
+        return []
+    active = "" if include_proposed else " AND status = 'active'"
+    rows = await pg.fetch(_LIST.format(active=active), org, namespace, limit)
+    return [_summary(r) | {"fields": list(json.loads(r["fields"]))} for r in rows]
+
+
+async def live_counts(orgs: Sequence[str], keys: Sequence[str] | None) -> list[dict[str, Any]]:
+    """The live schemas of each namespace of `orgs`, or with `keys` of the `org/namespace`
+    keys alone, as the instance export's ClickHouse count of `memory_schemas` answers."""
+    scoped = "" if keys is None else " AND org || '/' || namespace = ANY($2::text[])"
+    rows = await pg.fetch(
+        "SELECT 'memory_schemas' AS kind, org, namespace, count(*) AS n FROM loom.record_schemas "
+        f"WHERE org = ANY($1::text[]){scoped} AND {_LIVE} GROUP BY org, namespace",
+        [o for o in orgs if not pg.unstorable(o)],
+        *([] if keys is None else [[k for k in keys if not pg.unstorable(k)]]),
+    )
+    return [dict(r) for r in rows]
+
+
+async def copy(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
+    """The boot's copy of one page: each loom.memory_schemas row of `rows` with its
+    `fields`, a name Postgres already holds left as it is. The rows written."""
+    if rows:
+        await conn.executemany(_COPY, [_values(r, r["fields"], _COPIED) for r in rows])
+    return len(rows)

@@ -1949,6 +1949,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "ids and titles, no memory or document content; deleted by the namespace erasure "
         "(`pg_knowledge_sources.retire`) and with the org."
     ),
+    "loom.record_schemas": (
+        "admin-authored record schemas and the fields of each; no memory content; no "
+        "erasure step reaches them, as none reaches loom.memory_schemas, and they are "
+        "deleted with the org."
+    ),
 }
 
 
