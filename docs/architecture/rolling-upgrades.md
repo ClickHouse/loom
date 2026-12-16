@@ -6518,7 +6518,7 @@ full stop covers it.
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads
      (rule 356), and `heads_copied:knowledge_schema_checks`, the schema checks' copy
-     (rule 357). A step may be added only by a release whose upgrade is a full stop: a
+     (rule 365). A step may be added only by a release whose upgrade is a full stop: a
      process of the build before it would run sagas while the step copies. N is the first
      release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N's
      first boot.
@@ -7042,9 +7042,9 @@ full stop covers it.
      `code_status_ttl_s` an N listing served from it shows offers on.
      The mixed-version gate does not check this rule.
 
-357. **Schema check definitions live in Postgres under the Postgres authority**
+365. **Schema check definitions live in Postgres under the Postgres authority**
      (`loom.knowledge_schema_checks`, Postgres migration
-     `062_knowledge_schema_checks.sql`): N's `knowledge.schema_checks.set` keeps one
+     `065_knowledge_schema_checks.sql`): N's `knowledge.schema_checks.set` keeps one
      Postgres row per attached target, its definition, decided and written in one
      transaction under the namespace's lock and deleted on a detach, and `get`, `list`
      and `run` read the definitions there; each run's result is still appended to the
