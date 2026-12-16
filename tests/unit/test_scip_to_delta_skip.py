@@ -284,15 +284,17 @@ def test_a_rebuilt_file_the_index_holds_no_document_for_is_listed_as_deleted(
 
 def test_a_window_reads_every_document_of_the_index_as_held(tmp_path: Path) -> None:
     """A window converts its own files only, yet a rebuilt file the index holds outside
-    the window is still compiled: it is not listed as deleted."""
+    the window is still compiled: it is not listed as deleted. Of the rebuilt files the
+    index lacks, the window lists its own: the rows of one it did not change describe
+    the bytes the file still holds."""
     window = _converter().convert(
         str(_index_with(tmp_path, "g")),
-        {"src/a.cpp"},
+        {"src/a.cpp", "src/gone.cpp"},
         [],
         "h" * 40,
         "b" * 40,
         source_root="",
-        rebuilt=["src/a.cpp", "src/bad.cpp", "src/gone.cpp"],
+        rebuilt=["src/a.cpp", "src/bad.cpp", "src/gone.cpp", "src/kept.cpp"],
     )
     assert [f["path"] for f in window["files"]] == ["src/a.cpp"]
     assert window["deleted_files"] == ["src/gone.cpp"]

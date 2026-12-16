@@ -1884,7 +1884,7 @@ class DeltaStream:
     of the projects the index rebuilt whole: one it holds no document for, that no failed
     run owns and that the run did not skip, is no longer compiled by any build, and the
     delta lists it as deleted, as a full run's apply retires a document its index does not
-    emit (`gone_documents`). `failed_unless_indexed` names files a project the indexer
+    emit (`gone_documents`); a window lists only its own. `failed_unless_indexed` names files a project the indexer
     skipped may own (a config that did not load, which scip-typescript reports without
     failing): one the index holds no document for is skipped as one of `failed` is, but
     no reference into it is read as one into a definition the index lost."""
@@ -1979,13 +1979,17 @@ class DeltaStream:
 
     def _no_longer_compiled(self) -> set[str]:
         """The rebuilt files the index holds no document for, that no failed run owns and
-        that the run did not skip, repository-relative."""
+        that the run did not skip, repository-relative; in a window, those it changed: the
+        rows of a file it did not change describe the bytes they did."""
         if not self._rebuilt:
             return set()
         present = self._held | self._skips.paths | self._failed | self._left_out
+        window = self._changed
         if self._prefix:
             present = {f"{self._prefix}/{p}" for p in present}
-        return self._rebuilt - present
+            window = window and {f"{self._prefix}/{p}" for p in window}
+        gone = self._rebuilt - present
+        return gone if window is None else gone & window
 
     def tail(self) -> dict:
         if self._run.jvm_without_source:
@@ -2275,9 +2279,9 @@ def main() -> int:
     ap.add_argument(
         "--rebuilt-files",
         help="NUL-separated list of the files of the projects the index rebuilt whole (a "
-        "TypeScript config change): one the index holds no document for, and that is "
-        "neither skipped nor failed, is listed as deleted, so the rows an older build wrote "
-        "for it are retired",
+        "TypeScript window): one the index holds no document for, and that is neither "
+        "skipped nor failed, is listed as deleted, so the rows an older build wrote for it "
+        "are retired; with --changed-files, only one of those",
     )
     ap.add_argument(
         "--failed-unless-indexed",

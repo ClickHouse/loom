@@ -1765,6 +1765,8 @@ sys.path.insert(0, os.environ["SCIP_VENDOR"])
 import scip_pb2
 
 SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+# a wildcard keeps one file of a name, the first of these, as tsc does
+FIRST = (".ts", ".tsx", ".js", ".jsx")
 args = sys.argv[2:]
 out = args[args.index("--output") + 1]
 targets = [a for a in args[: args.index("--output")] if not a.startswith("-")] or ["."]
@@ -1798,7 +1800,13 @@ def roots(config, data):
         for top, dirs, names in os.walk(os.path.join(base, entry)):
             dirs[:] = sorted(d for d in dirs if d not in ("node_modules", ".git"))
             dirs[:] = [d for d in dirs if os.path.normpath(os.path.join(top, d)) not in excluded]
-            yield from (os.path.join(top, n) for n in sorted(names) if n.endswith(SUFFIXES))
+            yield from (os.path.join(top, n) for n in sorted(names) if kept(n, set(names)))
+
+def kept(name, names):
+    stem, ext = os.path.splitext(name)
+    if ext not in FIRST:
+        return name.endswith(SUFFIXES)
+    return not any(stem + e in names for e in FIRST[: FIRST.index(ext)])
 
 OCCURRENCES = json.load(open(os.environ["SCIP_OCCURRENCES"])) if os.environ.get("SCIP_OCCURRENCES") else {}
 
@@ -1897,6 +1905,36 @@ def test_a_config_rebuild_retires_a_file_its_project_no_longer_compiles(tmp_path
     delta = _compiled_delta(tmp_path, repo, base, head)
     assert [f["path"] for f in delta["files"]] == ["keep.ts"]
     assert delta["deleted_files"] == ["consumer.ts"]
+    assert delta["skipped_files"] == []
+
+
+@pytest.mark.parametrize("member", [False, True], ids=["root project", "member"])
+def test_a_window_retires_a_changed_file_its_project_no_longer_compiles(
+    tmp_path: Path, member: bool
+) -> None:
+    """The project's `include` reads `src`, which holds view.tsx and util.ts. The window
+    edits view.tsx and adds view.ts beside it, with no config changed: tsc 5.9.3
+    `--showConfig` then lists view.ts and util.ts, since a wildcard keeps one file of a
+    name, the first of its extension's group. The index holds no document for view.tsx,
+    and the delta lists it as deleted: its rows describe bytes no build compiles.
+    tool.ts, outside the `include` and unchanged, is in no index either and keeps what it
+    holds: the window lists only its own files."""
+    prefix = "packages/app/" if member else ""
+    files = {
+        f"{prefix}tsconfig.json": json.dumps({"include": ["src"]}),
+        f"{prefix}src/view.tsx": "export const v = 1;\n",
+        f"{prefix}src/util.ts": "export const u = 1;\n",
+        f"{prefix}scripts/tool.ts": "export const t = 1;\n",
+    }
+    if member:
+        files["tsconfig.json"] = json.dumps({"files": [], "references": [{"path": "packages/app"}]})
+    repo, base = _layout(tmp_path, files)
+    (repo / f"{prefix}src/view.tsx").write_text("export const v = 2;\n")
+    (repo / f"{prefix}src/view.ts").write_text("export const v = 3;\n")
+    head = _commit(repo, "a view.ts beside view.tsx")
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    assert [f["path"] for f in delta["files"]] == [f"{prefix}src/view.ts"]
+    assert delta["deleted_files"] == [f"{prefix}src/view.tsx"]
     assert delta["skipped_files"] == []
 
 

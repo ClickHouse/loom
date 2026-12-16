@@ -7164,10 +7164,11 @@ full stop covers it.
      or a window N runs that changes the file again. N's TypeScript harness likewise lists
      as deleted, in a window whose config change rebuilds projects, each tracked file that
      no project left out of the rebuild owns and that the rebuilt index holds no document
-     for, and rebuilds every member for a change to an umbrella tsconfig the member list
-     is read from, a nested one included; a window N-1 runs keeps those rows, which then
-     read as current on both builds, as they do on N-1 alone, until N's next full run or
-     a window N runs that rebuilds the file's project for a config change (any such
+     for, in any other window that indexes projects each such file it changed, and
+     rebuilds every member for a change to an umbrella tsconfig the member list is read
+     from, a nested one included; a window N-1 runs keeps those rows, which then read as
+     current on both builds, as they do on N-1 alone, until N's next full run or a window
+     N runs that changes the file or rebuilds its project for a config change (any such
      window, for a file no member owns). When N's one indexer process, with no member
      list, skipped a project whose config does not load, N's harness lists each tracked
      file the index lacks as failed instead, so it keeps its rows, marked stale
