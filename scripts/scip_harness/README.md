@@ -459,7 +459,8 @@ mirror or a repository that needs credentials fails, and nothing uploads. A
 host without the sandbox, where `LOOM_CODE_SANDBOX_REQUIRED` is not set, runs
 the build as a plain child process of the harness's user, which sees only that
 allowlist. `JVM_BUILD_TIMEOUT` is the seconds each Maven or scip-java
-job may run (default 7200). Every build resolves its dependencies into `JVM_M2` when
+job may run (default 7200); a job past it is stopped, and its root's log is one line
+that names the limit. Every build resolves its dependencies into `JVM_M2` when
 it is set (default: a directory under the pass's temporary directory). With
 `JVM_HEAP_MB` set, an upload or `DELTA_OUT` run gives every JVM that heap and a
 temporary directory inside its root build's own directory, as job mode does (below),

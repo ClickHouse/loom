@@ -54,8 +54,8 @@
 #      upload or offline run gives every JVM that heap and a temporary directory in
 #      its build's own directory, as job mode does, replacing an inherited
 #      MAVEN_OPTS: a run by hand builds within the worker's limits. JVM_LOG_DIR
-#      (upload and offline modes): each root's whole build log is copied there as
-#      build-<n>-<root, / as _>.log when the run ends.
+#      (upload and offline modes): each root's log, the last MiB of its build's
+#      output, is copied there as build-<n>-<root, / as _>.log when the run ends.
 set -euo pipefail
 
 # shellcheck source=lib.sh
@@ -528,9 +528,10 @@ build_root_maven() {
   --list "$CHANGE_LIST" --out "$WORK/built.bin"
 mapfile -d '' -t BUILT <"$WORK/built.bin"
 for ((i = 1; i < ${#BUILT[@]}; i += 2)); do printf '%s\0' "${BUILT[i]}"; done >"$WORK/built_dirs.bin"
-# keep_logs: each root's whole log into JVM_LOG_DIR as build-<n>-<root, / as _>.log, when
-# the run ends and before WORK goes: how an operator reads a failed build's log, by
-# rerunning the pass by hand. Upload and offline modes only; the worker never sets it.
+# keep_logs: each root's log, the last MiB of its build's output, into JVM_LOG_DIR as
+# build-<n>-<root, / as _>.log, when the run ends and before WORK goes: how an operator
+# reads a failed build's log, by rerunning the pass by hand. Upload and offline modes
+# only; the worker never sets it.
 keep_logs() {
   local i n
   mkdir -p "$JVM_LOG_DIR"

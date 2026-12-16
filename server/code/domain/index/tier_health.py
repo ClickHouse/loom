@@ -249,6 +249,24 @@ def refused_connect_status(text: str) -> str:
     return "".join(ch for ch in found.group(0) if ch.isdigit()) if found else ""
 
 
+# The JVM harness's fixed line for a failed root: its marker, then `<root>[ (<why>)][:
+# <cause>]`, the root's why and the line of its whole log that says it (`jvm_roots.py
+# failure`).
+_JVM_MARKER = re.compile(r"^>> jvm (build failed|dependencies unavailable): (.*)$", re.MULTILINE)
+
+
+def _jvm_kind(text: str) -> str:
+    """The kind of the last JVM fixed line in `text`, which holds one: its marker's."""
+    marker, _ = _JVM_MARKER.findall(text)[-1]
+    return "jvm_dependency" if marker == "dependencies unavailable" else "jvm_build"
+
+
+def _jvm_line(text: str) -> str:
+    """The text after the marker of the last JVM fixed line in `text`; '' when none."""
+    found = _JVM_MARKER.findall(text or "")
+    return found[-1][1].strip() if found else ""
+
+
 # First match wins: a missing credential also makes the submodule pin look missing
 # ("did not contain <sha>"), so the credential test comes before the pin test.
 _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -266,10 +284,11 @@ _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
     # its line, and can read as any later kind
     ("cmake", re.compile(r"^>> cmake configure failed$", re.MULTILINE)),
     # The JVM harness prints its fixed lines after every root has built, those of roots
-    # that could not download last: a pass with both reads as a dependency failure, and
-    # its last line is one. The builds' log tails come first and can read as any later kind.
-    ("jvm_dependency", re.compile(r"^>> jvm dependencies unavailable: ", re.MULTILINE)),
-    ("jvm_build", re.compile(r"^>> jvm build failed: ", re.MULTILINE)),
+    # that could not download last. The last line's marker gives the kind, `jvm_build` or
+    # `jvm_dependency` (`_jvm_kind`), as that line gives the error line and the fix: a pass
+    # with both reads as a dependency failure. The builds' log tails come first and can
+    # read as any later kind, or hold a marker line of their own.
+    ("jvm_build", _JVM_MARKER),
     # Another git process holds a lock file in the entry's checkout (often index.lock).
     # After cmake: a configure step's own git fetch that hits a lock is the build's,
     # not the checkout's. No later kind's pattern matches git's lock message.
@@ -372,10 +391,11 @@ def without_module_failures(text: str) -> str:
 
 
 def classify(text: str) -> str:
-    """The kind of a tier failure from its error output."""
+    """The kind of a tier failure from its error output: the first kind whose pattern
+    matches, the JVM harness's by its last fixed line."""
     for kind, pattern in _KINDS:
         if pattern.search(text or ""):
-            return kind
+            return _jvm_kind(text) if pattern is _JVM_MARKER else kind
     return "unknown"
 
 
@@ -421,18 +441,6 @@ _JVM_ROOT_NEEDS = (
     "Gradle and sbt roots are not built by this Loom version; the first pass of a version "
     "that builds them rebuilds every root."
 )
-
-
-# The JVM harness's fixed line for a failed root: `<root>[ (<why>)][: <cause>]` after the
-# marker, the root's why and the line of its whole log that says it (`jvm_roots.py
-# failure`).
-_JVM_MARKER = re.compile(r"^>> jvm (?:build failed|dependencies unavailable): (.*)$", re.MULTILINE)
-
-
-def _jvm_line(text: str) -> str:
-    """The text after the marker of the last JVM fixed line in `text`; '' when none."""
-    found = _JVM_MARKER.findall(text or "")
-    return found[-1].strip() if found else ""
 
 
 # A failed JVM build's fix by the why its fixed line carries, `(<why>)` right after the

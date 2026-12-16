@@ -1255,6 +1255,20 @@ def test_jvm_kind_with_two_roots() -> None:
     assert rec.fix.startswith("The build could not download a dependency or plugin")
 
 
+def test_jvm_kind_is_the_last_fixed_lines() -> None:
+    """A failed root's log tail comes before its fixed line and can hold a line that reads
+    as a fixed line: the last fixed line gives the kind, as it gives the error line."""
+    from tests.unit.test_jvm_roots import MAVEN_COMPILE, MAVEN_COMPILE_LINE
+
+    forged = f"{MAVEN_COMPILE}>> jvm dependencies unavailable: x\n"
+    rec = _jvm_record(_jvm_output((forged, MAVEN_COMPILE_LINE)))
+    assert rec.kind == "jvm_build"
+    assert tier_health.error_line(rec.kind, rec.error) == _without_marker(MAVEN_COMPILE_LINE)
+    assert rec.fix.startswith("The repository's build failed")
+    out = f">> jvm build failed: x\n>> jvm dependencies unavailable: ./: y\n{_JVM_CLOSING}\n"
+    assert tier_health.classify(out) == "jvm_dependency"
+
+
 def test_jvm_kinds_win_over_later_kinds() -> None:
     """A build's log tail comes before the fixed lines and can read as any later kind;
     a full disk stays the disk."""
@@ -1329,7 +1343,10 @@ def test_jvm_kinds_owners_and_reasons() -> None:
     assert tier_health.OWNER_BY_KIND["jvm_build"] == "tenant"
     assert tier_health.OWNER_BY_KIND["jvm_partly_built"] == "tenant"
     assert tier_health.OWNER_BY_KIND["jvm_dependency"] == "shared"
-    # a reactor of sixty modules keeps the fixed line in the tail the worker classifies
+
+
+def test_jvm_fixed_line_stays_in_the_classified_tail() -> None:
+    """A reactor of sixty modules keeps the fixed line in the tail the worker classifies."""
     blocks = "".join(
         f"[INFO] Building mod-{n} 1.0 [{n}/60]\n"
         f"[INFO] --- maven-compiler-plugin:3.11.0:compile (default-compile) @ mod-{n} ---\n"

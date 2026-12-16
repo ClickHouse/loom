@@ -525,10 +525,10 @@ KILLED_WHY = "a JVM the build started was killed"
 SIBLING_WHY = "is built in this repository, not by this root's default build"
 # The whys a log line's own words give, in the order a log is judged: the first one any
 # line holds is the build's, with an artifact the repository builds right after
-# semanticdb-scalac. semanticdb-scalac before a download: no registry has a plugin
-# scalameta never published. Threads before the heap: the JVM words a thread it could
-# not start as an OutOfMemoryError. Every class with words of its own before a killed
-# JVM: Maven's javac wrapper also comes around javac's own words.
+# semanticdb-scalac (`_verdict`). semanticdb-scalac before a download: no registry has a
+# plugin scalameta never published. Threads before the heap: the JVM words a thread it
+# could not start as an OutOfMemoryError. Every class with words of its own before a
+# killed JVM: Maven's javac wrapper also comes around javac's own words.
 _WORDS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         SEMANTICDB_WHY,
@@ -702,23 +702,33 @@ def declared_artifacts(
     return out
 
 
+def _sibling(log: _Log, declared: Callable[[], Container[tuple[str, str]]]) -> str:
+    """The why of a log whose missing artifact a tracked pom declares, at most WHY_CHARS
+    characters; '' when there is none. Such an artifact is built in this repository, by a
+    build other than the root's default one, which no registry fixes. The repository's
+    poms are read only for an artifact Maven missed."""
+    if not log.missing:
+        return ""
+    have = declared()
+    built = next((f"{g}:{a}" for g, a in log.missing if (g, a) in have), "")
+    if not built:
+        return ""
+    why = f"{built} {SIBLING_WHY}"
+    return why if len(why) <= WHY_CHARS else _tail(why, WHY_CHARS - 1)
+
+
 def _verdict(log: _Log, declared: Callable[[], Container[tuple[str, str]]]) -> tuple[str, str, str]:
-    """(marker, why, the line that says why) of a failed root's log: the first class it
-    holds, else a download that failed (one of the build's own Gradle projects aside),
-    else the build. The repository's poms are read only for an artifact Maven missed:
-    one a tracked pom declares is built in this repository, by a build other than the
-    root's default one, which no registry fixes."""
-    for why, _ in _WORDS:
+    """(marker, why, the line that says why) of a failed root's log, by the first class it
+    holds: semanticdb-scalac with no release, an artifact this repository builds outside
+    the root's default build, then each other class `_WORDS` names, in its order; else a
+    download that failed (one of the build's own Gradle projects aside); else the build."""
+    if SEMANTICDB_WHY in log.first:
+        return BUILD_FAILED, SEMANTICDB_WHY, log.first[SEMANTICDB_WHY]
+    if sibling := _sibling(log, declared):
+        return BUILD_FAILED, sibling, _cause(log)
+    for why, _ in _WORDS:  # semanticdb-scalac's is not in `log.first` here
         if why in log.first:
             return BUILD_FAILED, why, log.first[why]
-        if why == SEMANTICDB_WHY and log.missing:
-            have = declared()
-            built = next((f"{g}:{a}" for g, a in log.missing if (g, a) in have), "")
-            if built:
-                sibling = f"{built} {SIBLING_WHY}"
-                if len(sibling) > WHY_CHARS:
-                    sibling = _tail(sibling, WHY_CHARS - 1)
-                return BUILD_FAILED, sibling, _cause(log)
     if log.dependency and not log.own_project:
         return UNAVAILABLE, "", _cause(log)
     return BUILD_FAILED, "", _cause(log)

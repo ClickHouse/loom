@@ -2,7 +2,8 @@
 the whole checkout (a module build reads its parent pom), sees only an
 allowlist of the harness's environment, reaches the network inside the sandbox
 through the job's relay, and reports the merged output of a build, its last MiB, a
-failed one's with nothing after it."""
+failed one's with nothing after it, and for a build past its time limit one line that
+names the limit."""
 
 from __future__ import annotations
 
@@ -25,7 +26,9 @@ sys.modules[_SPEC.name] = _jvm_build
 _SPEC.loader.exec_module(_jvm_build)
 
 
-def _run(tmp_path: Path, *command: str, extra_env: dict[str, str] | None = None):
+def _run(
+    tmp_path: Path, *command: str, extra_env: dict[str, str] | None = None, timeout: str = "30"
+):
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     (checkout / ".git").mkdir()
@@ -51,7 +54,7 @@ def _run(tmp_path: Path, *command: str, extra_env: dict[str, str] | None = None)
             "--m2",
             str(work / "m2"),
             "--timeout",
-            "30",
+            timeout,
             "--",
             *command,
         ],
@@ -108,6 +111,16 @@ def test_a_failed_build_reports_its_output_last(tmp_path: Path) -> None:
     assert done.returncode == 1
     lines = done.stderr.splitlines()
     assert lines[lines.index("line 0") :] == [*(f"line {n}" for n in range(3000)), "the cause"]
+
+
+def test_a_build_past_its_time_limit_ends_its_log_on_the_limit(tmp_path: Path) -> None:
+    """run_job kills a build past its timeout and keeps none of its output: the helper's
+    one line naming the limit is the log's last, which the harness reads as the cause."""
+    done = _run(tmp_path, sys.executable, "-c", "import time; time.sleep(30)", timeout="0.5")
+    assert done.returncode == 1
+    assert done.stderr.splitlines()[-1] == (
+        "jvm_build.py: the build ran past JVM_BUILD_TIMEOUT (0.5 s) and was stopped"
+    )
 
 
 def test_a_passed_build_prints_its_output(tmp_path: Path) -> None:
