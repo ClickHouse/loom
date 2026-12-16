@@ -340,7 +340,10 @@ namespace, one answered as for an id no namespace holds (a row outside the calle
 scope, past its retention or gone), one answered from a stored result, and the row of a call
 that ended with no answer (`REQUEST_INTERRUPTED`) are recorded where the gate admitted them:
 under `-` for an op whose input has no `namespace` field or that skips the gate's namespace
-check. An `org` or a `namespace` in the
+check. Until a handler's check has placed it, the row of a call addressed by a row's id, or
+to an op that names a namespace the gate does not check, keeps of the call's arguments only
+its measurements, counts, flags and modes: it holds no `memory_key`, and of an error its
+code and class ([after the handler](../../architecture/system-overview.md#http)). An `org` or a `namespace` in the
 body of an op whose input has no such field names nothing on the row. A call that names no
 org and is refused before the gate is recorded under the token's org, or with no token under
 the install's own org on a single-user server, so `cost.summary`, the connected-agents view

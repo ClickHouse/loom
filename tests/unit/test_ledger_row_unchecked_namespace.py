@@ -69,14 +69,14 @@ _CODE_OPS_NAMING_NONE = (
     "code.session_timeline",
 )
 # The two of them that take a text-class argument, each with a call that sends it, and
-# the one MCP serves, which takes none.
+# the one MCP serves, which declares none: its call sends one the op does not declare.
 _CODE_CALLS: dict[str, tuple[dict[str, Any], str]] = {
     "code.repo_group.set": (
         {"repo_group": "g", "members": ["m", "m2"], "description": _TEXT},
         "description",
     ),
     "code.repo.remote_branches": ({"org": "o", "repo": "r", "query": _TEXT}, "query"),
-    "code.repo_group.list": ({}, ""),
+    "code.repo_group.list": ({"description": _TEXT}, "description"),
 }
 
 
