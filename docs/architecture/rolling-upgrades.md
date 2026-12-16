@@ -7410,6 +7410,7 @@ full stop covers it.
      anyway. Under the ClickHouse authority there is no such table. A rollback is the full
      stop's restore; N-1 ignores the new columns and indexes.
      `tests/integration/test_jobs_kinds_pg.py` checks the statements and the plans; the
+     mixed-version gate does not check this rule.
 
 385. **The platform-admin listings and diagnostics keep to what the caller may read** (no
      migration): N's `/v1/admin/bots.list` lists the bots of the orgs that admit the
