@@ -652,18 +652,19 @@ async def _left_behind(
         f"WHERE {scope} AND active AND NOT pending_delete",
         params=p,
     )
+    heads = pg.enabled()
     # Under the Postgres authority these kinds are counted in Postgres.
-    moved = _PG_LEFT_BEHIND if pg.enabled() else {}
+    moved = _PG_LEFT_BEHIND if heads else {}
     legs = " UNION ALL ".join(
         f"SELECT '{kind}' AS kind, org, namespace, count() AS n FROM {table} "
         f"WHERE {scope} AND {live.replace(_SCOPE, scope)} GROUP BY org, namespace"
-        for kind, table, live in _left_behind_legs(scope, heads=pg.enabled())
+        for kind, table, live in _left_behind_legs(scope, heads=heads)
         if kind not in moved
     )
+    # Only the Postgres authority's join takes settings; ClickHouse-only sends none.
+    joined = {"settings": turn_liveness.GONE_JOIN_SETTINGS} if heads else {}
     rows = await ch.query_all(
-        f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace",
-        params=p,
-        settings=turn_liveness.GONE_JOIN_SETTINGS if pg.enabled() else None,
+        f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace", params=p, **joined
     )
     for kind, table in moved.items():
         counted = await _pg_counts(table, orgs, None if only is None else keys)

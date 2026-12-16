@@ -1088,8 +1088,10 @@ def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> i
         lease.release()
 
 
-def _views_under_lease(ch: Client, report: LedgerReport) -> int:
-    """A run with nothing pending whose view lacks its variant takes the lease for it."""
+def _views_under_lease(ch: Client, files: list[Path]) -> int:
+    """A run with nothing pending whose view lacks its variant takes the lease for it. The
+    ledger is read again under the lease: a newer build may have applied a file while
+    this process waited, and its view then stays."""
     lease = _acquire_lease(ch)
     try:
         if lease.outcome == "timeout":
@@ -1099,7 +1101,7 @@ def _views_under_lease(ch: Client, report: LedgerReport) -> int:
                 file=sys.stderr,
             )
             return 1
-        return _finish_views(ch, report)
+        return _finish_views(ch, ledger_report(applied_migrations(ch), files))
     finally:
         lease.release()
 
@@ -1234,7 +1236,7 @@ def main(
         _drop_link_queue_view(ch, dry=args.dry_run)
         print(f"  ✓ no pending migrations ({len(applied)} already applied)")
         if not args.dry_run and _stale_views(ch, report):
-            return _views_under_lease(ch, report)
+            return _views_under_lease(ch, files)
         return 0 if (report.clean or not args.strict or not args.dry_run) else 1
 
     print(f"  {len(to_apply)} migration(s) to apply" + ("  [dry-run]" if args.dry_run else ""))
