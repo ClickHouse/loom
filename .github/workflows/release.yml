@@ -224,6 +224,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
+          enable-cache: false
       - name: Install Loom from uv.lock (no extras)
         env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
