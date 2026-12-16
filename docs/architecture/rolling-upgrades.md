@@ -6936,6 +6936,22 @@ full stop covers it.
      `tests/integration/test_knowledge_uploads_pg.py` check the paths; the
      mixed-version gate does not check this rule.
 
+357. **The ledger row and the rate buckets of a call whose namespace the gate does not
+     check follow N's rules on N only** (no migration, no stored form, no statement):
+     N files the ledger row of a call to an op that skips the gate's namespace check and
+     names a namespace in one of its input fields, or to a code op that skips that check,
+     under no namespace until a handler's check has admitted the caller on one, and draws
+     no namespace or actor bucket for the call: the early charge bounds it, with the
+     target org's bucket where that charge could not draw one. Until a check has placed
+     it, that row, and the row of an op addressed by a row's id, keeps of the call's
+     arguments the measurements, counts, flags, modes and fixed words alone
+     (`event_args.UNPLACED_ROW_KEYS`), with an empty `memory_key` column and, for a call
+     that failed after the gate admitted it, the error's code and class without its
+     message. Each build files its own rows and draws its own buckets, so a namespace's
+     view of the ledger holds the rows of both builds for the window. A rollback leaves
+     the rows where they are. `tests/unit/test_ledger_row_unchecked_namespace.py` checks
+     N's rows and buckets. The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
