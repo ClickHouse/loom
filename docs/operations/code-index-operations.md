@@ -2012,22 +2012,25 @@ the stamp forward leaves it as it is until no write that read the row can still 
 version, and a later pass moves it. The Python and C++ workers, and `code_scip_apply` for
 an uploaded batch, stamp the watermark two seconds before their last read of the files to
 mark (below), so on those tiers a file the fast tier writes while a build runs can read
-current against that build when its row was indexed at a commit the build contains.
+current against that build when its row was indexed at a commit the build contains. A JVM
+batch is stamped when the fast tier reached the commit it built (its delta's
+`indexed_at`), and its `.java` and `.scala` rows read current when written before that
+second or indexed at that commit: it reads and marks no row, and takes no fence.
 
 A row's age alone does not say which commit's bytes it holds. A delayed batch of an older
 commit can publish after the fast tier indexed a later one, and a native build on a mirror
 that lags another host's reads a branch head the fast tier has passed. So each build ties
 the rows to the commit it built. An apply checks the fast-tier row of each file it
 applied, if the row is no newer than the tier's watermark, and each watermark move, an
-uploaded batch's or a native worker's of any tier, checks the rows newer than the
-watermark it replaces and no newer than the stamp it writes, which the move reads current;
-a row newer than that stamp reads stale by its age, and the next move checks it. An apply
-reads the stamp once, after it applied the files. An uploaded batch also reads it before
-it applies, and its move checks the rows newer than the earlier of that stamp and the
-watermark's then, so a pass that moves the stamp forward between the two (above) leaves no
-row unchecked. A row indexed at a commit the build's commit does not contain (a later one,
-another line's, or one this host's mirror does not hold), with a blob other than the
-file's at the build's commit, is marked stale (`scip_stale:<tier>:<path>`, value
+uploaded batch's or a native worker's of any tier but the JVM's, checks the rows newer
+than the watermark it replaces and no newer than the stamp it writes, which the move reads
+current; a row newer than that stamp reads stale by its age, and the next move checks it.
+An apply reads the stamp once, after it applied the files. An uploaded batch also reads it
+before it applies, and its move checks the rows newer than the earlier of that stamp and
+the watermark's then, so a pass that moves the stamp forward between the two (above)
+leaves no row unchecked. A row indexed at a commit the build's commit does not contain (a
+later one, another line's, or one this host's mirror does not hold), with a blob other
+than the file's at the build's commit, is marked stale (`scip_stale:<tier>:<path>`, value
 `revision:` and that commit). The mark ends when an apply of the file finds its row
 covered, or when a later move finds the file's row holding the bytes of the mark's commit
 again (the change was reverted). A row indexed at the build's commit or an ancestor reads
@@ -2054,12 +2057,12 @@ The fast tier builds a file's row long before it inserts it: a round's rows are 
 when the round ends. So it stamps every live file row as it inserts it, inside the
 namespace's file-rows fence, however long before that it built the row. Each watermark
 move chooses its stamp, then takes the same fence and gives it up at once, so every row
-stamped before then has landed or can no longer land, before it reads the rows to check:
-a row the move does not read is stamped after the watermark, while the hosts' clocks agree
+stamped before then has landed or can no longer land, before it reads the rows to check: a
+row the move does not read is stamped after the watermark, while the hosts' clocks agree
 within a second, and reads stale by its age. A native TypeScript or Go pass chooses its
 stamp and takes the fence before it reads its target; the C++ and Python passes, and a
-batch other than a Go one, choose theirs and take it when they move. A Go batch holds the
-fence longer (below).
+batch other than a Go or JVM one, choose theirs and take it when they move. A Go batch
+holds the fence longer (below), and a JVM batch takes none.
 
 On an entry that both the native Go worker and Go uploads feed, a batch moves
 `scip_commit_go` for the modules it holds, and a file of another module that the fast tier
@@ -2072,17 +2075,17 @@ as one whose private dependency only the uploading producer can fetch, has every
 compiler rows marked stale until its next batch applies. A native pass and a batch of its
 tier never write the entry's compiler rows at once in the process that runs the workers:
 from its first apply, or from before its first read of the marks when it applies nothing,
-to the end of its run the pass holds them, so a batch waits for a later `code_scip_apply` pass, and
-while a batch applies and moves the watermark the pass's first apply waits for it. A pass
-that takes them after a batch moved the watermark gives its run up and moves nothing. A
-batch applies while the pass builds, before its first apply; a
-Go pass of more than one run (a retry from an older base and the window) holds them
-through its later runs' builds. A batch that publishes while a native pass builds keeps
-the watermark, so the next native pass runs every module again, and uploads that land more
-often than a full build takes keep the native tier building in full. Feed one entry's Go
-tier from one source to avoid all three: when a producer uploads it, name the entry's
-tiers in `scip_producer` and `scip_extra_producers` without `go`, since an entry that
-names none runs the Go tier for its `go.mod`.
+to the end of its run the pass holds them, so a batch waits for a later `code_scip_apply`
+pass, and while a batch applies and moves the watermark the pass's first apply waits for
+it. A pass that takes them after a batch moved the watermark gives its run up and moves
+nothing. A batch applies while the pass builds, before its first apply; a Go pass of more
+than one run (a retry from an older base and the window) holds them through its later
+runs' builds. A batch that publishes while a native pass builds keeps the watermark, so
+the next native pass runs every module again, and uploads that land more often than a full
+build takes keep the native tier building in full. Feed one entry's Go tier from one
+source to avoid all three: when a producer uploads it, name the entry's tiers in
+`scip_producer` and `scip_extra_producers` without `go`, since an entry that names none
+runs the Go tier for its `go.mod`.
 
 A Go producer that uploads (`run_go_monorepo_delta.sh` in upload mode, under `entry-lock
 --tier go`) sends a batch per module it builds, and each batch moves `scip_commit_go`.

@@ -283,13 +283,13 @@ async def apply_delta(
     *,
     tier: str,
 ) -> ScipApplyStats:
-    """Apply `delta` a round of files at a time, each round read off the event loop;
-    its deleted paths go last. `tier` is the compiler tier the delta comes from: its
-    skipped files are marked stale under it, and so is each file it applies whose row
-    nothing here ties to the delta's commit (`_mark_stale`, `uncovered_of`), but for a
-    tier dated by indexed_at (`INDEXED_AT_TIERS`). A native
-    pass's first apply claims the tier's rows of the entry first, and applies nothing when
-    a batch moved the tier's watermark while the pass built (`claim_tier_rows`)."""
+    """Apply `delta` a round of files at a time, each round read off the event loop; its
+    deleted paths go last. `tier` is the compiler tier the delta comes from: its skipped
+    files are marked stale under it, and so is each file it applies whose row nothing here
+    ties to the delta's commit (`_mark_stale`, `uncovered_of`), but for a tier dated by
+    indexed_at (`INDEXED_AT_TIERS`). A native pass's first apply claims the tier's rows of
+    the entry first, and applies nothing when a batch moved the tier's watermark while the
+    pass built (`claim_tier_rows`)."""
     await claim_tier_rows(repo, org, ns)
     stats = ScipApplyStats()
     skipped_paths = set(delta.skipped_files)

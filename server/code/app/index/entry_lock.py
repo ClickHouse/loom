@@ -269,8 +269,8 @@ class BuildSuperseded(Exception):
 class _RowsClaim:
     """A pass's claim on its tier's compiler rows of one entry, taken at its first apply,
     or its first read of the marks when it applies nothing (`claim_tier_rows`), and the
-    version of the watermark's row the pass built from
-    (`built_from`), None until it read it."""
+    version of the watermark's row the pass built from (`built_from`), None until it read
+    it."""
 
     def __init__(self, key: tuple[str, str, str]) -> None:
         self.key = key
@@ -290,11 +290,11 @@ def tier_rows(watermark: str, org: str, namespace: str) -> Iterator[None]:
     """Run a native pass of the tier whose watermark is `watermark` on the entry
     (`run_tier`): its first apply, or its first read of the marks when it applies nothing,
     claims the tier's compiler rows of the entry in this process, waiting while an
-    uploaded batch of the tier holds them (`claim_tier_rows`),
-    and the claim holds until the block ends, after the pass's move. So no batch applies or
-    moves between the pass's apply and its move, and the pass applies nothing between a
-    batch's apply and its move (`batch_held`). While the pass builds, before its claim, it
-    holds nothing and batches apply."""
+    uploaded batch of the tier holds them (`claim_tier_rows`), and the claim holds until
+    the block ends, after the pass's move. So no batch applies or moves between the pass's
+    apply and its move, and the pass applies nothing between a batch's apply and its move
+    (`batch_held`). While the pass builds, before its claim, it holds nothing and batches
+    apply."""
     claim = _RowsClaim((watermark, org, namespace))
     token = _claim.set(claim)
     try:
