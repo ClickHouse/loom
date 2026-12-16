@@ -22,7 +22,6 @@ from fastapi import HTTPException
 
 from server.core import leases
 from server.core.ch import get_client
-from server.core.ch_writes import mirrored_insert_settings
 from server.core.datetimes import ago, naive_utc_now
 from server.core.errors import BackendUnavailableError, OverloadedError, caller_text
 from server.core.naming import named
@@ -54,7 +53,11 @@ from server.settings.budgets import llm_max_tokens
 log = logging.getLogger(__name__)
 
 _MAX_SOURCE_SESSIONS = 20
-SAVE_CLAIM_TTL_S, SAVE_CLAIM_WAIT_S = 30, 10
+# The claim's block ends at this TTL less send_bound_s (about 24.5 s).
+# not a setting: a smaller value fails every save
+SAVE_CLAIM_TTL_S = 30
+# not a setting: the 10 s wait the OVERLOADED answer and its docs name
+SAVE_CLAIM_WAIT_S = 10
 
 
 def resolve_key(inp: Any) -> str:
@@ -368,6 +371,16 @@ def _version(row: dict[str, Any] | None) -> int:
     return int(row["version"]) if row else 0
 
 
+def _already_saved(inp: SessionBriefSaveInput, live: dict[str, Any]) -> bool:
+    """A resend of the events `live`, the brief's newest revision, already holds."""
+    return bool(
+        inp.event_cursor
+        and inp.sections is None
+        and live.get("event_cursor") == inp.event_cursor
+        and live.get("session_id") == inp.session_id
+    )
+
+
 def _unchanged(key: str, live: dict[str, Any] | None, reason: str) -> SessionBriefSaveOutput:
     return SessionBriefSaveOutput(
         brief_key=key,
@@ -386,31 +399,30 @@ def _next_row(
     base: dict[str, Any] | None,
     head: dict[str, Any] | None,
     rev: _Revision,
-    prev: sb.BriefSections | None,
 ) -> tuple[SessionBriefSaveOutput, dict[str, Any] | None]:
     """The answer and the row to insert (None: nothing to write) for `rev`, built on
     the `base` row read before the model calls, against the `head` read under the claim.
-    A head that moved since is rebased onto; one deleted meanwhile refuses, so deleted
-    content is never revived."""
+    A head that moved since is rebased onto. A live base whose brief the head read shows
+    deleted, or deleted and created again, refuses, so its content is not revived."""
     from server.memory.app.provenance import writer_actor
 
     live = head if head and head.get("tombstoned_at") is None else None
+    live_base = base if base and base.get("tombstoned_at") is None else None
     head_rev = int(head.get("revision") or 0) if head else 0
     if inp.if_revision is not None and inp.if_revision != (head_rev if live else 0):
         raise _conflict(head_rev if live else 0, inp.if_revision)
-    if prev is not None and live is None:
-        raise _conflict(0, int(base["revision"]) if base else 0)
+    # A save stamps a new `created_at` only on a brief with no live head: another value
+    # is a brief created again after the base's was deleted.
+    if live_base and (not live or live["created_at"] != live_base["created_at"]):
+        raise _conflict(head_rev if live else 0, int(live_base["revision"]))
     sections = rev.sections
     if live and _version(head) != _version(base):
-        if (
-            inp.event_cursor
-            and inp.sections is None
-            and live.get("event_cursor") == inp.event_cursor
-            and live.get("session_id") == inp.session_id
-        ):
+        if _already_saved(inp, live):
             return _unchanged(key, live, "already-saved"), None
         sections = sb.rebase_sections(
-            sb_render.sections_from_json(live["sections"]), prev, rev.sections
+            sb_render.sections_from_json(live["sections"]),
+            sb_render.sections_from_json(live_base["sections"]) if live_base else None,
+            rev.sections,
         )
 
     events_in = len(inp.events)
@@ -518,13 +530,7 @@ async def handle_session_brief_save(inp: SessionBriefSaveInput) -> SessionBriefS
         return _unchanged(key, live, "nothing-to-save")
     if await _recording_off(inp):
         return _unchanged(key, live, "recording_off")
-    if (
-        live
-        and inp.event_cursor
-        and inp.sections is None
-        and live.get("event_cursor") == inp.event_cursor
-        and live.get("session_id") == inp.session_id
-    ):
+    if live and _already_saved(inp, live):
         return _unchanged(key, live, "already-saved")
 
     # The brief is written from the session's own events, so the model is given
@@ -534,7 +540,7 @@ async def handle_session_brief_save(inp: SessionBriefSaveInput) -> SessionBriefS
 
     policy = await extraction_policy.effective(inp.org, inp.namespace) if inp.events else ""
     if inp.sections is not None:
-        base = prev
+        start = prev
         if inp.events:
             # The agent's own sections are saved even when no window could be
             # revised under the policy, as when there is no model to call.
@@ -542,8 +548,8 @@ async def handle_session_brief_save(inp: SessionBriefSaveInput) -> SessionBriefS
                 revised = await _revise_from_events(inp, prev, policy)
             except BackendUnavailableError:
                 revised = None
-            base = revised.sections if revised is not None else prev
-        rev = _Revision(sections=sb.overlay_sections(base, inp.sections), author="model")
+            start = revised.sections if revised is not None else prev
+        rev = _Revision(sections=sb.overlay_sections(start, inp.sections), author="model")
     else:
         revised = await _revise_from_events(inp, prev, policy)
         if revised is None:
@@ -562,18 +568,21 @@ async def handle_session_brief_save(inp: SessionBriefSaveInput) -> SessionBriefS
                     "another save of this brief holds its claim; send it again", retry_after_s=2
                 )
             head = await repo.current(ch, inp.org, inp.namespace, stored_key, scope=WHOLE_NAMESPACE)
-            out, new_row = _next_row(inp, key, stored_key, base=row, head=head, rev=rev, prev=prev)
+            out, new_row = _next_row(inp, key, stored_key, base=row, head=head, rev=rev)
             if new_row is not None:
                 # Before the await: a timeout can cut the send after it left.
                 insert_sent = True
-                await repo.insert(ch, new_row, settings=mirrored_insert_settings())
+                await repo.insert_committed(ch, new_row)
     except Exception as e:  # a sent insert may be committed: never answer it as refused
         if not insert_sent:
             raise
+        # An unanswered insert keeps the claim until it can no longer land, at most its
+        # TTL: a resend after that reads the stored head.
         raise BackendUnavailableError(
-            "the brief save was sent and not confirmed; do not send it again",
+            "the brief save was sent and not confirmed, so it may be stored",
             operation="session.brief_save",
             outcome_unknown=True,
+            retry_after_s=SAVE_CLAIM_TTL_S,
         ) from e
     if new_row is not None:
         # Outside the claim, since it may take seconds; its items are this save's own.

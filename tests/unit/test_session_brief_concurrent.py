@@ -136,6 +136,20 @@ def test_a_save_rebases_onto_a_head_another_save_wrote_during_its_model_call(
     assert sent == [mirrored_insert_settings(), mirrored_insert_settings()]
 
 
+def test_a_state_section_the_other_save_changed_survives_a_save_that_left_it_alone(
+    mem: _MemCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _claim(monkeypatch)
+    _save(sections=sb.BriefSections(status="A", next_steps=["step A"]))
+    changed = sb.BriefSections(status="B", next_steps=["step B"])
+    _claim(monkeypatch, meanwhile=_another_save(session_id="s2", sections=changed))
+    # Ours carries the base's status and next steps, which it did not change.
+    _save(sections=_sections("ours"))
+    stored = _stored(mem)
+    assert (stored.status, stored.next_steps) == ("B", ["step B"])
+    assert [d.what for d in stored.decisions] == ["ours decision"]
+
+
 def test_if_revision_is_checked_against_the_head_under_the_claim(
     mem: _MemCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -176,6 +190,8 @@ def test_claim_expiry_after_the_insert_was_sent_answers_outcome_unknown(
         _save(sections=_sections("ours"))
     assert e.value.status_code == 503 and e.value.extra["outcome_unknown"] is True
     assert e.value.extra["operation"] == "session.brief_save"
+    # A resend once an unanswered insert can no longer land reads the stored head.
+    assert e.value.extra["retry_after_s"] == h.SAVE_CLAIM_TTL_S
     assert isinstance(e.value.__cause__, leases.ClaimExpired)
 
 
@@ -247,6 +263,27 @@ def test_a_head_deleted_during_the_model_call_answers_409(
     assert e.value.status_code == 409 and e.value.detail["revision"] == 0
     got = asyncio.run(h.handle_session_brief_get(SessionBriefGetInput(**IDENT, brief_key=KEY)))
     assert not got.found and got.deleted and len(mem.rows) == 2
+
+
+def test_a_head_deleted_and_created_again_during_the_model_call_answers_409(
+    mem: _MemCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _claim(monkeypatch)
+    _save(sections=_sections("base").model_copy(update={"goal": "deleted goal"}))
+
+    async def deleted_then_created() -> None:
+        await h.handle_session_brief_delete(SessionBriefDeleteInput(**IDENT, brief_key=KEY))
+        await h.handle_session_brief_save(_body(session_id="s2", sections=_sections("new")))
+
+    _claim(monkeypatch, meanwhile=deleted_then_created)
+    with pytest.raises(HTTPException) as e:
+        _save(sections=_sections("ours"))
+    assert e.value.status_code == 409 and e.value.detail["revision"] == 2
+    stored = _stored(mem)
+    assert [d.what for d in stored.decisions] == ["new decision"]
+    assert [d.tried for d in stored.dead_ends] == ["new dead end"]
+    assert [d.what for d in stored.done] == ["new done"]
+    assert stored.goal == "" and len(mem.rows) == 3
 
 
 def test_already_saved_is_checked_against_the_head(

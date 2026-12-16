@@ -153,7 +153,7 @@ unavailable ([hand off a revision](conversations-and-sessions.md#hand-off-a-revi
   long-running plan.
 - **Concurrent saves merge** ([session limits](conversations-and-sessions.md#limits)). A save whose model
   call ran while another save landed is merged onto that save: both keep their decisions, dead ends and done
-  items, and the later save's goal, status and next steps win where it filled them.
+  items, and the later save's goal, status and next steps replace the earlier one's where it changed them.
 - **Automatic saves follow recording.** With conversation recording off for the namespace, the plugins'
   compaction and session-end saves store nothing. A save the person asks for is stored.
 - **Keys under a bounded token.** Under a token bounded to one user or session, a brief key is that owner's

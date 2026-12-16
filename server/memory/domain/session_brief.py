@@ -840,29 +840,41 @@ def overlay_sections(prev: BriefSections | None, given: BriefSections) -> BriefS
 def rebase_sections(
     head: BriefSections, base: BriefSections | None, ours: BriefSections
 ) -> BriefSections:
-    """Our revision of `base`, replayed onto `head`, which another save wrote meanwhile:
-    history sections keep the head's items and add the ones ours added to base; files,
-    constraints and pointers union, ours first; state sections take ours when filled,
-    else the head's; the client summary takes ours only when it changed from base."""
+    """Our revision of `base`, replayed onto `head`, which another save wrote meanwhile.
+    Ours repeats every part of base the save left alone, and that stale copy must not
+    undo the head's change, so only what ours changed or added counts: history sections
+    keep the head's items and add ours'; the files, constraints and pointers ours added
+    go ahead of the head's; a state section and the client summary take ours where it
+    changed from base (emptied too), else the head's."""
     b = base or BriefSections()
 
     def history(attr: str, key: str) -> list[Any]:
         added = added_history(getattr(b, attr), getattr(ours, attr), key)
         return _append_history(getattr(head, attr), added, key, LIST_CAPS[attr])
 
+    def added(attr: str) -> list[str]:
+        seen = {_key(s) for s in getattr(b, attr)}
+        return [s for s in getattr(ours, attr) if _key(s) not in seen]
+
+    def state(attr: str) -> Any:
+        mine = getattr(ours, attr)
+        return mine if mine != getattr(b, attr) else getattr(head, attr)
+
+    # A file whose role ours rewrote counts as added, and replaces the head's entry.
+    files = [f for f in ours.files if f not in b.files]
     summary = ours if ours.client_summary != b.client_summary else head
     return BriefSections(
-        goal=ours.goal or head.goal,
-        status=ours.status or head.status,
-        verification=ours.verification or head.verification,
+        goal=state("goal"),
+        status=state("status"),
+        verification=state("verification"),
         decisions=history("decisions", "what"),
         dead_ends=history("dead_ends", "tried"),
         done=history("done", "what"),
-        open_questions=(ours.open_questions or head.open_questions)[: LIST_CAPS["open_questions"]],
-        next_steps=(ours.next_steps or head.next_steps)[: LIST_CAPS["next_steps"]],
-        files=_union_files(ours.files, head.files, LIST_CAPS["files"]),
-        constraints=_union_str(ours.constraints, head.constraints, LIST_CAPS["constraints"]),
-        pointers=_union_str(ours.pointers, head.pointers, LIST_CAPS["pointers"]),
+        open_questions=state("open_questions")[: LIST_CAPS["open_questions"]],
+        next_steps=state("next_steps")[: LIST_CAPS["next_steps"]],
+        files=_union_files(files, head.files, LIST_CAPS["files"]),
+        constraints=_union_str(added("constraints"), head.constraints, LIST_CAPS["constraints"]),
+        pointers=_union_str(added("pointers"), head.pointers, LIST_CAPS["pointers"]),
         client_summary=summary.client_summary,
         client_summary_at=summary.client_summary_at,
     )

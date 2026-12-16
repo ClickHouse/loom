@@ -1206,10 +1206,11 @@ class BackendUnavailableError(LoomServerError):
     code for their directory. `retry_after_s` is the wait: 1 s, unless the router named
     one, the mirror read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most
     60 s either way), a credit retraction's mutation check or a session-protection proof
-    that was not read asks for 5 s, or a memory deletion met a write fence left to
-    expire, when it is the seconds until that fence expires (1 to 60). A knowledge report
-    or a correction answers it when the directory that names the token's person could not
-    be read, or when its write fence stayed contended: resend the same call. A list at
+    that was not read asks for 5 s, a brief save whose insert was not confirmed asks for
+    30 s, or a memory deletion met a write fence left to expire, when it is the seconds
+    until that fence expires (1 to 60). A knowledge report or a correction answers it
+    when the directory that names the token's person could not be read, or when its
+    write fence stayed contended: resend the same call. A list at
     another time answers it when each of its three readings of a page met an erasure the
     reading before it lacked: resend once the erasures have landed. `cost.summary` answers
     it when the cost rollup refreshed between its two reads three times running: resend
@@ -1238,7 +1239,10 @@ class BackendUnavailableError(LoomServerError):
 
     `session.brief_save` answers it with `outcome_unknown: true` once its insert was
     sent and the claim it holds ran out or the insert was not confirmed: the revision may
-    be stored, so do not send the save again. Before the insert it answers without the
+    be stored. Sent again after `retry_after_s` (30 s, by when an unconfirmed insert can
+    no longer land), the save answers `already-saved` when the brief's newest revision
+    holds its session and `event_cursor`; otherwise it is merged again, and items the
+    model words differently are kept twice. Before the insert it answers without the
     field, and nothing was written.
 
     The router sends the code without raising this class; on an operator change it means

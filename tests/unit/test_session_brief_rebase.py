@@ -74,31 +74,55 @@ def test_files_constraints_and_pointers_union_with_ours_first() -> None:
     assert out.pointers == ["#99", "PR #12"]
 
 
-def test_state_sections_take_ours_when_filled_else_the_heads() -> None:
+def test_only_what_ours_added_goes_ahead_of_the_heads_files_constraints_and_pointers() -> None:
+    old = [f"rule {i}" for i in range(sb.LIST_CAPS["constraints"])]
+    base = _brief(constraints=old, pointers=["PR #1"], files=[sb.BriefFile(path="a.py", role="r")])
+    # Each save added one rule to a full list, whose cap dropped the oldest. Ours repeats
+    # the rest of base, and the head's rule must not fall off behind that copy.
     head = _brief(
-        goal="their goal",
-        status="their status",
-        verification="their check",
-        open_questions=["their question"],
-        next_steps=["their step"],
+        constraints=["h1", *old[:-1]],
+        pointers=["#2", "PR #1"],
+        files=[sb.BriefFile(path="b.py"), sb.BriefFile(path="a.py", role="r")],
     )
-    filled = _brief(
-        goal="our goal",
-        status="our status",
-        verification="our check",
-        open_questions=["our question"],
-        next_steps=["our step"],
+    ours = _brief(
+        constraints=["o1", *old[:-1]],
+        pointers=["PR #1", "#3"],
+        files=[sb.BriefFile(path="a.py", role="rewritten"), sb.BriefFile(path="c.py")],
     )
-    out = sb.rebase_sections(head, _brief(), filled)
-    assert (out.goal, out.status, out.verification) == ("our goal", "our status", "our check")
-    assert (out.open_questions, out.next_steps) == (["our question"], ["our step"])
-    empty = sb.rebase_sections(head, _brief(), _brief())
-    assert (empty.goal, empty.status, empty.verification) == (
-        "their goal",
-        "their status",
-        "their check",
-    )
-    assert (empty.open_questions, empty.next_steps) == (["their question"], ["their step"])
+    out = sb.rebase_sections(head, base, ours)
+    assert out.constraints == ["o1", "h1", *old[:-2]]
+    assert out.pointers == ["#3", "#2", "PR #1"]
+    # A file whose role ours rewrote replaces the head's entry for its path.
+    assert [(f.path, f.role) for f in out.files] == [
+        ("a.py", "rewritten"),
+        ("c.py", ""),
+        ("b.py", ""),
+    ]
+
+
+def test_a_state_section_takes_ours_where_it_changed_from_base_else_the_heads() -> None:
+    def state(tag: str) -> sb.BriefSections:
+        return _brief(
+            goal=f"{tag} goal",
+            status=f"{tag} status",
+            verification=f"{tag} check",
+            open_questions=[f"{tag} question"],
+            next_steps=[f"{tag} step"],
+        )
+
+    def fields(s: sb.BriefSections) -> tuple[object, ...]:
+        return (s.goal, s.status, s.verification, s.open_questions, s.next_steps)
+
+    base, head = state("A"), state("B")
+    # Ours repeats the base where the save left a section alone: the head's change stays.
+    assert fields(sb.rebase_sections(head, base, state("A"))) == fields(head)
+    assert fields(sb.rebase_sections(head, base, state("C"))) == fields(state("C"))
+    # A section ours emptied was changed too.
+    cleared = sb.rebase_sections(head, base, state("A").model_copy(update={"next_steps": []}))
+    assert (cleared.status, cleared.next_steps) == ("B status", [])
+    # With no base, a filled section is ours and an empty one the head's.
+    assert fields(sb.rebase_sections(head, None, state("C"))) == fields(state("C"))
+    assert fields(sb.rebase_sections(head, None, _brief())) == fields(head)
 
 
 def test_the_client_summary_takes_ours_only_when_it_changed_from_base() -> None:
