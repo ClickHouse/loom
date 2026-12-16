@@ -302,7 +302,8 @@ export function forgetBriefs(sid, now = Date.now(), { tmp } = {}) {
   }
 }
 
-const joined = (a, b) => [a, b].filter(Boolean).join(" ");
+// A line of several lines (the workstream list) takes the next on a line of its own.
+const joined = (a, b) => [a, b].filter(Boolean).join(a.includes("\n") ? "\n" : " ");
 
 /**
  * A prompt's answer `lines` ({person, agent, startedId?}) followed by what this

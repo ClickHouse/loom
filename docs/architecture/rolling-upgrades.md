@@ -7041,14 +7041,29 @@ full stop covers it.
      `code_status_ttl_s` an N listing served from it shows offers on.
      The mixed-version gate does not check this rule.
 
-365. **A Go module the tier moved past without building** (no migration): N's
+365. **The example of a refused MCP call shows `…` for a credential argument on N only**
+     (no migration, no stored form): in the `example` of a `VALIDATION_FAILED` tool
+     result, in the text and in `structuredContent.example`, N shows `…` in place of a
+     non-empty string, array or object under an argument whose name marks a credential,
+     as the caller wrote the name and as the example corrects it, unless the op declares
+     the argument with a fixed set of values; N-1 does not. N applies the length and
+     UTF-8 rules to the example as shown, so a call whose credential alone is longer than
+     an example or not valid UTF-8 gets one; N-1 gives it none. After an example that
+     hides a value the caller sent, N adds one line of text that says so, and N-1 has no
+     such line. A client reads the example the same way on both: it puts its own value
+     back where an example reads `…`, as it fills the `…` of a missing required
+     argument. No fleet gate, and a rollback leaves nothing behind.
+     `tests/unit/test_arg_feedback.py` checks N's answers. The mixed-version gate does
+     not check this rule.
+
+366. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
      `scip_commit_go`, and a later run from that base that builds the module ends the
      mark, also for a file whose change was reverted, which no apply names, unless the
      file's fast-tier row holds bytes the run's target lacks: the mark then becomes the
-     target's revision mark (rule 366), one an unbuilt mark may have replaced. N-1 reads
+     target's revision mark (rule 367), one an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
      reads the file as it reads every Go file. Neither base build writes such a mark, nor
@@ -7057,7 +7072,7 @@ full stop covers it.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 366)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 367)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -7112,7 +7127,7 @@ full stop covers it.
      `tests/unit/test_run_typescript_delta_umbrella.py` the TypeScript harness's
      deletions; the mixed-version gate does not check this rule.
 
-366. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+367. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -7127,7 +7142,7 @@ full stop covers it.
      indexed at another commit, where N-1 reads the rows by their age. An apply that
      finds the row covered ends the mark, and so does a later N move that finds the row
      holding the bytes of the mark's commit; a Go module that does not build replaces the
-     mark with its unbuilt one (rule 365). N's fast tier stamps every live file row, and
+     mark with its unbuilt one (rule 366). N's fast tier stamps every live file row, and
      inserts it, inside the namespace's file-rows fence
      (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no migration), and each N
      move but a JVM one, which reads no row, takes and gives up that fence after it

@@ -21,6 +21,8 @@
 //                workstream's brief goes to the notices file, which the next
 //                prompt that reaches the model gives the agent, unless the
 //                binding moves first.
+//   loom: work   lists the open workstreams, one line each.
+//   loom: help   in a session bound to a workstream, says whether it is closed.
 //
 // Imported by the prompt hooks only (hooks/loom-record.mjs,
 // hooks/loom-session-switch.mjs): lib/session-switches.mjs is in the code
@@ -47,7 +49,14 @@ import { briefBody, briefBranch, briefEnabled, resolveBriefKey, spokenAge } from
 import { briefHandOff, memoryHandOff, newWindowId, workTags } from "./session-handoff.mjs";
 import { boundWorkName, setSessionWork } from "./session-lineage.mjs";
 import { captureTags } from "./session-memory.mjs";
-import { REST_HELD, WORK_UNREACHABLE, actionFailedLine, osaDistance } from "./session-switches.mjs";
+import {
+  REST_HELD,
+  WORK_UNREACHABLE,
+  actionFailedLine,
+  confirmationText,
+  osaDistance,
+  workState,
+} from "./session-switches.mjs";
 
 /** The most a switch's action takes before the hook answers. */
 export const SWITCH_ACTION_MS = 12_000;
@@ -72,8 +81,13 @@ const CLOSE_NAMES = 3;
 const LIST_LIMIT = 50;
 // The branches a workstream's line names before ", …".
 const BRANCHES_SHOWN = 5;
-// The longest branch, repository or person a line takes from the server.
+// The longest branch, repository, person or goal a line takes from the server.
 const FIELD_MAX = 200;
+// The open workstreams `loom: work` lists; it asks for one more only to say more exist.
+const LIST_SHOWN = 10;
+// How long help waits to learn whether the workstream is closed: help is the
+// switch people type when Loom misbehaves.
+const HELP_GET_MS = 1_500;
 
 const DEPS = { memoryHandOff, briefHandOff, resolveToken, setSessionWork, post: postBoundedResult };
 
@@ -248,11 +262,21 @@ const closedLine = (name) =>
 const CLOSE_NONE_LINE = "Loom: this session has no workstream; nothing changed.";
 const refusedLine = (reason) => `Loom couldn't look up or change workstreams (${reason}). Nothing changed.`;
 const busyLine = (old) => `Loom: still saving ${busyPart(old)}; nothing changed. Send the switch again in a minute.`;
+const LIST_HEAD = "Loom: open workstreams, most recently saved first. Type loom: work <name> to continue one.";
+const LIST_MORE = "(more not shown)";
+const LIST_NONE_LINE = "Loom: no open workstreams. To start one, type: loom: work new <name>";
+const boundMark = (closed) => (closed ? " (this session, closed)" : " (this session)");
+const inPart = (repo) => (repo ? ` in ${repo}` : "");
+const countPart = (count) => (count > 1 ? ` (${count} branches)` : "");
 
-/** True for an older server's answer to an op it does not serve: FastAPI's
- *  404 with a string detail, unlike a coded 404. */
-function olderServer(res) {
-  return res?.status === 404 && typeof res.body?.detail === "string";
+/** True for an older server's answer to an op it does not serve (FastAPI's
+ *  404 with a string detail, unlike a coded 404), or to a request `field` it
+ *  does not read and names in `ignored_args`. */
+function olderServer(res, field = "") {
+  return (
+    (res?.status === 404 && typeof res.body?.detail === "string") ||
+    Boolean(field && Array.isArray(res?.body?.ignored_args) && res.body.ignored_args.includes(field))
+  );
 }
 
 /** The line for a failed request: the server's reason when it refused. */
@@ -295,6 +319,106 @@ const briefRepo = (g) => repoName((g.repos ?? []).at(-1) ?? "") || plain(g.proje
 
 /** How long ago the server time `at` is, in spokenAge's words. */
 const ageOf = (at, now) => spokenAge(now - msOf(at));
+
+/** The hook's scope: the payload's checkout's, else the process directory's. */
+const hookScope = (payload) => resolveScope(String(payload.cwd || process.cwd()));
+
+/** The identity every workstream request carries, with `extra`. */
+const idBody = (scope, sid, extra) => ({
+  org: scope.org,
+  namespace: scope.namespace,
+  agent: scope.agent,
+  session_id: sid,
+  ...extra,
+});
+
+/** A list line (WS-LIST-LINE) for the brief_list item `i`: its name, marked
+ *  when it is the bound workstream `old`; its last branch with the repository
+ *  when its name is not the session's (`slug`) and how many branches; who saved
+ *  it last unless the caller did; its age; its goal's first line. A part with
+ *  no value is left out with its separator, the repository with its branch.
+ *  The line shows only the repository's name, so a fork and its upstream
+ *  match: "in <name>" would read as the session's own repository. */
+function listLine(i, { old, slug, now }) {
+  const name = String(i.brief_key).slice(5);
+  const branch = plain(i.branch, FIELD_MAX);
+  const repo = repoName(i.repo);
+  const where =
+    branch && branch !== "HEAD"
+      ? branch + inPart(repo === repoName(slug) ? "" : repo) + countPart(Number(i.branches_count) || 0)
+      : "";
+  return [
+    name + (name === old ? boundMark(Boolean(i.closed_at)) : ""),
+    where,
+    i.mine ? "" : actorName(i.actor),
+    `${ageOf(i.updated_at, now)} ago`,
+    plain(String(i.goal ?? "").split("\n")[0], FIELD_MAX),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** A brief_get answer (with sections) as a brief_list item: its branch
+ *  count, goal and repository. It says nothing of who the caller is or which
+ *  repository the head was saved from (`repos` lists them first saved
+ *  first), so the repository is named only for a brief saved from one. */
+const listItem = (g) => ({
+  ...g,
+  repo: g.repos?.length === 1 ? g.repos[0] : "",
+  branches_count: g.branches?.length ?? 0,
+  goal: g.sections?.goal ?? "",
+});
+
+/**
+ * `loom: work` alone: the open workstreams the token reads, most recently
+ * saved first, at most LIST_SHOWN of them, then the bound workstream `old`
+ * when it is not among them (closed, or saved earlier), which one brief_get
+ * reads. `body` and `requestOpts` are workAction's.
+ * @returns {Promise<string>} the person's line, one line per workstream after the head
+ */
+async function workList(old, { scope, body, requestOpts, deps, now }) {
+  const res = await deps.post(
+    "session.brief_list",
+    body({ key_prefixes: ["work/"], state: "open", limit: LIST_SHOWN + 1 }),
+    requestOpts(),
+  );
+  // An older server reads neither filter, and would list every brief.
+  if (olderServer(res, "key_prefixes") || olderServer(res, "state")) return OLDER_LINE;
+  const listed = bodyOf(res);
+  if (!listed) return failedWork(res);
+  const items = listed.briefs ?? [];
+  const shown = items.slice(0, LIST_SHOWN);
+  const key = `work/${old}`;
+  const g =
+    old && !shown.some((i) => i.brief_key === key)
+      ? bodyOf(await deps.post("session.brief_get", body({ brief_key: key, include_sections: true }), requestOpts()))
+      : null;
+  const lineOpts = { old, slug: scope.repo?.slug, now };
+  const lines = [...shown, ...(g?.found ? [listItem(g)] : [])].map((i) => listLine(i, lineOpts));
+  if (!lines.length) return LIST_NONE_LINE;
+  return [LIST_HEAD, ...lines, ...(items.length > LIST_SHOWN ? [LIST_MORE] : [])].join("\n");
+}
+
+/**
+ * `loom: help` in an on-record session bound to a workstream: T-HELP whose
+ * state names the workstream, and "(closed)" when one brief_get within
+ * HELP_GET_MS says so. A get that fails or comes late, no token or the memory
+ * plane off leave "(closed)" out; a binding of another org or namespace than
+ * the hook's is not named, since it does not apply here.
+ * @returns {Promise<string>}
+ */
+async function helpLine(payload, { view, env, deps }) {
+  const scope = hookScope(payload);
+  const name = boundWorkName(view, scope);
+  const state = workState("on the record", name);
+  if (!name || !planeEnabled("memory", env) || !deps.resolveToken()) return confirmationText("T-HELP", { state });
+  const got = await deps.post(
+    "session.brief_get",
+    idBody(scope, String(payload.session_id ?? ""), { brief_key: `work/${name}` }),
+    { timeoutMs: Math.min(HELP_GET_MS, requestTimeoutMs()) },
+  );
+  return confirmationText("T-HELP", { state: bodyOf(got)?.closed_at ? `${state} (closed)` : state });
+}
 
 /** Up to `n` of `names` near `name`: within OSA distance 2 of it, or sharing
  *  its first 4 characters; nearest first. */
@@ -378,9 +502,10 @@ export function briefNotice(g, { id, key, at }) {
 }
 
 /**
- * A work switch (`action.sw`): `loom: work new <name>`, `loom: work <name>`
- * or `loom: work close`. A request that fails, a busy brief lease or a
- * binding that cannot be recorded changes nothing on this machine.
+ * A work switch (`action.sw`): `loom: work`, `loom: work new <name>`,
+ * `loom: work <name>` or `loom: work close`. A request that fails, a busy
+ * brief lease or a binding that cannot be recorded changes nothing on this
+ * machine.
  * @returns {Promise<ActionAnswer>}
  */
 async function workAction(action, payload, { view, env, now, deadline, deps }) {
@@ -397,14 +522,9 @@ async function workAction(action, payload, { view, env, now, deadline, deps }) {
       : "";
   if (unable) return answer(sw.op === "new" ? newFailedLine(sw.name, unable) : refusedLine(unable));
   // Each request names its op where it is sent, so the census of sends reads it.
-  const body = (extra) => ({
-    org: scope.org,
-    namespace: scope.namespace,
-    agent: scope.agent,
-    session_id: sid,
-    ...extra,
-  });
+  const body = (extra) => idBody(scope, sid, extra);
   const requestOpts = () => ({ timeoutMs: Math.max(1, Math.min(requestTimeoutMs(), deadline - Date.now())) });
+  if (sw.op === "list") return answer(await workList(old, { scope, body, requestOpts, deps, now }));
   // Once the binding moves, a brief still owed is of a workstream the session
   // left: a blocked switch prompt delivers none, so a later prompt would.
   const bind = (name) => {
@@ -536,11 +656,12 @@ export async function runSwitchAction(
   const { sw } = action;
   const opts = { view: switched.view, env, now, deadline: Date.now() + budgetMs, deps: { ...DEPS, ...deps } };
   try {
+    if (action.kind === "help") return answer(await helpLine(payload, opts));
     if (action.kind === "work") return await workAction(action, payload, opts);
     if (sw.mode !== "verbatim") return await saveWindow(payload, opts);
     const a = await saveVerbatim(payload, sw, opts);
     return { ...a, person: a.person + (sw.rest ? REST_HELD : "") };
   } catch {
-    return answer(actionFailedLine(sw));
+    return answer(actionFailedLine(action, { view: switched.view, scopeOf: () => hookScope(payload) }));
   }
 }
