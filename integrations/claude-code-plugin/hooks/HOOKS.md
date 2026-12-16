@@ -166,7 +166,11 @@ applies the switch before anything else reads the session and blocks a
 prompt that is only a switch, or whose `off-record` could be kept nowhere,
 with the person's answer; under Codex and the generic wiring
 `loom-session-switch` does, first at each prompt, and tells the agent to
-reply with the answer (`lib/session-switches.mjs`).
+reply with the answer (`lib/session-switches.mjs`). Cline's prompt hook
+applies it before `loom-run` and gives the agent that answer with the next
+tool call, which it cancels with the person's line for a prompt that must
+not run, but not when the temp directory that would keep that cancel cannot
+be written ([Cline hooks](../../cline/README.md#off-the-record)).
 
 - **State.** One record per session under `~/.loom/state/sessions/`
   (`lib/session-lineage.mjs`, `lib/durable-state.mjs`): the off spans
@@ -605,10 +609,10 @@ in.
   conversation tools, the recording line, which states the owner's Record
   conversations switch (off: `# Loom: full transcripts are not recorded for
 <namespace>; turns kept for memories are still searched.`, then not to call
-  the conversation tools itself); where the client applies switches (not
-  Cline), the switches line, which tells the agent to give a person who asks
-  it not to save or recall something `loom: off-record` or `loom: no-recall`
-  to type; and a once-a-day notice when
+  the conversation tools itself); where the client's wiring applies switches
+  (every wiring with a prompt hook), the switches line, which tells the agent
+  to give a person who asks it not to save or recall something
+  `loom: off-record` or `loom: no-recall` to type; and a once-a-day notice when
   ~/.claude.json also mounts the same server. Outside an indexed checkout the
   code line says why no index is read, as the server answered it: no
   checkout, no remote, no answer in time, a repository this Loom does not
@@ -628,9 +632,9 @@ in.
   part has anything to show: in code mode with `LOOM_CODE_MAP=false` or in
   the plugin's own session in an indexed checkout whose connection carries
   the checkout (the next entry), when no repository group holds the
-  repository and no primer bundle is asked for, and under Cline in memory
-  mode with no other part. The repository lookup is one `code.repos`
-  and one `code.index_status` for the session: the MCP headers helper
+  repository and no primer bundle is asked for, and in memory mode under a
+  client with no prompt hook and no other part. The repository lookup is one
+  `code.repos` and one `code.index_status` for the session: the MCP headers helper
   starts beside this hook, and whichever of the two asks second waits for
   the first's answer in the shared cache, or takes it when it is a few
   seconds old, instead of asking again (`lookupIndexedRepo` in
@@ -1291,7 +1295,9 @@ in.
   (private keys, AWS/GitHub/Slack tokens, JWTs, bearer headers,
   `password=`-style assignments: best effort, not a guarantee); Loom's own tools
   and the harness's meta tools are skipped (`LOOM_OBSERVE_SKIP_TOOLS` overrides
-  the list), and a read of the same file repeated within `LOOM_OBSERVE_DEDUPE_S`
+  the list), and so is a shell call that runs `bin/loom-runs.mjs`, whose output
+  is the person's runs and questions read back from Loom (`observesCall` in
+  lib/after-tool.mjs). A read of the same file repeated within `LOOM_OBSERVE_DEDUPE_S`
   (60) seconds is posted once. After a `loom_code_*` result it stashes the trace
   id and paths, and a later Read of a returned path or a grep reports
   `code.outcome`. After a Loom memory read it stashes the keys served, for the
@@ -1300,7 +1306,8 @@ in.
   detached process only where the script records something of it
   (`recordsToolCall` in lib/after-tool.mjs, which the script's own checks read
   too). With the memory plane that is every call but one of a tool the skip list
-  names that is no Loom memory read. With the code plane it is a loom_code_*
+  names that is no Loom memory read, and a shell call that runs the listing
+  script. With the code plane it is a loom_code_*
   result and, while the session's stash file exists, a Read of a file, the Grep
   tool and a shell command that runs `rg` or `grep`; in code mode nothing else
   is handed off, so a session that asked the index nothing starts no detached
@@ -1896,19 +1903,25 @@ they had already run; none had the flag on its first <program> run.` The
 
 - **loom-session-switch.** Codex and the generic wiring: applies a prompt's
   `loom:` switch to the session record. Codex cannot block a prompt, so the
-  answer goes to the agent as context: the agent's line, then "Reply with
-  this line, word for word, and nothing else" (a prompt that is only a
-  switch), "Do not carry out the user's prompt" before that (an
-  `off-record` that could be kept nowhere) or "Start your reply with this
-  line" (one with more text), then the person's line. While a session is
-  off, every other prompt tells the agent not to call the Loom tools: Codex
-  runs the tool hold only once it is trusted, and the generic wiring has
-  none.
-- **loom-tool-hold.** Claude Code and Codex: denies a Loom MCP tool call
-  while the session is off the record, or no session record can be read,
-  with "Off the record: not sent to Loom. …". Under Codex the status check
-  warns when a Loom tool ran (a PostToolUse hook marks it) and the hold has
-  not run since.
+  answer goes to the agent as context (`promptSwitchAnswer` in
+  `lib/run-hook.mjs`, which Cline's prompt hook calls too): the agent's
+  line, then "Reply with this line, word for word, and nothing else" (a
+  prompt that is only a switch), "Do not carry out the user's prompt"
+  before that (an `off-record` that could be kept nowhere) or "Start your
+  reply with this line" (one with more text; under Cline, whose agent reads
+  it at its next tool call, "Tell the user this line"), then the person's
+  line.
+  While a session is off, every other prompt tells the agent not to call
+  the Loom tools: Codex runs the tool hold only once it is trusted, and
+  the generic wiring has none.
+- **loom-tool-hold.** Claude Code, Codex and Cline: denies a Loom MCP tool
+  call while the session is off the record, or no session record can be
+  read, with "Off the record: not sent to Loom. …". Under Codex the status
+  check warns when a Loom tool ran (a PostToolUse hook marks it) and the
+  hold has not run since. Cline's PreToolUse hook runs it for a Loom MCP
+  tool while the task is off and cancels a denied call, which ends the
+  agent's turn; Cline shows the hold's line, after the switch's answer
+  when no earlier tool call carried it, to the person alone.
 - **loom-run.** The run ledger. The first prompt opens a run (goal = the
   prompt, run_id = cc-<session_id>, cx- for Codex; when run.begin answers
   another id, it is kept in the session's run state and every hook uses it;

@@ -161,19 +161,19 @@ def test_keys_by_run_groups_current_and_departed() -> None:
     assert newest == [("r2", "k2"), ("r1", "k1")]
 
 
-def test_departed_keys_read_the_field_rows_then_their_states() -> None:
+def test_run_keys_read_the_field_rows_then_their_states_once() -> None:
+    """The current and the departed keys come from one read of the field rows and one of
+    their states."""
     ch = RecordingCH().on(FIELD_ROWS, FIELDS).on(STATES, STATE_ROWS)
-    found = asyncio.run(
-        records.departed_decision_keys_for_runs("o", "n", ["r1", "r2"], per_run=5, ch=ch)
+    current, departed = asyncio.run(
+        records.run_decision_keys("o", "n", ["r1", "r2"], per_run=5, ch=ch)
     )
-    assert found == [("r1", "k2")]
+    assert current == [("r2", "k2"), ("r1", "k1"), ("r1", "k3")] and departed == [("r1", "k2")]
     (states,) = ch.statements(STATES)
     assert states.params["ids"] == ["a", "a2", "b", "c", "d"]
+    assert len(ch.statements(FIELD_ROWS)) == 1
     empty = RecordingCH()
-    assert (
-        asyncio.run(records.departed_decision_keys_for_runs("o", "n", [], per_run=5, ch=empty))
-        == []
-    )
+    assert asyncio.run(records.run_decision_keys("o", "n", [], per_run=5, ch=empty)) == ([], [])
     assert empty.calls == []
 
 

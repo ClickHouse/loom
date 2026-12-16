@@ -4403,6 +4403,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::DecisionReviewOutput>, crate::CallFailure> {
         self.call("decision.review", &request, options).await
     }
+    /// Call `decision.pr_block`.
+    pub async fn decision_pr_block(
+        &self,
+        request: crate::DecisionPrBlockInput,
+    ) -> Result<crate::DecisionPrBlockOutput, crate::Error> {
+        self.decision_pr_block_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `decision.pr_block` with per-request options and metadata.
+    pub async fn decision_pr_block_with_options(
+        &self,
+        request: crate::DecisionPrBlockInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::DecisionPrBlockOutput>, crate::CallFailure> {
+        self.call("decision.pr_block", &request, options).await
+    }
     /// Call `memory.demonstrate`.
     pub async fn memory_demonstrate(
         &self,

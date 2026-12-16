@@ -169,13 +169,20 @@ them. Lines such as `loom: recall …`, `loom: now recall …`, `loom: ok record
 refused line, and the importer reads it the same way. A host cannot rewrite a prompt, so the
 agent still sees a refused line wherever it is not blocked: always in Codex, which cannot
 block a prompt, and in Claude Code when more lines follow. A `loom:` line that names no
-switch passes through. Claude Code's launcher (`hooks/loom-record.mjs`) and the Codex and
-generic prompt hook (`hooks/loom-session-switch.mjs`) call `applyPromptSwitch`, which writes
-the record and returns one line for the person and one for the agent. An `off-record` that
-neither the record nor an offhold file can hold leaves the session on, so the hooks of the
-prompt's later events, such as its tool calls, would read it on: the prompt is not run.
-Claude Code blocks it, and Codex tells the agent not to carry out the prompt and to reply
-with Loom's line alone.
+switch passes through. Claude Code's launcher (`hooks/loom-record.mjs`), the Codex and
+generic prompt hook (`hooks/loom-session-switch.mjs`) and Cline's prompt hook
+(`integrations/cline/loom-cline.mjs`) call `applyPromptSwitch`, which writes the record and
+returns one line for the person and one for the agent. An `off-record` that neither the
+record nor an offhold file can hold leaves the session on, so the hooks of the prompt's
+later events, such as its tool calls, would read it on: the prompt is not run. Claude Code
+blocks it, and Codex tells the agent not to carry out the prompt and to reply with Loom's
+line alone. Cline shows the model nothing its prompt hook answers, so its hook keeps the
+answer for the next tool call: that call's context starts with it, or, for a prompt that
+must not run, Cline cancels the call with the person's line, which ends the agent's turn.
+Its hook keeps that answer in the temp directory, so an `off-record` kept nowhere because
+that directory cannot be written is not held under Cline: the prompt runs and its tool
+calls read the session on. Cline gives its prompt hook no way to stop the prompt, and with
+`~/.loom/state` unwritable too the hold has nowhere else to be kept.
 
 Codex runs its prompt hooks side by side, so a hook beside the switch writer may read the
 record first. Every hook therefore reads the session through `offView`, which reads an
@@ -207,9 +214,14 @@ and only the waited scripts that send nothing (`local`). A PreToolUse hook on th
 MCP tools (`hooks/loom-tool-hold.mjs`, wired by both plugins for a server with `loom` as a
 word of its name: Codex runs it for an MCP tool and honours its deny) denies the agent's
 own calls, and
-`bin/loom-brief.mjs` refuses with exit code 3. Codex runs that hook only once the person
-trusts it and the generic wiring has none, so under both every prompt of an off session
-also tells the agent not to call the tools.
+`bin/loom-brief.mjs` refuses with exit code 3. Cline's PreToolUse hook runs it too, only
+while the session is off, and cancels a denied call, which ends the agent's turn. Cline
+shows a cancelled call's line to the person and never to the model, so that line starts
+with the person's line of the prompt's switch when no earlier tool call carried it, and
+the agent is told the session is off by the first tool call that goes on after a later
+prompt. Codex runs that hook only once the person trusts it and the generic wiring has
+none, so under both, and under Cline, whose hold stops the agent's work, every prompt of
+an off session also tells the agent not to call the tools.
 
 ### What is never sent later
 
@@ -224,7 +236,8 @@ holds only that text, unless an earlier line or a span holds it off; the span an
 line a span accounts for (one that covers it, or starts within two minutes after it) is off
 as far as that span reaches: a bare `on-record` that ended it may leave no row. A
 transcript prompt's switch is read from its text blocks, each without the blocks a client
-writes to open it or in place of a prompt, the ones `loom ingest` strips too, such as an
+writes to open it or in place of a prompt, the ones `loom ingest-transcript` strips too,
+such as an
 IDE's open file, a system reminder or a shell command's output (`promptText`), so neither a
 pasted image nor such a block before the line hides it. The text after them stays as typed,
 so the rest of an `on-record` matches the key its prompt hook stored. A block ends at the

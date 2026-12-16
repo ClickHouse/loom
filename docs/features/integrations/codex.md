@@ -191,10 +191,11 @@ that describe a symbol, and `--changed` those that cover each file the branch ch
 ## Skills
 
 The plugin carries `loom-memory`, `loom-code`, `loom-mentor`, `loom-optimize`,
-`loom-promote`, `loom-session`, `loom-setup`, `loom-status`, `loom-switch` and
-`improve-loom-for-my-repo`, described in [claude-code.md](claude-code.md#skills). Codex
-loads them from the plugin; invoke one by name (`$loom-status`) or let its description
-trigger it. `loom-switch` never loads on its own: only `$loom-switch <switch>` runs it.
+`loom-promote`, `loom-session`, `loom-setup`, `loom-status`, `loom-switch`, `loom-runs`
+and `improve-loom-for-my-repo`, described in [claude-code.md](claude-code.md#skills).
+Codex loads them from the plugin; invoke one by name (`$loom-status`) or let its
+description trigger it. `loom-switch` and `loom-runs` never load on their own: only
+`$loom-switch <switch>` and `$loom-runs` run them.
 `loom-code` asks the agent to run `loom docs check --changed` before it pushes a change to
 Markdown that names code, and to fix what it counts
 ([from a terminal](../living-documents.md#from-a-terminal-loom-docs-check)).

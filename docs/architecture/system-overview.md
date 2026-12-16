@@ -233,12 +233,12 @@ protocol revisions in `MCP_SUPPORTED_PROTOCOL_VERSIONS` (`mcp_config.py`); `init
 echoes the client's version when supported and the latest otherwise. There are no
 server-initiated events.
 
-| Method                             | What it does                                                                                                                                                                                        |
-| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`                       | Negotiates the version and returns `instructions`: the primer, with the caller's profile sections. The same primer is the `loom://primer` resource, the `loom` prompt and the `loom_activate` tool. |
-| `tools/list`                       | The roster for the connection's toolset (depends on the URL, never the caller).                                                                                                                     |
-| `tools/call`                       | One op call through the same gates as HTTP.                                                                                                                                                         |
-| `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                   |
+| Method                             | What it does                                                                                                                                                                                                                                                                                                                                                    |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize`                       | Negotiates the version and returns `instructions`: the primer, with the caller's profile sections and, on the `core`, `atomic`, `readonly` and `all` toolsets, the default namespace's pinned and newest memories the token may read. The same primer, without those memories, is the `loom://primer` resource, the `loom` prompt and the `loom_activate` tool. |
+| `tools/list`                       | The roster for the connection's toolset (depends on the URL, never the caller).                                                                                                                                                                                                                                                                                 |
+| `tools/call`                       | One op call through the same gates as HTTP.                                                                                                                                                                                                                                                                                                                     |
+| `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                                                                                                                                                                               |
 
 `LOOM_MCP_AUTH_MODE` decides which methods need a bearer: `required` (default, every method
 but notifications), `discovery_only` (only `tools/call`) or `open`. A refusal carries a
@@ -364,7 +364,7 @@ One image serves every role. Settings decide what a process does:
 
 | Mode                | Settings                                                                         | What runs                                                                               |
 | ------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| All-in-one          | `LOOM_BACKGROUND_WORKERS=auto` (default)                                         | Web tier, and the workers in the process that holds the deployment's ClickHouse lease.  |
+| All-in-one          | `LOOM_BACKGROUND_WORKERS=auto` (default)                                         | Web tier, and the workers in the process that holds the deployment's workers lease.     |
 | Web replica         | `LOOM_BACKGROUND_WORKERS=off`                                                    | HTTP, MCP and the dashboard. Refreshes its own revocation snapshot and signing keyring. |
 | Workers             | `LOOM_BACKGROUND_WORKERS=auto`, `LOOM_DEPLOYMENT=1`, `LOOM_SERVES_TRAFFIC=false` | The supervisor and its workers; `/v1/health` still answers.                             |
 | Branch / A-B server | `LOOM_BOOT_MIGRATE=false`, `LOOM_INSTANCE_LABEL=<who>:<what>:<port>`             | Serves a shared ClickHouse without applying migrations; `auto` runs no workers there.   |
@@ -376,19 +376,22 @@ takes no lease: each process runs its own copy of the workers, and unless an `au
 holds the lease the others report `workers_lease_absent`. A workers container runs `auto`.
 
 **Leader election.** `server/workers/leader.py` (`decide_supervisor`, `keep_lease`) elects
-one supervisor per deployment through ClickHouse: key `workers_supervisor` in the Keeper
-lock table `loom._migration_lock` (strict KeeperMap, so of two contenders one write
-lands). Expiry is
-judged on the ClickHouse server's clock. The holder renews every
-`LOOM_SUPERVISOR_LEASE_TTL_S / 6` and stops its workers half the TTL after its last
-renewal, or when a renewal finds another holder; when the holder dies, another `auto`
-process takes the lease after `LOOM_SUPERVISOR_LEASE_TTL_S` (default 30 s). The timings
-are in [failure and recovery](failure-and-recovery.md#background-workers). A graceful stop releases it at once, which is
-how the new colour of a blue/green pair takes over.
+one supervisor per deployment through the lease `workers_supervisor`: under ClickHouse-only
+a key of the Keeper lock table `loom._migration_lock` (strict KeeperMap, so of two
+contenders one write lands), its expiry judged on the ClickHouse server's clock; under the
+Postgres authority a row of `loom.leases`, judged on the Postgres clock, which the holder
+renews on a session of its own. The holder renews every `LOOM_SUPERVISOR_LEASE_TTL_S / 6`
+and stops its workers half the TTL after its last renewal, or when a renewal finds another
+holder; when the holder dies, another `auto` process takes the lease after
+`LOOM_SUPERVISOR_LEASE_TTL_S` (default 30 s). The timings are in [failure and
+recovery](failure-and-recovery.md#background-workers). A graceful stop releases it at once,
+which is how the new colour of a blue/green pair takes over.
 
-**Why ClickHouse:** the processes that may run the workers span containers and hosts,
-and ClickHouse is the one thing they all share. Several hosts can run `auto`; one runs the
-workers ([capacity](failure-and-recovery.md#background-workers)).
+**Why the deployment's store:** the processes that may run the workers span containers and
+hosts and share nothing but the deployment's stores; the election lives in the one that
+holds its leases (ClickHouse under ClickHouse-only, Postgres under the Postgres authority).
+Several hosts can run `auto`; one runs the workers
+([capacity](failure-and-recovery.md#background-workers)).
 
 ## Boot
 
@@ -589,7 +592,10 @@ combinations of these. See [memory](../concepts/memory.md).
   errors.
 - A process is the deployment or carries a `LOOM_INSTANCE_LABEL`. A failed boot migration
   stops it before any worker starts.
-- At most one process of the deployment holds the supervisor lease under `auto`.
+- At most one process of the deployment holds the supervisor lease under `auto`. Under the
+  Postgres authority this needs `LOOM_PG_DURABILITY=synchronous` and an HA manager that
+  keeps the synchronous set ([background
+  workers](failure-and-recovery.md#background-workers)).
 - ClickHouse is the system of record for every memory-plane row.
 - The server, not the caller, stamps `actor` and `source_class` on memory writes.
 

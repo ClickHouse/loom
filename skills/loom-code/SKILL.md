@@ -51,6 +51,7 @@ make it a literal-search request.
 | why this line or code exists | `code.why` through `loom_op` (`path`, `start_line`, `end_line`, `at_commit`: `git merge-base HEAD origin/HEAD`); `no_readable_run`: say no run you can read is linked, not that none exists |
 | review PR N or its evidence | `code.review_brief` through `loom_op` (`pr_number`; `open: true` while open) |
 | catch me up on an area | `code.catch_up` through `loom_op` (`prefix`, `path` or `symbol`); `remember: true` only if the person asks to mark it read |
+| the person asks to see their runs or the questions waiting for them | no tool: point them to the Runs page of the Loom dashboard, or `loom runs` / `loom questions` in their own terminal |
 
 Pass `namespace` when you know the repository's code namespace
 (`code.repos` lists them). The MCP code tools infer
