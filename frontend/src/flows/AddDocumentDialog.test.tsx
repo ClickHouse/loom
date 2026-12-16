@@ -1316,6 +1316,19 @@ describe("AddDocumentDialog", () => {
       expect(within(dialog).getByRole("tab", { name: "Upload a file" })).toHaveAttribute("aria-selected", "true");
     });
 
+    it("a file picked while Paste its text instead reads stays picked", async () => {
+      const { dialog } = mount();
+      const spec = new File([SPEC_TEXT], "spec.md", { type: "text/markdown" });
+      let release = () => {};
+      spec.text = () => new Promise((resolve) => (release = () => resolve(SPEC_TEXT)));
+      const user = await upload(spec);
+      await user.click(await within(dialog).findByRole("button", { name: "Paste its text instead" }));
+      await upload(new File(["%PDF-1.7"], "report.pdf", { type: "application/pdf" }));
+      await act(async () => release());
+      expect(within(dialog).getByRole("tab", { name: "Upload a file" })).toHaveAttribute("aria-selected", "true");
+      expect(within(dialog).getByText("report.pdf")).toBeInTheDocument();
+    });
+
     it("no line for a file that names no decision, a PDF or a batch", async () => {
       const slice = vi.spyOn(Blob.prototype, "slice");
       const { dialog } = mount();

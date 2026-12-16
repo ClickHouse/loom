@@ -207,8 +207,8 @@ export function AddDocumentDialog({
   const [note, setNote] = useState("");
   // Files read so far from a dropped folder, while it is read; null otherwise.
   const [reading, setReading] = useState<number | null>(null);
-  // Counts folder reads and the reads of a picked file's start: a read whose dialog closed,
-  // or that a newer pick replaced, is dropped.
+  // Counts closes, folder reads and one-file picks: a read one of them overtook (a folder's,
+  // or a picked file's start or its text for Paste its text instead) is dropped.
   const readSeq = useRef(0);
   // The picked Markdown file whose frontmatter names decisions, which an upload never links.
   const [decisionsIn, setDecisionsIn] = useState<File | null>(null);
@@ -418,13 +418,13 @@ export function AddDocumentDialog({
 
   const onPickFile = (f: File | null) => {
     if (!f) return;
+    const seq = ++readSeq.current;
     setError(null);
     setStep("");
     setFile(f);
     if (!sourceUri) setSourceUri(f.name);
     if (!title) setTitle(titleFromName(f.name));
     if (!isMarkdownFile(f)) return;
-    const seq = ++readSeq.current;
     f.slice(0, FRONTMATTER_HEAD_BYTES)
       .text()
       .then(
