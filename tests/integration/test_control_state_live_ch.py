@@ -129,7 +129,7 @@ async def test_two_writers_that_read_one_value_one_lands_and_the_other_decides_a
     store: ControlStore,
 ) -> None:
     key = _key()
-    assert await store.create(key, {"n": 0})
+    assert await store.create(key, {"n": 0, "ids": [], "results": {}})
     both_read = asyncio.Barrier(2)
     decided = {"a": 0, "b": 0}
 
@@ -139,7 +139,19 @@ async def test_two_writers_that_read_one_value_one_lands_and_the_other_decides_a
             decided[who] += 1
             if decided[who] == 1:
                 await both_read.wait()  # both have read rev 1 before either writes
-            return write({**cur.body, "n": cur.body["n"] + 1}, cur.body["n"])
+            ids = list(cur.body["ids"])
+            if who in ids:
+                return keep(cur.body["results"][who])  # this writer's write already landed
+            n = cur.body["n"]
+            return write(
+                {
+                    **cur.body,
+                    "n": n + 1,
+                    "ids": [*ids, who],
+                    "results": {**cur.body["results"], who: n},
+                },
+                n,
+            )
 
         return decide
 
@@ -148,8 +160,10 @@ async def test_two_writers_that_read_one_value_one_lands_and_the_other_decides_a
     )
     got = await store.read(key)
     assert got is not None and got.body["n"] == 2, "no update was lost"
-    assert got.rev == 3, "two writes landed, one revision each"
-    assert sorted(decided.values()) == [1, 2], "the one that lost decided again"
+    assert got.rev == 3, "two distinct writes landed, one revision each"
+    assert sorted(got.body["ids"]) == ["a", "b"], "each writer recorded its ID in the body"
+    assert sorted(got.body["results"].values()) == [0, 1], "each writer recorded its own result"
+    assert min(decided.values()) >= 1, "each writer decided at least once (a retry may re-decide)"
     assert {a.result, b.result} == {0, 1}, "the loser decided from the winner's value"
 
 
