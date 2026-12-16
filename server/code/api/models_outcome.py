@@ -134,7 +134,7 @@ class CodeOutcomeInput(_CodeIdentity):
     ]
     # opened_file: the paths read (matched to the trace's returned paths); shunt_*: one tool
     # name per decision. At most 50 are stored.
-    targets: list[str] = Field(default_factory=list)
+    targets: list[str] = Field(default_factory=list, fail_fast=True)
     # Who / why. Retrieval outcomes: the client (plugin_hook | clickgap |
     # manual). shunt_hit: the client (claude-code-shunt | bench-shunt-tokens).
     # shunt_pass: the PASS REASON from SHUNT_PASS_REASONS; any other value

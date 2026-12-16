@@ -956,9 +956,10 @@ entry's `path_prefixes`, `exclude` globs and denylist keep, and passes that list
 harness. The watermark is dated when the fast tier reached `git_head` as the pass
 began, so a file the fast tier rewrote while the build ran reads as stale against the
 build's rows. Each Maven root the pass touches builds once, whole (_Maven builds_
-below). A failed build moves no watermark and fails
-the entry's `jvm` record, with kind `harness` unless its output names another cause (a
-full disk, a timeout), and every pass downloads the dependencies again into a Maven
+below). A failed build moves no watermark and fails the entry's `jvm` record, with kind
+`jvm_build`, or `jvm_dependency` when a root could not download a dependency, unless its
+output names a cause that comes first (a full disk) or the pass ran out of time (_When a
+build fails_ below), and every pass downloads the dependencies again into a Maven
 repository of its own. Gradle, sbt, Bazel, Mill and Ant builds are not built
 (_Build roots_ below).
 
@@ -982,10 +983,15 @@ entry keeps count, so a root whose sources the entry's `path_prefixes` or denyli
 is not built and is named in no note line. When no root that builds owns a source, the
 harness prints
 `>> jvm: no build root builds this tree:` with each skipped root and its reason, and the
-sources under no root: the worker records it as the note below, and an upload exits 1 with
-nothing uploaded and the watermark where it was. When a root builds and other sources are
-left out, the harness prints `>> jvm: sources left out of the build:` with the same
-entries; the worker logs that line at info, and the entry's record reads ok.
+sources under no root: the worker records it as the `jvm_not_built` note (_Notes_
+below), and an upload exits 1 with nothing uploaded and the watermark where it was. When a
+root builds and other sources are left out, the harness prints
+`>> jvm: sources left out of the build:` with the same entries, and the worker records it
+as the `jvm_partly_built` note. A note line names up to five skipped roots in byte order,
+then the sources under no root with their count and the first one's path; each directory
+and path keeps its last 60 characters behind `…`, a root not named is counted as
+`and <N> more roots`, and fewer roots are named when the entries would pass 550
+characters, so the record, which keeps the last 600 characters, holds the whole line.
 
 **Maven builds.** A window builds each Maven root that owns a changed source, and a first
 run each root that owns a source, on a `>> jvm build: <dir> (maven)` line each. A root
@@ -1018,8 +1024,8 @@ the sandbox, the relay's `-Dhttp.proxyHost`, `-Dhttp.proxyPort`, `-Dhttps.proxyH
 directory at or above the root's directory and puts it before `MAVEN_OPTS`, so when that
 file sets `-Xmx` the root keeps its own heap and the tier's `-Xmx` is left out. The
 harness looks no higher than the repository's top, and reads the file only when neither
-it nor its `.mvn/` is a link. Run these commands in the root's directory to reproduce a
-failed build.
+it nor its `.mvn/` is a link. To read a failed build's log, rerun the pass by hand
+(_When a build fails_ below).
 
 `<MAVEN_SKIPS>` turns off reports, signing, checks and the package-phase plugins that
 need Docker, a Node download or a long run, each through its plugin's documented skip
@@ -1037,7 +1043,8 @@ exec) run, since they often write sources a compile needs, and so does a package
 plugin with no skip property. Java that no javac compiles (a `pom`-packaging module, test
 data, a sample) gets no document and the root still passes: the pass retires that Java's
 compiler rows. A failed root does not stop the next one, so a pass names every failed
-root: the end of each one's log, then its `>> jvm build failed: <dir>` line, then
+root: the last 40 lines of each one's log, then its fixed line, the roots whose build
+failed first and those that could not download after them, each in build order, then
 `jvm harness: a build failed — nothing written, the window retries` as the last line of
 the output, with nothing published and the watermark where it was.
 
@@ -1113,22 +1120,100 @@ checkout it takes, and repacks only those. The build's output, roughly the size 
 repository's build tree, stays in the checkout until the next pass cleans it, so size the
 checkout volume for it per JVM entry.
 
-**A tree no build root built.** When the harness prints that no build root of the tree
-builds, the pass moves the watermark and records a note, not a failure: the entry's `jvm`
-record reads state `unavailable` with kind `jvm_not_built`, and its text names each
-skipped root with its reason and the sources under no root. The repository card shows it
-as `<branch>: no build root built: <roots and reasons>, since <time>` with the fix. A pass
-that finds the tier current keeps the note; the first pass that builds a root clears it.
+**When a build fails.** The fixed line of a failed root reads
+`>> jvm build failed: <dir>[ (<why>)][: <cause>]`, or
+`>> jvm dependencies unavailable: <dir>: <cause>` for a root that could not download a
+dependency or plugin. `<dir>` is `./` for the repository root, else the directory, cut
+to its last 60 characters. The harness reads the root's whole log, so the cause does not
+depend on what the record keeps: Maven's first error line of its summary that is not its
+trailer, read through `Compilation failure` to the compiler's first error with its file
+and line; Gradle's first compiler error, else the line under `What went wrong`; sbt's
+first error line of its last run; else the log's last line. The tree's path is dropped
+from it, so it names files as the repository does, and the line is at most 450
+characters, the cause cut from its start. The record keeps the last 600 characters of the
+output, which hold the last fixed line, and that line without its marker is the record's
+`error_line`, which the repository card shows after the kind word
+(`<branch>: 3 failed passes (JVM build failed): app: [ERROR] app/src/main/java/com/acme/App.java:[12,9] cannot find symbol, first failed <time>. Fix: …`)
+and the problems banner shows as the line that says why. With both kinds of root in a
+pass, the last line is a download's, and the record's kind is `jvm_dependency`.
+
+`jvm_build` is the tenant's, and its fix follows the why the line carries:
+
+| Why                                                                                    | Who acts and what changes                                                                                                                                                      |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `exit 152: …`, a process used its CPU time                                             | the operator raises `LOOM_CODE_SANDBOX_CPU_SECONDS` (per process), or the tenant makes the build lighter                                                                       |
+| `exit 137: …`, killed, often out of memory                                             | the operator lowers `LOOM_CODE_SCIP_JVM_HEAP_MB` or gives the host more memory; a repository that sets its own heap (`-Xmx` in `.mvn/jvm.config`) lowers it there              |
+| `a JVM ran out of heap`                                                                | a repository that sets its own heap raises it there; otherwise the operator raises `LOOM_CODE_SCIP_JVM_HEAP_MB`, held to three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB`       |
+| `a JVM could not reserve its memory`                                                   | the operator raises `LOOM_CODE_SANDBOX_MEMORY_MB` or lowers `LOOM_CODE_SCIP_JVM_HEAP_MB`; a repository whose own heap is above the limit lowers it                             |
+| `a JVM the build started was killed`                                                   | a JVM such as a javac Maven forks ended without a message, most often at a sandbox limit: the operator raises `LOOM_CODE_SANDBOX_CPU_SECONDS` or `LOOM_CODE_SANDBOX_MEMORY_MB` |
+| `a thread could not start`                                                             | the operator raises `LOOM_CODE_SANDBOX_MAX_PIDS`: every process and thread of the job counts                                                                                   |
+| `the build asks for a JDK the tier does not have`                                      | the tenant builds for a release from 8 to 21 without a Maven toolchain; the operator can point `LOOM_CODE_SCIP_JVM_BIN_DIR` at a newer JDK, used by every JVM entry            |
+| `semanticdb-scalac has no release for this Scala version`                              | the tenant sets the plugin's version in the pom to a scalameta release that publishes it for that Scala version                                                                |
+| `<groupId>:<artifactId> is built in this repository, not by this root's default build` | the tenant makes the root's default build include the module, or publishes the artifact to a registry: a module outside the root, or one only a profile adds                   |
+| none                                                                                   | the tenant fixes the build the line names; builds run on JDK 21 with tests skipped, in a sandbox that reaches only public hosts                                                |
+
+An artifact counts as built in the repository when a tracked `pom.xml` of the commit
+declares its groupId (or its parent's) and artifactId; an artifact of the repository's
+own group that no pom declares, such as a BOM released on its own, is a download.
+`jvm_dependency` is shared: the sandbox reaches public hosts on port 443 (and 22, for git)
+only, so a registry on a private address or another port cannot be reached; a repository
+whose `.mvn/maven.config` names its own settings file loses the tier's proxy settings; an
+operator's entry reads a registry credential from a variable
+`LOOM_CODE_TIER_ENV_PASSTHROUGH` names; otherwise the artifact is gone or the host did not
+answer. Every kind retries every pass.
+
+To read a failed build's log, rerun the pass by hand where the worker runs: on the
+workers' host, or on Helm inside the workers pod that holds the tier's checkout
+(`kubectl exec -it <workers pod> -- bash`; under the Postgres memory authority only the
+pod whose shard owns the entry has it, [entry shards](#entry-shards)). Clone the tier's
+checkout into a directory of its own on the data volume, then run the harness in the
+image:
+
+```bash
+git clone <the tier's checkout> /app/var/jvm-rerun/src
+DELTA_OUT=/app/var/jvm-rerun/delta.json JVM_LOG_DIR=/app/var/jvm-rerun/logs \
+  JVM_HEAP_MB=<heap> PATH=/opt/loom-jvm/bin:$PATH \
+  /app/scripts/scip_harness/run_jvm_delta.sh /app/var/jvm-rerun/src --full <commit>
+```
+
+The rerun is a full run without the entry's kept list (`JVM_KEPT`), so it builds every
+root that owns a source, including roots the entry's `path_prefixes` or denylist leave
+out, which the worker's pass never builds: read the log of the root that the record's
+`error_line` names. `<commit>` is the tier checkout's `HEAD`, where the failed pass moved
+it, and `<heap>` is the worker's: `LOOM_CODE_SCIP_JVM_HEAP_MB`, capped at three quarters of
+`LOOM_CODE_SANDBOX_MEMORY_MB`. The image's `python3`, first on `PATH`, is Loom's
+environment, which the converter needs; a source install runs
+`<loom checkout>/scripts/scip_harness/run_jvm_delta.sh` with
+`PYTHON=<its virtual environment>/bin/python` and `PATH=<prefix>/bin:$PATH`. With
+`JVM_HEAP_MB` set, every JVM gets the worker's heap, `maxmem` and `java.io.tmpdir`, in
+place of an inherited `MAVEN_OPTS`. The run builds each command through the repository
+sandbox, as an upload does, and downloads its dependencies into its own work directory,
+never the worker's cache. As in any upload or offline run, each root's log is the last
+MiB of its build's output, which the repository job keeps; it is then
+`/app/var/jvm-rerun/logs/build-<n>-<root, with / as _>.log` (the repository root's is
+`build-<n>-..log`). Remove `/app/var/jvm-rerun` afterwards.
+
+**Notes.** A pass that leaves sources out moves the watermark and records a note, not a
+failure: the entry's `jvm` record reads state `unavailable`, with kind `jvm_not_built`
+when no build root of the tree builds and `jvm_partly_built` when roots built and others
+were skipped, and its text names each skipped root with its reason and the sources under
+no root. Both are the tenant's. The repository card shows it as
+`<branch>: no build root built: <roots and reasons>, since <time>`, or
+`<branch>: some sources not built: …`, with the fix, which names what each skip reason
+needs. A note of the other kind starts a new `since`. A pass that finds the tier current
+keeps the note; a commit that changes a root's build files rebuilds that root at the next
+pass, and the first pass that leaves no source out clears the note.
 
 What each place shows for the tier:
 
-| State                                                  | `code.coverage` (per language)                                                      | Health tab, compiler-tier card                                                                                                        | Repository card                                                                                   | `code.index_status`                                                                                                                          |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Worker switched off                                    | Java and Scala `fast`, unless an upload applied                                     | an entry naming `jvm`: the jvm card, watermark unset; an inferred entry: the not-configured card, whose manifest list names `pom.xml` | nothing                                                                                           | `warnings` says the worker is off by default and asks for no switch, and, where `code_scip_apply` runs, that an uploaded index still applies |
-| On, before the first pass and during a long first pass | `fast`                                                                              | as above                                                                                                                              | nothing                                                                                           | `warnings`: `scip-java is available for this tree but has not run (code_scip_jvm_delta, code_scip_apply)`                                    |
-| After a pass that applied                              | Java `compiler`; Scala `compiler` where its SemanticDB payloads applied             | the jvm card (an inferred entry gets it once the watermark is set), its watermark and lag                                             | nothing: an ok record shows nothing                                                               | no warning for the tier; `tier_health` holds the ok record                                                                                   |
-| A failed build                                         | unchanged: the rows of an earlier pass stay; a first pass that failed leaves `fast` | the watermark where it was; the lag grows                                                                                             | `<branch>: <n> failed passes, <lag> commits behind (indexer failed), first failed <time>. Fix: …` | `tier_health`: state `failing`, kind `harness`, the end of the output as `error`, the `fix`; the problems banner past its thresholds         |
-| No build root built                                    | `fast`                                                                              | the watermark at the head                                                                                                             | `<branch>: no build root built: <roots and reasons>, since <time>. Fix: …`                        | `tier_health`: state `unavailable`, kind `jvm_not_built`                                                                                     |
+| State                                                  | `code.coverage` (per language)                                                      | Health tab, compiler-tier card                                                                                                        | Repository card                                                                                                   | `code.index_status`                                                                                                                                                                             |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Worker switched off                                    | Java and Scala `fast`, unless an upload applied                                     | an entry naming `jvm`: the jvm card, watermark unset; an inferred entry: the not-configured card, whose manifest list names `pom.xml` | nothing                                                                                                           | `warnings` says the worker is off by default and asks for no switch, and, where `code_scip_apply` runs, that an uploaded index still applies                                                    |
+| On, before the first pass and during a long first pass | `fast`                                                                              | as above                                                                                                                              | nothing                                                                                                           | `warnings`: `scip-java is available for this tree but has not run (code_scip_jvm_delta, code_scip_apply)`                                                                                       |
+| After a pass that applied                              | Java `compiler`; Scala `compiler` where its SemanticDB payloads applied             | the jvm card (an inferred entry gets it once the watermark is set), its watermark and lag                                             | nothing: an ok record shows nothing                                                                               | no warning for the tier; `tier_health` holds the ok record                                                                                                                                      |
+| A failed build                                         | unchanged: the rows of an earlier pass stay; a first pass that failed leaves `fast` | the watermark where it was; the lag grows                                                                                             | `<branch>: <n> failed passes, <lag> commits behind (JVM build failed): <error line>, first failed <time>. Fix: …` | `tier_health`: state `failing`, kind `jvm_build` or `jvm_dependency`, the end of the output as `error`, its last fixed line as `error_line`, the `fix`; the problems banner past its thresholds |
+| No build root built                                    | `fast`                                                                              | the watermark at the head                                                                                                             | `<branch>: no build root built: <roots and reasons>, since <time>. Fix: …`                                        | `tier_health`: state `unavailable`, kind `jvm_not_built`                                                                                                                                        |
+| Some sources left out                                  | as after a pass that applied; the sources left out keep their `fast` rows only      | the watermark at the head                                                                                                             | `<branch>: some sources not built: <roots and reasons>, since <time>. Fix: …`                                     | `tier_health`: state `unavailable`, kind `jvm_partly_built`                                                                                                                                     |
 
 Limits: the build's output is not removed after a pass; there is no weekly full JVM run;
 Kotlin is not indexed, under Maven or any other build; modules a Maven profile adds and
@@ -2187,8 +2272,9 @@ The record is read where each reader already looks:
 
 - an agent's code answers carry it in `as_of.failing_tiers`
   ([freshness](../features/code-index/freshness.md#the-as_of-block));
-- `code.index_status` and `code.repos` return it in `tier_health`, and the dashboard's
-  repository card shows the failing tier, since when, how far behind and the fix, and
+- `code.index_status` and `code.repos` return it in `tier_health`, with the line of a
+  failing record's error that says why as `error_line`, and the dashboard's repository
+  card shows the failing tier, since when, how far behind, that line and the fix, and
   any `unavailable` tier with its fix;
 - once a tier has failed `LOOM_CODE_TIER_FAILING_WARN_PASSES` passes in a row or for
   `LOOM_CODE_TIER_FAILING_WARN_HOURS`, it is the `code_tier_failing` problem in

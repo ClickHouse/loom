@@ -20,8 +20,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("loom.workers.code_ingest")
 
-# not a setting: the bound of one merge's review brief in the commit step, so a stuck read
-# cannot hold the commit's lane and `git_head`; a cut brief is built on its first read.
+# A review brief cut short during a merge is built on its first read.
+# not a setting: a stuck read must not hold the commit's lane and git_head past the pass
 _BRIEF_SECONDS = 60.0
 
 

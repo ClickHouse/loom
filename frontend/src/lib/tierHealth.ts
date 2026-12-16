@@ -10,6 +10,9 @@ export interface TierHealth {
   kind: string;
   error: string;
   fix: string;
+  // for a failing record, the line of error that says why; absent from a server
+  // that predates it
+  error_line?: string;
   failing_since: string;
   last_failed_at: string;
   failed_passes: number;
@@ -44,6 +47,9 @@ const KIND_WORD: Record<string, string> = {
   module: "module failed to build",
   dependency_unavailable: "dependency unavailable",
   jvm_not_built: "no build root built",
+  jvm_partly_built: "some sources not built",
+  jvm_build: "JVM build failed",
+  jvm_dependency: "JVM dependency unavailable",
   unknown: "unclassified error",
 };
 
@@ -57,8 +63,8 @@ export function kindWord(kind: string): string {
 }
 
 /** The tiers that left out a part they could not build (`unavailable`: a dependency
- *  they cannot fetch on this host, or no build root built): a note with its fix, not a
- *  failure. */
+ *  they cannot fetch on this host, no build root built, or some sources left out): a
+ *  note with its fix, not a failure. */
 export function unavailableTiers(rows: TierHealth[] | undefined): TierHealth[] {
   return (rows ?? []).filter((t) => t.state === "unavailable");
 }

@@ -95,7 +95,7 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage):
             "do_not_flag",
             "rationale",
         ]
-    ] = Field(default_factory=list)
+    ] = Field(default_factory=list, fail_fast=True)
 
     # Which sections: trivial (paths, symbols), standard (+ tests,
     # settings, history, risk, rationale) or full (+ blame, qa).

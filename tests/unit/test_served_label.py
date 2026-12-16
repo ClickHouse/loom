@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import json
 import re
+from functools import partial
 
 import pytest
 
-from server.memory.domain import memory_stage, served_label
+from server.memory.api.models_kinds import KindState
+from server.memory.domain import memory_stage, record_kinds, served_label
 from server.memory.domain.event_refs import EventFlag
 from server.settings import settings
 
@@ -25,17 +27,19 @@ def _sign_in(monkeypatch: pytest.MonkeyPatch, *, on: bool) -> None:
 
 
 def test_labels() -> None:
-    assert served_label.label("undecided", "assistant") == SAID
-    assert served_label.label("undecided", "mixed") == UNDECIDED
-    assert served_label.label("undecided", "") == UNDECIDED
-    assert served_label.label("decided", "assistant") == ""
-    assert served_label.label("", "") == ""
+    assert served_label.label("undecided", "assistant", not_current="") == SAID
+    assert served_label.label("undecided", "mixed", not_current="") == UNDECIDED
+    assert served_label.label("undecided", "", not_current="") == UNDECIDED
+    assert served_label.label("decided", "assistant", not_current="") == ""
+    assert served_label.label("", "", not_current="") == ""
     assert served_label.lead(SAID) == SAID + " "
     assert served_label.lead("") == ""
 
 
 def test_out_of_date_wins() -> None:
-    label = served_label.label("undecided", "assistant", out_of_date="renamed in a1b2")
+    label = served_label.label(
+        "undecided", "assistant", not_current="", out_of_date="renamed in a1b2"
+    )
     assert label == "(out of date: renamed in a1b2)"
     assert served_label.legend([label]) == f"{served_label.OUT_OF_DATE_PART}."
 
@@ -45,9 +49,11 @@ def test_line_label_takes_the_event_or_its_dump() -> None:
         {"ref": "#12", "kind": "pr", "state": "merged", "at": "2026-12-09T10:00:00Z", "cue": "w"}
     )
     for event in (flag, flag.model_dump(), flag.model_dump(mode="json")):
-        assert served_label.line_label("undecided", "assistant", event) == OUT_OF_DATE
-    assert served_label.line_label("undecided", "assistant", None) == SAID
-    assert served_label.line_label("decided", "", {}) == ""
+        assert (
+            served_label.line_label("undecided", "assistant", event, not_current="") == OUT_OF_DATE
+        )
+    assert served_label.line_label("undecided", "assistant", None, not_current="") == SAID
+    assert served_label.line_label("decided", "", {}, not_current="") == ""
 
 
 def test_legend_has_no_bare_separator() -> None:
@@ -105,11 +111,12 @@ def test_legend_once_dedupes_out_of_date_clause(monkeypatch: pytest.MonkeyPatch)
 
 def test_an_unverified_pr_authors_undecided_row_says_so() -> None:
     unverified = "(undecided, from an unverified PR author)"
-    assert served_label.label("undecided", "", unverified_pr=True) == unverified
-    assert served_label.label("undecided", "", unverified_pr=True, scope="(branch x only)") == (
+    unverified_label = partial(served_label.label, not_current="", unverified_pr=True)
+    assert unverified_label("undecided", "") == unverified
+    assert unverified_label("undecided", "", scope="(branch x only)") == (
         "(undecided, from an unverified PR author, branch x only)"
     )
-    assert served_label.label("decided", "", unverified_pr=True) == ""
+    assert unverified_label("decided", "") == ""
     legend = served_label.legend([unverified, UNDECIDED])
     parts = legend[:-1].split("; ")
     assert parts == [
@@ -302,16 +309,16 @@ def test_label_precedence() -> None:
     legend still says to ask before acting on it, and the plugin's label lead reads it."""
     here = served_label.scope_label("session", here=True)
     elsewhere = served_label.scope_label("session", here=False, written="12 Dec")
-    assert served_label.label("decided", "", scope=here) == here
-    assert served_label.label("", "", scope="") == ""
-    said = served_label.label("undecided", "assistant", scope=here)
+    assert served_label.label("decided", "", not_current="", scope=here) == here
+    assert served_label.label("", "", not_current="", scope="") == ""
+    said = served_label.label("undecided", "assistant", not_current="", scope=here)
     assert said == "(undecided, said=assistant, this session only)"
-    assert served_label.label("undecided", "", scope=elsewhere) == (
+    assert served_label.label("undecided", "", not_current="", scope=elsewhere) == (
         "(undecided, applies to: session of 12 Dec)"
     )
-    assert served_label.label("undecided", "", out_of_date="renamed", scope=here) == (
-        "(out of date: renamed)"
-    )
+    assert served_label.label(
+        "undecided", "", not_current="", out_of_date="renamed", scope=here
+    ) == ("(out of date: renamed)")
     # No legend part for the scope: the words explain themselves.
     assert served_label.legend([here]) == ""
     assert served_label.legend([said]) == served_label.legend(["(undecided, said=assistant)"])
@@ -348,12 +355,12 @@ def test_upstream_label(monkeypatch: pytest.MonkeyPatch) -> None:
     assert long == f"(upstream changed: {'k' * 60}… superseded 3 Dec)"
     # a hit's flag or its dump; out of date and contradicted win, undecided and scope lose
     flag = {"key": "a/b", "change": "retired", "changed_at": "2026-12-03T09:00:00Z", "more": 0}
-    assert served_label.line_label("", "", None, upstream=flag) == (
+    assert served_label.line_label("", "", None, not_current="", upstream=flag) == (
         "(upstream changed: a/b retired 3 Dec)"
     )
-    assert served_label.line_label("undecided", "assistant", None, upstream=flag).startswith(
-        served_label.UPSTREAM_MARK
-    )
+    assert served_label.line_label(
+        "undecided", "assistant", None, not_current="", upstream=flag
+    ).startswith(served_label.UPSTREAM_MARK)
     event = {
         "ref": "#12",
         "kind": "pr",
@@ -361,10 +368,10 @@ def test_upstream_label(monkeypatch: pytest.MonkeyPatch) -> None:
         "at": "2026-12-09T10:00:00Z",
         "cue": "w",
     }
-    assert served_label.line_label("", "", event, upstream=flag) == OUT_OF_DATE
-    assert served_label.line_label("", "", None, contradicted_on="2026-12-01", upstream=flag) == (
-        "(contradicted by the user on 2026-12-01; confirm first)"
-    )
+    assert served_label.line_label("", "", event, not_current="", upstream=flag) == OUT_OF_DATE
+    assert served_label.line_label(
+        "", "", None, not_current="", contradicted_on="2026-12-01", upstream=flag
+    ) == ("(contradicted by the user on 2026-12-01; confirm first)")
     # the legend part, with the teammate clause on a server with sign-in
     _sign_in(monkeypatch, on=True)
     assert served_label.legend([label]) == f"{served_label.UPSTREAM_PART}."
@@ -376,4 +383,158 @@ def test_upstream_label(monkeypatch: pytest.MonkeyPatch) -> None:
     assert served_label.legend([OUT_OF_DATE, label], writer_shown=True) == (
         f"{served_label.OUT_OF_DATE_PART}{served_label.OTHERS_CLAUSE}; "
         f"{served_label.UPSTREAM_PART}."
+    )
+
+
+REFUTED_BY_EXPERIMENT = (
+    "kind-status:refuted",
+    "kind-status-by:exp:latency-run",
+    "kind-status-on:2026-12-14",
+)
+REFUTED = "(refuted by exp:latency-run, 14 Dec)"
+SET_ASIDE = '(set aside: a constraint, "infra budget cut", 15 Dec)'
+
+
+def _state(memory_type: str, *tags: str) -> record_kinds.State:
+    state = record_kinds.state_of(memory_type, tags)
+    assert state is not None
+    return state
+
+
+def test_kind_label_prints_each_case() -> None:
+    """Fails when a refuted or set-aside row's label differs from the words agents are
+    told, in any shape a reader holds its state in: the state, the served model or its
+    JSON dump."""
+    cases = {
+        REFUTED: _state("hypothesis", *REFUTED_BY_EXPERIMENT),
+        "(refuted by its writer, 14 Dec)": _state(
+            "hypothesis",
+            "kind-status:refuted",
+            "kind-status-by:writer",
+            "kind-status-on:2026-12-14",
+        ),
+        "(set aside: priorities changed, 14 Dec)": _state(
+            "experiment", "set-aside:priority", "set-aside-on:2026-12-14"
+        ),
+        SET_ASIDE: _state(
+            "decision",
+            "set-aside:constraint",
+            "set-aside-on:2026-12-15",
+            "set-aside-note:infra budget cut",
+        ),
+        '(set aside: a premise changed, "hyp:x", 15 Dec)': _state(
+            "requirement", "set-aside:premise", "set-aside-on:2026-12-15", "set-aside-note:hyp:x"
+        ),
+    }
+    for want, state in cases.items():
+        served = KindState.of(state)
+        for shape in (state, served, served.model_dump(mode="json")):
+            assert served_label.kind_label(shape) == want
+        # one parenthetical, which the plugin's label lead reads to its end
+        assert re.fullmatch(r"\([^()]*\)", want)
+    for current in (("kind-status:open",), ("kind-status:supported", "kind-status-by:exp:a")):
+        assert served_label.kind_label(_state("hypothesis", *current)) == ""
+    assert served_label.kind_label(None) == ""
+    assert served_label.not_current_of({"kind_state": KindState.of(cases[REFUTED])}) == REFUTED
+    assert served_label.not_current_of({"memory_key": "plain"}) == ""
+
+
+def test_other_prints_the_notes_first_words() -> None:
+    """Fails when reason `other` prints anything but the note's first words: cleaned as a
+    label prints text, cut at a space within 40 characters, ending in an ellipsis."""
+    note = 'the vendor (acme) dropped "support" for this whole product line'
+    tags = ("set-aside:other", "set-aside-on:2026-12-15", f"set-aside-note:{note}")
+    assert served_label.kind_label(_state("requirement", *tags)) == (
+        '(set aside: "the vendor acme dropped support for this…", 15 Dec)'
+    )
+    short = _state("requirement", "set-aside:other", "set-aside-note:out of budget")
+    assert served_label.kind_label(short) == '(set aside: "out of budget")'
+    word = _state("requirement", "set-aside:other", "set-aside-note:" + "x" * 50)
+    assert served_label.kind_label(word) == f'(set aside: "{"x" * 40}…")'
+    # a reason's words come before its note's
+    priority = _state("hypothesis", "set-aside:priority", "set-aside-note:" + note)
+    assert served_label.kind_label(priority) == (
+        '(set aside: priorities changed, "the vendor acme dropped support for this…")'
+    )
+
+
+def test_set_aside_words_read_a_refuted_rows_set_aside() -> None:
+    """Fails when a row both refuted and set aside loses either: its label is the refuted
+    one, and its set-aside words are still read for the chain."""
+    both = _state(
+        "hypothesis", *REFUTED_BY_EXPERIMENT, "set-aside:scope", "set-aside-on:2026-12-15"
+    )
+    assert served_label.kind_label(both) == REFUTED
+    assert served_label.set_aside_words(both) == "set aside: out of scope, 15 Dec"
+    assert served_label.set_aside_words(_state("hypothesis", *REFUTED_BY_EXPERIMENT)) == ""
+    assert served_label.set_aside_words(None) == ""
+
+
+def test_a_long_key_is_cut_with_an_ellipsis() -> None:
+    key = "exp:" + "k" * 80
+    tags = ("kind-status:refuted", f"kind-status-by:{key}", "kind-status-on:2026-12-14")
+    assert served_label.kind_label(_state("hypothesis", *tags)) == (
+        f"(refuted by {key[: served_label.UPSTREAM_KEY_CHARS]}…, 14 Dec)"
+    )
+    whole = "exp:" + "k" * (served_label.UPSTREAM_KEY_CHARS - 4)
+    tags = ("kind-status:refuted", f"kind-status-by:{whole}", "kind-status-on:2026-12-14")
+    assert served_label.kind_label(_state("hypothesis", *tags)) == f"(refuted by {whole}, 14 Dec)"
+
+
+def test_label_precedence_follows_k6() -> None:
+    """Fails when a line's one label is not chosen in the order out of date, contradicted,
+    refuted or set aside, upstream changed, undecided, scope."""
+    event = {
+        "ref": "#12",
+        "kind": "pr",
+        "state": "merged",
+        "at": "2026-12-09T10:00:00Z",
+        "cue": "w",
+    }
+    flag = {"key": "a/b", "change": "revised", "changed_at": "2026-12-03T09:00:00Z", "more": 0}
+    here = served_label.scope_label("session", here=True)
+    on = "2026-12-01"
+    line = partial(served_label.line_label, "undecided", "assistant")
+    assert line(event, not_current=REFUTED, contradicted_on=on, upstream=flag) == OUT_OF_DATE
+    assert line(None, not_current=REFUTED, contradicted_on=on, upstream=flag).startswith(
+        "(contradicted by the user"
+    )
+    assert line(None, not_current=REFUTED, upstream=flag, scope=here) == REFUTED
+    assert line(None, not_current=SET_ASIDE, upstream=flag, scope=here) == SET_ASIDE
+    assert line(None, not_current="", upstream=flag).startswith(served_label.UPSTREAM_MARK)
+    assert (
+        line(None, not_current="", scope=here) == "(undecided, said=assistant, this session only)"
+    )
+    assert served_label.label("decided", "", not_current="", scope=here) == here
+
+
+def test_legend_explains_both_new_labels_once() -> None:
+    """Fails when the refuted or set-aside part is missing, out of order, or printed again
+    by a later section of the same reply."""
+    assert served_label.legend([REFUTED, SET_ASIDE, REFUTED]) == (
+        f"{served_label.REFUTED_PART}; {served_label.SET_ASIDE_PART}."
+    )
+    upstream = served_label.upstream_label("a/b", "revised", None)
+    contradicted = "(contradicted by the user on 2026-12-01; confirm first)"
+    assert served_label.legend([upstream, SET_ASIDE, contradicted, REFUTED]) == (
+        f"{served_label.CONTRADICTED_PART}; {served_label.REFUTED_PART}; "
+        f"{served_label.SET_ASIDE_PART}; {served_label.UPSTREAM_PART}."
+    )
+    first = f"{served_label.legend([REFUTED])}\n- a line"
+    second = f"{served_label.legend([REFUTED, SET_ASIDE])}\n- another line"
+    assert served_label.legend_once([first, second]) == [
+        first,
+        f"{served_label.SET_ASIDE_PART}.\n- another line",
+    ]
+
+
+def test_upstream_label_prints_set_aside_as_words() -> None:
+    from datetime import UTC, datetime
+
+    at = datetime(2026, 12, 15, 9, 0, tzinfo=UTC)
+    assert served_label.upstream_label("hyp:ledger-latency", "set_aside", at) == (
+        "(upstream changed: hyp:ledger-latency set aside 15 Dec)"
+    )
+    assert served_label.upstream_label("hyp:ledger-latency", "refuted", at) == (
+        "(upstream changed: hyp:ledger-latency refuted 15 Dec)"
     )

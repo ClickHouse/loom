@@ -26,7 +26,8 @@ from server.knowledge.domain.check_rules import (
 )
 
 InspectSeverity = Literal["info", "warning"]
-DECISIONS_OF_MAX = 50  # addresses one removal preview (`decisions_of`) reads
+# not a setting: the wire bound of `decisions_of`, the addresses one removal preview reads
+DECISIONS_OF_MAX = 50
 # Why an ingestion job's last attempt failed, from its error_code (and, for an outage, the
 # class of its message; the message itself is not returned):
 # extractor_unavailable: no extractor took the format, or the one routed to it is

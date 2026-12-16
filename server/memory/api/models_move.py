@@ -60,8 +60,11 @@ class MemoryMoveInput(_Identity):
         description="Default: the source's. Tags under kind-status* and set-aside* come "
         "only from a requirement, hypothesis, experiment or decision source, never from "
         "this list.",
+        fail_fast=True,
     )
-    entities: list[str] | None = Field(default=None, description="Default: the source's.")
+    entities: list[str] | None = Field(
+        default=None, description="Default: the source's.", fail_fast=True
+    )
     valid_at: datetime | None = Field(default=None, description="Default: the source's.")
     source_resource_id: str = Field(default="", description="Default: the source's.")
     keep_redirect: bool = Field(

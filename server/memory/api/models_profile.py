@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from server.memory.api.models_common import _Identity
 from server.memory.domain.delete_marks import caller_trace
@@ -76,7 +76,9 @@ class ProfileRenderInput(_Identity):
     """
 
     format: str = "xml"  # "xml" | "markdown"
-    labels: list[str] | None = None  # if set, render only these labels in this order
+    labels: list[str] | None = Field(
+        default=None, fail_fast=True
+    )  # if set, render only these labels in this order
     scope: str = "namespace"  # "namespace" (default; fan-out) | "this_agent"
     # How far the render reaches across USERS (same grammar as
     # memory.search.read_scope, the token's claim is the ceiling). Under

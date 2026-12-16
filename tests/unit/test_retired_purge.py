@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Iterator, Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ import pytest
 from pydantic import ValidationError
 
 from server.core.past_time import record_bound_ns
+from server.knowledge.app import legal_holds
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.store import retired_purge as store
 from server.knowledge.store.retired_purge import START, Key
@@ -49,6 +51,19 @@ SETTING = "knowledge_retired_version_purge_seconds"
 _VECTOR = "arrayWithConstant(3072, 0.1)"
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _no_holds() -> Iterator[None]:
+    """No namespace here is under a legal hold; a held one's versions are in
+    tests/unit/test_legal_hold_purges.py."""
+
+    async def active(org: str, namespaces: Sequence[str] | None = None) -> set[str]:
+        return set()
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(legal_holds, "namespaces_with_active_holds", active)
+        yield
 
 
 def _ago(**delta: float) -> str:

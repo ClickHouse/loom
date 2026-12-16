@@ -271,6 +271,8 @@ _LIVE = {"name": "loom_op", "arguments": {"op": "knowledge.source.live", "argume
     "first",
     [
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        # No `id`: a notification whatever its method.
+        {"jsonrpc": "2.0", "method": "tools/call"},
         {"jsonrpc": "2.0", "id": 0, "method": "ping"},
         {"jsonrpc": "2.0", "id": 0, "method": "tools/list"},
         # Refused for its framing: it runs nothing.
