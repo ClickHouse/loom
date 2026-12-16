@@ -466,6 +466,7 @@ def _update_embedding_row(
     key_embedding: list[float],
     *,
     has_key: bool,
+    content_sha256: str,
     conflict_checked_at: Any = None,
 ) -> dict[str, Any]:
     """The loom.memory_embeddings row mirroring an update's version row `memory_row`.
@@ -527,7 +528,7 @@ def _update_embedding_row(
         ),
         # The conflict resolver's owed mark when the check asks it to look.
         conflict_checked_at=conflict_checked_at,
-        content_sha256=str(memory_row["content_sha256"] or ""),
+        content_sha256=content_sha256,
     )
 
 
@@ -649,7 +650,9 @@ def _revised_tags(input: Any, existing: MemoryRow) -> list[str]:
     return list(existing.tags or []) if input.tags is None else revised_tags(input.tags)
 
 
-def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, list[str], list[str]]:
+def _revised_fields(
+    input: Any, existing: MemoryRow
+) -> tuple[Any, str, str, str, list[str], list[str]]:
     """The revision's value (serialized and hashed), tags and concepts; a field
     the input leaves None keeps the row's own. Raises the 422 of a write where the value
     to keep is a string the row does not hold (`serves_unread_text`)."""
@@ -660,13 +663,16 @@ def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, lis
     new_value = existing.value if input.value is None else input.value
     serialized_value = json.dumps(new_value)
     new_sha = sha256_value(new_value)
+    revalued = not same_content_as_stored(new_value, sha256_value(existing.value))
+    # A metadata revision keeps the digest an attestation binds on either build.
+    revision_sha = new_sha if revalued else existing.content_sha256 or new_sha
     new_tags = _revised_tags(input, existing)
     new_concepts = (
         list(getattr(existing, "concepts", None) or [])
         if input.concepts is None
         else [str(c).strip() for c in input.concepts if str(c).strip()]
     )
-    return new_value, serialized_value, new_sha, new_tags, new_concepts
+    return new_value, serialized_value, new_sha, revision_sha, new_tags, new_concepts
 
 
 def enforce_char_limit(char_limit: int | None, serialized_value: str) -> None:
@@ -1235,13 +1241,9 @@ async def _write_revision(
     files: Sequence[str] | None = None,
     owed_ok: bool = False,
 ) -> MemoryUpdateByIdOutput:
-    """The write half shared by memory.update_by_id and memory.update: lock, expiry/revive, hash
-    precondition, char cap, blacklist, one new version row, its audit row, embedding refresh,
-    then same-key supersession and the restate probe of the value it replaced.
-    `input` carries value / tags / concepts / entities / if_match_sha256 / char_limit / revive
-    (and, for memory.update, confidence). `pipeline`: the revision is one nobody asked for
-    (`revise_as_pipeline`), which may give the row's `files`; a caller's keeps them. With
-    `owed_ok`, its `clear` revision that owes the resolver a judgement keeps the owed mark."""
+    """Commit a guarded revision, its audit and embedding, then supersede and probe.
+    `pipeline` may replace files; a caller's revision keeps them. `owed_ok` preserves an
+    owed mark on a pipeline revision the resolver still needs to judge."""
     import server.memory.store as memory_repo
 
     _lock.assert_unlocked(existing, "value", op=op)
@@ -1251,7 +1253,9 @@ async def _write_revision(
     # Above the head it revises: one written on a replica whose clock is ahead included.
     new_version = version_over(existing)
     new_confidence = getattr(input, "confidence", None)
-    new_value, serialized_value, new_sha, new_tags, new_concepts = _revised_fields(input, existing)
+    new_value, serialized_value, new_sha, revision_sha, new_tags, new_concepts = _revised_fields(
+        input, existing
+    )
     enforce_char_limit(input.char_limit, serialized_value)
 
     # Blacklist enforcement ("Refuse") — parity with memory.set, else an
@@ -1280,7 +1284,9 @@ async def _write_revision(
     # does — not six reads in a row.
     cfg_task = _cf_start_write_config(input.org, existing, embedder is not None)
     # The version carries the row's attestation, which still binds a value it keeps.
-    attested = memory_stage.person_attested(existing.verified_by, existing.verified_sha256, new_sha)
+    attested = memory_stage.person_attested(
+        existing.verified_by, existing.verified_sha256, revision_sha
+    )
     embedding, key_embedding, key_text, conflict_result, retired_vec = await _embed_and_check(
         input,
         existing,
@@ -1309,10 +1315,10 @@ async def _write_revision(
         **_saved_support(input, existing, pipeline),
         tombstoned_at=None,
         char_limit=input.char_limit,
-        content_sha256=new_sha,
+        content_sha256=revision_sha,
         **(
             memory_repo.capture_columns(app_provenance.capture_origin(), new_sha)
-            if existing.content_sha256 != new_sha
+            if new_sha != sha256_value(existing.value)
             else {}
         ),
         tags=new_tags,
@@ -1350,6 +1356,7 @@ async def _write_revision(
                 embedding,
                 key_embedding,
                 has_key=bool(key_text),
+                content_sha256=new_sha,
                 conflict_checked_at=mark,
             )
         ]

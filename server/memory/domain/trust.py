@@ -23,6 +23,7 @@ import json
 import re
 from collections.abc import Mapping
 from decimal import Decimal
+from itertools import chain
 from typing import Any, Literal
 
 from server.core import pg
@@ -274,13 +275,14 @@ def _expand_escapes(text: str) -> str:
     return _ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), text)
 
 
-def _projection_rendering(value: Any, as_float: bool = False) -> Any:
+def _projection_rendering(value: Any, as_float: bool = False, as_number: bool = False) -> Any:
     """A decoded value as the ClickHouse JSON column casts it — the rendering the previous
     build's `SERVED_VALUE` served from a row's `value_json`. The cast drops a null member
     and an empty object, nests a dotted key at its path, merges the dotted and nested
     paths of one prefix (the object a parse keeps wins over a scalar at the same path),
     renders a whole float as the integer the column reads it back as, rounds an integer
-    beside a float in one array through the double, expands escapes, and keeps strings
+    beside a float in one array through the double, casts booleans beside numbers to
+    integers, expands escapes, and keeps strings
     as written; array elements (including nulls and empty arrays) are kept.
     This models incoming values before they are written. A read with a ClickHouse
     projection uses the actual rendition returned by ClickHouse."""
@@ -305,7 +307,10 @@ def _projection_rendering(value: Any, as_float: bool = False) -> Any:
         return out
     if isinstance(value, list):
         unify = as_float or _unifies_to_float(value)
-        items = [_projection_rendering(item, unify) for item in value]
+        numeric = as_number or _unifies_booleans(value)
+        items = [_projection_rendering(item, unify, numeric) for item in value]
+        if numeric:
+            items = [int(item) if isinstance(item, bool) else item for item in items]
         if unify:
             items = [
                 int(float(item)) if isinstance(item, int) and not isinstance(item, bool) else item
@@ -350,6 +355,15 @@ def _merge_objects(first: dict[str, Any], second: dict[str, Any]) -> dict[str, A
         else:
             merged[key] = item
     return merged
+
+
+def _unifies_booleans(items: list[Any]) -> bool:
+    """Whether an array's common numeric type converts its booleans to integers."""
+    if items and all(isinstance(item, list) for item in items):
+        return _unifies_booleans(list(chain.from_iterable(items)))
+    return all(item is None or isinstance(item, (int, float)) for item in items) and any(
+        type(item) in (int, float) for item in items
+    )
 
 
 def _unifies_to_float(items: list[Any]) -> bool:

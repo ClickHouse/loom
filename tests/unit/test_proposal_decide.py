@@ -24,6 +24,22 @@ from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
+
+@pytest.mark.parametrize("mode", ["projection", "complete"])
+def test_accepted_object_attestation_binds_the_read_token(monkeypatch, mode):
+    from server.memory.domain.trust import row_content_hash, verification_state
+    from server.settings import settings
+    from tests.unit.test_memory_update_conflict import _row as memory_row
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", mode)
+    value = {"keep": 2, "omitted": None, "nested": {}}
+    row = memory_row(value=value, value_text=json.dumps(value), value_json='{"keep":2}')
+    digest = row_content_hash(row)
+    accepted = p._decided_version(row, "accept", "human:reviewer", "")
+    assert accepted["content_sha256"] == accepted["verified_sha256"] == digest
+    assert verification_state("human:reviewer", accepted["verified_sha256"], digest) == "human"
+
+
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_id, memory_key, value, value_json, "
     "status, requires_review, actor, content_sha256, version, tombstoned_at, created_at"

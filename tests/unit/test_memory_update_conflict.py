@@ -211,6 +211,47 @@ async def test_clear_verdict_writes_an_active_version_and_resets_the_old_mark(wi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["projection", "complete"])
+@pytest.mark.parametrize("change_value", [False, True])
+async def test_metadata_revision_keeps_the_attestation_binding(
+    wired, monkeypatch, mode, change_value
+):
+    import json
+
+    from server.core.hashing import sha256_value
+    from server.memory.domain.trust import row_content_hash, verification_state
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", mode)
+    value = {"keep": 1, "omitted": None}
+    digest = sha256_value({"keep": 1} if mode == "projection" else value)
+    row = _row(
+        value=value,
+        value_text=json.dumps(value),
+        value_json='{"keep":1}',
+        content_sha256=digest,
+        verified_sha256=digest,
+        verified_by="human:reviewer",
+        status="active",
+    )
+    ch, calls = wired(ConflictResult(verdict="clear", peers=[]), row)
+    replacement = {"keep": 2, "omitted": None} if change_value else None
+    await update_mod.handle_memory_update(_input(value=replacement, tags=["reviewed"]))
+    ((_, rows),) = ch.inserts
+    revised = rows[0]
+    assert json.loads(revised["value"]) == (replacement or value)
+    assert revised["tags"] == ["reviewed"]
+    assert revised["verified_sha256"] == digest
+    assert verification_state(
+        revised["verified_by"], revised["verified_sha256"], revised["content_sha256"]
+    ) == ("stale" if change_value else "human")
+    if not change_value:
+        assert revised["content_sha256"] == row_content_hash(row)
+    assert calls.embedding_rows[0]["content_sha256"] == sha256_value(replacement or value)
+    assert calls.embedding_rows[0]["verified"] == int(not change_value)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("landed", ["clear", "moved"])
 async def test_a_conflict_the_mark_did_not_flag_answers_clear(
     wired, monkeypatch, landed: str

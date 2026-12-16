@@ -441,13 +441,8 @@ def _history_below(input: MemoryHistoryInput) -> int | None:
 
 
 def _served_sha256(r: HistoryVersion) -> str:
-    """The hash of the value the version serves: what memory.get answers for it as the
-    head, and what a required suite's results for a restore of it are recorded under.
-    Under ClickHouse the token is the hash of the version's `value_json` column, the
-    projection a read binds: the column renders an object without a null member or an
-    empty object, with a whole float as an integer and a dotted key nested, so the hash
-    of the stored text can differ. Under Postgres a head serves its stored text, and the
-    history's JSON column is ClickHouse's copy, which is not what it serves."""
+    """The version's read token: the actual ClickHouse projection in projection mode,
+    the complete served content otherwise. Postgres binds its stored text in both modes."""
     from server.core import pg
 
     if pg.enabled():
@@ -458,6 +453,10 @@ def _served_sha256(r: HistoryVersion) -> str:
         except (json.JSONDecodeError, ValueError, TypeError):
             text = r.value or ""
         return served_content_sha256(text)
+    if r.projected_value is not None:
+        from server.memory.domain.trust import row_content_hash
+
+        return row_content_hash({"value": r.value, "projected_value": r.projected_value})
     return served_hash({"value": r.value, "value_json": r.value_json})
 
 

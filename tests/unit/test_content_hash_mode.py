@@ -78,6 +78,55 @@ def test_projection_row_token_matches_old_build_token():
     )
 
 
+@pytest.mark.parametrize("mode", ["projection", "complete"])
+@pytest.mark.parametrize("bits", [[True, 2], [False, 2], [True, 2.5], [True, False]])
+def test_boolean_array_write_token_matches_the_column_projection(monkeypatch, mode, bits):
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", mode)
+    value = {"bits": bits}
+    mixed = any(type(item) in (int, float) for item in bits)
+    projected = {"bits": [int(item) if isinstance(item, bool) and mixed else item for item in bits]}
+    assert canonical_content_sha256(value) == sha256_value(
+        projected if mode == "projection" else value
+    )
+
+
+def test_history_uses_the_actual_projection_for_a_mixed_boolean_array():
+    from server.memory.app.curation import _served_sha256
+    from server.memory.store.history import HistoryVersion
+
+    row = HistoryVersion.from_row(
+        {
+            "value": '{"bits":[true,2]}',
+            "value_json": '{"bits":[1,2]}',
+            "projected_value": '{"bits":[1,2]}',
+        }
+    )
+    assert _served_sha256(row) == sha256_value({"bits": [1, 2]})
+
+
+@pytest.mark.parametrize("mode", ["projection", "complete"])
+@pytest.mark.parametrize(
+    ("bits", "projected"),
+    [
+        ([True, 2, "x"], [True, 2, "x"]),
+        ([True, 2, None], [1, 2, None]),
+        ([[True], [2]], [[1], [2]]),
+        ([True, {"a": 2}], [True, {"a": 2}]),
+    ],
+)
+def test_boolean_array_conversion_follows_the_common_column_type(
+    monkeypatch, mode, bits, projected
+):
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", mode)
+    assert canonical_content_sha256({"bits": bits}) == sha256_value(
+        {"bits": projected if mode == "projection" else bits}
+    )
+
+
 def test_projection_value_json_authoritative_over_stored_text():
     # The stored text is full, the value_json column is the old native rendering.
     value = {"keep": 1, "omitted": None, "empty": {}}

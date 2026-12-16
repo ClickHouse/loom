@@ -160,7 +160,7 @@ async def test_full_read_and_verify_across_an_omitted_edit(
 
 
 async def test_proposal_approval_uses_the_read_hash_for_the_configured_mode(
-    control_plane_url, mint_test_token, projection_mode
+    control_plane_url, mint_test_token, ch_client, projection_mode
 ):
     from server.auth.jwt import mint_token
 
@@ -224,6 +224,71 @@ async def test_proposal_approval_uses_the_read_hash_for_the_configured_mode(
         assert (await call(reviewer, "memory.proposal_decide", decision))["decided"] == 1
         accepted = (await call(reviewer, "memory.history", history_body))["rows"][0]
         assert accepted["status"] == "active" and accepted["value"] == replacement
+        point = await call(reviewer, "memory.get", identity)
+        assert point["verification"] == "human"
+        stored = ch_client.query(
+            "SELECT toString(content_sha256), toString(verified_sha256) "
+            "FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String}",
+            parameters={"org": ORG, "ns": ns},
+        ).result_rows
+        assert stored == [(point["content_sha256"], point["content_sha256"])]
+
+
+async def test_metadata_update_preserves_verification_until_the_value_changes(
+    control_plane_url, mint_test_token, projection_mode
+):
+    from loom import Agent
+
+    ns = f"metadata-{uuid.uuid4().hex[:8]}"
+    token = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"])
+    async with Agent(
+        org=ORG, namespace=ns, agent="writer", base_url=control_plane_url, api_key=token
+    ) as agent:
+        value = {"keep": 1, "omitted": None}
+        written = await agent.memory.set("object", value, memory_type="definition")
+        digest = (await agent.memory.get("object"))["content_sha256"]
+        await agent.memory.verify("object", if_match_sha256=digest)
+        mid = written["memory_id"]
+        await agent.memory.update_by_id(mid, tags=["reviewed"], if_match_sha256=digest)
+        read = await agent.memory.get("object")
+        assert read["value"] == value and read["tags"] == ["reviewed"]
+        assert read["content_sha256"] == digest and read["verification"] == "process"
+        await agent.memory.update_by_id(mid, {"keep": 2, "omitted": None}, if_match_sha256=digest)
+        changed = await agent.memory.get("object")
+        assert changed["content_sha256"] != digest and changed["verification"] == "stale"
+
+
+@pytest.mark.parametrize(
+    "bits",
+    [
+        [True, 2],
+        [False, 2],
+        [True, 2.5],
+        [True, False],
+        [True, 2, "x"],
+        [True, 2, None],
+        [[True], [2]],
+        [True, {"a": 2}],
+    ],
+)
+async def test_mixed_boolean_array_tokens_match_set_history_get_and_verify(
+    control_plane_url, mint_test_token, projection_mode, bits
+):
+    from loom import Agent
+
+    ns = f"mixed-bools-{uuid.uuid4().hex[:8]}"
+    token = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"])
+    value = {"bits": bits}
+    async with Agent(
+        org=ORG, namespace=ns, agent="writer", base_url=control_plane_url, api_key=token
+    ) as agent:
+        written = await agent.memory.set("object", value, memory_type="definition")
+        point = await agent.memory.get("object")
+        history = (await agent.memory.history("object", limit=1))[0]
+        assert point["value"] == history["value"] == value
+        assert written["content_sha256"] == history["content_sha256"] == point["content_sha256"]
+        verified = await agent.memory.verify("object", if_match_sha256=history["content_sha256"])
+        assert verified["content_sha256"] == point["content_sha256"]
 
 
 async def test_object_decision_confirmation_uses_the_read_hash(

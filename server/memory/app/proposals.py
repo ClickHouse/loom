@@ -40,7 +40,7 @@ from fastapi import HTTPException
 
 from server.core.ch import sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError
-from server.core.hashing import hash_text, sha256_value
+from server.core.hashing import hash_text
 from server.core.repo_base import query_all_sliced
 from server.core.ttl_cache import TtlCache
 from server.identity.app.reviewers import NotAReviewer, Reviewer, reviewer_subjects
@@ -791,11 +791,12 @@ def _decided_version(
     if self_review:
         overrides.update(verified_by="", verified_at=None, verified_sha256="")
     else:
+        sha = row_content_hash(row)
         overrides.update(
             verified_by=actor,
             verified_at=naive_utc_now(),
-            verified_sha256=sha256_value(row.value),
-            content_sha256=sha256_value(row.value),
+            verified_sha256=sha,
+            content_sha256=sha,
         )
     if self_review or adopt:
         overrides["tags"] = memory_stage.adopted_tags(row.tags or [], roles=("user",))
