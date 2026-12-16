@@ -888,6 +888,7 @@ def _suite_held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str
 
 # How long a Slack source's follow times may trail before `list` calls it behind: the
 # bound a source keeps while every pass turns it (`LoomSlackFollowBehind`).
+# not a setting: the alert rule's threshold, which the chart's rules file states
 SLACK_BEHIND_S = 26 * 3600
 # What `list` says of a channel a Slack source stopped reading, by its status; `{c}` is
 # the channel, `{again}` the command that reads it again, `{remove}` the one that

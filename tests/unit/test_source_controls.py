@@ -289,6 +289,29 @@ class TestTimesAndBounds:
         assert sc.utc_instant(naive).tzinfo is UTC
         assert sc.utc_instant(aware).microsecond == 456000  # a DateTime64(3) column's precision
 
+    def test_each_stored_row_is_its_tables_columns(self) -> None:
+        """FINAL serves a key's newest row whole: a column a builder leaves out lands its
+        DEFAULT over the stored value. A kept item takes `recorded_at` and `version` from
+        the DDL."""
+        from server.knowledge.domain.sources import KnowledgeSource
+        from server.knowledge.store import source_controls as store
+        from tests.unit.schema_ddl import column_names
+
+        src = KnowledgeSource(org="o", namespace="n", name="notes", kind="gdrive", source_id=SID)
+        rows = {
+            "knowledge_source_controls": store.controls_row(
+                src, Controls(SID, 30, "all"), "all", actor="ana", version=1
+            ),
+            "knowledge_source_changes": store.change_row(
+                src, sc.decode_change(_change()), version=1
+            ),
+            "knowledge_source_kept_items": store.kept_item_row(src, "item-1", NOW, "retention"),
+        }
+        filled = {"knowledge_source_kept_items": {"recorded_at", "version"}}
+        for table, row in rows.items():
+            schema = set(column_names(table, materialized=False)) - filled.get(table, set())
+            assert set(row) == schema, (table, set(row) ^ schema)
+
     def test_a_change_row_read_back_naive_is_aware_and_compares_with_now(self) -> None:
         row = _change(deletes_at=datetime(2026, 12, 13, 14, 2))  # as a driver may answer
         change = sc.decode_change(row)

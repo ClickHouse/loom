@@ -47,8 +47,9 @@ LinkWarningCode = Literal[
 DERIVED_FROM_MAX = 50  # not a setting: sources one write may name
 REPLACES_MAX = 10  # not a setting: documents one field or one frontmatter may replace
 UNVERIFIED = "unverified"  # a replaces_unknown detail: no request could check the writer
-# not a setting: a rests_on edge is checked this long before its read, so a change between
-# the read and the insert is after its checked_at
+# A rests_on edge is checked this long before its read, so a change between the read and
+# the insert is after its checked_at.
+# not a setting: it bounds the read-to-insert gap a stored checked_at assumes
 READ_SLACK_S: Final = 5
 KNOWLEDGE_PREFIX = "knowledge:"
 SOURCE_CAUSE: marks.Cause = "source"

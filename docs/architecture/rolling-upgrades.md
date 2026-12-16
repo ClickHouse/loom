@@ -6390,9 +6390,15 @@ full stop covers it.
      until an N pod owns the shard, while N pods run the JVM passes of theirs; elsewhere
      no JVM pass runs while N-1 leads the workers. N-1's checkout sweep may remove a
      `.jvm` checkout of an entry that names no producer; N's worker clones it again. N-1
-     shows the `jvm_not_built` note with an unknown kind. N-1 neither reads nor writes
-     the checkout marker in `.git`, and runs no JVM worker that would clean the
-     checkout. A jvm entry whose `scip_checkout_dir` names an existing tree Loom did not
+     shows the `jvm_not_built` note with an unknown kind. A build before the JVM failure
+     kinds shows N's `jvm_build`, `jvm_dependency` and `jvm_partly_built` records with an
+     unknown kind, counted as `unknown` (shared) in its fleet gauges; a build failure it
+     records reads kind `harness`, with no cause in its fixed line; and a pass of it that
+     finds the tier current writes ok over a `jvm_partly_built` note, which N's next pass
+     that builds writes again. Its `code.index_status` and `code.repos` carry no
+     `error_line`, and the dashboard renders such a row without one. N-1 neither reads
+     nor writes the checkout marker in `.git`, and runs no JVM worker that would clean
+     the checkout. A jvm entry whose `scip_checkout_dir` names an existing tree Loom did not
      create is refused by N's worker with kind `permission`, where N-1's upload harness
      read it through a worktree. A rollback to a build without the worker leaves
      `code_scip_jvm_cache` on disk; the operator removes it. The mixed-version gate does
@@ -6823,7 +6829,27 @@ full stop covers it.
      nothing else is stored. The setting `code_draft_doc_model` is read by N only. The
      mixed-version gate does not check this rule.
 
-351. **`admin.users` and the restricted namespaces the caller may not read** (no
+351. **An MCP message with no `id`, a session id header, a client name and a refused
+     namespace follow N's rules on N only** (`POST /mcp`, `DELETE /mcp`; no migration,
+     no stored form): N runs nothing and sends no answer for a message with no `id`
+     member, whatever its method; N-1 runs most such messages and answers them under a
+     null id. A client sends a string or integer `id` with every request it wants run and
+     answered, which both builds serve. N reads an `Mcp-Session-Id` header as a session
+     only when it is 1 to 1,024 visible ASCII characters, and a `clientInfo.name` as a
+     client only when it is not blank and can be listed; N-1 takes any value. A session
+     whose header is outside the rule therefore opens its implicit run on an N-1 replica
+     only, and a client whose name is outside it writes on N as the agent its session
+     already has, else the agent its session id names, else the default agent. Every id
+     either build assigns is within the rule, so a session started on one build continues
+     on the other under the same run id. N refuses a `namespace` argument too long to be
+     listed with `NAMESPACE_NOT_ACCESSIBLE` on every tool but `loom_search`, which drops
+     the argument, as `(name not shown)` with no `namespace` field and before any grant
+     is read; N-1 repeats the name, and on a code or tracker tool can answer
+     `UNKNOWN_NAMESPACE` for it. A rollback leaves nothing behind.
+     `tests/unit/test_mcp_request_bounds.py` checks N's answers. The mixed-version gate
+     does not check this rule.
+
+352. **`admin.users` and the restricted namespaces the caller may not read** (no
      migration): N's `admin.users` leaves out the memberships of the restricted
      namespaces the caller may not read (their grants, requests and owner rows, in the
      page, `total` and the counts) and answers a call that names one as a call that names

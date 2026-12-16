@@ -116,6 +116,7 @@ async def live_heads(org: str, namespace: str, source_uris: Sequence[str]) -> di
     """The live document at each of `source_uris` that holds one, read as the draft review
     reads it: the newer of the committed head and ClickHouse's row, the caller's own write
     included."""
+    # not served: a code draft compares the live text's hash; no text leaves
     rows = await documents_repo.get_many_by_uris(org, namespace, list(source_uris), own_write=True)
     return {
         r.source_uri: LiveHead(live_of(r), json.loads(r.metadata or "{}"), r.content_sha256)

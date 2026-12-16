@@ -18189,6 +18189,8 @@ pub struct CodeTierHealth {
     pub error: String,
     #[serde(default = "default_code_tier_health_fix")]
     pub fix: String,
+    #[serde(default = "default_code_tier_health_error_line")]
+    pub error_line: String,
     #[serde(default = "default_code_tier_health_failing_since")]
     pub failing_since: String,
     #[serde(default = "default_code_tier_health_last_failed_at")]
@@ -101052,6 +101054,9 @@ fn default_code_tier_health_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_tier_health_fix() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_tier_health_error_line() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_tier_health_failing_since() -> String {

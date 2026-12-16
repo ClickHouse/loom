@@ -500,9 +500,9 @@ function branchRow(b: CodeRepoSummary, actions: CodeActions, busy: boolean, dele
 }
 
 /** Each failing tier of a branch the person reads (which tier, since when, how far behind,
- *  the error kind and the fix), then each tier that left out what it could not build,
- *  with the note's text (the modules or build roots it names) and its fix: what an
- *  operator needs without opening the API. */
+ *  the error kind, the line of the error that says why and the fix), then each tier that
+ *  left out what it could not build, with the note's text (the modules or build roots it
+ *  names) and its fix: what an operator needs without opening the API. */
 function TierFailures({ facet }: { facet: CodeFacet }) {
   const rows = facet.branches.flatMap((b) => failingTiers(b.tier_health).map((t) => ({ b, t })));
   const notes = facet.branches.flatMap((b) => unavailableTiers(b.tier_health).map((t) => ({ b, t })));
@@ -512,8 +512,13 @@ function TierFailures({ facet }: { facet: CodeFacet }) {
       {rows.map(({ b, t }) => (
         <li key={`${b.namespace}:${t.tier}`} className="text-xs">
           <Badge text={tierName(t.tier)} state="warning" size="sm" className="mr-1.5" />
-          <span className="font-mono">{b.branch}</span>: {failureSummary(t)}, first failed{" "}
-          <ListTime time={t.failing_since} quiet />. <span className="text-text-muted">Fix: </span>
+          <span className="font-mono">{b.branch}</span>: {failureSummary(t)}
+          {t.error_line && (
+            <>
+              : <span className="font-mono text-text-muted break-words">{t.error_line}</span>
+            </>
+          )}
+          , first failed <ListTime time={t.failing_since} quiet />. <span className="text-text-muted">Fix: </span>
           <span className="break-words">{t.fix}</span>
         </li>
       ))}

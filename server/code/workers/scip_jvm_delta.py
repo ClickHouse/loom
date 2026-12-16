@@ -82,7 +82,10 @@ _JAVA_VERSION = re.compile(r'(?:JAVA_VERSION=|version )"(\d+)(?:\.(\d+))?')
 # not a setting: the note lines read in run_jvm_delta.sh's output, and the note each gives
 NOTHING_BUILT = ">> jvm: no build root builds this tree: "
 LEFT_OUT = ">> jvm: sources left out of the build: "
-NOTES: tuple[tuple[str, str], ...] = ((NOTHING_BUILT, "jvm_not_built"),)
+NOTES: tuple[tuple[str, str], ...] = (
+    (NOTHING_BUILT, "jvm_not_built"),
+    (LEFT_OUT, "jvm_partly_built"),
+)
 
 
 @dataclass
@@ -308,7 +311,6 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipJvmDeltaRes
                 repo, cfg.org, cfg.namespace, PRODUCER, text, kind=kind
             )
             return False  # the note stands for this pass: no ok record clears it
-        _log_left_out(cfg, out)
     return None
 
 
@@ -451,17 +453,6 @@ def _note(out: str) -> tuple[str, str] | None:
             if line.startswith(prefix):
                 return kind, line.removeprefix(prefix)
     return None
-
-
-def _log_left_out(cfg: RepoConfig, out: str) -> None:
-    """The left-out line at info, while the record reads ok."""
-    for line in out.splitlines():
-        if line.startswith(LEFT_OUT):
-            logger.info(
-                "code_scip_jvm_delta: %s sources left out: %s",
-                cfg.namespace,
-                line.removeprefix(LEFT_OUT),
-            )
 
 
 def _note_stands(state: IndexState) -> bool:
