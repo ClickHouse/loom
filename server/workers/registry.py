@@ -1415,6 +1415,7 @@ LANE_PICKS = _picks(
 # Every other server function or statement constant that holds SKIP LOCKED, and why it
 # is no pick: a new Postgres claim cannot go unlisted.
 NOT_PICKS: dict[str, str] = {
+    "server.core.content_deliveries.sweep_expired": "deletes content sends' expired rows",
     "server.core.idempotency.sweep_expired": "deletes expired keys",
     "server.core.jobs._SWEEP_ENQUEUED": "deletes jobs enqueued before their retention",
     "server.core.jobs._SWEEP_EXPIRED": "deletes jobs a retention past their expiry",
@@ -1455,6 +1456,7 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
         "server.memory.workers.usage_reconcile",
     ),
     "server.core.idempotency.sweep_expired": _MEMORY_RETENTION,
+    "server.core.content_deliveries.sweep_expired": _MEMORY_RETENTION,
     "server.memory.store.pg_memory.sweep_erasure_evidence": _MEMORY_RETENTION,
     "server.memory.store.pg_memory.sweep_settled": _MEMORY_RETENTION,
     "server.memory.store.pg_memory.sweep_staged": _MEMORY_RETENTION,

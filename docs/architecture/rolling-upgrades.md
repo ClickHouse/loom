@@ -7250,7 +7250,31 @@ full stop covers it.
      this holds for every such pack once every process runs N. The mixed-version gate
      does not check this rule.
 
-375. **A repository's documents follow its id** (no migration): N's ingest pass retires
+375. **A content send takes no refusal fence** (Postgres authority; migration
+     `068_content_deliveries.sql` in `schemas/pg_migrations/`, no setting and no gate): an
+     evidence, chunk or user-correction send commits a `loom.content_deliveries` row before
+     its checked transaction instead of taking `memory_refusal/` stripes, and deletes it
+     once its send answered. The `memory.refusals` step's drain therefore no longer waits
+     for these sends and the step reads neither `loom.memory_evidence` nor
+     `loom.memory_chunks`: `pg_memory.delete` waits until the rows of its scope are gone,
+     and `memory.refusals.delivered` (rule 153) captures both tables after it. A 1.4 process
+     fences these sends and reads both tables in its first capture, before any wait, so its
+     saga would miss what N's unfenced send lands after its refusal step. N is the first
+     release after 1.4, whose upgrade is a full stop, so no N-1 process serves beside it,
+     and a saga a 1.4 process started and N resumes runs the wait and the capture in N's
+     `pg_memory.delete` and `memory.refusals.delivered`. The decision purge (rule 311) reads
+     its namespace's rows after its Postgres deletes and waits for them before its
+     ClickHouse deletes, and leaves the group unconfirmed while one is left. Under the
+     ClickHouse authority every sender keeps its fence and the first capture reads both
+     tables. A rollback is the full stop's restore, which leaves the table empty: N-1 reads
+     nothing of it and fences these sends again. `tests/unit/test_content_deliveries.py`
+     checks the send, its row and its fence under ClickHouse alone,
+     `tests/unit/test_memory_refusals.py` the capture split,
+     `tests/unit/test_decision_purge.py` the purge's wait, and
+     `tests/integration/test_content_deliveries.py` the statements on a real Postgres; the
+     mixed-version gate does not check this rule.
+
+376. **A repository's documents follow its id** (no migration): N's ingest pass retires
      the documents it wrote at `repo-doc:<id>:<path>` in a repository's trunk code
      namespace under an id the entry does not hold, and records the id it brought the
      documents under as `repo_id` in the detail of the `repo_documents_head` row. An N-1
