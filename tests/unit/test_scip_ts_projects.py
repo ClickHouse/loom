@@ -588,6 +588,28 @@ def test_a_member_stop_config_selects_only_its_member() -> None:
     assert select_projects_for_delta(projects, ["libs/core/tools/tsconfig.json"]) == projects
 
 
+def test_a_hub_that_collapsed_to_a_member_change_selects_every_member(tmp_path: Path) -> None:
+    """A hub inside a member that collapsed into a leaf since the last pass
+    retired the members it used to expand (discovery walked `[app, a, other]`,
+    now names `[app, app/hub, other]`). Its config is now a member's stop
+    config, but it sits below the member `app`: the selector cannot tell it
+    from a hub that is one, and only the full set retires `a`'s rows."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps(
+            {"files": [], "references": [{"path": "app"}, {"path": "app/hub"}, {"path": "other"}]}
+        ),
+    )
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "other/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "app/hub/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    projects = discover_umbrella_projects(tmp_path)
+    assert projects == ["app", "app/hub", "other"]
+    assert select_projects_for_delta(projects, ["app/hub/tsconfig.json"]) == projects
+
+
 def test_a_hub_inside_a_member_change_selects_every_member(tmp_path: Path) -> None:
     """A root may reference a member and a hub inside it: `app/hub` holds an
     umbrella whose references name members outside `app`. Changing the hub's

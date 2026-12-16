@@ -36,7 +36,7 @@ import re
 import sys
 import tempfile
 from collections.abc import Iterator
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
 _HERE = Path(__file__).resolve().parent
@@ -542,16 +542,30 @@ def _walked_config_change(projects: list[str], relpath: str) -> bool:
     explicit file a member named by a config is. A config below no member's
     scope is a walked one too: a nested umbrella in a member's ancestor
     directory or a sibling umbrella beside the members. A stop config selects
-    only its member: discovery stopped there, so it walked nothing below it."""
+    only its member: it is a leaf now (a member's own config is the config
+    discovery stopped at, never one it expanded through), so its change adds
+    and removes no member. The one exception is a hub that collapsed into a
+    leaf since the last pass: its config was the umbrella discovery expanded
+    through, and it now names itself as a member — a member under another
+    member's scope. So a stop config below another member's scope stays a
+    walked one: the former hub's change retired members the selector cannot
+    see, and only the full set retires their rows."""
     path = posix_path(relpath)
     if "/" not in path:
         return False  # a root config is shared already
     name = Path(path).name
     if not (name.startswith("tsconfig") and name.endswith(".json")):
         return False
-    if any(path == _member_stop_config(project) for project in projects):
-        return False
-    return True
+    stop = next((p for p in projects if path == _member_stop_config(p)), None)
+    if stop is None:
+        return True
+    directory = posix_path(str(PurePosixPath(path).parent))
+    return any(
+        (scope := project_scope(project)) not in ("", ".")
+        and project != stop
+        and (directory == scope or directory.startswith(scope + "/"))
+        for project in projects
+    )
 
 
 def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> list[str]:
