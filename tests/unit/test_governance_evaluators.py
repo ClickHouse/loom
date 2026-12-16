@@ -188,6 +188,18 @@ async def test_a_removed_rule_cancels_its_deferred_record(ruled: dict[str, Any])
     assert await _rule_verdict(_src(), "r_9") == "cancel"
 
 
+async def test_a_failed_copies_read_keeps_a_record_whose_rule_is_gone(
+    ruled: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.store import source_governance as gov_store
+
+    async def down(*_: Any, **__: Any) -> dict[str, Any]:
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(gov_store, "stored_copies", down)
+    assert await _rule_verdict(_src(), "r_9") == "keep"
+
+
 async def test_unreadable_rules_keep_the_record(ruled: dict[str, Any]) -> None:
     ruled["rules"] = None
     assert await _rule_verdict(_src()) == "keep"

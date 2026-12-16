@@ -113,7 +113,7 @@ function uncheckedLine(n: number, reason: string, sourceKind: string): string {
     return `${what} no meeting topic Loom can read, so this rule can't match ${them}. ${stay} Exclude ${them} one by one if needed.`;
   }
   if (reason === "text_not_read")
-    return `${n} ${one ? "message is" : "messages are"} too far into their day for this preview to read; Loom checks ${them} at the next sync.`;
+    return `${n} ${one ? "message is" : "messages are"} too far into ${one ? "its" : "their"} day for this preview to read; Loom checks ${them} at the next sync.`;
   return `${has} nothing this rule can read, so it can't match ${them}. ${stay}`;
 }
 
@@ -240,7 +240,7 @@ export function ruleRemovalLine(rule: RuleOut, sourceKind: string): string {
  *  for none. */
 export function returnsNowLine(n: number, exact: boolean, sourceKind: string): string {
   if (n <= 0) return "";
-  return `${exact ? n : `At least ${n}`} ${storeStill(sourceKind).that} come back now.`;
+  return `${exact ? n : `At least ${n}`} ${storeStill(sourceKind).that} ${n === 1 ? "comes" : "come"} back now.`;
 }
 
 /** What a removal confirm says the rule's matches do from the next sync. */
@@ -262,7 +262,8 @@ export function removeRuleLine(rule: RuleOut, sourceKind: string): string {
  *  Loom couldn't read. */
 export function returnsAtNextSync(n: number, exact: boolean): string {
   const count = exact ? `${n}` : `At least ${n}`;
-  return `${count} ${n === 1 ? "item" : "items"} these rules excluded come back at the next sync.`;
+  const one = n === 1;
+  return `${count} ${one ? "item" : "items"} these rules excluded ${one ? "comes" : "come"} back at the next sync.`;
 }
 
 /** Milliseconds `zone` is ahead of UTC at `t`. */

@@ -15,7 +15,7 @@ from server.core.datetimes import utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
 from server.knowledge.domain.source_controls import utc_instant
-from server.knowledge.domain.source_rules import Rule
+from server.knowledge.domain.source_rules import MAX_RULES, Rule
 from server.knowledge.domain.sources import KnowledgeSource
 
 TABLE = "loom.knowledge_source_rules"
@@ -44,6 +44,29 @@ async def read_active(
             params={"org": org, "ns": namespace, "names": part},
         )
         out += [dict(r) for r in rows]
+    return out
+
+
+async def active_rule_ids(
+    org: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> set[tuple[str, str, str, str]]:
+    """(namespace, name, source_id, rule_id) of the active rules of the sources among
+    `keys` (namespace, name), over any number of namespaces: one keys-only statement for
+    each list of keys a parameter carries."""
+    client = ch or _default_client()
+    out: set[tuple[str, str, str, str]] = set()
+    for part in ch_params.chunks(sorted(set(keys))):
+        rows = await client.query_all(
+            "SELECT namespace, source_name, toString(source_id) AS source_id, rule_id "
+            f"FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND (namespace, source_name) IN {keys:Array(Tuple(String, String))} "
+            "AND state = 'active' LIMIT {limit:UInt32}",
+            params={"org": org, "keys": part, "limit": len(part) * MAX_RULES},
+        )
+        out |= {
+            (str(r["namespace"]), str(r["source_name"]), str(r["source_id"]), str(r["rule_id"]))
+            for r in rows
+        }
     return out
 
 

@@ -131,8 +131,9 @@ From the moment a rule is saved the sync never fetches what it matches:
 
 The governance pass's rule leg deletes the stored matches of each rule whose change has
 applied, decided on the document's head, through the document funnel; a held match is
-deferred under a record that names the rule, and the `("*", "rule")` evaluator removes it
-when the hold is released if that rule is still active on the source. The table is
+deferred under a record that names the rule, the last that swept it when two match, and
+the `("*", "rule")` evaluator removes it when the hold is released if a rule of the
+source still matches it. The table is
 deleted with the namespace and never by a user erasure: a rule that names a person is
 what keeps that person's meetings out. A speaker erasure rewrites a document rule's note
 that names the person (`retitle_document_notes`), since the copy that carried the title
@@ -254,7 +255,7 @@ For each source, under its turn lease:
    revision under a swept rule (`rule_stale`) is removed, and its entry leaves the sync
    state.
 4. Settle each of the row's `unsettled` ids: an applied rule change once its rule is
-   swept; another applied change once the visit's legs have finished (a short page, or
+   swept or no longer active (removed, or never written); another applied change once the visit's legs have finished (a short page, or
    nothing to apply); either once it is more than 8 days old; a cancelled change, or an
    id whose change row no longer reads, at once. Its candidate records are cancelled
    once, by the change id (a Zoom store check's by its check id), and the id leaves the
@@ -273,14 +274,20 @@ the evaluator registered for the deferral's cause. The `("*", "retention")` eval
 answers `remove` for a document still past its source's retention, `cancel` for one that
 is not (retention shortened away, the source gone, the head changed), and `keep` when
 the controls or the head cannot be read. The `("*", "rule")` evaluator answers `remove`
-while the rule its record names is active on the source, `cancel` once it is not (the
-rule removed, its change cancelled, the source gone, the copy no longer the source's),
-and `keep` when the rules or the head cannot be read; it does not judge the match again.
+while the rule its record names is active on the source, without judging the match
+again; when that rule is gone it judges the copy on the source's other rules whose
+change has applied, since the record names only the last of two rules that swept it,
+and answers `remove` on a match. It answers `cancel` once no rule holds (the rule
+removed, its change cancelled, the source gone, the copy no longer the source's), and
+`keep` when the rules, the head or the copy cannot be read.
 
 A hold's answers carry `conflicts.past_retention`, how many documents the hold keeps
 that their source's retention would delete, and `conflicts.rule_matched`, how many of
-the documents its targets cover an exclusion rule deletes once no hold covers them. The
-dashboard and the CLI warn with both before a hold is placed.
+the documents its targets cover an exclusion rule deletes once no hold covers them:
+the rule deferrals whose rule is still active on their live source. A deferral whose
+rule was removed is not counted, though the release removes it if another rule matches
+the copy then; that takes reading the copies, more than a count reads. The dashboard
+and the CLI warn with both before a hold is placed.
 
 ### Audit rows and pass ids
 

@@ -473,7 +473,8 @@ def returns_line(answer: Mapping[str, Any], kind: str) -> str:
     n = int(answer.get("returns_now") or 0)
     store = STORE_STILL.get(kind, "that the store still has")
     least = "at least " if answer.get("returns_now_exact") is False else ""
-    return f"{least}{n} {store} come back at the next sync."
+    come = "comes" if n == 1 else "come"
+    return f"{least}{n} {store} {come} back at the next sync."
 
 
 def refusal_lines(e: LoomError, namespace: str, name: str, args: argparse.Namespace) -> list[str]:

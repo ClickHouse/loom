@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from loom import cli, cli_sources
+from loom import cli, cli_source_rules, cli_sources
 from loom.cli_sources import _body
 from loom.ops import OPS
 
@@ -904,6 +904,18 @@ def test_rules_remove_at_a_terminal_asks_and_a_mismatch_sends_nothing(
     terminal(monkeypatch, "wrong-name")
     code, out, _ = _run(capsys, "rules", "remove", "--rule", "r_14")
     assert code == 1 and len(server.sent(RULES)) == 3  # the dry run alone
+
+
+@pytest.mark.parametrize(
+    ("n", "exact", "line"),
+    [
+        (1, True, "1 that Drive still has comes back at the next sync."),
+        (3, False, "at least 3 that Drive still has come back at the next sync."),
+    ],
+)
+def test_what_a_removal_brings_back_agrees_with_its_count(n: int, exact: bool, line: str) -> None:
+    answer = {"returns_now": n, "returns_now_exact": exact}
+    assert cli_source_rules.returns_line(answer, "gdrive") == line
 
 
 def test_rules_cancel_sends_cancel_pending_alone(

@@ -13,6 +13,7 @@ import {
   occurrenceWindow,
   previewLines,
   removeRuleLine,
+  returnsAtNextSync,
   returnsNowLine,
   RULE_CHOICES,
   ruleRemovalLine,
@@ -149,6 +150,27 @@ describe("the Exclusion rules section's words", () => {
       "At least 500 that Zoom still lists (last 30 days) come back now.",
     );
     expect(returnsNowLine(0, true, "recording")).toBe("");
+    expect(returnsNowLine(1, true, "gdrive")).toBe("1 that Drive still has comes back now.");
+    expect(returnsAtNextSync(1, true)).toBe("1 item these rules excluded comes back at the next sync.");
+    expect(returnsAtNextSync(3, false)).toBe("At least 3 items these rules excluded come back at the next sync.");
+  });
+
+  // Fails when one message's day is worded as theirs.
+  it("words one message too far into its day in the singular", () => {
+    const preview: RulePreview = {
+      index: 0,
+      rule_id: "",
+      kind: "title_contains",
+      matches: 0,
+      partial: 0,
+      sample: [],
+      unchecked: { count: 1, reason: "text_not_read" },
+      warnings: [],
+      meeting_id: "",
+    };
+    expect(previewLines(preview, "slack", { kind: "title_contains", value: { text: "draft" } })[1]).toBe(
+      "1 message is too far into its day for this preview to read; Loom checks it at the next sync.",
+    );
   });
 
   // Fails when the window is not the zone's midnight to midnight in UTC, or a day or zone

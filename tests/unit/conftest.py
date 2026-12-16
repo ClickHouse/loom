@@ -394,6 +394,7 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
         },
         rules: {
             "read_active": _no_rows,
+            "active_rule_ids": _no_keys,
             "rules_version": _zero,
             "ruled_sources": _no_keys,
             "document_notes": _no_rows,

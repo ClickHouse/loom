@@ -19,6 +19,7 @@ from server.knowledge.app import source_governance as gov
 from server.knowledge.app import source_rules
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.legal_holds import HeldSet
+from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.source_controls import (
     HOLDS_UNREADABLE,
     StateDelta,
@@ -658,6 +659,38 @@ def test_an_applied_rule_change_whose_sweep_is_cut_waits(
     assert w.detail(src)["unsettled"] == ["pc_1"]
 
 
+def test_an_applied_rule_change_settles_once_its_rule_is_removed_mid_sweep(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an applied rule change whose rule was removed before its sweep ended
+    stays unsettled, and its source governed on every pass, until it is 8 days old."""
+    monkeypatch.setattr(gov, "REMOVALS_PER_SOURCE", 1)
+    src = _drive_docs(w, "Salary review", "Salary bands")
+    rule_id = w.rule(src, "title_contains", {"text": "salary"})
+    _rule_change(w, src, "pc_1", rule_id, state="applied", changed_ago=timedelta(days=1))
+    w.row(src, pass_at=_ago(minutes=1), unsettled=["pc_1"])
+    w.candidates["pc_1"] = 1
+    _pass(w)
+    assert len(w.removed()) == 1 and w.detail(src)["unsettled"] == ["pc_1"]
+    w.remove_rule(rule_id)
+    tally, _ = _pass(w)
+    assert w.cancelled == ["pc_1"] and tally.candidates_cancelled == 1
+    assert w.detail(src)["unsettled"] == [] and len(w.removed()) == 1
+
+
+def test_a_rule_change_whose_rule_was_never_written_settles_once_applied(w: GovWorld) -> None:
+    """Fails when the change a failed confirm leaves, naming a rule id that never got a
+    row, stays unsettled for 8 days once it applies."""
+    src = _drive_docs(w, "Salary review")
+    _rule_change(w, src, "pc_1", "r_1")  # due; the confirm failed before the rule's row
+    w.candidates["pc_1"] = 1
+    _pass(w)
+    assert w.change_state("pc_1") == "applied" and w.detail(src)["unsettled"] == ["pc_1"]
+    _pass(w)
+    assert w.cancelled == ["pc_1"] and w.detail(src)["unsettled"] == []
+    assert w.live(src) == ["https://drive/0"]
+
+
 def test_a_pending_rule_change_is_not_swept_before_its_hour(w: GovWorld) -> None:
     src = _drive_docs(w, "Salary review")
     rule_id = w.rule(src, "title_contains", {"text": "salary"})
@@ -721,6 +754,56 @@ def test_a_held_match_is_deferred_and_not_handed_again(w: GovWorld) -> None:
     _pass(w)
     assert w.deferred == {"https://drive/0"} and w.live(src) == ["https://drive/0"]
     assert w.removed() == ["https://drive/1"]
+
+
+def _released(w: GovWorld, src: KnowledgeSource, uri: str) -> str:
+    """The release's verdict on the open rule deferral of `uri`."""
+    record = Removal(
+        removal_id="rm_1",
+        kind="privacy",
+        cause="rule",
+        state="deferred",
+        source_name=src.name,
+        item_type="other_document",
+        item_time=None,
+        hold_ids=(7,),
+        pass_id="p1",
+        source_uri=uri,
+        rule_id=w.deferral_rule[uri],
+    )
+    return asyncio.run(gov.rule_verdicts(src, [record]))["rm_1"]
+
+
+@pytest.mark.parametrize(("first_text", "verdict"), [("salary", "remove"), ("roadmap", "cancel")])
+def test_a_held_copy_is_judged_on_the_other_rules_once_the_last_that_swept_it_is_removed(
+    w: GovWorld, first_text: str, verdict: str
+) -> None:
+    """Fails when the release cancels a held copy whose record names the last rule that
+    swept it, removed during the hold, while an earlier rule, swept and so never sweeping
+    again, still matches it."""
+    src = _drive_docs(w, "Salary review")
+    w.held[NS] = HeldSet({}, {"https://drive/0": (7,)})
+    first = w.rule(src, "title_contains", {"text": first_text})
+    last = w.rule(src, "title_contains", {"text": "review"})
+    _pass(w)
+    assert set(w.detail(src)["swept_rules"]) == {first, last}
+    assert w.deferral_rule == {"https://drive/0": last}
+    w.remove_rule(last)
+    assert _released(w, src, "https://drive/0") == verdict
+
+
+def test_a_rule_whose_change_is_pending_leaves_a_released_copy_to_its_sweep(
+    w: GovWorld,
+) -> None:
+    """Fails when the release removes a copy for a rule an admin can still cancel."""
+    src = _drive_docs(w, "Salary review")
+    w.held[NS] = HeldSet({}, {"https://drive/0": (7,)})
+    swept = w.rule(src, "title_contains", {"text": "review"})
+    _pass(w)
+    w.remove_rule(swept)
+    pending = w.rule(src, "title_contains", {"text": "salary"})
+    _rule_change(w, src, "pc_1", pending, due_in=timedelta(minutes=30))
+    assert _released(w, src, "https://drive/0") == "cancel"
 
 
 def test_a_match_at_another_revision_or_untagged_is_not_removed(w: GovWorld) -> None:

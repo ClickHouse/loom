@@ -30,6 +30,7 @@ from server.knowledge.domain.source_rules import (
     Rule,
     RuleSet,
     RulesUnreadable,
+    TurnHeader,
     decode_rule,
     default_stored_item_meta,
     rule_number,
@@ -356,58 +357,17 @@ async def stored_matches(
     if not rules:
         return out
     ruleset = RuleSet(tuple(rules), kind=src.kind)
-    builder = STORED_ITEM_META.get(src.kind)
-    parts = STORED_PART_METAS.get(src.kind)
-    hooked = builder is not None or parts is not None
-    headers_needed = not hooked and _needs_header(src, rules)
-    page = HOOK_PAGE if hooked else STORED_PAGE
+    page = HOOK_PAGE if _hooked(src) else STORED_PAGE
     cursor = after
-    while True:
-        items = await gov_store.stored_items(
-            src.org,
-            src.namespace,
-            domain.source_tag(src.name),
-            after=cursor,
-            page=page,
-            content_head=CONTENT_HEAD if builder is not None else 0,
-            part_types=sorted(parts.item_types) if parts is not None else (),
-            part_head=PART_CONTENT_HEAD if parts is not None else 0,
-        )
-        if not items:
-            break
-        maps: Mapping[Any, TurnMap] = {}
-        if hooked:
-            maps = await discussion_turns.turn_maps_many(
-                src.org, [(src.namespace, i.uri, i.revision) for i in items], with_turns=True
-            )
-        headers = (
-            await gov_store.turn_headers(src.org, src.namespace, [i.uri for i in items])
-            if headers_needed
-            else {}
-        )
-        for item in items:
-            out.total += 1
-            hook = {
-                "uri": item.uri,
-                "title": item.title,
-                "metadata": item.metadata,
-                "content": item.content,
-                "turn_map": maps.get((src.namespace, item.uri, item.revision)),
-            }
-            meta = (
-                builder(**hook)
-                if builder is not None
-                else default_stored_item_meta(
-                    uri=item.uri,
-                    title=item.title,
-                    metadata=item.metadata,
-                    header=headers.get(item.uri),
-                )
-            )
-            if parts is not None and item_type_of(item.metadata) in parts.item_types:
-                _judge_parts(ruleset, item, meta, parts.build(**hook), out)
-            else:
-                _judge(ruleset, item, meta, out)
+    while items := await gov_store.stored_items(
+        src.org,
+        src.namespace,
+        domain.source_tag(src.name),
+        after=cursor,
+        page=page,
+        **_content_read(src),
+    ):
+        await _judge_page(src, ruleset, items, out)
         cursor = items[-1].uri
         if len(items) < page:
             break
@@ -415,6 +375,87 @@ async def stored_matches(
             out.next_after = cursor
             break
     return out
+
+
+async def copies_matched(
+    src: KnowledgeSource, rules: Sequence[Rule], uris: Sequence[str]
+) -> set[str]:
+    """Those of `uris` whose live copy of the source one of `rules` removes whole, judged
+    on the copy now as a sweep judges it. One copies read, and one map or header read,
+    for each HOOK_PAGE of addresses."""
+    if not rules:
+        return set()
+    ruleset = RuleSet(tuple(rules), kind=src.kind)
+    out = StoredMatches()
+    wanted = sorted(set(uris))
+    for start in range(0, len(wanted), HOOK_PAGE):
+        copies = await gov_store.stored_copies(
+            src.org,
+            src.namespace,
+            domain.source_tag(src.name),
+            wanted[start : start + HOOK_PAGE],
+            **_content_read(src),
+        )
+        await _judge_page(src, ruleset, list(copies.values()), out)
+    return out.all_uris()
+
+
+def _hooked(src: KnowledgeSource) -> bool:
+    return src.kind in STORED_ITEM_META or src.kind in STORED_PART_METAS
+
+
+def _content_read(src: KnowledgeSource) -> dict[str, Any]:
+    """What a copies read takes of each copy's content for the kind's builders."""
+    builder = STORED_ITEM_META.get(src.kind)
+    parts = STORED_PART_METAS.get(src.kind)
+    return {
+        "content_head": CONTENT_HEAD if builder is not None else 0,
+        "part_types": sorted(parts.item_types) if parts is not None else (),
+        "part_head": PART_CONTENT_HEAD if parts is not None else 0,
+    }
+
+
+async def _judge_page(
+    src: KnowledgeSource, ruleset: RuleSet, items: Sequence[StoredItem], out: StoredMatches
+) -> None:
+    """Each item judged against `ruleset` on the meta the kind's builder makes of it (the
+    default's without one): one map read for a kind with a builder, else one header read
+    when a rule needs the meeting header."""
+    if not items:
+        return
+    builder = STORED_ITEM_META.get(src.kind)
+    parts = STORED_PART_METAS.get(src.kind)
+    maps: Mapping[Any, TurnMap] = {}
+    headers: Mapping[str, TurnHeader] = {}
+    if _hooked(src):
+        maps = await discussion_turns.turn_maps_many(
+            src.org, [(src.namespace, i.uri, i.revision) for i in items], with_turns=True
+        )
+    elif _needs_header(src, ruleset.rules):
+        headers = await gov_store.turn_headers(src.org, src.namespace, [i.uri for i in items])
+    for item in items:
+        out.total += 1
+        hook = {
+            "uri": item.uri,
+            "title": item.title,
+            "metadata": item.metadata,
+            "content": item.content,
+            "turn_map": maps.get((src.namespace, item.uri, item.revision)),
+        }
+        meta = (
+            builder(**hook)
+            if builder is not None
+            else default_stored_item_meta(
+                uri=item.uri,
+                title=item.title,
+                metadata=item.metadata,
+                header=headers.get(item.uri),
+            )
+        )
+        if parts is not None and item_type_of(item.metadata) in parts.item_types:
+            _judge_parts(ruleset, item, meta, parts.build(**hook), out)
+        else:
+            _judge(ruleset, item, meta, out)
 
 
 def _judge(ruleset: RuleSet, item: StoredItem, meta: ItemMeta, out: StoredMatches) -> None:

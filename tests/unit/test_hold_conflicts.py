@@ -25,8 +25,9 @@ from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import source_controls as store_controls
 from server.knowledge.store import source_governance as gov_store
+from server.knowledge.store import source_rules as store_rules
 from server.knowledge.store import sources as sources_store
-from server.knowledge.store.source_governance import StoredState
+from server.knowledge.store.source_governance import DeferredRule, StoredState
 from server.observability import degradations
 from tests.unit.legal_holds_fake import NS, ORG, HoldsWorld
 from tests.unit.legal_holds_fake import world as world  # the fixture
@@ -56,7 +57,8 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "heads": {},
         "retention": {"calls": 30, "drive": 0},
         "pending": {"calls": 214},
-        "rule_deferred": {},  # namespace -> [(address, source name)] deferred for a rule
+        "rule_deferred": {},  # namespace -> [DeferredRule] deferred for a rule
+        "rules": set(),  # (namespace, name, source id, rule id) of each active rule
         "sent": [],
     }
 
@@ -105,6 +107,12 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return {ns: state["rule_deferred"][ns] for ns in namespaces if ns in state["rule_deferred"]}
 
     monkeypatch.setattr(gov_store, "deferred_rule_removals", deferred_rule_removals)
+
+    async def active_rule_ids(org: str, keys: Any) -> set[tuple[str, str, str, str]]:
+        state["sent"].append("rules")
+        return {r for r in state["rules"] if r[:2] in set(keys)}
+
+    monkeypatch.setattr(store_rules, "active_rule_ids", active_rule_ids)
     monkeypatch.setattr(source_governance, "utc_now", lambda: NOW)
     return state
 
@@ -170,7 +178,10 @@ def test_rule_matched_counts_the_rule_removals_deferred_under_a_holds_targets(
 ) -> None:
     """A rule removal deferred on a hold is what the hold keeps that a rule would delete:
     counted by source target and by document target, each record once."""
-    reads["rule_deferred"] = {NS: [("zoom://a", "calls"), ("zoom://b", "calls")]}
+    reads["rule_deferred"] = {
+        NS: [DeferredRule("zoom://a", "calls", "r_1"), DeferredRule("zoom://b", "calls", "r_1")]
+    }
+    reads["rules"] = {(NS, "calls", SIDS["calls"], "r_1")}
     found = asyncio.run(
         source_governance.hold_conflicts(
             ORG,
@@ -184,6 +195,31 @@ def test_rule_matched_counts_the_rule_removals_deferred_under_a_holds_targets(
     )
     assert [found[(NS, h)].rule_matched for h in ("H-1", "H-2", "H-3", "H-4")] == [2, 1, 2, 0]
     assert found[(NS, "H-1")].past_retention == 214
+    assert reads["sent"].count("rules") == 1
+
+
+def test_rule_matched_leaves_out_a_record_whose_rule_is_no_longer_active(
+    reads: dict[str, Any],
+) -> None:
+    """Fails when the warning counts a document the release keeps: its rule was removed
+    (its deferred record stays until the hold is released), or the rule row is an earlier
+    source's of the same name."""
+    reads["rule_deferred"] = {
+        NS: [
+            DeferredRule("zoom://kept", "calls", "r_1"),
+            DeferredRule("zoom://let-in", "calls", "r_2"),
+            DeferredRule("drive://old", "drive", "r_1"),
+        ]
+    }
+    reads["rules"] = {(NS, "calls", SIDS["calls"], "r_1"), (NS, "drive", "an-earlier-id", "r_1")}
+    found = asyncio.run(
+        source_governance.hold_conflicts(
+            ORG, {(NS, "H-1"): [("document", "zoom://kept"), ("document", "zoom://let-in")]}
+        )
+    )
+    assert found[(NS, "H-1")].rule_matched == 1
+    found = asyncio.run(source_governance.hold_conflicts(ORG, {(NS, "H-2"): [("source", "drive")]}))
+    assert found[(NS, "H-2")].rule_matched == 0
 
 
 # ---- through the place handler ----

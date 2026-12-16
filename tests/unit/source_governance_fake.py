@@ -84,6 +84,9 @@ class GovWorld:
     sync: dict[tuple[str, str, str], dict[str, Any]] = field(default_factory=dict)  # details
     docs: dict[str, Doc] = field(default_factory=dict)
     deferred: set[str] = field(default_factory=set)  # addresses deferred for retention
+    # address -> the rule its open rule deferral names: the last rule that swept it, as the
+    # removal funnel writes it over the record
+    deferral_rule: dict[str, str] = field(default_factory=dict)
     held: dict[str, HeldSet | None] = field(default_factory=dict)  # namespace -> held set
     busy: set[str] = field(default_factory=set)  # turn leases another holder keeps
     failing: set[str] = field(default_factory=set)  # sources whose page read raises
@@ -167,6 +170,12 @@ class GovWorld:
             store_rules.rule_row(src, rule, actor="human:ana@acme.com", version=self.version())
         )
         return rule_id
+
+    def remove_rule(self, rule_id: str) -> None:
+        """The rule's row written again removed, as `set_rules` removes it."""
+        row = next(r for r in reversed(self.rules) if r["rule_id"] == rule_id)
+        removed = dict(row, state="removed", value="{}", match_keys=[], version=self.version())
+        self.rules.append(removed)
 
     def version(self) -> int:
         rows = [*self.controls, *self.changes, *self.rules]
@@ -429,6 +438,8 @@ class GovWorld:
                 d = w.docs[u]
                 if held.covers(d.source, u):
                     w.deferred.add(u)
+                    if kw.get("cause") == "rule" and kw.get("rule_id"):
+                        w.deferral_rule[u] = kw["rule_id"]
                     result.deferred.append(u)
                 else:
                     d.deleted = True
@@ -573,17 +584,24 @@ class GovWorld:
 
         async def deferred_rule_removals(
             org: str, namespaces: Any, **_: Any
-        ) -> dict[str, list[tuple[str, str]]]:
+        ) -> dict[str, list[gov_store.DeferredRule]]:
             w._log("deferred rule removals")
-            out: dict[str, list[tuple[str, str]]] = {}
-            for call in w.removals:
-                ns = call["source"].namespace
-                if call.get("cause") != "rule" or ns not in namespaces:
-                    continue
-                out.setdefault(ns, []).extend(
-                    (u, call["source"].name) for u in call["deferred"] if u in w.deferred
-                )
+            out: dict[str, list[gov_store.DeferredRule]] = {}
+            for u, rule_id in sorted(w.deferral_rule.items()):
+                d = w.docs[u]
+                if d.namespace in namespaces and u in w.deferred:
+                    out.setdefault(d.namespace, []).append(
+                        gov_store.DeferredRule(u, d.source, rule_id)
+                    )
             return out
+
+        async def active_rule_ids(org: str, keys: Any, **_: Any) -> set[tuple[str, str, str, str]]:
+            w._log("active rule ids")
+            return {
+                (ns, name, str(r["source_id"]), str(r["rule_id"]))
+                for ns, name in keys
+                for r in w.active_rules(org, ns, name)
+            }
 
         for target, name, fn in [
             (sources_store, "all_active_sources", all_active_sources),
@@ -613,6 +631,7 @@ class GovWorld:
             (source_ops, "_update_state", write_sync),
             (metrics, "record_governance_removals", record),
             (store_rules, "read_active", read_active),
+            (store_rules, "active_rule_ids", active_rule_ids),
             (store_rules, "rules_version", rules_version),
             (store_rules, "ruled_sources", ruled_sources),
             (store_rules, "next_rule_no", next_rule_no),

@@ -626,7 +626,8 @@ class RuleLeg:
     cursor_set: dict[str, str] = field(default_factory=dict)
     cursor_drop: list[str] = field(default_factory=list)
     removed: dict[str, int] = field(default_factory=dict)
-    done: set[str] = field(default_factory=set)  # rules swept, before or now
+    active: set[str] = field(default_factory=set)  # rules active in the namespace read
+    done: set[str] = field(default_factory=set)  # active rules swept, before or now
     blocked: tuple[str, ...] = ()  # RULES_UNREADABLE when the re-read failed
 
 
@@ -656,7 +657,8 @@ async def _rule_leg(
     cursors = cursors if isinstance(cursors, dict) else {}
     leg.swept_drop = sorted(r for r in swept if not first.active(r))
     leg.cursor_drop = sorted(r for r in cursors if not first.active(r))
-    leg.done = {r for r in swept if first.active(r)}
+    leg.active = {r.rule_id for r in first.rules}
+    leg.done = swept & leg.active
     if not first.rules:
         return leg
     waiting = {  # a change this pass applied waits no more: its rule is swept now
@@ -844,8 +846,10 @@ async def _settle(
     swept: RuleLeg,
 ) -> list[str]:
     """Cancel the candidate records of each `unsettled` id whose change is done; answer the
-    ids settled. An applied rule change is done once its rule is swept. A row of another
-    source id has its ids cancelled each by itself."""
+    ids settled. An applied rule change is done once its rule is swept or not active
+    (removed, or never written by a failed confirm): no sweep of it is left. A settle a
+    lagging rules read makes early only cancels candidates; a sweep writes records of its
+    own. A row of another source id has its ids cancelled each by itself."""
     state = read.states.get(src.name)
     ids = unsettled_of(state.detail) if state is not None else []
     by_id: dict[str, Change] = {}
@@ -863,7 +867,8 @@ async def _settle(
         if known is not None and known.state == "pending":
             continue  # a cancel the namespace read has not seen yet
         if known is not None and known.state == "applied" and known.cause == "rule":
-            if known.rule_id not in swept.done and known.changed_at >= now - SETTLE_AFTER:
+            sweeping = known.rule_id in swept.active and known.rule_id not in swept.done
+            if sweeping and known.changed_at >= now - SETTLE_AFTER:
                 continue
             target = cid
         elif known is not None and known.state == "applied":
@@ -960,33 +965,39 @@ async def hold_conflicts(
     counts its governance row's `retention_pending`; a document target not under one of
     the same hold's source targets counts when its live head is past the retention of a
     source its tags name; `rule_matched` counts the rule removals deferred on holds that
-    its targets cover. One read of the deferred rule removals and one head read per
-    namespace with a document target, then one read each of the sources, controls and
-    governance rows of every namespace at once, however many holds a page answers. Raises
-    on a failed read (the caller answers `conflicts` null)."""
+    its targets cover whose rule is still active on its live source. A record whose rule
+    was removed is left out, though the release removes it when another rule of the
+    source matches it then: judging that takes the copies, more than a count reads. One
+    read of the deferred rule removals and one head read per namespace with a document
+    target, then one read each of the sources, controls, governance rows and (with
+    deferred rule removals) rules of every namespace at once, however many holds a page
+    answers. Raises on a failed read (the caller answers `conflicts` null)."""
     names: set[tuple[str, str]] = set()
     docs: dict[str, set[str]] = {}
     for (ns, _label), ts in targets.items():
         names |= {(ns, v) for k, v in ts if k == "source"}
         docs.setdefault(ns, set()).update(v for k, v in ts if k == "document")
     deferred = await gov_store.deferred_rule_removals(org, sorted(docs))
+    ruled = {(ns, d.source_name) for ns, records in deferred.items() for d in records}
     heads: dict[str, dict[str, HeadFacts]] = {}
     for ns, uris in sorted(docs.items()):
         if uris:
             heads[ns] = await document_state.head_facts(org, ns, sorted(uris))
             live_heads = [h for h in heads[ns].values() if not h.deleted]
             names |= {(ns, n) for h in live_heads for n in source_names_of(h.tags)}
-    if not names:
-        return {
-            (ns, label): HoldConflicts(rule_matched=_rule_matched(deferred.get(ns, ()), ts))
-            for (ns, label), ts in targets.items()
-        }
+    if not names and not ruled:
+        return {key: HoldConflicts() for key in targets}
     with sequential_reads():
-        found = await store.active_sources_in(org, sorted({ns for ns, _ in names}))
+        found = await store.active_sources_in(org, sorted({ns for ns, _ in names | ruled}))
     live = {(s.namespace, s.name): s for s in found if domain.served(s)}
     wanted = sorted(k for k in names if k in live)
     rows = await store_controls.read_controls_across(org, wanted) if wanted else {}
     states = await gov_store.read_states_across(org, wanted) if wanted else {}
+    in_force = await _rules_in_force(org, live, ruled)
+    counted = {
+        ns: [d for d in records if (ns, d.source_name, d.rule_id) in in_force]
+        for ns, records in deferred.items()
+    }
     now = utc_now()
     controls: dict[tuple[str, str], Controls] = {}
     for key in wanted:
@@ -1020,17 +1031,37 @@ async def hold_conflicts(
             if _past_retention(fact, governed, now):
                 n += 1
         out[(ns, label)] = HoldConflicts(
-            past_retention=n, rule_matched=_rule_matched(deferred.get(ns, ()), ts)
+            past_retention=n, rule_matched=_rule_matched(counted.get(ns, ()), ts)
         )
     return out
 
 
-def _rule_matched(records: Sequence[tuple[str, str]], targets: Sequence[tuple[str, str]]) -> int:
+async def _rules_in_force(
+    org: str,
+    live: Mapping[tuple[str, str], KnowledgeSource],
+    ruled: set[tuple[str, str]],
+) -> set[tuple[str, str, str]]:
+    """(namespace, source name, rule id) of the active rules of the live sources among
+    `ruled`, a rule row of an earlier source of the name left out: one statement for every
+    namespace, none without a live source."""
+    keys = sorted(k for k in ruled if k in live)
+    if not keys:
+        return set()
+    return {
+        (ns, name, rule_id)
+        for ns, name, source_id, rule_id in await store_rules.active_rule_ids(org, keys)
+        if live[(ns, name)].source_id == source_id
+    }
+
+
+def _rule_matched(
+    records: Sequence[gov_store.DeferredRule], targets: Sequence[tuple[str, str]]
+) -> int:
     """The rule removals deferred on holds that a hold's targets cover: a source target
     by the record's source name, a document target by its address; each record once."""
     sources = {v for k, v in targets if k == "source"}
     docs = {v for k, v in targets if k == "document"}
-    return sum(1 for uri, name in records if name in sources or uri in docs)
+    return sum(1 for d in records if d.source_name in sources or d.uri in docs)
 
 
 def _past_retention(
@@ -1051,30 +1082,43 @@ def _past_retention(
 async def rule_verdicts(
     src: KnowledgeSource | None, removals: Sequence[Removal]
 ) -> dict[str, hold_release.Verdict]:
-    """A released deferral of cause `rule`: remove while the rule that matched is still
-    active on the source owning the document, cancel once it is not (removed, or its
-    change cancelled), keep while the rules or the heads cannot be read. The match is not
-    judged again: an admin confirmed what it matched."""
+    """A released deferral of cause `rule`: remove while the rule its record names is
+    active on the source owning the document, or while another of its rules whose change
+    has applied matches the copy now; cancel once neither holds (the rule removed or its
+    change cancelled, the source gone, the copy no longer the source's); keep while the
+    rules, the heads, the pending changes or the copies cannot be read. The record names
+    only the last rule that swept the document, so a document two rules match is judged
+    again on the others when that rule is removed; a record whose rule is active is not
+    judged again, as an admin confirmed what it matched."""
     if src is None or not src.active or not domain.served(src):
         return {r.removal_id: "cancel" for r in removals}
     try:
         rules = await source_rules.rules_of(src)
     except RulesUnreadable:
         return {r.removal_id: "keep" for r in removals}
+    tag = domain.source_tag(src.name)
     try:
         heads = await document_state.head_facts(
             src.org, src.namespace, [r.source_uri for r in removals]
         )
-    except Exception as e:  # noqa: BLE001 — an unread head is no verdict: the records wait for the next pass
+        orphaned = [
+            r.source_uri
+            for r in removals
+            if not rules.active(r.rule_id)
+            and (h := heads.get(r.source_uri)) is not None
+            and not h.deleted
+            and tag in h.tags
+        ]
+        matched = await _matched_by_applied_rules(src, rules, orphaned)
+    except Exception as e:  # noqa: BLE001 — an unread head, pending change or copy is no verdict: the records wait for the next pass
         log.warning(
-            "%s: %s: heads not read, %d deferred records kept: %s",
+            "%s: %s: heads, changes or copies not read, %d deferred records kept: %s",
             WORKER,
             src.name,
             len(removals),
             e,
         )
         return {r.removal_id: "keep" for r in removals}
-    tag = domain.source_tag(src.name)
     out: dict[str, hold_release.Verdict] = {}
     for r in removals:
         head = heads.get(r.source_uri)
@@ -1082,9 +1126,24 @@ async def rule_verdicts(
             out[r.removal_id] = "remove"  # gone already: the leg marks the record removed
         elif tag not in head.tags:
             out[r.removal_id] = "cancel"
+        elif rules.active(r.rule_id) or r.source_uri in matched:
+            out[r.removal_id] = "remove"
         else:
-            out[r.removal_id] = "remove" if rules.active(r.rule_id) else "cancel"
+            out[r.removal_id] = "cancel"
     return out
+
+
+async def _matched_by_applied_rules(
+    src: KnowledgeSource, rules: RuleSet, uris: Sequence[str]
+) -> set[str]:
+    """Those of `uris` whose copy one of the source's rules matches now, leaving out a
+    rule whose change is still pending (an admin may cancel it): one read of the pending
+    changes, then the copies'; no read without addresses or rules."""
+    if not uris or not rules.rules:
+        return set()
+    waiting = await _rules_waiting(src)
+    applied = [r for r in rules.rules if r.rule_id not in waiting]
+    return await source_rules.copies_matched(src, applied, uris)
 
 
 hold_release.register("*", "retention", retention_verdicts)

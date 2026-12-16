@@ -198,6 +198,45 @@ class StoredItem(NamedTuple):
     content_cut: bool  # the content is longer than what was read
 
 
+def _copy_columns(content_head: int, part_types: Sequence[str]) -> str:
+    """A copies read's columns: the document's own, then for a kind's builders the first
+    `content_head` characters of its content (`part_head` for a row of one of
+    `part_types`) and whether the content is longer."""
+    columns = "source_uri, title, revision, metadata"
+    if part_types:
+        width = (
+            "if(JSONExtractString(metadata, 'source_item_type') IN {part_types:Array(String)}, "
+            "{part_head:UInt32}, {head:UInt32})"
+        )
+    elif content_head > 0:
+        width = "{head:UInt32}"
+    else:
+        return columns
+    return (
+        f"{columns}, substringUTF8(content, 1, {width}) AS content_head, "
+        f"lengthUTF8(content) > {width} AS content_cut"
+    )
+
+
+def _content_params(content_head: int, part_types: Sequence[str], part_head: int) -> dict[str, Any]:
+    return {
+        "head": max(0, int(content_head)),
+        "part_types": list(part_types),
+        "part_head": max(0, int(part_head)),
+    }
+
+
+def _stored_item(r: Mapping[str, Any]) -> StoredItem:
+    return StoredItem(
+        str(r["source_uri"]),
+        str(r.get("title") or ""),
+        int(r.get("revision") or 0),
+        json_object(str(r.get("metadata") or "")),
+        str(r.get("content_head") or ""),
+        bool(r.get("content_cut")),
+    )
+
+
 async def stored_items(
     org: str,
     namespace: str,
@@ -213,23 +252,8 @@ async def stored_items(
     """One keyset page of the source's live copies by address: the document's own columns,
     with the first `content_head` characters of its content when asked (`part_head` for
     a row of one of `part_types`)."""
-    head = ""
-    if part_types:
-        width = (
-            "if(JSONExtractString(metadata, 'source_item_type') IN {part_types:Array(String)}, "
-            "{part_head:UInt32}, {head:UInt32})"
-        )
-        head = (
-            f", substringUTF8(content, 1, {width}) AS content_head, "
-            f"lengthUTF8(content) > {width} AS content_cut"
-        )
-    elif content_head > 0:
-        head = (
-            ", substringUTF8(content, 1, {head:UInt32}) AS content_head, "
-            "lengthUTF8(content) > {head:UInt32} AS content_cut"
-        )
     rows = await (ch or _default_client()).query_all(
-        f"SELECT source_uri, title, revision, metadata{head} {_OWN} "
+        f"SELECT {_copy_columns(content_head, part_types)} {_OWN} "
         "AND source_uri > {after:String} ORDER BY source_uri LIMIT {page:UInt32}",
         params=_params(
             org,
@@ -237,46 +261,42 @@ async def stored_items(
             tag,
             after=after,
             page=max(0, int(page)),
-            head=max(0, int(content_head)),
-            part_types=list(part_types),
-            part_head=max(0, int(part_head)),
+            **_content_params(content_head, part_types, part_head),
         ),
     )
-    return [
-        StoredItem(
-            str(r["source_uri"]),
-            str(r.get("title") or ""),
-            int(r.get("revision") or 0),
-            json_object(str(r.get("metadata") or "")),
-            str(r.get("content_head") or ""),
-            bool(r.get("content_cut")),
-        )
-        for r in rows
-    ]
+    return [_stored_item(r) for r in rows]
 
 
 async def stored_copies(
-    org: str, namespace: str, tag: str, uris: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    tag: str,
+    uris: Sequence[str],
+    *,
+    content_head: int = 0,
+    part_types: Sequence[str] = (),
+    part_head: int = 0,
+    ch: _CHClient | None = None,
 ) -> dict[str, StoredItem]:
-    """{address: its live copy} of those among `uris` that are the source's own: one
-    keyed statement for each list of addresses a parameter carries."""
+    """{address: its live copy} of those among `uris` that are the source's own, its
+    content read as `stored_items` reads it: one keyed statement for each list of
+    addresses a parameter carries."""
     client = ch or _default_client()
     out: dict[str, StoredItem] = {}
     for part in ch_params.chunks(sorted(set(uris))):
         rows = await client.query_all(
-            f"SELECT source_uri, title, revision, metadata {_OWN} "
+            f"SELECT {_copy_columns(content_head, part_types)} {_OWN} "
             "AND source_uri IN {uris:Array(String)} LIMIT {cap:UInt32}",
-            params=_params(org, namespace, tag, uris=part, cap=len(part)),
+            params=_params(
+                org,
+                namespace,
+                tag,
+                uris=part,
+                cap=len(part),
+                **_content_params(content_head, part_types, part_head),
+            ),
         )
-        for r in rows:
-            out[str(r["source_uri"])] = StoredItem(
-                str(r["source_uri"]),
-                str(r.get("title") or ""),
-                int(r.get("revision") or 0),
-                json_object(str(r.get("metadata") or "")),
-                "",
-                False,
-            )
+        out.update((str(r["source_uri"]), _stored_item(r)) for r in rows)
     return out
 
 
@@ -309,20 +329,28 @@ async def turn_headers(
 _DEFERRED_READ = 100_000  # not a setting: a bound on one statement
 
 
+class DeferredRule(NamedTuple):
+    uri: str
+    source_name: str
+    rule_id: str  # the rule that last swept the document
+
+
 async def deferred_rule_removals(
     org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
-) -> dict[str, list[tuple[str, str]]]:
-    """(address, source name) of the namespace's removals a rule deferred on a hold."""
+) -> dict[str, list[DeferredRule]]:
+    """{namespace: its removals a rule deferred on a hold}."""
     rows = await (ch or _default_client()).query_all(
-        "SELECT namespace, source_uri, source_name FROM loom.document_removals FINAL "
+        "SELECT namespace, source_uri, source_name, rule_id FROM loom.document_removals FINAL "
         "WHERE org = {org:String} AND namespace IN {namespaces:Array(String)} "
         f"AND state = 'deferred' AND cause = 'rule' LIMIT {_DEFERRED_READ}",
         params={"org": org, "namespaces": sorted(set(namespaces))},
     )
-    out: dict[str, list[tuple[str, str]]] = {}
+    out: dict[str, list[DeferredRule]] = {}
     for r in rows:
-        pair = (str(r["source_uri"]), str(r.get("source_name") or ""))
-        out.setdefault(str(r["namespace"]), []).append(pair)
+        record = DeferredRule(
+            str(r["source_uri"]), str(r.get("source_name") or ""), str(r.get("rule_id") or "")
+        )
+        out.setdefault(str(r["namespace"]), []).append(record)
     return out
 
 
