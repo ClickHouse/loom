@@ -295,3 +295,35 @@ async def test_a_go_file_whose_symbol_row_moved_away_is_a_path_with_rows_by_its_
 
     await apply_delta(repo, ORG, NS, ScipDelta(commit=first, deleted_files=[darwin]), tier="go")
     assert await repo.live_scip_rowed_paths(ORG, NS) == {linux}
+
+
+async def test_a_typescript_file_with_a_call_and_no_symbol_row_is_retired_by_a_full_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """web/calls.ts holds a compiler call and no symbol row, and a full TypeScript run's
+    index no longer has it: the run retires it from the paths that hold a symbol or an
+    edge (`live_scip_rowed_paths`), which the symbols' own read lacks, and its call is
+    gone."""
+    from server.code.app.index.compiler_tier import gone_documents
+    from server.code.app.index.delta_file import open_delta
+
+    calls = "web/calls.ts"
+    work = _mirror(tmp_path)
+    (work / "web").mkdir()
+    (work / calls).write_text("f();\n")
+    first = _commit(work, "ts")
+    repo = _world(tmp_path, monkeypatch, work)
+    edge = ScipEdge(from_qualified_name="a::f", to_qualified_name="a::g", line=1)
+    delta = ScipDelta(commit=first, files=[ScipFile(path=calls, edges=[edge])])
+    await apply_delta(repo, ORG, NS, delta, tier="typescript")
+    assert await repo.live_scip_paths(ORG, NS) == set()
+
+    written = tmp_path / "full.json"  # the full run's delta, with no document for it
+    written.write_text(ScipDelta(commit=first).model_dump_json())
+    full = open_delta(written)
+    full.deleted_files = gone_documents(
+        await repo.live_scip_rowed_paths(ORG, NS), full, "typescript"
+    )
+    assert full.deleted_files == [calls]
+    await apply_delta(repo, ORG, NS, full, tier="typescript")
+    assert await repo.live_scip_rowed_paths(ORG, NS) == set()

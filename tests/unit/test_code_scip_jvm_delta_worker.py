@@ -51,7 +51,8 @@ NOT_BUILT = "./ (gradle: not built by this Loom version)"
 class _Repo:
     """code_index_state over a dict, each row with its value, the time it was written and
     its version, which a write takes one past the key's newest, or one past `past`; the
-    live compiler-tier paths for a full run."""
+    live compiler-tier paths for a full run, those with a symbol row (`live`) and those
+    with edges alone (`edged`)."""
 
     def __init__(self, **state: str) -> None:
         self.state = dict(state)
@@ -60,6 +61,7 @@ class _Repo:
         self.detail: dict[str, str] = {}
         self.writes: list[tuple[str, str, datetime | None]] = []
         self.live: set[str] = set()
+        self.edged: set[str] = set()
 
     async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
         return {
@@ -97,8 +99,8 @@ class _Repo:
             self.detail[key] = detail
         return version
 
-    async def live_scip_paths(self, org: str, ns: str) -> set[str]:
-        return set(self.live)
+    async def live_scip_rowed_paths(self, org: str, ns: str) -> set[str]:
+        return self.live | self.edged
 
     def record(self) -> tier_health.TierHealth | None:
         return tier_health.parse("jvm", self.state.get("tier_health:jvm", ""))
@@ -263,15 +265,20 @@ async def test_current_tier_runs_nothing(host: _Host) -> None:
 
 @pytest.mark.asyncio
 async def test_first_run_is_full_and_retires_gone_documents(host: _Host) -> None:
+    """The run retires each JVM document its index does not emit that the tier holds a row
+    for, a symbol or an edge alone: a class of one name in two modules shares one symbol
+    row, which the file applied last holds, and Dup.java keeps its edges alone."""
     _delta_out(host, ["src/main/java/App.java"])
     repo = _Repo(git_head=HEAD)
     repo.live = {"src/main/java/App.java", "src/main/java/Gone.java", "tools/gen.py"}
+    repo.edged = {"src/main/java/Dup.java"}
     res = await _pass(repo)
     assert not res.errors, res.errors
     assert host.harness == [("--full", HEAD)]
     [(delta, kw)] = host.applied
     assert kw == {"tier": "jvm"}
-    assert delta.deleted_files == ["src/main/java/Gone.java"]  # never another tier's .py
+    # never another tier's .py
+    assert delta.deleted_files == ["src/main/java/Dup.java", "src/main/java/Gone.java"]
     assert res.deltas_applied == 1 and repo.state["scip_commit_jvm"] == HEAD
 
 

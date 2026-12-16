@@ -34,7 +34,7 @@ def _repo(git_head: str, scip_commit_py: str) -> AsyncMock:
 
     repo.get_state.side_effect = get_state
     entries_from_state(repo)
-    repo.live_scip_paths.return_value = set()
+    repo.live_scip_rowed_paths.return_value = set()
     return repo
 
 
@@ -123,16 +123,18 @@ async def test_first_run_is_full_and_the_delta_is_applied(monkeypatch, tmp_path:
 
     monkeypatch.setattr(w, "git", fake_git)
     monkeypatch.setattr(w, "_run_harness", fake_harness)
-    applied: list[str] = []
+    applied: list[tuple[str, list[str]]] = []
 
     async def fake_apply(repo, org, ns, delta, **_):
-        applied.append(delta.commit)
+        applied.append((delta.commit, delta.deleted_files))
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=1, symbols_new=1)
 
     monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", fake_apply)
     repo = _repo("b" * 40, "")
+    # pkg/calls.py holds compiler edges alone, and the index has no document for it
+    repo.live_scip_rowed_paths.return_value = {"pkg/a.py", "pkg/calls.py"}
     p1, p2 = _patched(repo, [_Cfg()])
     with p1, p2:
         res = await w.run_pass()
@@ -143,7 +145,7 @@ async def test_first_run_is_full_and_the_delta_is_applied(monkeypatch, tmp_path:
     # the fetch and the forced checkout get the configured budget, not the helper default
     assert git_kwargs[0]["timeout_s"] == 7777.0
     assert git_kwargs[1]["timeout_s"] == 7777.0
-    assert applied == ["b" * 40]
+    assert applied == [("b" * 40, ["pkg/calls.py"])]
     repo.set_state.assert_any_await(
         "org", "code-py", "scip_commit_py", "b" * 40, updated_at=ANY, past=ANY
     )

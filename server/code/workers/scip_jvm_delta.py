@@ -385,9 +385,10 @@ async def _apply(
     from server.code.app.index.scip_delta import apply_delta
 
     if not scip_commit:
-        # a full run sees the whole tree: a JVM document it does not emit is gone
+        # a full run sees the whole tree: a JVM document with live compiler rows, a symbol
+        # or an edge alone, that it does not emit is gone
         delta.deleted_files = gone_documents(
-            await repo.live_scip_paths(cfg.org, cfg.namespace), delta, PRODUCER
+            await repo.live_scip_rowed_paths(cfg.org, cfg.namespace), delta, PRODUCER
         )
     return await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
 

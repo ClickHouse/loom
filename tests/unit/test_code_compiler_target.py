@@ -50,7 +50,7 @@ def _repo(git_head: str, **state: str) -> AsyncMock:
 
     repo.get_state.side_effect = get_state
     repo.get_state_entry.side_effect = get_state_entry
-    repo.live_scip_paths.return_value = set()
+    repo.live_scip_rowed_paths.return_value = set()
     return repo
 
 

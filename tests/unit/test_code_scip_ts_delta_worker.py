@@ -318,7 +318,7 @@ async def test_a_full_run_keeps_a_skipped_documents_rows_and_marks_the_file_stal
     monkeypatch.setattr(w, "_run_harness", fake_harness)
     monkeypatch.setattr("server.code.app.index.scip_delta._apply_files", fake_apply_files)
     repo = _repo("b" * 40, "")
-    repo.live_scip_paths.return_value = {"web/a.ts", "web/bad.ts", "web/gone.ts"}
+    repo.live_scip_rowed_paths.return_value = {"web/a.ts", "web/bad.ts", "web/gone.ts"}
     repo.scip_stale_marks.return_value = set()
     p1, p2 = _patched(repo, [_Cfg()])
     with p1, p2:
@@ -331,6 +331,49 @@ async def test_a_full_run_keeps_a_skipped_documents_rows_and_marks_the_file_stal
     repo.set_state.assert_any_await(
         "org", "code-ts", "scip_commit_ts", "b" * 40, updated_at=ANY, past=ANY
     )
+
+
+@pytest.mark.asyncio
+async def test_a_full_run_retires_a_document_that_holds_compiler_edges_alone(
+    monkeypatch, tmp_path: Path, checkout: Path
+):
+    """web/calls.ts holds a live compiler call and no symbol row, and the config no longer
+    compiles it: the full run's index has no document for it, and the run retires it as
+    one the tier holds a row for, a symbol or an edge alone (`live_scip_rowed_paths`), as
+    a full Go run does."""
+    (checkout / "node_modules").mkdir(parents=True)
+    bare = tmp_path / "repo.git"
+    bare.mkdir()
+    monkeypatch.setattr(w.settings, "code_scip_checkout_dir", str(checkout))
+    monkeypatch.setattr(w.settings, "code_git_dir", str(bare))
+
+    async def fake_harness(co, base, head, delta_path, projects=(), **_):
+        delta_path.write_text(
+            json.dumps(
+                {
+                    "delta_version": 1,
+                    "commit": head,
+                    "files": [{"path": "web/a.ts", "symbols": [], "edges": []}],
+                }
+            )
+        )
+
+    applied: list[tuple[str, bool]] = []
+
+    async def fake_apply_files(repo, org, ns, commit, files, stats, **_: Any):
+        applied.extend((f.path, f.deleted) for f in files)
+
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr("server.code.app.index.scip_delta._apply_files", fake_apply_files)
+    repo = _repo("b" * 40, "")
+    repo.live_scip_rowed_paths.return_value = {"web/a.ts", "web/calls.ts"}
+    repo.scip_stale_marks.return_value = set()
+    p1, p2 = _patched(repo, [_Cfg()])
+    with p1, p2:
+        res = await w.run_pass()
+    assert res.deltas_applied == 1 and not res.errors, res.errors
+    assert applied == [("web/a.ts", False), ("web/calls.ts", True)]
 
 
 @pytest.mark.asyncio
@@ -377,7 +420,7 @@ async def test_a_window_retires_the_files_its_rebuild_no_longer_compiles_first(
     with p1, p2:
         res = await w.run_pass()
     assert res.deltas_applied == 1 and not res.errors, res.errors
-    repo.live_scip_paths.assert_not_awaited()
+    repo.live_scip_rowed_paths.assert_not_awaited()
     assert ("apply", ["keep.ts"], ["consumer.ts"]) in events
     assert events.index(("state", "scip_commit_ts")) > events.index(
         ("apply", ["keep.ts"], ["consumer.ts"])

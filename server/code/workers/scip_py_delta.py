@@ -132,9 +132,10 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipPyDeltaResu
 
         if not scip_commit:
             # A full run sees the whole tree; a document with live
-            # compiler rows the new index does not emit is gone — retire it
+            # compiler rows, a symbol or an edge alone, the new index does not emit is
+            # gone — retire it
             delta.deleted_files = gone_documents(
-                await repo.live_scip_paths(cfg.org, cfg.namespace),
+                await repo.live_scip_rowed_paths(cfg.org, cfg.namespace),
                 delta,
                 PRODUCER,
             )
