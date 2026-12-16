@@ -309,6 +309,10 @@ def _glob_to_regex(pattern: str) -> re.Pattern[str]:
     completing the entry to `**/*` would let one star span directories and
     drop the extension."""
     pattern = posix_path(pattern)
+    if pattern in ("", "."):
+        # `posix_path` strips a `./` prefix, so `./` arrives empty: both it
+        # and a bare `.` name the config's own directory — the whole tree.
+        return re.compile(r"(?:[^/]+/)*[^/]+$")
     _, star, _ = pattern.partition("*")
     if not star and "?" not in pattern:
         tail = "(?:.*)?$" if pattern.endswith("/") else "(?:/.*)?$"

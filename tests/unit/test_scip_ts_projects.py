@@ -1032,6 +1032,20 @@ def test_an_exclude_of_a_directory_name_include_glob_member_drops_only_it(
     assert discover_umbrella_projects(tmp_path) == ["packages/lib", "."]
 
 
+def test_a_dot_include_names_the_whole_subtree(tmp_path: Path) -> None:
+    """`include: ["."]` and `["./"]` name the config's own directory, and
+    a bare entry names a whole subtree: every tracked tsconfig directory
+    below the root is a member, as with `include: ["src"]` for `src`."""
+    for entry in (".", "./"):
+        _write(tmp_path, "tsconfig.json", json.dumps({"include": [entry]}))
+        _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["src"]}))
+        _write(tmp_path, "app/src/a.ts", "export const a = 1;\n")
+        _write(tmp_path, "lib/tsconfig.json", json.dumps({"include": ["src"]}))
+        _write(tmp_path, "lib/src/b.ts", "export const b = 1;\n")
+        _commit(tmp_path)
+        assert discover_umbrella_projects(tmp_path) == ["app", "lib", "."], entry
+
+
 def test_an_exclude_of_a_subdirectory_keeps_the_file_outside_it(
     tmp_path: Path,
 ) -> None:
