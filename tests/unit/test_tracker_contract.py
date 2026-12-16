@@ -18,7 +18,7 @@ REPO = "acme/widgets"
 
 
 @pytest.mark.asyncio
-async def test_an_edge_with_the_contract_backport_relation_reads_as_lineage(monkeypatch) -> None:
+async def test_the_facts_filter_and_fact_of_read_the_same_backport_relation(monkeypatch) -> None:
     # #300 backports #200: the edge runs from the backport PR to the PR it repeats
     edges = [
         {
