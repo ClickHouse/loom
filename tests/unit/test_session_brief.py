@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -30,6 +32,20 @@ from tests.unit.schema_ddl import column_names, ddl
 from tests.unit.switch_state import policies_read_now, policies_unread, switch_off, switch_unread
 
 IDENT = {"org": "o", "namespace": "ns", "agent": "claude-code", "session_id": "s1"}
+
+
+@pytest.fixture
+def held_brief_claim(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every save takes its brief's claim at once, with no lease store behind it."""
+
+    @asynccontextmanager
+    async def held(org: str, namespace: str, stored_key: str) -> AsyncIterator[bool]:
+        yield True
+
+    monkeypatch.setattr(h, "_save_claim", held)
+
+
+pytestmark = pytest.mark.usefixtures("held_brief_claim")
 
 
 def _session() -> list[E]:

@@ -6539,6 +6539,16 @@ full stop covers it.
      `document_open_marks`, `document_marks` and `document_mark_events`. Loom
      ships no statement that deletes those rows: they hold documents' declared links and
      their mark history. The mixed-version gate does not check this rule.
+337. **Brief saves commit under a claim per brief** (`session.brief_save`; no migration):
+     N reads the brief's head again under a claim on the brief, checks `if_revision`
+     against it, and rebases its revision onto a head another save wrote since its first
+     read, so two concurrent saves keep both sessions' decisions, dead ends and done
+     items. N answers 503 `OVERLOADED` (`retry_after_s` 2) when another save held the
+     claim past its 10 s wait, and 503 `BACKEND_UNAVAILABLE` with `outcome_unknown: true`
+     when its insert was sent and not confirmed. An N-1 save takes no claim and can still
+     overwrite a concurrent save's history until every replica is N. Rollback: nothing
+     stored; the claim's key expires by its TTL. The mixed-version gate does not check
+     this rule.
 
 337. **Kind state on reads, and kind rows judged alone** (no migration): N serves
      `kind_state` on a requirement, hypothesis or experiment row, and on a decision while

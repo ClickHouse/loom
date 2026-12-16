@@ -67,8 +67,8 @@ no model to revise the brief (none configured, `LOOM_SESSION_BRIEF_LLM` off, or 
   so two worktrees get two briefs, while a key you name is one brief that every session in the namespace can
   read and revise. `LOOM_SESSION_BRIEF_KEY` sends the plugins' automatic saves to another key; never point it
   at the plan's key. A `session.brief_save` call from the SDK or over HTTP that passes `if_revision` with the
-  revision you read is refused with 409 when another save has landed since; the skill's saves carry none
-  ([a brief is not a lock](#limits)).
+  revision you read is refused with 409 when another save has landed since; a save without it, as the
+  skill's are, is merged onto any save that landed meanwhile ([concurrent saves merge](#limits)).
 
 ```python
 from loom import Agent
@@ -151,8 +151,9 @@ unavailable ([hand off a revision](conversations-and-sessions.md#hand-off-a-revi
 - **Briefs are bounded.** Each list section has a cap
   ([session limits](conversations-and-sessions.md#limits)), so the oldest decisions and done items fall off a
   long-running plan.
-- **A brief is not a lock** ([session limits](conversations-and-sessions.md#limits)). When a model revises a
-  save's `events`, it runs between the `if_revision` check and the insert, which widens the race to seconds.
+- **Concurrent saves merge** ([session limits](conversations-and-sessions.md#limits)). A save whose model
+  call ran while another save landed is merged onto that save: both keep their decisions, dead ends and done
+  items, and the later save's goal, status and next steps win where it filled them.
 - **Automatic saves follow recording.** With conversation recording off for the namespace, the plugins'
   compaction and session-end saves store nothing. A save the person asks for is stored.
 - **Keys under a bounded token.** Under a token bounded to one user or session, a brief key is that owner's

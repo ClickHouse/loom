@@ -116,8 +116,11 @@ def build_brief_row(
     return base
 
 
-async def insert(ch: Any, row: dict[str, Any]) -> None:
-    await ch.insert(TABLE, [row], settings=batched_insert_settings())
+async def insert(ch: Any, row: dict[str, Any], *, settings: dict[str, Any] | None = None) -> None:
+    """Batched unless the caller passes `settings`: a save under its claim commits."""
+    await ch.insert(
+        TABLE, [row], settings=batched_insert_settings() if settings is None else settings
+    )
 
 
 async def current(

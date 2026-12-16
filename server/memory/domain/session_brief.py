@@ -782,6 +782,17 @@ def _append_history(old: list[Any], new: list[Any], attr: str, cap: int) -> list
     return out[-cap:]
 
 
+def _union_files(new: list[BriefFile], old: list[BriefFile], cap: int) -> list[BriefFile]:
+    out: list[BriefFile] = []
+    seen: set[str] = set()
+    for f in [*new, *old]:
+        k = _norm_path(f.path)
+        if k and k not in seen:
+            seen.add(k)
+            out.append(f)
+    return out[:cap]
+
+
 def merge_sections(prev: BriefSections | None, rev: WindowRevision) -> BriefSections:
     """Revise `prev` with one window's result: state sections take the new
     values (falling back to the previous goal / status when the window said
@@ -789,13 +800,6 @@ def merge_sections(prev: BriefSections | None, rev: WindowRevision) -> BriefSect
     the new ones first."""
     p = prev or BriefSections()
     state = rev.state
-    files: list[BriefFile] = []
-    seen_paths: set[str] = set()
-    for f in [*state.files, *p.files]:
-        k = _norm_path(f.path)
-        if k and k not in seen_paths:
-            seen_paths.add(k)
-            files.append(f)
     goal = (p.goal or state.goal) if rev.goal_is_fallback else (state.goal or p.goal)
     return BriefSections(
         goal=goal,
@@ -806,7 +810,7 @@ def merge_sections(prev: BriefSections | None, rev: WindowRevision) -> BriefSect
         done=_append_history(p.done, rev.done, "what", LIST_CAPS["done"]),
         open_questions=state.open_questions[: LIST_CAPS["open_questions"]],
         next_steps=state.next_steps[: LIST_CAPS["next_steps"]],
-        files=files[: LIST_CAPS["files"]],
+        files=_union_files(state.files, p.files, LIST_CAPS["files"]),
         constraints=_union_str(state.constraints, p.constraints, LIST_CAPS["constraints"]),
         pointers=_union_str(state.pointers, p.pointers, LIST_CAPS["pointers"]),
     )
@@ -830,6 +834,37 @@ def overlay_sections(prev: BriefSections | None, given: BriefSections) -> BriefS
         files=(given.files or p.files)[: LIST_CAPS["files"]],
         constraints=_union_str(given.constraints, p.constraints, LIST_CAPS["constraints"]),
         pointers=_union_str(given.pointers, p.pointers, LIST_CAPS["pointers"]),
+    )
+
+
+def rebase_sections(
+    head: BriefSections, base: BriefSections | None, ours: BriefSections
+) -> BriefSections:
+    """Our revision of `base`, replayed onto `head`, which another save wrote meanwhile:
+    history sections keep the head's items and add the ones ours added to base; files,
+    constraints and pointers union, ours first; state sections take ours when filled,
+    else the head's; the client summary takes ours only when it changed from base."""
+    b = base or BriefSections()
+
+    def history(attr: str, key: str) -> list[Any]:
+        added = added_history(getattr(b, attr), getattr(ours, attr), key)
+        return _append_history(getattr(head, attr), added, key, LIST_CAPS[attr])
+
+    summary = ours if ours.client_summary != b.client_summary else head
+    return BriefSections(
+        goal=ours.goal or head.goal,
+        status=ours.status or head.status,
+        verification=ours.verification or head.verification,
+        decisions=history("decisions", "what"),
+        dead_ends=history("dead_ends", "tried"),
+        done=history("done", "what"),
+        open_questions=(ours.open_questions or head.open_questions)[: LIST_CAPS["open_questions"]],
+        next_steps=(ours.next_steps or head.next_steps)[: LIST_CAPS["next_steps"]],
+        files=_union_files(ours.files, head.files, LIST_CAPS["files"]),
+        constraints=_union_str(ours.constraints, head.constraints, LIST_CAPS["constraints"]),
+        pointers=_union_str(ours.pointers, head.pointers, LIST_CAPS["pointers"]),
+        client_summary=summary.client_summary,
+        client_summary_at=summary.client_summary_at,
     )
 
 

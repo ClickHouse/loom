@@ -466,7 +466,11 @@ merge into the stored ones newest first, and files, which a revision from events
 the same way; decisions, dead ends and done items accumulate. Every revision is kept in
 `loom.session_brief_revisions`; `revision=N` on `brief_get` reads one. A save that
 repeats the previous save's session and `event_cursor` is a retry and writes nothing;
-`if_revision` refuses a save (409) when the stored revision is another one.
+`if_revision` refuses a save (409) when the stored revision is another one. Before its
+insert, a save reads the brief again under a claim on that brief, and checks
+`if_revision` and the retry against that read; when another save landed since its first
+read, it is merged onto that save: history sections keep both saves' items, files,
+constraints and pointers merge, and the state sections it filled replace the other's.
 
 **A run's summary.** A save that names a `run_id` adds the done items and dead ends it
 added to the brief to that run's change summary, unless `run.complete` sent the summary
@@ -555,10 +559,12 @@ provider the turns are still recorded.
 - **Briefs are bounded.** A rendered brief stays under about 12,000 characters; each
   list section has a cap (for example 20 decisions, 12 dead ends, 8 next steps), so old
   items fall off.
-- **A brief is not a lock.** Two sessions on the same branch revise the same brief.
-  `if_revision` refuses a save when another save has landed since its read, but two
-  saves that read the same revision at the same moment both store the next revision,
-  and one replaces the other.
+- **Concurrent saves merge.** Two sessions saving the same brief at once each keep their
+  decisions, dead ends and done items; the later save's state sections win where it
+  filled them. A save that waits more than 10 seconds for another save of the brief to
+  finish answers 503 `OVERLOADED`. One whose insert was sent and not confirmed answers
+  503 with `outcome_unknown: true`: the revision may be stored, and sending the save
+  again would merge it twice.
 
 ## Related
 
