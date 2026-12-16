@@ -108,7 +108,8 @@ server; on the stock stack's fake providers it abstains or returns a stub.
     `callRaw` reject any other name with a `LoomError` of category `input` and send
     nothing; the message repeats the name only when it is 1 to 64 characters of
     printable ASCII. A route under `/v1/` that is no op goes through
-    `client.transport.get(path)` or `client.transport.post(path, body)`.
+    `client.transport.get(path)` or `client.transport.post(path, body)`, where
+    `path` is the part after `/v1/`.
   - `capabilities()` pairs `ops.capabilities` with the token's own claims
     (decoded, not verified), cached 60 s; `spec(name)` reads one op's generated
     spec.
