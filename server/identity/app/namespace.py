@@ -59,10 +59,10 @@ from server.identity.api.models import (
     _NamespaceEntry,
 )
 from server.identity.app import (
+    capture_switches,
     namespace_kinds,
     registration,
     retention_stamp,
-    user_corrections_switch,
 )
 from server.identity.domain import join_policy as _jp
 from server.identity.domain.account_ties import owner_moved
@@ -252,6 +252,9 @@ def registry_row(
         "coverage_sweep": _sent_or_stored(input, existing, "coverage_sweep"),
         "user_corrections": _set_or_stored(
             input.user_corrections, existing, "user_corrections", None
+        ),
+        "link_suggestions": _set_or_stored(
+            input.link_suggestions, existing, "link_suggestions", None
         ),
         "consolidation_enabled": _set_or_stored(
             input.consolidation_enabled, existing, "consolidation_enabled", False
@@ -724,7 +727,8 @@ def _forget_cached_settings(org: str, namespace: str) -> None:
     from server.memory.app.proposals import invalidate_policy
 
     invalidate_policy(org, namespace)
-    user_corrections_switch.forget(org, namespace)
+    for switch in capture_switches.SWITCHES:
+        switch.forget(org, namespace)
     budget.forget(org, namespace)
 
 
@@ -780,7 +784,8 @@ async def handle_namespace_register(
             input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
         )
         refuse_curator_mode(row)
-        await user_corrections_switch.admit_user_corrections_change(input, existing, ch)
+        for switch in capture_switches.SWITCHES:
+            await switch.admit(input, existing, ch)
         rule_was = str((existing or {}).get("review_policy") or "")
         rule_by = (
             await admit_review_policy_change(row["review_policy"], ch)
@@ -934,6 +939,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                curator_mode,
                review_policy,
                user_corrections,
+               link_suggestions,
                created_at, updated_at
         FROM loom.namespaces FINAL
         WHERE {" AND ".join(where)}
@@ -969,6 +975,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                 curator_mode=curator.stored_mode(r.get("curator_mode")),
                 review_policy=review_policy.served(r.get("review_policy")),
                 user_corrections=_switch(r.get("user_corrections")),
+                link_suggestions=_switch(r.get("link_suggestions")),
                 created_at=r["created_at"],
                 # An auto-registered row's version is the epoch; it was last changed when made.
                 updated_at=max(r["updated_at"], r["created_at"]),
@@ -1006,6 +1013,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
                curator_mode,
                review_policy,
                user_corrections,
+               link_suggestions,
                toString(classification) AS classification,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
@@ -1051,6 +1059,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         capture_generation_io=_switch(row.get("capture_generation_io")),
         coverage_sweep=_switch(row.get("coverage_sweep")),
         user_corrections=_switch(row.get("user_corrections")),
+        link_suggestions=_switch(row.get("link_suggestions")),
         conversation_logging_enabled=(
             # Absent column reads as off, matching the gate in
             # conversation_repo.namespace_logging_enabled — the dashboard's

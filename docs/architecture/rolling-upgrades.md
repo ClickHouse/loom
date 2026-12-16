@@ -6753,6 +6753,40 @@ full stop covers it.
      `tests/unit/test_kinds_migration_constant.py` the gate's migration; the
      mixed-version gate does not check this rule.
 
+347. **Link and kind suggestions wait for the whole fleet** (migration
+     `258_memory_suggestions.sql`: `loom.memory_suggestion_jobs`, `loom.memory_suggestions`,
+     `loom.memory_suggestion_rejections` and `loom.namespaces.link_suggestions`): N-1
+     neither reads nor writes the three tables, and its erasure saga and census do not know
+     them, so no row is written to them until every live replica runs the migration
+     (`link_suggestions.MIGRATION`). N-1's `namespace.register` rewrites a registry row
+     without the `link_suggestions` column, which resets a stored `false` to `NULL`
+     (on), so N refuses turning the switch off with 503 `OVERLOADED` and
+     `retry_after_s` 30 until `fleet_at` says every replica runs the migration, as rule 242
+     does for `user_corrections`; a `true` it takes at once. N-1 names `link_suggestions` of
+     a register in `ignored_args` and serves none on `namespace.get` or `namespace.list`. A
+     rollback leaves the tables: suggestions and jobs expire by their TTL, and rejections,
+     which have none, stay until an erasure N runs. An erasure N-1 runs leaves all three
+     behind; file it again once N serves alone. A `namespace.register` N-1 serves during
+     the rollback resets a stored `false` to `NULL`: after rolling forward, check
+     `namespace.get`'s `link_suggestions` on the namespaces that turned suggestions off and
+     set it again. `tests/unit/test_namespace_link_suggestions_switch.py` checks N's side,
+     and the mixed-version gate does not check this rule.
+
+348. **Cache generations and their listener** (`loom.cache_generations`, Postgres migration
+     `060_cache_generations.sql`): under the Postgres authority N records a grant, group or
+     collection change as a bump of its org's generation in Postgres and sends the new
+     generation as a notice once the change committed; each web process of N hears it on one
+     listen session, and reads every generation at boot, after each reconnect and on a poll
+     while its session is unverified. N neither writes nor polls `loom.acl_versions` there;
+     N-1 writes and polls it, so neither build would hear the other's changes before a
+     cached entry's `grant_cache_ttl_seconds`. N is the first release after 1.4, whose
+     upgrade is a full stop, so no N-1 process serves beside N. Nothing is copied: the table
+     starts empty, every generation at 0, and a process of N starts with empty caches. A web
+     process of N opens one Postgres connection more, which the chart's figure counts. Under
+     the ClickHouse authority N writes and polls `loom.acl_versions` as N-1 does. A rollback
+     is the full stop's restore; N-1 starts with empty caches and does not read the table.
+     The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -73751,6 +73751,8 @@ pub struct NamespaceGetOutput {
     pub coverage_sweep: Option<bool>,
     #[serde(default = "default_namespace_get_output_user_corrections")]
     pub user_corrections: Option<bool>,
+    #[serde(default = "default_namespace_get_output_link_suggestions")]
+    pub link_suggestions: Option<bool>,
     #[serde(default = "default_namespace_get_output_consolidation_enabled")]
     pub consolidation_enabled: Option<bool>,
     #[serde(default = "default_namespace_get_output_daily_cost_cap_usd")]
@@ -74723,6 +74725,8 @@ pub struct NamespaceEntry {
     pub review_policy: String,
     #[serde(default = "default_namespace_entry_user_corrections")]
     pub user_corrections: Option<bool>,
+    #[serde(default = "default_namespace_entry_link_suggestions")]
+    pub link_suggestions: Option<bool>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -75742,6 +75746,12 @@ pub struct NamespaceRegisterInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub link_suggestions: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub consolidation_enabled: Option<Option<bool>>,
     #[serde(
         default,
@@ -75921,6 +75931,7 @@ impl NamespaceRegisterInput {
             capture_generation_io: None,
             coverage_sweep: None,
             user_corrections: None,
+            link_suggestions: None,
             consolidation_enabled: None,
             daily_cost_cap_usd: None,
             daily_user_cost_cap_usd: None,
@@ -76025,6 +76036,14 @@ impl NamespaceRegisterInput {
     }
     pub fn user_corrections_null(mut self) -> Self {
         self.user_corrections = Some(None);
+        self
+    }
+    pub fn link_suggestions(mut self, link_suggestions: bool) -> Self {
+        self.link_suggestions = Some(Some(link_suggestions));
+        self
+    }
+    pub fn link_suggestions_null(mut self) -> Self {
+        self.link_suggestions = Some(None);
         self
     }
     pub fn consolidation_enabled(mut self, consolidation_enabled: bool) -> Self {
@@ -109606,6 +109625,9 @@ fn default_namespace_get_output_coverage_sweep() -> Option<bool> {
 fn default_namespace_get_output_user_corrections() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_namespace_get_output_link_suggestions() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_namespace_get_output_consolidation_enabled() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -109828,6 +109850,9 @@ fn default_namespace_entry_review_policy() -> String {
     serde_json::from_str("\"off\"").expect("schema default")
 }
 fn default_namespace_entry_user_corrections() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_entry_link_suggestions() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_list_output_next_cursor() -> Option<String> {

@@ -563,10 +563,15 @@ class AuthSettings(BaseModel):
     grant_cache_ttl_seconds: float = 10.0
     # Seconds between each process's reads of the per-org grant watermark
     # (loom.acl_versions): a revoke on one replica is enforced on every other
-    # within about this long.
+    # within about this long. Under Postgres a change is heard at once on each
+    # web process's listen session, which sends a ping after this long without
+    # a notice, and a process with no verified session reads loom.cache_generations
+    # this often instead.
     acl_watermark_poll_seconds: float = Field(default=1.0, ge=0.1)
     # Oldest grant watermark a process still trusts, seconds. Past it (polls keep
-    # failing) cached grants are not served and every request reads its own.
+    # failing; under Postgres, nothing heard on the listen session or read by its
+    # poll) cached grants are not served and every request reads its own. Also
+    # the longest pause before a lost listen session is opened again.
     acl_watermark_max_stale_seconds: float = Field(default=10.0, gt=0)
 
     # Sign-ins, sign-ups and workload-token exchanges one process counts at once

@@ -950,6 +950,13 @@ def _bearer(token: str, source: str) -> str:
     return f"Bearer {stripped}"
 
 
+def header_token(profile: str, token: str) -> str:
+    """`token`, read from the stored login `profile`, as an `Authorization` header carries
+    it: what `_bearer` answers for it, less the scheme, and refused as `_bearer` refuses
+    it. For the server package's client commands, which write the header themselves."""
+    return _bearer(token, f"the token from login:{profile}").removeprefix("Bearer ")
+
+
 def whoami(profile: str | None = None) -> dict[str, Any]:
     """Who the profile's token says you are, as the server verifies it. `server` is
     the address the profile signed in to, without any `user:password@`, query or
