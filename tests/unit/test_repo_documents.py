@@ -798,6 +798,41 @@ async def test_a_cut_retirement_of_former_documents_resumes(world: World) -> Non
     assert world.brought.digest == world.digest(docs.Options(enabled=True))
 
 
+async def test_the_former_addresses_are_read_in_keyset_pages(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the former addresses are read in one unbounded statement, when a page
+    starts anywhere but past the last address of the one before, or when a full page of
+    documents that stay (here under a legal hold) is read again without end."""
+    world.commit({"README.md": "# Handbook\n\nText.\n"})
+    world.option()
+    former = [world.leg_document(FORMER_RID, f"docs/{name}.md") for name in "abcde"]
+    held = set(former[:2])  # the whole first page stays
+    delete = writes.handle_knowledge_delete
+
+    async def delete_unless_held(request: Any, **kw: Any) -> Any:
+        if request.source_uri in held:
+            raise LegalHoldError("held", held=[request.source_uri], held_count=1)
+        return await delete(request, **kw)
+
+    reads: list[tuple[str, str, int]] = []
+    read = address_copies.outside
+
+    async def read_seeing(org: str, ns: str, prefix: str, keep: str, *rest: Any) -> list[str]:
+        reads.append((keep, rest[1], rest[2]))
+        return await read(org, ns, prefix, keep, *rest)
+
+    monkeypatch.setattr(writes, "handle_knowledge_delete", delete_unless_held)
+    monkeypatch.setattr(address_copies, "outside", read_seeing)
+    monkeypatch.setattr(leg, "COPIES_PAGE", 2)
+    result = await world.run()
+    kept = docs.address_prefix(RID)
+    assert reads == [(kept, "", 2), (kept, former[1], 2), (kept, former[3], 2)]
+    assert world.retired == former[2:] and not result.partial
+    assert sorted(world.docs) == sorted([_uri("README.md"), *held])
+    assert world.brought.head == world.head and world.brought.repo_id == RID
+
+
 async def test_a_head_row_that_names_no_id_is_compared_once(world: World) -> None:
     """Fails when a head row written without the id is taken as brought over, so the
     documents left under a former id are never read, or when the comparison it causes
