@@ -626,6 +626,37 @@ def test_a_tsconfig_a_members_references_reach_outside_it_rebuilds_every_member(
         assert out.stdout == b"".join(os.fsencode(p) + b"\0" for p in selected), changed
 
 
+def test_the_config_walk_reads_each_config_once_however_many_members_reach_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """200 members in a chain, each referencing the next: the references of every member
+    reach each config after its own, and each tsconfig.json but the first counts, yet the
+    walk reads and names each config once."""
+    members = [f"m{i}" for i in range(200)]
+    root = {"files": [], "references": [{"path": member} for member in members]}
+    _write(tmp_path, "tsconfig.json", json.dumps(root))
+    for member, after in zip(members, [*members[1:], None], strict=True):
+        references = [{"path": f"../{after}"}] if after else []
+        _write(tmp_path, f"{member}/tsconfig.json", json.dumps({"references": references}))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+
+    def recording(function: Any, paths: list[Path]) -> Any:
+        def call(path: Path, *args: Any) -> Any:
+            paths.append(path)
+            return function(path, *args)
+
+        return call
+
+    calls: dict[str, list[Path]] = {"load_tsconfig": [], "_reported_names": []}
+    for name, paths in calls.items():
+        monkeypatch.setattr(_MOD, name, recording(getattr(_MOD, name), paths))
+    extended = _MOD.extended_configs(tmp_path, members)
+    assert extended.names == {f"{member}/tsconfig.json" for member in members[1:]}
+    for name, paths in calls.items():
+        assert len(paths) == len(set(paths)) == len(members) + 1, name
+
+
 @pytest.mark.parametrize("path", ["packages/a/src/index.TS", "packages/a/src/x.Mjs"])
 def test_the_project_filter_reads_a_typescript_suffix_in_any_case(path: str) -> None:
     assert _MOD.select_projects_for_delta(["packages/a", "packages/b"], [path]) == ["packages/a"]
