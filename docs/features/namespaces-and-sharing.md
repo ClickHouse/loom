@@ -718,7 +718,8 @@ member's own namespace starts with the team's standing rules without asking for 
 - **Its size.** 400 tokens (1,600 characters) in every mode, split evenly between the
   namespaces served. A guide takes at most half of its namespace's share; a cut one ends
   with `(full text: namespace.guide_get namespace=<namespace>)`. A pinned row that does
-  not fit in what is left of the share is not served, nor are the rows after it, and
+  not fit in what is left of the share is not served, nor are the rows after it, except
+  after a session's hint note (`hint:<session>`), which is left out alone, and
   `section_meta.other_namespaces.pins_cut` names the namespace. One namespace's share
   holds five rows of a line each beside its guide; with three namespaces that each have
   a guide, a share holds about two. `section_token_budgets` changes the size:
