@@ -38,7 +38,7 @@ REMOTE = "https://forgejo.example.org/acme/widgets.git"
 def test_pr_source_is_github_for_github_and_forgejo_only_when_the_entry_says_so() -> None:
     assert repo_config(repo="acme/widgets").pr_source == "github"
     assert repo_config(git_remote="https://github.com/acme/widgets.git").pr_source == "github"
-    assert repo_config(git_remote=REMOTE).pr_source == "git"
+    assert repo_config(git_remote=REMOTE).pr_source == ""
     assert repo_config(git_remote=REMOTE, forge="forgejo").pr_source == "forgejo"
 
 
@@ -333,6 +333,19 @@ async def test_worker_writes_pr_rows_for_a_forgejo_entry(monkeypatch: pytest.Mon
     assert all(str(q.url).startswith(API) for q in calls)
     newest = max(forgejo._parse_dt(p["updated_at"]) or datetime.min for p in pulls if p["merged"])
     assert repo.set_state.call_args.args[2:] == ("pr_cursor", newest.isoformat())
+
+
+@pytest.mark.asyncio
+async def test_worker_skips_a_host_with_no_pr_source() -> None:
+    from server.code.workers import pr_history as w
+
+    cfg = repo_config(repo="forgejo.example.org/acme/w", git_remote=REMOTE)
+    with (
+        patch("server.code.store.index.CodeRepo", return_value=AsyncMock()),
+        patch("server.code.domain.index.repos.configured_repos", return_value=[cfg]),
+    ):
+        result = await w.run_pass()
+    assert result.note == "PR history is not available for git remotes"
 
 
 @pytest.mark.asyncio

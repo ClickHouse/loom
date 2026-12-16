@@ -8,9 +8,9 @@ number (a direct push, a fast-forward or rebase merge) is left out: the ledger's
 the number, and a made-up one would be served to an agent as a pull request.
 
 Every reader of the ledger takes `#N` in a commit or a memory for pull request N, as on
-GitHub. GitLab and Azure DevOps number their merge requests apart from the issues or work
-items their `#N` names, so a history with their merge lines (`numbers_name_issues`) is not
-read.
+GitHub. The remote does not say which server it is, so an entry opts in (`forge: git`) to
+say its server's `#N` names a pull request; GitLab and Azure DevOps number theirs apart
+from the issues or work items `#N` names there.
 
 Pure: no I/O.
 """
@@ -38,9 +38,6 @@ _BITBUCKET_SERVER = re.compile(rf"^Pull request #{_N}: (.+)$")
 _BITBUCKET_SERVER_OLD = re.compile(rf"^Merge pull request #{_N} in \S+ from ")
 # A squash merge: `<title> (#N)`.
 _SQUASH = re.compile(rf"^(.*\S) \(#{_N}\)$")
-# The lines GitLab and Azure DevOps write into the commits they land: there `#N` names an
-# issue or a work item.
-_OTHER_NUMBERING = re.compile(r"^(See merge request \S+![0-9]+|Merged PR [0-9]+: )", re.M)
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,11 +56,6 @@ class Landed(NamedTuple):
     commit: FirstParentCommit
     title: str
     body: str
-
-
-def numbers_name_issues(commit: FirstParentCommit) -> bool:
-    """Whether the commit carries GitLab's or Azure DevOps's merge line."""
-    return bool(_OTHER_NUMBERING.search(f"{commit.subject}\n{commit.body}"))
 
 
 def parse_list(text: str) -> list[FirstParentCommit]:

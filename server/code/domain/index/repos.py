@@ -144,7 +144,9 @@ class RepoConfig:
     # settings.code_git_proxy_identity. Not a secret.
     git_proxy_identity: str = ""
     # `forgejo` when the entry's remote is a Forgejo host: its pull requests are then
-    # read from that host's REST API. '' = the host says (`pr_source`).
+    # read from that host's REST API. `git` for a self-hosted server whose `#N` names a
+    # pull request: its merged PRs are read from the mirror's first-parent history.
+    # '' = the host says (`pr_source`).
     forge: str = ""
     # Who builds this entry's index: "local" (this deployment's workers clone, fetch and
     # index it) or "external" (another Loom instance ships the index, and this deployment
@@ -171,19 +173,15 @@ class RepoConfig:
     @property
     def pr_source(self) -> str:
         """Where the entry's merged-PR history is read from: `github`, `forgejo`, `git`
-        (the mirror's first-parent history, for a self-hosted server this deployment
+        (the mirror's first-parent history, for an entry with `forge: git` this deployment
         indexes itself), or '' for none."""
-        from server.code.domain.index.remote import numbers_name_issues, remote_host
-
         if self.forge == "forgejo":
             return "forgejo"
-        # Every reader of the ledger takes `#N` for a PR. The canonical host decides, by
-        # any spelling of the remote.
-        if numbers_name_issues(remote_host(self.repo, self.git_remote)):
-            return ""
         if self.provider == "github":
             return "github"
-        return "" if externally_indexed(self) else "git"
+        # The entry says its server's `#N` names a pull request; Loom cannot tell from the
+        # remote, and every reader of the ledger takes `#N` for a PR.
+        return "git" if self.forge == "git" and not externally_indexed(self) else ""
 
     @property
     def profile(self) -> str:
@@ -875,15 +873,6 @@ def repo_for_namespace(org: str, namespace: str) -> RepoConfig | None:
 
 # The tail of the mirror gates' answer for an externally indexed entry.
 INDEXED_ELSEWHERE = "is indexed by another Loom instance"
-
-
-def no_pr_source(cfg: RepoConfig) -> str:
-    """What an entry with no PR source is, as a note names it."""
-    from server.code.domain.index.remote import remote_host
-
-    if externally_indexed(cfg):
-        return "an entry another Loom instance indexes"
-    return f"{remote_host(cfg.repo, cfg.git_remote)} remotes"
 
 
 def externally_indexed(cfg: Any) -> bool:

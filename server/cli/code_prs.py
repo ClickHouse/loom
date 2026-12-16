@@ -14,7 +14,6 @@ from server.core.datetimes import naive_utc_now
 
 async def _backfill_prs(args: argparse.Namespace) -> int:
     from server.clients.github import RateLimited
-    from server.code.domain.index.repos import no_pr_source
     from server.code.store.index import CodeRepo
     from server.code.workers.pr_history import walk_window
     from server.core.ch import get_client
@@ -27,7 +26,8 @@ async def _backfill_prs(args: argparse.Namespace) -> int:
         return await _backfill_prs_git(args, cfg)
     if not cfg.pr_source:
         print(
-            f"backfill-prs: no PR history for {no_pr_source(cfg)}",
+            f"backfill-prs: no PR history for {cfg.provider} remotes; for a server whose "
+            "#N names a pull request, set the entry's forge to git",
             file=sys.stderr,
         )
         return 2

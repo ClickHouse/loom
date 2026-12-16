@@ -1,5 +1,5 @@
-"""Merged-PR history sync from the GitHub REST API, a Forgejo host's, or for a
-self-hosted server the mirror's first-parent history (cursor-resumable).
+"""Merged-PR history sync from the GitHub REST API, a Forgejo host's, or for an entry
+with `forge: git` the mirror's first-parent history (cursor-resumable).
 
 Keeps `loom.code_pr_history` current so code.history / code.examples /
 context packs can rank by ownership and recency. Each pass syncs the PRs updated
@@ -29,7 +29,6 @@ from typing import Any
 from server.code.app import run_links
 from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
 from server.code.domain.index import git_history
-from server.code.domain.index.repos import no_pr_source
 from server.core import org_registry, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import caller_text
@@ -143,7 +142,7 @@ async def _run(result: CodePrHistoryResult) -> None:
         pass_context.set_cursor(nxt.namespace)
         pass_context.set_namespace(cfg.namespace)
         if not cfg.pr_source:
-            result.note = f"PR history is not available for {no_pr_source(cfg)}"
+            result.note = f"PR history is not available for {cfg.provider} remotes"
             continue
         try:
             if await awaits_first_index(cfg, repo):
@@ -440,18 +439,12 @@ async def sync_git(
     org, ns = cfg.org, cfg.namespace
     head = str(await repo.get_state(org, ns, "git_head") or "")
     last = "" if backfill_months else str(await repo.get_state(org, ns, "pr_git_head") or "")
-    refused = f"{cfg.label}: PR history not read: its merges in the window are GitLab's or "
-    refused += "Azure DevOps's, whose #N names an issue"
     if not head:
         result.note = f"{cfg.label}: PR history not read: no indexed head"
         return False
     if head == last:
         result.cursor = last
         return True
-    # The head a refusal read: the same head would be refused again.
-    if not backfill_months and head == await repo.get_state(org, ns, "pr_git_refused"):
-        result.note = refused
-        return False
     git = await mirrors.dir_on_disk(cfg)
     if not git:
         result.note = f"{cfg.label}: PR history not read: no mirror on this host"
@@ -463,11 +456,6 @@ async def sync_git(
     months = backfill_months or settings.code_pr_backfill_months
     since = naive_utc_now() - timedelta(days=30 * months)
     changes = await git_changes(git, head=head, last=last, since=since, on_trunk=on_trunk)
-    if changes is None:
-        if not backfill_months:
-            await repo.set_state(org, ns, "pr_git_refused", head)
-        result.note = refused
-        return False
     async for prs in git_merged_prs(cfg, repo, git, changes):
         rows = await pr_rows(repo, org, ns, prs)
         pass_context.check_stop()  # after the git reads: a lost lease writes nothing
@@ -484,12 +472,12 @@ async def sync_git(
 
 async def git_changes(
     git: str, *, head: str, last: str, since: datetime, on_trunk: set[str]
-) -> dict[int, git_history.Landed] | None:
+) -> dict[int, git_history.Landed]:
     """number -> the commit that lands it, for the PRs that the first-parent history of
-    the mirror `git` names up to `head`: the commits after `last`, or when `last` is empty
-    or not an ancestor of `head`, the newest `_GIT_LIST_MAX` committed since `since`
-    (naive UTC). The first commit that names a number wins; commits in `on_trunk` are left
-    out. None when a commit in the window carries GitLab's or Azure DevOps's merge line."""
+    the mirror `git` names up to `head`: of the newest `_GIT_LIST_MAX` commits, those
+    committed since `since` (naive UTC) and, when `last` is an ancestor of `head`, after
+    `last`. The first commit that names a number wins; commits in `on_trunk` are left
+    out."""
     from server.code.app.index import gitrepo
 
     revs = [head]
@@ -501,17 +489,13 @@ async def git_changes(
         "log",
         "-z",
         "--first-parent",
-        *([] if bounded else [f"-{_GIT_LIST_MAX}"]),
+        f"-{_GIT_LIST_MAX}",
         f"--format={git_history.LIST_FORMAT}",
         "--end-of-options",
         *revs,
     )
     oldest = since.replace(tzinfo=UTC).timestamp()
-    commits = [c for c in git_history.parse_list(listing) if bounded or c.at >= oldest]
-    # A refused pass leaves its cursor, so the commits listed after it hold every such
-    # line still in the window; one older than the window no longer refuses.
-    if any(c.at >= oldest and git_history.numbers_name_issues(c) for c in commits):
-        return None
+    commits = [c for c in git_history.parse_list(listing) if c.at >= oldest]
     changes: dict[int, git_history.Landed] = {}
     for c in reversed(commits):
         change = None if c.sha in on_trunk else git_history.merged_change(c.subject, c.body)
@@ -590,9 +574,17 @@ async def _trunk_chain(cfg: Any, git: str) -> set[str] | None:
     trunk = trunk_entry(cfg, configured_repos())
     if trunk is None:
         return set()
+    # ponytail: the newest `_GIT_LIST_MAX`, as many as one listing reads; a trunk with
+    # more first-parent commits since the cut than that leaves its older ones unmatched.
     ref = f"refs/heads/{trunk.git_branch}"
     chain = await gitrepo.run(
-        git, "rev-list", "--first-parent", "--ignore-missing", "--end-of-options", ref
+        git,
+        "rev-list",
+        "--first-parent",
+        f"-{_GIT_LIST_MAX}",
+        "--ignore-missing",
+        "--end-of-options",
+        ref,
     )
     return set(chain.split()) or None
 

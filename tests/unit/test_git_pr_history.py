@@ -69,6 +69,16 @@ def test_merged_change_reads_each_servers_message(
     assert merged_change(subject, body) == want
 
 
+def test_blame_reads_the_same_forms() -> None:
+    from server.code.domain.index.blame_range import landed_pr_of, pr_number_of
+
+    gitea = "Merge pull request 'Fix #5: crash on save' (#31) from fix-5 into main"
+    assert pr_number_of(gitea) == landed_pr_of(gitea) == 31
+    assert pr_number_of("Pull request #9: Speed up z") == landed_pr_of("Pull request #9: x") == 9
+    assert pr_number_of("Merge pull request #12 from a/b") == pr_number_of("Add x (#12)") == 12
+    assert pr_number_of("Fix #41: the crash") == 41 and landed_pr_of("Fix #41: the crash") == 0
+
+
 def test_a_separator_in_a_message_stays_in_it() -> None:
     (commit,) = parse_list(
         "aaa\x1fp1 p2\x1f1700000000\x1fAna\x1fAdd x (#3)\x1fone\x1ftwo\x1ethree\x00"
@@ -91,29 +101,17 @@ def test_a_separator_in_a_message_stays_in_it() -> None:
 # ---- choosing the source and linking to it -------------------------------------------
 
 
-def test_only_a_self_hosted_server_this_deployment_indexes_reads_git() -> None:
-    assert repo_config(git_remote=REMOTE).pr_source == "git"
-    assert repo_config(git_remote="git@git.example.org:acme/w.git").pr_source == "git"
-    assert repo_config(git_remote=REMOTE, indexer="external").pr_source == ""
-    # Their `#N` names an issue, never a pull request.
-    assert repo_config(git_remote=GITLAB).pr_source == ""
-    assert repo_config(git_remote="https://bitbucket.org/acme/w.git").pr_source == ""
-    assert repo_config(git_remote="https://dev.azure.com/acme/p/_git/w").pr_source == ""
-    assert repo_config(git_remote="git@ssh.dev.azure.com:v3/acme/p/w").pr_source == ""
-    assert repo_config(git_remote="https://acme.visualstudio.com/p/_git/w").pr_source == ""
-    for alias in (
-        "ssh://git@altssh.gitlab.com:443/acme/w.git",
-        "https://www.gitlab.com/acme/w",
-        "git@altssh.bitbucket.org:acme/w.git",
-        "https://www.bitbucket.org/acme/w.git",
-        "https://acme@dev.azure.com/acme/p/_git/w",
-    ):
-        assert repo_config(git_remote=alias).pr_source == "", alias
-    assert repo_config(repo="acme/widgets").pr_source == "github"
+def test_an_entry_reads_its_git_history_only_when_it_says_so() -> None:
+    assert repo_config(git_remote=REMOTE, forge="git").pr_source == "git"
+    assert repo_config(git_remote="git@git.example.org:acme/w.git", forge="git").pr_source == "git"
+    # The remote does not say whether the server's `#N` names a pull request.
+    assert repo_config(git_remote=REMOTE).pr_source == ""
+    assert repo_config(git_remote=REMOTE, forge="git", indexer="external").pr_source == ""
+    assert repo_config(repo="acme/widgets", forge="git").pr_source == "github"
 
 
 def test_a_git_history_entry_names_no_forge_and_no_link() -> None:
-    readable: Any = SimpleNamespace(cfg=repo_config(git_remote=REMOTE))
+    readable: Any = SimpleNamespace(cfg=repo_config(git_remote=REMOTE, forge="git"))
     assert _forge(readable, "") == ""
     assert pr_web_url("git.example.org/acme/widgets", 2) == ""
 
@@ -185,9 +183,8 @@ def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, dict[
 
 
 def _cfg(git_dir: Path, **kw: Any) -> Any:
-    return repo_config(
-        **{"git_remote": REMOTE, "git_dir": str(git_dir), "git_branch": "main", **kw}
-    )
+    fields = {"git_remote": REMOTE, "git_dir": str(git_dir), "git_branch": "main", "forge": "git"}
+    return repo_config(**{**fields, **kw})
 
 
 def _repo(state: dict[str, str], held: dict[int, str] | None = None) -> AsyncMock:
@@ -205,7 +202,6 @@ async def _prs(cfg: Any, repo: Any, head: str, last: str = "") -> list[Any]:
     on_trunk = await w._trunk_chain(cfg, cfg.git_dir)
     assert on_trunk is not None
     changes = await w.git_changes(cfg.git_dir, head=head, last=last, since=SINCE, on_trunk=on_trunk)
-    assert changes is not None
     return [pr async for batch in w.git_merged_prs(cfg, repo, cfg.git_dir, changes) for pr in batch]
 
 
@@ -367,74 +363,6 @@ async def test_a_release_branch_leaves_out_its_trunks_history(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "merge",
-    [
-        "Merge branch 'f' into 'main'\n\nAdd f\n\nSee merge request acme/w!3",
-        "Merged PR 3: Add f",
-    ],
-    ids=["gitlab", "azure-devops"],
-)
-async def test_a_history_whose_number_names_an_issue_is_not_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, merge: str
-) -> None:
-    from server.code.workers import pr_history as w
-
-    work = _init(tmp_path / "g")
-    _commit(work, monkeypatch, "Fix the crash (#41)", "c.py", "2026-01-02")
-    head = _commit(work, monkeypatch, merge, "f.py", "2026-01-03", branch="f")
-    cfg = _cfg(work / ".git")
-    state = {f"{cfg.namespace}:git_head": head}
-    repo = _repo(state)
-    with (
-        _worker_at(datetime(2026, 2, 1)),
-        patch.object(w, "git_changes", wraps=w.git_changes) as listed,
-    ):
-        assert not await w.sync_git(cfg, repo, result := w.CodePrHistoryResult())
-        # The same head again: refused without listing it a second time.
-        assert not await w.sync_git(cfg, repo, again := w.CodePrHistoryResult())
-    assert listed.await_count == 1 and state[f"{cfg.namespace}:pr_git_refused"] == head
-    assert not repo.insert_rows.called and f"{cfg.namespace}:pr_git_head" not in state
-    assert (
-        result.note
-        == again.note
-        == (
-            f"{cfg.label}: PR history not read: its merges in the window are GitLab's or "
-            "Azure DevOps's, whose #N names an issue"
-        )
-    )
-
-
-@pytest.mark.asyncio
-async def test_a_history_moved_off_gitlab_is_read_once_its_merges_leave_the_window(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from server.code.workers import pr_history as w
-
-    work = _init(tmp_path / "m")
-    _commit(work, monkeypatch, "Start", "r.py", "2025-02-01")
-    merge = "Merge branch 'f' into 'main'\n\nAdd f\n\nSee merge request acme/w!3"
-    _commit(work, monkeypatch, merge, "f.py", "2025-03-01", branch="f")
-    _commit(work, monkeypatch, "Fix the crash (#41)", "c.py", "2025-03-02")
-    head = _commit(work, monkeypatch, "Add the x option (#7)", "x.py", "2026-03-01")
-    cfg = _cfg(work / ".git")
-    state = {f"{cfg.namespace}:git_head": head}
-    repo = _repo(state)
-    with _worker_at(datetime(2026, 2, 1)):
-        await w.sync_git(cfg, repo, w.CodePrHistoryResult())
-    assert not repo.insert_rows.called and f"{cfg.namespace}:pr_git_head" not in state
-    # A year on, the GitLab merge and the issue squash next to it are past the window,
-    # and the next merge moves the head: the history since the kept cursor is read.
-    head = _commit(work, monkeypatch, "Add the y option (#8)", "y.py", "2026-03-15")
-    state[f"{cfg.namespace}:git_head"] = head
-    with _worker_at(datetime(2026, 4, 1)):
-        assert await w.sync_git(cfg, repo, w.CodePrHistoryResult())
-    ((_, rows),) = [c.args for c in repo.insert_rows.call_args_list]
-    assert [r["pr_number"] for r in rows] == [7, 8]
-    assert state[f"{cfg.namespace}:pr_git_head"] == head
-
-
-@pytest.mark.asyncio
 async def test_the_worker_notes_a_host_with_no_pr_source() -> None:
     from server.code.workers import pr_history as w
 
@@ -446,7 +374,7 @@ async def test_the_worker_notes_a_host_with_no_pr_source() -> None:
         ),
     ):
         result = await w.run_pass()
-    assert result.note == "PR history is not available for gitlab.com remotes"
+    assert result.note == "PR history is not available for gitlab remotes"
 
 
 # ---- the backfill command ------------------------------------------------------------
@@ -481,5 +409,5 @@ async def test_backfill_prs_rereads_the_window_or_says_why_it_read_nothing(
     assert not repo.set_state.called  # the worker's cursor is the worker's
     out = capsys.readouterr()
     assert "backfill-prs: 3 PRs from the git history" in out.out
-    assert "backfill-prs: no PR history for gitlab.com remotes" in out.err
+    assert "backfill-prs: no PR history for gitlab remotes" in out.err
     assert f"backfill-prs: {cfg.label}: PR history not read: no mirror on this host" in out.err

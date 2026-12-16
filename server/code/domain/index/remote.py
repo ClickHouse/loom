@@ -203,19 +203,6 @@ def forgejo_api_repo(remote: str) -> str:
     return f"{origin}/api/v1/repos/{owner}/{name}"
 
 
-def remote_host(repo: str, git_remote: str) -> str:
-    """The entry's host as `repo_key` spells it (aliases folded), without a port."""
-    return repo_key(repo, git_remote).partition("/")[0].partition(":")[0]
-
-
-def numbers_name_issues(host: str) -> bool:
-    """Whether `host` numbers its pull requests apart from the issues or work items its
-    `#N` names: gitlab.com, bitbucket.org and Azure DevOps."""
-    return host in {"gitlab.com", "bitbucket.org", "dev.azure.com", "ssh.dev.azure.com"} or (
-        host.endswith(".visualstudio.com")
-    )
-
-
 def pr_web_url(repo: str, number: int, *, git_remote: str = "", forge: str = "") -> str:
     """The web page of pull request `number`: for a Forgejo entry (`forge`), Forgejo's
     `/pulls/N` on the host and port of its `git_remote`, the API's own; otherwise from

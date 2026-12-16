@@ -57,8 +57,7 @@ def _day(day: int) -> datetime:
 @pytest.fixture(autouse=True)
 def _registry(monkeypatch: pytest.MonkeyPatch):
     """Three indexed repositories of org `o`: widgets and gears on GitHub, and a
-    restricted one on an internal forge, indexed by another Loom, so with no PR source.
-    Checks run in full."""
+    restricted one on an internal forge with no PR source. Checks run in full."""
     monkeypatch.setattr(settings, "code_self_service_enabled", True)
     monkeypatch.setattr(settings, "code_pr_history_enabled", True)
     monkeypatch.setattr(settings, "code_gh_items_enabled", True)
@@ -72,7 +71,6 @@ def _registry(monkeypatch: pytest.MonkeyPatch):
                 "code-secret",
                 "git.example.internal/acme/secret",
                 classification="restricted",
-                indexer="external",
             ),
         ],
         frozenset(),

@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from server.code.domain.index.git_history import merged_change
 from server.code.domain.index.remote import pr_web_url
 from server.settings import settings
 
@@ -322,8 +323,11 @@ def merge_graphs(wide: WindowGraph, newer: WindowGraph, to_sha: str) -> WindowGr
 
 
 def pr_number_of(subject: str) -> int:
-    """`Merge pull request #N from …` → N; a squash `… (#N)` → N; else the
-    first `#N` in the subject; 0 when none."""
+    """`Merge pull request #N from …` → N; a squash `… (#N)` → N; the other forms a
+    server writes (`git_history.merged_change`); else the first `#N` in the subject; 0
+    when none."""
+    if change := merged_change(subject, ""):
+        return change[0]
     for rx in (_MERGE_PR_RE, _SQUASH_PR_RE, _ANY_PR_RE):
         m = rx.search(subject or "")
         if m:
@@ -332,8 +336,11 @@ def pr_number_of(subject: str) -> int:
 
 
 def landed_pr_of(subject: str) -> int:
-    """The PR a target-branch commit landed: `Merge pull request #N …` or a squash's
-    trailing `(#N)`; 0 otherwise (a bare `#N` names a PR, it does not land one)."""
+    """The PR a target-branch commit landed: `Merge pull request #N …`, a squash's
+    trailing `(#N)` or another form a server writes (`git_history.merged_change`); 0
+    otherwise (a bare `#N` names a PR, it does not land one)."""
+    if change := merged_change(subject, ""):
+        return change[0]
     for rx in (_MERGE_PR_RE, _SQUASH_PR_RE):
         m = rx.search(subject or "")
         if m:
