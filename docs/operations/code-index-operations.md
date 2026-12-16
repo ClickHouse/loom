@@ -67,7 +67,9 @@ when the deployment indexes more than one repository.
   ```
 
   For a blue-green deploy from another checkout, point its `var/code_repos` symlink
-  at the existing mirror directory. Compose requires the bind source to exist.
+  at the existing mirror root. Each mirror and compiler checkout under that root
+  must be a directory. When setting permissions, Loom skips a symbolic link at
+  the mirror or checkout itself. Compose requires the bind source to exist.
   Before switching the proxy, `redeploy.sh` checks access as both container users.
 
   The setgid bit keeps new entries in the group. Then add the host operator to the

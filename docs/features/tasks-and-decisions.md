@@ -496,6 +496,11 @@ the same two fields and the sentence when the realized outcome or `success` chan
 `memory.backlinks` on a decision key lists the documents that rest on it, up to its `limit`. A document counts only
 when you can read its namespace.
 
+In the dashboard, a decision's memory drawer reads `memory.backlinks` when it opens and lists the documents resting on
+it under **Documents resting on this (n)**, each opening in the Library, with `and n more` past the 20 it lists and a
+`+` on the count at 1,000. **Copy key** copies `<namespace>/decision:<hex>`, the form a document's `decisions:`
+frontmatter takes for a decision in any namespace ([naming the decisions](living-documents.md#naming-the-decisions)).
+
 ### How a decision was answered
 
 A decision record holds how its answer reached Loom and whom it was for, in three fields the server sets:

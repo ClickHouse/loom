@@ -250,6 +250,7 @@ class RuleInput(BaseModel):
         "{speaker_name}, {meeting_id}, {meeting_id, date, timezone}, {permalink} | "
         "{channel_id, thread_ts}, or {address}: a document's stored address, or a Drive or "
         "Slack link to it, which the server resolves to the address.",
+        fail_fast=True,
     )
     note: str = Field(
         default="",
