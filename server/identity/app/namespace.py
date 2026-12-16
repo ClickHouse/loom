@@ -80,7 +80,7 @@ from server.knowledge.app.sources import (
 from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_message
 from server.memory.app import namespace_retrieval_defaults as _rd
 from server.memory.domain import code_change, curator, review_policy
-from server.observability import audit, budget
+from server.observability import audit, budget, degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role, grant_rank
 
@@ -908,13 +908,24 @@ async def _document_rules_set(
 
 
 async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutput:
-    from server.auth.context import collection_clause
+    from server.auth.context import collection_clause, restricted_namespaces_hidden_from
+    from server.code.domain.index.repos import derived_once
 
+    # A restricted namespace shows only to whom its gate admits at viewer, org and
+    # platform admins included. Asked first, so with the restricted set unread nothing
+    # else is read.
+    with derived_once():  # the gate is asked of each restricted namespace
+        hidden = await restricted_namespaces_hidden_from(input.org)
+    if hidden == ["*"]:
+        # The answer lists no namespace; the note tells it from a filter nothing matches.
+        degradations.partial("identity", "restricted_unread")
+        return NamespaceListOutput(rows=[])
     # A collection shows only to whom its grants reach, org admins included;
     # a platform admin sees every one.
     collections_where, params = await collection_clause(input.org)
-    where = ["org = {org:String}" + collections_where]
-    params.update({"org": input.org, "lim": input.limit + 1})
+    # Always bound, the empty list included, so the hidden list adds no second statement text.
+    where = ["org = {org:String}" + collections_where, "namespace NOT IN {ns_hidden:Array(String)}"]
+    params.update({"org": input.org, "lim": input.limit + 1, "ns_hidden": hidden})
     scope = ("namespace.list", input.org, str(input.active_only), *input.tags)
     if input.cursor:
         where.append("namespace > {after:String}")

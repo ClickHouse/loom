@@ -1508,6 +1508,9 @@ the source never fetches an item it matches. A rule matches by kind:
 - `document`: one stored copy by its address, or a Drive or Slack link the server
   resolves to it (`unknown_document` when no document of the namespace has that address
   or link, `not_a_copy` when the document it names is not a live copy of this source).
+  The dashboard adds one from the Library's **Exclude from its source…**, with the
+  document's title as the note, and on a Zoom transcript offers a `meeting` rule for its
+  series from the dry run's `meeting_id`.
 
 ```bash
 loom sources rules add --namespace legal --name board-calls --title-contains "[privileged]" --dry-run

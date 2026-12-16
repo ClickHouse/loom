@@ -820,6 +820,10 @@ exist:
   also lists it to a caller who holds a grant or a request there, when its directory row
   is active, and `namespace.join` answers such a caller too; to anyone else the join
   answers it as a missing name.
+- `namespace.list` leaves it out for each caller the gate refuses at viewer, a repository
+  whose rule resolves to approval included: no page lists it and no filter matches it.
+  When the restricted set cannot be read it lists no namespace, and `degraded` names
+  `identity: restricted_unread`.
 - `admin.users` leaves the namespace's memberships out of its listing and its counts
   (its grants, its requests and its owner row), and answers a call that names it as a
   call that names a namespace with no members.

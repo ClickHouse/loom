@@ -1195,7 +1195,10 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "pg_retention_sweep": "deletes rows past their retention, by age",
     "knowledge_pg_retention_sweep": "deletes rows past their retention, by age",
     "pg_payload_clear": "drops payloads ClickHouse's history holds: a deletion",
-    "pg_journal_partitions": "adds and drops the journal's empty hourly partitions; no org's rows",
+    "pg_journal_partitions": (
+        "adds and drops the journal's hourly partitions, carrying forward the rows a delivery "
+        "or a marker still needs"
+    ),
     "orphan_vector_reconcile": "tombstones vectors whose memory is gone: a deletion",
     "delete_version_check": "finishes deletes their writers asked for",
     "erasure_recovery": "resumes erasures their writers asked for: a deletion",
@@ -1475,6 +1478,9 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     # These two write only on the `conn` of the batch's fenced transaction.
     "server.erasure.store.org_deletions.raise_quiet": _ORG_DELETE,
     "server.erasure.store.org_scope.delete_pg_batch": _ORG_DELETE,
+    "server.memory.store.pg_journal.trim_redactions": (
+        "server.memory.workers.pg_journal_partitions",
+    ),
 }
 
 # The Postgres writes leader-run code sends that LEADER_WRITES leaves out, and why: (a) a
@@ -1514,6 +1520,9 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.knowledge.store.pg_jobs._TAKE": "(b) a job's claim, by its lease",
     "server.cli.instance_jobs._run": "(b) a ledger transfer's run, under its lease",
     "server.memory.store.pg_journal.add_partition": "(c) DDL: two passes at once are harmless",
-    "server.memory.store.pg_journal.drop_empty": "(c) DDL: two passes at once are harmless",
+    "server.memory.store.pg_journal.drop_past": (
+        "(b, c) DDL and its carry-forward, under a session advisory lock: a second pass at "
+        "once skips the drops, and a later one finds each partition gone"
+    ),
     "server.core.scan_slots.CLAIM_SQL": "no leader write: a search's scan slot",
 }

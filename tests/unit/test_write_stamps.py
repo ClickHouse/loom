@@ -10,7 +10,7 @@ import json
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -537,11 +537,16 @@ async def test_a_session_summary_marks_in_a_transaction_of_its_own(
 # Delivery clears (`pg_memory._complete_in`)
 
 
+# When the journal row each locked delivery points at was committed.
+COMMITTED_AT = datetime(2026, 1, 1, tzinfo=UTC)
+
+
 def _locked(namespace: str, targets: int) -> dict[str, Any]:
     return {
         "org": "o",
         "namespace": namespace,
         "seq": 1,
+        "committed_at": COMMITTED_AT,
         "targets": targets,
         "lease_token": pg_memory.FIRST_TOKEN,
         "lag_ms": 1.0,
@@ -698,9 +703,10 @@ async def test_a_clear_marks_each_searched_target_it_clears_unless_confirmed(
     owed = pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW
     conn.locked = [_locked("n", owed)]
     await pg_memory.complete_each([pg_memory.Clear(("o", "n", 1), owed, model="m")])
-    # The revision's key and version are read from its row by the insert itself; its
-    # search document's marker names the model it was built with.
-    assert _marks(log) == [[("o", "n", 1, pg_memory.SEARCHED, "m")]]
+    # The revision's key and version are read by the insert itself from the journal row
+    # the delivery points at; its search document's marker names the model it was built
+    # with.
+    assert _marks(log) == [[("o", "n", 1, COMMITTED_AT, pg_memory.SEARCHED, "m")]]
     assert _kinds(log) == ["BEGIN", "mark", "stamp", "COMMIT"]
     log.clear()
     await pg_memory.complete_each([pg_memory.Clear(("o", "n", 1), owed, confirmed=owed)])
@@ -709,7 +715,7 @@ async def test_a_clear_marks_each_searched_target_it_clears_unless_confirmed(
     await pg_memory.complete_each(
         [pg_memory.Clear(("o", "n", 1), pg_memory.SEARCHED, confirmed=pg_memory.SEARCH_DOC)]
     )
-    assert _marks(log) == [[("o", "n", 1, pg_memory.MEMORY_ROW, "")]]
+    assert _marks(log) == [[("o", "n", 1, COMMITTED_AT, pg_memory.MEMORY_ROW, "")]]
     # A search document's marker needs its model.
     with pytest.raises(ValueError, match="model"):
         await pg_memory.complete(
@@ -724,7 +730,9 @@ def test_a_markers_witness_is_its_tables_key_as_rmt_carry_holds_it() -> None:
     assert [c for c, _ in unconfirmed.spec("memory_embeddings").columns] == list(key[2:])
     assert "scope" in key and "embedding_model" in key
     sql = pg_memory._mark_sql()
-    assert "'private'::text, k.model" in sql
+    assert "'private'::text, d.model" in sql
+    assert "JOIN loom.memory_journal j ON (j.org, j.namespace, j.seq, j.committed_at) = " in sql
+    assert "memory_revisions" not in sql
 
 
 # Source checks

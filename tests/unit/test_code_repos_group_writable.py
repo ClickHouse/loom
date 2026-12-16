@@ -286,6 +286,83 @@ def test_a_directory_outside_the_shared_group_stays_private(
     assert stat.S_IMODE(path.stat().st_mode) == 0o700
 
 
+@pytest.mark.parametrize("kind", ["file", "link", "link-with-slash"])
+def test_repo_modes_never_share_a_file_or_link_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    from server.code.app.index.bootstrap import restrict_dir
+    from server.code.app.index.repo_modes import set_repo_dir_mode
+
+    _share(monkeypatch, tmp_path)
+    path = tmp_path / "r.git"
+    if kind == "file":
+        target = path
+        target.touch(mode=0o600)
+    else:
+        target = tmp_path / "other"
+        target.mkdir(mode=0o700)
+        path.symlink_to(target, target_is_directory=True)
+    before = stat.S_IMODE(target.stat().st_mode)
+    name = str(path) + ("/" if kind == "link-with-slash" else "")
+    restrict_dir(name)
+    assert stat.S_IMODE(target.stat().st_mode) == before
+    with pytest.raises(OSError):
+        set_repo_dir_mode(name)
+    assert stat.S_IMODE(target.stat().st_mode) == before
+
+
+def test_a_shared_root_can_be_a_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.app.index.bootstrap import restrict_dir
+
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    _share(monkeypatch, storage)
+    root = tmp_path / "code_repos"
+    root.symlink_to(storage, target_is_directory=True)
+    mirror = storage / "r.git"
+    mirror.mkdir()
+    mirror.chmod(0o700)
+    restrict_dir(str(root / mirror.name))
+    assert stat.S_IMODE(mirror.stat().st_mode) == 0o2770
+
+
+def test_only_the_directory_whose_group_was_checked_gets_shared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.index import repo_modes
+
+    _share(monkeypatch, tmp_path)
+    path = tmp_path / "r.git"
+    moved = tmp_path / "moved"
+    path.mkdir()
+    path.chmod(0o700)
+    choose = repo_modes.repo_dir_mode
+
+    def replace_after_lookup(gid: int) -> int:
+        path.rename(moved)
+        path.mkdir()
+        path.chmod(0o700)
+        return choose(gid)
+
+    monkeypatch.setattr(repo_modes, "repo_dir_mode", replace_after_lookup)
+    repo_modes.set_repo_dir_mode(str(path))
+    assert stat.S_IMODE(moved.stat().st_mode) == 0o2770
+    assert stat.S_IMODE(path.stat().st_mode) == 0o700
+
+
+def test_restriction_removes_other_access_even_when_the_owner_cannot_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.index.bootstrap import restrict_dir
+
+    _shared_gid(monkeypatch, None)
+    path = tmp_path / "r.git"
+    path.mkdir()
+    path.chmod(0o077)
+    restrict_dir(str(path))
+    assert stat.S_IMODE(path.stat().st_mode) == 0o700
+
+
 @pytest.mark.asyncio
 async def test_a_polled_lock_file_is_group_writable_with_a_shared_gid(
     tmp_path: Path, under_repo_umask: None, monkeypatch: pytest.MonkeyPatch
