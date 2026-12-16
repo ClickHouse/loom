@@ -25,7 +25,11 @@ The watermark moves on without either, and without a module whose delta is held;
 such module's changed files that the tier holds rows for are marked stale (every one of
 its files with rows in a full run, or when the window changed its own `go.mod` or
 `go.sum`) until a delta of the module applies them, or a later run from the same base
-builds the module (`_mark_unbuilt`). A module that failed is kept under
+builds the module (`_mark_unbuilt`). A file no build at the target compiles has its
+compiler rows retired, as a deleted one does: a changed file that a module's build
+leaves out of its index (a build constraint, a generated file the entry drops), and in
+a full run each file with rows that a module it built does not index (`_apply_run`).
+A module that failed is kept under
 `scip_commit_go_retry` with the base of the window it failed in, and every later
 pass runs it again from that base until it builds, whether or not the branch moved;
 a module noted `unavailable` runs again when a window changes it, or with a module
@@ -202,6 +206,17 @@ def module_files(paths: Iterable[str], module_dirs: list[str], modules: set[str]
     return sorted({p for p in paths if owns_path("go", p) and _module_of(p, dirs) in modules})
 
 
+def _by_module(paths: Iterable[str], module_dirs: list[str]) -> dict[str | None, set[str]]:
+    """The Go files among `paths` by their module (`modules_for_window`'s rule), under None
+    those no module holds."""
+    dirs = _longest_first(module_dirs)
+    out: dict[str | None, set[str]] = {}
+    for p in paths:
+        if owns_path("go", p):
+            out.setdefault(_module_of(p, dirs), set()).add(p)
+    return out
+
+
 def _module_file_changed(module: str, changed: set[str]) -> bool:
     """Whether `changed` holds the module's own `go.mod` or `go.sum`, which can move any
     edge of it: `run_go_monorepo_delta.sh` then indexes every file of the module."""
@@ -272,6 +287,16 @@ async def _tracked_files(checkout: Path, modules: set[str]) -> list[str]:
     if proc.returncode != 0:
         raise RuntimeError(f"git ls-files exit {proc.returncode}")
     return nul_fields(out.decode("utf-8", "replace"))
+
+
+async def _answered(
+    repo: CodeRepo, cfg: RepoConfig, checkout: Path, base: str, target: str
+) -> set[str]:
+    """The paths a run from `base` to `target` answers for: in a window, each it changed;
+    in a full run (`base` ""), each the tier holds compiler rows for."""
+    if not base:
+        return set(await repo.live_scip_paths(cfg.org, cfg.namespace))
+    return set(await _changed_paths(checkout, base, target))
 
 
 async def _changed_paths(
@@ -434,8 +459,6 @@ async def _retire_deleted(repo: CodeRepo, cfg: RepoConfig, base: str, target: st
     full from an upload's watermark still owes that window's. False when the clone does
     not hold `base` (a shallow mirror, a history rewritten since): the window stays owed,
     for a worker whose clone holds it."""
-    from server.code.app.index.scip_delta import ScipDelta, apply_delta
-
     if not base or base == target:
         return True
     try:
@@ -447,10 +470,18 @@ async def _retire_deleted(repo: CodeRepo, cfg: RepoConfig, base: str, target: st
             base[:12],
         )
         return False
-    if gone := [p for p in deleted if owns_path(PRODUCER, p)]:
+    await _retire(repo, cfg, target, [p for p in deleted if owns_path(PRODUCER, p)])
+    return True
+
+
+async def _retire(repo: CodeRepo, cfg: RepoConfig, target: str, paths: Iterable[str]) -> None:
+    """Tombstone the compiler rows of `paths` with a delta at `target` that deletes them;
+    the apply empties their marks too. Nothing is applied for no path."""
+    from server.code.app.index.scip_delta import ScipDelta, apply_delta
+
+    if gone := sorted(set(paths)):
         delta = ScipDelta(commit=target, deleted_files=gone)
         await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
-    return True
 
 
 async def _retire_owed(
@@ -738,16 +769,14 @@ async def _build(
     shape: dict[str, object],
     result: CodeScipGoDeltaResult,
 ) -> tuple[list[str], list[str], list[str], dict[str, str], int]:
-    """Run the harness once per base in `runs` and apply each module's delta, ending the
-    unbuilt marks of the modules each run built (`_end_unbuilt`), then mark the files of
-    every module no run built (`_mark_unbuilt`), which `_run_repo` needs written before
-    the watermark. Returns the module failure lines (masked, or the failure a module's
-    marker names when the output lost its line) that fail the tier, those whose dependency
-    cannot be fetched here, a line per module of a held run
-    (`refusal_held`), the modules to run again with the base each ran from (their dirs
-    as printed), and the number of deltas applied."""
-    from server.code.app.index.scip_delta import apply_delta
-
+    """Run the harness once per base in `runs` and apply each module's delta, retiring the
+    files a module built leaves out (`_apply_run`) and ending the unbuilt marks of the
+    modules each run built (`_end_unbuilt`), then mark the files of every module no run
+    built (`_mark_unbuilt`), which `_run_repo` needs written before the watermark. Returns
+    the module failure lines (masked, or the failure a module's marker names when the
+    output lost its line) that fail the tier, those whose dependency cannot be fetched
+    here, a line per module of a held run (`refusal_held`), the modules to run again with
+    the base each ran from (their dirs as printed), and the number of deltas applied."""
     failed: list[str] = []
     unreachable_lines: list[str] = []
     held: list[str] = []
@@ -800,18 +829,9 @@ async def _build(
             # having nothing to build: a harness that exits 0 has not shown that each delta
             # is there, and its output here holds only the job's last MiB.
             built = markers.pop("skip", set())
-            for path in paths:
-                delta = await open_tier_delta(repo, cfg, WATERMARK, base, target, path, shape)
-                stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
-                del delta  # free this module's paths before the next one is read
-                result.modules_indexed += 1
-                built.add(module := _output_module(path, selected))
-                logger.info(
-                    "code_scip_go_delta: %s module %s applied %s",
-                    cfg.namespace,
-                    module,
-                    stats.model_dump(),
-                )
+            built |= await _apply_run(
+                repo, cfg, checkout, (base, target), paths, selected, built, shape, result
+            )
             applied += len(paths)
             # The harness runs each module of the run, named or its own listing's, or fails:
             # one the output accounts for neither way failed, and is owed from this base.
@@ -834,6 +854,54 @@ async def _build(
     for base, names in sorted(unbuilt.items()):
         await _mark_unbuilt(repo, cfg, checkout, base, target, names)
     return sorted(failed), sorted(unreachable_lines), held, still_failing, applied
+
+
+async def _apply_run(
+    repo: CodeRepo,
+    cfg: RepoConfig,
+    checkout: Path,
+    window: tuple[str, str],
+    deltas: list[Path],
+    selected: set[str],
+    skipped: set[str],
+    shape: dict[str, object],
+    result: CodeScipGoDeltaResult,
+) -> set[str]:
+    """Apply the module deltas a run from `base` to `target` wrote (`deltas`, of its
+    `selected` modules) and return the modules they are of. Each retires too, as a deletion
+    does, the files of its module that the run answers for (`_answered`) and that it holds
+    no document, skip or deletion for: the module's build left them out (a build
+    constraint excludes them, or the entry drops them as generated), so their rows
+    describe bytes no build at `target` compiled, which the watermark's move, or a run
+    that ends their unbuilt marks (`_end_unbuilt`), would read as current. A full run
+    answers for every file with rows: it retires too those of each module with nothing to
+    build (`skipped`), which holds no file the toolchain compiles."""
+    from server.code.app.index.scip_delta import apply_delta
+
+    base, target = window
+    if base and not deltas:
+        return set()
+    dirs = await _module_dirs(checkout)
+    answered = _by_module(await _answered(repo, cfg, checkout, base, target), dirs)
+    # only a module this run selected answers for its files, whatever the output names
+    asked = {m: answered.get(m, set()) for m in selected}
+    built: set[str] = set()
+    for path in deltas:
+        module = _output_module(path, selected)
+        delta = await open_tier_delta(repo, cfg, WATERMARK, base, target, path, shape)
+        held = {*delta.paths, *delta.skipped_files, *delta.deleted_files}
+        if left_out := asked.pop(module, set()) - held:
+            delta.deleted_files = sorted({*delta.deleted_files, *left_out})
+        stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
+        del delta, held  # free this module's paths before the next one is read
+        result.modules_indexed += 1
+        built.add(module)
+        logger.info(
+            "code_scip_go_delta: %s module %s applied %s", cfg.namespace, module, stats.model_dump()
+        )
+    if not base:  # a window's module with nothing to build has no Go change in it
+        await _retire(repo, cfg, target, [p for m in skipped for p in asked.get(m, ())])
+    return built
 
 
 async def _mark_unbuilt(
@@ -882,8 +950,10 @@ async def _end_unbuilt(
     """Empty the marks `_mark_unbuilt` wrote from `base` for the files of `built`, which a
     run from that base has just built at `target`. Each marked file this run did not apply
     holds what it held at `base`, which the module's rows describe: a window that reverts a
-    change to a module that would not build names none of its files, and one that changes
-    the module's `go.mod` or `go.sum` applies every file of it (`run_go_monorepo_delta.sh`).
+    change to a module that would not build names none of its files, one that changes the
+    module's `go.mod` or `go.sum` applies every file of it (`run_go_monorepo_delta.sh`),
+    and a changed file the build left out had its rows and its mark retired with the
+    module's delta (`_apply_run`).
     One whose fast-tier row holds other bytes (`uncovered_of`) is marked as a build marks
     a row it did not compile (`REVISION_MARK`), a mark the unbuilt one may have replaced.
     The pass claims the tier's rows first, also when the run applied nothing

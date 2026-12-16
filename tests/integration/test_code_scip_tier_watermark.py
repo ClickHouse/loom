@@ -1056,7 +1056,9 @@ async def test_a_native_pass_after_an_upload_s_batch_indexes_every_module(
     ) -> Unmasked:
         builds.append((base, modules))
         for path in (GO_A, GO_B):
-            files = [_go_file(path).model_dump()]
+            # a full index holds every file of its module's tree: `gone` until `3`
+            held = [path, gone] if path == GO_B and target == C2 else [path]
+            files = [_go_file(p).model_dump() for p in held]
             delta = {"delta_version": 1, "commit": target, "files": files}
             (out / f"{path.split('/')[0]}.json").write_text(json.dumps(delta))
         return Unmasked(b"done a\ndone b\n")

@@ -2149,8 +2149,9 @@ watermark moves past it, and each pass tries it again until a clone that holds t
 retires it. So does the window of a native watermark whose base the clone lacks: the
 pass keeps the commit in the key before it clears the watermark for a full run. Clear
 the key (`state_key = 'scip_commit_go_deleted_since'`, the delete below) to give up a
-window no clone can read; its deleted files then keep their compiler rows, which no Go
-run retires and which read stale, as the fast tier's rows of them are gone. A delta refused
+window no clone can read; its deleted files then keep their compiler rows, which read
+stale, as the fast tier's rows of them are gone, until a full run that builds their
+module retires them (below). A delta refused
 from a retried module's base holds that module's run only: the window's modules still run
 and the watermark moves on. Each refused run is held at its target; a pass with several
 holds runs the rest. A held module is still owed, and the unreachable modules of its pass
@@ -2168,14 +2169,20 @@ stale, as a skipped document is, and answers name it in `scip_stale_files`. The 
 when a delta of the module applies the file, or when a later run from the same base builds
 the module (a retry, including one whose window reverted the change). A window that changes
 a module's own `go.mod` or `go.sum` builds the module and applies every file of it, even
-with no Go file changed, since a dependency's version can move any of its edges. An
+with no Go file changed, since a dependency's version can move any of its edges. A Go
+file that no build at the branch head compiles has its compiler rows retired, as a
+deleted file's are, and its mark ends with them: a changed file that its module's build
+leaves out of the module's index (a build constraint now excludes it, or the entry drops
+it as generated), and in a full run each file with compiler rows that a module the run
+builds does not index. An
 unreachable module that no failed or held module keeps owed is not retried, so once its
 dependency can be fetched, the files it left marked stay so until each changes again or a
 full run of the tier applies it. The next pass runs in full once the watermark is gone:
 `DELETE FROM loom.code_index_state WHERE org = '<org>' AND namespace = '<namespace>' AND
 state_key = 'scip_commit_go'`. Deleting the marks instead would let the module's old edges
-read as current. The delete keeps no commit, so the full run it starts does not retire the
-compiler rows of the Go files the branch deleted since that watermark.
+read as current. The delete keeps no commit, so the full run it starts retires the
+compiler rows of a Go file the branch deleted since that watermark only with a module it
+builds; one of a module it cannot build stays marked until the module builds.
 
 The TypeScript and Go workers stamp their watermark with the time two seconds before the
 second they read the branch head they build, not with the time they write it. A file the
@@ -2293,7 +2300,8 @@ A file an earlier batch of the upload applied, whose row the fast tier wrote aga
 (it indexed the upload's commit after that batch, or healed the file), is marked as well
 and reads stale until its module's next batch. So is a changed file that its module's
 batch leaves out, such as one a build constraint now excludes, which keeps its compiler
-rows: it reads stale until a delta applies it or the file is deleted. The mark ends when
+rows: it reads stale until a delta applies it, the file is deleted, or a native pass that
+builds its module in full retires its rows (above). The mark ends when
 a delta applies the file, so a module whose dependency cannot be fetched keeps those
 files marked until an upload builds it. A repair that re-ingests every Go file (`loom
 code backfill --paths-file` over them, or `--contract-facets`) has the next upload's first

@@ -6747,8 +6747,13 @@ full stop covers it.
      run N-1 makes from the cleared watermark leaves them until N's next pass. N's
      harness builds a module whose own `go.mod` or `go.sum` a window changed and applies
      every file of it; N-1's skips the module when no Go file changed, so its files keep
-     the edges of the module's last build, as they do on N-1 alone. A rollback leaves the
-     marks, which read stale as above.
+     the edges of the module's last build, as they do on N-1 alone. N's pass also
+     tombstones, as a deletion does, the compiler rows of a changed Go file that its
+     module's build leaves out of the index, and in a full run of each Go file with rows
+     that a module it builds does not index; a window N-1 runs keeps those rows, which
+     then read as current on both builds, as they do on N-1 alone, until N's next full
+     run or a window N runs that changes the file again. A rollback leaves the marks,
+     which read stale as above.
      `tests/integration/test_code_scip_tier_watermark.py` checks N's writes and ends of
      the marks, and `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key;
      the mixed-version gate does not check this rule.
