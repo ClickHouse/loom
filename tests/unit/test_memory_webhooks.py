@@ -718,7 +718,7 @@ async def test_a_carried_tombstone_is_traced_retired_strictly_and_never_announce
         ("tombstone_embeddings_for_key", "semantic"),
         ("chunks", "semantic"),
         ("delete_procedure_runs_by_key", "procedural"),
-        ("tombstone_decision_records", "decision"),
+        ("tombstone_kind_records", "decision"),
         ("downgrade_consolidated_dependents", "semantic"),
     ],
 )
@@ -742,7 +742,7 @@ async def test_a_failed_retire_write_is_logged_or_raised_when_strict(
     for name in (
         "tombstone_embeddings_for_key",
         "delete_procedure_runs_by_key",
-        "tombstone_decision_records",
+        "tombstone_kind_records",
     ):
         monkeypatch.setattr(memory_repo, name, refused if name == fails else done)
     monkeypatch.setattr(
