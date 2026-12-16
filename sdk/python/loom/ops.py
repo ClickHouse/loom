@@ -18238,6 +18238,8 @@ class WaitingErasure(TypedDict, total=False):
     reference: NotRequired[str]
     documents: Required[int]
     turns: NotRequired[int]
+
+
 class HoldConflicts(TypedDict, total=False):
     past_retention: NotRequired[int]
 

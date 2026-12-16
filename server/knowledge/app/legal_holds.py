@@ -1382,9 +1382,7 @@ async def handle_knowledge_legal_hold_list(
     deferred = await deferred_by_hold(org, kept)
     waiting = await waiting_by_hold(org, kept)
     last = kept[-1] if kept else None
-    answers = [
-        _hold_out(h, covered[(h.namespace, h.hold_no)], deferred, waiting) for h in kept
-    ]
+    answers = [_hold_out(h, covered[(h.namespace, h.hold_no)], deferred, waiting) for h in kept]
     await _fill_conflicts(org, list(zip(kept, answers, strict=True)))
     return KnowledgeLegalHoldListOutput(
         holds=answers,

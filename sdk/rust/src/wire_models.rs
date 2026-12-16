@@ -39972,6 +39972,10 @@ pub struct WaitingErasure {
     pub documents: Integer,
     #[serde(default = "default_waiting_erasure_turns")]
     pub turns: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct HoldConflicts {
     #[serde(default = "default_hold_conflicts_past_retention")]
     pub past_retention: Integer,
@@ -103250,6 +103254,8 @@ fn default_waiting_erasure_turns() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_hold_waiting_erasures() -> Option<Vec<WaitingErasure>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_hold_conflicts_past_retention() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }

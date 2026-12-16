@@ -163,7 +163,6 @@ def test_an_org_wide_page_counts_every_namespace_in_three_reads(reads: dict[str,
 @pytest.fixture
 def placing(monkeypatch: pytest.MonkeyPatch, world: HoldsWorld) -> list[dict[str, Any]]:
     """A build that places holds on a ready fleet, with hold_conflicts recorded."""
-    monkeypatch.setattr(legal_holds, "PLACES_HOLDS", True)
 
     async def ready() -> bool:
         return True

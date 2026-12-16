@@ -7740,6 +7740,8 @@ export interface WaitingErasure {
   reference?: string;
   documents: number;
   turns?: number;
+}
+
 export interface HoldConflicts {
   past_retention?: number;
 }
