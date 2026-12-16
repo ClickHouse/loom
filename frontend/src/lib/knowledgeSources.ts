@@ -324,11 +324,13 @@ export interface KnowledgeSourceDocument {
   /** The upstream's id of the document, as an exclusion of it keeps it; "" for a mirrored
    *  source's document. Absent from an older server. */
   document_id?: string;
-  /** When the meeting or chat took place, as its source dated it; "" when unknown. Absent
-   *  from an older server. */
+  /** The document's source date (a meeting's start, a file's last change); "" when
+   *  unknown or, for a mirrored source, before its turn map exists. Absent from an older
+   *  server. */
   item_time?: string;
   /** How precisely its turn map places its turns: "turn", "marker", "section", or "" for
-   *  none yet (or a document that is no meeting or chat). Absent from an older server. */
+   *  none yet (or a document that is no meeting or chat) and for a reader not shown the
+   *  source's details. Absent from an older server. */
   time_precision?: string;
 }
 

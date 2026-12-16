@@ -134,10 +134,6 @@ SOURCE_METADATA_OWNERS = {
     REPO_DOCUMENTS_ACTOR: "the code index, from a repository's Markdown file",
 }
 
-# The kinds whose sync writes meeting or chat documents (`discussion_writes.write_item`):
-# Zoom transcripts, Meet exports, Slack threads and channel-days.
-DISCUSSION_SOURCE_KINDS = frozenset({"recording", "gdrive", "slack"})
-
 # The sync state of a source lives in loom.code_index_state under this key, and in
 # Postgres mode in loom.cursors (`server/core/pg_cursors.py`) under this consumer.
 STATE_KEY_PREFIX = "knowledge_source:"
@@ -767,6 +763,17 @@ def mirror_synced(src: KnowledgeSource) -> bool:
     )
 
 
+def turn_mapped(src: KnowledgeSource) -> bool:
+    """Whether `src`'s meeting and chat documents get turn maps, from its sync
+    (`discussion_writes.write_item`) or, for the transcripts an older build wrote, from
+    the turn backfill: a Zoom recording source's transcripts, a Drive source's Meet
+    exports and a Slack source's threads and channel-days. A recording source of a
+    removed provider keeps transcripts that never get one."""
+    if src.kind == "recording":
+        return src.config.get("provider") == "zoom"
+    return src.kind in {"gdrive", "slack"}
+
+
 # `AccessRule.reader_policy`: who reads the copies a source stores
 # (docs/features/knowledge.md, Who reads a source's copies).
 POLICY_COLLECTION_WIDE = "collection_wide"  # every reader of the namespace or collection
@@ -1073,7 +1080,6 @@ __all__ = [
     "CUT_REASONS",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
-    "DISCUSSION_SOURCE_KINDS",
     "DOCUMENT_MAPS",
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_MIME_TYPES",
@@ -1156,6 +1162,7 @@ __all__ = [
     "sync_of",
     "sync_shown",
     "takes_later_matches",
+    "turn_mapped",
     "unique_items",
     "unknown_keys",
     "unread_file_note",

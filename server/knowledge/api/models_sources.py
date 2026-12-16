@@ -1205,14 +1205,14 @@ class KnowledgeSourceDocument(BaseModel):
     hold_ids: list[str] | None = None
     item_time: str = Field(
         default="",
-        description="The document's item time, ISO UTC: a meeting's start, a Meet export's "
-        "last change; '' when it has none.",
+        description="The document's source date, ISO UTC (a meeting's start, a file's last "
+        "change); '' when unknown or, for a mirrored source, before its turn map exists.",
     )
     time_precision: str = Field(
         default="",
-        description="How precisely its turn map places each turn: turn, marker or section; "
-        "'' for a document with no turn map, which includes every document that is no "
-        "meeting or chat.",
+        description="Its turn map's precision: turn, marker or section; '' with no map (as "
+        "for a document that is no meeting or chat) or for a caller not shown the source's "
+        "details.",
     )
 
     @model_serializer(mode="wrap")

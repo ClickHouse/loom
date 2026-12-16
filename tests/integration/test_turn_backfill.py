@@ -1,12 +1,14 @@
 """The turn backfill on the real schema: transcripts written as an older build's sync
-wrote them, with no turn map, gain the map of their revision after one
-`turn_backfill.run_backfill`, run in-process over a Zoom fake, and nothing else of them
-changes; `knowledge.source.inspect` counts them before and after.
+wrote them, with no turn map, and a decision the extractor mined from one of them, gain
+the map of their revision after one `turn_backfill.run_backfill`, run in-process over a
+Zoom fake, and nothing else of them changes; `knowledge.source.inspect` counts them
+before and after.
 
 A defect these fail on: a backfill that writes a document, chunk or memory row (a new
-revision, title or metadata key, a chunk hash, a decision mined again), a map at another
-revision than the row's, a Meet export given end times, a transcript the store no longer
-has left pending or given turns, a pending statement the table refuses, and inspect
+revision, title or metadata key, a chunk hash, a decision mined again), restates a
+decision's citation or lineage edge, queues an extraction, writes a map at another
+revision than the row's, gives a Meet export end times, leaves a transcript the store no
+longer has pending or gives it turns, a pending statement the table refuses, and inspect
 counts that disagree with the stored maps.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST.
@@ -23,6 +25,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration import _lineage as lineage
 from tests.integration._resources import unique_org
 
 ZOOM = "weekly-planning"
@@ -170,7 +173,9 @@ async def _write_as_an_older_build(org: str, ns: str, zoom: dict[str, Any]) -> l
 
 def _rows(ch_client: Any, org: str, ns: str) -> dict[str, Any]:
     """Every row a backfill must leave as it was: each document's versions, text hash,
-    title, metadata and revision, each chunk's hash, and the namespace's memory rows."""
+    title, metadata and revision, each chunk's hash, every version of the namespace's
+    memory rows and lineage edges, and its extraction queue. Every version is read, with
+    no FINAL, so a rewrite with the same values still shows."""
     params = {"org": org, "ns": ns}
     scope = "WHERE org = {org:String} AND namespace = {ns:String}"
     return {
@@ -185,7 +190,17 @@ def _rows(ch_client: Any, org: str, ns: str) -> dict[str, Any]:
             parameters=params,
         ).result_rows,
         "memory": ch_client.query(
-            f"SELECT count() FROM loom.memory {scope}", parameters=params
+            "SELECT memory_key, version, content_sha256, source_resource_id "
+            f"FROM loom.memory {scope} ORDER BY memory_key, version",
+            parameters=params,
+        ).result_rows,
+        "edges": ch_client.query(
+            "SELECT memory_key, source_uri, doc_revision, quotes, version "
+            f"FROM loom.decision_sources {scope} ORDER BY memory_key, source_uri, version",
+            parameters=params,
+        ).result_rows,
+        "queued": ch_client.query(
+            f"SELECT count() FROM loom.memory_extraction_queue {scope}", parameters=params
         ).result_rows,
     }
 
@@ -213,6 +228,11 @@ async def test_older_transcripts_gain_their_maps_and_nothing_else_changes(
     from server.core.ch import get_client
     from server.knowledge.app import turn_backfill
     from server.knowledge.store import sources as source_store
+    from server.settings import Settings, settings
+
+    # The fake model, chosen on purpose: the extractor refuses one it fell back to.
+    monkeypatch.setattr(settings, "llm_provider", "fake")
+    monkeypatch.setattr(Settings, "llm_provider_inferred", lambda self: False)
 
     org, ns = unique_org("turn-backfill"), f"tb-{uuid.uuid4().hex[:8]}"
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ana@acme.com")
@@ -221,10 +241,17 @@ async def test_older_transcripts_gain_their_maps_and_nothing_else_changes(
     await get_client().connect()
     kept, gone, export = await _write_as_an_older_build(org, ns, zoom)
     assert _maps(ch_client, org, ns) == {}
+    # The decision the extractor mined from the kept transcript, as an older build's sync
+    # mined it: its row cites the transcript and its edge names the transcript's revision.
+    (key,) = await lineage.mine(org, ns, kept)
+    decisions = await lineage.rows(org, ns)
+    edges = await lineage.edges(org, namespace=ns)
+    assert [(e["memory_key"], e["source_uri"]) for e in edges] == [(key, kept)]
     at = {"org": org, "namespace": ns}
     pending = _post(control_plane_url, admin, "knowledge.source.inspect", {**at, "name": ZOOM})
     assert pending["time_precision_counts"] == {"turn": 0, "marker": 0, "section": 0, "pending": 2}
     before = _rows(ch_client, org, ns)
+    assert before["memory"] and before["queued"] == [(0,)]
 
     # The store has since lost one of the two instances. Only this test's sources run.
     zoom["gone"].add(GONE)
@@ -247,7 +274,12 @@ async def test_older_transcripts_gain_their_maps_and_nothing_else_changes(
     assert {uri: m[1] for uri, m in maps.items()} == {uri: revisions[uri] for uri in maps}
     # A Meet export's turns have a start and no end.
     assert maps[export][2] and all(end < 0 for end in maps[export][2])
+    # Nothing else changed: no revision or text hash the extraction leg would mine again,
+    # no extraction queued, and the decision keeps its row, citation and edge.
     assert _rows(ch_client, org, ns) == before
+    assert await lineage.rows(org, ns) == decisions
+    assert await lineage.edges(org, namespace=ns) == edges
+    assert edges[0]["doc_revision"] == maps[kept][1]
 
     zoom_after = _post(control_plane_url, admin, "knowledge.source.inspect", {**at, "name": ZOOM})
     assert zoom_after["time_precision_counts"] == {

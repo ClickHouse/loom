@@ -13,10 +13,12 @@ Loom recognizes.
 Each source is handled under its sync turn's lease, so the sync and the backfill never
 write one source at once, and its maps go in one insert. Its state (a cursor, the failed
 passes of each revision, and the documents' highest version once nothing was left) is a
-`loom.code_index_state` row: a settled source costs two keyed reads a pass. A mirrored
-Drive source is handled inside its private diagnostic scope with its maps and state
-under the mirror; what leaves it is one `SYNC_FAILED` code, and the pass's counts hold
-no figure of it.
+`loom.code_index_state` row: a settled source costs two keyed reads a pass. A pass whose
+sources failed for most of the orgs it serves notes one failure, as the sync's does
+(`source_sync.SourceTally`). A mirrored Drive source is handled inside its private
+diagnostic scope with its maps and state under the mirror; a failure of it leaves only
+the code `SYNC_FAILED`, in the pass's errors and, once the pass notes a failure, as its
+private status, and the pass's counts hold no figure of it.
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ from server.core.error_summary import error_summary
 from server.knowledge.app import mirrors, private_sync
 from server.knowledge.app import source_sync_recording as zoom
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.source_sync import SourceTally
 from server.knowledge.domain.discussion import ItemMeta, TurnMap, section_map
 from server.knowledge.domain.sources import (
     KnowledgeSource,
@@ -49,6 +52,7 @@ from server.knowledge.domain.sources import (
     served,
     source_key,
     turn_lease_name,
+    turn_mapped,
 )
 from server.knowledge.domain.transcripts import drive_export_turn_map, parse_time
 from server.knowledge.store import discussion_turns
@@ -91,7 +95,8 @@ class Tally:
 
 @dataclass
 class BackfillResult:
-    """One pass. A mirrored source adds only to `failed` and `errors`, as `SYNC_FAILED`."""
+    """One pass. A mirrored source adds only to `sources`, `failed` and `errors`, as
+    `SYNC_FAILED`."""
 
     private_work: bool = False  # a mirrored source was reached
     counted: Tally = field(default_factory=Tally)  # namespace-access sources only
@@ -100,6 +105,8 @@ class BackfillResult:
     refused: int = 0  # recording sources a refused read (403, 400, 422) stopped
     failed: int = 0
     errors: list[str] = field(default_factory=list)
+    # Per org, the sources handled and those that failed, for the pass's failure note.
+    sources: SourceTally = field(default_factory=SourceTally)
 
 
 @dataclass
@@ -109,7 +116,9 @@ class BackfillState:
 
     source_id: str
     cursor: str = ""  # the last address handled; '' from the start
-    # "<source_uri>@<revision>" -> passes it failed; the oldest dropped past FAILURES_KEPT
+    # "<source_uri>@<revision>" -> passes it failed, read in address order. Past
+    # FAILURES_KEPT the smallest address this pass did not try is dropped (`_attempt`), so
+    # while more keep failing the largest go on counting and reach `section`.
     failures: dict[str, int] = field(default_factory=dict)
     # The documents' highest version when nothing was left pending; 0 never.
     done_at: int = 0
@@ -123,7 +132,7 @@ class BackfillState:
         return cls(
             source_id,
             str(detail.get("cursor") or ""),
-            {str(k): n for k, v in kept.items() if (n := _int(v))},
+            {str(k): n for k, v in sorted(kept.items()) if (n := _int(v))},
             _int(detail.get("done_at")),
         )
 
@@ -159,11 +168,11 @@ def _cursor_of(src: KnowledgeSource) -> str:
 
 
 def _backfilled(src: KnowledgeSource) -> bool:
-    """Whether the backfill maps `src`: a served Zoom source, or a Drive source this build
-    serves or writes into its namespace's mirror."""
-    if src.kind == "recording":
-        return served(src) and src.config.get("provider") == "zoom"
-    return src.kind == "gdrive" and (served(src) or mirror_synced(src))
+    """Whether the backfill maps `src`: a source whose transcripts get turn maps
+    (`turn_mapped`, the predicate inspect counts by) that this build serves or, for Drive,
+    writes into its namespace's mirror. A Slack conversation is always written with its
+    map."""
+    return src.kind != "slack" and turn_mapped(src) and (served(src) or mirror_synced(src))
 
 
 async def run_backfill(*, deadline_s: float) -> BackfillResult:
@@ -197,6 +206,7 @@ async def run_backfill(*, deadline_s: float) -> BackfillResult:
                     await _mirrored_source(src, result)
             else:
                 await _served_source(src, result)
+        result.sources.note("backfill", {s.org for s in order})
     finally:
         pass_context.public_counts(**dataclasses.asdict(result.counted))
     # A pass that reached a mirror is never idle: the schedule would carry a bit of it.
@@ -212,9 +222,12 @@ async def _served_source(src: KnowledgeSource, result: BackfillResult) -> None:
     except (leases.LeaseBusy, leases.LeaseLost):
         result.busy += 1
     except Exception as e:  # noqa: BLE001 — one source's failure must not stop the others
+        result.sources.handled(src, kind=type(e).__name__)
         result.failed += 1
         result.errors.append(f"{_cursor_of(src)}: {type(e).__name__}")
         log.warning("%s: %s failed: %s", WORKER, _cursor_of(src), error_summary(e))
+    else:
+        result.sources.handled(src)
 
 
 async def _mirrored_source(src: KnowledgeSource, result: BackfillResult) -> None:
@@ -232,8 +245,11 @@ async def _mirrored_source(src: KnowledgeSource, result: BackfillResult) -> None
     except (leases.LeaseBusy, leases.LeaseLost):
         return
     except Exception:  # noqa: BLE001 — one source's failure must not stop the others; a code only
+        result.sources.handled(src, kind="SYNC_FAILED")
         result.failed += 1
         result.errors.append(f"{_cursor_of(src)}: SYNC_FAILED")
+    else:
+        result.sources.handled(src)
 
 
 @contextlib.asynccontextmanager
@@ -330,6 +346,8 @@ def _attempt(state: BackfillState, row: PendingDoc) -> TurnMap | None:
         return _section(row)
     state.failures[key] = tries
     while len(state.failures) > FAILURES_KEPT:
+        # The first key is the smallest address this pass did not try: the state is read
+        # in address order, and a try moves its key to the end.
         del state.failures[next(iter(state.failures))]
     return None
 

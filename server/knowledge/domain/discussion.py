@@ -176,7 +176,7 @@ def discussion_kind(doc_metadata: Mapping[str, Any]) -> Kind | Literal[""]:
     return ""
 
 
-# `discussion_kind` as a condition on a `loom.documents` row's `metadata`.
+# `discussion_kind` as a SQL condition on a stored document row's `metadata`.
 DISCUSSION_DOC_SQL = (
     "(JSONExtractString(metadata, 'ingested_format') = 'transcript' "
     "OR JSONExtractString(metadata, 'source_kind') = 'slack')"

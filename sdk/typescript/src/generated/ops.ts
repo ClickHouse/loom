@@ -9162,9 +9162,9 @@ export interface KnowledgeSourceDocument {
   document_id?: string;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
-  /** The document's item time, ISO UTC: a meeting's start, a Meet export's last change; '' when it has none. */
+  /** The document's source date, ISO UTC (a meeting's start, a file's last change); '' when unknown or, for a mirrored source, before its turn map exists. */
   item_time?: string;
-  /** How precisely its turn map places each turn: turn, marker or section; '' for a document with no turn map, which includes every document that is no meeting or ch */
+  /** Its turn map's precision: turn, marker or section; '' with no map (as for a document that is no meeting or chat) or for a caller not shown the source's details. */
   time_precision?: string;
 }
 

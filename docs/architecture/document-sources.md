@@ -1988,12 +1988,12 @@ the public fallback. No reranking provider receives the provisional pools.
   `every_namespace_scope` and `rollup_member_namespaces` (`server/auth/context.py`)
   leave it out for a request's caller; the sync, the erasure saga, the mirror-erase
   command (which finds mirrors by the `acl-` form in every store, not only by their
-  registry rows, so a restore that loses a `loom.knowledge_mirrors` row orphans nothing)
-  the maintenance workers (reindex and embedding-model rebuilds, tier and retention
-  moves, the blob and originals sweeps, which keep a mirror's rows referenced), and
-  `discussion_turn_backfill`, which maps a mirrored Meet export from its stored text, reach a
-  mirror through the stores, never the gate, under the rule of the bullet "the sync and
-  the workers write nothing outside the mirror". Every `sql_v1_` view (each replaced by
+  registry rows, so a restore that loses a `loom.knowledge_mirrors` row orphans
+  nothing), the maintenance workers (reindex and embedding-model rebuilds, tier and
+  retention moves, the blob and originals sweeps, which keep a mirror's rows
+  referenced), and `discussion_turn_backfill`, which maps a mirrored Meet export from its
+  stored text, reach a mirror through the stores, never the gate, under the rule of the
+  bullet "the sync and the workers write nothing outside the mirror". Every `sql_v1_` view (each replaced by
   a migration), the analytics export's statements and the org-wide reads of
   `erasure.export` (`Shown.clause` carries the form) and of a `user_id` erasure's steps
   and census leave it out too; a saga whose scope holds only `acl-` names is not found

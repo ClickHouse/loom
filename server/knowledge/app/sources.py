@@ -1224,8 +1224,9 @@ async def _fill_turn_times(
 ) -> dict[str, str]:
     """The source's meeting and chat documents by their turn maps' precision into
     `output` ({} when it holds none), and the precision of each of `uris`; nothing for a
-    kind whose sync writes no meeting or chat. A failed read leaves both empty."""
-    if src.kind not in domain.DISCUSSION_SOURCE_KINDS:
+    source whose documents get no turn map (`domain.turn_mapped`), so no count of
+    `pending` waits for a map nothing writes. A failed read leaves both empty."""
+    if not domain.turn_mapped(src):
         return {}
     namespace, tag = domain.home(src)
     try:
@@ -1243,9 +1244,9 @@ async def _title_maps(
 ) -> dict[tuple[str, str], TurnMap]:
     """Where each of a mirrored source's checked titles is stored -> the header of its
     map at the title's revision, from one read in the private scope the titles were read
-    in. Nothing for a kind whose sync writes no meeting, for no title, and on a failed
-    read, which leaves no note: a mirror's read says nothing of itself."""
-    if src.kind not in domain.DISCUSSION_SOURCE_KINDS or not titles:
+    in. Nothing for a source whose documents get no turn map, for no title, and on a
+    failed read, which leaves no note: a mirror's read says nothing of itself."""
+    if not domain.turn_mapped(src) or not titles:
         return {}
     keys = [(*title.stored_at, title.revision) for title in titles]
     with private_work():

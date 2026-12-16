@@ -220,10 +220,11 @@ at once.
   try against the revision and the source goes on; at five tries the transcript gets
   `section`, never a map without its participants. A refused read (403, 400, 422) counts
   a try and stops the source for the pass, the next pass starting after that transcript:
-  a credential that lost its recording scope is refused for every recording, so its
-  transcripts wait about four passes each before any reads `section`. A rate limit or a
-  401 stops the source before the transcript and counts nothing. The map holds the
-  recording link only once the source's sync state says links may be stored.
+  a credential that lost its recording scope is refused for every recording, and each
+  transcript gets one try a lap, so none reads `section` before about four laps (121
+  passes with 30 waiting). A rate limit or a 401 stops the source before the transcript
+  and counts nothing. The map holds the recording link only once the source's sync
+  state says links may be stored.
 - A Drive Meet export is mapped from its stored text, at most 200 a source a pass:
   `marker` when Loom recognizes the export, `section` otherwise.
 - The pending transcripts are read with sequential consistency, so a map the sync just
@@ -231,9 +232,12 @@ at once.
   one insert. Its state (a cursor, the tries of each revision, and the documents'
   highest version once none was pending) is a `loom.code_index_state` row keyed
   `discussion_turn_backfill:<name>`: while the documents' highest version is unchanged, a
-  settled source costs two keyed reads a pass. A mirrored Drive source is handled inside
-  its private scope, its maps and state (keyed by its source id) under the mirror, and
-  leaves only a `SYNC_FAILED` code when it fails.
+  settled source costs two keyed reads a pass. The state keeps the tries of at most
+  1,000 revisions; past that the smallest address the pass did not try is dropped, so
+  while more keep failing the largest go on counting to five. A pass whose sources failed
+  for most of the orgs it serves notes a failure, as a sync pass does. A mirrored Drive
+  source is handled inside its private scope, its maps and state (keyed by its source id)
+  under the mirror, and leaves only a `SYNC_FAILED` code when it fails.
 
 `knowledge.source.inspect` counts a namespace source's meeting and chat documents by
 their map's precision (`time_precision_counts`: `turn`, `marker`, `section`, and

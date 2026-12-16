@@ -163,6 +163,35 @@ async def test_an_unread_map_of_a_mirrored_title_leaves_its_turn_times_empty(wor
     assert [(d.item_time, d.time_precision) for d in output.documents] == [("", "")]
 
 
+async def test_a_mirrored_source_with_no_checked_title_reads_no_turn_map(world):
+    source_titles.collect.side_effect = None
+    source_titles.collect.return_value = []
+    output = await inspect()
+    assert output.documents == [] and output.time_precision_counts == {}
+    app.discussion_turns.turn_maps_many.assert_not_awaited()
+
+
+async def test_an_export_the_reader_is_not_admitted_to_is_neither_listed_nor_counted(world):
+    """The mirror holds a second export, which the reader's check leaves out of the
+    titles: its map is not read, it is not listed, and no count reveals it."""
+    admitted = (MIRROR, "gdrive:file#native")
+    held = (MIRROR, "gdrive:other#native")
+    meet = TurnMap("meeting", "meeting", NOW, "marker", None, "", "", (), (), (), False)
+    stored = {(*admitted, 0): meet, (*held, 0): meet}
+
+    async def maps(org, keys, *, with_turns):
+        return {key: stored[key] for key in keys if key in stored}
+
+    app.discussion_turns.turn_maps_many.side_effect = maps
+    output = await inspect()
+    assert [d.source_uri for d in output.documents] == ["gdrive:file#native"]
+    assert output.time_precision_counts == {}
+    [[_org, keys], _kwargs] = app.discussion_turns.turn_maps_many.await_args
+    assert keys == [(*admitted, 0)]
+    app.discussion_turns.precision_counts.assert_not_awaited()
+    app.discussion_turns.precisions_of.assert_not_awaited()
+
+
 async def test_ordinary_source_inspection_keeps_its_existing_document_lookup(world, monkeypatch):
     monkeypatch.setattr(
         app, "_source_or_404", AsyncMock(return_value=replace(world[1], access="namespace"))

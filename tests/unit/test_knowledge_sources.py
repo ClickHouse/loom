@@ -654,6 +654,22 @@ def test_a_source_without_meeting_or_chat_documents_answers_no_counts(fake: _Sto
     assert [d.item_time for d in seen.documents] == ["2026-03-04T10:00:00+00:00"]
 
 
+def test_a_recording_source_of_a_removed_provider_answers_no_turn_times(fake: _Store) -> None:
+    """Fails when inspect counts `pending` for transcripts no backfill maps: a recording
+    source of a removed provider keeps its stored transcripts, which never get a map, and
+    the dashboard would say they are being read again forever."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(
+        fake.rows[key], kind="recording", config={"provider": "meet", "ids": ["abc-defg-hij"]}
+    )
+    fake.turn_counts = {"turn": 0, "marker": 0, "section": 0, "pending": 7}
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+    seen = asyncio.run(app.handle_knowledge_source_inspect(body))
+    assert seen.time_precision_counts == {} and fake.turn_reads == []
+    assert [d.time_precision for d in seen.documents] == [""]
+
+
 def test_an_unread_turn_map_count_leaves_a_note_and_no_counts(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -219,7 +219,9 @@ class _World:
         self, org: str, namespace: str, key: str, detail: dict[str, Any]
     ) -> None:
         self.state_writes.append((namespace, key))
-        self.states[(namespace, key)] = json.loads(json.dumps(detail))
+        # Stored as `source_store.write_backfill_state` stores it: keys sorted, the
+        # failure counts' included.
+        self.states[(namespace, key)] = json.loads(json.dumps(detail, sort_keys=True))
 
     async def read_states(self, org: str, namespace: str, names: dict[str, str], **_: Any) -> Any:
         self._read("sync_state", namespace)
@@ -586,6 +588,37 @@ def test_a_credential_refused_for_every_recording_takes_four_laps_before_any_sec
     assert world.precisions() == {_uri("r000"): "section"}
 
 
+def test_past_failures_kept_the_smallest_address_is_dropped_and_the_largest_reach_section(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """More transcripts keep failing than the state keeps counts for (4 with 3 kept, 2
+    read a pass). The state is stored with sorted keys, and each pass drops the smallest
+    address it did not try, never the oldest entry: the largest address keeps its count
+    across laps and reads `section` on its fifth try."""
+    monkeypatch.setattr(bf, "FAILURES_KEPT", 3)
+    monkeypatch.setattr(bf, "ZOOM_FETCHES_PER_SOURCE", 2)
+    src = _zoom_src()
+    world.sources = [src]
+    uris = []
+    for n in range(4):
+        uris.append(world.zoom_doc(f"r{n:03d}").source_uri)
+        world.zoom.recording_status[f"r{n:03d}"] = 503
+    counts = []
+    for _ in range(9):
+        _run()
+        failures = _state(world, src)["failures"]
+        assert len(failures) <= 3 and world.maps == {}
+        counts.append({uris.index(key.rsplit("@", 1)[0]): n for key, n in failures.items()})
+    # Pass 2 adds the fourth count and drops the first address; pass 4 adds the third
+    # address back and drops the first again, not the fourth, the oldest entry.
+    assert counts[1] == {1: 1, 2: 1, 3: 1}
+    assert counts[2] == {0: 1, 1: 1, 3: 1}
+    assert counts[3] == {1: 1, 2: 1, 3: 2}
+    assert counts[7] == {1: 1, 2: 1, 3: 4}
+    _run()
+    assert world.precisions() == {uris[3]: "section"}
+
+
 @pytest.mark.parametrize("failure", ["participants-503", "recording-503", "recording-not-json"])
 def test_a_failed_read_counts_one_try_and_the_source_goes_on(world: _World, failure: str) -> None:
     src = _zoom_src()
@@ -836,7 +869,8 @@ def test_a_failed_mirrored_source_is_one_code_and_no_log(
     assert [r.getMessage() for r in caplog.records if r.name.startswith("loom")] == [
         "discussion_turn_backfill: SYNC_FAILED"
     ]
-    assert ctx.outcome == {"code": "ok"}
+    # The pass's one source failed: the pass notes it, so its private row reads the code.
+    assert ctx.count == 1 and ctx.outcome == {"code": "SYNC_FAILED"}
     assert world.states == {}
 
 
@@ -886,10 +920,24 @@ def test_one_source_s_failure_or_held_lease_leaves_the_others_mapped(
     assert (result.failed, result.busy) == (1, 1)
     assert result.errors == [f"{_key(broken)}: RuntimeError"]
     assert world.precisions() == {"gdrive:file-0000": "marker"}
-    assert not ctx.idle
+    # One of the org's two handled sources failed: not most of them, so no pass failure.
+    assert not ctx.idle and ctx.count == 0
     assert [r.getMessage() for r in caplog.records if r.name == LOG] == [
         f"discussion_turn_backfill: {_key(broken)} failed: RuntimeError"
     ]
+
+
+def test_sources_failing_for_most_orgs_note_a_failure_of_the_pass(world: _World) -> None:
+    """As a sync pass: the backfill of every source failing is no healthy pass, though
+    each source's failure is caught."""
+    world.sources = [_drive_src("a"), _drive_src("b")]
+    world.drive_doc(0, src="a")
+    world.fail[("max_version", NS)] = RuntimeError("store down")
+    result, ctx = _run()
+    assert result.failed == 2 and ctx.count == 1
+    [(leg, kind, message)] = ctx.failures
+    assert (leg, kind) == ("backfill", "SourcesFailed")
+    assert "most often RuntimeError" in message
 
 
 def test_an_unanswered_lease_fails_the_source_and_the_next_is_mapped(world: _World) -> None:
