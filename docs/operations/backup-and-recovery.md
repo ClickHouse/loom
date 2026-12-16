@@ -783,9 +783,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   before those 89 days is not in it:
   restore a backup younger than that less the longest an erasure runs. It holds no
   memory value, but it holds unsalted SHA-256 digests of the deleted and redacted values,
-  and of the value the head of a redacted version's key serves when the version's row or
-  the head has no hash, which give away a short or guessable value to anyone who hashes
-  the candidates, and in clear the keys, user ids, erasure scopes, blacklist patterns,
+  of the value the head of a redacted version's key serves when the version's row or the
+  head has no hash, and of the evidence, rejection reason and extracted terms that head
+  holds when it may serve the version's value, which give away a short or guessable value
+  to anyone who hashes the candidates, and in clear the keys, user ids, erasure scopes, blacklist patterns,
   grant subjects, the actors and requesters of the removals and the reasons given for
   redactions and patterns: keep it as you keep the blacklist, off the machine with the
   backup.
@@ -865,9 +866,9 @@ audit row), scrubs again a version the copy holds
 unredacted, or holds scrubbed by a redaction that may not have reached its derived rows
 and no apply has ended since, in place when it is the copy's head (the write that
 replaced it was lost with the restore) unless the store's head still serves its text,
-which a redaction leaves: that head keeps its value and loses what the redaction cleared
-beside it, its evidence, which equal values need not share, its rejection reason and
-extracted terms, with the cached answers and precedents of its key. A redaction may have stopped when its call ended after the
+which a redaction leaves: that head keeps its value, and when it holds other evidence,
+rejection reason or extracted terms than the store's head, which equal values need not
+share, loses those, with the cached answers and precedents of its key. A redaction may have stopped when its call ended after the
 backup started, by the store's audit row of the version or of the version on its key
 whose call gave it the same mark, else by its time; or when a failed apply's call marked
 it. The apply also writes each refusal fingerprint the copy does not hold for the

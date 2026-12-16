@@ -126,6 +126,10 @@ _VERSIONS_BESIDE_SCRUB = """ALTER TABLE loom.memory_versions UPDATE
 HOLDS_BESIDE_VALUE = (
     "(evidence != '' OR rejection_reason != '' OR notEmpty(entities) OR notEmpty(concepts))"
 )
+# A digest of what a row holds beside its value, which equal values need not share.
+BESIDE_VALUE_DIGEST = (
+    "lower(hex(SHA256(toJSONString((evidence, rejection_reason, entities, concepts)))))"
+)
 # The derived rows that do not serve the live head are deleted, not rewritten:
 # an UPDATE of memory_embeddings leaves patch parts that switch the fact leg's
 # codes-first read off, and the erasure purges delete these tables the same

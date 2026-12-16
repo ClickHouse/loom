@@ -6,9 +6,11 @@ issued again in the restored copy (docs/operations/backup-and-recovery.md).
 delete and erasure, the tombstones of the deletes a writer asked for, of blacklist sweeps
 and of an earlier apply's carry, the redactions, the live blacklist patterns, the
 completed erasures and the grant revocations, each with its time. It holds no memory
-value, but unsalted SHA-256 digests of deleted and redacted values, and of the value the
+value, but unsalted SHA-256 digests of deleted and redacted values, of the value the
 head of a redacted version's key serves when the version's row or the head has no hash,
-which give away a short or guessable one to enumeration, and in clear the keys, user
+and of the evidence, rejection reason and terms that head holds when it may serve the
+version's value, which give away a short or guessable one to enumeration, and in clear
+the keys, user
 ids, erasure scopes, blacklist patterns, grant subjects, the actors and requesters of the
 removals and the reasons given for redactions and patterns, because issuing them again
 needs them: it is written owner-only.
@@ -147,19 +149,22 @@ _UNHASHED_KEY = (*_UNHASHED_IDENTITY, "memory_key")
 # redaction: its marker's hash under the reason's prefix (`is_anonymized`), which a
 # caller's `memory.redact` reason may also start with, and the marker value it stores: a
 # caller may write the marker text, whose redaction keeps its hash. With it, the hash and
-# served value of the live head of the version's key in the store: a redaction leaves the live
-# head (`redaction_lineage.later_copies`), so a copy whose head the version is keeps a
-# text the store's head still serves (`_head_keeps`). A namespace restored from another
-# keeps the memory id under other keys, and fresh versions: the key names the head. And
-# when the store's `memory.redact` call that marked it ended (`_REDACTION_ENDS`).
+# served value of the live head of the version's key in the store, and the digest of what
+# that head holds beside the value: a redaction leaves the live head
+# (`redaction_lineage.later_copies`), so a copy whose head the version is keeps a text the
+# store's head still serves (`_head_keeps`), and what it holds beside it when the store's
+# head holds the same. A namespace restored from another keeps the memory id under other
+# keys, and fresh versions: the key names the head. And when the store's `memory.redact`
+# call that marked it ended (`_REDACTION_ENDS`).
 _REDACTIONS = (
     "SELECT v.namespace AS namespace, v.memory_id AS memory_id, v.version AS version, "
     "v.redaction_reason AS redaction_reason, v.redacted_at AS redacted_at, "
     "toStringCutToZero(v.content_sha256) AS sha, h.head_sha AS head_sha, "
-    "h.head_served AS head_served, e.ended AS ended, e.ended_at AS ended_at "
-    "FROM loom.memory_versions AS v LEFT JOIN ("
+    "h.head_served AS head_served, h.head_beside AS head_beside, e.ended AS ended, "
+    "e.ended_at AS ended_at FROM loom.memory_versions AS v LEFT JOIN ("
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, "
-    "toStringCutToZero(content_sha256) AS head_sha, {served} AS head_served "
+    "toStringCutToZero(content_sha256) AS head_sha, {served} AS head_served, "
+    "{beside} AS head_beside "
     "FROM loom.memory FINAL WHERE org = {{org:String}} AND memory_id IN (SELECT memory_id "
     "FROM loom.memory_versions WHERE org = {{org:String}} AND redacted_at IS NOT NULL) "
     "AND redacted_at IS NULL AND tombstoned_at IS NULL) AS h "
@@ -200,12 +205,12 @@ _COPY_VERSIONS = (
     "FROM loom.memory_versions WHERE org = {org:String} "
     "AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))} GROUP BY memory_id, version"
 )
-# The live heads among those versions, with the value each serves and whether it holds
-# what a redaction clears beside the value.
+# The live heads among those versions, with the value each serves, whether it holds what
+# a redaction clears beside the value, and the digest of that.
 _COPY_HEADS = (
-    "SELECT toString(memory_id) AS mid, version, {served} AS served, {beside} AS beside "
-    "FROM loom.memory FINAL WHERE org = {{org:String}} AND (memory_id, version) IN "
-    "{{pairs:Array(Tuple(UUID, UInt64))}} AND tombstoned_at IS NULL"
+    "SELECT toString(memory_id) AS mid, version, {served} AS served, {holds} AS holds, "
+    "{beside} AS beside FROM loom.memory FINAL WHERE org = {{org:String}} "
+    "AND (memory_id, version) IN {{pairs:Array(Tuple(UUID, UInt64))}} AND tombstoned_at IS NULL"
 )
 # When an apply's redaction of each of those versions last ended in the copy since the
 # export: it writes the version's audit row once `redact_version` returned, or once it
@@ -391,9 +396,10 @@ def _add_restore_carry_parser(sub: Any) -> None:
         "export",
         help="Write the record of removals from the current store into a new owner-only "
         "file. It holds no memory value, but SHA-256 digests of deleted and redacted values, "
-        "and of the value the head of a redacted version's key serves when the version's row "
-        "or the head has no hash, which give away a short or guessable one to enumeration, "
-        "and in clear the keys, user ids, "
+        "of the value the head of a redacted version's key serves when the version's row "
+        "or the head has no hash, and of the evidence, rejection reason and terms that head "
+        "holds when it may serve the version's value, which give away a short or guessable "
+        "one to enumeration, and in clear the keys, user ids, "
         "erasure scopes, blacklist patterns, grant subjects, the actors and requesters of "
         "the removals and the reasons given for redactions and patterns. Stop every server "
         "and worker first. Reads only.",
@@ -551,6 +557,7 @@ async def _entries(
         ANONYMIZED_VALUE,
         SWEEP_REASON_PREFIX,
     )
+    from server.memory.store.redaction import BESIDE_VALUE_DIGEST
     from server.memory.store.sql import SERVED_VALUE
 
     for o in await ch.query_all(_ORGS):
@@ -570,17 +577,20 @@ async def _entries(
             "anonymized_sha": ANONYMIZED_SHA,
             "anonymized_value": json.dumps(ANONYMIZED_VALUE),
         }
-        sql = _REDACTIONS.format(served=SERVED_VALUE, ends=_REDACTION_ENDS)
+        sql = _REDACTIONS.format(
+            served=SERVED_VALUE, beside=BESIDE_VALUE_DIGEST, ends=_REDACTION_ENDS
+        )
         async for r in stream_rows(ch, sql, params):
-            at, head_sha, head_served = (
+            at, head_sha, head_served, head_beside = (
                 r.pop("redacted_at"),
                 r.pop("head_sha"),
                 r.pop("head_served"),
+                r.pop("head_beside"),
             )
             ended, ended_at = r.pop("ended"), r.pop("ended_at")
             yield (
                 {"kind": "redaction", "at": _when(at), "org": org, **r}
-                | _head_keeps(r["sha"], head_sha, head_served)
+                | _head_keeps(r["sha"], head_sha, head_served, head_beside)
                 | {"ended_at": _when(ended_at) if ended else ""}
             )
     async for r in stream_rows(ch, _BLACKLIST, {}):
@@ -621,16 +631,21 @@ def _value_sha(served: str) -> str:
     return sha256_value(served_row_value({"value": served}))
 
 
-def _head_keeps(sha: str, head_sha: str, head_served: str) -> dict[str, Any]:
+def _head_keeps(sha: str, head_sha: str, head_served: str, head_beside: str) -> dict[str, Any]:
     """Whether the store's live head of a redacted version's memory serves the version's
     text: `head_keeps` when both hold a real hash, else `head_value`, the hash of the
     head's served value, which the apply compares with the copy's head ('' for no head):
-    a placeholder hash is the same for every text."""
+    a placeholder hash is the same for every text. With either, `head_beside`, the digest
+    of what that head holds beside its value, which the apply compares with the copy's
+    head's ('' otherwise)."""
     from server.memory.domain.redaction_lineage import is_content_hash
 
     if is_content_hash(sha) and is_content_hash(head_sha):
-        return {"head_keeps": int(sha == head_sha), "head_value": ""}
-    return {"head_keeps": 0, "head_value": _value_sha(head_served) if head_served else ""}
+        keeps = {"head_keeps": int(sha == head_sha), "head_value": ""}
+    else:
+        keeps = {"head_keeps": 0, "head_value": _value_sha(head_served) if head_served else ""}
+    beside = head_beside if keeps["head_keeps"] or keeps["head_value"] else ""
+    return keeps | {"head_beside": beside}
 
 
 async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
@@ -1634,11 +1649,11 @@ async def _sweeps_audited(run: _Apply) -> int:
 
 async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
     """Whether the copy holds each entry's version, its `redacted_at` when it does,
-    whether it is a key's live head in the copy, with the hash of the value it serves and
-    whether it holds what a redaction clears beside the value, and whether an apply's
-    redaction of it ended since the export."""
+    whether it is a key's live head in the copy, with the hash of the value it serves,
+    whether it holds what a redaction clears beside the value and that one's digest, and
+    whether an apply's redaction of it ended since the export."""
     from server.core.ch_params import chunks
-    from server.memory.store.redaction import HOLDS_BESIDE_VALUE
+    from server.memory.store.redaction import BESIDE_VALUE_DIGEST, HOLDS_BESIDE_VALUE
     from server.memory.store.sql import SERVED_VALUE
 
     held: dict[tuple[str, str, int], dict[str, Any]] = {}
@@ -1650,13 +1665,16 @@ async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
             for r in await run.ch.query_all(_COPY_VERSIONS, params=params):
                 at = (org, str(r["mid"]), int(r["version"]))
                 held[at] = {"redacted_at": r["redacted_at"], "head": False}
-            heads = _COPY_HEADS.format(served=SERVED_VALUE, beside=HOLDS_BESIDE_VALUE)
+            heads = _COPY_HEADS.format(
+                served=SERVED_VALUE, holds=HOLDS_BESIDE_VALUE, beside=BESIDE_VALUE_DIGEST
+            )
             for r in await run.ch.query_all(heads, params=params):
                 if (at := (org, str(r["mid"]), int(r["version"]))) in held:
                     held[at] |= {
                         "head": True,
                         "head_value": _value_sha(r["served"]),
-                        "beside": bool(r["beside"]),
+                        "holds": bool(r["holds"]),
+                        "beside": str(r["beside"]),
                     }
             since_export = params | {"exported": to_naive_utc(run.exported)}
             for r in await run.ch.query_all(_REDACTED_BY_APPLY, params=since_export):
@@ -1679,8 +1697,8 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     op's gates, as `loom reconcile` replays a redaction. When the copy serves it as the
     key's head, the write that replaced it lost with the restore, it is scrubbed in place
     with its derived rows, unless the store's head still serves its text, which a
-    redaction leaves: then only what the redaction cleared beside the value
-    (`_scrub_beside`)."""
+    redaction leaves: then only what the redaction cleared beside the value, unless the
+    store's head holds the same (`_scrub_beside`)."""
     import server.memory.store as memory_repo
     from server.memory.app.curation import redact_version_with_copies
 
@@ -1701,7 +1719,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         e["head_value"] and held.get("head_value") == e["head_value"]
     )
     if held["head"] and keeps:
-        if held["beside"]:
+        if held["holds"] and held["beside"] != e["head_beside"]:
             return await _scrub_beside(run, e)
         return "skipped: the copy's head, whose text the store's head still serves"
     if not run.apply:
@@ -1738,9 +1756,10 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
 
 async def _scrub_beside(run: _Apply, e: dict[str, Any]) -> str:
     """The copy's head, a version the store redacted while its own head serves the same
-    value: the value stays, and what the redaction cleared beside it goes, its evidence
-    first, which equal values need not share, with the cached answers and precedents of
-    the key, which `memory.redact` deleted. Its `memory.redact` row is written."""
+    value and holds other evidence, rejection reason or terms beside it, which equal
+    values need not share: the value stays, and what the redaction cleared beside it goes,
+    with the cached answers and precedents of the key, which `memory.redact` deleted. Its
+    `memory.redact` row is written."""
     import server.memory.store as memory_repo
 
     if not run.apply:
