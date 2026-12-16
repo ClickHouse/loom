@@ -194,15 +194,17 @@ def test_the_org_cursor_is_clickhouse_s_hex_of_the_org_s_sha256() -> None:
     assert pg_sources.org_cursor("acme") == hashlib.sha256(b"acme").hexdigest().upper()
 
 
-def test_the_first_boot_copies_the_three_tables_last() -> None:
+def test_the_first_boot_copies_the_source_tables_last() -> None:
     # `loom reconcile` runs the same steps again after a Postgres restore.
     assert (
-        list(boot.MODE_STEPS)[-3:]
+        list(boot.MODE_STEPS)[-5:]
         == list(sources_boot.STEPS)
         == [
             "heads_copied:knowledge_sources",
             "heads_copied:knowledge_source_push",
             "heads_copied:knowledge_mirrors",
+            "heads_copied:knowledge_source_retirements",
+            "heads_copied:knowledge_source_exclusions",
         ]
     )
 
@@ -314,9 +316,9 @@ def test_the_erasure_s_postgres_steps_run_beside_the_clickhouse_ones() -> None:
     assert {"loom.knowledge_sources", "loom.knowledge_mirrors"} <= set(
         steps_pg.PG_NO_MEMORY_CONTENT
     )
-    assert steps_pg.PG_IN_USE_TABLES["loom.knowledge_sources"] == " AND active"
-    assert steps_pg.PG_IN_USE_TABLES["loom.knowledge_source_push"] == ""
-    assert steps_pg.PG_IN_USE_TABLES["loom.knowledge_mirrors"] == " AND NOT deleted"
+    assert steps_pg.PG_IN_USE_TABLES["loom.knowledge_sources"] == "namespace = $2 AND active"
+    assert steps_pg.PG_IN_USE_TABLES["loom.knowledge_source_push"] == "namespace = $2"
+    assert steps_pg.PG_IN_USE_TABLES["loom.knowledge_mirrors"] == "namespace = $2 AND NOT deleted"
     for table in TABLES:
         assert table.removeprefix("loom.") in authority_copy.TABLE_CLASSES
         assert table in {b.table for b in org_scope.PG_ORG_BATCHES}

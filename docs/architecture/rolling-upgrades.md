@@ -6513,18 +6513,21 @@ full stop covers it.
      Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
-     ([how a table moves](storage-layout.md#how-a-table-moves)). N names nine steps:
+     ([how a table moves](storage-layout.md#how-a-table-moves)). N names eleven steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads
      (rule 356), `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule
      365), `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the
-     document catalog's and upload records' copies (rule 366), and
+     document catalog's and upload records' copies (rule 366),
      `heads_copied:knowledge_sources`, `heads_copied:knowledge_source_push` and
-     `heads_copied:knowledge_mirrors`, the document-source registry's copies (rule 367). A
-     step may be added only by a release whose upgrade is a full stop: a process of the
-     build before it would run sagas while the step copies. N is the first release after
-     1.4, whose upgrade is a full stop, so no N-1 process runs beside N's first boot.
+     `heads_copied:knowledge_mirrors`, the document-source registry's copies (rule 367),
+     and `heads_copied:knowledge_source_retirements` and
+     `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
+     lists' copies (rule 368). A step may be added only by a release whose upgrade is a
+     full stop: a process of the build before it would run sagas while the step copies. N
+     is the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
+     beside N's first boot.
      Under the ClickHouse authority N runs no step and reads no record. A rollback is the
      full stop's restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
@@ -7110,6 +7113,28 @@ full stop covers it.
      `tests/unit/test_knowledge_sources_ch_path.py` and
      `tests/integration/test_knowledge_sources_pg.py` check the paths; the mixed-version
      gate does not check this rule.
+
+368. **The source retirement queue and the exclusion lists live in Postgres under the
+     Postgres authority** (`loom.knowledge_source_retirements` and
+     `loom.knowledge_source_exclusions`, Postgres migration
+     `069_knowledge_source_retirements.sql`): N keeps one Postgres row per queued source
+     retirement, keyed by its home and source id, and one per exclusion list, and no
+     longer reads or writes their `loom.code_index_state` keys. A removal writes its entry
+     and the source's inactive row in one transaction, and a finished entry is deleted. A
+     namespace erasure deletes both in `pg_knowledge_sources.retire`. N's first boot runs
+     the steps `heads_copied:knowledge_source_retirements`, which copies each pending
+     entry's newest ClickHouse row, and `heads_copied:knowledge_source_exclusions`, which
+     copies each list's, and leaves the ClickHouse rows in place, read by no request and
+     still reached by `code_index.purge`; `loom reconcile --restored postgres` runs both
+     again when the restore took back their records. N-1 writes these keys in ClickHouse
+     alone, where N does not read them: N is the first release after 1.4, whose upgrade is
+     a full stop, so no N-1 process runs beside N. Under the ClickHouse authority N sends
+     the statements N-1 sends. A rollback is the full stop's restore: N-1 ignores the
+     Postgres tables, so a retirement queued on N is not finished by N-1.
+     `tests/unit/test_knowledge_source_lists_pg.py`,
+     `tests/unit/test_knowledge_source_lists_ch_path.py` and
+     `tests/integration/test_knowledge_source_lists_pg.py` check the paths; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

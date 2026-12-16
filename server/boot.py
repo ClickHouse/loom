@@ -513,6 +513,18 @@ def _knowledge_mirrors(ch: Any, unfinished: Unfinished) -> Step:
     return sources_boot.mirrors_step(ch, unfinished)
 
 
+def _knowledge_source_retirements(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import sources_boot
+
+    return sources_boot.retirements_step(ch, unfinished)
+
+
+def _knowledge_source_exclusions(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import sources_boot
+
+    return sources_boot.exclusions_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order they run:
 # each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
@@ -528,6 +540,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     "heads_copied:knowledge_sources": _knowledge_sources,
     "heads_copied:knowledge_source_push": _knowledge_source_push,
     "heads_copied:knowledge_mirrors": _knowledge_mirrors,
+    "heads_copied:knowledge_source_retirements": _knowledge_source_retirements,
+    "heads_copied:knowledge_source_exclusions": _knowledge_source_exclusions,
 }
 
 

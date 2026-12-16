@@ -64,6 +64,8 @@ TABLE_CLASSES: Mapping[str, str] = {
     "knowledge_sources": "empty by design",
     "knowledge_source_push": "empty by design",
     "knowledge_mirrors": "empty by design",
+    "knowledge_source_retirements": "empty by design",
+    "knowledge_source_exclusions": "empty by design",
     "idempotency": "copied in the window",
     "idempotency_fences": "empty by design",
     "erased_memories": "empty by design",

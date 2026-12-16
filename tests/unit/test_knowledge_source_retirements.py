@@ -35,6 +35,11 @@ from tests.unit.test_source_worker_ops import library as library
 from tests.unit.test_source_worker_ops import world as world
 
 
+def _entry(src: Any) -> queue.Retirement:
+    """The entry a removal of `src` queues, homed in a mirror."""
+    return queue.Retirement(src.org, src.namespace, src.name, src.source_id, src.kind, "mirror")
+
+
 @pytest.mark.parametrize("delete_documents", [False, True])
 def test_mirrored_remove_always_queues_without_counting(
     fake: Any, monkeypatch: pytest.MonkeyPatch, delete_documents: bool
@@ -44,15 +49,15 @@ def test_mirrored_remove_always_queues_without_counting(
     fake.rows[key] = dataclasses.replace(fake.rows[key], access=MIRRORED_ACCESS)
     queued = []
 
-    async def enqueue(src: Any) -> bool:
+    async def enqueue(src: Any) -> queue.Retirement:
         assert fake.rows[key].active  # durable request precedes inactivation
         queued.append(src.source_id)
-        return True
+        return _entry(src)
 
     async def forbidden(*args: Any, **kw: Any) -> int:
         raise AssertionError("a mirrored remove must not count documents")
 
-    monkeypatch.setattr(sources, "_queue_retirement", enqueue, raising=False)
+    monkeypatch.setattr(sources, "_queue_removal", enqueue)
     monkeypatch.setattr(store, "count_documents", forbidden)
 
     async def remove() -> tuple[Any, str]:
@@ -84,12 +89,12 @@ def test_namespace_retirement_queues_mirrors_before_inactivation(
     fake.rows[key] = dataclasses.replace(fake.rows[key], access=MIRRORED_ACCESS)
     queued = []
 
-    async def enqueue(src: Any) -> bool:
+    async def enqueue(src: Any) -> queue.Retirement:
         assert fake.rows[key].active
         queued.append(src.source_id)
-        return True
+        return _entry(src)
 
-    monkeypatch.setattr(sources, "_queue_retirement", enqueue, raising=False)
+    monkeypatch.setattr(sources, "_queue_removal", enqueue)
     assert asyncio.run(sources.deactivate_namespace_sources(ORG, NS)) == ["design-decks"]
     assert queued == [fake.rows[key].source_id]
     assert fake.rows[key].pending_delete
@@ -114,15 +119,15 @@ def _seed_worker_row(fake: Any, legacy_only: bool) -> tuple[Any, Any]:
 
 
 def _record_queue(fake: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """`_queue_retirement` as a recorder that sees the row still active and queues it."""
+    """`_queue_removal` as a recorder that sees the row still active and queues it."""
     queued: list[str] = []
 
-    async def enqueue(src: Any) -> bool:
+    async def enqueue(src: Any) -> queue.Retirement:
         assert fake.rows[(src.org, src.namespace, src.name)].active
         queued.append(src.source_id)
-        return True
+        return _entry(src)
 
-    monkeypatch.setattr(sources, "_queue_retirement", enqueue)
+    monkeypatch.setattr(sources, "_queue_removal", enqueue)
     return queued
 
 
@@ -241,7 +246,8 @@ def test_removing_a_retired_worker_row_answers_the_queue(
     fake.rows[worker_key] = dataclasses.replace(
         fake.rows[worker_key], active=False, pending_delete=True
     )
-    monkeypatch.setattr(sources, "_queue_retirement", AsyncMock(return_value=mirror))
+    entry = _entry(fake.rows[worker_key]) if mirror else None
+    monkeypatch.setattr(sources, "_queue_removal", AsyncMock(return_value=entry))
     out = asyncio.run(
         sources.handle_knowledge_source_remove(
             KnowledgeSourceRemoveInput(
@@ -1043,10 +1049,10 @@ def test_failed_enqueue_keeps_source_active(fake: Any, monkeypatch: pytest.Monke
     fake.rows[key] = dataclasses.replace(fake.rows[key], access=MIRRORED_ACCESS)
     before = fake.rows[key]
 
-    async def failed(src: Any) -> bool:
+    async def failed(src: Any) -> queue.Retirement:
         raise RuntimeError("queue unavailable")
 
-    monkeypatch.setattr(sources, "_queue_retirement", failed)
+    monkeypatch.setattr(sources, "_queue_removal", failed)
     with pytest.raises(RuntimeError, match="queue unavailable"):
         asyncio.run(
             sources.handle_knowledge_source_remove(

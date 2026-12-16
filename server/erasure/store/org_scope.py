@@ -172,6 +172,8 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.knowledge_sources", (("namespace", "text"), ("name", "text"))),
     Batch("loom.knowledge_source_push", (("namespace", "text"), ("source_id", "text"))),
     Batch("loom.knowledge_mirrors", (("namespace", "text"), ("mirror", "text"))),
+    Batch("loom.knowledge_source_retirements", (("home", "text"), ("source_id", "text"))),
+    Batch("loom.knowledge_source_exclusions", (("namespace", "text"), ("name", "text"))),
     Batch(
         "loom.knowledge_datasets",
         (

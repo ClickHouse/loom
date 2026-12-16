@@ -1,6 +1,6 @@
-"""The ClickHouse reads that copy the document-source registry, its push setup and its
-mirrors into Postgres at the first boot under the Postgres authority
-(`server/knowledge/app/sources_boot.py`).
+"""The ClickHouse reads that copy the document-source registry, its push setup, its
+mirrors and its retirement queue into Postgres at the first boot under the Postgres
+authority (`server/knowledge/app/sources_boot.py`).
 
 A page is two reads: the keys of the next rows past the cursor, without FINAL so that the
 LIMIT stops the read, then the newest row of each key in that range, with FINAL. ClickHouse's
@@ -14,6 +14,7 @@ from typing import Any, NamedTuple
 
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.store import pg_source_push, pg_sources
+from server.knowledge.store.source_retirements import PREFIX as RETIREMENTS_PREFIX
 
 Key = tuple[str, str, str]
 
@@ -27,6 +28,7 @@ class Table(NamedTuple):
     name: str
     key: str  # the third column of the sorting key (org, namespace, key)
     select: str
+    prefix: str = ""  # the start of every key copied ('' for every key)
 
 
 SOURCES = Table(
@@ -42,6 +44,13 @@ PUSH = Table(
     ", ".join((*pg_source_push.COLUMNS, "source_class", "updated_at")),
 )
 MIRRORS = Table("loom.knowledge_mirrors", "mirror", "org, namespace, mirror, deleted, version")
+# The queue's rows of the sync-state table.
+RETIREMENTS = Table(
+    "loom.code_index_state",
+    "state_key",
+    "org, namespace, state_key, state_value, detail",
+    RETIREMENTS_PREFIX,
+)
 
 
 async def page(table: Table, after: Key, limit: int, *, ch: _CHClient | None = None) -> CopyPage:
@@ -52,7 +61,11 @@ async def page(table: Table, after: Key, limit: int, *, ch: _CHClient | None = N
         "(org > {a_org:String} OR (org = {a_org:String} AND (namespace > {a_ns:String}"
         f" OR (namespace = {{a_ns:String}} AND {k} > {{a_key:String}}))))"
     )
+    if table.prefix:
+        past += " AND startsWith(state_key, {prefix:String})"
     start = {"a_org": after[0], "a_ns": after[1], "a_key": after[2]}
+    if table.prefix:
+        start["prefix"] = table.prefix
     keys = await ch.query_one(
         f"SELECT count() AS n, max((org, namespace, toString({k}))) AS last FROM ("
         f"SELECT org, namespace, {k} FROM {table.name} WHERE {past} "
@@ -74,4 +87,4 @@ async def page(table: Table, after: Key, limit: int, *, ch: _CHClient | None = N
     return CopyPage(rows, last if int(keys["n"]) == limit else None)
 
 
-__all__ = ["MIRRORS", "PUSH", "SOURCES", "CopyPage", "Key", "Table", "page"]
+__all__ = ["MIRRORS", "PUSH", "RETIREMENTS", "SOURCES", "CopyPage", "Key", "Table", "page"]

@@ -889,7 +889,9 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    the probe stops goes on from its last page at the next boot. It copies the document
    sources' registry, their push setups and the mirrors the same way
    ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 367): one row
-   per source name, push setup and mirror. A router runs `loom router migrate` and
+   per source name, push setup and mirror; and the pending source retirements and the
+   exclusion lists (rule 368), one row per pending retirement and per list, measured at
+   about 12,000 rows a second. A router runs `loom router migrate` and
    starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
    before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the
    new build's fingerprint of its unchanged configuration, which no longer lists its

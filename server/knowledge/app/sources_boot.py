@@ -1,20 +1,25 @@
-"""The one-time steps `heads_copied:knowledge_sources`, `heads_copied:knowledge_source_push`
-and `heads_copied:knowledge_mirrors` of the first boot under the Postgres authority
-(`boot.MODE_STEPS`, `server/core/mode_steps.py`).
+"""The one-time steps of the first boot under the Postgres authority that copy the
+document-source registry (`STEPS`; `boot.MODE_STEPS`, `server/core/mode_steps.py`).
 
-Under the Postgres authority the document-source registry, its push setup and its mirrors
-are Postgres rows (`server/knowledge/store/pg_sources.py`, `pg_source_push.py`,
-`pg_mirrors.py`). Each step walks its ClickHouse table in key order and writes each key's
-newest row to Postgres, retired sources and forgotten mirrors included: a retired name
-still holds its source id, and a forgotten mirror its name, until the namespace's erasure.
-A row holding text Postgres cannot store is left in ClickHouse and counted in the log. A
-copied mirror keeps its ClickHouse version's time as its `written_at`, so a restore's
-replay does not count it as written after an erasure.
+Under the Postgres authority the document-source registry, its push setup, its mirrors,
+its retirement queue and its exclusion lists are Postgres rows
+(`server/knowledge/store/pg_sources.py`, `pg_source_push.py`, `pg_mirrors.py`,
+`pg_source_retirements.py`, `pg_source_exclusions.py`). Each step walks its ClickHouse
+table, or the queue's or the lists' key prefix of `loom.code_index_state`, in key order and
+writes each key's newest row to Postgres, retired sources and forgotten mirrors included: a
+retired name still holds its source id, and a forgotten mirror its name, until the
+namespace's erasure. The queue's step copies only the pending entries. A row holding text
+Postgres cannot store is left in ClickHouse and counted in the log. A copied mirror keeps
+its ClickHouse version's time as its `written_at`, so a restore's replay does not count it
+as written after an erasure. A page holds 1000 keys, and the lists' page up to 16 MiB of
+lists, read as the sync rows' copy reads the same table (`source_state_copies`), since a
+list holds up to 256 KiB.
 
 Each step copies the rows of an unfinished erasure's scope too, an abandoned one's
-included: a resumed saga's `pg_knowledge_sources.retire`, `pg_source_push.delete` and
-`pg_knowledge_mirrors.forget` reach them in Postgres, so a copy that left them out would
-free a name that saga has not retired yet.
+included: a resumed saga's `pg_knowledge_sources.retire` (which also deletes the queue's
+entries and the lists), `pg_source_push.delete` and `pg_knowledge_mirrors.forget` reach
+them in Postgres, so a copy that left them out would free a name that saga has not retired
+yet.
 
 None clears anything. Under the Postgres authority no request reads the copied rows
 again; the erasure steps still retire, delete or forget them there, and a Postgres restore
@@ -32,7 +37,17 @@ from typing import Any
 
 from server.core import mode_steps, pg
 from server.erasure.domain.scopes import Unfinished
-from server.knowledge.store import pg_mirrors, pg_source_push, pg_sources, registry_copies
+from server.knowledge.domain.source_exclusions import STATE_KEY_PREFIX as EXCLUSIONS_PREFIX
+from server.knowledge.store import (
+    pg_mirrors,
+    pg_source_exclusions,
+    pg_source_push,
+    pg_source_retirements,
+    pg_sources,
+    registry_copies,
+    source_retirements,
+)
+from server.knowledge.store import source_state_copies as state_copies
 
 log = logging.getLogger("loom.knowledge.sources_boot")
 
@@ -53,13 +68,7 @@ def _step(
     async def page(after: Any) -> mode_steps.Page:
         org, namespace, key = json.loads(after) if after else ("", "", "")
         read = await registry_copies.page(table, (org, namespace, key), _PAGE, ch=ch)
-        kept = [r for r in read.rows if storable(r)]
-        if len(kept) < len(read.rows):
-            log.warning(
-                "%s copy: %d row(s) Postgres cannot store left in ClickHouse",
-                what,
-                len(read.rows) - len(kept),
-            )
+        kept = _kept(what, read.rows, storable)
 
         async def insert(conn: Any) -> int:
             return await copy(conn, kept)
@@ -69,6 +78,19 @@ def _step(
         return mode_steps.Page(insert, last)
 
     return mode_steps.Step(page)
+
+
+def _kept(
+    what: str, rows: list[dict[str, Any]], storable: Callable[[dict[str, Any]], bool]
+) -> list[dict[str, Any]]:
+    kept = [r for r in rows if storable(r)]
+    if len(kept) < len(rows):
+        log.warning(
+            "%s copy: %d row(s) Postgres cannot store left in ClickHouse",
+            what,
+            len(rows) - len(kept),
+        )
+    return kept
 
 
 def _texts(row: dict[str, Any], columns: Sequence[str]) -> bool:
@@ -127,11 +149,86 @@ def mirrors_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
     )
 
 
+def _entry(row: dict[str, Any]) -> source_retirements.Retirement | None:
+    """The queue entry a ClickHouse row holds, None for one that does not parse."""
+    try:
+        return source_retirements.from_row(row)
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def _retirement_storable(row: dict[str, Any]) -> bool:
+    # A finished entry is no row of the Postgres queue, so nothing of it is left behind.
+    if row["state_value"] != "pending":
+        return True
+    item = _entry(row)
+    return item is not None and pg_source_retirements.storable(item)
+
+
+async def _copy_retirements(conn: Any, rows: list[dict[str, Any]]) -> int:
+    found = [_entry(r) for r in rows if r["state_value"] == "pending"]
+    return await pg_source_retirements.copy(conn, [item for item in found if item is not None])
+
+
+async def _copy_exclusions(conn: Any, rows: list[dict[str, Any]]) -> int:
+    found = [
+        (
+            r["org"],
+            r["namespace"],
+            str(r["state_key"]).removeprefix(EXCLUSIONS_PREFIX),
+            r["state_value"],
+            r["detail"],
+            r["updated_at"],
+        )
+        for r in rows
+    ]
+    return await pg_source_exclusions.copy(conn, found)
+
+
+def retirements_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
+    """`heads_copied:knowledge_source_retirements`: each pending entry of the retirement
+    queue. An entry that does not parse, which the retirement worker could never act on,
+    is left in ClickHouse and counted with the rows Postgres cannot store."""
+    del unfinished  # copied too: see the module's docstring
+    return _step(
+        "source retirement entries",
+        registry_copies.RETIREMENTS,
+        _retirement_storable,
+        _copy_retirements,
+        ch,
+    )
+
+
+def exclusions_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
+    """`heads_copied:knowledge_source_exclusions`: each source name's exclusion list."""
+    del unfinished  # copied too: see the module's docstring
+    columns = ("org", "namespace", "state_key", "state_value", "detail")
+
+    async def page(after: Any) -> mode_steps.Page:
+        org, namespace, key = json.loads(after) if after else ("", "", "")
+        keys = await state_copies.page_keys((org, namespace, key), prefix=EXCLUSIONS_PREFIX, ch=ch)
+        if not keys:
+            return mode_steps.Page(None, None)
+        taken = state_copies.page_of(keys)
+        rows = await state_copies.page_rows(taken[0], taken[-1], prefix=EXCLUSIONS_PREFIX, ch=ch)
+        kept = _kept("source exclusion lists", rows, lambda r: _texts(r, columns))
+
+        async def insert(conn: Any) -> int:
+            return await _copy_exclusions(conn, kept)
+
+        last = taken[-1]
+        return mode_steps.Page(insert, json.dumps([last.org, last.namespace, last.state_key]))
+
+    return mode_steps.Step(page)
+
+
 # The steps above by their names in `boot.MODE_STEPS`, in its order.
 STEPS: dict[str, Callable[[Any, Unfinished], mode_steps.Step]] = {
     "heads_copied:knowledge_sources": sources_step,
     "heads_copied:knowledge_source_push": push_step,
     "heads_copied:knowledge_mirrors": mirrors_step,
+    "heads_copied:knowledge_source_retirements": retirements_step,
+    "heads_copied:knowledge_source_exclusions": exclusions_step,
 }
 
 

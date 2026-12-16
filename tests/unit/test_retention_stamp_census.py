@@ -75,8 +75,20 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/pg_schema_checks.py", "<module>"): (
         "the Postgres schema check definitions"
     ),
+    ("server/knowledge/store/pg_source_exclusions.py", "write"): (
+        "the Postgres source exclusion lists"
+    ),
+    ("server/knowledge/store/pg_source_exclusions.py", "copy"): (
+        "the Postgres source exclusion lists"
+    ),
     ("server/knowledge/store/pg_source_push.py", "put"): "the Postgres source push setups",
     ("server/knowledge/store/pg_source_push.py", "copy"): "the Postgres source push setups",
+    ("server/knowledge/store/pg_source_retirements.py", "<module>"): (
+        "the Postgres source retirement queue"
+    ),
+    ("server/knowledge/store/pg_source_retirements.py", "copy"): (
+        "the Postgres source retirement queue"
+    ),
     ("server/knowledge/store/pg_sources.py", "<module>"): "the Postgres source registry",
     ("server/knowledge/store/pg_sources.py", "copy"): "the Postgres source registry",
     ("server/knowledge/store/pg_suites.py", "_insert_sql"): "the Postgres suite tables",
