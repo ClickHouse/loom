@@ -3335,6 +3335,7 @@ export function Documents() {
               onReviewDraft={setDraft}
               onConfirmed={reopenPreview}
               onReload={reopenPreview}
+              onRetry={rereadPreview}
             />
           )}
           {showText && previewDoc && !previewDoc.found && (
@@ -3406,6 +3407,13 @@ export function Documents() {
                 derivedFrom={previewDoc.derived_from}
                 properties={previewDoc.properties}
                 onOpen={openPassage}
+                restsOn={previewDoc.rests_on}
+                owner={previewDoc.text_owner}
+                onShowDecisionMark={() => {
+                  const m = previewMarks.find((x) => x.cause === "decision");
+                  if (m) jumpToCallout(m, () => setShowText(true));
+                }}
+                onReread={rereadPreview}
               />
             </Suspense>
           )}

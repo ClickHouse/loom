@@ -981,6 +981,15 @@
             ]
           }
         },
+        "hypothesis": {
+          "class": "HypothesisOps",
+          "methods": {
+            "record": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "inbox": {
           "class": "InboxOps",
           "methods": {
@@ -1312,6 +1321,10 @@
               "options"
             ],
             "source_set_retention": [
+              "body",
+              "options"
+            ],
+            "source_set_rules": [
               "body",
               "options"
             ],
@@ -2258,6 +2271,15 @@
             ]
           }
         },
+        "requirement": {
+          "class": "RequirementOps",
+          "methods": {
+            "record": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "run": {
           "class": "RunOps",
           "methods": {
@@ -3130,6 +3152,7 @@
           "caused_by",
           "influenced_by",
           "depends_on",
+          "supersedes",
           "tags",
           "run_id",
           "session_id",
@@ -3506,7 +3529,8 @@
           "derived_from",
           "replaces",
           "change_note",
-          "expected_draft_sha256"
+          "expected_draft_sha256",
+          "decisions"
         ],
         "bulk_add": [
           "entries",
@@ -3681,7 +3705,8 @@
           "derived_from",
           "replaces",
           "change_note",
-          "expected_draft_sha256"
+          "expected_draft_sha256",
+          "decisions"
         ],
         "wait_for_ingest": [
           "ingestion_id",

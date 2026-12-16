@@ -1,19 +1,20 @@
 """JVM compiler-tier deltas per merge.
 
-For a repository entry whose `scip_producer` is "jvm" (explicit, or inferred from a root
-pom.xml) this worker compares the branch head with `scip_commit_jvm` and, when it moved,
-runs the repository's Maven build as one repository job (`run_jvm_delta.sh` in job mode),
-converts the index to a delta bounded to the JVM files the window touched (a first run
-indexes the whole tree) and applies it in process. The build runs the repository's own
-plugins, so a self-registered entry gets the tier only inside the sandbox. Linux only.
+For a repository entry whose `scip_producer` is "jvm" (explicit, or inferred from its root
+Maven or Gradle build files) this worker compares the branch head with `scip_commit_jvm`
+and, when it moved, runs the repository's Maven or Gradle build as one repository job
+(`run_jvm_delta.sh` in job mode), converts the index to a delta bounded to the JVM files
+the window touched (a first run indexes the whole tree) and applies it in process. The
+build runs the repository's own plugins, so a self-registered entry gets the tier only
+inside the sandbox. Linux only.
 
 The tier's checkout is force-checked-out and cleaned before every build, so the worker
 takes only a tree it created or one at an exact path Loom derives for the entry
 (`tier_checkout.own_checkout`), and repacks only such a tree. Everything a pass writes
 outside the checkout lives in the entry's directory under `code_scip_jvm_cache`, marked
-as the tier's (`tier_caches`): the Maven repository and the wrapper's distributions
-stay there across passes until a full run empties the entry or the cache sweep removes
-it with the entry, and `work/` is removed after every pass.
+as the tier's (`tier_caches`): the Maven repository, the Gradle user home and the
+wrappers' distributions stay there across passes until a full run empties the entry or
+the cache sweep removes it with the entry, and `work/` is removed after every pass.
 
 A pass builds only what the entry keeps: the target's paths its prefixes and denylist
 take, listed in `work/kept.txt` for the harness (`JVM_KEPT`), which skips each root that
@@ -99,6 +100,8 @@ NOTES: tuple[tuple[str, str], ...] = (
     (NOTHING_BUILT, "jvm_not_built"),
     (LEFT_OUT, "jvm_partly_built"),
 )
+# not a setting: the line run_jvm_delta.sh prints for each build root it skips
+ROOT_SKIPPED = ">> jvm root skipped: "
 # The state key beside a note: what its skips depend on outside the tree, kept until a
 # pass that succeeds leaves nothing out.
 NOTE_INPUTS = f"{WATERMARK}_note"
@@ -110,6 +113,9 @@ class CodeScipJvmDeltaResult:
     deltas_applied: int = 0
     skipped: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    # each build root a pass skipped, "<namespace>: <dir> (<tool>: <reason>)": not a skip
+    # of the entry, whose note names the roots that own a source
+    roots_skipped: list[str] = field(default_factory=list)
 
 
 class _Tools(NamedTuple):
@@ -129,11 +135,12 @@ class JvmDirs(NamedTuple):
     home: Path  # work/home
     m2: Path  # entry/m2: the Maven local repository
     m2_user: Path  # entry/m2-user: MAVEN_USER_HOME (the Maven wrapper's distributions)
+    gradle: Path  # entry/gradle: GRADLE_USER_HOME (caches, wrapper distributions, JDKs)
 
     def caches(self) -> list[Path]:
         """The cache directories outside work/, each a writable mount of the job's own:
         the entry directory, which holds the marker, never is."""
-        return [self.m2, self.m2_user]
+        return [self.m2, self.m2_user, self.gradle]
 
 
 def runs_here() -> bool:
@@ -152,7 +159,13 @@ async def run_pass() -> CodeScipJvmDeltaResult:
         CodeScipJvmDeltaResult(),
         _run_repo,
         runs_repo_code=True,
+        extras=_extras,
     )
+
+
+def _extras(result: CodeScipJvmDeltaResult) -> dict[str, int]:
+    """What the pass outcome shows beside the common counts."""
+    return {"roots_skipped": len(result.roots_skipped)}
 
 
 def _bin_dirs() -> list[str]:
@@ -331,6 +344,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipJvmDeltaRes
             out = await _run_harness(
                 checkout, scip_commit or "--full", target, dirs, tools, cfg=cfg, kept=kept
             )
+            _roots_skipped(out, cfg, result)
             stats = await _apply(repo, cfg, scip_commit, target, dirs.work / "delta.json")
         finally:
             await asyncio.to_thread(_after_pass, dirs, checkout, cfg)
@@ -403,7 +417,7 @@ def prepare_jvm_dirs(cfg: RepoConfig, *, full: bool) -> JvmDirs:
     if full:
         tier_caches.empty_entry(entry)
     work = tier_caches.fresh_dir(entry / "work")
-    dirs = JvmDirs(entry, work, work / "home", entry / "m2", entry / "m2-user")
+    dirs = JvmDirs(entry, work, work / "home", entry / "m2", entry / "m2-user", entry / "gradle")
     for d in (dirs.home, *dirs.caches()):
         tier_caches.ensure_dir(d)
     return dirs
@@ -452,6 +466,7 @@ def _harness_env(
         "JAVA_HOME": str(tools.java_home),
         "JVM_M2": str(dirs.m2),
         "MAVEN_USER_HOME": str(dirs.m2_user),
+        "JVM_GRADLE_HOME": str(dirs.gradle),
         "JVM_HEAP_MB": str(_heap_mb()),
         "HOME": str(dirs.home),  # the sandbox replaces it with its scratch home
         "LANG": "C.UTF-8",
@@ -489,6 +504,15 @@ async def _run_harness(
     if returncode != 0:
         raise harness_failure(returncode, out, printed)
     return out
+
+
+def _roots_skipped(out: str, cfg: RepoConfig, result: CodeScipJvmDeltaResult) -> None:
+    """Each root the harness skipped, logged and counted on the pass."""
+    for line in out.splitlines():
+        if line.startswith(ROOT_SKIPPED):
+            root = line.removeprefix(ROOT_SKIPPED)
+            logger.info("code_scip_jvm_delta: %s root skipped: %s", cfg.namespace, root)
+            result.roots_skipped.append(f"{cfg.namespace}: {root}")
 
 
 def _note(out: str) -> tuple[str, str] | None:

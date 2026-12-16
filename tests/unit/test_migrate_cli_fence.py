@@ -165,6 +165,70 @@ def test_a_failed_postgres_file_says_so(postgres_step, monkeypatch, capsys) -> N
     assert "the Postgres migrations failed: refused" in capsys.readouterr().err
 
 
+@pytest.fixture
+def copies(monkeypatch: pytest.MonkeyPatch):
+    """`loom migrate`'s last step over a ClickHouse client and the two copies, each
+    recorded in `order`, as is the learnings step's build by `boot.MODE_STEPS`."""
+    from server import boot
+    from server.core import mode_steps
+    from server.knowledge.app import source_states_boot
+    from server.memory.app import learnings_boot
+
+    client = AsyncMock()
+    monkeypatch.setattr(core_ch, "get_client", lambda: client)
+    order: list[str] = []
+
+    async def check(ch) -> None:
+        order.append("checked")
+
+    async def source_states(ch) -> int:
+        order.append("source states")
+        return 2
+
+    def build(ch, unfinished) -> mode_steps.Step:
+        order.append("built by the boot's registry")
+        return mode_steps.Step(AsyncMock())
+
+    async def run_once(name: str, step: mode_steps.Step) -> int:
+        order.append(name)
+        return 0
+
+    monkeypatch.setitem(boot.MODE_STEPS, learnings_boot.STEP, build)
+    monkeypatch.setattr(pg_profile, "check_recorded_deployment", check)
+    monkeypatch.setattr(source_states_boot, "copy_at_boot", source_states)
+    monkeypatch.setattr(mode_steps, "run_once", run_once)
+    return client, order
+
+
+def test_the_last_step_copies_the_source_states_then_the_learnings_queue(copies, capsys) -> None:
+    """Fails when `loom migrate` leaves the learnings queue's copy to a boot, which would run
+    it under the startup probe's budget, or builds the step other than the boot does."""
+    from server.memory.app import learnings_boot
+
+    client, order = copies
+    assert _ch.run_postgres_copies() == 0
+    assert order == [
+        "checked",
+        "source states",
+        "built by the boot's registry",
+        learnings_boot.STEP,
+    ]
+    out = capsys.readouterr().out
+    assert "2 document source sync state(s) copied" in out
+    assert "the learnings queue copied" in out
+    client.disconnect.assert_awaited_once()
+
+
+def test_a_failed_learnings_copy_says_so(copies, monkeypatch, capsys) -> None:
+    from server.core import mode_steps
+
+    client, _ = copies
+    monkeypatch.setattr(mode_steps, "run_once", AsyncMock(side_effect=OSError("refused")))
+    assert _ch.run_postgres_copies() == 1
+    assert "the copy of the learnings queue failed: refused" in capsys.readouterr().err
+    client.disconnect.assert_awaited_once()
+
+
 def test_a_database_before_provider_configuration_takes_no_lock(fence) -> None:
     client, held, _ = fence
     client.query_one.return_value = {"n": 0}
@@ -295,7 +359,7 @@ def test_loom_migrate_applies_postgres_files_after_the_clickhouse_preflight(
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
     monkeypatch.setattr(_ch, "run_postgres_migrations", postgres_files)
     monkeypatch.setattr(_ch, "run_fenced_migrations", fenced)
-    monkeypatch.setattr(_ch, "run_source_states_copy", copy)
+    monkeypatch.setattr(_ch, "run_postgres_copies", copy)
     assert serve._cmd_migrate(_migrate_args(migrations_dir=str(mig_dir))) == 0
     assert order == [
         "preflight",

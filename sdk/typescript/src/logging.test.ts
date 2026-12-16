@@ -1,6 +1,7 @@
 /** One redaction point; the key never reaches the sink at any level. */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Logger } from "./logging.js";
+import * as logging from "./logging.js";
 import { parseLogLevel, redactHeaders, redactHeaderValue, withLevel } from "./logging.js";
 import { Transport } from "./transport.js";
 
@@ -64,7 +65,36 @@ const SHOWN: Array<[string, string, string]> = [
   ["Set-Cookie", "sid=made-up-1; Path=/; HttpOnly", "…"],
   ["X-Loom-On-Behalf-Of", "made-up-subject", "made-up-subject"],
   ["Idempotency-Key", "made-up-idem-0001", "made-up-idem-0001"],
+  ["X-Auth-Token", "made-up-token-0001", "…0001"],
+  ["X-Session-Token", "made-up-first made-up-second", "…cond"],
+  ["ACCESS-TOKEN", "short", "…"],
+  ["X-AccessToken", "made-up-token-0001", "…0001"],
+  ["X-Gateway-Secret", "made-up-secret-0001", "…0001"],
+  ["X-Subscription-Key", "made-up-key-0001", "…0001"],
+  ["apikey", "made-up-key-0001", "…0001"],
+  ["X-Auth-Token ", "made-up-token-0001", "…0001"],
+  ["X-Forwarded-Authorization", "Bearer made-up-token-0001", "Bearer …0001"],
+  ["X-Forwarded-Authorization", "Basic bWFkZTp1cC1wYXNzd29yZA==", "Basic …"],
+  ["X-Upstream-Cookie", "sid=made-up-1; t=made-up-2", "…up-2"],
+  ["X-Idempotency-Key", "made-up-idem-0001", "…0001"],
+  ["IDEMPOTENCY-KEY", "made-up-idem-0001", "made-up-idem-0001"],
+  ["X-Token-Count", "made-up-count", "made-up-count"],
+  ["Keep-Alive", "timeout=5", "timeout=5"],
+  ["X-Team", "made-up-team", "made-up-team"],
 ];
+
+/** Values a caller written in JavaScript can give a header, none of them text. */
+const NOT_TEXT: Array<[string, unknown]> = [
+  ["a number", 12345678901],
+  ["undefined", undefined],
+  ["null", null],
+  ["an array", ["made-up-key-0001"]],
+  ["a boolean", true],
+  ["a byte array", new TextEncoder().encode("made-up-key-0001")],
+];
+
+/** The redactor as a caller written in JavaScript reaches it: any name, any value. */
+const shownFor = redactHeaderValue as (name: unknown, value: unknown) => unknown;
 
 describe("redaction", () => {
   it("shows a credential header by the last four characters of its secret, with the scheme word of an Authorization header, and any other header as it is", () => {
@@ -82,6 +112,21 @@ describe("redaction", () => {
 
   it.each(SHOWN)("shows the header %s with the value %j as %j", (name, value, shown) => {
     expect(redactHeaderValue(name, value)).toBe(shown);
+  });
+
+  it.each(NOT_TEXT)("shows a credential header whose value is %s as … alone", (_, value) => {
+    expect(shownFor("X-Api-Key", value)).toBe("…");
+    expect(shownFor("Authorization", value)).toBe("…");
+  });
+
+  it("shows a header whose name is not text as … alone, and any other header as given whatever its value", () => {
+    expect(shownFor(5, "made-up-key-0001")).toBe("…");
+    expect(shownFor(undefined, "made-up-key-0001")).toBe("…");
+    expect(shownFor("X-Team", 5)).toBe(5);
+    expect(redactHeaders({ "X-Api-Key": 12345678901, "X-Team": 5 } as unknown as Record<string, string>)).toEqual({
+      "X-Api-Key": "…",
+      "X-Team": 5,
+    });
   });
 
   it("parses a level and names the source of a bad one", () => {
@@ -178,6 +223,63 @@ describe("Transport logging", () => {
     }
     for (const [, text] of lines) {
       for (const part of ["made-up-first", "sid=made-up-1", "made-up-token"]) expect(text).not.toContain(part);
+    }
+  });
+
+  it.each(["warn", "off", "debug"] as const)(
+    "sends a credential header whose value is a number as the runtime carries it at %s, and shows it as … at debug",
+    async (level) => {
+      const { logger, lines } = capture();
+      const sent: Headers[] = [];
+      const t = new Transport({
+        baseUrl: "http://x",
+        apiKey: "made-up-token-0001",
+        headers: { "X-Api-Key": 12345678901 } as unknown as Record<string, string>,
+        fetch: async (url: string, init: RequestInit): Promise<Response> => {
+          sent.push(new Request(url, init).headers);
+          return new Response("{}", { status: 200 });
+        },
+        logger,
+        logLevel: level,
+      });
+      await t.post("memory.get", {});
+      expect(sent).toHaveLength(1);
+      expect(sent[0].get("x-api-key")).toBe("12345678901");
+      const debug = lines.filter(([l]) => l === "debug").map(([, text]) => text);
+      expect(debug).toHaveLength(level === "debug" ? 1 : 0);
+      for (const text of debug) expect(text).toContain('"X-Api-Key":"…"');
+      for (const [, text] of lines) expect(text).not.toContain("12345678901");
+    },
+  );
+
+  it("builds the debug line's header copy once per attempt at debug, and never at warn or off", async () => {
+    const copies = vi.spyOn(logging, "redactHeaders");
+    try {
+      for (const [level, built] of [
+        ["warn", 0],
+        ["off", 0],
+        ["debug", 2],
+      ] as const) {
+        copies.mockClear();
+        const script = [503, 200];
+        const t = new Transport({
+          baseUrl: "http://x",
+          apiKey: "made-up-token-0001",
+          fetch: async (): Promise<Response> =>
+            new Response(JSON.stringify({ detail: { code: "OVERLOADED", message: "busy" } }), {
+              status: script.shift() ?? 200,
+            }),
+          sleep: async () => {},
+          logger: capture().logger,
+          logLevel: level,
+          retry: { backoffMs: 1 },
+        });
+        await t.post("memory.get", {});
+        expect(script).toEqual([]);
+        expect(copies).toHaveBeenCalledTimes(built);
+      }
+    } finally {
+      copies.mockRestore();
     }
   });
 

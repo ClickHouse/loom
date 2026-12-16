@@ -436,10 +436,14 @@ _OVER_CAP = re.compile(r" is \d+ bytes; max \d+")
 # What each reason a JVM build root is skipped for needs, for the notes' fixes.
 _JVM_ROOT_NEEDS = (
     "A Maven root needs Java or Scala in its default reactor, outside src/*/resources and "
-    "not only in a profile's modules. A Bazel, Mill or Ant build is not indexed and needs "
-    "no action; other sources in no build root need a pom.xml in a directory above them. "
-    "Gradle and sbt roots are not built by this Loom version; the first pass of a version "
-    "that builds them rebuilds every root."
+    "not only in a profile's modules; Kotlin under Maven is not indexed and needs no "
+    "action. A Gradle root needs its wrapper (gradlew) for Gradle 8.5 or newer and a Java "
+    "or Kotlin source outside src/*/resources, buildSrc and its included builds; an "
+    "Android build and Scala under Gradle are not indexed and need no action. A Bazel, "
+    "Mill or Ant build is not indexed and needs no action; other sources in no build root "
+    "need a pom.xml or a Gradle settings or build file in a directory above them. sbt "
+    "roots are not built by this Loom version; the first pass of a version that builds "
+    "them rebuilds every root."
 )
 
 
@@ -459,13 +463,13 @@ _JVM_FIX_BY_WHY: tuple[tuple[re.Pattern[str], str], ...] = (
         "A process of the JVM build was killed, most often because the host or its "
         "container ran out of memory. The operator lowers LOOM_CODE_SCIP_JVM_HEAP_MB or "
         "gives the host more memory: a pass can run several JVMs with that heap at once. A "
-        "repository that sets its own heap (-Xmx in .mvn/jvm.config) lowers it there. The "
-        "tier retries every pass.",
+        "repository that sets its own heap (-Xmx in .mvn/jvm.config or org.gradle.jvmargs) "
+        "lowers it there. The tier retries every pass.",
     ),
     (
         re.compile(r"\(a JVM ran out of heap\)"),
         "A JVM of the build ran out of heap. A repository that sets its own heap (-Xmx in "
-        ".mvn/jvm.config) raises it there; otherwise the operator raises "
+        ".mvn/jvm.config or org.gradle.jvmargs) raises it there; otherwise the operator raises "
         "LOOM_CODE_SCIP_JVM_HEAP_MB, which the tier holds to three quarters of "
         "LOOM_CODE_SANDBOX_MEMORY_MB. The tier retries every pass.",
     ),
@@ -474,12 +478,13 @@ _JVM_FIX_BY_WHY: tuple[tuple[re.Pattern[str], str], ...] = (
         "A JVM of the build could not reserve its memory within LOOM_CODE_SANDBOX_MEMORY_MB, "
         "the data limit of each process in the repository sandbox. The operator raises that "
         "limit or lowers LOOM_CODE_SCIP_JVM_HEAP_MB; a repository whose own heap (-Xmx in "
-        ".mvn/jvm.config) is above the limit lowers it. The tier retries every pass.",
+        ".mvn/jvm.config or org.gradle.jvmargs) is above the limit lowers it. The tier "
+        "retries every pass.",
     ),
     (
         re.compile(r"\(a JVM the build started was killed\)"),
-        "A JVM the build started, such as the javac Maven forks, ended without a message, "
-        "most often at a limit of the repository sandbox: CPU time "
+        "A JVM the build started, such as the javac Maven forks or Gradle's build JVM, ended "
+        "without a message, most often at a limit of the repository sandbox: CPU time "
         "(LOOM_CODE_SANDBOX_CPU_SECONDS) or memory (LOOM_CODE_SANDBOX_MEMORY_MB, with "
         "LOOM_CODE_SCIP_JVM_HEAP_MB below it). The operator raises the limit for this host; "
         "the tier retries every pass.",
@@ -493,10 +498,14 @@ _JVM_FIX_BY_WHY: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(r"\(the build asks for a JDK the tier does not have\)"),
         "The build asks for a JDK other than the tier's JDK 21: a Maven toolchain "
-        "(toolchains.xml), or a release that javac 21 does not compile for (above 21, or 7 "
-        "and older). The tenant builds for a release from 8 to 21 without a toolchain; the "
-        "operator can point LOOM_CODE_SCIP_JVM_BIN_DIR at a newer JDK, which every JVM "
-        "entry of the host then uses. The tier retries every pass.",
+        "(toolchains.xml), a Gradle toolchain, or a release that javac 21 does not compile "
+        "for (above 21, or 7 and older). The tenant builds for a release from 8 to 21 "
+        "without a toolchain. A Gradle build that applies a toolchain resolver plugin, such "
+        "as org.gradle.toolchains.foojay-resolver-convention, gets the JDK it asks for "
+        "downloaded. The operator can point LOOM_CODE_SCIP_JVM_BIN_DIR at a newer JDK, "
+        "which every JVM entry of the host then uses; the tier still skips only Gradle "
+        "older than 8.5 on that JDK, so a root whose Gradle does not run on it fails its "
+        "build until the tenant raises its Gradle wrapper. The tier retries every pass.",
     ),
     (
         re.compile(r"\(semanticdb-scalac has no release for this Scala version\)"),
@@ -551,7 +560,7 @@ def _jvm_fix(kind: str, text: str) -> str:
             "pass that leaves no source out."
         )
     return (
-        "No build root of this repository built, so its Java and Scala files get no "
+        "No build root of this repository built, so its Java, Kotlin and Scala files get no "
         "compiler rows; the note's text names each skipped root with its reason, and "
         f"the sources in no build root. {_JVM_ROOT_NEEDS} A commit that changes a "
         "root's build files rebuilds that root at the next pass. The note clears at the "

@@ -1693,11 +1693,12 @@ class CodeSettings(BaseModel):
     # GOPRIVATE and GONOSUMDB for the Go delta harness: module paths fetched directly,
     # without the proxy or checksum database (a vanity import host). Empty = none.
     code_scip_go_private: str = ""
-    # JVM compiler-tier deltas: the repository's Maven build as one repository job
-    # (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for
-    # Scala), for an entry whose scip_producer is "jvm" (explicit, or inferred from a
-    # root pom.xml). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and
-    # scip-java (scripts/install-jvm-toolchain.sh; in the image).
+    # JVM compiler-tier deltas: the repository's Maven or Gradle build as one repository
+    # job (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for
+    # Scala), for an entry whose scip_producer is "jvm" (explicit, or inferred from a root
+    # pom.xml, settings.gradle(.kts) or build.gradle(.kts)). Linux only. Needs a JDK 17 or
+    # newer (JDK 21 in the image), Maven and scip-java (scripts/install-jvm-toolchain.sh;
+    # in the image).
     code_scip_jvm_delta_enabled: bool = True
     # Seconds between JVM delta passes.
     code_scip_jvm_delta_interval_seconds: int = 900
@@ -1707,9 +1708,10 @@ class CodeSettings(BaseModel):
     code_scip_jvm_bin_dir: str = ""
     # Seconds the JVM delta harness may run before it is killed; also the pass deadline.
     code_scip_jvm_delta_timeout_seconds: int = 7200
-    # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and scip-java's.
-    # Capped at three quarters of code_sandbox_memory_mb, which bounds each process's
-    # data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets.
+    # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks, scip-java's, and
+    # Gradle's build JVM when the repository's org.gradle.jvmargs sets no -Xmx. Capped at
+    # three quarters of code_sandbox_memory_mb, which bounds each process's data memory.
+    # Maven keeps a -Xmx that the repository's .mvn/jvm.config sets.
     code_scip_jvm_heap_mb: int = Field(default=4096, ge=512)
     # Root of the JVM build caches kept across passes: one directory per entry beneath it
     # (<root>/<org>/<namespace>), never shared between repositories, removed with the
@@ -7689,6 +7691,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # and indexes the docs (about a second, off the event loop): over budget by design.
     "help.get": 20,
     "help.search": 50,
+    # As decision.record, plus the kinds gate's fleet read and the row's read-back; with
+    # `status`, or over a row not yet assessed, one writing recompute: two passes of three
+    # reads around a version write of the status tags and its vector-row mirror (26
+    # statements on ClickHouse, 74 in all with one depends_on). Against a local server,
+    # timed over HTTP after 20 warm-up calls, five runs of 200 calls alternating `status`
+    # measured p50 1,080, 1,116, 1,091, 1,097 and 1,038 ms, p99 2,652, 1,411, 1,830, 2,333
+    # and 1,460 ms, at a statement p99 of 40 to 43 ms. Priced as statements times the
+    # statement p99: 74 at 42 ms, about 3,100 ms.
+    "hypothesis.record": 3100,
     "inbox.list": 800,
     "inbox.policy_list": 800,
     "inbox.policy_set": 800,
@@ -7871,6 +7882,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # thread; a confirm adds up to 10 keyed statements under the sources lease, the
     # candidate records and the counts. Not measured.
     "knowledge.source.set_retention": 5000,
+    # The rules and state reads, one scan of the source's stored items (a page of 2,000
+    # addresses, or 500 with content for a kind with its own builder, and their headers or
+    # maps), the decision counts of at most 5,000 matches and the hash in a thread; a
+    # confirm adds up to 15 keyed statements under the sources lease, then a document
+    # rule's removal and the candidate records. Not measured.
+    "knowledge.source.set_rules": 5000,
     # The caller's rows and states in two reads; then, for each due source until one
     # starts a turn, the retirement read, a lease attempt, the state read under the
     # lease, and a count of the source's copies when that read shows the source is due
@@ -8247,6 +8264,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The run, its person, three or four reads side by side (among them a precedent
     # search, which embeds the question), the blacklist check, then the task's insert.
     "question.ask": 1500,
+    # As decision.record with a second edge insert, the kinds gate's fleet read and the
+    # row's read-back, and none of its similar-decision reads (49 statements on ClickHouse
+    # with one depends_on and one derived_from). Against a local server, timed over HTTP
+    # after 20 warm-up calls, five runs of 200 calls measured p50 695, 694, 702, 694 and
+    # 668 ms, p99 1,042, 1,112, 895, 1,048 and 966 ms.
+    "requirement.record": 1500,
     # One read of the live state of up to 5,000 runs by the namespaces' key prefix, then
     # two pairs reads side by side, four slices at a time: the run rows, and the check
     # summaries folded in SQL (one row a run and check name). With 5,000 active runs

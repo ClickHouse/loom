@@ -2819,6 +2819,19 @@ supporter, so its census counts the user's supporter rows and the org's curator 
 report is gone, not unsupported rules
 ([storage layout](storage-layout.md#the-postgres-tables)).
 
+Under the Postgres authority the one-time step `learnings_copied` copies the rows a
+ClickHouse-only build left in the two ClickHouse tables before any process serves
+(`server/memory/app/learnings_boot.py`), in `loom migrate` or at the first boot. It copies
+a page of namespaces at a time, and each namespace a page of rows at a time under the org's
+definition lock held shared: the supporter rows first, one per user and session, the
+earliest where two filings raced, then each candidate at its latest version, which an older
+copy never overwrites. A copied assistant rule's support counts are set from all its
+supporter rows in Postgres, and one that holds its rule with no supporter is what a user
+erasure leaves of it: not copied while pending, and copied blank once decided. The
+ClickHouse rows stay, so the erasure steps above still delete them, and a redaction of a
+copied candidate blanks them before the Postgres row
+([rolling upgrades](rolling-upgrades.md#the-rules), rule 370).
+
 Private definition candidates retain their original proposal time in every version.
 Claim, model-completion and review writes share an org lease with the namespace queue
 erasure step and historical candidate redaction. A private review holds this lease from

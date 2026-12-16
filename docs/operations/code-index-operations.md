@@ -631,21 +631,23 @@ and applies the delta in-process, on whichever process holds the workers lease. 
 compiler tier does not wait for the parser tier's `git_head`; only an entry's first
 index does.
 
-| Language     | `scip_producer` | Worker flag                                                   | Host needs                                                                                                          |
-| ------------ | --------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| C / C++      | `clang`         | `LOOM_CODE_SCIP_DELTA_ENABLED`, `LOOM_CODE_SCIP_FULL_ENABLED` | clang 22, CMake and ninja (in the image) and scip-clang (in the amd64 image; elsewhere `LOOM_CODE_SCIP_CLANG_PATH`) |
-| TypeScript   | `typescript`    | `LOOM_CODE_SCIP_TS_DELTA_ENABLED`                             | Node and the pinned indexer/package managers (included in the image); dependencies are prepared automatically       |
-| Python       | `python`        | `LOOM_CODE_SCIP_PY_DELTA_ENABLED`                             | scip-python (in the image)                                                                                          |
-| Go           | `go`            | `LOOM_CODE_SCIP_GO_DELTA_ENABLED`                             | Go and scip-go (in the image)                                                                                       |
-| Java / Scala | `jvm`           | `LOOM_CODE_SCIP_JVM_DELTA_ENABLED`                            | Linux, a JDK 17 or later, Maven and scip-java (in the image); [JVM tier](#jvm-tier)                                 |
+| Language              | `scip_producer` | Worker flag                                                   | Host needs                                                                                                          |
+| --------------------- | --------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| C / C++               | `clang`         | `LOOM_CODE_SCIP_DELTA_ENABLED`, `LOOM_CODE_SCIP_FULL_ENABLED` | clang 22, CMake and ninja (in the image) and scip-clang (in the amd64 image; elsewhere `LOOM_CODE_SCIP_CLANG_PATH`) |
+| TypeScript            | `typescript`    | `LOOM_CODE_SCIP_TS_DELTA_ENABLED`                             | Node and the pinned indexer/package managers (included in the image); dependencies are prepared automatically       |
+| Python                | `python`        | `LOOM_CODE_SCIP_PY_DELTA_ENABLED`                             | scip-python (in the image)                                                                                          |
+| Go                    | `go`            | `LOOM_CODE_SCIP_GO_DELTA_ENABLED`                             | Go and scip-go (in the image)                                                                                       |
+| Java / Kotlin / Scala | `jvm`           | `LOOM_CODE_SCIP_JVM_DELTA_ENABLED`                            | Linux, a JDK 17 or later, Maven and scip-java (in the image); [JVM tier](#jvm-tier)                                 |
 
-An upload from the JVM harness run elsewhere moves the Java and Scala tier too, and yields
+An upload from the JVM harness run elsewhere moves the Java, Kotlin and Scala tier too, and yields
 to the worker where the worker runs ([JVM tier](#jvm-tier)).
 
 An entry that names no `scip_producer` gets every tier whose build file its tree carries:
 `go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or `package.json` at the
 root for TypeScript; a root `CMakeLists.txt` for C/C++; `pyproject.toml`, `setup.py` or
-`requirements.txt` at the root for Python; a root `pom.xml` for Java and Scala. `code.index_status` lists them as
+`requirements.txt` at the root for Python; a root `pom.xml`, `settings.gradle`,
+`settings.gradle.kts`, `build.gradle` or `build.gradle.kts` for Java, Kotlin and Scala.
+`code.index_status` lists them as
 `compiler_candidates`. Name the producer where a build file is incidental, such as a C++
 repository whose `pyproject.toml` only serves its test tooling. Add tiers beside a named
 producer with `scip_extra_producers`. A tier the tree's build files identify, that the entry
@@ -985,51 +987,59 @@ memory the workers process has. The full index of such a tree takes about an hou
 
 ### JVM tier
 
-Java and Scala under Maven get their compiler tier from the `code_scip_jvm_delta` worker,
-or from uploads of the JVM harness run elsewhere. The worker is on by default, as every
-compiler tier is, and off under Loom Lite: it runs the repository's Maven build on every
-merge, with the dependencies the entry's earlier passes downloaded (_The tier's
+Java and Scala under Maven, and Java and Kotlin under Gradle, get their compiler tier from
+the `code_scip_jvm_delta` worker, or from uploads of the JVM harness run elsewhere. The
+worker is on by default, as every compiler tier is, and off under Loom Lite: it runs the
+repository's Maven or Gradle build on every merge, with the dependencies the entry's earlier passes downloaded (_The tier's
 directory_ below). An upload run where the worker runs yields to it (_Uploads_ below).
 Stop host runs of an upload harness from a release whose harness does not yield before
 the worker runs their entries: both move `scip_commit_jvm`. Turn the worker off with
 `LOOM_CODE_SCIP_JVM_DELTA_ENABLED=false`.
 
 The worker owns an entry whose `scip_producer` is `jvm`, that names `jvm` in
-`scip_extra_producers`, or that names no producer and has a `pom.xml` at the root. When
+`scip_extra_producers`, or that names no producer and has a `pom.xml` or a Gradle settings
+or build script at the root. When
 the branch head in the entry's mirror is past `scip_commit_jvm`, a pass runs
 `run_jvm_delta.sh` in job mode as one repository job in the tier's checkout, converts the
 index to a delta of the JVM files the window touched and applies it in process. A first
-run indexes the whole tree and retires the compiler rows of every Java and Scala file it
-no longer indexes. A pass builds only a root the entry keeps a source of, by the rule an
+run indexes the whole tree and retires the compiler rows of every Java, Kotlin and Scala
+file it no longer indexes. A pass builds only a root the entry keeps a source of, by the rule an
 upload follows (_Uploads_ below): the worker lists the target commit's paths that the
 entry's `path_prefixes`, `exclude` globs and denylist keep, and passes that list to the
 harness. The watermark is dated when the fast tier reached `git_head` as the pass
 began, so a file the fast tier rewrote while the build ran reads as stale against the
-build's rows. Each Maven root the pass touches builds once, whole (_Maven builds_
-below). A failed build moves no watermark and fails the entry's `jvm` record, with kind
+build's rows. Each Maven or Gradle root the pass touches builds once, whole (_Maven
+builds_ and _Gradle builds_ below). A failed build moves no watermark and fails the entry's `jvm` record, with kind
 `jvm_build`, or `jvm_dependency` when a root could not download a dependency, unless its
 output names a cause that comes first (a full disk) or the pass ran out of time (_When a
-build fails_ below). Gradle, sbt, Bazel, Mill and Ant builds are not built
-(_Build roots_ below).
+build fails_ below). sbt, Bazel, Mill and Ant builds are not built (_Build roots_
+below).
 
 **Build roots.** A pass builds by build root, read from the commit: each directory that
 holds a `pom.xml`, a Gradle settings or build script or a `build.sbt` with no such file in
 a directory above it, except under a directory named `src`. A Maven root builds unless its
-default reactor holds no Java or Scala source (_Maven builds_ below). A Gradle
-or sbt root is skipped with the reason `not built by this Loom version`, on a
+default reactor holds no Java or Scala source (_Maven builds_ below), and a Gradle root
+unless one of the skips under _Gradle builds_ holds. An sbt root is skipped with the
+reason `not built by this Loom version`. A skipped root is named on a
 `>> jvm root skipped: <dir> (<tool>: <reason>)` line of the pass's output (`./` is the
 repository root). Nothing nested inside a root builds on its own: a `pom.xml` below a
 Maven root, outside a directory named `src`, is one of its modules, and every build below
 a skipped Gradle or sbt root, Maven poms included, is skipped with it and its sources
 retired. A source belongs to the deepest root above it, or to none. A commit that changes
-a root's build files (a `mvnw` or file under a `.mvn/` directory below it, or a root file
-of any tool in its own directory) re-reads every source of that root at the next pass. A
+a root's build files re-reads every source of that root at the next pass: for a Maven root
+a `mvnw` or file under a `.mvn/` directory below it; for a Gradle root a `*.gradle` or
+`*.gradle.kts` script or `gradle.properties` below it, its `gradlew`, or a file under its
+`gradle/`, its `buildSrc/` or a directory its settings file names in `includeBuild`; for
+either, a root file of any tool in its own directory. A
 changed or deleted `pom.xml` anywhere, which a module of any root can name as its parent
 by `<relativePath>`, and a `mvnw` or `.mvn/` file outside every root re-read every source
 of every Maven root that builds. Sources under a skipped root or under no root are
-retired: their compiler rows are tombstoned and the fast tier's stay. Only the sources the
-entry keeps count, so a root whose sources the entry's `path_prefixes` or denylist refuse
-is not built and is named in no note line. When no root that builds owns a source, the
+retired: their compiler rows are tombstoned and the fast tier's stay. A changed source
+its root's build does not index (Kotlin under Maven, Scala under Gradle, a source under
+`src/<set>/resources/`, a Gradle build's own logic) is retired too, without a build, so a
+commit that changes only such sources builds no root. Only the sources the entry keeps
+count, so a root whose sources the entry's `path_prefixes` or denylist refuse is not
+built and is named in no note line. When no root that builds owns a source, the
 harness prints
 `>> jvm: no build root builds this tree:` with each skipped root and its reason, and the
 sources under no root: the worker records it as the `jvm_not_built` note (_Notes_
@@ -1037,13 +1047,19 @@ below), and an upload exits 1 with nothing uploaded and the watermark where it w
 root builds and other sources are left out, the harness prints
 `>> jvm: sources left out of the build:` with the same entries, and the worker records it
 as the `jvm_partly_built` note. A note line names up to five skipped roots in byte order,
-then the sources under no root with their count and the first one's path; each directory
-and path keeps its last 60 characters behind `…`, a root not named is counted as
-`and <N> more roots`, and fewer roots are named when the entries would pass 550
-characters, so the record, which keeps the last 600 characters, holds the whole line.
+then the sources under no root with their count and the first one's path, then the
+Kotlin sources of each Maven root that builds, as
+`<N> Kotlin sources under the Maven root <dir>; Kotlin under Maven is not indexed`; each
+directory and path keeps its last 60 characters behind `…`, a root not named is counted
+as `and <N> more roots`, a Maven root with Kotlin not named as
+`and <N> more Maven roots with Kotlin` (or, when none is named,
+`<N> Maven roots with Kotlin, which Maven does not index`), and fewer Kotlin entries,
+then fewer roots, are named when the entries would pass 550 characters, so the record,
+which keeps the last 600 characters, holds the whole line.
 
-**Maven builds.** A window builds each Maven root that owns a changed source, and a first
-run each root that owns a source, on a `>> jvm build: <dir> (maven)` line each. A root
+**Maven builds.** A window builds each Maven root that owns a changed source its build
+indexes, and a first run each root that owns a source, on a
+`>> jvm build: <dir> (maven)` line each. A root
 builds once and whole: its default reactor, the modules its pom reaches through
 `<modules>` (or Maven 4's `<subprojects>`), never through a profile, and never one module
 of it with `-pl`. A root's languages are those of the sources in its default reactor,
@@ -1061,8 +1077,12 @@ scip-java runs `./mvnw` when it is executable, else `mvn`, and adds
 -Dmaven.compiler.executable=<its javac> -Dmaven.compiler.fork=true`. A root with Scala and
 no Java runs `./mvnw` or `mvn` with the arguments after `--`: the SemanticDB compiler
 plugin writes the documents, and scip-java would add none. A root with neither, such as
-Kotlin, Java only in modules a profile adds or Java only as resources, is skipped with the
-reason `no Java or Scala source in its default reactor`, and its sources are retired.
+Java only in modules a profile adds or Java only as resources, is skipped with the reason
+`no Java or Scala source in its default reactor`, and its sources are retired; a root that
+owns a Kotlin source gets the reason
+`no Java or Scala source in its default reactor; Kotlin under Maven is not indexed`.
+Kotlin under Maven is not indexed whatever the root holds: scip-java does not read it
+there, so its sources keep their fast-tier rows and the note names them.
 `<rw>` is a directory of the build's own under the pass's work directory: in upload and
 offline runs, where each build is a sandboxed job of its own, it is the only directory
 the build writes besides the tree and the Maven repository. The worker's builds get a
@@ -1097,6 +1117,69 @@ failed first and those that could not download after them, each in build order, 
 `jvm harness: a build failed — nothing written, the window retries` as the last line of
 the output, with nothing published and the watermark where it was.
 
+**Gradle builds.** A Gradle root builds through the repository's own wrapper, Gradle 8.5
+or newer, the first Gradle that runs on JDK 21; the image carries no Gradle. A window
+builds each Gradle root that owns a changed source its build indexes, and a first run
+each root that owns a source, on a `>> jvm build: <dir> (gradle)` line each. The harness
+sets `gradlew` to u+x when it is a regular file, then runs, in the root's directory:
+
+```bash
+scip-java index --build-tool=Gradle --targetroot <rw>/tr --output <rw>/idx.scip
+```
+
+which runs `./gradlew --no-daemon --init-script <scip-java's script>
+-Dscip.targetroot=<rw>/tr clean scipPrintDependencies scipCompileAll
+--no-configuration-cache`. Kotlin is indexed by scip-java's Kotlin analysis after the
+build, and its names fold with the fast tier's (_Limits_ below). A root is skipped, and its
+sources retired, with the reason:
+
+| Reason                                                                     | When                                                                                                                                                                           |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `no gradlew wrapper; Gradle is not installed for the tier`                 | the root's directory tracks no `gradlew`                                                                                                                                       |
+| `no readable Gradle version in gradle-wrapper.properties`                  | the `distributionUrl` of its `gradle/wrapper/gradle-wrapper.properties` names no `gradle-<version>-bin.zip` or `-all.zip`                                                      |
+| `Gradle <version> is older than 8.5, the first Gradle that runs on JDK 21` | the wrapper names an older Gradle                                                                                                                                              |
+| `an Android build; the image has no Android SDK`                           | a build script or settings file outside a `src` directory, or the `gradle/*.versions.toml` catalog, names `com.android.application`, `.library`, `.test` or `.dynamic-feature` |
+| `no Java or Kotlin source; Scala under Gradle is not indexed`              | it holds no Java or Kotlin source outside `src/<set>/resources/`, `buildSrc/` and the builds its settings file includes, which `scipCompileAll` never compiles                 |
+
+scip-java exits 1 after a Gradle build that wrote class files and no index, so a root
+whose only sources are Scala, or Java and Kotlin that the build reads as data elsewhere,
+beside compiled Scala or Groovy, fails as `jvm_build`; the last skip keeps the Scala-only
+root from failing every pass.
+
+The build's JVMs take their settings from the `gradle.properties` the tier writes into
+`GRADLE_USER_HOME`, the entry's `gradle/` (_The tier's directory_ below), before every
+build. Gradle reads that file before the repository's, so a key it sets wins:
+
+```properties
+org.gradle.daemon=false
+kotlin.compiler.execution.strategy=in-process
+org.gradle.jvmargs=<the repository's value> [-Xmx<heap>m] -Duser.home=<the build's HOME> -Djava.io.tmpdir=<rw>/jtmp
+systemProp.http.proxyHost=127.0.0.1
+systemProp.http.proxyPort=<the relay's port>
+systemProp.https.proxyHost=127.0.0.1
+systemProp.https.proxyPort=<the relay's port>
+```
+
+`<the repository's value>` is the `org.gradle.jvmargs` of the root's own
+`gradle.properties` at the commit, read from git; `-Xmx<heap>m` is added only when that
+value sets no `-Xmx`, so a root keeps its own heap. Without the daemon and with Kotlin
+compiled inside the build JVM, no JVM outlives the job, and every JVM reads the build's
+`HOME`, not the password database's home, which the sandbox hides. The `systemProp`
+lines are written only in the sandbox, which has the relay. `GRADLE_OPTS` gets the relay's
+`-Dhttp.proxyHost`, `-Dhttp.proxyPort`, `-Dhttps.proxyHost` and `-Dhttps.proxyPort`,
+`-Duser.home` and `-Djava.io.tmpdir`, for the client JVM, which downloads the wrapper's
+distribution into the Gradle user home. An inherited `GRADLE_USER_HOME` is never used.
+Outside the sandbox (an upload or offline run where the sandbox is off) the build runs
+as given, and no `gradle.properties` is written.
+
+A Gradle toolchain other than the tier's JDK 21 (`java.toolchain.languageVersion`,
+Kotlin's `jvmToolchain(17)`) builds when the build applies a toolchain resolver plugin,
+such as `org.gradle.toolchains.foojay-resolver-convention`: Gradle downloads that JDK
+through the relay into the Gradle user home, kept with the entry's caches, and compiles
+with it. Without one the build fails with Gradle's
+`Cannot find a Java installation on your machine … matching …`, why
+`the build asks for a JDK the tier does not have`.
+
 | Setting                                     | Default        | What it does                                                                                                 |
 | ------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------ |
 | `LOOM_CODE_SCIP_JVM_DELTA_ENABLED`          | `true`         | runs the worker (`false` under Loom Lite)                                                                    |
@@ -1116,10 +1199,10 @@ JDK or a JDK whose version it cannot read is a skip in `workers.status` that nam
 
 The build runs the repository's own plugins, so a self-registered entry gets the tier only
 where the [repository-job sandbox](#repository-job-sandbox) runs. Inside the sandbox
-Maven reaches public repositories through the job's relay alone; an operator's own proxy
-(`LOOM_CODE_GIT_PROXY_URL`, an `HTTPS_PROXY` of its own) is not wired into Maven. The job
-gets no credentials: no writer token, entry token or `LOOM_*` setting, and no
-`~/.m2/settings.xml` of the server's user, so a build that resolves through a private
+Maven and Gradle reach public repositories through the job's relay alone; an operator's
+own proxy (`LOOM_CODE_GIT_PROXY_URL`, an `HTTPS_PROXY` of its own) is not wired into
+either. The job gets no credentials: no writer token, entry token or `LOOM_*` setting,
+and no `~/.m2/settings.xml` or `~/.gradle` of the server's user, so a build that resolves through a private
 mirror or a repository that needs credentials fails. An operator's entry gets the
 variables `LOOM_CODE_TIER_ENV_PASSTHROUGH` names, as every tier does.
 
@@ -1131,25 +1214,31 @@ the threads of the build's JVMs. The container needs a network with a route to t
 repositories the build resolves from: the job's relay connects from the container, so on
 `--network none` every download fails and so does the build. The CI `sandbox-profile`
 job runs the tier this way with `LOOM_CODE_SANDBOX_REQUIRED=true`: in the production
-image, `scripts/gates/docker_jvm_smoke.py` builds a Maven reactor and a tree of four
-Maven roots through the worker's harness, moves and cleans the checkout to the next
-commit, and builds a one-file window.
+image, `scripts/gates/docker_jvm_smoke.py` builds a Maven reactor, a tree of four Maven
+roots and a Gradle build of Java and Kotlin through the worker's harness, moves and
+cleans the checkout to the next commit, and builds a one-file window. The smoke writes the
+Gradle build's wrapper from the distribution it downloads and checks against its
+published SHA-256.
 
 Each JVM the build starts gets `LOOM_CODE_SCIP_JVM_HEAP_MB` as its heap, capped at three
 quarters of `LOOM_CODE_SANDBOX_MEMORY_MB` (the cap is logged at info), except Maven's own
-JVM in a root whose nearest `.mvn/jvm.config` sets `-Xmx`, which keeps the repository's.
-Up to three JVMs run at once (Maven's, the javac it forks and scip-java's), so a pass
+JVM in a root whose nearest `.mvn/jvm.config` sets `-Xmx`, and Gradle's build JVM in a
+root whose `org.gradle.jvmargs` sets it, which keep the repository's. Up to three JVMs
+run at once (Maven's, the javac it forks and scip-java's; under Gradle its client, its
+build JVM, which compiles Kotlin too, and scip-java's), so a pass
 needs about three heaps plus each JVM's metaspace and code cache: about 14 GiB at the
 default 4 GiB heap. A lower `LOOM_CODE_SCIP_JVM_HEAP_MB` lowers it.
 
 **The tier's directory.** Each entry has a directory of its own under
 `LOOM_CODE_SCIP_JVM_CACHE`, `<root>/<org>/<namespace>`, mode 0700 like `<root>/<org>`,
 holding the marker `.loom-tier-cache` whose first line is `tier=jvm`. It keeps the
-entry's dependency caches across passes: `m2/`, the Maven repository, and `m2-user/`, the
-Maven wrapper's distributions (`MAVEN_USER_HOME`), each mounted writable into the build on
-its own, never the entry directory itself, which holds the marker. A window builds with
-what earlier passes downloaded. Each build runs Maven with `-U`, so a pass looks again for
-a dependency an earlier pass did not find and for a newer snapshot, where Maven would
+entry's dependency caches across passes: `m2/`, the Maven repository, `m2-user/`, the
+Maven wrapper's distributions (`MAVEN_USER_HOME`), and `gradle/`, the Gradle user home
+(Gradle's caches, the wrappers' distributions, the JDKs a toolchain resolver downloads,
+and the `gradle.properties` the tier writes), each mounted writable into the build on its
+own, never the entry directory itself, which holds the marker. A window builds with what
+earlier passes downloaded. Each build runs Maven with `-U`, so a pass looks again for a
+dependency an earlier pass did not find and for a newer snapshot, where Maven would
 otherwise reuse the miss or the snapshot it cached until the repository's update interval
 passes, a day by default; a release it downloaded stays cached. The caches are the
 entry's alone, never another repository's, since a build that can write a cache could
@@ -1200,18 +1289,18 @@ pass, the last line is a download's, and the record's kind is `jvm_dependency`.
 
 `jvm_build` is the tenant's, and its fix follows the why the line carries:
 
-| Why                                                                                    | Who acts and what changes                                                                                                                                                      |
-| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `exit 152: …`, a process used its CPU time                                             | the operator raises `LOOM_CODE_SANDBOX_CPU_SECONDS` (per process), or the tenant makes the build lighter                                                                       |
-| `exit 137: …`, killed, often out of memory                                             | the operator lowers `LOOM_CODE_SCIP_JVM_HEAP_MB` or gives the host more memory; a repository that sets its own heap (`-Xmx` in `.mvn/jvm.config`) lowers it there              |
-| `a JVM ran out of heap`                                                                | a repository that sets its own heap raises it there; otherwise the operator raises `LOOM_CODE_SCIP_JVM_HEAP_MB`, held to three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB`       |
-| `a JVM could not reserve its memory`                                                   | the operator raises `LOOM_CODE_SANDBOX_MEMORY_MB` or lowers `LOOM_CODE_SCIP_JVM_HEAP_MB`; a repository whose own heap is above the limit lowers it                             |
-| `a JVM the build started was killed`                                                   | a JVM such as a javac Maven forks ended without a message, most often at a sandbox limit: the operator raises `LOOM_CODE_SANDBOX_CPU_SECONDS` or `LOOM_CODE_SANDBOX_MEMORY_MB` |
-| `a thread could not start`                                                             | the operator raises `LOOM_CODE_SANDBOX_MAX_PIDS`: every process and thread of the job counts                                                                                   |
-| `the build asks for a JDK the tier does not have`                                      | the tenant builds for a release from 8 to 21 without a Maven toolchain; the operator can point `LOOM_CODE_SCIP_JVM_BIN_DIR` at a newer JDK, used by every JVM entry            |
-| `semanticdb-scalac has no release for this Scala version`                              | the tenant sets the plugin's version in the pom to a scalameta release that publishes it for that Scala version                                                                |
-| `<groupId>:<artifactId> is built in this repository, not by this root's default build` | the tenant makes the root's default build include the module, or publishes the artifact to a registry: a module outside the root, or one only a profile adds                   |
-| none                                                                                   | the tenant fixes the build the line names; builds run on JDK 21 with tests skipped, in a sandbox that reaches only public hosts                                                |
+| Why                                                                                    | Who acts and what changes                                                                                                                                                                                                                                                                                                                 |
+| -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `exit 152: …`, a process used its CPU time                                             | the operator raises `LOOM_CODE_SANDBOX_CPU_SECONDS` (per process), or the tenant makes the build lighter                                                                                                                                                                                                                                  |
+| `exit 137: …`, killed, often out of memory                                             | the operator lowers `LOOM_CODE_SCIP_JVM_HEAP_MB` or gives the host more memory; a repository that sets its own heap (`-Xmx` in `.mvn/jvm.config` or `org.gradle.jvmargs`) lowers it there                                                                                                                                                 |
+| `a JVM ran out of heap`                                                                | a repository that sets its own heap raises it there; otherwise the operator raises `LOOM_CODE_SCIP_JVM_HEAP_MB`, held to three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB`                                                                                                                                                                  |
+| `a JVM could not reserve its memory`                                                   | the operator raises `LOOM_CODE_SANDBOX_MEMORY_MB` or lowers `LOOM_CODE_SCIP_JVM_HEAP_MB`; a repository whose own heap is above the limit lowers it                                                                                                                                                                                        |
+| `a JVM the build started was killed`                                                   | a JVM such as a javac Maven forks or Gradle's build JVM ended without a message, most often at a sandbox limit: the operator raises `LOOM_CODE_SANDBOX_CPU_SECONDS` or `LOOM_CODE_SANDBOX_MEMORY_MB`                                                                                                                                      |
+| `a thread could not start`                                                             | the operator raises `LOOM_CODE_SANDBOX_MAX_PIDS`: every process and thread of the job counts                                                                                                                                                                                                                                              |
+| `the build asks for a JDK the tier does not have`                                      | the tenant builds for a release from 8 to 21 without a Maven toolchain, or applies a Gradle toolchain resolver plugin; the operator can point `LOOM_CODE_SCIP_JVM_BIN_DIR` at a newer JDK, used by every JVM entry, where only Gradle older than 8.5 is still skipped, so a wrapper too old for that JDK fails until the tenant raises it |
+| `semanticdb-scalac has no release for this Scala version`                              | the tenant sets the plugin's version in the pom to a scalameta release that publishes it for that Scala version                                                                                                                                                                                                                           |
+| `<groupId>:<artifactId> is built in this repository, not by this root's default build` | the tenant makes the root's default build include the module, or publishes the artifact to a registry: a module outside the root, or one only a profile adds                                                                                                                                                                              |
+| none                                                                                   | the tenant fixes the build the line names; builds run on JDK 21 with tests skipped, in a sandbox that reaches only public hosts                                                                                                                                                                                                           |
 
 An artifact counts as built in the repository when a tracked `pom.xml` of the commit
 declares its groupId (or its parent's) and artifactId; an artifact of the repository's
@@ -1282,46 +1371,55 @@ the entry during a roll. A pass that finds no toolchain keeps the note and skips
 
 What each place shows for the tier:
 
-| State                                                  | `code.coverage` (per language)                                                      | Health tab, compiler-tier card                                                                                                        | Repository card                                                                                                   | `code.index_status`                                                                                                                                                                                                                                                                              |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Worker switched off                                    | Java and Scala `fast`, unless an upload applied                                     | an entry naming `jvm`: the jvm card, watermark unset; an inferred entry: the not-configured card, whose manifest list names `pom.xml` | nothing                                                                                                           | under Loom Lite, `warnings`: `scip-java is switched off here (LOOM_CODE_SCIP_JVM_DELTA_ENABLED); …`, and, where `code_scip_apply` runs, that no uploaded index has been applied yet; on a server, which cannot tell whether a workers pod runs the tier, the has-not-run warning of the next row |
-| On, before the first pass and during a long first pass | `fast`                                                                              | as above                                                                                                                              | nothing                                                                                                           | `warnings`: `scip-java is available for this tree but has not run (code_scip_jvm_delta, code_scip_apply)`                                                                                                                                                                                        |
-| After a pass that applied                              | Java `compiler`; Scala `compiler` where its SemanticDB payloads applied             | the jvm card (an inferred entry gets it once the watermark is set), its watermark and lag                                             | nothing: an ok record shows nothing                                                                               | no warning for the tier; `tier_health` holds the ok record                                                                                                                                                                                                                                       |
-| A failed build                                         | unchanged: the rows of an earlier pass stay; a first pass that failed leaves `fast` | the watermark where it was; the lag grows                                                                                             | `<branch>: <n> failed passes, <lag> commits behind (JVM build failed): <error line>, first failed <time>. Fix: …` | `tier_health`: state `failing`, kind `jvm_build` or `jvm_dependency`, the end of the output as `error`, its last fixed line as `error_line`, the `fix`; the problems banner past its thresholds                                                                                                  |
-| No build root built                                    | `fast`                                                                              | the watermark at the head                                                                                                             | `<branch>: no build root built: <roots and reasons>, since <time>. Fix: …`                                        | `tier_health`: state `unavailable`, kind `jvm_not_built`                                                                                                                                                                                                                                         |
-| Some sources left out                                  | as after a pass that applied; the sources left out keep their `fast` rows only      | the watermark at the head                                                                                                             | `<branch>: some sources not built: <roots and reasons>, since <time>. Fix: …`                                     | `tier_health`: state `unavailable`, kind `jvm_partly_built`                                                                                                                                                                                                                                      |
-| Rebuilding after a note's inputs changed               | unchanged until the full pass applies                                               | as before the first pass                                                                                                              | the record that stood: the note, or a failure since                                                               | `warnings`: `scip-java is available for this tree but has not run (…)`; `state.scip_commit_jvm` empty with the detail `note inputs changed`, which tells it from a tier that stopped                                                                                                             |
+| State                                                  | `code.coverage` (per language)                                                      | Health tab, compiler-tier card                                                                                                                             | Repository card                                                                                                   | `code.index_status`                                                                                                                                                                                                                                                                              |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Worker switched off                                    | Java, Kotlin and Scala `fast`, unless an upload applied                             | an entry naming `jvm`: the jvm card, watermark unset; an inferred entry: the not-configured card, whose manifest list names `pom.xml` and the Gradle files | nothing                                                                                                           | under Loom Lite, `warnings`: `scip-java is switched off here (LOOM_CODE_SCIP_JVM_DELTA_ENABLED); …`, and, where `code_scip_apply` runs, that no uploaded index has been applied yet; on a server, which cannot tell whether a workers pod runs the tier, the has-not-run warning of the next row |
+| On, before the first pass and during a long first pass | `fast`                                                                              | as above                                                                                                                                                   | nothing                                                                                                           | `warnings`: `scip-java is available for this tree but has not run (code_scip_jvm_delta, code_scip_apply)`                                                                                                                                                                                        |
+| After a pass that applied                              | Java and Kotlin `compiler`; Scala `compiler` where its SemanticDB payloads applied  | the jvm card (an inferred entry gets it once the watermark is set), its watermark and lag                                                                  | nothing: an ok record shows nothing                                                                               | no warning for the tier; `tier_health` holds the ok record                                                                                                                                                                                                                                       |
+| A failed build                                         | unchanged: the rows of an earlier pass stay; a first pass that failed leaves `fast` | the watermark where it was; the lag grows                                                                                                                  | `<branch>: <n> failed passes, <lag> commits behind (JVM build failed): <error line>, first failed <time>. Fix: …` | `tier_health`: state `failing`, kind `jvm_build` or `jvm_dependency`, the end of the output as `error`, its last fixed line as `error_line`, the `fix`; the problems banner past its thresholds                                                                                                  |
+| No build root built                                    | `fast`                                                                              | the watermark at the head                                                                                                                                  | `<branch>: no build root built: <roots and reasons>, since <time>. Fix: …`                                        | `tier_health`: state `unavailable`, kind `jvm_not_built`                                                                                                                                                                                                                                         |
+| Some sources left out                                  | as after a pass that applied; the sources left out keep their `fast` rows only      | the watermark at the head                                                                                                                                  | `<branch>: some sources not built: <roots and reasons>, since <time>. Fix: …`                                     | `tier_health`: state `unavailable`, kind `jvm_partly_built`                                                                                                                                                                                                                                      |
+| Rebuilding after a note's inputs changed               | unchanged until the full pass applies                                               | as before the first pass                                                                                                                                   | the record that stood: the note, or a failure since                                                               | `warnings`: `scip-java is available for this tree but has not run (…)`; `state.scip_commit_jvm` empty with the detail `note inputs changed`, which tells it from a tier that stopped                                                                                                             |
 
 Limits: the build's output is not removed after a pass; there is no weekly full JVM run;
-Kotlin is not indexed, under Maven or any other build; modules a Maven profile adds and
-Java no javac compiles get no compiler rows; a pom directory under a root that the root's
+Kotlin is indexed under Gradle only, and Scala under Maven only; Android builds are not
+built; Kotlin names fold with the fast tier's (`<dotted scope>::Class::member`, a
+companion's members under their class, a top-level function under the file's scope), and a
+companion object gets no row of its own; a symbol two files define (a top-level `private val`
+in each file of a package, one name in two subprojects of a Gradle build without a `group`)
+gets no compiler row or edge; Gradle build logic (`buildSrc/`, the builds a
+settings file includes) gets no compiler rows; modules a Maven profile adds and Java no
+javac compiles get no compiler rows; a pom directory under a root that the root's
 `<modules>` (or `<subprojects>`) does not list, directly or through a listed module, is
-not built, so list it there to index it; a window that changes one source of a root
-builds the root's whole default reactor; a package-phase plugin with no skip property runs
-in every build; registries on private addresses and credentials for self-registered
-entries are not reachable; the image carries one JDK (21), so a Maven toolchain
-(`toolchains.xml`) and a build for Java 7 or older, or for a release above the tier's JDK,
-fail, and a build that runs `jlink` fails since the image's JDK has no `jmods/`; the
-worker checks out no submodule; sources a build generates are not indexed; a JVM build
-below the repository root is not inferred, so name `jvm` on such an entry.
+not built, so list it there to index it; a window that changes one source of a root builds
+the root's whole default reactor; a package-phase plugin with no skip property runs in
+every build; registries on private addresses and credentials for self-registered entries
+are not reachable; the image carries one JDK (21), so a Maven toolchain
+(`toolchains.xml`), a Gradle toolchain without a resolver plugin, and a build for Java 7
+or older, or for a release above the tier's JDK, fail, and a build that runs `jlink` fails
+since the image's JDK has no `jmods/`; the worker checks out no submodule; sources a build
+generates are not indexed; a JVM build below the repository root is not inferred, so name
+`jvm` on such an entry.
 
 **Uploads.** Where the worker does not run, for an entry that names `jvm` as its `scip_producer` or in
 `scip_extra_producers`, run `scripts/scip_harness/run_jvm_delta.sh` with a writer token on
-a host or CI job that has `mvn`, a JDK 17 or later and scip-java ([JVM toolchain](#jvm-toolchain)), under
+a host or CI job that has a JDK 17 or later, scip-java and, for a Maven root, `mvn`
+([JVM toolchain](#jvm-toolchain)); a Gradle root runs its own wrapper. Run it under
 `loom code entry-lock --org ORG --namespace NS --tier jvm -- <command>` so that no other
 pass runs on the entry at the same time and the run is recorded as the tier's health.
 `code_scip_apply` must be on: it applies the upload and moves `scip_commit_jvm`. Each Maven
-root builds as a repository job in a temporary worktree of the indexed commit, with a
-directory of its own as the only other path it writes beside the Maven repository, so the
+or Gradle root builds as a repository job in a temporary worktree of the indexed commit, with a
+directory of its own as the only other paths it writes beside the Maven repository and
+the run's Gradle user home (`JVM_GRADLE_HOME`, else `gradle/` in its work directory), so the
 checkout's working tree (its tracked files, local edits and build output) is neither
 written nor cleaned. The pass does write to the checkout's repository: an upload fetches
 the indexed commit into it, and a pass that builds registers its worktree there (removed
 when the pass ends, left behind if the pass is killed), so a checkout this user cannot
 write fails. Those git commands run no hook, whatever the checkout's `core.hooksPath`
 names: a hook would run outside the sandbox with the pass's credentials. The worktree holds no submodule content, so a build that reads a submodule
-fails. Inside the sandbox Maven reaches public repositories through the job's relay alone
-(Maven Central, unless a pom names another) and never reads the operator's
-`~/.m2/settings.xml`, so a build that resolves through a private mirror or a repository
+fails. Inside the sandbox Maven and Gradle reach public repositories through the job's
+relay alone (Maven Central, unless a pom or build script names another) and never read
+the operator's `~/.m2/settings.xml` or `~/.gradle`, so a build that resolves through a private mirror or a repository
 that needs credentials fails. A failed build uploads nothing. Scala needs the SemanticDB
 compiler plugin declared in the module's pom; the harness README has the setup and the
 module rules. An upload, like the worker, builds only a root the entry keeps a source
@@ -1407,10 +1505,10 @@ as well.
 Two compiler tiers keep a directory per entry, `<root>/<org>/<namespace>`, mode 0700 like
 `<root>/<org>`, marked by the file `.loom-tier-cache` whose first line names the tier:
 
-| Root                                         | Tier  | What an entry's directory keeps across passes              | Per entry             |
-| -------------------------------------------- | ----- | ---------------------------------------------------------- | --------------------- |
-| `LOOM_CODE_SCIP_JVM_CACHE` (`var/jvmcache`)  | `jvm` | the Maven repository and the Maven wrapper's distributions | typically 0.5 to 5 GB |
-| `LOOM_CODE_SCIP_GO_MODCACHE` (`var/gocache`) | `go`  | its `GOMODCACHE` and `GOPATH`                              | its modules' size     |
+| Root                                         | Tier  | What an entry's directory keeps across passes                                                    | Per entry             |
+| -------------------------------------------- | ----- | ------------------------------------------------------------------------------------------------ | --------------------- |
+| `LOOM_CODE_SCIP_JVM_CACHE` (`var/jvmcache`)  | `jvm` | the Maven repository, the Maven wrapper's distributions and the Gradle user home its builds fill | typically 0.5 to 5 GB |
+| `LOOM_CODE_SCIP_GO_MODCACHE` (`var/gocache`) | `go`  | its `GOMODCACHE` and `GOPATH`                                                                    | its modules' size     |
 
 The JVM tier's checkout also keeps the last build's output until the next pass cleans it
 ([JVM tier](#jvm-tier)). A tier writes only into an entry directory it marked, or one it
@@ -1456,8 +1554,8 @@ shard holds, a pass still running there included.
 **Build-based tiers execute repository code.** The C/C++ tier runs the repository's own
 `cmake` configure (a `CMakeLists.txt` is a program), the Go tier runs `go mod download`
 over the repository's module graph, the TypeScript tier installs the packages its
-manifest and lockfile name, and the JVM harness runs the Maven build of each root a pass
-touches and the plugins its poms declare. Treat every compiler-tier run as running code
+manifest and lockfile name, and the JVM harness runs the Maven or Gradle build of each
+root a pass touches and the plugins its poms and build scripts declare. Treat every compiler-tier run as running code
 the repository's authors wrote, on the host that runs it.
 
 Loom runs every repository job (clone, fetch and `ls-remote`, `git submodule update`,
@@ -2477,7 +2575,7 @@ batch that publishes meanwhile holds a later version and keeps its commit
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
 the previous build publishes during a rolling upgrade can take a native pass's version
 when ClickHouse's clock is not past the row the pass read
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 369). The pass that moves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 374). The pass that moves
 the stamp forward leaves it as it is until no write that read the row can still take its
 version, and a later pass moves it. The Python and C++ workers, and `code_scip_apply` for
 an uploaded batch, stamp the watermark two seconds before their last read of the files to
@@ -2556,7 +2654,7 @@ fails the entry once the store has not answered for as long as a lease lives (th
 record as it was. A pass that takes them after a batch moved the watermark gives its run
 up and moves nothing. During a rolling upgrade the
 previous build takes no such lease, so its passes and batches can still overlap with this
-build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 369). A batch
+build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 374). A batch
 applies while the pass builds, before its first apply; a Go pass of more
 than one run (a retry from an older base and the window) holds them through its later
 runs' builds. A batch that publishes while a native pass builds keeps the watermark, so
