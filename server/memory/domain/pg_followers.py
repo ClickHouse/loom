@@ -1,7 +1,8 @@
 """The Postgres statements both deletions of memories share: an erasure's page
 (`server/erasure/store/steps_pg.py`) and the purge of mined decisions
 (`server/memory/store/pg_memory.py::delete_pg_memory_keys`). A follower table added here
-reaches both, and both keep their evidence alike. Pure: statement text only."""
+reaches both, and both keep their evidence alike. A redaction (`pg_memory.redact`) takes
+their markers' lock too. Pure: statement text only."""
 
 from __future__ import annotations
 
@@ -24,11 +25,12 @@ def delete_followers_sql(where_r: str) -> str:
 
 def lock_markers_sql(where_r: str) -> str:
     """The statement locking the unconfirmed markers of the revisions whose journal rows
-    `where_r` (aliased `r.`) selects, after the deliveries' lock and before
-    `delete_followers_sql`. A drop copies a marked revision that has no delivery left under
-    a share lock on its markers (`pg_journal._lock_marked`), so the copy either commits
-    before the delete reads the journal, which then deletes it too, or waits for the delete
-    to commit and finds nothing to copy."""
+    `where_r` (aliased `r.`) selects, after the deliveries' lock and before the journal's
+    delete (`delete_followers_sql`) or a redaction's scrub (`pg_memory.redact`). A drop
+    copies a marked revision that has no delivery left under a share lock on its markers
+    (`pg_journal._lock_marked`), so the copy either commits before the delete or the scrub
+    reads the journal, which then reaches it too, or waits for that commit and copies what
+    it left."""
     return (
         "SELECT 1 FROM loom.memory_unconfirmed u WHERE (u.org, u.namespace, u.seq) IN ("
         f"SELECT r.org, r.namespace, r.seq FROM loom.memory_journal r WHERE {where_r}) "

@@ -206,7 +206,7 @@ that moves it.
 | `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token; deleted when the last target lands                                                                                                                                                                                                |
 | `loom.memory_unconfirmed`               | `(org, namespace, id)`                                     | on a replicated ClickHouse, the rows ClickHouse acknowledged that no confirm has seen on every replica: a table, a witness row's key and version, and the revision (`seq`) of a delivery's marker; keys and versions, no values ([confirmed publication](#confirmed-publication))                                                                                                                                    |
 | `loom.memory_journal`                   | `(org, namespace, seq, committed_at)`                      | each commit's payload (its stored row without its typed columns and its audit row) with its identity in typed columns, append-only, partitioned by the hour of the commit; written by the commit, by `loom reconcile`'s hold and by a partition drop's carry-forward, kept for the journal's horizon, and read by every reader of a revision ([the journal and the vector stage](#the-journal-and-the-vector-stage)) |
-| `loom.memory_journal_floor`             | `(org, namespace)`                                         | the highest seq of the namespace the journal may lack: its generation when migration 054 ran, raised to a partition's highest seq before the partition is dropped                                                                                                                                                                                                                                                    |
+| `loom.memory_journal_floor`             | `(org, namespace)`                                         | the highest seq of the namespace the journal may lack: its generation when migration 055 ran, raised to a partition's highest seq before the partition is dropped                                                                                                                                                                                                                                                    |
 | `loom.memory_vector_stage`              | `(org, namespace, memory_id, version)`                     | UNLOGGED: the vectors and conflict resolver mark of a writer's search document for one version, written by its commit, until a send publishes them                                                                                                                                                                                                                                                                   |
 | `loom.memory_redactions`                | `(org, memory_id, version)`                                | each redaction applied to ClickHouse history, with the redacted version's identity, written beside the revision it scrubs                                                                                                                                                                                                                                                                                            |
 | `loom.content_keys`                     | `(org, namespace, key_id)`                                 | the random 32-byte key a memory's sealed rows in its namespace are encrypted under, hash-partitioned by `org` into 64 ([content keys](#content-keys)); written by no build yet                                                                                                                                                                                                                                       |
@@ -416,8 +416,11 @@ revision's journal row and its search document's vectors beside the revision and
 delivery, which it stamps with the commit's time; `loom reconcile`'s hold of a revision
 copies its journal row at the hold's time and stamps the delivery with it
 (`pg_memory.hold`), and a redaction writes a `memory_redactions` row for each revision it
-scrubs. A journal row stores the row without the fields its typed columns hold
-(`pg_memory.slim_row`), as a head does.
+scrubs. The hold first locks its namespaces' generations shared. A redaction and an erasure
+advance them before they touch the deliveries or the journal, so the copy, read after that
+lock, holds what one under way left, and one that starts later waits, then finds the copy. A
+journal row stores the row without the fields its typed columns hold (`pg_memory.slim_row`),
+as a head does.
 
 Every reader of a revision reads the journal, and none reads `memory_revisions`
 (`tests/unit/test_journal_readers.py`), which only its writers, the payload clearing pass
@@ -437,13 +440,14 @@ history leaves out and a rollback does not serve. The journal is read by memory 
 `memory.history` judges a page over every memory the page lists, and a rollback, which reads
 one version a key, over that version's memory alone: a lost version of a key written over a
 deleted memory, with no earlier revision of its own memory above the floor, is served as one
-a drop took. Migration 054 starts each namespace's floor at its generation, so every
+a drop took. Migration 055 starts each namespace's floor at its generation, so every
 revision committed before the journal counts as one the journal may lack, and copies the
 redaction of every revision into `memory_redactions`. A server's boot then points each
 delivery that has no `committed_at`, one written before the journal, at a journal copy of
 its revision taken at the boot's time (`pg_memory.point_old_deliveries`), after it adds the
 current hour's partition the copy needs, a batch at a time so a large backlog stays within
-the statement timeout.
+the statement timeout. Each batch locks its deliveries before a second statement copies the
+revisions, so a redaction holding one is waited out and the copy holds the scrubbed row.
 
 The journal holds each commit's payload, which only a redaction rewrites, partitioned by
 the hour of `committed_at` (`memory_journal_YYYYMMDDHH`, UTC) with no default partition,
@@ -477,12 +481,12 @@ that long ago, oldest first (`pg_journal.drop_past`):
    current hour and points them at the copies, and copies there the newest row of each
    marked revision that no later hour holds: the journal keeps a marker's revision while the
    marker lasts (`pg_journal._marked`). A redaction and an erasure lock the deliveries and
-   then the markers of the revisions they scrub before they touch the journal
-   (`pg_followers.lock_markers_sql`), so the copy is read after any wait for those locks:
-   what a redaction held is copied scrubbed and what an erasure held is gone, and one that
-   waits behind the carry-forward finds the copy, and a moved delivery by its seq, and
-   scrubs or deletes them. A partition a delivery points at after that, or that alone holds
-   a marked revision, is kept.
+   then the markers of the revisions they reach before they touch the journal
+   (`pg_followers.lock_markers_sql`). One under way when the drop starts holds those locks,
+   so the copy is read after it commits and holds the scrubbed row, or nothing after an
+   erasure. One that starts during the carry-forward waits for the locks, then finds the
+   copy and the moved delivery and scrubs or deletes them. A partition a delivery points at
+   after that, or that alone holds a marked revision, is kept.
 2. It raises each namespace's floor (`loom.memory_journal_floor`) to the partition's
    highest seq, before the rows leave: every seq the journal lacks is at or below its
    namespace's floor.

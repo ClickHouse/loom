@@ -4546,12 +4546,7 @@ async def redact(
         # takes them: a copy of a marked revision with no delivery left commits before the
         # journal's scrub below, which then finds it, or waits for this one to commit and
         # copies the scrubbed row (`pg_journal._lock_marked`).
-        await conn.execute(
-            f"SELECT 1 FROM {unconfirmed.TABLE} u WHERE u.org = $1 AND u.namespace = $2 "
-            f"AND u.seq IN (SELECT seq FROM loom.memory_journal WHERE {_REDACTED_EVER}) "
-            "ORDER BY u.id FOR UPDATE OF u",
-            *redacted_args,
-        )
+        await conn.execute(lock_markers_sql(_REDACTED_EVER), *redacted_args)
         # A payload cleared after its delivery has nothing to scrub here: its columns
         # say it is redacted, and ClickHouse's scrub reaches its text. Each revision it
         # scrubs records the redaction for ClickHouse history reads, with its identity.
@@ -4691,13 +4686,19 @@ _SLIM_REVISION = (
 # revision, written now. A revision whose payload was cleared copies its key's head when
 # the head is that revision; one cleared and since superseded has nothing to send, and its
 # delivery points at no row, so its claim parks it (`PAYLOAD_CLEARED`). Up to $4 of them
-# after ($1, $2, $3) in key order, locked first: a second process booting at once waits,
-# then finds them pointed.
+# after ($1, $2, $3) in key order are locked first, by a statement of their own: a redaction
+# holding one is waited out, so the copy, read by a later statement on a snapshot taken
+# after that wait, holds the scrubbed text; and a second process booting at once waits, then
+# finds them pointed.
+_LOCK_OLD_DELIVERIES = """
+SELECT d.org, d.namespace, d.seq FROM loom.memory_deliveries d
+WHERE d.committed_at IS NULL AND (d.org, d.namespace, d.seq) > ($1, $2, $3)
+ORDER BY d.org, d.namespace, d.seq LIMIT $4 FOR UPDATE OF d
+"""
+# Then those deliveries ($1, $2, $3: their keys), pointed at their copies.
 _POINT_AT_JOURNAL = f"""
 WITH due AS (
-    SELECT d.org, d.namespace, d.seq FROM loom.memory_deliveries d
-    WHERE d.committed_at IS NULL AND (d.org, d.namespace, d.seq) > ($1, $2, $3)
-    ORDER BY d.org, d.namespace, d.seq LIMIT $4 FOR UPDATE OF d
+    SELECT * FROM unnest($1::text[], $2::text[], $3::bigint[]) AS due(org, namespace, seq)
 ), copied AS (
     INSERT INTO loom.memory_journal ({JOURNAL_COLUMNS})
     SELECT r.org, r.namespace, r.seq, now(), r.user_id,
@@ -4714,7 +4715,6 @@ WITH due AS (
 )
 UPDATE loom.memory_deliveries d SET committed_at = now() FROM due
 WHERE (d.org, d.namespace, d.seq) = (due.org, due.namespace, due.seq)
-RETURNING d.org, d.namespace, d.seq
 """
 
 
@@ -4727,11 +4727,20 @@ async def point_old_deliveries(*, batch: int = 1000) -> int:
     pointed = 0
     last: tuple[str, str, int] = ("", "", -1)
     while True:
-        rows = await pg.fetch(_POINT_AT_JOURNAL, *last, batch)
-        if not rows:
+        async with pg.transaction() as conn:
+            due = await conn.fetch(_LOCK_OLD_DELIVERIES, *last, batch)
+            if due:
+                await conn.execute(
+                    _POINT_AT_JOURNAL,
+                    [r["org"] for r in due],
+                    [r["namespace"] for r in due],
+                    [int(r["seq"]) for r in due],
+                )
+        if not due:
             break
-        pointed += len(rows)
-        last = max((r["org"], r["namespace"], int(r["seq"])) for r in rows)
+        pointed += len(due)
+        tail = due[-1]
+        last = (tail["org"], tail["namespace"], int(tail["seq"]))
     if pointed:
         log.info("pg_memory: %d deliveries pointed at the journal", pointed)
     return pointed
@@ -4775,12 +4784,25 @@ async def hold(seqs: Sequence[tuple[str, str, int]], targets: Sequence[int]) -> 
     infinity, `fenced_until` now, so an erasure waits nothing for them) and marked
     `HELD_BY_RECONCILE`, merged into a delivery a revision still owes, its attempts
     counted from none again: one parked out of attempts before the restore is sent in
-    full, not as the last attempt's stub. Each held delivery is stamped with this
-    statement's time and its revision's newest journal row copied at it, so the copy lives
-    in a partition no drop has reached. A revision the journal no longer holds (erased, or
-    older than its horizon) is left out; returns how many were held."""
-    return int(
-        await pg.fetchval(
+    full, not as the last attempt's stub. Each held delivery is stamped with the
+    transaction's time and its revision's newest journal row copied at it, so the copy
+    lives in a partition no drop has reached. A revision the journal no longer holds
+    (erased, or older than its horizon) is left out; returns how many were held."""
+    async with pg.transaction() as conn:
+        # The namespaces' generations first, shared, in a commit's order. A redaction and an
+        # erasure advance them before they touch the deliveries or the journal, so one under
+        # way is waited out here and the copy below, read by its own statement after that
+        # wait, holds what it left. One that starts later waits for this hold, then finds
+        # the copy and the held delivery. The deliveries' locks would not do: a fully
+        # delivered revision has none.
+        await conn.execute(
+            "SELECT 1 FROM loom.scope_generations g "
+            "WHERE (g.org, g.scope) IN (SELECT * FROM unnest($1::text[], $2::text[])) "
+            "ORDER BY g.org, g.scope FOR SHARE OF g",
+            [s[0] for s in seqs],
+            [s[1] for s in seqs],
+        )
+        held = await conn.fetchval(
             "WITH src AS (SELECT DISTINCT ON (j.org, j.namespace, j.seq) t.targets, j.* "
             "FROM unnest($1::text[], $2::text[], $3::bigint[], $4::smallint[]) "
             "AS t(org, namespace, seq, targets) JOIN loom.memory_journal j "
@@ -4805,7 +4827,7 @@ async def hold(seqs: Sequence[tuple[str, str, int]], targets: Sequence[int]) -> 
             list(targets),
             pg_lease.HELD_BY_RECONCILE,
         )
-    )
+    return int(held)
 
 
 async def head_page(after: tuple[str, ...] | None, limit: int) -> list[dict[str, Any]]:

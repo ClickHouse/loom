@@ -6227,26 +6227,48 @@ async def test_a_postgres_restore_of_a_high_key_is_fenced_once_its_commit_may_ha
 async def test_old_deliveries_are_pointed_a_batch_at_a_time_in_key_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each batch is a statement of its own after the last key the one before pointed, so
-    a backlog of any size stays within the statement timeout; an empty batch ends it."""
+    """Each batch is a transaction of its own after the last key the one before locked, so
+    a backlog of any size stays within the statement timeout; an empty batch ends it. A
+    batch locks its deliveries by one statement and points them by a second, whose
+    snapshot is taken after any wait for those locks."""
     batches = [
-        [{"org": "o", "namespace": "n", "seq": 2}, {"org": "o", "namespace": "n", "seq": 1}],
+        [{"org": "o", "namespace": "n", "seq": 1}, {"org": "o", "namespace": "n", "seq": 2}],
         [{"org": "p", "namespace": "m", "seq": 1}],
         [],
     ]
-    seen: list[tuple[Any, ...]] = []
+    seen: list[tuple[str, tuple[Any, ...]]] = []
 
-    async def _fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
-        assert sql == pg_memory._POINT_AT_JOURNAL
-        seen.append(args)
-        return batches.pop(0)
+    class _Conn:
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            assert sql == pg_memory._LOCK_OLD_DELIVERIES
+            seen.append(("lock", args))
+            return batches.pop(0)
 
-    monkeypatch.setattr(pg, "fetch", _fetch)
+        async def execute(self, sql: str, *args: Any) -> str:
+            assert sql == pg_memory._POINT_AT_JOURNAL
+            seen.append(("point", args))
+            return "UPDATE 1"
+
+    @contextlib.asynccontextmanager
+    async def _transaction() -> Any:
+        seen.append(("begin", ()))
+        yield _Conn()
+
+    monkeypatch.setattr(pg, "transaction", _transaction)
     assert await pg_memory.point_old_deliveries(batch=2) == 3
-    assert seen == [("", "", -1, 2), ("o", "n", 2, 2), ("p", "m", 1, 2)]
-    assert "AND (d.org, d.namespace, d.seq) > ($1, $2, $3)" in pg_memory._POINT_AT_JOURNAL
+    assert seen == [
+        ("begin", ()),
+        ("lock", ("", "", -1, 2)),
+        ("point", (["o", "o"], ["n", "n"], [1, 2])),
+        ("begin", ()),
+        ("lock", ("o", "n", 2, 2)),
+        ("point", (["p"], ["m"], [1])),
+        ("begin", ()),
+        ("lock", ("p", "m", 1, 2)),
+    ]
+    assert "AND (d.org, d.namespace, d.seq) > ($1, $2, $3)" in pg_memory._LOCK_OLD_DELIVERIES
     assert "ORDER BY d.org, d.namespace, d.seq LIMIT $4 FOR UPDATE OF d" in (
-        pg_memory._POINT_AT_JOURNAL
+        pg_memory._LOCK_OLD_DELIVERIES
     )
 
 

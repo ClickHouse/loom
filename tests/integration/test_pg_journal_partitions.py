@@ -1,12 +1,13 @@
 """The memory journal's partition worker on a Postgres database of the test's own
-(LOOM_PG_DSN; server/memory/workers/pg_journal_partitions.py): the partitions 48 hours
-ahead with the journal's keys and settings, a partition added beside an open write, one
-refused while the journal's lock is held and added by the next pass, a table left out of
-the journal attached again, the partitions past the horizon dropped beside an open read
-with each namespace's floor raised, a delivery's row carried forward before its partition
-is dropped, a marked revision carried forward, beside a redaction or a purge of it, the
-lost-version rule across a key's memories, a pending detach finished before an older
-partition's, and two passes at once."""
+(LOOM_PG_DSN; server/memory/workers/pg_journal_partitions.py): the partitions 48 hours ahead
+with the journal's keys and settings, a partition added beside an open write, one refused
+while the journal's lock is held and added by the next pass, a table left out of the journal
+attached again, the partitions past the horizon dropped beside an open read with each
+namespace's floor raised, a delivery's row carried forward before its partition is dropped,
+a marked revision carried forward, beside a redaction or a purge of it, a reconcile's hold
+and the boot's pointing of an older build's delivery beside a redaction, the lost-version
+rule across a key's memories, a pending detach finished before an older partition's, and two
+passes at once."""
 
 from __future__ import annotations
 
@@ -313,9 +314,8 @@ async def test_a_redaction_behind_a_carry_forward_fences_the_delivery_it_moved(
     assert [r["value"] for r in rows] == [REDACTED_VALUE] * 2
 
 
-async def _marked_secret(conn: Any, at: datetime) -> uuid.UUID:
-    """A revision at `at` holding a secret, with an unconfirmed marker and no delivery left:
-    its memory's id."""
+async def _secret(conn: Any, at: datetime) -> uuid.UUID:
+    """A revision's journal row at `at` holding a secret: its memory's id."""
     memory_id = uuid.uuid4()
     await conn.execute(
         "INSERT INTO loom.memory_journal (org, namespace, seq, committed_at, user_id, agent, "
@@ -325,6 +325,13 @@ async def _marked_secret(conn: Any, at: datetime) -> uuid.UUID:
         at,
         memory_id,
     )
+    return memory_id
+
+
+async def _marked_secret(conn: Any, at: datetime) -> uuid.UUID:
+    """A revision at `at` holding a secret, with an unconfirmed marker and no delivery left:
+    its memory's id."""
+    memory_id = await _secret(conn, at)
     await conn.execute(
         "INSERT INTO loom.memory_unconfirmed (org, namespace, tbl, witness, version, seq) "
         """VALUES ('o', 'n', 'memory', '["a", "u", "-", "k"]', 1, 4)"""
@@ -403,6 +410,118 @@ async def test_a_marked_revision_is_carried_forward_as_a_redaction_under_way_lef
         "SELECT payload->'row'->>'value' AS value FROM loom.memory_journal WHERE seq = 4"
     )
     assert [r["value"] for r in rows] == [REDACTED_VALUE]
+
+
+@pytest.mark.parametrize("owed", [False, True], ids=["delivered", "owed"])
+async def test_a_hold_beside_a_redaction_under_way_copies_the_row_it_scrubbed(
+    conn: Any, monkeypatch: pytest.MonkeyPatch, owed: bool
+) -> None:
+    """A redaction that has scrubbed a revision, and not yet committed, holds its
+    namespace's generation: `loom reconcile`'s hold waits for it and copies the scrubbed
+    row, and the held delivery points at that copy, whether the revision still owed a
+    delivery or was fully delivered."""
+    import asyncpg
+
+    from server.memory.domain.redaction_lineage import REDACTED_VALUE
+    from server.memory.store import pg_memory
+
+    monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 10_000)
+    assert (await pg_journal_partitions.run_pass())["added"] == 49
+    _, at = await _past(conn, 3)
+    memory_id = await _secret(conn, at)
+    # The namespace's generation row and the revision its commit wrote.
+    await conn.execute(
+        "INSERT INTO loom.scope_generations (org, scope, generation) VALUES ('o', 'n', 4)"
+    )
+    await conn.execute(
+        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
+        "content_sha256, actor, source_class, row, audit) VALUES ('o', 'n', 4, 'u', $1, 1, "
+        "'', 't', 'asserted', '{}', '{}')",
+        memory_id,
+    )
+    if owed:
+        await conn.execute(
+            "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+            "committed_at) VALUES ('o', 'n', 4, 1, now() + interval '1 hour', $1)",
+            at,
+        )
+    # A staged vector of the version, which the redaction deletes after it scrubs the
+    # journal: held here, it keeps the redaction open past its scrub.
+    await conn.execute(
+        "INSERT INTO loom.memory_vector_stage (org, namespace, agent, memory_id, version, "
+        "content_sha256, embedding_model, embedding, key_embedding) "
+        "VALUES ('o', 'n', 'a', $1, 1, '', 'm', '', '')",
+        memory_id,
+    )
+    stage = await asyncpg.connect(settings.pg_dsn)
+    try:
+        held = stage.transaction()
+        await held.start()
+        await stage.execute("SELECT 1 FROM loom.memory_vector_stage FOR UPDATE")
+        redacting = asyncio.create_task(_redact(memory_id))
+        await _waits(conn, redacting, "%memory_vector_stage%")
+        holding = asyncio.create_task(pg_memory.hold([("o", "n", 4)], [pg_memory.MEMORY_ROW]))
+        await _waits(conn, holding, at_least=2)
+        await held.rollback()
+        await redacting
+        assert await holding == 1
+    finally:
+        await stage.close()
+    rows = await conn.fetch(
+        "SELECT payload->'row'->>'value' AS value FROM loom.memory_journal WHERE seq = 4"
+    )
+    assert [r["value"] for r in rows] == [REDACTED_VALUE] * 2
+    pointed = await conn.fetchval(
+        "SELECT j.payload->'row'->>'value' FROM loom.memory_journal j "
+        "JOIN loom.memory_deliveries d ON (d.org, d.namespace, d.seq, d.committed_at) "
+        "= (j.org, j.namespace, j.seq, j.committed_at)"
+    )
+    assert pointed == REDACTED_VALUE
+
+
+async def test_the_boots_pointing_behind_a_redaction_copies_the_revision_it_scrubbed(
+    conn: Any,
+) -> None:
+    """A redaction holds the lock of a delivery an older build wrote (no `committed_at`)
+    while it scrubs the delivery's revision. The boot's pointing waits for that lock, then
+    copies the revision as the redaction left it: the delivery points at a scrubbed copy."""
+    import asyncpg
+
+    from server.memory.store import pg_memory
+
+    assert (await pg_journal_partitions.run_pass())["added"] == 49
+    await conn.execute(
+        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
+        "content_sha256, actor, source_class, row, audit) VALUES ('o', 'n', 4, 'u', "
+        """gen_random_uuid(), 1, '', 't', 'asserted', '{"value": "the secret"}', '{}')"""
+    )
+    await conn.execute(
+        "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until) "
+        "VALUES ('o', 'n', 4, 1, now() + interval '1 hour')"
+    )
+    redaction = await asyncpg.connect(settings.pg_dsn)
+    try:
+        scrub = redaction.transaction()
+        await scrub.start()
+        await redaction.execute(
+            "SELECT 1 FROM loom.memory_deliveries WHERE (org, namespace, seq) = ('o', 'n', 4) "
+            "FOR UPDATE"
+        )
+        await redaction.execute(
+            """UPDATE loom.memory_revisions SET row = '{"value": "[redacted]"}' WHERE seq = 4"""
+        )
+        pointing = asyncio.create_task(pg_memory.point_old_deliveries())
+        await _waits(conn, pointing)
+        await scrub.commit()
+        assert await pointing == 1
+    finally:
+        await redaction.close()
+    copies = await conn.fetch(
+        "SELECT j.payload->'row'->>'value' AS value FROM loom.memory_journal j "
+        "JOIN loom.memory_deliveries d ON (d.org, d.namespace, d.seq, d.committed_at) "
+        "= (j.org, j.namespace, j.seq, j.committed_at)"
+    )
+    assert [c["value"] for c in copies] == ["[redacted]"]
 
 
 async def test_a_redaction_behind_a_marked_revisions_carry_forward_scrubs_the_copy(

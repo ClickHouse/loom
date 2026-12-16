@@ -209,8 +209,8 @@ def _lock_marked(name: str) -> str:
     """The carry-forward's second statement: the unconfirmed markers naming a revision in
     partition `name`, shared. A marked revision may have no delivery left to lock, so a
     redaction or an erasure locks these markers before it scrubs the journal
-    (`pg_memory.redact`, `pg_followers.lock_markers_sql`): the copy waits for one under way,
-    and one that starts later waits for the copy and scrubs it too."""
+    (`pg_followers.lock_markers_sql`): the copy waits for one under way, and one that
+    starts later waits for the copy and scrubs it too."""
     return (
         f"SELECT 1 FROM {unconfirmed.TABLE} u WHERE EXISTS (SELECT 1 FROM loom.{name} j "
         "WHERE (j.org, j.namespace, j.seq) = (u.org, u.namespace, u.seq)) "
