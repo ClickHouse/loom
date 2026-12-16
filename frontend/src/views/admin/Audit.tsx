@@ -59,6 +59,7 @@ import {
   letsBackInOnly,
   mergeRows,
   retentionLabel,
+  rulesLabel,
   subjectRecord,
   type AuditItem,
   type SourceKinds,
@@ -212,6 +213,9 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
     }
     case "knowledge.source.set_retention":
       return `${retentionLabel(subject)} for ${s("name")}`;
+    case "knowledge.source.set_rules":
+      // Ids and kinds only: the row never holds a rule's value or note.
+      return `${rulesLabel(subject)} for ${s("name")}`;
     case "knowledge.source.exclude": {
       // Counts only: the row holds the addresses' hashes, never an address or a title.
       const docs = (k: string) => {

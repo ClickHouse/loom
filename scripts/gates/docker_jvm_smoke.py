@@ -2,18 +2,21 @@
 operations page documents (the shipped seccomp and AppArmor profiles, a network): the
 worker's own steps on each fixture, with no ClickHouse. A full pass through the
 worker's harness call, the worker's checkout-and-clean to the next commit, then a
-one-file window, each read back from its delta and checked for the roots it built. It
-prints one `jvm-smoke` line per pass and the checkout's time apart, and on the first
-failed check prints `FAIL <fixture> <full|window>: <message>` and exits 1.
+one-file window, each read back from its delta and checked for the roots it built. The
+full pass must leave the entry's dependency caches filled, and the window, which reuses
+them, must take less time than the full pass. It prints one `jvm-smoke` line per pass
+and the checkout's time apart, and on the first failed check prints
+`FAIL <fixture> <full|window>: <message>` and exits 1.
 
     python scripts/gates/docker_jvm_smoke.py --fixtures DIR [--only NAME]
 
 The line's fields: `wall_s` around the harness call alone; `cpu_s` the container's CPU
 time over the pass and `cgroup_peak_mb` its memory peak so far, both from cgroup v2 (-1
-without it); `cache_mb` what the entry directory holds after the pass; `documents` the
-delta's files; `roots` the directories the harness names as built. CPU and memory are
-read from the container's cgroup because `getrusage(RUSAGE_CHILDREN)` does not count a
-sandboxed job's processes, which the smoke's process never reaps.
+without it); `cache_mb` what the entry directory holds after the pass, its kept
+dependency caches; `documents` the delta's files; `roots` the directories the harness
+names as built. CPU and memory are read from the container's cgroup because
+`getrusage(RUSAGE_CHILDREN)` does not count a sandboxed job's processes, which the
+smoke's process never reaps.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 from server.code.app.index import tier_checkout
 from server.code.app.index.delta_file import DeltaFile, open_delta
@@ -152,13 +156,15 @@ async def _smoke(run: _Run, fx: Fixture, source: Path) -> None:
     tools, missing = await asyncio.to_thread(w._tools)
     if tools is None:
         raise Failed(f"no JVM toolchain: {missing}")
-    files, retired = await _pass(run, cfg, src, "--full", head1, tools, fx.roots[0])
+    full = await _pass(run, cfg, src, "--full", head1, tools, fx.roots[0])
     for path, name in fx.full.items():
-        if name not in files.get(path, set()):
+        if name not in full.files.get(path, set()):
             raise Failed(f"{name} not in the delta at {path}")
     for path in fx.retired:
-        if path not in retired:
+        if path not in full.retired:
             raise Failed(f"{path} not in the delta's deleted_files")
+    if full.cache_mb <= 0:
+        raise Failed("the full pass left no dependency cache in the entry (cache_mb=0)")
 
     run.stage = "window"
     head2 = await asyncio.to_thread(_edit, upstream, fx.edit)
@@ -169,20 +175,32 @@ async def _smoke(run: _Run, fx: Fixture, source: Path) -> None:
     if left := await asyncio.to_thread(_git, src, "status", "--porcelain", "--ignored"):
         raise Failed(f"the checkout is not clean after move_checkout:\n{left}")
     print(f"jvm-smoke {run.fixture} checkout checkout_s={checkout_s:.1f}", flush=True)
-    files, _ = await _pass(run, cfg, src, head1, head2, tools, fx.roots[1])
-    if set(files) != {fx.edit}:
-        raise Failed(f"the window's delta holds {sorted(files)}, not {fx.edit} alone")
-    if fx.extra not in files[fx.edit]:
+    window = await _pass(run, cfg, src, head1, head2, tools, fx.roots[1])
+    if set(window.files) != {fx.edit}:
+        raise Failed(f"the window's delta holds {sorted(window.files)}, not {fx.edit} alone")
+    if fx.extra not in window.files[fx.edit]:
         raise Failed(f"{fx.extra} not in the window's delta")
+    if window.wall_s >= full.wall_s:
+        raise Failed(
+            f"the window took {window.wall_s:.1f} s, not less than the full pass's "
+            f"{full.wall_s:.1f} s: it did not build from the kept cache"
+        )
+
+
+class _Passed(NamedTuple):
+    files: dict[str, set[str]]  # each document's qualified names
+    retired: set[str]  # the delta's deleted paths
+    wall_s: float  # around the harness call
+    cache_mb: int  # what the entry holds after the pass
 
 
 async def _pass(
     run: _Run, cfg: RepoConfig, src: Path, base: str, head: str, tools: w._Tools, roots: str
-) -> tuple[dict[str, set[str]], set[str]]:
+) -> _Passed:
     """One pass as the worker runs it, without a kept list: the entry's directories,
     the harness, the delta read back, then the worker's cleanup. Prints the pass's
-    line, fails when the harness built other roots than `roots`, and returns each
-    document's qualified names and the deleted paths."""
+    line, fails when the harness built other roots than `roots`, and returns what the
+    delta holds, the harness's time and the entry's size."""
     dirs = await asyncio.to_thread(w.prepare_jvm_dirs, cfg, full=base == "--full")
     try:
         cpu_before, start = _cgroup_cpu_s(), time.monotonic()
@@ -196,11 +214,12 @@ async def _pass(
         await asyncio.to_thread(w._after_pass, dirs, src, cfg)
     cpu = "-1" if cpu_before is None or cpu_after is None else f"{cpu_after - cpu_before:.1f}"
     built = ",".join(_BUILT.findall(out))
+    cache_mb = await asyncio.to_thread(_size_mb, dirs.entry)
     fields = {
         "wall_s": f"{wall_s:.1f}",
         "cpu_s": cpu,
         "cgroup_peak_mb": _cgroup_peak_mb(),
-        "cache_mb": await asyncio.to_thread(_size_mb, dirs.entry),
+        "cache_mb": cache_mb,
         "documents": len(delta.paths),
         "roots": built,
     }
@@ -208,7 +227,7 @@ async def _pass(
     print(f"jvm-smoke {run.fixture} {run.stage} {line}", flush=True)
     if built != roots:
         raise Failed(f"the pass built {built or 'no root'}, not {roots}")
-    return files, retired
+    return _Passed(files, retired, wall_s, cache_mb)
 
 
 def _repository(source: Path, base: Path) -> tuple[Path, Path, str]:

@@ -56,6 +56,7 @@ from server.memory.domain.lineage import (
     pick_cited,
 )
 from server.memory.domain.quote_turns import (
+    flag_quote,
     precision_of,
     quote_link,
     quote_offset_text,
@@ -97,8 +98,8 @@ TRUST_WIRE: Final = (
     frozenset({"origin", "check_flags", "quote", "source_gone", "confirmation", "reviews"})
     | ACTION_WIRE
 )
-# The fields read from a decision's review records.
-REVIEW_WIRE: Final = frozenset({"confirmation", "reviews"}) | ACTION_WIRE
+# The fields read from a decision's review records: a check flag's `reviewed` is.
+REVIEW_WIRE: Final = frozenset({"confirmation", "reviews", "check_flags"}) | ACTION_WIRE
 # The trust fields a decision's use guidance is decided with (`facts_of`).
 GUIDANCE_WIRE: Final = frozenset({"origin", "confirmation", "check_flags", "source_gone"})
 # not a setting: the bound of a single-row read's guidance reads (memory.get, get_by_id)
@@ -235,13 +236,31 @@ def review_choice(
     )
 
 
-def check_flags_out(edge: LineageEdge, confirmation: Confirmation) -> list[CheckFlagOut]:
-    """The served check flags of a meeting decision's edge, checked once a person confirmed
-    or edited it at its current content; [] for any other origin."""
+def check_flags_out(
+    edge: LineageEdge, confirmation: Confirmation, *, files: int
+) -> list[CheckFlagOut]:
+    """The served check flags of a meeting decision's edge, in their stored order: each
+    with the recording file of the quote its time comes from (`flag_quote`) and where to
+    listen in it, read against the item's `files` recording files (0 when not known), and
+    checked once a person confirmed or edited the decision at its current content; [] for
+    any other origin."""
     if edge.origin != "meeting":
         return []
     checked = confirmation.state in ("confirmed", "corrected")
-    return [CheckFlagOut(**asdict(f), reviewed=checked) for f in edge.check_flags]
+    out = []
+    for f in edge.check_flags:
+        q = flag_quote(f, edge.quotes)
+        file = q.recording_file if q is not None else 0
+        precision = precision_of("meeting", q) if q is not None else "section"
+        out.append(
+            CheckFlagOut(
+                **asdict(f),
+                reviewed=checked,
+                recording_file=file,
+                offset_text=quote_offset_text(f.offset_ms, precision, file=file, files=files),
+            )
+        )
+    return out
 
 
 def cited_facts(
@@ -588,6 +607,12 @@ async def trust_fields(
         await _apply_reviews(
             org, out, decisions, reviews, with_reviews=with_reviews, row_docs=row_docs
         )
+    if "check_flags" in wanted:
+        for mid, edge in own.items():
+            if edge is not None and mid in out:
+                t = out[mid]
+                files = t.quote.recording_files if t.quote is not None else 0
+                t.check_flags = check_flags_out(edge, t.confirmation, files=files)
     return out
 
 

@@ -715,9 +715,27 @@ def test_off_a_terminal_the_preview_prints_no_list_line(
         ({"past_retention": 1}, 1, "This document is past its source's retention."),
         ({"past_retention": 1}, 3, "1 of these documents is past its source's retention."),
         ({"past_retention": 214}, 300, "214 of these documents are past their source's retention."),
+        (
+            {"past_retention": 3, "rule_matched": 1},
+            31,
+            "3 of these documents are past their source's retention and 1 matches an "
+            "exclusion rule. The hold keeps them",
+        ),
+        (
+            {"past_retention": 0, "rule_matched": 2},
+            31,
+            "2 of these documents match an exclusion rule. The hold keeps them",
+        ),
+        (
+            {"rule_matched": 1},
+            4,
+            "1 of these documents matches an exclusion rule. The hold keeps it",
+        ),
+        ({"rule_matched": 1}, 1, "This document matches an exclusion rule. The hold keeps it"),
+        ({"past_retention": 0, "rule_matched": 0}, 3, None),
     ],
 )
-def test_a_hold_warns_of_what_it_keeps_past_its_sources_retention(
+def test_a_hold_warns_of_what_it_keeps_past_retention_or_matched_by_a_rule(
     conflicts: dict[str, int] | None, documents: int, said: str | None
 ) -> None:
     lines = cli_holds.conflicts_lines({"conflicts": conflicts, "documents": documents})

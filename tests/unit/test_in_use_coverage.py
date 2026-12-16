@@ -42,6 +42,12 @@ EXEMPT: dict[str, str] = {
     "loom.knowledge_source_controls": _SOURCE_CONTROLS,
     "loom.knowledge_source_changes": _SOURCE_CONTROLS,
     "loom.knowledge_source_kept_items": _SOURCE_CONTROLS,
+    "loom.knowledge_source_rules": (
+        "a source's exclusion rules: an admin's typed values and notes, which may name a "
+        "participant or a document's title; a rule applies only to the source id it was "
+        "written for, which a later owner's source does not carry, and the namespace "
+        "erasure deletes them"
+    ),
     "loom.legal_holds": (
         "a matter and its targets, no document text; a namespace with an active hold is "
         "never removed, and the namespace erasure scrubs a released hold to its number"
@@ -186,6 +192,7 @@ PG_EXEMPT: dict[str, str] = {
         "and the state of its postings; no content, and both are built only from the "
         "name's own chunks"
     ),
+    "loom.threads_backfill": "the thread copy's one row: the last thread its walk copied",
     "loom.erasure_ledger": "the erasures requested of an org; holds no content",
     "loom.authority_mover_scopes": "a pre-copy's progress per scope; holds no content",
     "loom.job_memories": "which memories a job names; its job's own namespace is read",

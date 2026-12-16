@@ -65,6 +65,8 @@ FLAG = CheckFlagOut(
     char_end=69,
     offset_ms=754_000,
     said_at=SAID,
+    recording_file=1,
+    offset_text="12:34 into the recording",
 )
 
 
@@ -230,6 +232,39 @@ def test_the_confirm_command_show_prints_names_the_session_of_its_run(
     assert session_of(command) == ("acme", at, "work")
     assert (again.action, again.memory_id, again.namespace) == ("confirm", MID, "eng")
     assert (again.from_file, again.dry_run) == (str(saved), False)
+
+
+def test_show_prints_the_check_lines_agent_text_prints(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show` words a flag otherwise than context.pack does, prints a name and
+    its near-term flag as two lines, or prints a flag a person already checked."""
+    from server.memory.domain.check_flags import check_lines as server_lines
+
+    later = FLAG.model_copy(
+        update={
+            "offset_ms": 5_000,
+            "recording_file": 2,
+            "offset_text": "0:05 into recording 2 of 2",
+        }
+    )
+    russia = later.model_copy(update={"category": "name", "text": "Russia"})
+    flags = [
+        later,
+        russia,
+        russia.model_copy(update={"category": "term_near", "suggestion": "Rusk"}),
+        FLAG.model_copy(update={"category": "term", "text": "HPA", "reviewed": True}),
+        FLAG.model_copy(update={"category": "term", "text": "edge", "offset_text": ""}),
+    ]
+    server.answer = _decision(check_flags=flags)
+    assert _run() == 0
+    printed = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("Check ")]
+    assert printed == [
+        "Check the number 18 at 0:05 into recording 2 of 2",
+        "Check the name Russia at 0:05 into recording 2 of 2, it may be Rusk",
+        "Check the term edge",
+    ]
+    assert printed == server_lines(flags)
 
 
 def test_the_quote_offset_is_the_served_text(
@@ -702,9 +737,12 @@ def test_list_prints_a_two_line_block_per_row_and_the_next_page(
         quote=QueueQuote(text="ship it", speaker=""),
     )
     flagged = _queue_row(quote=QueueQuote(**later.model_dump()))
+    russia = FLAG.model_copy(update={"category": "name", "text": "Russia"})
     flagged.check_flags = [
         FLAG,
-        FLAG.model_copy(update={"category": "name", "text": "Russia", "suggestion": "Rusk"}),
+        russia,
+        russia.model_copy(update={"category": "term_near", "suggestion": "Rusk"}),
+        FLAG.model_copy(update={"category": "term", "text": "HPA", "reviewed": True}),
     ]
     server.queue.append(_page(flagged, chat, next_cursor="eyJ0Ijo"))
     assert _list_cmd("--origin", "meeting", "--mine") == 0
