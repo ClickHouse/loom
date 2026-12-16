@@ -119,7 +119,7 @@ def test_an_entry_reads_its_git_history_only_when_it_says_so() -> None:
         assert repo_config(git_remote=remote, forge="git").pr_source == "", remote
 
 
-def test_a_git_history_entry_never_inherits_the_deployment_github_token(
+def test_a_forge_entry_off_github_never_inherits_the_deployment_github_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import json
@@ -133,21 +133,42 @@ def test_a_git_history_entry_never_inherits_the_deployment_github_token(
         {**entry, "namespace": "code-a", "forge": "git"},
         {**entry, "namespace": "code-b", "forge": "git", "github_token": "host-token"},
         {**entry, "namespace": "code-c"},
+        # On github.com `forge: git` is ignored: the entry reads GitHub's API.
+        {"org": "o", "namespace": "code-d", "repo": "acme/other", "forge": "git"},
+        # A remote that does not parse leaves `repo` to name a GitHub slug: the token
+        # still never goes to the host the remote names.
+        {
+            "org": "o",
+            "namespace": "code-e",
+            "repo": "proj/gadgets",
+            "forge": "git",
+            "git_remote": "https://jdoe@bitbucket.example.com/scm/proj/gadgets.git",
+        },
+        # An alias of github.com reads no history and no API: nothing needs the token.
+        {
+            "org": "o",
+            "namespace": "code-f",
+            "repo": "acme/w",
+            "forge": "git",
+            "git_remote": "ssh://git@ssh.github.com:443/acme/w.git",
+        },
     ]
     monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
-    tokens = [c.github_token for c in repos.configured_repos()]
-    assert tokens == ["", "host-token", "deploy-token"]
+    cfgs = repos.configured_repos()
+    tokens = [c.github_token for c in cfgs]
+    assert tokens == ["", "host-token", "deploy-token", "deploy-token", "", ""]
+    assert cfgs[3].pr_source == "github"
 
 
 def test_a_git_history_entry_names_no_forge_and_no_link() -> None:
     readable: Any = SimpleNamespace(cfg=repo_config(git_remote=REMOTE, forge="git"))
     assert _forge(readable, "") == ""
-    assert pr_web_url("git.example.org/acme/widgets", 2) == ""
+    assert pr_web_url("git.example.org/acme/widgets", 2, git_remote=REMOTE, pr_source="") == ""
     # The link follows where the history is read: none from git, GitHub's from its API.
     ghe = repo_config(repo="acme/widgets", git_remote=REMOTE, forge="git")
     github = repo_config(repo="acme/widgets", forge="git")
     assert pr_web_url(ghe.repo, 2, git_remote=ghe.git_remote, pr_source=ghe.pr_source) == ""
-    assert pr_web_url(github.repo, 2, pr_source=github.pr_source) == (
+    assert pr_web_url(github.repo, 2, git_remote=github.git_remote, pr_source=github.pr_source) == (
         "https://github.com/acme/widgets/pull/2"
     )
 

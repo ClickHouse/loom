@@ -282,7 +282,7 @@ process.
   `conflicts.resolve` takes `"confirm"` and, for it and for an allow of two definitions,
   `peer_id=`, `reason=`, `approved_sha256=` and `peer_approved_sha256=`.
   `namespaces.register` takes `review_policy=`, `curator_mode=`, `reminder_inbox=`,
-  `proposal_policy=`, `user_corrections=` and `coverage_sweep=`.
+  `proposal_policy=`, `user_corrections=`, `link_suggestions=` and `coverage_sweep=`.
 - **Agent drafts.** `namespaces.register` takes `document_review=` (`"agent_drafts"` or
   `"off"`), and `knowledge.get` takes `draft="mine"` and `draft_id=`, each sent only when
   given: the answer's `draft` holds the draft with its text, and a deleted document's

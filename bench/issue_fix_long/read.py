@@ -89,7 +89,9 @@ NO_VERDICT = (
 def load(rows_path, tasks_path):
     lines = [x for x in open(rows_path, encoding="utf-8").read().splitlines() if x.strip()]
     if lines and lines[0].split("\t")[0] == "task":
-        raw = [dict(zip(lines[0].split("\t"), x.split("\t"), strict=False)) for x in lines[1:]]
+        if any(len(x.split("\t")) != len(COLUMNS) for x in lines):
+            sys.exit("a line of the rows does not hold nine tab-separated cells")
+        raw = [dict(zip(lines[0].split("\t"), x.split("\t"), strict=True)) for x in lines[1:]]
     else:
         raw = [json.loads(x) for x in lines]
     doc = json.load(open(tasks_path, encoding="utf-8"))

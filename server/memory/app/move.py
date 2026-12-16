@@ -19,6 +19,10 @@ destination's trace ends in the lineage marker naming the source row
 and the move neither raises nor settles a note; a row with none has no note to keep. A
 destination write that merged into a row the store already held stores nothing at the new
 key, so it carries no edge.
+
+A requirement, hypothesis, experiment or decision row's kind status and set-aside tags go
+with it: the destination holds the source's, never the caller's nor those of a row its
+writer already holds at the new key.
 """
 
 from __future__ import annotations
@@ -48,11 +52,13 @@ from server.memory.app import ops as _ops
 from server.memory.app import set_chunks as _set_chunks
 from server.memory.app import upstream, webhooks
 from server.memory.app import write as write_mod
+from server.memory.app.kind_records import require_kinds_open
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
 from server.memory.domain import review_policy
 from server.memory.domain.delete_marks import carried_trace, move_trace, moved_from
-from server.memory.domain.memory_types import is_searchable_type
+from server.memory.domain.memory_types import KIND_TYPES, is_searchable_type
+from server.memory.domain.record_kinds import RESERVED, holds_reserved, is_reserved, state_writer
 from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.upstream import counted
 from server.memory.domain.webhook_events import memory_change
@@ -111,14 +117,21 @@ async def _load_source(input: MemoryMoveInput) -> MemoryRow:
     return source
 
 
+def _carries_state(source: MemoryRow) -> bool:
+    """A kind row holding kind status or set-aside tags, which its destination keeps."""
+    return source.memory_type in KIND_TYPES and holds_reserved(source.tags or ())
+
+
 def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
     """The memory.set that writes the destination: the source's columns
     unless an override says otherwise, under the source row's own identity
     (a rename stays with the row's writer). `source_class` is carried only
     when the source's class is one a caller may declare (external / imported
     / derived); the server stamps every other class from the token and the
-    op, so an `asserted` source lands `asserted` again. Raises the 422 of a write where the
-    value to carry is a string the source does not hold (`serves_unread_text`)."""
+    op, so an `asserted` source lands `asserted` again. The status and set-aside tags are
+    the source's own when it is a kind row (`_carries_state`), else none; never the
+    caller's. Raises the 422 of a write where the value to carry is a string the source
+    does not hold (`serves_unread_text`)."""
     from server.core.errors import AuthInsufficientError
     from server.memory.domain.proposal_review import pending_review
 
@@ -127,6 +140,9 @@ def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
     if input.value is None and serves_unread_text(source):
         raise write_mod.nested_value_refusal()
     source_class = str(getattr(source, "source_class", "") or "")
+    tags = list(source.tags or []) if input.tags is None else list(input.tags)
+    state = [t for t in source.tags if t.startswith(RESERVED)] if _carries_state(source) else []
+    tags = [*(t for t in tags if not is_reserved(t)), *state]
     return MemorySetInput(
         org=source.org,
         namespace=source.namespace,
@@ -137,7 +153,7 @@ def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
         memory_key=input.to_key,
         memory_type=input.memory_type or source.memory_type,
         value=source.value if input.value is None else input.value,
-        tags=list(source.tags or []) if input.tags is None else list(input.tags),
+        tags=tags,
         entities=list(source.entities or []) if input.entities is None else list(input.entities),
         confidence=float(source.confidence),
         # A row an older build restored from a delete_version tombstone still holds its
@@ -367,6 +383,10 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
             else _value_text(set_input.value)[:_PREVIEW_CHARS],
             sensitivity=source.sensitivity,
         )
+    if _carries_state(source):
+        # The destination writes reserved tags, which wait until no build that drops them
+        # serves. Writing none needs no gate.
+        await require_kinds_open()
     ch = get_client()
     edges = await _edge_move(source, input.to_key, ch)
     if edges.marked:
@@ -378,11 +398,13 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         # is admitted whatever the org holds.
         # The destination is served or the move is refused: the source is retired for it.
         # A rename is one fact under a new key: the write is not judged against the
-        # row it replaces.
+        # row it replaces. Its reserved tags replace those of a row the writer already
+        # holds at the new key, which belong to that row's claim.
         with (
             org_quota.retiring(0 if input.keep_redirect else 1),
             review_policy.replacing(),
             _conflicts.renaming(source.memory_key),
+            state_writer(RESERVED),
         ):
             set_out = await write_mod.handle_memory_set(set_input)
     except ChecksRequiredError as e:

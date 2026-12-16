@@ -211,7 +211,14 @@ def test_merge_legs_ranks_blame_lines_then_recency_then_ledger_only() -> None:
         },
     ]
     points = [("26.3", int(datetime(2026, 2, 24, tzinfo=UTC).timestamp()), "3" * 40)]
-    out = br.merge_legs(att, rows, range_len=3, branch_points=points, repo="ClickHouse/ClickHouse")
+    out = br.merge_legs(
+        att,
+        rows,
+        range_len=3,
+        branch_points=points,
+        repo="ClickHouse/ClickHouse",
+        pr_source="github",
+    )
     assert [(c.pr_number, c.lines_blamed, c.evidence) for c in out] == [
         (100, 2, "both"),
         (200, 1, "blame"),

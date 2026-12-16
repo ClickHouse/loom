@@ -4281,6 +4281,7 @@
           "reminder_inbox",
           "proposal_policy",
           "user_corrections",
+          "link_suggestions",
           "coverage_sweep",
           "document_review"
         ],
