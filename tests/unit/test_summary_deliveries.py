@@ -2,7 +2,7 @@
 transaction checking it commits, not under a refusal fence
 (`summary_sources.insert_verified_summaries`), and an erasure's Postgres step waits out the
 leases of its scope's rows (`steps_pg._erase_page`), then deletes a namespace's unconfirmed
-markers. With ClickHouse alone the digest keeps its fence."""
+markers and marks its step. With ClickHouse alone the digest keeps its fence."""
 
 from __future__ import annotations
 
@@ -279,7 +279,8 @@ async def test_an_erasure_page_waits_out_the_digest_sends_of_its_scope(
     """The page reads the latest lease of the digest sends in flight in its scope and adds
     it to the leases the step waits out. A namespace's page reads its namespaces' rows once
     it holds their locks, and a user's page the user's rows once it holds the user's erasure
-    lock: the lock a digest's checking transaction shares."""
+    lock: the lock a digest's checking transaction shares. A user's last page marks the
+    step; a namespace's step marks after its wait."""
     memory_id = uuid.uuid4()
 
     class _Policy:
@@ -295,12 +296,18 @@ async def test_an_erasure_page_waits_out_the_digest_sends_of_its_scope(
     async def nothing(*_a: Any, **_k: Any) -> Any:
         return []
 
+    async def mark(*_a: Any) -> None:
+        log.append(("mark", None))
+
     monkeypatch.setattr(consent, "_policy", _Policy())
     monkeypatch.setattr(steps_pg, "_candidates", candidates)
     monkeypatch.setattr(steps_pg, "_earlier_run", nothing)
     monkeypatch.setattr(steps_pg, "_capture_history", nothing)
+    monkeypatch.setattr(steps_pg, "_mark_step", mark)
     monkeypatch.setattr(steps_pg.usage_counts, "apply", nothing)
-    _, leases, _ = await steps_pg._erase_page(_PageConn(log, left_s), "o", ["n"], user_id, 100)
+    conn = _PageConn(log, left_s)
+    _, leases, last = await steps_pg._erase_page(conn, "o", ["n"], user_id, 100)
+    assert last and ("mark" in _kinds(log)) == (user_id is not None)
     assert leases == [2.0] + ([12.5] if left_s is not None else [])
     sql, args = _args(log, "sends")
     if user_id is None:
@@ -318,8 +325,9 @@ async def test_a_namespace_erasure_deletes_a_marker_committed_after_its_last_pag
 ) -> None:
     """A digest send the last page found commits its unconfirmed marker once its insert has
     landed, holding no lock the page takes, so it may commit during the wait. A namespace's
-    erasure deletes the namespace's markers after the wait; a user's leaves a direct write's
-    marker to the sweep."""
+    erasure deletes the namespace's markers after the wait, in the transaction that marks
+    the step, so a copy restored with the mark holds no marker; a user's leaves a direct
+    write's marker to the sweep."""
     markers: list[str] = []
     steps: list[str] = []
 
@@ -333,6 +341,12 @@ async def test_a_namespace_erasure_deletes_a_marker_committed_after_its_last_pag
         markers.append("n")  # the digest's insert lands and commits its marker
 
     class _Conn:
+        @contextlib.asynccontextmanager
+        async def transaction(self) -> AsyncIterator[None]:
+            steps.append("begin")
+            yield
+            steps.append("commit")
+
         async def execute(self, sql: str, *args: Any) -> None:
             assert (sql, args) == (steps_pg._DELETE_MARKERS, ("o", ["n"]))
             steps.append("delete")
@@ -342,12 +356,18 @@ async def test_a_namespace_erasure_deletes_a_marker_committed_after_its_last_pag
     async def dedicated(**_k: Any) -> AsyncIterator[_Conn]:
         yield _Conn()
 
+    async def mark(conn: Any, org: str) -> None:
+        assert isinstance(conn, _Conn) and org == "o"
+        steps.append("mark")
+
     monkeypatch.setattr(steps_pg, "_erase_once", pages)
+    monkeypatch.setattr(steps_pg, "_mark_step", mark)
     monkeypatch.setattr(pg, "wait_out", wait_out)
     monkeypatch.setattr(pg, "dedicated", dedicated)
     if user_id is None:
         assert await steps_pg.delete_pg_memory_by_namespace("o", "n") == 1
-        assert steps == ["pages", "wait", "delete"] and markers == []
+        assert steps == ["pages", "wait", "begin", "delete", "mark", "commit"]
+        assert markers == []
     else:
         assert await steps_pg.delete_pg_memory_by_user("o", user_id) == 1
         assert steps == ["pages", "wait"] and markers == ["n"]

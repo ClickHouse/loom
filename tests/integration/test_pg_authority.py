@@ -7332,8 +7332,10 @@ async def test_an_erasure_pages_through_revisions_whose_head_is_gone(
     call: Any, pg_conn: Any, org: str, scope: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Memories of three revisions each whose heads are gone go one a page at 4 rows a
-    page, and only the last page marks. A user's scope also takes the user's revisions
-    under a pair whose head is another identity's, which stays."""
+    page. A user's last page marks the step; a namespace's step marks after its wait, with
+    its marker delete. A user's scope also takes the user's revisions under a pair whose
+    head is another identity's, which stays."""
+    from server.core import pg
     from server.erasure.store import pg_ledger, steps_pg
     from server.settings import settings
 
@@ -7359,14 +7361,23 @@ async def test_an_erasure_pages_through_revisions_whose_head_is_gone(
         async def after(_: int) -> None:
             marked.append("pg_memory.delete" in await pg_ledger.pg_steps(org, erasure_id))
 
+        async def wait_out(_leases: list[float]) -> None:
+            await after(0)
+
         pages = _spy_pages(monkeypatch, after)
         if scope == "user_id":
             removed, _ = await steps_pg._erase_once(org, None, user)
         else:
-            removed, _ = await steps_pg._erase_once(org, [ns], None)
+            monkeypatch.setattr(pg, "wait_out", wait_out)
+            removed = await steps_pg._erase(org, [ns], None)
+            await after(0)
     assert removed == 3 * len(keys)
     assert [n for n, *_ in pages] == [3] * len(keys)
-    assert marked == [False] * (len(keys) - 1) + [True]
+    if scope == "user_id":
+        assert marked == [False] * (len(keys) - 1) + [True]
+    else:
+        # Unmarked through every page and the wait, marked once the markers are deleted.
+        assert marked == [False] * (len(keys) + 1) + [True]
     assert not await _revisions_left(pg_conn, org)
     if scope == "user_id":
         assert await _memory_rows(pg_conn, org) == {f"{ns}/shared": 1}

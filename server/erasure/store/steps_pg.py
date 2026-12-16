@@ -20,13 +20,15 @@ between pages, the open ledger row of the erasure refuses every commit it may re
 page then advances the generations of the namespaces it removes rows from, so an
 admission that captured the old one checks the gap again. A user's scope also takes the
 consolidated rows the user's memories fed in their own namespace, in the same page as
-the rows that fed them, so a crash leaves both or neither. Only the last page marks the
+the rows that fed them, so a crash leaves both or neither. A user's last page marks the
 saga's step. Then the step waits out every publisher that may still be sending what any
 page deleted: a publisher stops sending when its lease is about to end, an insert it
 sent before then starts within the transit allowance of the lease's end
 (`pg_lease.leased`), and it runs for at most the write limit (`ch.write_limit_s`,
 `pg.wait_out`). The ClickHouse steps that follow then find every copy that arrives
-within that bound.
+within that bound. After the wait a namespace's step deletes every unconfirmed marker of
+the namespaces and marks the saga's step in one transaction: a digest send a page
+waited out commits its marker once its insert has landed, holding no lock a page takes.
 
 `pg_knowledge.delete` does the same for knowledge documents: it removes the scope's
 heads, deliveries, ingestion jobs and dataset catalog rows, and a namespace's source
@@ -130,7 +132,8 @@ _DELETE_MARKERS = (
 
 
 async def _erase(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
-    """The scope's rows out of Postgres, then the wait for their publishers."""
+    """The scope's rows out of Postgres, then the wait for their publishers, then, for a
+    namespace, the delete of the namespaces' markers with the saga's mark."""
     removed, leases = await _erase_once(org, namespaces, user_id)
     # A delivery another holder finished is kept settled until the insert bound has
     # passed after its lease and any fence (`pg_memory.sweep_settled`): its lease is
@@ -139,9 +142,12 @@ async def _erase(org: str, namespaces: list[str] | None, user_id: str | None) ->
     if namespaces is not None:
         # Every row of the namespaces is gone, so every marker goes: a direct write's too,
         # which names no revision. After the wait, as a digest send the pages waited out
-        # commits its marker once its insert has landed, holding no lock a page takes.
-        async with pg.dedicated(session_class="long") as conn:
+        # commits its marker once its insert has landed, holding no lock a page takes. With
+        # the step's mark, so a copy restored with the mark holds none of these markers and
+        # one restored from before it runs the step again.
+        async with pg.dedicated(session_class="long") as conn, conn.transaction():
             await conn.execute(_DELETE_MARKERS, org, namespaces)
+            await _mark_step(conn, org)
     return removed
 
 
@@ -229,7 +235,7 @@ async def _erase_page(
 ) -> tuple[int, list[float], bool]:
     """One page of the step in its own transaction, committed on return: the rows it
     removed, the leases of their publishers, and whether it was the last page, which
-    marks the step."""
+    marks a user's step (a namespace's marks after its wait, `_erase`)."""
     from server.erasure.store.consent import current_policy
 
     refusals = current_policy()
@@ -336,7 +342,7 @@ async def _erase_page(
         # freed pages and backups stays readable until the key's partition is rewritten and
         # the backups and WAL archived before then expire (storage-authority.md).
         await conn.execute(DELETE_CONTENT_KEYS_SQL, *args[:3])
-        if last:
+        if last and user_id is not None:
             await _mark_step(conn, org)
         # Last, so the counter row is the last lock taken and held only to the commit.
         await usage_counts.apply(conn, org, org_quota.MEMORIES, -int(heads["live"]), key=org)

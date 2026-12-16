@@ -1453,11 +1453,12 @@ confirm is sent and no marker is written.
 - **Erasure** deletes the markers of the revisions it deletes, in the statement that deletes
   them (`pg_followers.UNMARKED_CTE`, which the decision purge's delete of revisions shares),
   and a namespace's erasure every marker of the namespace once it has waited out the
-  publishers of what it removed: a digest's send that a page waited out commits its marker
-  after its insert lands, holding no lock the page takes. In a user's scope a direct write's
-  marker names no revision and stands for an insert other users' rows may share, so it is
-  left to the sweep. The census (`pg:loom.memory_unconfirmed`, step `pg_memory.delete`)
-  counts a revision's markers, and in a namespace scope every marker.
+  publishers of what it removed, in the transaction that marks the saga's step: a digest's
+  send that a page waited out commits its marker after its insert lands, holding no lock the
+  page takes, and a restore from before that commit runs the step again. In a user's scope a
+  direct write's marker names no revision and stands for an insert other users' rows may
+  share, so it is left to the sweep. The census (`pg:loom.memory_unconfirmed`, step
+  `pg_memory.delete`) counts a revision's markers, and in a namespace scope every marker.
 - **Boot** reads the engine of `loom.memory` (`system.tables`): under the Postgres authority
   a Replicated or Shared engine needs `LOOM_CH_CLUSTER` to name a cluster of one shard
   listing its replicas (`system.clusters`), at least as many hosts as a Replicated
@@ -1680,8 +1681,10 @@ redaction waits on it. It moves the audit rows ClickHouse does not have yet to
 `loom.audit_outbox`, deletes the page's [usage counters](#usage-counters), journal rows,
 staged vectors, redaction rows, revisions (and with them their deliveries) and heads,
 then the [content key](#content-keys) of each of its memories that no head or revision
-holds any more, and reads the latest lease among the deliveries it removed. Only the last
-page marks the saga's step, so a restore to a point between pages runs the step again.
+holds any more, and reads the latest lease among the deliveries it removed. A user's last
+page marks the saga's step, so a restore to a point between pages runs the step again; a
+namespace's step marks it after the wait below, in the transaction that deletes the
+namespaces' [unconfirmed markers](#confirmed-publication).
 Between pages, a head read can find part of the scope removed and part still served.
 After the last page the step waits until every publisher of a delivery any page removed
 has stopped: a publisher sends nothing past its lease, every insert it sent starts on
