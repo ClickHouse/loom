@@ -5786,6 +5786,21 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:retention_unreadable"
     );
     assert_eq!(
+        encoded["recording_links"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.inspect:recording_links"
+    );
+    assert_eq!(
+        encoded["participants"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.inspect:participants"
+    );
+    assert_eq!(
+        encoded["missing_scope"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.inspect:missing_scope"
+    );
+    assert_eq!(
         encoded["cascade"],
         serde_json::from_str::<serde_json::Value>("{\"retired\":0,\"deleted\":0,\"kept\":0}")
             .unwrap(),
@@ -5861,6 +5876,11 @@ fn knowledge_source_add() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.add:notice"
     );
+    assert_eq!(
+        encoded["recording_links"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.add:recording_links"
+    );
 }
 #[test]
 fn knowledge_source_update() {
@@ -5933,6 +5953,11 @@ fn knowledge_source_update() {
         encoded["notice"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.update:notice"
+    );
+    assert_eq!(
+        encoded["recording_links"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.update:recording_links"
     );
 }
 #[test]

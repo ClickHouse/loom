@@ -27,6 +27,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk, embedding_text
+from server.knowledge.domain.discussion import loom_titled
 from server.knowledge.domain.extract.structural import StructuralChunk
 from server.knowledge.domain.live_chunks import (
     OF_REVISION_SQL,
@@ -34,6 +35,7 @@ from server.knowledge.domain.live_chunks import (
     live_chunk_sql,
 )
 from server.knowledge.domain.section_value import is_noise
+from server.knowledge.domain.sources import json_object
 from server.knowledge.store import chunk_terms
 from server.settings import settings
 
@@ -133,9 +135,11 @@ def build_chunk_rows(
     upsert's duplicate count and the dedup report match on), and the document's
     provenance (`author`: agent, user_id, session_id, source_class) that search
     returns and filters on. A noise section's `chunk_metadata` also carries its
-    `section_value` label. `hidden`: each chunk's hidden-text mark, aligned with
-    `chunks` (None: every chunk visible)."""
+    `section_value` label, judged by the sections alone for a document whose title Loom
+    wrote (`discussion.loom_titled`). `hidden`: each chunk's hidden-text mark, aligned
+    with `chunks` (None: every chunk visible)."""
     marks = hidden if hidden is not None else [hidden_text.VISIBLE] * len(chunks)
+    labels = _noise_labels(title, chunks, loom_titled=loom_titled(json_object(metadata)))
     return [
         {
             "org": org,
@@ -171,19 +175,21 @@ def build_chunk_rows(
             "hidden": mark.hidden,
         }
         for chunk, context, embedding, label, mark in zip(
-            chunks, contexts, embeddings, _noise_labels(title, chunks), marks, strict=True
+            chunks, contexts, embeddings, labels, marks, strict=True
         )
     ]
 
 
-def _noise_labels(title: str, chunks: Sequence[Chunk | StructuralChunk]) -> list[dict[str, object]]:
+def _noise_labels(
+    title: str, chunks: Sequence[Chunk | StructuralChunk], *, loom_titled: bool
+) -> list[dict[str, object]]:
     """Per chunk, the `chunk_metadata` fields that label a noise section; none for
     content. A section is judged whole: the windows of one section share its verdict,
     read as the section's text once (`_section_text`)."""
     out: list[dict[str, object]] = []
     for _, run in groupby(chunks, key=_section_key):
         part = list(run)
-        noise = is_noise(title, part[0].section_path, _section_text(part))
+        noise = is_noise(title, part[0].section_path, _section_text(part), loom_titled=loom_titled)
         label: dict[str, object] = {"noise": True} if noise else {}
         out += [label] * len(part)
     return out

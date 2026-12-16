@@ -2386,6 +2386,24 @@ async def _discussion_turn_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.item_rows(ORG, NS, ["doc://a", "doc://b"], ch=ch)
 
 
+async def _discussion_turn_links(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A recording source's link statements: the maps of its documents that hold a link,
+    which of a batch still do, a batch blanked and one map linked (each a new version of
+    the map whole), the maps a link is owed, the transcripts a confirm counts, and the
+    topics of a list page's transcripts."""
+    from server.knowledge.store import discussion_turns as store
+
+    tag = "source:calls"
+    keys = [("doc://a", 3), ("doc://b", 1)]
+    await store.linked_keys(ORG, NS, tag, limit=500, ch=ch)
+    await store.linked_among(ORG, NS, keys, ch=ch)
+    await store.blank_links(ORG, NS, keys, version=7, ch=ch)
+    await store.set_link(ORG, NS, "doc://a", 3, "https://zoom.us/rec/share/x", version=7, ch=ch)
+    await store.unlinked_keys(ORG, NS, tag, after="", limit=20, ch=ch)
+    await store.source_document_count(ORG, NS, tag, ch=ch)
+    await store.topics(ORG, [(NS, "doc://a", 3), ("n2", "doc://b", 1)], ch=ch)
+
+
 async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The worklist's corrections that stopped or whose plan waits: the namespace's, as
     an admin lists them, then one opener's."""
@@ -3335,6 +3353,14 @@ def cases() -> list[Case]:
             "discussion_turns.reads",
             "server.knowledge.store.discussion_turns",
             _discussion_turn_reads,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "discussion_turns.links",
+            "server.knowledge.store.discussion_turns",
+            _discussion_turn_links,
             {},
         )
     )

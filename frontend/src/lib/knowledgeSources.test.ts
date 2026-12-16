@@ -27,7 +27,10 @@ import {
   kindLabel,
   databaseIds,
   meetingIds,
+  missingScopeLine,
   pageIds,
+  participantsUnavailableLine,
+  RECORDING_LINKS_HELP,
   probeCount,
   projectIds,
   retiredMessage,
@@ -645,6 +648,32 @@ describe("the add form's other kinds", () => {
       "Not a meeting id (9-12 digits): 81234567.",
     ]);
     expect(sourceFormProblems({ ...zoom, meetings: "" })).toEqual(["Add at least one meeting id."]);
+  });
+
+  it("sends a Zoom source's recording links, on for a new source, and no other kind's", () => {
+    expect(emptySourceForm().recordingLinks).toBe(true);
+    const zoom = { ...named, kind: "recording" as const, meetings: "81234567890" };
+    expect(sourceAddBody("o", "code-x", zoom, false)).toMatchObject({ recording_links: true });
+    expect(sourceAddBody("o", "code-x", { ...zoom, recordingLinks: false }, false)).toMatchObject({
+      recording_links: false,
+    });
+    expect(sourceAddBody("o", "code-x", { ...named, folders: FOLDER }, false)).not.toHaveProperty("recording_links");
+    // The switch is not what the check read: changing it keeps the check.
+    expect(sourceFormFingerprint(zoom)).toBe(sourceFormFingerprint({ ...zoom, recordingLinks: false }));
+  });
+
+  it("words a Zoom credential without the participants scope", () => {
+    const scope = "meeting:read:list_past_participants:admin";
+    expect(missingScopeLine({ participants: "unavailable", missing_scope: scope })).toBe(
+      `Without ${scope}, meetings are stored with no participants.`,
+    );
+    expect(participantsUnavailableLine(scope)).toBe(
+      `Participants: unavailable. Add the scope ${scope} to the Zoom app and rotate the credential.`,
+    );
+    expect(RECORDING_LINKS_HELP).toContain(
+      "People outside your Zoom account may be asked for the recording's passcode.",
+    );
+    expect(RECORDING_LINKS_HELP).toContain("The link opens the recording at its start.");
   });
 
   it("sends only the chosen kind's config, so switching kinds keeps the other kinds' ids out of the body", () => {

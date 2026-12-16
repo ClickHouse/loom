@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 from server.code.domain.run_links import TRAILER_IDS, trailer_run_ids
+from server.core.html_comments import OPEN, comment_close
 from server.knowledge.domain.section_split import closes_fence, fence_marker
 from server.memory.domain.decision_statement import collapse_ws
 from server.memory.domain.sensitivity import mask_high
@@ -116,10 +117,8 @@ START_RE = re.compile(
     r" sha256=(?P<sha>[0-9a-f]{12}) -->[ \t]*$"
 )
 _END_LOOSE = re.compile(r"<!-- loom:decisions-end\b[^\n]*")
-# HTML ends a comment at the first `-->` or `--!>`, and GitHub shows the text after it.
-# Loom writes `-->` alone on a line and a run id holds no `>`: a rendered block closes there.
-_CLOSE = re.compile(r"--!?>")
-_OPEN_CHARS: Final = len("<!--")
+# The end comment closes where HTML closes it (`comment_close`). Loom writes `-->` alone on
+# a line and a run id holds no `>`: a rendered block closes there.
 # One fold. Its lines between the summary and the key line never start a fold, so a fold
 # with no key line is no entry and never swallows the next one.
 _FOLD = re.compile(
@@ -196,11 +195,6 @@ def _markers(lf: str) -> tuple[list[re.Match[str]], list[re.Match[str]]]:
     )
 
 
-def _close(lf: str, end: re.Match[str]) -> re.Match[str] | None:
-    """The close of the comment the end line `end` opens, in the LF text `lf`."""
-    return _CLOSE.search(lf, end.start() + _OPEN_CHARS)
-
-
 def _plain(text: str) -> str:
     """`text` with the dollar spans undone, then the entities, `&amp;` last, and the
     zero-width spaces dropped."""
@@ -234,20 +228,20 @@ def find_block(body: str) -> Found | Broken | None:
     m = START_RE.match(s.group(0))
     if m is None:
         return Broken("bad_start")
-    close = _close(lf, e)
+    close = comment_close(lf, e.start())
     # Loom writes no `<!--` inside the end comment: one there is another comment's opener,
     # reached because the end comment lost its own close, and a splice would delete it.
-    if close is None or "<!--" in lf[e.start() + _OPEN_CHARS : close.start()]:
+    if close is None or OPEN in lf[e.start() + len(OPEN) : close.start]:
         return Broken("bad_end")
     return Found(
         start=_offset(body, s.start()),
-        end=_offset(body, close.end()),
+        end=_offset(body, close.end),
         version=int(m["v"]),
         keys=tuple(dict.fromkeys(k for k in m["keys"].split(",") if k)),
         sha=m["sha"],
-        below=lf[s.end() + 1 : close.end()],
+        below=lf[s.end() + 1 : close.end],
         entries=_entries(lf[s.end() : e.start()]),
-        run_ids=tuple(trailer_run_ids(lf[e.end() : close.start()])),
+        run_ids=tuple(trailer_run_ids(lf[e.end() : close.start])),
     )
 
 
@@ -473,9 +467,9 @@ def strip_block(body: str) -> str:
         return body
     s = starts[0]
     e = next((m for m in ends if m.start() > s.start()), None)
-    close = _close(lf, e) if e else None
+    close = comment_close(lf, e.start()) if e else None
     head = body[: _offset(body, s.start())]
-    return head if close is None else head + body[_offset(body, close.end()) :]
+    return head if close is None else head + body[_offset(body, close.end) :]
 
 
 def block_claims(found: Found) -> tuple[str, ...]:

@@ -55,6 +55,7 @@ from server.core.errors import (
     ErasureRunningError,
     NotFoundError,
     OverloadedError,
+    PreconditionFailedError,
     SourcePausedError,
     SourceReplacedError,
     SourceRetiringError,
@@ -133,7 +134,7 @@ from server.knowledge.domain.source_links import (
     parse_links,
 )
 from server.knowledge.domain.sources import KnowledgeSource
-from server.knowledge.store import pg_source_lock
+from server.knowledge.store import discussion_turns, pg_source_lock
 from server.knowledge.store import source_controls as controls_store
 from server.knowledge.store import source_exclusions as exclusion_store
 from server.knowledge.store import source_governance as gov_store
@@ -549,6 +550,18 @@ def _sync(src: KnowledgeSource, state: dict[str, str] | None) -> KnowledgeSource
     return KnowledgeSourceSync(
         **_held_as_read(domain.sync_shown(src, (state or {}).get("detail", "")))
     )
+
+
+def _participants(state: dict[str, str] | None) -> dict[str, Any]:
+    """`participants` and `missing_scope` as the source's last sync pass found its
+    credential; none before the first."""
+    found = domain.json_object((state or {}).get("detail", "")).get("participants")
+    if not isinstance(found, dict) or found.get("state") not in ("available", "unavailable"):
+        return {}
+    return {
+        "participants": str(found["state"]),
+        "missing_scope": str(found.get("missing_scope") or ""),
+    }
 
 
 def _held_as_read(shown: dict[str, Any]) -> dict[str, Any]:
@@ -977,6 +990,7 @@ async def handle_knowledge_source_list(
                 repo=s.repo,
                 worker=registration.worker,
                 excluded=len(excluded or ()),
+                **_participants(states.get(s.name)),
                 **slack,
             )
         )
@@ -1138,6 +1152,7 @@ async def handle_knowledge_source_inspect(
             worker=registration.worker,
             assignment=_own_assignment(src, assignment),
             exclusions=[KnowledgeSourceExclusion(**e._asdict()) for e in excluded or ()],
+            **_participants(states.get(src.name)),
             **slack,
         )
         if output.sync.copies_withheld is not None:
@@ -1220,7 +1235,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         )
     kind = input.kind.strip().lower()
     _require_kind(kind)
-    retention = _add_retention(input, name, kind)
+    controls = _add_controls(input, name, kind)
     backfill = slack_sources.require_add_fields(input, kind)
     sent = [f for f in ("items", "links") if getattr(input, f) is not None]
     config, items = _registration(input, kind, sent)
@@ -1255,7 +1270,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         # The probe only turns a recursive folder into a drive, neither of which the
         # id-list form holds; a dry run stores nothing.
         await _require_fleet_for(kind, items)
-        await _require_controls_fleet(retention)
+        await _require_controls_fleet(controls)
     probe, items, config, initial = await _probe_new(input, kind, items, config, backfill)
     subject = acting_subject()
     src = KnowledgeSource(
@@ -1271,7 +1286,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         created_by=subject,
     )
     src = _with_credential(src, input.credential)
-    if retention is not None and not domain.served(src):
+    if controls is not None and not domain.served(src):
         raise controls_domain.not_governable(name)
     shown = await slack_sources.add_answer(input, src, probe, initial, backfill)
     out = KnowledgeSourceAddOutput(
@@ -1285,6 +1300,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         dry_run=input.dry_run,
         access_rule=_access_rule(src, items_shown=True),
         repo=src.repo,
+        recording_links=input.recording_links,
         **shown,
     )
     if input.dry_run:
@@ -1309,27 +1325,27 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
             state_value="",
             detail=initial,
         )
-        await _insert_add_controls(src, retention)
+        await _insert_add_controls(src, controls)
         await store.insert_source(src)
     return out
 
 
-async def _require_controls_fleet(retention: tuple[controls_domain.Controls, str] | None) -> None:
-    """An add that sets retention waits for every live replica to read source controls."""
-    if retention is not None:
+async def _require_controls_fleet(controls: tuple[controls_domain.Controls, str] | None) -> None:
+    """An add that sets controls waits for every live replica to read source controls."""
+    if controls is not None:
         from server.knowledge.app import source_controls  # it imports this module
 
         await source_controls.require_controls_fleet()
 
 
 async def _insert_add_controls(
-    src: KnowledgeSource, retention: tuple[controls_domain.Controls, str] | None
+    src: KnowledgeSource, asked: tuple[controls_domain.Controls, str] | None
 ) -> None:
-    """The retention an add sets, in force before the source's first sync pass: written
+    """The controls an add sets, in force before the source's first sync pass: written
     under the sources lease, before the source row goes active."""
-    if retention is None:
+    if asked is None:
         return
-    controls, raw_scope = retention
+    controls, raw_scope = asked
     version = await controls_store.controls_next_version(src.org, src.namespace, src.name)
     row = controls_store.controls_row(
         src,
@@ -1341,26 +1357,30 @@ async def _insert_add_controls(
     await controls_store.insert_controls([row])
 
 
-def _add_retention(
+def _add_controls(
     input: KnowledgeSourceAddInput, name: str, kind: str
 ) -> tuple[controls_domain.Controls, str] | None:
-    """The controls an add's `retention` sets, validated before any probe (a dry run
-    validates and writes nothing); None when it sets nothing. A crawl or connected source
-    keeps its copies elsewhere and takes none."""
+    """The controls an add sets, its `retention` and `recording_links`, validated before
+    any probe (a dry run validates and writes nothing), with the scope it sent; None when
+    it sets nothing. A crawl or connected source keeps its copies elsewhere and takes
+    none."""
+    if input.recording_links and kind != "recording":
+        raise BadConfigError("recording_links applies to a recording source")
     asked = input.retention
-    if asked is None or not (asked.retention_days or asked.retention_scope):
+    retention = asked is not None and bool(asked.retention_days or asked.retention_scope)
+    if not retention and not input.recording_links:
         return None
     if input.credential_mode in ("crawl", "connected"):
         raise controls_domain.not_governable(name)
     blank = controls_domain.StoredControls(controls_domain.defaults(kind, ""), "")
-    controls = controls_domain.merge(
-        kind,
-        blank,
-        controls_domain.RetentionRequest(asked.retention_days, asked.retention_scope),
-    )
+    controls, raw_scope = blank.controls, ""
+    if asked is not None and retention:
+        request = controls_domain.RetentionRequest(asked.retention_days, asked.retention_scope)
+        controls = controls_domain.merge(kind, blank, request)
+        raw_scope = asked.retention_scope or ""
     if controls.retention_days and kind not in controls_domain.RETENTION_KINDS:
         raise controls_domain.kind_not_ready(kind)
-    return controls, asked.retention_scope or ""
+    return dataclasses.replace(controls, recording_links=input.recording_links), raw_scope
 
 
 def _sources_lease_name(org: str, namespace: str) -> str:
@@ -1641,6 +1661,9 @@ async def handle_knowledge_source_update(
     _require_native(src)
     if input.repo is not None and not domain.served(src):
         raise BadConfigError(_MIRRORED_REPO)
+    # Before the crawl and connected branches, which take no such field.
+    if input.recording_links is not None and src.kind != "recording":
+        raise BadConfigError("recording_links applies to a recording source")
     if src.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import update
 
@@ -1670,13 +1693,17 @@ async def handle_knowledge_source_update(
         )
     plan = None
     # A switch alone changes no item, so it is set on a source that has none.
-    switches = input.mine_decisions is not None or repo is not None
+    switches = (
+        input.mine_decisions is not None or repo is not None or input.recording_links is not None
+    )
     if not switches or _names_items(input):
         if src.kind not in domain.ITEM_FIELDS:
             raise ValidationError(f"a {src.kind} source has no items", code="BAD_KIND")
         plan = await _update_plan(src, input)
+    links = await _recording_links_asked(src, input)
     if (
         plan is None
+        and not links.write
         and input.mine_decisions in (None, src.mine_decisions)
         and repo in (None, src.repo)
     ):
@@ -1686,8 +1713,9 @@ async def handle_knowledge_source_update(
             include=_answered_include(src),
             config=domain.id_list_config(src) or {},
             repo=src.repo,
+            recording_links=links.value,
         )
-    updated, change = await _commit_update(src, input, plan, repo)
+    updated, change = await _commit_update(src, input, plan, repo, links)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
         items=updated.items,
@@ -1697,7 +1725,80 @@ async def handle_knowledge_source_update(
         removed=change.removed,
         probe=plan.probe if plan is not None else KnowledgeSourceProbe(),
         repo=updated.repo,
+        recording_links=links.value,
     )
+
+
+async def recording_links_in_force(src: KnowledgeSource) -> bool:
+    """A recording source's switch as its controls hold it; off for another kind and for
+    controls that cannot be read."""
+    if src.kind != "recording":
+        return False
+    from server.knowledge.app import source_controls  # it imports this module
+
+    try:
+        return (await source_controls.controls_of(src)).recording_links
+    except controls_domain.ControlsUnreadable:
+        return False
+
+
+class _LinksAsked(NamedTuple):
+    """The `recording_links` an update answers, and whether `_commit_update` writes it."""
+
+    value: bool
+    write: bool
+
+
+async def _recording_links_asked(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput
+) -> _LinksAsked:
+    """The `recording_links` an update sets, or the value in force when it sends none.
+    Turning links on needs `confirm` equal to the source's name (CONFIRM_REQUIRED, with the
+    transcripts that would carry one); turning them off needs nothing. Writes nothing:
+    `_commit_update` writes a change after its own refusals, so a refused update leaves the
+    switch as it was."""
+    if input.recording_links is None:
+        return _LinksAsked(await recording_links_in_force(src), write=False)
+    from server.knowledge.app import source_controls  # it imports this module
+
+    await source_controls.require_controls_fleet()
+    try:
+        controls = await source_controls.controls_of(src)
+    except controls_domain.ControlsUnreadable:
+        raise PreconditionFailedError(
+            "Loom couldn't read this source's controls: save its retention again with "
+            "knowledge.source.set_retention, then change its recording links.",
+            reason=controls_domain.RETENTION_UNREADABLE,
+        ) from None
+    asked = input.recording_links
+    if asked == controls.recording_links:
+        return _LinksAsked(asked, write=False)
+    if asked and domain.normalize_name(input.confirm) != domain.normalize_name(src.name):
+        n = await discussion_turns.source_document_count(
+            src.org, src.namespace, domain.source_tag(src.name)
+        )
+        raise ValidationError(
+            f"Citations of {n:,} transcripts will carry a Zoom link that agents may paste. "
+            f"Type the source name ({domain.shown(src.name)}) in `confirm` to turn links on.",
+            code="CONFIRM_REQUIRED",
+            transcripts=n,
+        )
+    return _LinksAsked(asked, write=True)
+
+
+async def _write_recording_links(fresh: KnowledgeSource, asked: bool) -> None:
+    """Write `recording_links` into the source's controls as the store holds them now, its
+    retention and scope carried forward; the caller holds the sources lease."""
+    from server.knowledge.app import source_controls  # it imports this module
+
+    stored = await source_controls.stored_controls(fresh)
+    if stored.controls.recording_links != asked:
+        await source_controls.write_controls(
+            fresh,
+            dataclasses.replace(stored.controls, recording_links=asked),
+            actor=writer_actor(),
+            raw_scope=stored.raw_scope,
+        )
 
 
 async def _commit_update(
@@ -1705,6 +1806,7 @@ async def _commit_update(
     input: KnowledgeSourceUpdateInput,
     plan: _UpdatePlan | None,
     repo: str | None,
+    links: _LinksAsked,
 ) -> tuple[KnowledgeSource, _Change]:
     """Write an update under the namespace's sources lease, to the source as it is now:
     its items as `plan` changes them, and its switches. Returns the source as written and
@@ -1719,13 +1821,16 @@ async def _commit_update(
             await _require_no_erasure(input.org, input.namespace)
         if fresh.source_id != src.source_id:
             raise SourceReplacedError(
-                f"source {src.name!r} was removed and added again while its new items were "
-                "probed; update the current source"
+                f"source {src.name!r} was removed and added again during this update; "
+                "update the current source"
             )
         _require_native(fresh)
         # The switch alone ran no probe: it is set on the source as it is now.
         if plan is not None and _moved(fresh, src):
             raise OverloadedError("the source changed during the probe; retry", retry_after_s=1)
+        # After every refusal, so a refused update leaves the links switch as it was.
+        if links.write:
+            await _write_recording_links(fresh, links.value)
         change = (
             _updated(fresh, plan.added, plan.removed, plan.include)
             if plan is not None
@@ -1795,7 +1900,7 @@ async def _set_paused(
     what the call does to the stored copies."""
     if not domain.is_worker_source(src):
         raise BadConfigError("paused: only a worker source is paused")
-    other = (input.crawl_options, input.mine_decisions, input.repo)
+    other = (input.crawl_options, input.mine_decisions, input.repo, input.recording_links)
     if _names_items(input) or any(change is not None for change in other):
         _require_native(src)
     if domain.is_assigned(src):
@@ -2469,6 +2574,19 @@ async def request_full_sync(src: KnowledgeSource) -> None:
         await _update_state(fresh, state, _asked(full=True))
 
 
+async def save_sync_detail(src: KnowledgeSource, changes: dict[str, Any]) -> bool:
+    """Merge `changes` into the source's sync state now, re-read under the sources lease
+    as every write of it, keeping its stamp and every other key. False, writing nothing,
+    when the source is gone, replaced or a worker source; a failed write raises."""
+    async with sources_lease(src.org, src.namespace):
+        with sequential_reads():
+            fresh = await current_native_source(src)
+        if fresh is None:
+            return False
+        await _update_state(fresh, await _read_state(fresh), changes)
+    return True
+
+
 async def request_full_turn(src: KnowledgeSource) -> None:
     """Record a full sync request for `src`, read under the sources lease the caller
     holds. An assigned source's is a new request, stamped now: a turn already running
@@ -2712,6 +2830,8 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
             "retention_days": input.retention.retention_days,
             "retention_scope": input.retention.retention_scope,
         }
+    if response["kind"] == "recording":
+        subject["recording_links"] = input.recording_links
     if response["kind"] == "slack":
         # The attestation, and which notice it was given for: the server's text for these
         # options, by its hash. Never the text or a person's name.
@@ -2754,6 +2874,7 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         "removed": response["removed"],
         "include": response["include"] if input.include is not None else None,
         "mine_decisions": input.mine_decisions,
+        **({} if input.recording_links is None else {"recording_links": input.recording_links}),
         **paused,
         **attested,
     }
@@ -2775,6 +2896,7 @@ __all__ = [
     "failing_sources",
     "retire_sources_of",
     "request_full_sync",
+    "save_sync_detail",
     "assigned_interval",
     "erasure_open",
     "slack_team_ids",
