@@ -125,6 +125,7 @@ def test_a_typed_url_names_the_repository_of_the_same_url_without_its_user_info(
         ("check",),
         ("confirm", "docs/auth.md", "--document", "--seen", "a1b2c3d", "--note", "x"),
         ("protect", "docs/auth.md"),
+        ("unprotect", "docs/auth.md"),
     ],
     ids=lambda command: command[0],
 )
@@ -143,6 +144,58 @@ def test_an_unknown_typed_repo_is_asked_for_and_named_without_the_user_info_of_i
     assert [b["repo"] for b in server.sent("code.repos")] == [NAMED]
     unknown = f"loom docs {command[0]}: {NAMED}: unknown to this server, or you cannot read it\n"
     assert (code, err) == (2, unknown)
+    assert not holds_user_info(server, out, err)
+
+
+# A `--repo` value that holds a `/` and names no owner and name, with what it is read as.
+NO_OWNER_AND_NAME = [
+    ("https://ci:made-up@", "https://"),
+    ("https://", "https://"),
+    ("/", "/"),
+    ("name/", "name/"),
+]
+
+
+@pytest.mark.parametrize(("typed", "read"), NO_OWNER_AND_NAME)
+def test_a_typed_repo_that_names_no_owner_and_name_names_no_repository(
+    wired: Wire, capsys: pytest.CaptureFixture[str], typed: str, read: str
+) -> None:
+    """Fails when `confirm <path> --repo` with a value that holds a `/` and names no owner
+    and name sends a request, or ends otherwise than with exit 2 and the line for a
+    repository the server does not know. The server here lists one readable repository."""
+    server = wired(
+        ScriptedServer(
+            code_repos=[{"repos": [_trunk()]}],
+            knowledge_get=[_found()],
+            knowledge_update_metadata=[{"outcome": "updated", "confirm_results": []}],
+        )
+    )
+    args = ["docs/auth.md", "--repo", typed, "--document", "--seen", "a1b2c3d", "--note", "x"]
+    unknown = f"loom docs confirm: {read}: unknown to this server, or you cannot read it\n"
+    assert docs(capsys, "confirm", *args) == (2, "", unknown)
+    assert server.bodies == {}
+
+
+def test_stale_refresh_of_a_typed_repo_that_names_no_owner_and_name_refreshes_nothing(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `stale --refresh --repo` with a value that holds a `/` and names no
+    owner and name asks `code.repos` for a repository or refreshes one, or ends otherwise
+    than with exit 2 and the server's note for a repository it does not know. The server
+    here lists one readable repository."""
+    note = "https://: not checked: unknown to this server, or you cannot read it"
+    check = {"repo": "https://", "state": "not_checked", "reason": "unknown", "note": note}
+    server = wired(
+        ScriptedServer(
+            code_repos=[{"repos": [_trunk()]}],
+            code_refresh=[{}],
+            knowledge_list=[{"rows": [], "checked": [check], "next_cursor": None}],
+        )
+    )
+    code, out, err = docs(capsys, "stale", "--refresh", "--repo", "https://ci:made-up@")
+    assert (code, out, err) == (2, note + "\n", "")
+    assert server.sent("code.repos") == [] and server.sent("code.refresh") == []
+    assert [b["repo"] for b in server.sent("knowledge.list")] == ["https://"]
     assert not holds_user_info(server, out, err)
 
 
@@ -192,6 +245,23 @@ def test_namespace_or_an_unknown_origin_keeps_the_target_a_source_uri(
     assert server.sent("code.repos") == []
     server = wired(ScriptedServer(code_repos=[{"repos": []}], knowledge_get=[_found()]))
     assert _read_as(capsys, server, "guide.md")[1] == "guide.md"
+
+
+def test_an_origin_that_names_no_owner_and_name_keeps_the_target_a_source_uri(
+    wired: Wire,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a file of a checkout whose origin holds a `/` and names no owner and
+    name is read as a repository's document, or `code.repos` is asked for that origin. The
+    server here lists one readable repository."""
+    root = tmp_path / "widgets"
+    checkout(root, "/widgets", {"guide.md": "# Guide\n"})
+    monkeypatch.chdir(root)
+    server = wired(ScriptedServer(code_repos=[{"repos": [_trunk()]}], knowledge_get=[_found()]))
+    assert _read_as(capsys, server, "guide.md") == ("local", "guide.md")
+    assert server.sent("code.repos") == []
 
 
 def test_a_checkout_whose_origin_is_not_utf8_reads_a_source_uri(

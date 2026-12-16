@@ -786,8 +786,11 @@ async def repositories(agent: Agent, ref: str) -> list[dict[str, Any]]:
     """The trunk rows of `code.repos` the caller reads that `ref` names. The server matches
     an owner/name, host/owner/name or remote URL by its owner/name, which may name one
     repository on each of several hosts, so the host a reference states is matched here,
-    as are a code namespace and an id."""
+    as are a code namespace and an id. A reference that holds a `/` and names no owner and
+    name names no repository, and nothing is sent for it."""
     named = "/" in ref
+    if named and not _checkout.owner_name(ref):
+        return []
     answer = await agent.call("code.repos", {"repo": ref} if named else {})
     rows = [
         r
