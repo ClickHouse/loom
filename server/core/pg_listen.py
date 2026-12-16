@@ -1,21 +1,9 @@
-"""Each web process's listener for cache generations under the Postgres authority: it
-hears every change `server/core/pg_generations.py` announces and moves the grant cache's
-marks (`server/core/grant_cache.py`), in place of the `loom.acl_versions` poll.
+"""Each web process's listener for cache generations under the Postgres authority: it hears
+the notices `server/core/pg_generations.py` sends and moves the grant cache's marks, in
+place of the `loom.acl_versions` poll. The session, its probe, ping and fallback poll:
+docs/architecture/storage-layout.md#cache-generations.
 
-One session of the process's `listen` place (`pg.listen_session`), never a pooled
-connection, in order: LISTEN, then read every generation (anything committed before the
-LISTEN is in that read, anything after it is announced), then a probe notice sent from the
-pool. Once the probe comes back the session is verified, and the marks stay fresh on every
-notice heard and on a `SELECT 1` sent after `acl_watermark_poll_seconds` without one.
-Until then, and while no session is open, the process reads the whole table on the pool
-every `acl_watermark_poll_seconds`, so the marks still move: a transaction-mode pooler that
-accepts LISTEN and delivers nothing never verifies, and the process stays on that poll. A
-failed read or ping closes the session, and the next opens after a jittered delay that
-doubles from 250 ms up to `acl_watermark_max_stale_seconds`. Past that bound with nothing
-heard, `grant_cache.fresh()` is false and no cached entry is served.
-
-The workers child and the CLI run no listener: they keep no marks and live on the TTL, and
-the changes they make reach every listening process all the same.
+The workers child and the CLI run no listener: they keep no marks and live on the TTL.
 """
 
 from __future__ import annotations
@@ -33,15 +21,14 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# not a setting: the first pause before a session is opened again, doubled after each one
-# that ended unverified
-_FIRST_DELAY_S = 0.25
+_FIRST_DELAY_S = 0.25  # not a setting: doubled after each unverified session
 
 _warned: set[str] = set()
 
 
 def start() -> asyncio.Task[None]:
-    """Listen until cancelled, opening the session again whenever it ends."""
+    """Listen until cancelled, opening the session again whenever it ends, after a jittered
+    delay that doubles while sessions end unverified."""
     return asyncio.get_running_loop().create_task(_run(), name="loom-cache-generations")
 
 
@@ -131,9 +118,7 @@ class _Session:
         """Send this session's probe from the pool, so it travels as other processes'
         notices do; a probe that could not be sent is tried again at the next tick."""
         try:
-            await pg.execute(
-                "SELECT pg_notify($1, $2)", pg_generations.CHANNEL, f"probe:{self.nonce}"
-            )
+            await pg_generations.send([f"probe:{self.nonce}"])
         except Exception as e:  # noqa: BLE001 — unverified, the process keeps polling
             _warn_once("probe", "cannot send the listen probe: %s", e)
             return

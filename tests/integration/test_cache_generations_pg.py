@@ -55,13 +55,13 @@ async def test_concurrent_writes_over_two_orgs_commit_and_count_every_change(
 ) -> None:
     async def write(i: int) -> None:
         orgs = ORGS if i % 2 else ORGS[::-1]
-        async with grant_cache.writing() as conn:
+        async with grant_cache.writing() as tx:
             for org in orgs:
-                grant_cache.changing(conn, org, [f"user-{i}"])
+                tx.changing(org, [f"user-{i}"])
                 if i % 4 == 0:
-                    grant_cache.changing(conn, org, kind=NAMESPACES, namespace=f"ns-{i}")
+                    tx.changing(org, kind=NAMESPACES, namespace=f"ns-{i}")
                 if i % 5 == 0:
-                    grant_cache.changing(conn, org, kind=COLLECTIONS)
+                    tx.changing(org, kind=COLLECTIONS)
 
     await asyncio.gather(*(write(i) for i in range(WRITES)))
 

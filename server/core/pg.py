@@ -1840,9 +1840,8 @@ async def bump_policy(org: str, scope: str = "*") -> None:
 
 
 async def bump_policy_in(conn: Any, org: str, scope: str = "*") -> None:
-    """`bump_policy` in the caller's transaction. The policy lock is held exclusively to
-    the commit, and every memory commit of the org waits for it, so a transaction takes
-    it last, after its other row locks."""
+    """`bump_policy` in the caller's transaction, taken last: the org's memory commits wait
+    on its lock until the commit."""
     # After every commit that holds the policy shared (`pg_memory.commit_versions`).
     await conn.execute(
         f"SELECT pg_advisory_xact_lock({POLICY_LOCK_KEY}) "

@@ -148,12 +148,12 @@ async def test_a_head_transaction_takes_heads_then_generations_by_kind_then_the_
 ) -> None:
     """Register, collection.create, an account's deactivation and a claim release change
     several kinds in one transaction: every such transaction locks in the same order."""
-    async with grant_cache.writing() as conn:
-        await conn.execute("INSERT INTO loom.namespaces VALUES (1)")
-        grant_cache.changing(conn, ORG, kind=NAMESPACES, namespace="team")
-        await conn.execute("INSERT INTO loom.namespace_grants VALUES (1)")
-        grant_cache.changing(conn, ORG, ["alice"], kind=GRANTS)
-        grant_cache.changing(conn, ORG, kind=COLLECTIONS)
+    async with grant_cache.writing() as tx:
+        await tx.conn.execute("INSERT INTO loom.namespaces VALUES (1)")
+        tx.changing(ORG, kind=NAMESPACES, namespace="team")
+        await tx.conn.execute("INSERT INTO loom.namespace_grants VALUES (1)")
+        tx.changing(ORG, ["alice"], kind=GRANTS)
+        tx.changing(ORG, kind=COLLECTIONS)
         _no_notify_in(store, "tx1")
     statements = store.statements("tx1")
     assert statements[:2] == [
@@ -171,9 +171,9 @@ async def test_a_head_transaction_takes_heads_then_generations_by_kind_then_the_
 
 
 async def test_a_registry_change_alone_moves_no_policy(store: _PG) -> None:
-    async with grant_cache.writing() as conn:
-        grant_cache.changing(conn, ORG, kind=NAMESPACES, namespace="a")
-        grant_cache.changing(conn, ORG, kind=NAMESPACES, namespace="b")
+    async with grant_cache.writing() as tx:
+        tx.changing(ORG, kind=NAMESPACES, namespace="a")
+        tx.changing(ORG, kind=NAMESPACES, namespace="b")
     assert not any("pg_advisory_xact_lock" in s for s in store.statements("tx1"))
     # Two names: the notice names none, which drops the org's snapshots whole.
     assert store.notices == [f"namespaces:1:{ORG}"]
@@ -185,10 +185,10 @@ async def test_a_rolled_back_head_transaction_drops_nothing_and_sends_nothing(
     dropped: list[str] = []
     monkeypatch.setattr(grant_cache, "invalidate", lambda org, *_a, **_k: dropped.append(org))
     with pytest.raises(ValueError):
-        async with grant_cache.writing() as conn:
-            grant_cache.changing(conn, ORG)
+        async with grant_cache.writing() as tx:
+            tx.changing(ORG)
             raise ValueError("refused")
-    assert dropped == [] and store.notices == [] and grant_cache._recording == {}
+    assert dropped == [] and store.notices == []
 
 
 async def test_a_commit_whose_outcome_is_unknown_drops_here_and_sends_no_notice(
@@ -198,8 +198,8 @@ async def test_a_commit_whose_outcome_is_unknown_drops_here_and_sends_no_notice(
     monkeypatch.setattr(grant_cache, "invalidate", lambda org, *_a, **_k: dropped.append(org))
     store.commit_error = pg.PostgresUnavailableError("lost", outcome_unknown=True)
     with pytest.raises(pg.PostgresUnavailableError):
-        async with grant_cache.writing() as conn:
-            grant_cache.changing(conn, ORG, ["alice"])
+        async with grant_cache.writing() as tx:
+            tx.changing(ORG, ["alice"])
     assert dropped == [ORG] and store.notices == []
 
 
@@ -219,9 +219,9 @@ async def test_a_read_between_the_head_write_and_its_commit_is_not_kept(
     store.commit_held = asyncio.Event()
 
     async def write() -> None:
-        async with grant_cache.writing() as conn:
-            await conn.execute("UPDATE loom.namespace_grants SET role = 'admin'")
-            grant_cache.changing(conn, ORG, ["alice"])
+        async with grant_cache.writing() as tx:
+            await tx.conn.execute("UPDATE loom.namespace_grants SET role = 'admin'")
+            tx.changing(ORG, ["alice"])
 
     writer = asyncio.create_task(write())
     await store.committing.wait()
@@ -305,16 +305,14 @@ def test_a_read_moves_the_marks_that_moved_and_drops_a_moved_registry_whole(
     assert hooks == [(ORG, None)]
 
 
-def test_a_writer_s_registry_change_reaches_its_own_hooks_after_the_commit(
-    store: _PG, hooks: list[tuple[str, str | None]]
+async def test_a_writer_s_registry_change_reaches_its_own_hooks_after_the_commit(
+    store: _PG, hooks: list[tuple[str, str | None]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def write() -> None:
-        async with grant_cache.writing() as conn:
-            grant_cache.changing(conn, ORG, kind=NAMESPACES, namespace="team")
-            assert hooks == []
-
-    asyncio.run(write())
-    assert hooks == [(ORG, "team")]
+    at_commit: list[list[tuple[str, str | None]]] = []
+    monkeypatch.setattr(store, "on_commit", lambda: at_commit.append(list(hooks)))
+    async with grant_cache.writing() as tx:
+        tx.changing(ORG, kind=NAMESPACES, namespace="team")
+    assert at_commit == [[]] and hooks == [(ORG, "team")]
 
 
 # -- the listener -------------------------------------------------------------------------
@@ -370,9 +368,9 @@ def listening(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     async def execute(sql: str, *args: Any) -> str:
         state.pool.append(sql)
-        if args[1].startswith("probe:"):
+        for payload in args[1]:
             for session in state.opened[-1:]:
-                session.notify(args[1])
+                session.notify(payload)
         return ""
 
     async def fetch(sql: str, *_a: Any) -> list[dict[str, Any]]:
@@ -410,8 +408,9 @@ async def test_a_verified_session_moves_marks_on_notices_and_pings_when_quiet(
         await _until(lambda: grant_cache._marks.get((ORG, GRANTS)) == 2)
         await _until(lambda: session.pings >= 2)
         assert grant_cache.fresh()
-        # A verified session polls nothing on the pool.
-        assert pg_generations.READ_ALL not in listening.pool
+        # The probe took a notice's statement, which waits for no standby, and a verified
+        # session polls nothing on the pool.
+        assert listening.pool == [pg_generations._NOTIFY]
     finally:
         task.cancel()
 

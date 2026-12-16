@@ -263,23 +263,25 @@ How a change reaches the caches:
 - a change bumps its rows in its own transaction, after its head rows and sorted by kind,
   then takes the policy lock last (`grant_cache.writing`; a change whose rows are still in
   ClickHouse bumps in a transaction of its own after its write, `grant_cache.changed`);
-- once that commits, the writer sends `NOTIFY loom_generation` in a transaction of its
-  own with `synchronous_commit` off, awaited in every process, the CLI's and the workers
-  child's included. No transaction that writes a head, a generation or the policy
-  notifies: a notifying commit holds the notify queue lock through its standby wait, so a
-  head write would hold its org's policy lock while it queued behind every notifying
+- once that commits, the writer sends `NOTIFY loom_generation` in a transaction of its own
+  with `synchronous_commit` off, and awaits it in every process: a CLI command cancels a
+  task left behind when it returns. No transaction that writes a head, a generation or the
+  policy notifies: a notifying commit holds the notify queue lock through its standby wait,
+  so a head write would hold its org's policy lock while it queued behind every notifying
   commit of the cell. A memory commit never bumps or notifies;
 - a notice is `kind:generation:org[:namespace]`, the namespace last so a reserved name
   holding `:` still parses;
 - each web process listens on one session of its own (the `listen` class,
   `server/core/pg_listen.py`) to the primary, never through a transaction pooler: LISTEN,
-  then a read of every row, then a probe it sends itself from the pool. Once the probe
-  arrives the session is verified and pings after `acl_watermark_poll_seconds` without a
-  notice; while no verified session listens, the process reads every row that often on
-  the pool, and past `acl_watermark_max_stale_seconds` with nothing heard it serves no
-  cached entry. A notice moves a cache's mark only for a generation above the one last
-  seen; a `namespaces` notice that names a namespace goes to the registry caches' hooks
-  instead, and one that skips a generation drops the org's registry snapshots whole;
+  then a read of every row, then a probe it sends itself from the pool, in a notice's
+  statement. Once the probe arrives the session is verified and pings after
+  `acl_watermark_poll_seconds` without a notice; while no verified session listens, the
+  process reads every row that often on the pool, and past `acl_watermark_max_stale_seconds`
+  with nothing heard it serves no cached entry. A lost session opens again after a jittered
+  delay that doubles while sessions end unverified. A notice moves a cache's mark only for a
+  generation above the one last seen; a `namespaces` notice that names a namespace goes to
+  the registry caches' hooks instead, and one that skips a generation drops the org's
+  registry snapshots whole;
 - a notice lost to a crash between the two commits, or to a notify that failed twice, is
   bounded by the caches' TTL, and a session that opens again reads every row;
 - org deletion keeps an org's rows, so a generation never climbs back to a value a process

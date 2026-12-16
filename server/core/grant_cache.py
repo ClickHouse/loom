@@ -20,15 +20,13 @@ younger than `jwt_revocation_max_stale_seconds`, the bound a token check
 already lives with, and refuses (503) past it; an entry a watermark move has
 since superseded is never served so, whoever that write was for.
 
-Under the Postgres authority the watermark is `loom.cache_generations`: a change
-bumps its org's generation of its kind and the org's policy in one transaction
-and announces it once that commits (`server/core/pg_generations.py`), and each
-web process hears it on its listen session (`server/core/pg_listen.py`) instead
-of polling `loom.acl_versions`, which no write touches there. A write whose rows
-are Postgres heads records its changes with `changing` in its own transaction
-(`writing`); one whose rows are in ClickHouse calls `changed` after its write.
-Either way this process drops the change's entries only once the commit has
-returned, so a read in between cannot store the rows from before it.
+Under the Postgres authority the watermark is `loom.cache_generations`
+(`server/core/pg_generations.py`), which each web process hears on its listen
+session (`server/core/pg_listen.py`). A write whose rows are Postgres heads
+records its changes in its own transaction (`writing`); one whose rows are in
+ClickHouse calls `changed` after its write. Either way this process drops the
+change's entries once the commit has returned, so a read in between cannot keep
+the rows from before it.
 """
 
 from __future__ import annotations
@@ -240,8 +238,9 @@ async def announced(
 async def changed(org: str, subjects: Iterable[str] | None = None, *, kind: str = GRANTS) -> None:
     """A change of `kind` in `org` was written (a grant, a group, the tree):
     drop it here at once, and move the org's watermark of `kind` so every other
-    process drops it at its next poll. A watermark row that is never written
-    leaves the change to the TTL."""
+    process drops it: an `acl_versions` row each process polls, or under Postgres
+    a generation bump it hears. A watermark that is never written leaves the
+    change to the TTL."""
     from server.core import pg
 
     if pg.enabled():
@@ -261,17 +260,12 @@ async def changed(org: str, subjects: Iterable[str] | None = None, *, kind: str 
         log.warning(
             "grant cache: watermark for org %s not written: %s", log_value(org), log_value(e)
         )
-    from server.core import pg
-
-    # Who may read which peer changed: a write admitted before it starts over.
-    await pg.bump_policy(org)
 
 
 async def _changed_in_postgres(org: str, subjects: Iterable[str] | None, kind: str) -> None:
-    """`changed` under Postgres, after a write to ClickHouse: one transaction bumps the
-    org's generation of `kind` and its policy, then this process drops the change whether
-    that transaction committed or not (the write it follows may have landed), and only
-    after a commit are the notices sent."""
+    """Bump the org's generation of `kind` and its policy in one transaction (who may read
+    which peer changed: a write admitted before it starts over), drop the change here even
+    when that fails (the write it follows may have landed), and notify after a commit."""
     from server.core import pg, pg_generations
 
     try:
@@ -291,32 +285,41 @@ class _Change:
     namespace: str
 
 
-# The changes each open `writing` transaction recorded, by its connection.
-_recording: dict[int, list[_Change]] = {}
+@dataclass(slots=True)
+class Writing:
+    """One `writing` transaction: its connection, and the changes its block records."""
+
+    conn: Any
+    changes: list[_Change]
+
+    def changing(
+        self,
+        org: str,
+        subjects: Iterable[str] | None = None,
+        *,
+        kind: str = GRANTS,
+        namespace: str = "",
+    ) -> None:
+        """Record a change of `kind` in `org`: for GRANTS the spellings it wrote (every one
+        with None), for NAMESPACES the namespace it wrote ('' for none)."""
+        spellings = None if subjects is None else frozenset(subjects)
+        self.changes.append(_Change(org, spellings, kind, namespace))
 
 
 @asynccontextmanager
-async def writing() -> AsyncIterator[Any]:
-    """A Postgres transaction that writes rows these caches read (Postgres mode): its
-    block writes the head rows and records each change with `changing`. Its tail bumps
-    the changes' generations, then the policy of each org with a grant, group or tree
-    change, so every such transaction takes its locks in one order: head rows, then
-    generation rows sorted by kind, then the policy lock, which the org's memory commits
-    wait on and which is held only for the tail and the commit. Once the commit returns,
-    this process drops the changes and the notices are sent. A commit whose outcome is
-    unknown still drops them here and sends nothing: the change may have landed, and the
-    TTL bounds it elsewhere."""
+async def writing() -> AsyncIterator[Writing]:
+    """A Postgres transaction whose block writes head rows these caches read and records
+    each change (`Writing.changing`). Its tail bumps the generations, then the policy last,
+    since every memory commit of the org waits on that lock. Once the commit returns, or
+    fails with an unknown outcome, this process drops the changes; only a commit sends the
+    notices."""
     from server.core import pg, pg_generations
 
     changes: list[_Change] = []
     notices: list[str] = []
     try:
         async with pg.transaction() as conn:
-            _recording[id(conn)] = changes
-            try:
-                yield conn
-            finally:
-                del _recording[id(conn)]
+            yield Writing(conn, changes)
             notices = await _bump(conn, changes)
     except BaseException as e:
         if pg.may_have_committed(e):
@@ -326,37 +329,25 @@ async def writing() -> AsyncIterator[Any]:
     await pg_generations.notify(notices)
 
 
-def changing(
-    conn: Any,
-    org: str,
-    subjects: Iterable[str] | None = None,
-    *,
-    kind: str = GRANTS,
-    namespace: str = "",
-) -> None:
-    """Record, in the `writing` transaction on `conn`, a change of `kind` in `org`: for
-    GRANTS the spellings it wrote (every one with None), for NAMESPACES the namespace it
-    wrote ('' for a change that names none)."""
-    _recording[id(conn)].append(
-        _Change(org, None if subjects is None else frozenset(subjects), kind, namespace)
-    )
-
-
 async def _bump(conn: Any, changes: list[_Change]) -> list[str]:
+    """Bump every org's generations, sorted by org, then the policy of each org with a
+    grant, group or tree change: one lock order for every such transaction."""
     from server.core import pg, pg_generations
 
     notices = []
-    orgs = sorted({c.org for c in changes})
-    for org in orgs:
+    policies = []
+    for org in sorted({c.org for c in changes}):
         mine = [c for c in changes if c.org == org]
+        kinds = {c.kind for c in mine}
         # A notice names one namespace; a change of several names none, which drops the
         # org's registry snapshots whole in every process.
         names = {c.namespace for c in mine if c.kind == NAMESPACES}
         namespace = names.pop() if len(names) == 1 else ""
-        notices += await pg_generations.bump(conn, org, {c.kind for c in mine}, namespace)
-    for org in orgs:
-        if any(c.org == org and c.kind in _POLICY_KINDS for c in changes):
-            await pg.bump_policy_in(conn, org)
+        notices += await pg_generations.bump(conn, org, kinds, namespace)
+        if kinds & _POLICY_KINDS:
+            policies.append(org)
+    for org in policies:
+        await pg.bump_policy_in(conn, org)
     return notices
 
 
