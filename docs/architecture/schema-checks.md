@@ -581,32 +581,33 @@ detaches it, and its runs answer `unable` with `source_removed`.
 ## Under the Postgres authority
 
 Under the Postgres authority the definitions live in Postgres
-`loom.knowledge_schema_checks`: one row per target, keyed by
-`(org, namespace, target_kind, target_key, agent)`, holding its newest `define` or
-`remove` event. A set, a run and both reads take the definitions from there. The results
+`loom.knowledge_schema_checks`: one row per attached target, keyed by
+`(org, namespace, target_kind, target_key, agent)`, holding its definition. A detach
+deletes the row. A set, a run and both reads take the definitions from there. The results
 stay appended to the ClickHouse table, written as described above, and a run's interval
 and the newest results are read there with sequential consistency.
 
-- A set reads the target's newest row and the namespace's count against its ceiling and
-  writes the new row in one Postgres transaction. The transaction holds two advisory
-  locks, named as the namespace's lease and the write fence are, the second shared, and
-  both end with it. A set that finds either held answers 503 with a one-second retry
-  and has written nothing. Under the locks it reads whether an erasure of the namespace
-  or of the caller started since the call began, and refuses with 422 if one did.
+- A set reads the target's row and the namespace's count against its ceiling and writes
+  the new row in one Postgres transaction. The transaction holds two advisory locks, the
+  namespace's and the org's, the second shared, and both end with it. A set that finds
+  either held answers 503 with a one-second retry and has written nothing. Under the
+  locks an attach reads whether an erasure of the namespace or of the caller started
+  since the call began, and refuses with 422 if one did. A detach writes nothing, so it
+  reads no erasure.
 - Text Postgres cannot store, a NUL character or a lone surrogate, is refused with 422
-  on a set, and a read that names it finds no check.
+  on a set before any read, and a read that names it finds no check.
 - The Postgres step `pg_schema_checks.erase` deletes a namespace's rows, or rewrites an
-  erased user as `actor`, holding the write fence exclusive, so a set commits wholly
-  before it or reads the erasure after it. It runs before `schema_checks.delete` and
+  erased user as `actor`, holding the org's lock exclusive, so a set commits wholly
+  before it or reads the erasure after it. It runs after `schema_checks.delete` and
   `schema_checks.scrub`, which still reach the results, and a Postgres restore runs it
   again from the erasure ledger.
-- The first boot copies each target's newest ClickHouse definition into Postgres before
-  the process serves, a page of 1,000 rows at a time read with sequential reads (step
-  `heads_copied:knowledge_schema_checks`,
+- The first boot copies each attached target's newest ClickHouse definition into
+  Postgres before the process serves, a page of 1,000 rows at a time read with
+  sequential reads (step `heads_copied:knowledge_schema_checks`,
   [how a table moves](storage-layout.md#how-a-table-moves)). The ClickHouse definitions
   stay, frozen: no request reads them, and the two ClickHouse steps keep reaching them.
-  A target whose newest definition holds text Postgres cannot store is left out, and
-  the log names how many were.
+  A target whose newest definition holds text Postgres cannot store is left out; the log
+  names each such target and counts them at the end of the walk.
 
 Under ClickHouse-only every statement runs on the ClickHouse table, as the sections
 above describe.
@@ -772,7 +773,7 @@ report; nothing is gated (rule 145).
 
 The definitions move to Postgres under the Postgres authority only in a release whose
 upgrade is a full stop, so no build that writes them to ClickHouse runs beside one that
-reads them from Postgres (rule 333).
+reads them from Postgres (rule 341).
 
 ## Alternatives considered
 

@@ -273,8 +273,8 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/knowledge/store/pg_suites.py": {
         ("_insert_sql", "INSERT INTO", "{table}"): 1,
     },
-    # A schema check's definition upsert, and the copy's removal of a target whose newest
-    # definition Postgres cannot store, both on `TABLE`, loom.knowledge_schema_checks.
+    # A schema check's definition upsert, and the delete of a detached target's definition
+    # or of one Postgres cannot store, both on `TABLE`, loom.knowledge_schema_checks.
     "server/knowledge/store/pg_schema_checks.py": {
         ("", "INSERT INTO", "{TABLE}"): 1,
         ("", "DELETE FROM", "{TABLE}"): 1,

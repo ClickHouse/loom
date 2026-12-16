@@ -37,11 +37,12 @@ The weekly reminder of a namespace counts its checks that need a person
 Every statement on the table runs under `own_write_reads()`: a call that lands on
 another replica than the last write still reads it.
 
-Under the Postgres authority a target's definition is a Postgres row
-(`server.knowledge.store.pg_schema_checks`) and the results stay ClickHouse rows. A set
-reads the registration, the head and the newest result first, then decides and writes in
-one transaction holding the namespace's lock and the writer lock shared, in place of the
-namespace's lease and the write fence (`_set_in_postgres`).
+Under the Postgres authority an attached target's definition is a Postgres row
+(`server.knowledge.store.pg_schema_checks`), which a detach deletes, and the results stay
+ClickHouse rows. A set reads the registration, the head and the newest result first, then
+decides and writes in one transaction holding the namespace's lock and the org's
+schema-check lock shared, in place of the namespace's lease and the write fence
+(`_set_in_postgres`).
 """
 
 from __future__ import annotations
@@ -347,35 +348,32 @@ async def _set_in_postgres(
 ) -> SchemaCheckSetOutput:
     """The set under the Postgres authority. The registration, the head and the newest
     result are read first; then one transaction holding the namespace's lock and the
-    writer lock shared reads the target's definition, counts the ceiling, reads the
-    erasure ledger and writes. An erasure of the namespace's checks takes the writer lock
-    exclusive, so a set either commits before it and is deleted with the rest, or reads
-    the registered erasure and refuses; a set that finds either lock held answers 503, as
-    a busy lease does. Text Postgres cannot store is refused first."""
+    org's schema-check lock shared reads the target's definition, counts the ceiling,
+    reads the erasure ledger and writes. An erasure of the namespace's checks takes the
+    org's lock exclusive, so a set either commits before it and is deleted with the rest,
+    or reads the registered erasure and refuses; a set that finds either lock held
+    answers 503, as a busy lease does. Text Postgres cannot store is refused first. A
+    detach deletes the target's row: it writes nothing an erasure would have to reach."""
     org, ns, source = input.org, input.namespace, input.source
-    actor = label_actor()
     bound = {"org": org, "namespace": ns, "target_key": target[1], "agent": target[2]}
     if not input.objects:
-        pg_schema_checks.refuse_unstorable({**bound, "actor": actor})
+        pg_schema_checks.refuse_unstorable(bound)
         async with pg_schema_checks.turn(org, ns) as conn:
-            newest = await pg_schema_checks.newest(org, ns, target, conn=conn)
-            if newest is None or newest["event"] != rules.DEFINE:
-                return SchemaCheckSetOutput(changed=False)
-            await _put(conn, _remove_row(org, ns, target, newest, actor), started)
-        return SchemaCheckSetOutput(changed=True)
+            dropped = await pg_schema_checks.drop(conn, org, ns, target)
+        return SchemaCheckSetOutput(changed=dropped)
+    actor = label_actor()
+    pg_schema_checks.refuse_unstorable({**bound, "source": source, "actor": actor})
     declared, head = await _declaration(input, target)
     with own_write_reads():
         last = await _newest_result(org, ns, target)
     objects = rules.encode(declared)
-    pg_schema_checks.refuse_unstorable(
-        {**bound, "source": source, "objects": objects, "actor": actor}
-    )
+    pg_schema_checks.refuse_unstorable({"objects": objects})
     async with pg_schema_checks.turn(org, ns) as conn:
+        # A Postgres row is always an attached definition.
         newest = await pg_schema_checks.newest(org, ns, target, conn=conn)
-        attached = newest is not None and newest["event"] == rules.DEFINE
-        if newest is not None and attached and _same(newest, objects, source, head):
+        if newest is not None and _same(newest, objects, source, head):
             return _unchanged(target, source, declared, newest, head, last)
-        if not attached:
+        if newest is None:
             held = await pg_schema_checks.attached_count(conn, org, ns, rules.MAX_CHECKS)
             if held >= rules.MAX_CHECKS:
                 raise ValidationError(_CEILING.format(ns=ns, cap=rules.MAX_CHECKS))

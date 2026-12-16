@@ -2,9 +2,10 @@
 own (LOOM_PG_DSN) and the ClickHouse the run names: concurrent sets at one below the
 ceiling attach exactly one target; a set beside a namespace erasure answers 503 and then
 reads it, writing nothing, and a set the erasure waits on is deleted by it; the user step
-rewrites only the user's definitions, which the residue counts by actor; and the first
-boot's step copies each target's newest ClickHouse definition, resuming after a stop,
-leaving a definition Postgres cannot store and every ClickHouse row in place, so the
+rewrites only the user's definitions, which the residue counts by actor; a detach deletes
+the row; and the first boot's step copies each attached target's newest ClickHouse
+definition, resuming after a stop, also from a page that ends on a key Postgres cannot
+store, leaving a definition Postgres cannot store and every ClickHouse row in place, so the
 definitions and the list read from Postgres answer what main's ClickHouse statements
 answer (server/knowledge/store/pg_schema_checks.py,
 server/knowledge/app/schema_checks_boot.py)."""
@@ -94,12 +95,21 @@ async def _set(org: str, key: str) -> Any:
         )
 
 
+async def _detach(org: str, key: str) -> Any:
+    admin = principal("admin", org=org, subject="bo", service_account=False, namespaces=(NS,))
+    body = {"target_kind": "memory", "target_key": key, "objects": []}
+    with acting_as(admin):
+        return await app.handle_schema_checks_set(
+            SchemaCheckSetInput(org=org, namespace=NS, **body)
+        )
+
+
 async def _seed(org: str, count: int, *, actor: str = "human:ana") -> None:
     """`count` attached checks of the namespace, keys k0, k1, ..."""
     await pg.execute(
         "INSERT INTO loom.knowledge_schema_checks (org, namespace, target_kind, target_key, "
-        "event, event_id, definition_id, at, actor, source_class) "
-        "SELECT $1, $2, 'memory', 'k' || i, 'define', gen_random_uuid(), gen_random_uuid(), "
+        "event_id, definition_id, at, actor, source_class) "
+        "SELECT $1, $2, 'memory', 'k' || i, gen_random_uuid(), gen_random_uuid(), "
         "now(), $4, 'asserted' FROM generate_series(0, $3 - 1) AS i",
         org,
         NS,
@@ -110,7 +120,7 @@ async def _seed(org: str, count: int, *, actor: str = "human:ana") -> None:
 
 async def _definitions(org: str) -> list[Any]:
     return await pg.fetch(
-        "SELECT target_key, event, actor FROM loom.knowledge_schema_checks WHERE org = $1 "
+        "SELECT target_key, source_name, actor FROM loom.knowledge_schema_checks WHERE org = $1 "
         "ORDER BY target_key",
         org,
     )
@@ -140,9 +150,18 @@ async def test_concurrent_sets_one_below_the_ceiling_attach_exactly_one(
     refused = [o for o in out if isinstance(o, BaseException)]
     assert len(refused) == 5 and all(isinstance(o, ValidationError) for o in refused)
     assert all(f"has {rules.MAX_CHECKS} schema checks" in str(o) for o in refused)
-    attached = [r for r in await _definitions(org) if r["event"] == "define"]
-    assert len(attached) == rules.MAX_CHECKS
+    assert len(await _definitions(org)) == rules.MAX_CHECKS
     assert len(await store.attached(org, NS, rules.MAX_CHECKS + 1, ch=ch)) == rules.MAX_CHECKS
+
+
+async def test_a_detach_deletes_the_definition(world: dict[str, Any]) -> None:
+    org = world["org"]
+    assert (await _set(org, "k")).changed
+    assert [r["target_key"] for r in await _definitions(org)] == ["k"]
+
+    assert (await _detach(org, "k")).changed
+    assert await _definitions(org) == []
+    assert not (await _detach(org, "k")).changed
 
 
 async def _waiting_on_advisory_lock() -> None:
@@ -160,9 +179,9 @@ async def _waiting_on_advisory_lock() -> None:
 async def test_a_set_beside_a_namespace_erasure_answers_503_then_reads_the_erasure(
     world: dict[str, Any], dsn: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """While the erasure holds the writer lock a set answers 503 and writes nothing; once
-    it committed, a set takes the lock and reads the erasure, registered before its step
-    ran, and refuses."""
+    """While the erasure holds the org's schema-check lock a set answers 503 and writes
+    nothing; once it committed, a set takes the lock and reads the erasure, registered
+    before its step ran, and refuses."""
     org = world["org"]
     registered = False
 
@@ -174,9 +193,7 @@ async def test_a_set_beside_a_namespace_erasure_answers_503_then_reads_the_erasu
     try:
         tx = eraser.transaction()
         await tx.start()
-        await eraser.execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", rules.writer_lease_name(org)
-        )
+        await pg.fence_schema_checks(eraser, org)
         with pytest.raises(OverloadedError, match="being changed"):
             await _set(org, "k")
         registered = True
@@ -227,8 +244,8 @@ async def test_the_user_step_rewrites_only_the_user_s_definitions_and_the_residu
     )
     await pg.execute(
         "INSERT INTO loom.knowledge_schema_checks (org, namespace, target_kind, target_key, "
-        "event, event_id, definition_id, at, actor, source_class) VALUES ($1, $2, 'memory', "
-        "'other', 'remove', gen_random_uuid(), gen_random_uuid(), now(), 'human:ana', 'asserted')",
+        "event_id, definition_id, at, actor, source_class) VALUES ($1, $2, 'memory', "
+        "'other', gen_random_uuid(), gen_random_uuid(), now(), 'human:ana', 'asserted')",
         org,
         NS,
     )
@@ -359,8 +376,8 @@ async def test_the_first_boot_copies_each_target_s_newest_definition_and_leaves_
     await mode_steps.run_once(STEP, schema_checks_boot.mode_step(ch, Unfinished()))
     assert await mode_steps.open_steps([STEP]) == []
 
-    held = {r["target_key"]: r for r in await _definitions(org)}
-    assert {k: r["event"] for k, r in held.items()} == {"a": "define", "b": "define", "c": "remove"}
+    # `c` was detached, so no row holds it; `d`'s newest definition holds a NUL.
+    assert [r["target_key"] for r in await _definitions(org)] == ["a", "b"]
     # Every ClickHouse row stays, frozen.
     left = ch_client.query(
         "SELECT count() FROM loom.knowledge_schema_checks WHERE org = {o:String}",
@@ -373,8 +390,8 @@ async def test_the_first_boot_copies_each_target_s_newest_definition_and_leaves_
             patch.setattr(pg, "enabled", lambda: False)
             from_ch = await store.newest_definition_event(org, NS, "memory", key, "-", ch=ch)
         assert from_ch is not None
-        if key == "d":
-            assert from_pg is None  # its newest holds a NUL: no Postgres row
+        if key in ("c", "d"):
+            assert from_pg is None, key  # detached, or its newest holds a NUL: no row
             continue
         assert from_pg is not None and _plain(from_pg) == _plain(from_ch), key
     from_pg_list = await store.attached(org, NS, 501, ch=ch)
@@ -399,3 +416,19 @@ def _plain(value: Any) -> Any:
     if type(value).__name__ == "UUID":
         return str(value)
     return value
+
+
+async def test_the_copy_resumes_from_a_page_that_ends_on_a_key_postgres_cannot_store(
+    world: dict[str, Any], ch: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page's last row holds a NUL in its key, so the cursor the step records does:
+    the jsonb cursor takes it, and the next page reads on from it."""
+    org = world["org"]
+    rows = [_ch_row(org, key, 0, "define") for key in ("a", "b\x00", "c")]
+    ch_client.insert("loom.knowledge_schema_checks", rows, column_names=_CH_COLUMNS)
+    monkeypatch.setattr(schema_checks_boot, "_PAGE", 2)
+
+    await mode_steps.run_once(STEP, schema_checks_boot.mode_step(ch, Unfinished()))
+
+    assert await mode_steps.open_steps([STEP]) == []
+    assert [r["target_key"] for r in await _definitions(org)] == ["a", "c"]

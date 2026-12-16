@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -105,7 +106,6 @@ def _definition(target: tuple[str, str, str], at: datetime) -> dict[str, Any]:
         "target_kind": target[0],
         "target_key": target[1],
         "agent": target[2],
-        "event": "define",
         "event_id": event_id,
         "at": at,
         "target_sha256": SHA,
@@ -299,39 +299,71 @@ class _Conn:
         self.many.append((sql, args))
 
 
-def test_a_copy_page_writes_each_target_s_newest_and_drops_what_postgres_cannot_store(
-    monkeypatch: pytest.MonkeyPatch,
+def test_a_copy_page_writes_each_attached_target_and_drops_the_rest(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A target's last row of the page is written; a target whose newest row Postgres cannot
-    store gets no row, so an earlier page's copy of it goes; a key Postgres cannot store
-    has no row to drop. A full page names its last key, a short one ends the walk. The
-    rows of an unfinished erasure's scope are copied."""
-    first = [_event("a", 0), _event("a", 1), _event("b", 0, objects="[\x00]"), _event("c\x00", 0)]
-    pages = [first, [_event("d", 0)]]
+    """A target whose last row of the page is a storable `define` is written; a detached
+    one, or one whose newest definition Postgres cannot store, gets no row, so an earlier
+    page's copy of it goes; a key Postgres cannot store has no row to drop. Each skipped
+    definition is logged by its key once its target ends, and the walk's end logs the
+    count. A full page names its last key, a short one ends the walk. The rows of an
+    unfinished erasure's scope are copied."""
+    first = [
+        _event("a", 0),
+        _event("a", 1),
+        _event("b", 0, objects="[\x00]"),
+        _event("c\x00", 0),
+        _event("e", 0, event="remove"),
+        _event("f", 0, objects="[\x00]"),
+    ]
+    # `f` goes on in the second page, where its newest definition is storable.
+    pages = [first + [_event("f", 1)], [_event("f", 1), _event("g", 0, objects="[\x00]")]]
     asked: list[Any] = []
 
     async def events(after: Any, limit: int, *, ch: Any) -> list[dict[str, Any]]:
-        asked.append(after)
+        asked.append((after, limit))
         return pages[len(asked) - 1]
 
     monkeypatch.setattr(store, "definition_events", events)
-    monkeypatch.setattr(schema_checks_boot, "_PAGE", 4)
+    monkeypatch.setattr(schema_checks_boot, "_PAGE", 6)
     step = schema_checks_boot.mode_step(None, Unfinished(orgs=frozenset({ORG})))
     assert step.clear is None
 
-    page = asyncio.run(step.page(None))
-    conn = _Conn()
-    assert page.insert is not None and asyncio.run(page.insert(conn)) == 1
-    assert page.last == store.walk_key(first[-1])
-    (put, written), (drop, dropped) = conn.many
-    assert put.startswith("INSERT INTO loom.knowledge_schema_checks") and "DO UPDATE" in put
-    # The upsert binds the key, then user_id, session_id, event and event_id.
-    assert [w[8] for w in written] == [first[1]["event_id"]]
-    assert drop.startswith("DELETE FROM loom.knowledge_schema_checks")
-    assert dropped == [(ORG, NS, "memory", "b", "-")]
+    with caplog.at_level("WARNING", logger="loom.knowledge.schema_checks_boot"):
+        page = asyncio.run(step.page(None))
+        conn = _Conn()
+        assert page.insert is not None and asyncio.run(page.insert(conn)) == 1
+        assert page.last == store.walk_key(first[-1])
+        (put, written), (drop, dropped) = conn.many
+        assert put.startswith("INSERT INTO loom.knowledge_schema_checks") and "DO UPDATE" in put
+        # The upsert binds the key, then user_id, session_id and event_id.
+        assert [w[7] for w in written] == [first[1]["event_id"]]
+        assert drop.startswith("DELETE FROM loom.knowledge_schema_checks")
+        assert dropped == [(ORG, NS, "memory", k, "-") for k in ("b", "e", "f")]
+        skipped = [r.getMessage() for r in caplog.records]
+        assert skipped == [
+            f"schema checks copy: the definition of {key!r} holds text Postgres cannot "
+            "store; left in ClickHouse"
+            for key in [(ORG, NS, "memory", "b", "-"), (ORG, NS, "memory", "c\x00", "-")]
+        ]
 
-    short = asyncio.run(step.page(page.last))
-    assert short.last is None and asked == [None, page.last]
+        short = asyncio.run(step.page(page.last))
+        assert short.last is None and asked == [(None, 7), (page.last, 7)]
+        conn = _Conn()
+        assert short.insert is not None and asyncio.run(short.insert(conn)) == 1
+        assert caplog.records[-1].getMessage() == (
+            "schema checks copy: 3 definition(s) Postgres cannot store left in ClickHouse"
+        )
+
+
+def test_the_walk_key_takes_any_text_through_jsonb() -> None:
+    """The cursor is one JSON string of ASCII escapes, which a jsonb column holds whatever
+    a key's text is, and `definition_events` reads it back."""
+    row = _event("k\x00\ud800", 0)
+    key = store.walk_key(row)
+    assert isinstance(key, str) and key.isascii()
+    assert json.loads(json.dumps(key)) == key
+    assert json.loads(key)[3] == "k\x00\ud800"
 
 
 def test_the_step_is_one_of_the_first_boot_s_and_the_table_is_registered() -> None:
@@ -380,11 +412,16 @@ class _Postgres:
 
     async def attached_count(self, conn: Any, org: str, ns: str, cap: int) -> int:
         self.calls.append("count")
-        return min(cap, sum(1 for r in self.rows.values() if r["event"] == "define"))
+        return min(cap, len(self.rows))
 
     async def put(self, conn: Any, row: dict[str, Any]) -> None:
         self.calls.append("put")
         self.rows[(row["target_kind"], row["target_key"], row["agent"])] = row
+
+    async def drop(self, conn: Any, org: str, ns: str, target: Any) -> bool:
+        assert conn == "conn"
+        self.calls.append("drop")
+        return self.rows.pop(tuple(target), None) is not None
 
 
 @pytest.fixture
@@ -393,14 +430,20 @@ def postgres(monkeypatch: pytest.MonkeyPatch) -> _Postgres:
     the table; no lease and no ClickHouse definition read or insert."""
     monkeypatch.setattr(pg, "enabled", lambda: True)
     db = _Postgres()
-    for name in ("turn", "newest", "attached_count", "put"):
+    for name in ("turn", "newest", "attached_count", "put", "drop"):
         monkeypatch.setattr(pg_schema_checks, name, getattr(db, name))
 
     async def find(*_: Any) -> dict[str, Any]:
         return {"databases": ["sales"], "tombstoned_at": None}
 
     async def heads(org: str, ns: str, targets: list[Any]) -> dict[Any, Head]:
-        return {t: Head(content_sha256=SHA, version=7) for t in targets}
+        # A key Postgres cannot store reads as absent, as `pg_memory.heads_by_keys` reads it.
+        return {
+            t: Head(unavailable="absent")
+            if pg.unstorable(t)
+            else Head(content_sha256=SHA, version=7)
+            for t in targets
+        }
 
     async def results(*_: Any, **__: Any) -> list[dict[str, Any]]:
         db.calls.append("results")
@@ -466,14 +509,12 @@ def test_under_postgres_a_set_decides_and_writes_in_one_turn(postgres: _Postgres
     assert not again.changed and again.item.definition_id == out.item.definition_id
     assert postgres.calls == ["results", "turn", "newest", "commit"]
 
+    # A detach deletes the row and writes nothing, so it reads no erasure.
     postgres.calls.clear()
     assert _detach().changed
-    assert postgres.calls == ["turn", "newest", "erasure", "put", "commit"]
-    removed = postgres.rows[("memory", KEY, "-")]
-    assert removed["event"] == "remove" and removed["definition_id"] == out.item.definition_id
-    assert removed["at"] > row["at"]
+    assert postgres.calls == ["turn", "drop", "commit"] and not postgres.rows
     postgres.calls.clear()
-    assert not _detach().changed and "put" not in postgres.calls
+    assert not _detach().changed and postgres.calls == ["turn", "drop", "commit"]
 
 
 def test_under_postgres_an_erasure_since_the_call_began_refuses_the_write(
@@ -487,20 +528,29 @@ def test_under_postgres_an_erasure_since_the_call_began_refuses_the_write(
 
 def test_under_postgres_the_ceiling_counts_inside_the_turn(postgres: _Postgres) -> None:
     for i in range(rules.MAX_CHECKS):
-        postgres.rows[("memory", f"k{i}", "-")] = {"event": "define"}
+        postgres.rows[("memory", f"k{i}", "-")] = {}
     with pytest.raises(ValidationError, match=f"has {rules.MAX_CHECKS} schema checks"):
         _set()
     assert "put" not in postgres.calls
 
 
-def test_under_postgres_text_postgres_cannot_store_is_refused_before_the_turn(
-    postgres: _Postgres,
+def test_under_postgres_text_postgres_cannot_store_is_refused_before_any_read(
+    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A set naming such a key answers 422, not the 404 of the head that reads as absent,
+    and reads neither the registration nor the head; so does such a source."""
+
+    async def no_read(*_: Any) -> Any:
+        raise AssertionError("a set naming text Postgres cannot store read the registration")
+
+    monkeypatch.setattr(app.registrations, "find", no_read)
     with pytest.raises(ValidationError, match="target_key holds a NUL"):
         _set("k\x00")
+    with pytest.raises(ValidationError, match="source holds a NUL"):
+        _set(source="ware\x00house")
     with pytest.raises(ValidationError, match="target_key holds a NUL"):
         _detach("k\x00")
-    assert not postgres.turns
+    assert not postgres.turns and not postgres.calls
 
 
 def test_the_postgres_step_erases_the_definitions_after_the_clickhouse_step() -> None:
@@ -545,6 +595,11 @@ class _Session:
         self.sql.append((sql, args))
         return 2
 
+    async def fetch(self, sql: str, *args: Any) -> list[Any]:
+        # The user scope's page of curator drafts: none.
+        self.sql.append((sql, args))
+        return []
+
     @contextlib.asynccontextmanager
     async def transaction(self) -> AsyncIterator[None]:
         yield
@@ -562,15 +617,19 @@ def session(monkeypatch: pytest.MonkeyPatch) -> _Session:
     return conn
 
 
-def test_the_erasers_take_the_writer_lock_exclusive_before_they_change_a_row(
+def test_the_erasers_take_the_org_s_lock_exclusive_before_they_change_a_row(
     session: _Session,
 ) -> None:
     assert asyncio.run(steps_pg.delete_pg_schema_checks_by_namespace(ORG, ["a", "b\x00"])) == 3
     assert asyncio.run(steps_pg.scrub_pg_schema_checks_by_user(ORG, ["bo"])) == 2
 
     (lock, held), (delete, scope), (lock2, _), (scrub, user) = session.sql
-    assert lock == lock2 == "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))"
-    assert held == (rules.writer_lease_name(ORG),)
+    assert (
+        lock
+        == lock2
+        == ("SELECT pg_advisory_xact_lock(hashtextextended('loom.schema_checks/' || $1::text, 0))")
+    )
+    assert held == (ORG,)
     assert "DELETE FROM loom.knowledge_schema_checks" in delete and scope == (ORG, ["a"])
     assert "SET actor = $3" in scrub and user == (ORG, label_actors(["bo"]), ERASED)
     session.sql.clear()

@@ -936,6 +936,8 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
         "org": org,
         "namespace": s.ns_a,
         "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
         "target_kind": "memory",
         "target_key": s.keys[0],
         "at": datetime.now(UTC).replace(tzinfo=None, microsecond=0),
@@ -943,6 +945,7 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
         "event_id": definition_id,
         "definition_id": definition_id,
         "target_sha256": "a" * 64,
+        "target_version": 1,
         "source_name": n_source,
         "objects": json.dumps(
             [{"database": "sales", "table": "orders", "column": n_column, "type": ""}],

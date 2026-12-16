@@ -1,10 +1,11 @@
--- Under the Postgres authority, the schema checks' definitions: one row per target, its
--- newest `define` or `remove` event (server/knowledge/store/pg_schema_checks.py). A set
--- writes it in one transaction under the namespace's lock, so the ceiling and the
--- equal-definition answer are exact. Each run's result stays an appended row of the
--- ClickHouse table loom.knowledge_schema_checks. `objects` is the JSON text the writer
--- stores, not jsonb. The first boot under the Postgres authority copies each target's
--- newest ClickHouse definition (`server/knowledge/app/schema_checks_boot.py`).
+-- Under the Postgres authority, the schema checks' definitions: one row per attached
+-- target, its definition, deleted when the check is detached
+-- (server/knowledge/store/pg_schema_checks.py). A set writes it in one transaction under
+-- the namespace's lock, so the ceiling and the equal-definition answer are exact. Each
+-- run's result stays an appended row of the ClickHouse table loom.knowledge_schema_checks.
+-- `objects` is the JSON text the writer stores, not jsonb. The first boot under the
+-- Postgres authority copies each attached target's newest ClickHouse definition
+-- (`server/knowledge/app/schema_checks_boot.py`).
 CREATE TABLE IF NOT EXISTS loom.knowledge_schema_checks (
     org text COLLATE "C" NOT NULL,
     namespace text COLLATE "C" NOT NULL,
@@ -13,7 +14,6 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_schema_checks (
     agent text COLLATE "C" NOT NULL DEFAULT '-',
     user_id text COLLATE "C" NOT NULL DEFAULT '-',
     session_id text COLLATE "C" NOT NULL DEFAULT '-',
-    event text COLLATE "C" NOT NULL,
     event_id uuid NOT NULL,
     definition_id uuid NOT NULL,
     at timestamptz(3) NOT NULL,
@@ -25,10 +25,6 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_schema_checks (
     source_class text COLLATE "C" NOT NULL,
     PRIMARY KEY (org, namespace, target_kind, target_key, agent)
 ) WITH (fillfactor = 90);
--- The namespace's attached checks, in the list's order, without a detached target's row.
-CREATE INDEX IF NOT EXISTS knowledge_schema_checks_attached
-    ON loom.knowledge_schema_checks (org, namespace, target_kind, target_key, agent)
-    WHERE event = 'define';
 -- A user erasure's rewrite of the rows the user wrote, in any namespace of the org.
 CREATE INDEX IF NOT EXISTS knowledge_schema_checks_by_actor
     ON loom.knowledge_schema_checks (org, actor);

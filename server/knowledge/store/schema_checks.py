@@ -9,16 +9,17 @@ or `remove` row past the target's newest, and each `result` row past the target'
 newest result; every statement breaks a tie in `at` by `event_id`, so they read one
 order.
 
-Under the Postgres authority a target's newest `define` or `remove` event is a row of
-Postgres's loom.knowledge_schema_checks (`pg_schema_checks`), which the definition
-reads below answer from, and the `result` rows stay here. The ClickHouse `define` and
-`remove` rows the first boot copied stay as they were (`definition_events`).
+Under the Postgres authority an attached target's definition is a row of Postgres's
+loom.knowledge_schema_checks (`pg_schema_checks`), which the definition reads below answer
+from, and the `result` rows stay here. The ClickHouse `define` and `remove` rows the first
+boot copied stay as they were (`definition_events`).
 """
 
 from __future__ import annotations
 
+import json
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
@@ -214,7 +215,7 @@ async def _attached_in_postgres(
                 "target_key": d["target_key"],
                 "agent": d["agent"],
                 "d": (
-                    d["event"],
+                    "define",
                     d["event_id"],
                     d["at"],
                     d["target_sha256"],
@@ -268,7 +269,7 @@ _DEFINITION_COLUMNS = (
 
 
 async def definition_events(
-    after: Sequence[Any] | None, limit: int, *, ch: _CHClient | None = None
+    after: str | None, limit: int, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The next `limit` `define` and `remove` rows past the walk key `after` (`walk_key`;
     from the first when None), in the order of the sort key and `event_id`, for the
@@ -280,9 +281,10 @@ async def definition_events(
     params: dict[str, Any] = {"n": limit}
     if after is not None:
         where += f" AND ({_past(_WALK)})"
+        key = json.loads(after)
         params |= {
             f"k{i}": _bound(name, v)
-            for i, ((name, _), v) in enumerate(zip(_WALK, after, strict=True))
+            for i, ((name, _), v) in enumerate(zip(_WALK, key, strict=True))
         }
     order = ", ".join(name for name, _ in _WALK)
     with sequential_reads():
@@ -294,13 +296,17 @@ async def definition_events(
     return rows
 
 
-def walk_key(row: Mapping[str, Any]) -> list[Any]:
-    """`row`'s position in the copy's walk, as JSON: `at` as ISO text, `event_id` as text."""
-    return [
-        *(str(row[name]) for name, _ in _WALK[:5]),
-        to_naive_utc(row["at"]).isoformat(timespec="milliseconds"),
-        str(row["event_id"]),
-    ]
+def walk_key(row: Mapping[str, Any]) -> str:
+    """`row`'s position in the copy's walk, `at` as ISO text and `event_id` as text, as one
+    JSON string: its ASCII escapes let the step's jsonb cursor hold a NUL or a lone
+    surrogate, which jsonb refuses inside a value."""
+    return json.dumps(
+        [
+            *(str(row[name]) for name, _ in _WALK[:5]),
+            to_naive_utc(row["at"]).isoformat(timespec="milliseconds"),
+            str(row["event_id"]),
+        ]
+    )
 
 
 def _past(key: tuple[tuple[str, str], ...]) -> str:

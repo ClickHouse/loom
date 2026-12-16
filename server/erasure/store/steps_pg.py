@@ -59,7 +59,6 @@ from server.erasure.domain.held_scope import DocFilter
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store.mutations import current_doc_filter, doc_filter_sql
 from server.erasure.store.predicates import PERSON_COLUMNS, PRINCIPAL_KINDS, label_actors
-from server.knowledge.domain.schema_checks import writer_lease_name as schema_check_writer
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER, SYNC_STATE_COPY
 from server.knowledge.domain.suites import PG_TABLES
 from server.memory.domain.assistant_rules import SOURCE_KIND as ASSISTANT_RULE_KIND
@@ -921,23 +920,15 @@ async def delete_pg_suites_by_namespace(org: str, namespace: str | Sequence[str]
     return total
 
 
-_SCHEMA_CHECKS_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))"
-
-
 async def delete_pg_schema_checks_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
     """The namespaces' schema-check definitions in Postgres, deleted in one transaction
-    holding the org's writer lock exclusive: a set commits before it, and is deleted, or
-    after it, and reads the erasure (`pg_schema_checks.turn`)."""
-    # A name Postgres cannot store holds no row there.
-    names = [
-        n
-        for n in ([namespace] if isinstance(namespace, str) else namespace)
-        if not pg.unstorable(n)
-    ]
+    holding the org's schema-check lock exclusive: a set commits before it, and is
+    deleted, or after it, and reads the erasure (`pg_schema_checks.turn`)."""
+    names = _storable(namespace)
     if pg.unstorable(org) or not names:
         return 0
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
-        await conn.execute(_SCHEMA_CHECKS_LOCK, schema_check_writer(org))
+        await pg.fence_schema_checks(conn, org)
         status = await conn.execute(
             "DELETE FROM loom.knowledge_schema_checks "
             "WHERE org = $1 AND namespace = ANY($2::text[])",
@@ -951,12 +942,12 @@ async def delete_pg_schema_checks_by_namespace(org: str, namespace: str | Sequen
 async def scrub_pg_schema_checks_by_user(org: str, spellings: Sequence[str]) -> int:
     """The schema-check definitions the user wrote under any of their spellings
     (`label_actors`), in every namespace of the org, their `actor` the sentinel: the rows
-    stay. Under the writer lock, as the namespace's delete."""
+    stay. Under the org's schema-check lock, as the namespace's delete."""
     actors = _label_actors(spellings)
     if pg.unstorable(org) or not actors:
         return 0
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
-        await conn.execute(_SCHEMA_CHECKS_LOCK, schema_check_writer(org))
+        await pg.fence_schema_checks(conn, org)
         status = await conn.execute(
             "UPDATE loom.knowledge_schema_checks SET actor = $3 "
             "WHERE org = $1 AND actor = ANY($2::text[])",
