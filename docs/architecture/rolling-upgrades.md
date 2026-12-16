@@ -7385,25 +7385,34 @@ full stop covers it.
      retires the documents under the earlier one. A pass its budget cut leaves the head
      row naming no id, so the next pass repeats the comparison, and until a pass ends a
      file can have a document under both ids or under the earlier one alone. While N-1
-     and N serve side by side, each pass brings the documents under the id its replica
-     derives and retires the others, until every replica runs N. The other rows keyed by
-     the earlier id stay as stored: a `Loom-Run:` trailer marker is written under the
-     new id when the PR history worker ingests the pull request again, a pending run
-     link is not resolved, a run keeps the `repo_id` its begin stored and is found by
-     that id, a namespace's `document_repo` names the repository again once an
-     administrator sets it, a source on the entry's trunk brings its documents to the
-     new `repo:<id>` tag over its next turns, and a document `code.draft_doc` wrote
-     outside the trunk keeps its address while a draft on N is written at the address
-     the remote read by the rule gives. A memory an MCP `memory.set` tagged with the
-     entry's earlier `repo:<id>`, and a decision `loom decisions extract` tagged with
-     it, keep that tag and are not linked to the entry's trunk until the tag is written
-     again. A PR read-back row queued under the earlier id keeps it: the read-back
-     worker selects a trunk's queued rows by namespace, so N reads the row as any other,
-     and the decisions read from it carry the earlier tag. A rollback changes no stored
-     row, and N-1 derives the earlier id for such an entry again.
-     `tests/unit/test_checkout.py`, `tests/unit/test_repo_reference_fields.py` and
-     `tests/unit/test_arg_feedback.py` check N's side; the mixed-version gate does not
-     check this rule.
+     and N serve side by side, each pass writes the files under the id its replica
+     derives; a pass of N retires the copies under the other id and a pass of N-1
+     retires none, so a file can be served twice, or written again at each pass, until
+     every replica runs N. The other rows keyed by the earlier id stay as stored: a
+     `Loom-Run:` trailer marker is written under the new id when the PR history worker
+     ingests the pull request again, a pending run link is not resolved, a run keeps the
+     `repo_id` its begin stored and is found by that id, a namespace's `document_repo`
+     names the repository again once an administrator sets it, a source on the entry's
+     trunk brings its documents to the new `repo:<id>` tag over its next turns, and a
+     document `code.draft_doc` wrote outside the trunk keeps its address while a draft
+     on N is written at the address the remote read by the rule gives. A memory an MCP
+     `memory.set` tagged with the entry's earlier `repo:<id>` keeps that tag and is not
+     linked to the entry's trunk until the tag is written again. A decision
+     `loom decisions extract` tagged with it keeps the tag, and no run of the extractor
+     writes it again: `loom decisions extract` with `--repo` over a document whose
+     decisions carry the earlier tag is refused before any model call until they are
+     deleted, and a decision a person deleted is not written again while the document
+     states it in the same words. A PR read-back row queued under the earlier id keeps
+     it: the read-back worker selects a trunk's queued rows by namespace, so N reads the
+     row as any other, and the decisions read from it carry the earlier tag. A later
+     description of a PR whose decisions were read under the earlier id is queued under
+     the new id and is not read: each read is refused over those decisions, and 7 days
+     after it was queued the row is skipped `retries_over`, so the trunk keeps the
+     decisions of the earlier description. A rollback changes no stored row, and N-1
+     derives the earlier id for such an entry again. `tests/unit/test_checkout.py`,
+     `tests/unit/test_repo_reference_fields.py`, `tests/unit/test_arg_feedback.py` and
+     `tests/unit/test_decision_extract.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 
