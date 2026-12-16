@@ -5210,6 +5210,21 @@ async def test_a_written_row_gets_one_live_edge_with_the_candidates_quotes(monke
 
 
 @pytest.mark.asyncio
+async def test_a_dry_run_does_not_read_the_documents_owner(monkeypatch) -> None:
+    from server.knowledge.app import document_state
+
+    world = _World(monkeypatch, [_candidate()])
+
+    async def unreadable(org, ns, keys):
+        raise RuntimeError("head read failed")
+
+    monkeypatch.setattr(document_state, "head_facts", unreadable)
+    report = await _run(dry_run=True)
+    assert report.error == "" and [r.action for r in report.records] == ["written"]
+    assert world.prompts and world.edge_writes == []
+
+
+@pytest.mark.asyncio
 async def test_a_revised_row_rewrites_its_edge_over_the_version_read(monkeypatch) -> None:
     c = _candidate()
     world = _World(monkeypatch, [c])
@@ -6727,16 +6742,26 @@ async def test_a_dry_run_stops_when_a_pr_edge_is_owed(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_failed_pr_backfill_fails_the_read(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        (TimeoutError("edge write timed out"), "TimeoutError"),
+        (RuntimeError("boom"), "RuntimeError"),
+    ],
+)
+async def test_a_failed_pr_backfill_fails_the_read(monkeypatch, error, said) -> None:
     world = _pr_world(monkeypatch, [_pr_candidate()])
     _unbacked_pr_rows(world)
 
     async def fail(org, mined):
-        raise TimeoutError("edge write timed out")
+        raise error
 
     monkeypatch.setattr(decision_lineage, "record_mined", fail)
     report = await _pr_run()
-    assert report.error.startswith("could not read the extractor's rows: ")
+    assert report.error == (
+        "could not write the lineage edges of this pull request's decisions in o/ns: "
+        f"failed: {said}"
+    )
     assert world.prompts == [] and world.recorded == []
 
 

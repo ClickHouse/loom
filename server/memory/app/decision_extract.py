@@ -470,7 +470,7 @@ class ExtractSource:
     metadata: dict[str, Any]
     # The source's kind tag first, then the repository's for a PR.
     tags: tuple[str, ...]
-    # The document's user_id, `-` for a PR (the edge's `doc_user_id`)
+    # The document's user_id, `-` for a PR (the edge's `doc_user_id`); '' in a dry run
     owner: str
     # The document's revision, 0 for a PR
     revision: int
@@ -623,7 +623,8 @@ async def extract_document(
             profile="design_doc",
             metadata={**(doc.metadata or {}), "_tags": doc.tags or []},
             tags=(DESIGN_DOC_TAG,),
-            owner=await _document_owner(org, namespace, source_uri),
+            # Only an edge write reads it, and a dry run writes none.
+            owner="" if dry_run else await _document_owner(org, namespace, source_uri),
             revision=int(doc.revision or 0),
             files=(),
             source_class="derived",
@@ -1216,8 +1217,9 @@ async def _backfill_pr(org: str, t: Target, source: ExtractSource, *, dry_run: b
     and the lineage worker read `knowledge:` citations only, so a row whose edge write
     failed would read as another writer's for good. A merged PR's description is always
     there, so no head is read. A dry run writes nothing and stops when an edge is owed, as
-    `_backfill` does for a document. The run's `_record_edges` then rewrites the edge
-    with its quotes (`edge_wanted`: a live edge that differs)."""
+    `_backfill` does for a document, and a run whose edge write fails stops too, so the
+    row is never read as another writer's. The run's `_record_edges` then rewrites the
+    edge with its quotes (`edge_wanted`: a live edge that differs)."""
     keys = await decision_sources.unbacked_keys(
         org,
         t.rows_namespace,
@@ -1234,30 +1236,35 @@ async def _backfill_pr(org: str, t: Target, source: ExtractSource, *, dry_run: b
         )
     idents = [(org, t.rows_namespace, EXTRACTOR_AGENT, "-", "-", k) for k in keys]
     rows = await memory_rows_by_identity_keys(idents, sequential=True)
-    await decision_lineage.record_mined(
-        org,
-        [
-            (
-                row,
-                replace(
-                    decision_lineage.fresh_edge(
-                        org,
-                        row,
-                        doc_namespace=t.doc_namespace,
-                        source_uri=source.source_uri,
-                        section="",
-                        doc_revision=source.revision,
-                        doc_metadata=source.metadata,
-                        quotes=(),
-                        check_flags=(),
-                    ),
-                    doc_user_id=source.owner,
+    mined = [
+        (
+            row,
+            replace(
+                decision_lineage.fresh_edge(
+                    org,
+                    row,
+                    doc_namespace=t.doc_namespace,
+                    source_uri=source.source_uri,
+                    section="",
+                    doc_revision=source.revision,
+                    doc_metadata=source.metadata,
+                    quotes=(),
+                    check_flags=(),
                 ),
-            )
-            for row in rows.values()
-            if row.source_resource_id == source.source_uri
-        ],
-    )
+                doc_user_id=source.owner,
+            ),
+        )
+        for row in rows.values()
+        if row.source_resource_id == source.source_uri
+    ]
+    try:
+        await decision_lineage.record_mined(org, mined)
+    except Exception as e:  # noqa: BLE001 — reported as the run's error, before any model call
+        log.warning("decisions extract: edges of %s not backfilled: %s", source.source_uri, e)
+        return (
+            f"could not write the lineage edges of this pull request's decisions in "
+            f"{org}/{t.rows_namespace}: {_refusal(e)}"
+        )
     return ""
 
 
