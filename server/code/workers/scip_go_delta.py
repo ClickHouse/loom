@@ -457,11 +457,12 @@ async def _retire_owed(
     repo: CodeRepo, cfg: RepoConfig, kept: list[str], batch_commit: str, target: str
 ) -> list[str]:
     """Retire the Go deletions of the window to `target` from each commit `DELETED_SINCE`
-    holds (`kept`) and from the commit of an upload's watermark (`batch_commit`, "" for
-    none), and return the commits whose window the bare clone could not read
-    (`_retire_deleted`). The key is left holding those alone (`_keep_owed`) when the
-    watermark moves (`_move_watermark`), or after this when it is already at `target`
-    (`_run_repo`): a pass that stops before it retires them again, to its own target."""
+    holds (`kept`) and from the watermark of an upload, or of a pass that retries a module
+    from a full run (`batch_commit`, "" for none), and return the commits whose window the
+    bare clone could not read (`_retire_deleted`). The key is left holding those alone
+    (`_keep_owed`) when the watermark moves (`_move_watermark`), or after this when it is
+    already at `target` (`_run_repo`): a pass that stops before it retires them again, to
+    its own target."""
     return [
         base
         for base in sorted({*kept, batch_commit} - {""})
@@ -473,12 +474,12 @@ async def _owe_first(
     repo: CodeRepo, cfg: RepoConfig, kept: list[str], batch_commit: str
 ) -> list[str]:
     """The commits whose windows' Go deletions the pass owes, the `kept` ones and an
-    upload's (`batch_commit`, "" for none), which `DELETED_SINCE` holds once this returns.
-    The pass retires them after its builds, just before it moves the watermark
-    (`_retire_owed`), so its first build comes before its first apply, which claims the
-    tier's rows of the entry (`entry_lock.claim_tier_rows`; a pass of more than one run
-    holds them through its later runs' builds). A batch can move the watermark while the
-    pass builds, so a pass that stops then still owes the upload's window."""
+    upload's or a full run's retry's (`batch_commit`, "" for none), which `DELETED_SINCE`
+    holds once this returns. The pass retires them after its builds, just before it moves
+    the watermark (`_retire_owed`), so its first build comes before its first apply, which
+    claims the tier's rows of the entry (`entry_lock.claim_tier_rows`; a pass of more than
+    one run holds them through its later runs' builds). A batch can move the watermark while
+    the pass builds, so a pass that stops then still owes the upload's window."""
     owing = sorted({*kept, batch_commit} - {""})
     if set(owing) != set(kept):
         await _keep_owed(repo, cfg, kept, owing)
@@ -601,8 +602,9 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     retry = await _retry(repo, cfg)
     uploaded, written = await _uploaded(repo, cfg, read)
     # A full run lists no deletion: one from an upload's watermark still retires its
-    # window's, and so does one from a watermark a module failure cleared (`_retire_owed`).
-    batch_commit = scip_commit if uploaded else ""
+    # window's, as does a module's retry from a full run's base "", which no window run
+    # names, and so does one from a watermark a module failure cleared (`_retire_owed`).
+    batch_commit = scip_commit if uploaded or "" in retry.values() else ""
     kept = await _kept_commits(repo, cfg)
     if not retry and await _unnamed_module_failure(repo, cfg):
         # A module failure kept from before failed modules were retried names no module:

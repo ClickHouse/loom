@@ -2112,7 +2112,9 @@ nothing, and the next pass reads the batch's. The cleared commit is kept first
 no deletion: the full run, in that pass or a later one, retires the Go files the branch
 deleted since that commit. So does a pass that finds `scip_commit_go` at the branch head
 already, set there since by an upload's batch or a build one release behind, before it
-reads the tier current. These windows are read in the entry's bare clone, which holds
+reads the tier current. A module that failed in a full run runs again in full, so the
+pass that retries it keeps the window from `scip_commit_go` in the key as well and retires
+the Go files the branch deleted in it. These windows are read in the entry's bare clone, which holds
 every commit it fetched; a window whose base the clone does not hold (a shallow mirror, a
 history rewritten since) stays in the key, an upload's commit included before the
 watermark moves past it, and each pass tries it again until a clone that holds the base

@@ -2336,6 +2336,34 @@ async def test_a_go_pass_that_applies_nothing_claims_its_tiers_rows_before_its_m
 
 
 @pytest.mark.asyncio
+async def test_a_retry_from_a_full_run_retires_the_window_s_deletions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`svc` failed in a full run, so it runs again from `""`, in full, which lists no
+    deletion, and no window of the pass names it. The branch has since deleted
+    `svc/old.go`: the window from the watermark is owed, as an upload's is, and the pass
+    retires it before the watermark moves past it."""
+    from server.code.app.index.scip_delta import ScipApplyStats
+
+    _host(monkeypatch, tmp_path)
+    state = {"git_head": _T, w.WATERMARK: _B, w.RETRY: json.dumps({"svc": ""})}
+    repo = _stateful_repo(state)
+    repo.paths_written_after.return_value = []
+    harness = _harness("done svc\n")
+    applied = AsyncMock(return_value=ScipApplyStats())
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["svc"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["svc/old.go"]))
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", applied)
+    await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
+    assert [c.args[1:3] for c in harness.await_args_list] == [("--full", _T)]
+    deletions = [c.args[3].deleted_files for c in applied.await_args_list]
+    assert [d for d in deletions if d] == [["svc/old.go"]]
+    assert state[w.WATERMARK] == _T and state[w.DELETED_SINCE] == "" and state[w.RETRY] == ""
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("detail", ["batch-2", ""], ids=["upload", "native"])
 async def test_a_watermark_written_after_a_clear_still_retires_the_kept_deletions(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, detail: str
