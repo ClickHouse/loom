@@ -500,10 +500,9 @@ async def carry_moved_queues(ch: Any) -> None:
     """Under the Postgres authority, each step of `MODE_STEPS` that has not passed, before
     this process or a workers child it starts serves: a step carries the rows still owed of
     a table this build moved to Postgres, and may then empty that table or leave its rows
-    frozen. The erasure ledger's sagas not completed are read once and handed to each
-    step, which leaves their scopes' rows out unless it orders itself against erasure
-    another way or says why it copies them. Under the
-    ClickHouse authority, nothing."""
+    frozen. The erasure ledger's sagas not completed are read once and handed to each step,
+    which leaves their scopes' rows out unless it orders itself against erasure another way
+    or says why it copies them. Under the ClickHouse authority, nothing."""
     from server.core import mode_steps, pg
     from server.core.ch import query_tag
 

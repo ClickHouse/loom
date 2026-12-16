@@ -1,10 +1,10 @@
 """Schema checks under the Postgres authority (`server/knowledge/store/pg_schema_checks.py`):
 the definitions are Postgres rows and the results stay ClickHouse rows; a set decides and
 writes in one transaction holding the namespace's lock, with no lease, and refuses text
-Postgres cannot store before any statement; the first boot's step walks the ClickHouse
+Postgres cannot store before that transaction; the first boot's step walks the ClickHouse
 definitions once, in pages, keeping each target's newest; the erasure has a Postgres-only
-step a Postgres restore replays alone. The ClickHouse authority keeps main's statements
-and opens no Postgres pool. The statements run on Postgres in
+step a Postgres restore replays alone. The ClickHouse authority reads the definitions
+from ClickHouse alone and opens no Postgres pool. The statements run on Postgres in
 tests/integration/test_schema_checks_pg.py."""
 
 from __future__ import annotations
@@ -48,8 +48,8 @@ STEP = "heads_copied:knowledge_schema_checks"
 BO = principal("admin", subject="Bo@Example.com", service_account=False, namespaces=(NS,))
 OBJECTS = [{"database": "sales", "table": "orders", "column": "id"}]
 
-# Main's statements, which the ClickHouse authority sends unchanged.
-MAIN_NEWEST = """
+# The ClickHouse authority's statements, pinned whole.
+CH_NEWEST = """
         SELECT event, event_id, definition_id, at, target_sha256, target_version,
                source_name, objects, actor
         FROM loom.knowledge_schema_checks
@@ -59,7 +59,7 @@ MAIN_NEWEST = """
         ORDER BY at DESC, event_id DESC
         LIMIT 1
         """
-MAIN_ATTACHED = """
+CH_ATTACHED = """
         SELECT target_kind, target_key, agent,
                argMaxIf((toString(event), event_id, at, target_sha256, target_version,
                          source_name),
@@ -87,7 +87,7 @@ def _no_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(pg, name, refuse)
 
 
-def test_the_clickhouse_authority_reads_definitions_with_main_s_statements(
+def test_the_clickhouse_authority_reads_definitions_from_clickhouse_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: False)
@@ -97,16 +97,15 @@ def test_the_clickhouse_authority_reads_definitions_with_main_s_statements(
     assert asyncio.run(store.newest_definition_event(ORG, NS, "memory", KEY, "-", ch=ch)) is None
     assert asyncio.run(store.attached(ORG, NS, 501, ch=ch)) == []
 
-    assert [s.sql for s in ch.calls] == [MAIN_NEWEST, MAIN_ATTACHED]
+    assert [s.sql for s in ch.calls] == [CH_NEWEST, CH_ATTACHED]
 
 
 def _definition(target: tuple[str, str, str], at: datetime) -> dict[str, Any]:
-    event_id = uuid.uuid4()
     return {
         "target_kind": target[0],
         "target_key": target[1],
         "agent": target[2],
-        "event_id": event_id,
+        "definition_id": uuid.uuid4(),
         "at": at,
         "target_sha256": SHA,
         "target_version": 7,
@@ -118,8 +117,8 @@ def test_under_postgres_the_definitions_are_read_from_postgres(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A target's definition sends ClickHouse nothing; the list reads the definitions from
-    Postgres and only the newest results from ClickHouse, in main's row shape, a target
-    never run carrying the zero UUID."""
+    Postgres and only the newest results from ClickHouse, in the ClickHouse list's row
+    shape, a target never run carrying the zero UUID."""
     monkeypatch.setattr(pg, "enabled", lambda: True)
     at = datetime(2026, 1, 1, tzinfo=UTC)
     run_one, never_run = ("memory", "a", "-"), ("memory", "b", "-")
@@ -219,16 +218,16 @@ def _local(setup: list[str]) -> RecordingCH:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_the_newest_results_are_the_results_main_s_list_reads() -> None:
+def test_the_newest_results_are_the_results_the_clickhouse_list_reads() -> None:
     ch = _local(_seed(_ROWS))
-    main = {r["target_key"]: r["r"] for r in asyncio.run(_attached_on_clickhouse(ch))}
+    listed = {r["target_key"]: r["r"] for r in asyncio.run(_attached_on_clickhouse(ch))}
     newest = asyncio.run(store.newest_results(ORG, NS, ch=ch))
 
-    assert set(main) == {"a", "b"}
-    assert newest[("memory", "a", "-")] == main["a"]
-    assert main["a"][0] == _uuid(6)
-    # A target never run has no result row, and main's tuple holds the zero UUID.
-    assert ("memory", "b", "-") not in newest and main["b"][0] == store.ZERO_UUID
+    assert set(listed) == {"a", "b"}
+    assert newest[("memory", "a", "-")] == listed["a"]
+    assert listed["a"][0] == _uuid(6)
+    # A target never run has no result row, and the list's tuple holds the zero UUID.
+    assert ("memory", "b", "-") not in newest and listed["b"][0] == store.ZERO_UUID
 
 
 async def _attached_on_clickhouse(ch: RecordingCH) -> list[dict[str, Any]]:
@@ -336,8 +335,8 @@ def test_a_copy_page_writes_each_attached_target_and_drops_the_rest(
         assert page.last == store.walk_key(first[-1])
         (put, written), (drop, dropped) = conn.many
         assert put.startswith("INSERT INTO loom.knowledge_schema_checks") and "DO UPDATE" in put
-        # The upsert binds the key, then user_id, session_id and event_id.
-        assert [w[7] for w in written] == [first[1]["event_id"]]
+        # The upsert binds the key, then user_id, session_id and definition_id.
+        assert [w[7] for w in written] == [first[1]["definition_id"]]
         assert drop.startswith("DELETE FROM loom.knowledge_schema_checks")
         assert dropped == [(ORG, NS, "memory", k, "-") for k in ("b", "e", "f")]
         skipped = [r.getMessage() for r in caplog.records]
@@ -361,8 +360,7 @@ def test_the_walk_key_takes_any_text_through_jsonb() -> None:
     a key's text is, and `definition_events` reads it back."""
     row = _event("k\x00\ud800", 0)
     key = store.walk_key(row)
-    assert isinstance(key, str) and key.isascii()
-    assert json.loads(json.dumps(key)) == key
+    assert isinstance(key, str) and key.isascii() and "\x00" not in key
     assert json.loads(key)[3] == "k\x00\ud800"
 
 
@@ -509,7 +507,7 @@ def test_under_postgres_a_set_decides_and_writes_in_one_turn(postgres: _Postgres
     assert not again.changed and again.item.definition_id == out.item.definition_id
     assert postgres.calls == ["results", "turn", "newest", "commit"]
 
-    # A detach deletes the row and writes nothing, so it reads no erasure.
+    # A detach only deletes: it writes nothing an erasure would have to reach.
     postgres.calls.clear()
     assert _detach().changed
     assert postgres.calls == ["turn", "drop", "commit"] and not postgres.rows

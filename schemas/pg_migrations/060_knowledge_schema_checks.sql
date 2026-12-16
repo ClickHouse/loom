@@ -14,7 +14,6 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_schema_checks (
     agent text COLLATE "C" NOT NULL DEFAULT '-',
     user_id text COLLATE "C" NOT NULL DEFAULT '-',
     session_id text COLLATE "C" NOT NULL DEFAULT '-',
-    event_id uuid NOT NULL,
     definition_id uuid NOT NULL,
     at timestamptz(3) NOT NULL,
     target_sha256 text COLLATE "C" NOT NULL DEFAULT '',

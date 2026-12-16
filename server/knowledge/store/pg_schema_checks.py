@@ -7,8 +7,8 @@ A set decides and writes in one transaction holding the namespace's lock and the
 schema-check lock shared (`turn`); an erasure takes the org's lock exclusive, so a set
 commits before it or after it, never across it. A set that finds either lock held answers
 503 rather than wait on a pooled connection. A read binding text Postgres cannot store
-answers as for no row, since no row holds it, and a write refuses it with 422 before any
-statement (`refuse_unstorable`).
+answers as for no row, since no row holds it, and a write refuses it with 422 before its
+transaction (`refuse_unstorable`).
 """
 
 from __future__ import annotations
@@ -28,7 +28,6 @@ _COLUMNS = (
     *KEY,
     "user_id",
     "session_id",
-    "event_id",
     "definition_id",
     "at",
     "target_sha256",
@@ -44,14 +43,15 @@ _PUT = (
     f"ON CONFLICT ({', '.join(KEY)}) DO UPDATE SET "
     + ", ".join(f"{c} = EXCLUDED.{c}" for c in _COLUMNS if c not in KEY)
 )
-# Every row is a definition, so the read answers `event` as main's ClickHouse read does.
+# Every row is a `define`, which is its own event, so the read answers `event` and
+# `event_id` as the ClickHouse read of an attached target does.
 _NEWEST = (
-    "SELECT 'define' AS event, event_id, definition_id, at, target_sha256, target_version, "
-    f"source_name, objects, actor FROM {TABLE} WHERE org = $1 AND namespace = $2 "
+    "SELECT 'define' AS event, definition_id AS event_id, definition_id, at, target_sha256, "
+    f"target_version, source_name, objects, actor FROM {TABLE} WHERE org = $1 AND namespace = $2 "
     "AND target_kind = $3 AND target_key = $4 AND agent = $5"
 )
 _ATTACHED = (
-    "SELECT target_kind, target_key, agent, event_id, at, target_sha256, target_version, "
+    "SELECT target_kind, target_key, agent, definition_id, at, target_sha256, target_version, "
     f"source_name FROM {TABLE} WHERE org = $1 AND namespace = $2 "
     "ORDER BY target_kind, target_key, agent LIMIT $3"
 )

@@ -6,13 +6,14 @@ rewrites only the user's definitions, which the residue counts by actor; a detac
 the row; and the first boot's step copies each attached target's newest ClickHouse
 definition, resuming after a stop, also from a page that ends on a key Postgres cannot
 store, leaving a definition Postgres cannot store and every ClickHouse row in place, so the
-definitions and the list read from Postgres answer what main's ClickHouse statements
+definitions and the list read from Postgres answer what the ClickHouse authority's reads
 answer (server/knowledge/store/pg_schema_checks.py,
 server/knowledge/app/schema_checks_boot.py)."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -108,9 +109,9 @@ async def _seed(org: str, count: int, *, actor: str = "human:ana") -> None:
     """`count` attached checks of the namespace, keys k0, k1, ..."""
     await pg.execute(
         "INSERT INTO loom.knowledge_schema_checks (org, namespace, target_kind, target_key, "
-        "event_id, definition_id, at, actor, source_class) "
-        "SELECT $1, $2, 'memory', 'k' || i, gen_random_uuid(), gen_random_uuid(), "
-        "now(), $4, 'asserted' FROM generate_series(0, $3 - 1) AS i",
+        "definition_id, at, actor, source_class) "
+        "SELECT $1, $2, 'memory', 'k' || i, gen_random_uuid(), now(), $4, 'asserted' "
+        "FROM generate_series(0, $3 - 1) AS i",
         org,
         NS,
         count,
@@ -244,8 +245,8 @@ async def test_the_user_step_rewrites_only_the_user_s_definitions_and_the_residu
     )
     await pg.execute(
         "INSERT INTO loom.knowledge_schema_checks (org, namespace, target_kind, target_key, "
-        "event_id, definition_id, at, actor, source_class) VALUES ($1, $2, 'memory', "
-        "'other', gen_random_uuid(), gen_random_uuid(), now(), 'human:ana', 'asserted')",
+        "definition_id, at, actor, source_class) VALUES ($1, $2, 'memory', 'other', "
+        "gen_random_uuid(), now(), 'human:ana', 'asserted')",
         org,
         NS,
     )
@@ -421,14 +422,30 @@ def _plain(value: Any) -> Any:
 async def test_the_copy_resumes_from_a_page_that_ends_on_a_key_postgres_cannot_store(
     world: dict[str, Any], ch: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The page's last row holds a NUL in its key, so the cursor the step records does:
-    the jsonb cursor takes it, and the next page reads on from it."""
+    """The first page's last row holds a NUL in its key, so the cursor the step records
+    does. The walk stops after that page, and the next boot reads the cursor back from
+    Postgres and copies the rest from it."""
     org = world["org"]
-    rows = [_ch_row(org, key, 0, "define") for key in ("a", "b\x00", "c")]
+    rows = [_ch_row(org, key, 0, "define") for key in ("a", "b\x00", "c", "d")]
     ch_client.insert("loom.knowledge_schema_checks", rows, column_names=_CH_COLUMNS)
     monkeypatch.setattr(schema_checks_boot, "_PAGE", 2)
+    afters: list[Any] = []
+    walk = store.definition_events
+
+    async def stopped_after_one_page(after: Any, *a: Any, **k: Any) -> list[dict[str, Any]]:
+        afters.append(after)
+        if len(afters) == 2:
+            raise ConnectionError("stopped")
+        return await walk(after, *a, **k)
+
+    monkeypatch.setattr(store, "definition_events", stopped_after_one_page)
+    with pytest.raises(ConnectionError):
+        await mode_steps.run_once(STEP, schema_checks_boot.mode_step(ch, Unfinished()))
+    assert [r["target_key"] for r in await _definitions(org)] == ["a"]
 
     await mode_steps.run_once(STEP, schema_checks_boot.mode_step(ch, Unfinished()))
 
     assert await mode_steps.open_steps([STEP]) == []
-    assert [r["target_key"] for r in await _definitions(org)] == ["a", "c"]
+    # The resumed boot's first read starts past the cursor it read from Postgres.
+    assert json.loads(afters[2])[3] == "b\x00"
+    assert [r["target_key"] for r in await _definitions(org)] == ["a", "c", "d"]

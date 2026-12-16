@@ -214,9 +214,10 @@ async def _attached_in_postgres(
                 "target_kind": d["target_kind"],
                 "target_key": d["target_key"],
                 "agent": d["agent"],
+                # A `define` is its own event, so its event id is the definition's id.
                 "d": (
                     "define",
-                    d["event_id"],
+                    d["definition_id"],
                     d["at"],
                     d["target_sha256"],
                     d["target_version"],

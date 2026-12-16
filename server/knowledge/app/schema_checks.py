@@ -352,8 +352,10 @@ async def _set_in_postgres(
     reads the erasure ledger and writes. An erasure of the namespace's checks takes the
     org's lock exclusive, so a set either commits before it and is deleted with the rest,
     or reads the registered erasure and refuses; a set that finds either lock held
-    answers 503, as a busy lease does. Text Postgres cannot store is refused first. A
-    detach deletes the target's row: it writes nothing an erasure would have to reach."""
+    answers 503, as a busy lease does. Text Postgres cannot store is refused in the row's
+    key, the source and the actor before any read, and in the objects once the
+    registration and the head are read. A detach deletes the target's row: it writes
+    nothing an erasure would have to reach."""
     org, ns, source = input.org, input.namespace, input.source
     bound = {"org": org, "namespace": ns, "target_key": target[1], "agent": target[2]}
     if not input.objects:
