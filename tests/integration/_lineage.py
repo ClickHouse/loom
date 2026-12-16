@@ -94,11 +94,17 @@ async def add(org: str, namespace: str, uri: str, content: str = DOC) -> int:
 
 
 async def add_meeting(
-    org: str, namespace: str, participants: Sequence[Participant] = (), topic: str = ""
+    org: str,
+    namespace: str,
+    participants: Sequence[Participant] = (),
+    topic: str = "",
+    *,
+    start: datetime = MEETING_START,
+    title: str = MEETING_TITLE,
 ) -> str:
     """Write the meeting's transcript as a recording source's sync pass writes it, with
-    its turn map, recording link, `topic` and the `participants` its store listed; its
-    address."""
+    its turn map, recording link, `topic` and the `participants` its store listed, held
+    at `start` under `title`; its address."""
     from server.knowledge.app import discussion_writes
     from server.knowledge.app.source_sync_recording import listing_meta
     from server.knowledge.domain.discussion import DiscussionItem
@@ -109,8 +115,8 @@ async def add_meeting(
     meeting = uuid.uuid4().hex[:10]
     f = {
         "id": f"rec-{meeting}",
-        "name": MEETING_TITLE,
-        "modifiedTime": MEETING_START.isoformat().replace("+00:00", "Z"),
+        "name": title,
+        "modifiedTime": start.isoformat().replace("+00:00", "Z"),
         "uri": f"https://api.zoom.us/v2/meetings/{meeting}/recordings",
         "meeting_id": meeting,
     }
@@ -120,8 +126,8 @@ async def add_meeting(
     ]
     text, tm = recording_turn_map(
         entries,
-        recording_start=MEETING_START,
-        item_time=MEETING_START,
+        recording_start=start,
+        item_time=start,
         participants=participants,
         recording_link=RECORDING_LINK,
         topic=topic,
@@ -259,10 +265,16 @@ async def forget_edges(org: str) -> None:
 
 
 async def record_as_extractor(
-    org: str, namespace: str, citation: str, scenario: str, outcome: str
+    org: str,
+    namespace: str,
+    citation: str,
+    scenario: str,
+    outcome: str,
+    *,
+    valid_at: datetime | None = None,
 ) -> str:
     """A decision written under the extractor's identity with no edge, as a build without
-    lineage writes one; its key."""
+    lineage writes one, taking effect at `valid_at` (now when None); its key."""
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
     from server.memory.api.models_decision import DecisionRecordInput
     from server.memory.app.decision import handle_decision_record
@@ -281,6 +293,7 @@ async def record_as_extractor(
                 confidence=0.5,
                 source_class="derived",
                 source_resource_id=citation,
+                valid_at=valid_at,
             )
         )
     return str(out.memory_key)

@@ -2332,6 +2332,34 @@ async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     await history.versions_by_hashes(identity, "k1", ["a" * 64, "b" * 64], ch=ch)
 
 
+async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The review queue's keyset reads (`server.memory.store.review_queue`): S-Q1's waiting
+    keys with the default filters, then with every filter and a cursor, and its counts alone;
+    then S-Q2's marked keys, with and without a key and a cursor."""
+    from server.memory.store import review_queue as store
+
+    since = _dt.datetime(2026, 1, 2, 3, 4, 5)
+    after = (_dt.datetime(2026, 2, 1), "decision:k1")
+    bare = store.QueueFilters(origins=("meeting", "chat"), since=since)
+    every = store.QueueFilters(
+        origins=("meeting",),
+        since=since,
+        source="zoom",
+        source_uri="zoom://weekly",
+        memory_key="decision:k1",
+        has_check_flags=True,
+        needs_evidence=True,
+        participant_mine=True,
+    )
+    aliases = ("ana@example.com",)
+    await store.queue_keys(ORG, NS, bare, aliases=aliases, after=None, limit=25, ch=ch)
+    await store.queue_keys(ORG, NS, every, aliases=aliases, after=after, limit=25, ch=ch)
+    unflagged = replace(bare, since=None, has_check_flags=False)
+    await store.queue_keys(ORG, NS, unflagged, aliases=(), after=None, limit=0, ch=ch)
+    await store.marked_keys(ORG, NS, memory_key="", after=None, limit=25, ch=ch)
+    await store.marked_keys(ORG, NS, memory_key="decision:k1", after=after, limit=25, ch=ch)
+
+
 async def _deleted_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a page of deleted documents (`knowledge.list deleted_only`): the
     page, with and without a cursor and prefixes, then the removal events of its
@@ -3279,6 +3307,7 @@ def cases() -> list[Case]:
     out.append(
         Case("decision_reviews", "server.memory.store.decision_reviews", _decision_reviews, {})
     )
+    out.append(Case("review_queue", "server.memory.store.review_queue", _review_queue, {}))
     out.append(
         Case("deleted_documents", "server.knowledge.store.deletions", _deleted_documents, {})
     )

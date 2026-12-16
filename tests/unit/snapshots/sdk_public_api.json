@@ -171,7 +171,10 @@
           "since",
           "limit",
           "cursor",
-          "fields"
+          "fields",
+          "document",
+          "document_source",
+          "document_day"
         ]
       }
     },
@@ -815,6 +818,10 @@
               "options"
             ],
             "review": [
+              "body",
+              "options"
+            ],
+            "review_queue": [
               "body",
               "options"
             ]
@@ -2296,6 +2303,10 @@
         "session": {
           "class": "SessionOps",
           "methods": {
+            "brief_close": [
+              "body",
+              "options"
+            ],
             "brief_delete": [
               "body",
               "options"
@@ -3118,6 +3129,20 @@
           "alternatives",
           "reason",
           "note"
+        ],
+        "review_queue": [
+          "origin",
+          "source",
+          "has_check_flags",
+          "needs_evidence",
+          "participant_mine",
+          "window_days",
+          "source_uri",
+          "memory_key",
+          "marked_wrong",
+          "include_quotes",
+          "limit",
+          "cursor"
         ]
       }
     },

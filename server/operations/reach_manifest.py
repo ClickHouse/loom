@@ -403,7 +403,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
-    "decision.pr_block": ("sdk_method",),
+    "decision.pr_block": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "decision.precedents": (
         "sdk_method",
         "dashboard",
@@ -414,6 +417,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
     ),
     "decision.review": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "decision.review_queue": (
         "sdk_method",
         "dashboard",
     ),
@@ -1582,12 +1589,17 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
+    "session.brief_close": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "session.brief_delete": (
         "sdk_method",
         "dashboard",
     ),
     "session.brief_get": (
         "sdk_method",
+        "sdk_example",
         "plugin_hook",
         "dashboard",
     ),
@@ -1598,6 +1610,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "session.brief_save": (
         "sdk_method",
+        "sdk_example",
         "plugin_hook",
     ),
     "skill.check": (

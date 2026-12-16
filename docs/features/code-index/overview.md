@@ -91,12 +91,13 @@ Structure is extracted twice. Each symbol and edge names its tier (`tier`: `scip
   [code index operations](../../operations/code-index-operations.md#compiler-tier)). An
   external producer can upload with `code.scip_ingest`. Java and Scala under Maven get
   theirs from the `code_scip_jvm_delta` worker where an operator turned it on (it is off
-  by default), and otherwise from an upload:
-  `scripts/scip_harness/run_jvm_delta.sh` runs `scip-java` and the SemanticDB compiler
-  plugin over each Maven module, as the worker does, and uploads the result (see the
-  [JVM tier](../../operations/code-index-operations.md#jvm-tier)). It gives exact call,
-  override and inheritance edges. Its C/C++, Go and TypeScript steps and the JVM builds
-  execute the repository's own build code; they run inside the
+  by default), and otherwise from an upload: `scripts/scip_harness/run_jvm_delta.sh`
+  builds each Maven root the window touches once, whole, each in a directory of its own
+  (`scip-java` where the root's default reactor holds Java, plain Maven with the
+  SemanticDB compiler plugin where it holds only Scala), as the worker does, and uploads
+  the result (see the [JVM tier](../../operations/code-index-operations.md#jvm-tier)).
+  It gives exact call, override and inheritance edges. Its C/C++, Go and TypeScript
+  steps and the JVM builds execute the repository's own build code; they run inside the
   [repository-job sandbox](../../operations/code-index-operations.md#repository-job-sandbox).
 
 Why two: the fast tier is cheap, so a merge is searchable after one ingest pass. The

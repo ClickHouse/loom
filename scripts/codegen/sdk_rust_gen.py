@@ -100,6 +100,7 @@ FIELD_NAMES = {
 OPEN_ENUMS = frozenset(
     {
         "KindStateKind",
+        "SessionBriefCloseOutputState",
         "SetAsideReason",
         "SettledNoteChange",
         "UpstreamChangeChange",
