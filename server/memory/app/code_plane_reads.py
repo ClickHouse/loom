@@ -376,7 +376,7 @@ async def decisions_in_scope(org: str, trunk: str, *, scope: Scope, limit: int) 
         and pr_block_select.served_privacy(pr_block_select.writer_row(active[key].identity, facts))
         is None
     )
-    return ScopeDecisions(listed, int(cast(int, undecided)), truncated=read >= limit)
+    return ScopeDecisions(listed, cast(int, undecided), truncated=read >= limit)
 
 
 async def _definitions_at(

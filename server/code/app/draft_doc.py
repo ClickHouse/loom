@@ -8,7 +8,6 @@ document and the last rejection before any model call or write (N3.9)."""
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import time
@@ -38,9 +37,11 @@ from server.code.domain.index import citations as cit
 from server.code.domain.index.remote import written_ref
 from server.code.store.index import CodeRepo
 from server.core import ch, cursors
+from server.core.background import bounded_gather
 from server.core.datetimes import iso_utc_ms
 from server.core.errors import (
     AuthInsufficientError,
+    DocumentLockedError,
     DraftLimitError,
     NotFoundError,
     OverloadedError,
@@ -71,7 +72,9 @@ from server.settings import settings
 CODE_DRAFT_GATE_MIGRATION: Final = max(
     DECISION_LINKS_MIGRATION, code_drafts.CODE_DRAFT_READER_MIGRATION
 )
-CALL_BUDGET_S: Final = 120  # not a setting: a tree call's bound
+# Not a setting: the longest a tree call is expected to run (START_CUTOFF_S plus one
+# document); the SDK timeout is set from it.
+CALL_BUDGET_S: Final = 120
 START_CUTOFF_S: Final = 90  # not a setting: no document starts after it; one takes <= 30 s
 DECISIONS_READ_MAX: Final = 200  # not a setting: the decided decisions one document reads
 VERIFY_PATHS_MAX: Final = 50  # the verifier reads 2,000 functions a call: 50 paths a group
@@ -145,7 +148,9 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
     if rr is None:
         raise NotFoundError(f"No repository {written_ref(ref)} here, or you can't read it.")
     trunk = rr.repository.code_namespace
-    target = input.namespace.strip() or trunk
+    # The namespace the request named: the transport fills an absent one with the code
+    # plane's default, which is no target here.
+    target = input.named_namespace or trunk
     await _require_target(org, target, rr=rr)
     try:
         path = dd.normalize_path(input.path)
@@ -320,12 +325,12 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
             dg = digest_at(plan)
             if (step := _step(call, dg, st)) != "write":
                 return _row_without_write(call, sf.scope, uri, st, step, tree=False)
-        elif not asked.sentences:
-            # The model answered and kept no sentence: `dg` stays the model plan's, so a
-            # rerun on the same facts, prompt and model is unchanged and asks nothing.
-            purpose_from = "none"
-        if asked is not None and not asked.failed:
+        else:
             purpose = asked.sentences
+            if not purpose:
+                # The model answered and kept no sentence: `dg` stays the model plan's, so
+                # a rerun on the same facts, prompt and model is unchanged and asks nothing.
+                purpose_from = "none"
 
     title, content = dd.render(
         DocText(
@@ -341,7 +346,9 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
             decisions_more=more,
             undecided=undecided,
             undecided_url=_memories_url(call.trunk),
-            link=dd.citation_link(call.link_template, forge=_forge(call), commit=head),
+            link=dd.citation_link(
+                call.link_template, forge=str(call.rr.cfg.pr_source or ""), commit=head
+            ),
             unread=facts.unread,
         )
     )
@@ -360,7 +367,7 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
         checked=checked,
         dropped=dropped,
         purpose_from=purpose_from,
-        replaces_edits=_replacing(st),
+        replaces_edits=_edited(st),
         files_truncated=facts.files_truncated,
     )
     res = await _write(call, uri, title, content, meta, note, st)
@@ -383,14 +390,15 @@ def _step(call: _Call, dg: str, st: CodeDraftState) -> dd.Step:
         open_digests=st.open_digests,
         live_digest=st.live_meta.digest if st.live_meta is not None else "",
         rejected_digest=st.rejected.digest if st.rejected is not None else "",
-        edited=st.live_revision > 0 and not st.live_is_drafted,
+        edited=_edited(st),
         again=call.input.again,
         replace_edits=call.input.replace_edits,
     )
 
 
-def _replacing(st: CodeDraftState) -> bool:
-    """The write goes over a live text people edited (replace_edits applied)."""
+def _edited(st: CodeDraftState) -> bool:
+    """The live text is not the last drafted one: people edited it, or Loom never drafted
+    it. A write over it is one `replace_edits` allowed."""
     return st.live_revision > 0 and not st.live_is_drafted
 
 
@@ -400,10 +408,6 @@ def _flat(cut: dd.Cut) -> list[Fact]:
 
 def _count(cut: dd.Cut) -> int:
     return sum(len(fs) for fs in cut.listed.values())
-
-
-def _forge(call: _Call) -> str:
-    return str(getattr(call.rr.cfg, "pr_source", "") or "")
 
 
 def _plan(call: _Call, facts: dd.Facts, purpose: tuple[Fact, ...]) -> tuple[str, dd.PurposeFrom]:
@@ -443,13 +447,13 @@ async def _verify(call: _Call, facts: Sequence[Fact]) -> set[Fact]:
         [c for p in paths for c in by_path[p]]
         for paths in batched(sorted(by_path), VERIFY_PATHS_MAX)
     ]
-    for pair in batched(groups, VERIFY_GROUPS_AT_ONCE):
-        await asyncio.gather(
-            *(
-                verify_index_citations(call.repo, call.org, [call.code_ns], g, cfg=call.rr.cfg)
-                for g in pair
-            )
-        )
+    await bounded_gather(
+        VERIFY_GROUPS_AT_ONCE,
+        (
+            verify_index_citations(call.repo, call.org, [call.code_ns], g, cfg=call.rr.cfg)
+            for g in groups
+        ),
+    )
     return {f for f, c in judged if not (c.verdict == "resolved" and c.reason == "")}
 
 
@@ -588,7 +592,7 @@ def _memories_url(trunk: str) -> str:
 
 
 def _command(call: _Call, scope: Scope, flag: str, *, tree: bool) -> str:
-    """The one-path command that drafts it anyway; an index page's is its tree's."""
+    """The one-path command that drafts it anyway; an index page's runs its tree again."""
     return dd.from_code_command(
         scope.path,
         repo=call.repo_label,
@@ -603,6 +607,7 @@ def _row_without_write(
     if step == "skipped" and (r := st.rejected) is not None:
         command = _command(call, scope, "--again", tree=tree)
         by = mark_notes.actor_label(r.by) or "a person"  # '' for an erased one
+        note = dd.NOTE_SKIPPED_INDEX if tree else dd.NOTE_SKIPPED
         return DraftDocRow(
             source_uri=uri,
             path=scope.path,
@@ -610,18 +615,17 @@ def _row_without_write(
             skip_reason="rejected",
             rejected=DraftDocRejection(by=by, at=iso_utc_ms(r.at), note=r.note),
             command=command,
-            note=dd.NOTE_SKIPPED.format(
-                by=by, date=iso_utc_ms(r.at)[:10], note=r.note, command=command
-            ),
+            note=note.format(by=by, date=iso_utc_ms(r.at)[:10], note=r.note, command=command),
         )
     if step == "edited_since_draft":
         command = _command(call, scope, "--replace-edits", tree=tree)
+        note = dd.NOTE_EDITED_INDEX if tree else dd.NOTE_EDITED
         return DraftDocRow(
             source_uri=uri,
             path=scope.path,
             outcome="edited_since_draft",
             command=command,
-            note=dd.NOTE_EDITED.format(uri=uri, command=command),
+            note=note.format(uri=uri, command=command),
         )
     waiting = st.waiting
     review_url = (
@@ -702,7 +706,9 @@ def _answer(
 async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraftDocOutput:
     """One document per module under the scope, in path order after the cursor, at most
     `max_documents` and none started past START_CUTOFF_S; then the index page once every
-    module was considered. A drafts cap stops it after the last completed module."""
+    module was considered. A drafts cap stops it after the last completed module. A
+    document a person protected against agents' writes is passed over: every rerun would
+    be refused the same way, and a 423 would lose the rows and the cursor of the call."""
     scope_key = sf.scope.key
     cursor_scope = ("code.draft_doc", call.org, call.rr.repository.repo_id, call.target, scope_key)
     after = cursors.decode_bound_key(call.input.cursor, cursor_scope) if call.input.cursor else ""
@@ -731,6 +737,8 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
             except DraftLimitError as e:
                 stopped = _stopped(e)
                 break
+            except DocumentLockedError:
+                call.degrade("protected_skipped")
         last, done = group_path, done + 1
     remaining = len(groups) - done
     index_done = False
@@ -741,10 +749,13 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
         and call.elapsed() <= START_CUTOFF_S
     ):
         try:
-            rows.append(await _index(call, sf))
+            rows.append(await _index(call, sf, head=str(as_of.get("commit") or "")))
             index_done = True
         except DraftLimitError as e:
             stopped = _stopped(e)
+        except DocumentLockedError:
+            call.degrade("protected_skipped")
+            index_done = True
     next_cursor = None if index_done else cursors.encode_bound_key(cursor_scope, last)
     return _answer(call, rows, as_of, next_cursor=next_cursor, remaining=remaining, stopped=stopped)
 
@@ -753,13 +764,14 @@ def _stopped(e: DraftLimitError) -> Stopped:
     return (
         "namespace_drafts_max"
         if e.extra.get("reason") == "namespace_drafts_max"
-        else ("author_drafts_max")
+        else "author_drafts_max"
     )
 
 
-async def _index(call: _Call, sf: ScopeFiles) -> DraftDocRow:
-    """The tree's index page: every module with its link and first purpose sentence, or
-    `not drafted yet`, compared and written as a module's document is."""
+async def _index(call: _Call, sf: ScopeFiles, *, head: str) -> DraftDocRow:
+    """The tree's index page at the call's indexed `head`: its first INDEX_MODULES_MAX
+    modules with their link and first purpose sentence, or `not drafted yet`, and how many
+    more, compared and written as a module's document is."""
     scope = sf.scope
     groups = await call.repo.scope_groups(
         call.org,
@@ -768,9 +780,14 @@ async def _index(call: _Call, sf: ScopeFiles) -> DraftDocRow:
         root_group=scope.path,
         non_code=sorted(dd.NON_CODE_LANGS),
         after="",
-        limit=dd.INDEX_MODULES_MAX + 1,
+        limit=TREE_GROUPS_READ,
     )
-    paths = [str(g["group_path"]) for g in groups]
+    # A read that hit its limit says more than TREE_GROUPS_READ - 1 modules: `2,000+`.
+    capped = len(groups) >= TREE_GROUPS_READ
+    total = min(len(groups), TREE_GROUPS_READ - 1)
+    paths = [str(g["group_path"]) for g in groups[: dd.INDEX_MODULES_MAX]]
+    past = total - len(paths)
+    more = dd.modules_count(past, more_exist=capped) if past else ""
     uris = [
         dd.address(scope=Scope(p, is_dir=True), in_trunk=call.in_trunk, repo_ref=call.repo_ref)
         for p in paths
@@ -782,15 +799,16 @@ async def _index(call: _Call, sf: ScopeFiles) -> DraftDocRow:
         for p, u in zip(paths, uris, strict=True)
     ]
     uri = dd.index_address(scope=scope, in_trunk=call.in_trunk, repo_ref=call.repo_ref)
-    head = await call.repo.get_state(call.org, call.code_ns, "git_head")
-    dg = dd.index_digest(entries)
+    dg = dd.index_digest(entries, more=more)
     st = (
         await code_drafts.code_draft_states(call.org, call.target, [uri], requester=call.requester)
     )[uri]
     step = _step(call, dg, st)
     if step != "write":
         return _row_without_write(call, scope, uri, st, step, tree=True)
-    title, content = dd.index_page(scope, entries, repo_label=call.repo_label, commit=head)
+    title, content = dd.index_page(
+        scope, entries, more=more, repo_label=call.repo_label, commit=head
+    )
     meta = CodeDocMeta(
         digest=dg,
         commit=head[:12],
@@ -799,8 +817,10 @@ async def _index(call: _Call, sf: ScopeFiles) -> DraftDocRow:
         tree_root=scope.key,
         purpose="",
     )
-    note = dd.INDEX_CHANGE_NOTE.format(commit=head[:12], n=len(entries))
-    if _replacing(st):
+    note = dd.INDEX_CHANGE_NOTE.format(
+        commit=head[:12], n=dd.modules_count(total, more_exist=capped)
+    )
+    if _edited(st):
         note += dd.REPLACES_EDITS
     res = await _write(call, uri, title, content, meta, note, st)
     return _written_row(

@@ -522,6 +522,10 @@ CLI_TEXT: Mapping[str, str] = {
         "Decisions: more decided decisions touch these files than one draft reads; the newest "
         "200 were read."
     ),
+    "cli.from_code.degraded.protected_skipped": (
+        "protected: a person protected some of these documents against agents' writes; "
+        "they were passed over."
+    ),
     "cli.from_code.degraded.other": "{code}: left out this time.",
     "cli.from_code.not_served": "this server does not draft documents from code yet; update it",
 }
@@ -570,19 +574,7 @@ def add_parser(sub: Any) -> None:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument(
-        "--namespace", help="the namespace to act in (default: your token's first namespace)"
-    )
-    common.add_argument("--org", help="its org (default: the token's)")
-    common.add_argument(
-        "--server",
-        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
-    )
-    common.add_argument(
-        "--profile", help="credentials profile (default: LOOM_PROFILE or 'default')"
-    )
-    common.add_argument("--json", action="store_true", help="print the operation's answer")
+    common = common_options("the namespace to act in (default: your token's first namespace)")
     actions = p.add_subparsers(dest="action", required=True)
     cli_docs_files.add_ls_parser(actions, common)
     cli_docs_files.add_cat_parser(actions, common)
@@ -592,11 +584,29 @@ def add_parser(sub: Any) -> None:
     cli_docs_marks.add_confirm_parser(actions, common)
     cli_docs_covering.add_covering_parser(actions, common)
     cli_docs_check.add_check_parser(actions, common)
-    cli_docs_from_code.add_parser(actions, common)
+    cli_docs_from_code.add_parser(
+        actions, common_options("write into this namespace instead of the repository's trunk")
+    )
     _add_enable_parser(actions, common)
     cli_docs_hidden.add_parser(actions, common)
     cli_docs_review.add_parsers(actions, common)
     cli_docs_deleted.add_parser(actions, common)
+
+
+def common_options(namespace_help: str) -> argparse.ArgumentParser:
+    """The options every `loom docs` command takes, with what `--namespace` means for it."""
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--namespace", help=namespace_help)
+    common.add_argument("--org", help="its org (default: the token's)")
+    common.add_argument(
+        "--server",
+        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+    )
+    common.add_argument(
+        "--profile", help="credentials profile (default: LOOM_PROFILE or 'default')"
+    )
+    common.add_argument("--json", action="store_true", help="print the operation's answer")
+    return common
 
 
 def add_command(

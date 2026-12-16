@@ -606,20 +606,24 @@ def test_index_page_lists_modules_and_not_drafted() -> None:
         dd.IndexEntry("services/upload", "/library?doc=b", None),
         dd.IndexEntry("services/x_y", "/library?doc=c", ""),
     ]
-    title, content = dd.index_page(UPLOAD, entries, repo_label="acme/shop", commit=COMMIT)
+    title, content = dd.index_page(UPLOAD, entries, more="", repo_label="acme/shop", commit=COMMIT)
     assert title == "services/upload: modules"
     assert content.splitlines()[4:] == [
         "- [services/auth](/library?doc=a): Signs people in.",
         "- services/upload: not drafted yet",
         r"- [services/x\_y](/library?doc=c)",
     ]
-    many = [dd.IndexEntry(f"m{i:03}", "/u", None) for i in range(502)]
-    _, content = dd.index_page(dd.Scope("", True), many, repo_label="acme/shop", commit=COMMIT)
+    more = dd.modules_count(1_500, more_exist=True)
+    _, content = dd.index_page(
+        dd.Scope("", True), entries, more=more, repo_label="acme/shop", commit=COMMIT
+    )
     assert content.splitlines()[0] == "# acme/shop: modules"
-    assert content.splitlines()[-1] == "- and 2 more"
-    assert dd.index_digest(entries) != dd.index_digest(entries[:2])
-    assert dd.index_digest(entries) == dd.index_digest(
-        [dd.IndexEntry(e.path, "/other", e.purpose) for e in entries]
+    assert content.splitlines()[-1] == "- and 1,500+ more"
+    assert dd.modules_count(700, more_exist=False) == "700"
+    assert dd.index_digest(entries, more="") != dd.index_digest(entries[:2], more="")
+    assert dd.index_digest(entries, more="") != dd.index_digest(entries, more="1")
+    assert dd.index_digest(entries, more="") == dd.index_digest(
+        [dd.IndexEntry(e.path, "/other", e.purpose) for e in entries], more=""
     )
 
 

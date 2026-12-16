@@ -398,7 +398,8 @@ and prints a row a document: `drafted`, `unchanged` (nothing changed since its l
 draft), `skipped` (a person rejected a draft at the same inputs) or `not drafted` (people
 edited it since its last draft). A skipped or edited row prints the command that drafts
 that one path anyway, with `--again` or `--replace-edits`; each acts on every document of
-a call. The last line is the command that goes on, with `--resume`, or why the call
+a call, and an index page's command runs the whole tree again. The last line is the
+command that goes on, with `--resume` and the `--namespace` given, or why the call
 stopped: a drafts cap. One line follows for each part left out, such as a purpose no model
 wrote over the namespace's daily cost cap. `--json` prints the server's answer.
 

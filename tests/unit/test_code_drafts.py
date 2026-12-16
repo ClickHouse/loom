@@ -1,17 +1,20 @@
 """The code drafter's knowledge-plane seam: `write_code_draft` sends every document through
 the route that holds it as a draft, stamped as Loom's at the caller's request, and refuses
 to report a publish; `code_draft_states` tells what waits, what is live and what a person
-rejected at each address, from two reads."""
+rejected at each address, from two reads; `purpose_lines` gives an index page each
+module's purpose line, seeing the call's own drafts."""
 
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core.ch import sequential_reads_active
 from server.knowledge.api.models_knowledge import KnowledgeUpsertOutput
 from server.knowledge.app import code_drafts
 from server.knowledge.app import drafts as drafts_app
@@ -213,3 +216,26 @@ async def test_live_text_is_the_drafted_text_only_with_an_equal_sha(
     states = await code_drafts.code_draft_states("o", "ns", [URI, "code-doc:other"], requester="x")
     assert states[URI].live_is_drafted is drafted
     assert states["code-doc:other"].live_revision == 0
+
+
+async def test_purpose_lines_read_the_calls_own_drafts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An index page is written in the call that drafted its last modules, so both reads
+    see the caller's own writes. Each address: its newest open code draft's purpose, else
+    the live document's, else None (not drafted yet)."""
+    seen: list[bool] = []
+    drafted = replace(_meta("a" * 64), purpose="Takes uploads.")
+    live = replace(_meta("b" * 64), purpose="Reads books.")
+
+    async def of_documents(*_a: Any, **_k: Any) -> list[DraftRow]:
+        seen.append(sequential_reads_active())
+        return [_draft(1, "human:alice", metadata=json.dumps(meta_json(drafted)))]
+
+    async def head_labels(*_a: Any, **_k: Any) -> dict[str, dict[str, Any]]:
+        seen.append(sequential_reads_active())
+        return {"code-doc:lib": {"revision": 1, "metadata": json.dumps(meta_json(live))}}
+
+    monkeypatch.setattr(store, "of_documents", of_documents)
+    monkeypatch.setattr(code_drafts.documents_repo, "head_labels", head_labels)
+    lines = await code_drafts.purpose_lines("o", "ns", [URI, "code-doc:lib", "code-doc:new"])
+    assert lines == {URI: "Takes uploads.", "code-doc:lib": "Reads books.", "code-doc:new": None}
+    assert seen == [True, True]

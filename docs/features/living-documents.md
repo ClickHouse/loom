@@ -1673,7 +1673,7 @@ A redraft compares the new digest before it asks a model or writes anything:
   next revision.
 
 `again` and `replace_edits` act on every document of a call, so the row's `command`
-names the one path. Nothing redrafts a document on its own: a change to the code it
+names the one path; an index page's runs its whole tree again. Nothing redrafts a document on its own: a change to the code it
 cites or to a decision it lists marks it, as any anchored document is marked.
 
 ### The change note

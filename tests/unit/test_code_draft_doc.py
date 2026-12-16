@@ -2,7 +2,7 @@
 refusals in the words a person reads, the gate, the digest compared before any model
 call or cap read, the purpose model's leg (the cost cap, a failed call, a sentence whose
 citation fails or copies no fact it was sent, the facts sent as data) and a tree's
-cursor, cap and index page."""
+cursor, cap, protected modules and index page."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from server.code.api.models_draft_doc import CodeDraftDocInput
+from server.code.api.ops_draft_doc import OPERATIONS
 from server.code.app import draft_doc as handler
 from server.code.app import draft_doc_facts, repo_scope
 from server.code.domain import draft_doc as dd
@@ -22,6 +23,7 @@ from server.code.domain.draft_doc import Fact, Facts, Scope
 from server.core import cursors
 from server.core.errors import (
     AuthInsufficientError,
+    DocumentLockedError,
     DraftLimitError,
     NotFoundError,
     OverloadedError,
@@ -32,12 +34,14 @@ from server.knowledge.app import code_drafts
 from server.knowledge.app.code_drafts import CodeDraftResult, CodeDraftState, Rejection
 from server.knowledge.domain import code_doc_meta
 from server.memory.app import code_plane_reads
+from server.transport import gates
 
 pytestmark = pytest.mark.asyncio
 
 HEAD = "4be1c2d0a9f3" + "0" * 28
 RID = "a1b2c3d4e5"
 TRUNK = "code-shop"
+OTHER = "code-blog"  # another repository's code index: the deployment's default one
 DRAFT_ID = "7f3a9c1e-0000-4000-8000-000000000001"
 PUBLIC = Fact("public", "`handle`: takes one upload", "svc/a.py", 10, 20, "svc.a.handle", (0,))
 ENTRY = Fact("entry_points", "`GET /upload`", "svc/a.py", 30, 30, rank=(0,))
@@ -83,9 +87,6 @@ class Index:
 class Repo:
     def __init__(self, index: Index) -> None:
         self.index = index
-
-    async def get_state(self, _org: str, _ns: str, _key: str) -> str:
-        return self.index.head
 
     async def scope_groups(self, _org: str, _ns: str, *, after: str, limit: int, **_: Any):
         paths = [p for p in self.index.groups if p > after][:limit]
@@ -184,7 +185,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return repo_scope.ReadableRepository(repository, TRUNK, cfg)
 
     def repo_tag(_org: str, namespace: str) -> str:
-        return {TRUNK: f"repo:{RID}", "code-shop-feature": f"repo:{RID}"}.get(namespace, "")
+        tags = {TRUNK: f"repo:{RID}", "code-shop-feature": f"repo:{RID}", OTHER: "repo:f0f0"}
+        return tags.get(namespace, "")
 
     async def anchor_targets(_org: str, ids: list[str]) -> dict[str, Any]:
         return {}
@@ -352,6 +354,21 @@ async def test_gate_closed_answers_503(world: World, monkeypatch: pytest.MonkeyP
     with pytest.raises(OverloadedError) as shut:
         await _call(path="svc")
     assert shut.value.extra == {"retry_after_s": 30}
+
+
+async def test_the_transports_default_namespace_is_no_target(world: World) -> None:
+    """The transport fills an absent `namespace` of a code op with the deployment's default
+    code namespace; the documents still go to the named repository's trunk."""
+    (op,) = OPERATIONS
+    filled = gates.with_target(
+        op,
+        CodeDraftDocInput(org="acme", repo="acme/shop", path="svc"),
+        gates.Target("acme", None, None, register_namespace=OTHER),
+    )
+    assert filled.namespace == OTHER
+    answer = await handler.handle_code_draft_doc(filled)
+    assert answer.namespace == TRUNK
+    assert [w["namespace"] for w in world.drafts.writes] == [TRUNK]
 
 
 async def test_tree_and_cursor_refusals(world: World) -> None:
@@ -605,6 +622,81 @@ async def test_a_cursor_of_another_tree_is_refused(world: World) -> None:
     other = cursors.encode_bound_key(("code.draft_doc", "acme", RID, TRUNK, "lib"), "lib/x")
     with pytest.raises(ValidationError):
         await _call(path="svc", tree=True, cursor=other)
+
+
+async def test_a_tree_passes_over_a_protected_module(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent's write on a protected address is refused (423) for one path; a tree passes
+    the module over, so the call keeps its rows and the tree reaches its index page."""
+    world.index.facts = {"svc": (PUBLIC,), **{f"svc/m{i}": (PUBLIC,) for i in range(3)}}
+    world.index.groups = [f"svc/m{i}" for i in range(3)]
+    write = world.drafts.write
+
+    async def protected(org: str, namespace: str, uri: str, **kw: Any) -> CodeDraftResult:
+        if uri == "code-doc:svc/m1":
+            raise DocumentLockedError("protected", reason="document_protected")
+        return await write(org, namespace, uri, **kw)
+
+    monkeypatch.setattr(code_drafts, "write_code_draft", protected)
+    with pytest.raises(DocumentLockedError):
+        await _call(path="svc/m1")
+    answer = await _call(path="svc", tree=True)
+    assert [r.source_uri for r in answer.documents] == [
+        "code-doc:svc/m0",
+        "code-doc:svc/m2",
+        "code-doc-index:svc",
+    ]
+    assert answer.degraded == ["protected_skipped"]
+    assert answer.next_cursor is None and answer.remaining == 0
+
+
+async def test_an_index_page_counts_the_modules_past_its_lines(world: World) -> None:
+    world.index.facts = {"svc": (PUBLIC,)}
+    scope = ("code.draft_doc", "acme", RID, TRUNK, "svc")
+
+    async def index_of(modules: int) -> dict[str, Any]:
+        world.index.groups = [f"svc/m{i:04}" for i in range(modules)]
+        cursor = cursors.encode_bound_key(scope, world.index.groups[-1])
+        answer = await _call(path="svc", tree=True, cursor=cursor)
+        assert [r.source_uri for r in answer.documents] == ["code-doc-index:svc"]
+        return world.drafts.writes[-1]
+
+    first = await index_of(700)
+    lines = first["content"].splitlines()
+    assert sum(line.startswith("- svc/") for line in lines) == dd.INDEX_MODULES_MAX
+    assert lines[-1] == "- and 200 more"
+    assert first["change_note"].endswith("an index of 700 modules.")
+    # One more module past the listed ones changes the count, so the page is redrafted
+    assert (await index_of(701))["content"].splitlines()[-1] == "- and 201 more"
+    many = await index_of(2_100)
+    assert many["content"].splitlines()[-1] == "- and 1,500+ more"
+    assert many["change_note"].endswith("an index of 2,000+ modules.")
+    assert len(world.drafts.writes) == 3
+
+
+async def test_an_index_rows_command_runs_the_tree_again(world: World) -> None:
+    world.index.facts = {"svc": (PUBLIC,)}
+    world.drafts.rejected["code-doc-index:svc"] = Rejection(
+        "human:alice", datetime(2026, 12, 10, 9), "no", dd.index_digest([], more="")
+    )
+    (skipped,) = (await _call(path="svc", tree=True)).documents
+    assert skipped.command == "loom docs from-code svc --repo acme/shop --tree --again"
+    assert skipped.note == (
+        "Not drafted: alice (person) rejected its last draft at these same inputs on "
+        '2026-12-10: "no". Ask the user before drafting it again: loom docs from-code svc '
+        "--repo acme/shop --tree --again runs the whole tree again, and again also redrafts "
+        "each of its modules whose last draft a person rejected."
+    )
+    world.drafts.live["code-doc-index:svc"] = ("e" * 64, True)
+    (edited,) = (await _call(path="svc", tree=True, again=True)).documents
+    assert edited.outcome == "edited_since_draft"
+    assert edited.note == (
+        "Not drafted: people edited code-doc-index:svc after its last draft. Ask the user "
+        "before replacing their edits: loom docs from-code svc --repo acme/shop --tree "
+        "--replace-edits runs the whole tree again, and replace_edits also replaces the "
+        "edits of each of its modules; else update the page by hand."
+    )
 
 
 async def test_a_single_path_drafts_cap_propagates(world: World) -> None:

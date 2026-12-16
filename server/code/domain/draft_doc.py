@@ -121,6 +121,17 @@ NOTE_EDITED = (
     "their edits for this one path: {command} (replace_edits replaces the edits of every "
     "document of a call); else update the marked sections by hand."
 )
+# An index page's: its command runs the whole tree again, the flag on every module.
+NOTE_SKIPPED_INDEX = (
+    'Not drafted: {by} rejected its last draft at these same inputs on {date}: "{note}". '
+    "Ask the user before drafting it again: {command} runs the whole tree again, and again "
+    "also redrafts each of its modules whose last draft a person rejected."
+)
+NOTE_EDITED_INDEX = (
+    "Not drafted: people edited {uri} after its last draft. Ask the user before replacing "
+    "their edits: {command} runs the whole tree again, and replace_edits also replaces the "
+    "edits of each of its modules; else update the page by hand."
+)
 
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 _PARAGRAPH_END = re.compile(r"\n[ \t]*\n")
@@ -749,15 +760,22 @@ def change_note(
     return note + REPLACES_EDITS if replaces_edits else note
 
 
+def modules_count(n: int, *, more_exist: bool) -> str:
+    """A count of modules as a page writes it: `1,234`, or `2,000+` when the read stopped at
+    `n` and more exist."""
+    return f"{n:,}+" if more_exist else f"{n:,}"
+
+
 def index_page(
-    root: Scope, entries: Sequence[IndexEntry], *, repo_label: str, commit: str
+    root: Scope, entries: Sequence[IndexEntry], *, more: str, repo_label: str, commit: str
 ) -> tuple[str, str]:
     """(title, content) of a tree's index page: a line per module with its link and
-    first purpose sentence, or `not drafted yet`. Its lines name documents, not code,
-    so they cite nothing."""
+    first purpose sentence, or `not drafted yet`, then `and N more` with `more`, the
+    modules past `entries` as `modules_count` writes them ('' none). Its lines name
+    documents, not code, so they cite nothing."""
     title = f"{root.path or repo_label}: modules"
     out = [f"# {escape_inline(title)}", "", HEADER.format(commit=commit[:12]), ""]
-    for e in entries[:INDEX_MODULES_MAX]:
+    for e in entries:
         if e.purpose is None:
             out.append(f"- {escape_inline(e.path)}: not drafted yet")
         else:
@@ -765,14 +783,15 @@ def index_page(
                 f"- [{escape_inline(e.path)}]({e.url})"
                 + (f": {escape_inline(e.purpose)}" if e.purpose else "")
             )
-    if len(entries) > INDEX_MODULES_MAX:
-        out.append(f"- {MORE.format(n=len(entries) - INDEX_MODULES_MAX)}")
+    if more:
+        out.append(f"- {MORE.format(n=more)}")
     return title, "\n".join(out) + "\n"
 
 
-def index_digest(entries: Sequence[IndexEntry]) -> str:
-    """sha256 hex of the index page's modules and their purposes (links aside)."""
-    return _sha256(["code-doc-index-1", [[e.path, e.purpose] for e in entries]])
+def index_digest(entries: Sequence[IndexEntry], *, more: str) -> str:
+    """sha256 hex of the index page's modules, their purposes (links aside) and the count
+    past them."""
+    return _sha256(["code-doc-index-1", [[e.path, e.purpose] for e in entries], more])
 
 
 def _start(s: Mapping[str, Any]) -> int:

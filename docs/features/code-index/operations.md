@@ -827,13 +827,17 @@ before any model call or write. A run whose digest matches an open draft or the 
 document answers `unchanged` and writes nothing. A row answers `skipped` when a person
 rejected a draft at the same digest, and `edited_since_draft` when people edited the
 published text since its last draft. Its `command` drafts that one path anyway with
-`--again` or `--replace-edits`; both flags act on every document of a call. See
+`--again` or `--replace-edits`; both flags act on every document of a call, and an index
+page's `command` runs its whole tree again. See
 [documents drafted from code](../living-documents.md#documents-drafted-from-code).
 
 A tree call considers `max_documents` modules (10 by default, at most 20) and starts none
 after 90 seconds. Pass its `next_cursor` as `cursor` (`--resume`) to go on; the index page
-is written last, once every module was considered. A drafts cap stops a tree with
-`stopped` and the rows written so far.
+is written last, once every module was considered. It lists the first 500 modules, each
+with its first purpose sentence or `not drafted yet`, then how many more. A drafts cap
+stops a tree with `stopped` and the rows written so far. A document a person protected
+against agents' writes refuses an agent's call: a tree passes it over and reports
+`protected_skipped` in `degraded`, and a one-path call answers 423.
 
 Refusals: a repository the caller cannot read answers as missing (404); a path that is
 not indexed answers 404 with `reason: path_not_indexed`, the head and the closest indexed

@@ -1416,11 +1416,11 @@ export interface CodeDiagramOutput {
 }
 
 export interface CodeDraftDocInput {
-  /** Your org; '' takes the token's. */
+  /** Your org; '' takes the deployment's code org, else the token's. */
   org?: string;
   /** The namespace the documents are written to; '' (default) is the repository's trunk code namespace, where a maintainer publishes them. */
   namespace?: string;
-  /** The repository: owner/name, host/owner/name, repo:<id>, a git remote or one of its code namespaces; '' (default) is the request's code scope. */
+  /** The repository: owner/name, host/owner/name, repo:<id>, a git remote or one of its code namespaces; '' takes the MCP connection's code scope (X-Loom-Code-Scope) */
   repo?: string;
   /** A directory (its files and those under it) or a file of the repository; '' or '.' (default) is the root. */
   path?: string;

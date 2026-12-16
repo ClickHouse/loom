@@ -51119,7 +51119,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "the namespace to act in (default: your token's first namespace)",
+           "help": "write into this namespace instead of the repository's trunk",
            "metavar": null
           },
           {

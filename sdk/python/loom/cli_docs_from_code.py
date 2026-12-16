@@ -33,7 +33,7 @@ from loom.cli_docs import (
     say,
     warn,
 )
-from loom.cli_output import session_words, shell_command
+from loom.cli_output import ignored_line, print_note_lines, session_words, shell_command
 from loom.errors import NotFound
 
 if TYPE_CHECKING:
@@ -115,19 +115,25 @@ async def run_from_code(args: argparse.Namespace, agent: Agent) -> int:
         print(json.dumps(answer, indent=2, default=str))
         return EXIT_OK
     rows = answer.get("documents") or []
-    namespace = str(answer.get("namespace") or "")
-    in_trunk = not args.namespace or all(_in_trunk(r, answer) for r in rows)
     if args.tree:
         _print_rows(rows)
-        _print_end(args, answer, repo, in_trunk)
+        _print_end(args, answer, repo)
     elif rows:
-        _print_one(rows[0], namespace, repo_label=str(answer.get("repo") or ""), in_trunk=in_trunk)
+        _print_one(
+            rows[0],
+            str(answer.get("namespace") or ""),
+            repo_label=str(answer.get("repo") or ""),
+            in_trunk=not args.namespace or _in_trunk(rows[0], answer),
+        )
     for code in answer.get("degraded") or []:
         key = f"cli.from_code.degraded.{code}"
         if key in CLI_TEXT:
             say(key)
         else:  # a newer server's code
             say("cli.from_code.degraded.other", code=code)
+    # The degraded parts were worded above: of the notes, only the fields not applied.
+    if ignored := ignored_line(answer):
+        print_note_lines([ignored])
     return EXIT_OK
 
 
@@ -214,18 +220,17 @@ def _purpose(row: Mapping[str, Any]) -> str:
     return PURPOSE_WORDS.get(str(row.get("purpose_from") or ""), PURPOSE_WORDS["none"])
 
 
-def _print_end(
-    args: argparse.Namespace, answer: Mapping[str, Any], repo: str, in_trunk: bool
-) -> None:
+def _print_end(args: argparse.Namespace, answer: Mapping[str, Any], repo: str) -> None:
     """Why a tree call stopped and the command that goes on, or how many modules are left
-    and that command; nothing once the index page was considered."""
+    and that command; nothing once the index page was considered. The command repeats the
+    `--namespace` given: the cursor is bound to the namespace written to."""
     cursor = answer.get("next_cursor")
     if not cursor:
         return
     namespace = str(answer.get("namespace") or "")
     words = ["loom", "docs", "from-code", args.path, "--tree", "--repo", repo]
-    if not in_trunk:
-        words += ["--namespace", namespace]
+    if args.namespace:
+        words += ["--namespace", args.namespace]
     command = shell_command(words, session_words(args), ["--resume", str(cursor)])
     stopped = str(answer.get("stopped") or "")
     if stopped:

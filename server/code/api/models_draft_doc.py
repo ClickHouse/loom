@@ -8,14 +8,20 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from server.code.api.models_common import _KeepsNamedNamespace
+
 # Why a tree call stopped before its bound: a drafts cap; '' none.
 Stopped = Literal["", "author_drafts_max", "namespace_drafts_max"]
 
 
-class CodeDraftDocInput(BaseModel):
+class CodeDraftDocInput(_KeepsNamedNamespace):
     """Draft a cited document of a directory, a file or a tree of modules."""
 
-    org: str = Field(default="", max_length=128, description="Your org; '' takes the token's.")
+    org: str = Field(
+        default="",
+        max_length=128,
+        description="Your org; '' takes the deployment's code org, else the token's.",
+    )
     namespace: str = Field(
         default="",
         max_length=256,
@@ -26,7 +32,8 @@ class CodeDraftDocInput(BaseModel):
         default="",
         max_length=512,
         description="The repository: owner/name, host/owner/name, repo:<id>, a git remote or "
-        "one of its code namespaces; '' (default) is the request's code scope.",
+        "one of its code namespaces; '' takes the MCP connection's code scope "
+        "(X-Loom-Code-Scope); required otherwise.",
     )
     path: str = Field(
         default="",
@@ -122,7 +129,8 @@ class CodeDraftDocOutput(BaseModel):
     # Why the call stopped before its bound: a drafts cap; '' none.
     stopped: Stopped = ""
     # Parts left out: purpose_model_skipped, files_truncated, called_by_unread,
-    # calls_into_unread, tests_unread, decisions_truncated.
+    # calls_into_unread, tests_unread, decisions_truncated; protected_skipped: a tree passed
+    # over a document a person protected against agents' writes.
     degraded: list[str] = Field(default_factory=list)
     # Model spend of the call, USD.
     cost_usd: float = 0.0

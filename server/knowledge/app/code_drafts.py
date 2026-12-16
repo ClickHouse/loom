@@ -138,15 +138,17 @@ async def purpose_lines(
     """Each address's purpose line for an index page: the newest effective-open code
     draft's, else the live document's ('' when it states none); None when the address has
     neither (not drafted yet). Two reads without text, at most PURPOSE_LINES_MAX
-    addresses."""
+    addresses, each seeing the caller's own writes: a tree writes its index page in the
+    call that drafted its last modules."""
     uris = list(dict.fromkeys(source_uris))[:PURPOSE_LINES_MAX]
     if not uris:
         return {}
     since = naive_utc_now_ms() - timedelta(days=drafts.DRAFT_KEEP_DAYS)
-    rows, heads = await asyncio.gather(
-        draft_store.of_documents(org, namespace, uris, since=since),
-        documents_repo.head_labels(org, namespace, uris),
-    )
+    with own_write_reads():
+        rows, heads = await asyncio.gather(
+            draft_store.of_documents(org, namespace, uris, since=since),
+            documents_repo.head_labels(org, namespace, uris),
+        )
     lines: dict[str, str | None] = {}
     for r in rows:  # newest first, as read
         if r.source_uri in lines or drafts.drafted_from(r) != "code":

@@ -163,7 +163,23 @@ def test_namespace_flag_outside_the_trunk(wired: Wire, capsys: pytest.CaptureFix
     )
 
 
-def test_a_trunk_named_by_namespace_prints_no_namespace_flag(
+def test_a_resume_with_no_rows_repeats_the_namespace(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A tree call can answer no rows (the cutoff passed before its first module); its
+    cursor is bound to the namespace written to, so the command names it again."""
+    answer = _answer([], namespace="team-arch", next_cursor=RESUME)
+    wired(ScriptedServer(code_draft_doc=[answer]))
+    _, out, _ = docs(
+        capsys, "from-code", "src", "--tree", "--repo", "acme/shop", "--namespace", "team-arch"
+    )
+    assert out == (
+        "the index page is left: loom docs from-code src --tree --repo acme/shop --namespace "
+        "team-arch --resume c-91e2\n"
+    )
+
+
+def test_a_trunk_named_by_namespace_names_its_maintainer(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
     row = _row("code-doc:src", "draft", draft_id=DRAFT_ID, facts=3, purpose_from="none")
@@ -210,14 +226,25 @@ def test_no_repository_outside_a_checkout(wired: Wire, capsys: pytest.CaptureFix
 
 def test_degraded_parts_print_a_line_each(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
     row = _row("code-doc:src", "draft", draft_id=DRAFT_ID, facts=3, purpose_from="none")
-    degraded = ["purpose_model_skipped", "called_by_unread", "files_truncated", "new_part"]
-    wired(ScriptedServer(code_draft_doc=[_answer([row], degraded=degraded)]))
-    _, out, _ = docs(capsys, "from-code", "src", "--repo", "acme/shop")
+    degraded = [
+        "purpose_model_skipped",
+        "called_by_unread",
+        "files_truncated",
+        "protected_skipped",
+        "new_part",
+    ]
+    answer = _answer([row], degraded=degraded, ignored_args=["replace_edits"])
+    wired(ScriptedServer(code_draft_doc=[answer]))
+    _, out, err = docs(capsys, "from-code", "src", "--repo", "acme/shop")
+    # Worded once, on standard output; of the notes only the fields not applied
+    assert err == "not applied by the server: replace_edits\n"
     assert out.splitlines()[4:] == [
         "purpose: no model wrote it this time (the namespace's daily cost cap is reached, or "
         "the model call failed); the next run asks again.",
         "Called by: the code index did not answer; redraft to fill it.",
         "files: only the first 5,000 files under the path were read.",
+        "protected: a person protected some of these documents against agents' writes; "
+        "they were passed over.",
         "new_part: left out this time.",
     ]
 
