@@ -151,6 +151,11 @@ test("a gh pr create or gh pr edit that ran is a PR call; anything else is not",
   assert.equal(call("echo gh pr create"), null);
   assert.equal(prCallOf("PostToolUse", { tool_name: "Edit", tool_input: { file_path: "gh" } }), null);
   assert.equal(call("gh pr create --fill", { tool_response: { stdout: "", exit_code: 1 } }), null);
+  // Claude Code's PowerShell tool, its shell on Windows without Git Bash.
+  assert.deepEqual(call("cd api; gh pr edit 12 --title x", { tool_name: "PowerShell" }), {
+    kind: "edit",
+    dir: "/w/api",
+  });
 });
 
 test("offers once per hash: the stored offer_hash, never the block's hash, decides", async (t) => {

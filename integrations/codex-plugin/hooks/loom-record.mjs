@@ -230,7 +230,7 @@ export const WAITED = {
     // which this launcher does not load for every event.
     {
       script: "loom-pr-offer",
-      tools: "Bash",
+      tools: "Bash|PowerShell",
       planes: ["ledger"],
       when: (payload) => prCallOf("PostToolUse", payload) !== null,
       waitMs: 6000,

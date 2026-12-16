@@ -156,10 +156,14 @@ export function prCallOf(event, payload) {
   return call;
 }
 
+// Claude Code's PowerShell tool is its shell on Windows without Git Bash: git's and gh's
+// words, and a `cd` to a literal path, read there as in Bash.
+const SHELLS = new Set(["Bash", "PowerShell"]);
+
 /** Whether `payload` is a shell call that did not fail (callFailed,
  *  MISSING_STATUS_PASSES). */
 const ranOk = (event, payload) =>
-  normalizeToolName(payload.tool_name || "") === "Bash" && callFailed(event, payload, MISSING_STATUS_PASSES) !== true;
+  SHELLS.has(normalizeToolName(payload.tool_name || "")) && callFailed(event, payload, MISSING_STATUS_PASSES) !== true;
 
 /** The parts of the shell call of `payload`, each `{part, words, dir}` with
  *  its program's words and the directory it runs in, as the command's `cd`

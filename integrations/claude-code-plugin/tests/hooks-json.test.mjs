@@ -304,6 +304,8 @@ test("the launcher runs each waited script for the tools it is for, in a mode th
       assert.deepEqual(failed(command, mode), [], `${command} ${mode}`);
     }
     assert.ok(!shell("gh pr view 5", mode).includes("loom-pr-offer"), mode);
+    const powershell = { tool_name: "PowerShell", tool_input: { command: "gh pr create --fill" } };
+    assert.ok(waitedScripts("PostToolUse", powershell, { LOOM_MODE: mode }).includes("loom-pr-offer"), mode);
   }
   const offer = WAITED.PostToolUse.find((row) => row.script === "loom-pr-offer");
   assert.equal(offer.waitMs, OFFER_BUDGET_MS + 1000);
