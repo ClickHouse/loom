@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,7 @@ from server.settings import Settings
 from server.settings._env import NON_SETTINGS_ENV, NON_SETTINGS_ENV_PREFIXES
 from tests.unit._docs_tables import code_spans, table
 from tests.unit.login_session import empty_home, sign_in
+from tests.unit.test_cli_printed_commands import server_parser
 
 PAGE = Path(__file__).resolve().parents[2] / "docs" / "reference" / "environment.md"
 _COLUMNS = ["Variable", "Read by", "Default", "Meaning"]
@@ -133,20 +135,28 @@ def test_the_token_rows_default_is_what_connect_falls_back_to(
     saved = home / ".loom" / "token"
     saved.write_text("SAVED\n")
     # What answered, by the source `connect` names: the page's name for it and how to
-    # take it away. With `LOOM_API_KEY_FILE` set `~/.loom/token` is never read, so the
-    # named file goes by unsetting the variable.
+    # take it away. The named file is emptied and its variable stays set.
     sources: dict[str, tuple[str, Callable[[], None]]] = {
-        str(named): ("LOOM_API_KEY_FILE", lambda: monkeypatch.delenv("LOOM_API_KEY_FILE")),
+        str(named): ("LOOM_API_KEY_FILE", lambda: named.write_text("")),
         _client.SESSION_SOURCE: (_client.SESSION_SOURCE, _sessions(home).unlink),
         _client.CONFIG_SOURCE: (_client.CONFIG_SOURCE, config.unlink),
         str(saved): (_client.TOKEN_FILE, saved.unlink),
     }
     order: list[str] = []
-    while (source := _connect(monkeypatch)[1]) != "none":
-        name, take_away = sources.pop(source)
-        order.append(name)
-        take_away()
-    assert len(order) == 4, f"connect skipped a source: {order}"
+    while True:
+        source = _connect(monkeypatch)[1]
+        if source != "none":
+            name, take_away = sources.pop(source)
+            order.append(name)
+            take_away()
+        elif os.environ.get("LOOM_API_KEY_FILE"):
+            # No source left answers while the variable is set: the cell names it
+            # again, as the condition of the one that answers once it is unset.
+            order.append("LOOM_API_KEY_FILE")
+            monkeypatch.delenv("LOOM_API_KEY_FILE")
+        else:
+            break
+    assert len(order) == 5 and not sources, f"connect skipped a source: {order}"
     cell = _row("## `loom` CLI", "LOOM_API_KEY")["Default"]
     assert _named(cell, order) == order, f"{PAGE.name} LOOM_API_KEY default: {cell}"
 
@@ -156,6 +166,37 @@ def test_the_cli_table_has_a_row_for_each_variable_connect_reads() -> None:
     documented = {span for row in rows for span in code_spans(row["Variable"])}
     missing = sorted(set(_CONNECT_READS) - documented)
     assert not missing, f"{PAGE.name}, the `loom` CLI table, has no row for: {missing}"
+
+
+def _commands(
+    parser: argparse.ArgumentParser, path: str = ""
+) -> Iterator[tuple[str, argparse.ArgumentParser]]:
+    """Every command under `parser`, with the words that name it."""
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for name, child in action.choices.items():
+                yield path + name, child
+                yield from _commands(child, f"{path}{name} ")
+
+
+def test_the_config_rows_meaning_names_the_commands_whose_server_the_file_never_gives(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the `LOOM_CONFIG_FILE` row leaves out a command that takes `--token` and
+    a `--base-url` the file's `url` does not fill, or names one whose `--base-url` it
+    fills. A command that names its server `--server-url` is not judged here."""
+    home = empty_home(monkeypatch, tmp_path)
+    configured = "https://config.example.test"
+    (home / ".loom" / "config.json").write_text(json.dumps({"url": configured}))
+    filled: dict[str, bool] = {}
+    for name, command in _commands(server_parser()):
+        options = {o: a for a in command._actions for o in a.option_strings}
+        if "--token" in options and "--base-url" in options:
+            filled[name] = options["--base-url"].default == configured
+    assert True in filled.values(), f"the file's url filled no --base-url: {filled}"
+    never = sorted(name for name, from_file in filled.items() if not from_file)
+    cell = _row("## `loom` CLI", "LOOM_CONFIG_FILE")["Meaning"]
+    assert sorted(_named(cell, list(filled))) == never, f"{PAGE.name} LOOM_CONFIG_FILE: {cell}"
 
 
 def test_the_sdk_rows_default_is_what_the_sdk_falls_back_to(

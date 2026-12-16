@@ -7,6 +7,10 @@
 
 set -euo pipefail
 
+# What `run` reads is set case by case: a value the caller's shell exports under
+# one of these names must not reach a case.
+unset URL KEY NS BIN EXTRA_ENV FAKE_EXIT NOKEY
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 SCRIPT="$HERE/ingest.sh"
@@ -32,14 +36,15 @@ chmod +x "$WORK/loom"
 mkdir -p "$WORK/home"
 printf '[{"role":"user","content":"hi %s"},{"role":"assistant","content":"hello"}]' "$MARKER" >"$WORK/t.json"
 
-# run [args...]: sets OUT, ERR, CODE. BIN, NS, KEY override the defaults; URL sets
-# LOOM_BASE_URL, white space kept.
+# run [args...]: sets OUT, ERR, CODE. BIN, NS, KEY override the defaults; `NOKEY=`
+# (set, empty) leaves LOOM_API_KEY out of the environment; URL sets LOOM_BASE_URL,
+# white space kept.
 run() {
   rm -rf "$WORK/fake"
   mkdir "$WORK/fake"
   set +e
   env -i PATH="$PATH" HOME="$WORK/home" FAKE_DIR="$WORK/fake" FAKE_EXIT="${FAKE_EXIT:-0}" \
-    LOOM_BIN="${BIN:-$WORK/loom}" LOOM_NAMESPACE="${NS-ns1}" LOOM_API_KEY="${KEY-$TOKEN}" \
+    LOOM_BIN="${BIN:-$WORK/loom}" LOOM_NAMESPACE="${NS-ns1}" ${NOKEY-"LOOM_API_KEY=${KEY-$TOKEN}"} \
     ${URL+"LOOM_BASE_URL=$URL"} ${EXTRA_ENV:+$EXTRA_ENV} \
     bash "$SCRIPT" "$@" >"$WORK/out" 2>"$WORK/err"
   CODE=$?
@@ -159,8 +164,14 @@ for url in "https://someone:$TOKEN@loom.example.test" "https://loom.example.test
 done
 pass
 
-CASE="a dry run does not name a LOOM_API_KEY of white space"
-KEY="  " run --dry-run "$WORK/t.json"
+CASE="a dry run with LOOM_API_KEY unset says the command chooses the token"
+NOKEY= run --dry-run "$WORK/t.json"
+[[ $CODE -eq 0 ]] || fail "exit $CODE: $ERR"
+grep -qx "token:     $CHOSEN" "$WORK/out" || fail "token line: $OUT"
+pass
+
+CASE="a dry run does not name a LOOM_API_KEY of a space, a tab and a line feed"
+KEY=$' \t\n' run --dry-run "$WORK/t.json"
 grep -qx "token:     $CHOSEN" "$WORK/out" || fail "token line: $OUT"
 pass
 
