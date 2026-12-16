@@ -147,7 +147,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
          && chmod 0755 /out/bin/scip-clang; \
        fi
 
-# JDK 21, Maven and scip-java for the JVM compiler tier's harness
+# JDK 21, Maven, scip-java and sbt for the JVM compiler tier's harness
 # (scripts/scip_harness/run_jvm_delta.sh), pinned and checked by
 # scripts/install-jvm-toolchain.sh against the checksums in
 # scripts/code-toolchains/jvm-toolchain.env; TARGETARCH picks the JDK.
@@ -202,7 +202,7 @@ COPY --from=go-builder /usr/local/bin/scip-go /usr/local/bin/scip-go
 # so code_scip_ts_delta can run in the workers container (a repository's
 # TypeScript compiler tier refreshes per merge instead of by a host-side run)
 COPY --from=node-builder /usr/local/node /usr/local/node
-# java, javac, jar, mvn and scip-java on PATH for the JVM harness
+# java, javac, jar, mvn, scip-java and sbt on PATH for the JVM harness
 COPY --from=jvm-builder /opt/loom-jvm /opt/loom-jvm
 ENV PATH=/opt/venv/bin:/usr/local/node/bin:/usr/local/go/bin:/opt/loom-jvm/bin:$PATH GOFLAGS=-mod=mod GOMODCACHE=/app/var/gomodcache GOCACHE=/app/var/gocache
 COPY server ./server

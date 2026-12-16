@@ -1,8 +1,7 @@
 """A search's one read-your-writes decision under the Postgres authority: the barrier's
 single statement reads, from one snapshot, the deliveries still owed and, on a replicated
 ClickHouse, the unconfirmed markers of each namespace the barrier captures, and the read
-goes sequentially when either says so (`pg_validation.admit`, `pg_memory.barrier`). No
-statement reads a write stamp."""
+goes sequentially when either says so (`pg_validation.admit`, `pg_memory.barrier`)."""
 
 from __future__ import annotations
 
@@ -14,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.core import pg, unconfirmed, write_stamps
+from server.core import pg, unconfirmed
 from server.core.ch import query_settings, sequential_reads_active
 from server.memory.api.models_crud import MemoryListInput
 from server.memory.api.models_lifecycle import MemoryDefinitionsDisputesInput
@@ -128,16 +127,16 @@ async def test_with_nothing_owed_and_no_marker_the_read_stays_plain(
 
 
 @pytest.mark.asyncio
-async def test_the_barrier_statement_names_no_write_stamp(
+async def test_the_barrier_statement_takes_no_window(
     fake: _PG, waits: list[tuple[str, int]]
 ) -> None:
-    """Neither a barrier that finds nothing owed nor one that waits names the stamp table
-    or passes a window: org, targets and namespaces are its only arguments."""
+    """Neither a barrier that finds nothing owed nor one that waits passes a window: org,
+    targets and namespaces are its only arguments."""
     assert await pg_validation.admit("o", ["n"]) is False
     fake.rows = [_behind("n", 3)]
     assert await pg_validation.admit("o", ["n"]) is True
     assert waits == [("n", 3)]
-    assert all(write_stamps.TABLE not in sql and len(args) == 3 for sql, args in fake.calls)
+    assert all(len(args) == 3 for _, args in fake.calls)
 
 
 class _Stopped(Exception):
@@ -190,7 +189,7 @@ async def test_each_caller_waits_through_the_owed_deliveries_barrier(
     with pytest.raises(_Stopped):
         await caller()
     ((sql, _),) = fake.calls
-    assert "loom.memory_deliveries" in sql and write_stamps.TABLE not in sql
+    assert "loom.memory_deliveries" in sql
 
 
 def _marked(monkeypatch: pytest.MonkeyPatch, marked: bool = True) -> None:

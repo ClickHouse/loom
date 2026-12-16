@@ -241,8 +241,6 @@ GENERIC_SQL_EXCLUSIONS = {
         ("sql", "INSERT INTO", "{t}"): 6,
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
     },
-    # Each namespace's Postgres write stamp, only ever raised.
-    "server/core/write_stamps.py": {("", "INSERT INTO", "{TABLE}"): 1},
     # The unconfirmed markers of a clear or a direct write, and the sweep's delete.
     "server/core/unconfirmed.py": {
         ("", "INSERT INTO", "{TABLE}"): 1,
@@ -279,6 +277,12 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/erasure/workers/retention_restamp.py": {("_submit", "UPDATE", "{set_clause}"): 1},
     "server/knowledge/store/pg_suites.py": {
         ("_insert_sql", "INSERT INTO", "{table}"): 1,
+    },
+    # A schema check's definition upsert, and the delete of a detached target's definition
+    # or of one Postgres cannot store, both on `TABLE`, loom.knowledge_schema_checks.
+    "server/knowledge/store/pg_schema_checks.py": {
+        ("", "INSERT INTO", "{TABLE}"): 1,
+        ("", "DELETE FROM", "{TABLE}"): 1,
     },
     # The pre-copy's staging tables, its scope's own rows replaced in its transaction, and
     # an erasure's removal from the copy, each over a fixed list of the copy's tables.

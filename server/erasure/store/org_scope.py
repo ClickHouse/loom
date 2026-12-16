@@ -164,6 +164,10 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.knowledge_jobs", (("namespace", "text"), ("ingestion_id", "text"))),
     Batch("loom.knowledge_uploads", (("namespace", "text"), ("upload_id", "uuid"))),
     Batch(
+        "loom.knowledge_schema_checks",
+        tuple((c, "text") for c in ("namespace", "target_kind", "target_key", "agent")),
+    ),
+    Batch(
         "loom.knowledge_datasets",
         (
             ("namespace", "text"),
@@ -218,7 +222,6 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.org_admins", (("subject", "text"),)),
     Batch("loom.org_oidc_connections", (("connection_id", "uuid"),)),
     Batch("loom.org_token_issuers", (("issuer", "text"),)),
-    Batch("loom.namespace_write_stamps", (("namespace", "text"),)),
     Batch("loom.graph_inflight", (("namespace", "text"), ("token", "uuid"))),
     Batch("loom.graph_writes", (("namespace", "text"),)),
     Batch("loom.org_scan_slots", (("slot", "integer"),)),

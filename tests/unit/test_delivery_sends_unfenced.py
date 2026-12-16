@@ -1,9 +1,10 @@
 """Under Postgres a delivery's ClickHouse sends (the publication lanes' memory rows,
 search documents and old vectors' retirement) take no fence: each runs under its delivery
 lease, takes the refusal locks and checks the refusals in its Postgres transaction, and
-sends its insert inside it. A content send commits a content delivery row instead
-(`content_deliveries`). Every other sender, and every sender under ClickHouse alone,
-keeps its fence. docs/architecture/rolling-upgrades.md, rule 317."""
+sends its insert inside it. A content send, a search document no delivery owes among them,
+commits a content delivery row instead (`content_deliveries`). Every other sender, and
+every sender under ClickHouse alone, keeps its fence.
+docs/architecture/rolling-upgrades.md, rule 317."""
 
 from __future__ import annotations
 
@@ -180,6 +181,29 @@ def _document(row: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+@pytest.fixture
+def opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The content delivery statements a send runs on their own (`content_deliveries`)."""
+    sent: list[str] = []
+
+    async def execute(sql: str, *args: Any) -> str:
+        sent.append(sql)
+        return "OK"
+
+    monkeypatch.setattr(pg, "execute", execute)
+    return sent
+
+
+def _commits_a_content_row(stores: _Stores, opened: list[str], table: str) -> None:
+    """The row opened before the checked transaction and closed in it after the insert,
+    and no fence."""
+    assert opened == [content_deliveries._OPEN]
+    stores.checked_before(table)
+    (insert,) = [e for e in stores.events if e[0] == "insert"]
+    assert stores.events[stores.events.index(insert) + 1] == ("close", insert[2])
+    assert stores.unfenced()
+
+
 def _keeps_its_fence(stores: _Stores) -> None:
     """One fence, which took its stripes: `loom.leases` rows under Postgres, Keeper keys
     under ClickHouse alone."""
@@ -353,57 +377,54 @@ async def test_a_delivery_send_outside_a_delivery_lease_raises_before_any_lock_o
     assert stores.events == [] and stores.inserted == {} and stores.unfenced()
 
 
-async def test_a_document_sent_by_any_other_writer_keeps_its_fence(stores: _Stores) -> None:
+async def test_a_document_sent_by_any_other_writer_commits_a_content_row(
+    stores: _Stores, opened: list[str]
+) -> None:
     row = _head(stores)
     await inserts.insert_embedding_rows([_document(row)], ch=stores)
     assert stores.inserted["loom.memory_embeddings"]
-    _keeps_its_fence(stores)
+    _commits_a_content_row(stores, opened, "loom.memory_embeddings")
 
 
-async def test_a_high_rows_vector_fence_keeps_its_fence(stores: _Stores) -> None:
+async def test_a_high_rows_vector_fence_commits_a_content_row(
+    stores: _Stores, opened: list[str]
+) -> None:
     row = _head(stores)
     assert await embeddings.fence_vectors([(identity_key(row), 200)], model="m", ch=stores) == 1
-    _keeps_its_fence(stores)
+    _commits_a_content_row(stores, opened, "loom.memory_embeddings")
 
 
-async def test_a_bare_retirement_that_is_not_a_delivery_keeps_its_fence(stores: _Stores) -> None:
+async def test_a_bare_retirement_that_is_not_a_delivery_commits_a_content_row(
+    stores: _Stores, opened: list[str]
+) -> None:
     old = _head(stores, version=100)
     stores.live = [_document(old)]
     row = _head(stores, version=200)
     assert await embeddings.retire_vectors_for_keys(
         [(identity_key(row), 200)], ch=stores, bare=True
     )
-    _keeps_its_fence(stores)
+    _commits_a_content_row(stores, opened, "loom.memory_embeddings")
 
 
-async def test_a_reject_with_no_hash_keeps_its_fence(stores: _Stores) -> None:
+async def test_a_reject_with_no_hash_commits_a_content_row(
+    stores: _Stores, opened: list[str]
+) -> None:
     old = _head(stores, version=100)
     stores.live = [_document(old)]
     row = _head(stores, version=200)
     assert await embeddings.reject_embedding_rows([(identity_key(row), 200, None)], ch=stores)
-    _keeps_its_fence(stores)
+    _commits_a_content_row(stores, opened, "loom.memory_embeddings")
 
 
 async def test_raw_content_commits_a_content_row_and_takes_no_fence(
-    stores: _Stores, monkeypatch: pytest.MonkeyPatch
+    stores: _Stores, opened: list[str]
 ) -> None:
     """A content send opens its delivery row before the checked transaction and closes it
     in that transaction after the insert (`content_deliveries`)."""
-    opened: list[str] = []
-
-    async def execute(sql: str, *args: Any) -> str:
-        opened.append(sql)
-        return "OK"
-
-    monkeypatch.setattr(pg, "execute", execute)
     chunk = {**_head(stores), "content": _VALUE, "caption": "", "chunk_index": 0}
     await refusals.insert_content_rows(stores, "loom.memory_chunks", [chunk])
     assert stores.inserted["loom.memory_chunks"]
-    assert opened == [content_deliveries._OPEN]
-    stores.checked_before("loom.memory_chunks")
-    (insert,) = [e for e in stores.events if e[0] == "insert"]
-    assert stores.events[stores.events.index(insert) + 1] == ("close", insert[2])
-    assert stores.unfenced()
+    _commits_a_content_row(stores, opened, "loom.memory_chunks")
 
 
 async def test_an_extraction_payload_keeps_its_fence(stores: _Stores) -> None:

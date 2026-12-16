@@ -179,9 +179,10 @@ def test_mcp_sets_span_identity_before_running_the_handler() -> None:
     """Provider spans are created INSIDE the handler.
 
     MCP sets the identity through `set_loom_attributes`, so calling it after
-    `await op.handler(...)` would leave every `llm.*` and `embed.*` span of
-    an MCP request with no loom.org/namespace/operation and no Langfuse session or
-    user, on the transport that matters most (Claude Desktop, Cursor, Claude Code).
+    `await gates.handled(...)`, which runs the handler, would leave every `llm.*` and
+    `embed.*` span of an MCP request with no loom.org/namespace/operation and no Langfuse
+    session or user, on the transport that matters most (Claude Desktop, Cursor, Claude
+    Code).
 
     Worse in a JSON-RPC batch: the ContextVar is task-scoped, so entry N's provider
     spans would be stamped with entry N-1's tenant — one tenant's LLM spend
@@ -195,7 +196,7 @@ def test_mcp_sets_span_identity_before_running_the_handler() -> None:
 
     src = (Path(__file__).resolve().parents[2] / "server" / "transport" / "mcp_call.py").read_text()
     body = src.split("async def _call_tool(", 1)[1]
-    handler_at = body.index("result = await _handle(op, input_obj)")
+    handler_at = body.index("result = await _handle(op, input_obj, auth, target)")
     before = body[:handler_at]
     assert "set_loom_attributes(" in before, (
         "_call_tool must set span identity BEFORE awaiting the handler, or the "

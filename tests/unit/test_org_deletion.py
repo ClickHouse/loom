@@ -26,7 +26,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR
+from server.core.paths import MIGRATIONS_DIR
 from server.erasure.app import org_delete
 from server.erasure.store import org_deletions, org_scope
 from server.erasure.store.mutations import MutationFailed, MutationStillRunning
@@ -38,6 +38,7 @@ from server.knowledge.app.mcp_worker_credentials import CleanupIncomplete, Clean
 from server.operations.base import Role
 from server.router.org_routes import OrgRoutes
 from server.settings import settings
+from tests.unit._pg_tables import migrated_sql
 from tests.unit.principals import acting_as, principal
 from tests.unit.schema_ddl import columns, tables
 from tests.unit.test_org_suspension import _Reads, _Suspending, _Table
@@ -88,16 +89,15 @@ def test_the_org_less_tables_named_by_the_design_keep_their_class() -> None:
 def _pg_tables() -> dict[str, list[str]]:
     """Every Postgres table and its primary key's columns."""
     out: dict[str, list[str]] = {}
-    for f in sorted(PG_MIGRATIONS_DIR.glob("*.sql")):
-        for name, body in re.findall(
-            r"CREATE (?:UNLOGGED )?TABLE IF NOT EXISTS (loom\.\w+) \((.*?)\n\)[^;\n]*;",
-            f.read_text(),
-            re.S,
-        ):
-            key = re.search(r"PRIMARY KEY \(([^)]*)\)", body)
-            inline = re.findall(r"^\s*(\w+) [^,\n]*PRIMARY KEY", body, re.M)
-            cols = [c.strip() for c in key.group(1).split(",")] if key else inline
-            out[name] = cols if re.search(r"^\s*org ", body, re.M) else []
+    for name, body in re.findall(
+        r"CREATE (?:UNLOGGED )?TABLE IF NOT EXISTS (loom\.\w+) \((.*?)\n\)[^;\n]*;",
+        migrated_sql(),
+        re.S,
+    ):
+        key = re.search(r"PRIMARY KEY \(([^)]*)\)", body)
+        inline = re.findall(r"^\s*(\w+) [^,\n]*PRIMARY KEY", body, re.M)
+        cols = [c.strip() for c in key.group(1).split(",")] if key else inline
+        out[name] = cols if re.search(r"^\s*org ", body, re.M) else []
     return out
 
 

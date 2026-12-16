@@ -6,7 +6,6 @@ still has a query running.
 """
 
 import ctypes
-import fcntl
 import functools
 import os
 import re
@@ -14,6 +13,9 @@ import socket
 import struct
 import sys
 from uuid import UUID, uuid4
+
+if sys.platform != "win32":
+    import fcntl
 
 _identity: tuple[int, UUID] | None = None
 
@@ -80,6 +82,9 @@ def _start_ticks(pid: int | str) -> str:
 
 
 def _boot_and_pidns() -> tuple[str, str]:
+    if sys.platform == "win32":
+        # No PID namespace evidence. In particular os.kill(pid, 0) would terminate it.
+        raise OSError("no process proof on Windows")
     if sys.platform == "darwin":
         boot = ctypes.create_string_buffer(64)
         size = ctypes.c_size_t(len(boot))

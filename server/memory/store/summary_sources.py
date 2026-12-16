@@ -324,7 +324,7 @@ async def _send_delivered(
             "the digest's checks outlasted its delivery lease; nothing was sent"
         )
     # On a replicated ClickHouse the insert commits its unconfirmed markers before it
-    # returns, as any direct write does (`write_stamps.mark_direct`).
+    # returns, as any direct write does (`unconfirmed.mark_direct`).
     with rmt_carry.under_lease(deadline):
         await ch.insert("loom.session_summaries", admitted, settings=_INSERT_SETTINGS)
     await pg.execute(_CLOSE_DELIVERY, org, namespace, token)

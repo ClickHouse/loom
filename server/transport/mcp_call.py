@@ -410,8 +410,9 @@ async def _call_tool(
     capture consent (so a replay skips its lookup) → the handler → success telemetry →
     the response. The early rate charge and an org token's in-flight slot come before
     all of these (`mcp._charged_call`). Every phase that can end the call returns its
-    response and this function returns it at once, so no gate runs after a refusal and
-    none runs after the handler."""
+    response and this function returns it at once, so no gate runs after a refusal.
+    After the handler nothing refuses: `gates.handled` writes the restricted-access
+    audit row of the namespace the handler's own check admitted the caller on."""
     name, arguments = params.get("name"), params.get("arguments") or {}
 
     if not name or not isinstance(name, str):
@@ -550,7 +551,7 @@ async def _call_tool(
                     llm_free.serving(op),
                     hint_naming(toolset, schema_profile) as namer,
                 ):
-                    result = await _handle(op, input_obj)
+                    result = await _handle(op, input_obj, auth, target)
             except Exception as e:  # noqa: BLE001 — any handler error becomes a refusal or RPC error
                 return _handler_failed(
                     await gates.handler_refusal(op, e, auth),
@@ -593,10 +594,18 @@ def _hold_tenant_slot(call: _AdmittedCall, slots: ExitStack) -> dict[str, Any] |
     return None
 
 
-async def _handle(op: Operation, input_obj: Any) -> Any:
+async def _handle(
+    op: Operation,
+    input_obj: Any,
+    auth: Any = None,
+    target: gates.Target | None = None,
+    *,
+    transport: str = "mcp",
+) -> Any:
     """The handler, once the namespaces it reads are published, and its answer only while
-    they stay so (`gates.serve_published`)."""
-    return await gates.serve_published(op, input_obj)
+    they stay so (`gates.serve_published`), and what its handler's own admission leaves
+    (`gates.handled`)."""
+    return await gates.handled(op, auth, target, input_obj, transport=transport)
 
 
 @contextmanager

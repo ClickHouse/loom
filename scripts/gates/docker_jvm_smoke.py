@@ -1,7 +1,8 @@
 """The JVM compiler tier in the production image, under the container options the
 operations page documents (the shipped seccomp and AppArmor profiles, a network): the
-worker's own steps on each fixture, with no ClickHouse. A full pass through the
-worker's harness call, the worker's checkout-and-clean to the next commit, then a
+worker's own steps on each fixture (Maven reactors, a Gradle build of Java and Kotlin,
+an sbt build of Scala 2 and one of Scala 3), with no ClickHouse. A full pass through
+the worker's harness call, the worker's checkout-and-clean to the next commit, then a
 one-file window, each read back from its delta and checked for the roots it built. The
 full pass must leave the entry's dependency caches filled, and the window, which reuses
 them, must take less time than the full pass. The Gradle fixture gets its wrapper from
@@ -58,8 +59,11 @@ _GIT_ENV = {
 _GRADLE_DIST = "https://services.gradle.org/distributions/gradle-{version}-bin.zip"
 # How long the distribution's download and `gradle wrapper` may take.
 GRADLE_TIMEOUT_S = 600
-# The method the window adds before the edited class's closing brace.
+# The method the window adds before the edited class's closing brace, by language; a
+# Scala file with no brace (Scala 3 top-level definitions) takes it at its end.
 _EXTRA = '    public String extra() {\n        return "extra";\n    }\n'
+_SCALA_EXTRA = '  def extra: String = "extra"\n'
+_SCALA_TOP_EXTRA = 'def extra: String = "extra"\n'
 _BUILT = re.compile(r"^>> jvm build: (.+) \([^()]*\)$", re.MULTILINE)
 _CGROUP = Path("/sys/fs/cgroup")
 _MIB = 1 << 20
@@ -68,7 +72,7 @@ _MIB = 1 << 20
 @dataclass(frozen=True)
 class Fixture:
     full: dict[str, tuple[str, ...]]  # a path the full pass's delta holds: names there
-    edit: str  # the Java file the window edits
+    edit: str  # the source file the window edits
     extra: str  # the qualified name the edit adds
     roots: tuple[str, str]  # what `roots=` reads after the full pass and after the window
     retired: tuple[str, ...] = ()  # paths in the full pass's deleted_files
@@ -128,6 +132,25 @@ FIXTURES = {
         extra="app.src.main.java.com.acme.Legacy::Legacy.extra",
         roots=("./", "./"),
         gradle="8.14.3",
+    ),
+    # sbt 1.10.11 over Scala 2.13: a class and a package object
+    "sbt2": Fixture(
+        full={
+            "src/main/scala/example/User.scala": ("src.main.scala.example.User::User.greet",),
+            "src/main/scala/com/acme/billing/package.scala": (
+                "src.main.scala.com.acme.billing.package::package.toPence",
+            ),
+        },
+        edit="src/main/scala/example/User.scala",
+        extra="src.main.scala.example.User::User.extra",
+        roots=("./", "./"),
+    ),
+    # sbt 1.11.7 over Scala 3.3: a top-level definition, named without its `$package`
+    "sbt3": Fixture(
+        full={"src/main/scala/example/Util.scala": ("src.main.scala.example.Util::helper",)},
+        edit="src/main/scala/example/Util.scala",
+        extra="src.main.scala.example.Util::extra",
+        roots=("./", "./"),
     ),
 }
 
@@ -327,11 +350,17 @@ def _gradle_wrapper(upstream: Path, work: Path, version: str, java_home: Path) -
 
 
 def _edit(upstream: Path, path: str) -> str:
-    """`extra()` added to the class in `path`, committed; returns the commit."""
+    """`extra` added to the class in `path`, or at the end of a Scala file without one,
+    committed; returns the commit."""
     file = upstream / path
     text = file.read_text(encoding="utf-8")
-    end = text.rindex("}")
-    file.write_text(text[:end] + _EXTRA + text[end:], encoding="utf-8")
+    end = text.rfind("}")
+    if end < 0:
+        text += _SCALA_TOP_EXTRA
+    else:
+        method = _SCALA_EXTRA if path.endswith(".scala") else _EXTRA
+        text = text[:end] + method + text[end:]
+    file.write_text(text, encoding="utf-8")
     _git(upstream, "commit", "-q", "-am", "two")
     return _git(upstream, "rev-parse", "HEAD")
 

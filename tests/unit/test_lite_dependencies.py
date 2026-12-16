@@ -100,6 +100,7 @@ def _runs(job: dict[str, Any]) -> list[str]:
 
 def test_the_lite_workflow_waits_on_the_engine_and_runs_for_all_the_wheel_ships() -> None:
     import ast
+    import re
     from fnmatch import fnmatch
 
     import yaml
@@ -130,6 +131,14 @@ def test_the_lite_workflow_waits_on_the_engine_and_runs_for_all_the_wheel_ships(
     assert jobs["integration"]["needs"] == "engine"
     assert jobs["smoke"]["if"] == "${{ needs.engine.outputs.published == 'true' }}"
     assert "engine" in jobs["smoke"]["needs"]
+    cells = next(s["run"] for s in jobs["engine"]["steps"] if s.get("id") == "cells")
+    assert '"windows-latest"' in cells
+    selector = cells.split("lite='", 1)[1].split("'", 1)[0]
+    for path in ("server/cli/_lite_child.py", "server/core/file_lock.py"):
+        assert re.search(selector, path), path
+    assert jobs["smoke"]["defaults"]["run"]["shell"] == "bash"
+    (smoke,) = [s for s in jobs["smoke"]["steps"] if "lite_smoke.py" in s.get("run", "")]
+    assert smoke["working-directory"] == "${{ runner.temp }}"
     triggers = workflow[True]  # YAML reads the key `on` as True
     pr = triggers["pull_request"]["paths"]
     # Everything the server wheel ships (hatch_build.py), and the SDK the smoke drives.

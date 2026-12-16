@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from server.core import llm_free, request_work
+from server.core.invisible_chars import json_literal
 from server.core.naming import present
 from server.observability import degradations, genai
 from server.transport._common import ledger_identity
@@ -305,7 +306,7 @@ def _handler_failed(
                     "content": [
                         {
                             "type": "text",
-                            "text": json.dumps(refused)
+                            "text": json_literal(refused)
                             if refused.get("mirrored") is True
                             else refusal_text(refused),
                         }

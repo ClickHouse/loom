@@ -299,6 +299,29 @@ def test_the_key_covers_scope_rerank_budget_model_and_prompt(
     )
 
 
+def test_the_key_carries_the_calibration_thresholds() -> None:
+    # the thresholds `resolve_code_thresholds` returned when the entry was written
+    # are part of what shaped the answer (issue: a `code.calibrate` moves them)
+    kw = {
+        "top_k": 10,
+        "token_budget": 4000,
+        "abstain_threshold": 0.4,
+        "noise_floor": 0.35,
+        "confident_similarity": 0.9,
+    }
+    base = answers_entry.cache_key_for(dict(kw), "gpt-4o")
+    # same thresholds, freshly built dict: the same key (an unchanged row still hits)
+    assert answers_entry.cache_key_for(dict(kw), "gpt-4o").digest() == base.digest()
+    for field in ("abstain_threshold", "noise_floor", "confident_similarity"):
+        moved = answers_entry.cache_key_for({**kw, field: 0.45}, "gpt-4o")
+        assert moved.digest() != base.digest()
+    # an ask whose search carries no thresholds keys apart from one that does
+    assert (
+        answers_entry.cache_key_for({"top_k": 10, "token_budget": 4000}, "gpt-4o").digest()
+        != base.digest()
+    )
+
+
 def test_a_hit_needs_the_same_key_and_a_mismatch_is_a_miss(env: dict[str, Any]) -> None:
     repo = env["repo"]
     q = "how does TTL drop old parts?"
@@ -321,6 +344,26 @@ def test_a_hit_does_not_pay_for_the_identifier_proposal(env: dict[str, Any]) -> 
     llm = _LLM()
     assert _ask(repo, q, llm=llm).cache == "hit"
     assert llm.expand_calls == 0 and llm.synth_calls == 0 and env["searches"] == 1
+
+
+def test_a_recalled_answer_is_not_served_after_a_calibration(env: dict[str, Any]) -> None:
+    # a synthesized answer cached under one row is not the answer the next row
+    # would produce: the changed threshold must miss the cache, not hit it
+    repo = env["repo"]
+    q = "how does TTL drop old parts?"
+    kw = {
+        "top_k": 10,
+        "token_budget": 4000,
+        "abstain_threshold": 0.4,
+        "noise_floor": 0.35,
+        "confident_similarity": 0.9,
+    }
+    first = _ask(repo, q, kwargs=kw)
+    assert first.source == "synthesized" and first.cache == "miss"
+    hit = _ask(repo, q, kwargs=dict(kw))
+    assert hit.source == "cached" and hit.cache == "hit"
+    recalibrated = _ask(repo, q, kwargs={**kw, "abstain_threshold": 0.35})
+    assert recalibrated.source == "synthesized" and recalibrated.cache == "key_mismatch"
 
 
 def test_a_narrowed_memory_reader_neither_reads_nor_writes_the_cache(
@@ -1029,6 +1072,28 @@ def test_an_abstain_is_cached_for_its_exact_text_under_the_index_head(env: dict[
     assert para.cache != "negative" and env["searches"] == 2
     # a new merge re-opens it
     assert _ask(repo, q, head="b" * 40).cache != "negative" and env["searches"] == 3
+
+
+def test_a_recalled_abstain_is_not_served_after_a_calibration(env: dict[str, Any]) -> None:
+    # the negative entry holds the abstain verdict computed under the old
+    # `abstain_threshold`: a lower one from a new row must re-run retrieval
+    repo = env["repo"]
+    env["abstain"] = True
+    q = "how does the server encrypt data at rest?"
+    kw = {
+        "top_k": 10,
+        "token_budget": 4000,
+        "abstain_threshold": 0.4,
+        "noise_floor": 0.35,
+        "confident_similarity": 0.9,
+    }
+    first = _ask(repo, q, kwargs=kw)
+    assert first.abstain and first.cache == "miss" and env["searches"] == 1
+    assert repo.inserts[-1]["entry_kind"] == "negative"
+    again = _ask(repo, q, kwargs=dict(kw))
+    assert again.abstain and again.cache == "negative" and env["searches"] == 1
+    recalibrated = _ask(repo, q, kwargs={**kw, "abstain_threshold": 0.35})
+    assert recalibrated.abstain and recalibrated.cache != "negative" and env["searches"] == 2
 
 
 @pytest.mark.parametrize("pending", [True, None])
