@@ -715,6 +715,19 @@ def test_model_sentences() -> None:
     assert dd.model_sentences("") == ([], 0)
 
 
+def test_a_model_sentence_with_two_citations_is_uncited() -> None:
+    """Only the last citation of a sentence is checked, so one that holds another is
+    dropped: the first would be kept as text that reads like a checked citation."""
+    kept, uncited = dd.model_sentences(
+        "Takes uploads (svc/a.py:1-3) and retries them (svc/b.py:5-9). "
+        "Keeps one copy (see notes) (svc/c.py:4)."
+    )
+    assert [(f.text, f.path, f.start) for f in kept] == [
+        ("Keeps one copy (see notes).", "svc/c.py", 4)
+    ]
+    assert uncited == 1
+
+
 def test_notes_name_the_publisher_and_the_one_path_command() -> None:
     assert dd.publisher(in_trunk=True, repo_label="acme/shop", namespace="code-shop") == (
         "a maintainer of acme/shop"

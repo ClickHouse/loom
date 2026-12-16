@@ -1,12 +1,16 @@
 """code.draft_doc's handler with the index, the decisions and the drafts in memory: the
 refusals in the words a person reads, the gate, the digest compared before any model
-call or cap read, the purpose model's leg (the cost cap, a failed call, a sentence whose
-citation fails or copies no fact it was sent, the facts sent as data) and a tree's
-cursor, cap, protected modules and index page."""
+call or cap read, the purpose model's leg (the cost cap, a protected address, a failed or
+slow call, a sentence whose citation fails or copies no fact it was sent, the sentence
+cap, the facts sent as data, the spend) and a tree's cursor, cap, protected modules and
+index page."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import SimpleNamespace
@@ -34,6 +38,7 @@ from server.knowledge.app import code_drafts
 from server.knowledge.app.code_drafts import CodeDraftResult, CodeDraftState, Rejection
 from server.knowledge.domain import code_doc_meta
 from server.memory.app import code_plane_reads
+from server.observability import cost_accumulator
 from server.transport import gates
 
 pytestmark = pytest.mark.asyncio
@@ -103,6 +108,11 @@ class Drafts:
     rejected: dict[str, Rejection] = field(default_factory=dict)
     writes: list[dict[str, Any]] = field(default_factory=list)
     cap_after: int | None = None
+    protected: set[str] = field(default_factory=set)  # addresses refused to the caller
+
+    async def refuse_protected(self, _org: str, _ns: str, uri: str) -> None:
+        if uri in self.protected:
+            raise DocumentLockedError("protected", reason="document_protected")
 
     async def states(self, _org: str, _ns: str, uris: list[str], *, requester: str):
         out = {}
@@ -128,6 +138,7 @@ class Drafts:
         return out
 
     async def write(self, _org: str, namespace: str, uri: str, **kw: Any) -> CodeDraftResult:
+        await self.refuse_protected(_org, namespace, uri)
         if self.cap_after is not None and len(self.writes) >= self.cap_after:
             raise DraftLimitError("too many", reason="author_drafts_max")
         self.writes.append({"namespace": namespace, "uri": uri, **kw})
@@ -140,17 +151,20 @@ class Drafts:
 
 
 class Model:
-    """A configured model: its answers in turn (an exception raises), its prompts kept."""
+    """A configured model: its answers in turn (an exception raises) after `delay`
+    seconds, its prompts kept."""
 
     provider = "openai"
     model = "gpt-test"
 
-    def __init__(self, *answers: str | Exception) -> None:
+    def __init__(self, *answers: str | Exception, delay: float = 0.0) -> None:
         self.answers = list(answers)
+        self.delay = delay
         self.prompts: list[tuple[str, str]] = []
 
     async def complete(self, system: str, user: str, max_tokens: int = 1024, **_: Any) -> Any:
         self.prompts.append((system, user))
+        await asyncio.sleep(self.delay)
         answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
         if isinstance(answer, Exception):
             raise answer
@@ -233,6 +247,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(code_plane_reads, "decisions_in_scope", decisions)
     monkeypatch.setattr(code_drafts, "code_draft_states", drafts.states)
     monkeypatch.setattr(code_drafts, "write_code_draft", drafts.write)
+    monkeypatch.setattr(code_drafts, "refuse_protected", drafts.refuse_protected)
     monkeypatch.setattr(code_drafts, "purpose_lines", no_lines)
     monkeypatch.setattr(handler.document_rules, "review_actor", lambda: "human:dana")
     monkeypatch.setattr(handler, "_model", lambda: None)
@@ -586,6 +601,52 @@ async def test_a_failed_purpose_call_is_asked_again(
     assert "It takes uploads" in world.drafts.writes[-1]["content"]
 
 
+async def test_a_slow_purpose_call_ends_at_its_deadline(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(handler, "PURPOSE_TIMEOUT_S", 0.05)
+    model = _with_model(monkeypatch, Model("It takes uploads (svc/a.py:10-20).", delay=30))
+    answer = await asyncio.wait_for(_call(path="svc"), timeout=5)
+    assert len(model.prompts) == 1 and answer.degraded == ["purpose_model_skipped"]
+    assert answer.documents[0].purpose_from == "none"
+    assert world.drafts.digest() == _none_digest()
+
+
+async def test_sentences_past_the_cap_are_dropped_unchecked(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _with_model(
+        monkeypatch, Model(" ".join(f"It does step {i} (svc/a.py:{10 + i})." for i in range(7)))
+    )
+    (row,) = (await _call(path="svc")).documents
+    content = world.drafts.writes[0]["content"]
+    assert "It does step 4." in content and "It does step 5." not in content
+    assert world.index.asked[-1] == [("svc/a.py", 10 + i, 10 + i) for i in range(5)]
+    # the two facts and the five sentences checked; the two past the cap dropped
+    assert (row.citations_checked, row.citations_dropped) == (7, 2)
+
+
+async def test_the_spend_of_a_refused_write_is_the_calls(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tree the drafts cap stops after its module's model call reports that call's spend
+    too: the answer's cost is the call's, a row's only its own written draft's."""
+    world.index.facts = {"svc": (PUBLIC,), **{f"svc/m{i}": (PUBLIC,) for i in range(3)}}
+    world.index.groups = [f"svc/m{i}" for i in range(3)]
+    world.drafts.cap_after = 1
+    _with_model(monkeypatch, Model("It takes uploads (svc/a.py:10-20)."))
+
+    @contextmanager
+    def priced() -> Iterator[cost_accumulator.CostWatch]:
+        yield cost_accumulator.CostWatch(cost_usd=0.25)
+
+    monkeypatch.setattr(cost_accumulator, "watch_costs", priced)
+    answer = await _call(path="svc", tree=True)
+    assert answer.stopped == "author_drafts_max"
+    assert [r.cost_usd for r in answer.documents] == [0.25]
+    assert answer.cost_usd == 0.5
+
+
 # ---- a tree ----
 
 
@@ -627,20 +688,16 @@ async def test_a_cursor_of_another_tree_is_refused(world: World) -> None:
 async def test_a_tree_passes_over_a_protected_module(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An agent's write on a protected address is refused (423) for one path; a tree passes
-    the module over, so the call keeps its rows and the tree reaches its index page."""
+    """An agent's write on a protected address is refused (423) for one path before any
+    model is asked; a tree passes the module over, so the call keeps its rows and the tree
+    reaches its index page."""
     world.index.facts = {"svc": (PUBLIC,), **{f"svc/m{i}": (PUBLIC,) for i in range(3)}}
     world.index.groups = [f"svc/m{i}" for i in range(3)]
-    write = world.drafts.write
-
-    async def protected(org: str, namespace: str, uri: str, **kw: Any) -> CodeDraftResult:
-        if uri == "code-doc:svc/m1":
-            raise DocumentLockedError("protected", reason="document_protected")
-        return await write(org, namespace, uri, **kw)
-
-    monkeypatch.setattr(code_drafts, "write_code_draft", protected)
+    world.drafts.protected = {"code-doc:svc/m1"}
+    model = _with_model(monkeypatch, Model("It takes uploads (svc/a.py:10-20)."))
     with pytest.raises(DocumentLockedError):
         await _call(path="svc/m1")
+    assert model.prompts == []
     answer = await _call(path="svc", tree=True)
     assert [r.source_uri for r in answer.documents] == [
         "code-doc:svc/m0",
@@ -649,6 +706,7 @@ async def test_a_tree_passes_over_a_protected_module(
     ]
     assert answer.degraded == ["protected_skipped"]
     assert answer.next_cursor is None and answer.remaining == 0
+    assert len(model.prompts) == 2  # m0 and m2
 
 
 async def test_an_index_page_counts_the_modules_past_its_lines(world: World) -> None:

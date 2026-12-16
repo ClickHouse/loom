@@ -1,6 +1,7 @@
 """The code drafter's writes and reads of the knowledge plane: a document drafted from
 code is stored only through `write_code_draft`, which holds it as a draft for any caller
-(route `internal:code_draft`), and what to write is decided from `code_draft_states`."""
+(route `internal:code_draft`), and what to write is decided from `code_draft_states`
+and `refuse_protected`."""
 
 from __future__ import annotations
 
@@ -14,9 +15,9 @@ from typing import Any, Final, Literal
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
+from server.knowledge.app import document_rules, writes
 from server.knowledge.app import drafts as drafts_app
-from server.knowledge.app import writes
-from server.knowledge.domain import code_doc_meta, drafts
+from server.knowledge.domain import code_doc_meta, document_review, drafts
 from server.knowledge.domain.code_doc_meta import CodeDocMeta
 from server.knowledge.domain.drafts import DraftRow, Live
 from server.knowledge.domain.sources import json_object
@@ -27,6 +28,8 @@ from server.knowledge.store import documents as documents_repo
 # code draft of a new address as open (rolling upgrades, "Drafts from code"). The highest
 # migration on origin/main at merge, plus one; tests/unit/test_code_draft_reader_migration.py.
 CODE_DRAFT_READER_MIGRATION: Final = 252
+
+ROUTE: Final = "internal:code_draft"
 
 # The most addresses `purpose_lines` reads a call: an index page's modules.
 PURPOSE_LINES_MAX: Final = 500
@@ -92,14 +95,14 @@ async def write_code_draft(
             source_class="derived",
             expected_draft_sha256=expected_draft_sha256,
         ),
-        review_route="internal:code_draft",
+        review_route=ROUTE,
         drafted_by=drafts.CODE_DRAFT_AGENT,
         duplicate_hints=False,
     )
     # The route never publishes (tests/unit/test_document_review_routes.py). A broken
     # `decide` is reported here, after the revision it published is live.
     if out.outcome not in ("draft", "unchanged", "conflict"):
-        raise AssertionError(f"internal:code_draft answered {out.outcome} for {source_uri}")
+        raise AssertionError(f"{ROUTE} answered {out.outcome} for {source_uri}")
     return CodeDraftResult(
         outcome=out.outcome,
         draft_id=out.draft_id,
@@ -108,6 +111,19 @@ async def write_code_draft(
         review_url=(
             drafts_app.review_link(namespace, source_uri, out.draft_id) if out.draft_id else ""
         ),
+    )
+
+
+async def refuse_protected(org: str, namespace: str, source_uri: str) -> None:
+    """Raise the 423 `write_code_draft` would answer the caller at `source_uri`, an agent on
+    a protected document or under a protected prefix, before any text is made for it: the
+    protection does not depend on the text. A person passes with no read."""
+    actor = document_rules.review_actor()
+    if document_review.is_person(actor):
+        return
+    prior = await documents_repo.get_one(org, namespace, source_uri, include_superseded=True)
+    await document_rules.judge(
+        ROUTE, org=org, namespace=namespace, uri=source_uri, actor=actor, prior=prior
     )
 
 

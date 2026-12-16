@@ -816,10 +816,13 @@ trunk's Memories page, and never named.
 The Purpose is the module's docstring or its README's first paragraph, cited. Without
 either, a model writes it from the facts when `code_draft_doc_model` (or the deployment's
 `llm_model`) is a configured, non-fake model, under the heading "Purpose (written by a
-model from the facts below)": each sentence must cite one of the facts sent to the model
-and pass the verifier, or it is dropped. The namespace's daily cost cap skips the call
-(`purpose_model_skipped` in `degraded`), and the next run asks again. Otherwise the
-Purpose reads "Purpose: not stated in the code.".
+model from the facts below)"; with no such model it reads "Purpose: not stated in the
+code.". Of the model's first five sentences, each must cite one of the facts sent to it
+and pass the verifier, or it is dropped; the rest are dropped unchecked. The namespace's
+daily cost cap skips the call, and a call that fails or runs past 30 seconds leaves the
+Purpose unstated: both report `purpose_model_skipped` in `degraded`, and the next run asks
+again. The answer's `cost_usd` is the model spend of the whole call, a document's whose
+write a drafts cap then refused included; a row's is its own draft's.
 
 A digest of a document's inputs (its facts, its files' blob hashes, the versions of the
 decisions it lists, how its purpose is written) is stored with each draft and compared
@@ -836,8 +839,8 @@ after 90 seconds. Pass its `next_cursor` as `cursor` (`--resume`) to go on; the 
 is written last, once every module was considered. It lists the first 500 modules, each
 with its first purpose sentence or `not drafted yet`, then how many more. A drafts cap
 stops a tree with `stopped` and the rows written so far. A document a person protected
-against agents' writes refuses an agent's call: a tree passes it over and reports
-`protected_skipped` in `degraded`, and a one-path call answers 423.
+against agents' writes refuses an agent's call before any model is asked: a tree passes
+it over and reports `protected_skipped` in `degraded`, and a one-path call answers 423.
 
 Refusals: a repository the caller cannot read answers as missing (404); a path that is
 not indexed answers 404 with `reason: path_not_indexed`, the head and the closest indexed

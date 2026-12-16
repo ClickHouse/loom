@@ -153,6 +153,8 @@ _JSON_PAIR = re.compile(r"\\\\|\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})")
 _CITED_SENTENCE = re.compile(
     r"(?P<text>.*?\S)\s*\((?P<path>[^()\s]+):(?P<start>\d+)(?:-(?P<end>\d+))?\)(?P<mark>[.!?]?)"
 )
+# A citation inside a sentence's words, which no check would read.
+_INNER_CITATION = re.compile(r"\([^()\s]+:\d+(?:-\d+)?\)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -680,14 +682,14 @@ def citation_text(f: Fact) -> str:
 def model_sentences(answer: str) -> tuple[list[Fact], int]:
     """A model's Purpose answer as purpose facts, one a sentence that ends in a citation,
     taken off its text, with its end mark kept; and how many sentences end in none (or in
-    a range that ends before it starts)."""
+    a range that ends before it starts, or hold another citation, which is never checked)."""
     kept: list[Fact] = []
     uncited = 0
     for s in _SENTENCE_END.split(_one_line(answer)):
         m = _CITED_SENTENCE.fullmatch(s)
         start = int(m["start"]) if m else 0
         end = int(m["end"] or start) if m else 0
-        if m is None or end < start:
+        if m is None or end < start or _INNER_CITATION.search(m["text"]):
             uncited += bool(s)
             continue
         text = m["text"] if m["text"][-1] in ".!?" else m["text"] + (m["mark"] or ".")

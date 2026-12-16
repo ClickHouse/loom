@@ -7,7 +7,9 @@ redraft anyway, a person's edit and its replacement; the trunk's decisions as a 
 document may show them, with the undecided ones counted; and a published draft marked
 when its code changes.
 
-Skips without LOOM_CH_HOST (house rule)."""
+The halves that rest on later behaviour are written after a named skip, which goes once
+that behaviour exists: the rests_on links a published draft's decisions make, and the
+decision marks a change to them opens. Skips without LOOM_CH_HOST (house rule)."""
 
 from __future__ import annotations
 
@@ -203,8 +205,10 @@ async def _record(
     subject: str = ALICE,
     stage: Literal["decided", "proposed"] = "decided",
     files: tuple[str, ...] = ("services/upload/api.py",),
+    **fields: Any,
 ) -> str:
-    """`decision.record` in the trunk naming `files`: the decision's key."""
+    """`decision.record` in the trunk naming `files`, with any other input `fields`: the
+    decision's key."""
     from server.memory.api.models_decision import DecisionRecordInput
     from server.memory.app.decision import handle_decision_record
 
@@ -221,9 +225,28 @@ async def _record(
                 outcome=outcome or f"Settled: {scenario.lower()}",
                 stage=stage,
                 files=list(files),
+                **fields,
             )
         )
     return str(out.memory_key)
+
+
+async def _live(namespace: str, source_uri: str) -> Any:
+    """`knowledge.get` of the live document at `source_uri`."""
+    from server.knowledge.api.models_knowledge import KnowledgeGetInput
+    from server.knowledge.app.document_reads import handle_knowledge_get
+
+    return await handle_knowledge_get(
+        KnowledgeGetInput(org=ORG, namespace=namespace, source_uri=source_uri)
+    )
+
+
+async def _marks(namespace: str, source_uri: str) -> list[Any]:
+    """The open marks of the document at `source_uri`."""
+    from server.knowledge.store import document_marks
+
+    doc = (namespace, source_uri)
+    return (await document_marks.open_of_documents(ORG, [doc])).get(doc, [])
 
 
 def _frontmatter_decisions(content: str) -> list[str]:
@@ -362,7 +385,8 @@ async def test_a_tree_drafts_ten_and_stops_at_the_author_cap(space: _Space) -> N
 
 async def test_two_repositories_into_one_namespace(space: _Space) -> None:
     """AC 8: two repositories' src drafted into one namespace of documents: each address
-    names its repository, and the frontmatter names each decision with its trunk."""
+    names its repository, and the frontmatter names each decision with its trunk; once
+    published, the document rests on that decision."""
     src = {"src/app.py": "def start():\n    return 1\n"}
     a, b = await space.repo(src), await space.repo(src)
     key = await _record(a.trunk, "How the app starts", files=("src/app.py",))
@@ -377,6 +401,13 @@ async def test_two_repositories_into_one_namespace(space: _Space) -> None:
     assert rb.source_uri == f"code-doc:github.com/{b.name}/src"
     assert _frontmatter_decisions(text) == [f"{a.trunk}/{key}"]
     assert "Held as a draft; nobody's search returns it until a writer of" in ra.note
+    pytest.skip("rests_on links from a document's decisions are not written yet")
+    with acting(MAINTAINER, team, role="writer"):
+        await _decide(team, ra, "publish")
+        got = await _live(team, ra.source_uri)
+    assert [(e.namespace, e.key, e.state) for e in got.rests_on or []] == [
+        (a.trunk, key, "current")
+    ]
 
 
 async def test_rejected_then_again_then_edited(space: _Space) -> None:
@@ -458,21 +489,39 @@ async def test_private_and_sensitive_decisions_are_left_out(space: _Space) -> No
 
 
 async def test_undecided_then_decided_is_listed_on_redraft(space: _Space) -> None:
-    """AC 13: a decision undecided at the first draft is counted, not listed; once it is
-    decided, the redraft lists it."""
+    """AC 13: decisions undecided at the first draft are counted, not listed; once one is
+    decided, the redraft lists it as decided. Deleting the other, which the published
+    document only counted, opens no mark on it."""
+    from server.memory.api.models_crud import MemoryDeleteInput
+    from server.memory.app.handlers import handle_memory_delete
+
     r = await space.repo(FILES)
     key = await _record(r.trunk, "How uploads are named", stage="proposed")
+    other = await _record(r.trunk, "Whether uploads expire", stage="proposed")
     with acting(MAINTAINER, r.trunk):
-        first = await _text(r.trunk, await _one(r, "services/upload"))
+        first = (await _text(r.trunk, await _one(r, "services/upload"))).content or ""
     assert await _record(r.trunk, "How uploads are named", outcome="By content hash") == key
     with acting(MAINTAINER, r.trunk):
         row = await _one(r, "services/upload")
-        second = await _text(r.trunk, row)
-    assert key not in (first.content or "")
-    assert "1 undecided decision touches these files" in (first.content or "")
+        second = (await _text(r.trunk, row)).content or ""
+    assert key not in first and other not in first
+    assert "2 undecided decisions touch these files" in first
     assert row.outcome == "draft"
-    assert _frontmatter_decisions(second.content or "") == [key]
-    assert "undecided" not in (second.content or "")
+    assert _frontmatter_decisions(second) == [key]
+    assert _decision_lines(second) == [
+        f"- `{key}`: How uploads are named. Decided: By content hash"
+    ]
+    assert other not in second and "1 undecided decision touches these files" in second
+    pytest.skip("decision marks are not opened yet")
+    from server.knowledge.app import decision_link_pass
+
+    with acting(MAINTAINER, r.trunk):
+        await _decide(r.trunk, row, "publish")
+        await handle_memory_delete(
+            MemoryDeleteInput(org=ORG, namespace=r.trunk, agent="claude", memory_key=other)
+        )
+    await decision_link_pass.run()
+    assert await _marks(r.trunk, row.source_uri) == []
 
 
 async def test_many_undecided_rows_do_not_hide_decided_ones(space: _Space) -> None:
@@ -498,24 +547,30 @@ async def test_many_undecided_rows_do_not_hide_decided_ones(space: _Space) -> No
     assert "decisions_truncated" not in answer.degraded
 
 
-async def test_after_publication_a_code_change_marks_the_document(space: _Space) -> None:
-    """AC 3, its code part: the published draft is marked once a public symbol it lists
-    changes and the follow pass runs."""
+async def test_after_publication_marks_follow_code_and_decisions(space: _Space) -> None:
+    """AC 3: the published draft is marked once a public symbol it lists changes and the
+    follow pass runs, and again once a decision it lists is superseded."""
     from server.knowledge.app.anchor_pass import follow_repository
-    from server.knowledge.store import document_marks
 
     r = await space.repo(FILES)
+    key = await _record(r.trunk, "How uploads retry", outcome="Retry twice, then fail")
     with acting(MAINTAINER, r.trunk):
         row = await _one(r, "services/upload")
+        text = (await _text(r.trunk, row)).content or ""
         await _decide(r.trunk, row, "publish")
-        doc = (r.trunk, row.source_uri)
-        assert (await document_marks.open_of_documents(ORG, [doc])).get(doc, []) == []
+        assert await _marks(r.trunk, row.source_uri) == []
         changed = API.replace(
             "def handle():\n    return _helper()", "def handle(retries=2):\n    return retries"
         )
         await r.commit({"services/upload/api.py": changed})
         result = await follow_repository(ORG, r.trunk)
         assert result is not None and not result.errors, result
-        found = await document_marks.open_of_documents(ORG, [doc])
-    marked = found.get(doc, [])
+        marked = await _marks(r.trunk, row.source_uri)
+    assert _frontmatter_decisions(text) == [key]
     assert marked and {m.cause for m in marked} == {"code"}
+    pytest.skip("decision marks are not opened yet")
+    from server.knowledge.app import decision_link_pass
+
+    await _record(r.trunk, "How uploads retry with backoff", supersedes=[key])
+    await decision_link_pass.run()
+    assert "decision" in {m.cause for m in await _marks(r.trunk, row.source_uri)}

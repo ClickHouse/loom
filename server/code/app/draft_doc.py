@@ -8,6 +8,7 @@ document and the last rejection before any model call or write (N3.9)."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import time
@@ -76,6 +77,7 @@ CODE_DRAFT_GATE_MIGRATION: Final = max(
 # document); the SDK timeout is set from it.
 CALL_BUDGET_S: Final = 120
 START_CUTOFF_S: Final = 90  # not a setting: no document starts after it; one takes <= 30 s
+PURPOSE_TIMEOUT_S: Final = 30  # not a setting: the bound START_CUTOFF_S assumes
 DECISIONS_READ_MAX: Final = 200  # not a setting: the decided decisions one document reads
 VERIFY_PATHS_MAX: Final = 50  # the verifier reads 2,000 functions a call: 50 paths a group
 VERIFY_GROUPS_AT_ONCE: Final = 2
@@ -99,13 +101,12 @@ PURPOSE_SYSTEM: Final = (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class _Call:
     org: str
     repo: CodeRepo
     rr: repo_scope.ReadableRepository
-    code_ns: str  # the namespace the index is read in: the trunk
-    trunk: str  # the repository's trunk code namespace, where its decisions live
+    trunk: str  # the repository's trunk code namespace: its index and its decisions
     target: str  # the namespace the documents are written to
     in_trunk: bool
     repo_label: str  # owner/name
@@ -116,6 +117,7 @@ class _Call:
     input: CodeDraftDocInput
     started: float
     degraded: list[str] = field(default_factory=list)  # first seen first, once a code
+    cost_usd: float = 0.0  # model spend, a refused write's too
 
     def degrade(self, code: str) -> None:
         if code not in self.degraded:
@@ -129,7 +131,7 @@ class _Call:
 class ModelPurpose:
     sentences: tuple[Fact, ...]  # kept: cited within the facts sent, and verified
     checked: int  # citations the verifier checked
-    dropped: int  # sentences without a citation, citing past the facts sent, or failing
+    dropped: int  # sentences uncited, citing past the facts sent, past the cap, or failing
     failed: bool  # the call raised, so no answer was read
 
 
@@ -165,7 +167,6 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
         org=org,
         repo=repo,
         rr=rr,
-        code_ns=rr.namespace,
         trunk=trunk,
         target=target,
         in_trunk=target == trunk,
@@ -177,16 +178,16 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
         input=input,
         started=time.monotonic(),
     )
-    as_of = await index_as_of(repo, org, call.code_ns)
+    as_of = await index_as_of(repo, org, call.trunk)
     if not as_of:
         raise PreconditionFailedError(
             f"{call.repo_label} has no indexed head yet; drafting works once indexing finishes.",
             reason="index_not_ready",
         )
     head = str(as_of.get("commit") or "")
-    sf = await draft_doc_facts.resolve_scope(repo, org, call.code_ns, path)
+    sf = await draft_doc_facts.resolve_scope(repo, org, call.trunk, path)
     if sf is None:
-        near = await draft_doc_facts.closest_paths(repo, org, call.code_ns, path)
+        near = await draft_doc_facts.closest_paths(repo, org, call.trunk, path)
         tail = f" Closest indexed paths: {', '.join(near)}." if near else ""
         raise NotFoundError(
             f"{path or '.'} is not in the index of {call.repo_label} at {head[:12]}.{tail}",
@@ -254,7 +255,7 @@ def _model() -> LLMClient | None:
     """The model that writes a Purpose no docstring or README states; None for the fake
     client or a keyed provider without its key, so no purpose is ever a model's then and
     nothing is reported skipped."""
-    llm = get_llm_client_for_model(str(settings.code_draft_doc_model or "") or None)
+    llm = get_llm_client_for_model(settings.code_draft_doc_model or None)
     if llm.provider == "fake" or provider_key_missing(llm.provider):
         return None
     return llm
@@ -265,11 +266,12 @@ def _model() -> LLMClient | None:
 
 async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
     """The per-document pipeline: gather and verify at a stable head, read the decisions,
-    plan the purpose, compare the digest, and only then ask a model and write."""
+    plan the purpose, compare the digest, refuse a protected address, and only then ask
+    a model and write."""
     uri = dd.address(scope=sf.scope, in_trunk=call.in_trunk, repo_ref=call.repo_ref)
 
     async def build(head: str) -> tuple[dd.Facts, dd.Cut, tuple[Fact, ...], int, int]:
-        facts = await draft_doc_facts.gather(call.repo, call.org, call.code_ns, sf, commit=head)
+        facts = await draft_doc_facts.gather(call.repo, call.org, call.trunk, sf, commit=head)
         cut = dd.cut(facts.facts)
         lines = [*facts.purpose, *chain.from_iterable(cut.listed.values())]
         failing = await _verify(call, lines)
@@ -277,7 +279,7 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
         return facts, dd.without(cut, failing), purpose, len(lines), len(failing)
 
     (facts, cut, purpose, checked, dropped), head, _keepable = await at_stable_head(
-        call.repo, call.org, call.code_ns, build, what="drafting a document"
+        call.repo, call.org, call.trunk, build, what="drafting a document"
     )
     for section in sorted(facts.unread):
         call.degrade(f"{section}_unread")
@@ -309,6 +311,8 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
     cost = 0.0
     if purpose_from == "model":
         assert call.model is not None
+        # A write the protection refuses is refused whatever its text: ask no model for it.
+        await code_drafts.refuse_protected(call.org, call.target, uri)
         asked: ModelPurpose | None = None
         if await namespace_over_cap(call.org, call.target):  # read only for a write
             call.degrade("purpose_model_skipped")
@@ -316,6 +320,7 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
             with cost_accumulator.watch_costs() as watch:
                 asked = await _model_purpose(call, sf.scope, cut)
             cost = watch.cost_usd
+            call.cost_usd += cost
             checked += asked.checked
             dropped += asked.dropped
         if asked is None or asked.failed:
@@ -450,7 +455,7 @@ async def _verify(call: _Call, facts: Sequence[Fact]) -> set[Fact]:
     await bounded_gather(
         VERIFY_GROUPS_AT_ONCE,
         (
-            verify_index_citations(call.repo, call.org, [call.code_ns], g, cfg=call.rr.cfg)
+            verify_index_citations(call.repo, call.org, [call.trunk], g, cfg=call.rr.cfg)
             for g in groups
         ),
     )
@@ -524,23 +529,27 @@ async def _ask(model: LLMClient, user: str) -> str:
 
 
 async def _model_purpose(call: _Call, scope: Scope, cut: dd.Cut) -> ModelPurpose:
-    """One model call for the Purpose. A sentence is kept when it ends in a citation that
-    copies a fact it was sent (`cited_within`) and the index resolves; the rest are
-    dropped and counted."""
+    """One model call for the Purpose, within PURPOSE_TIMEOUT_S and the call's budget. Of
+    the first PURPOSE_SENTENCES_MAX sentences that end in a citation copying a fact they
+    were sent (`cited_within`), those the index resolves are kept; every other sentence
+    is dropped and counted."""
     assert call.model is not None
     sent = _prompt_facts(cut)
+    left = max(1.0, CALL_BUDGET_S - call.elapsed())
     try:
-        answer = await _ask(call.model, purpose_prompt(scope, call.repo_label, sent))
+        async with asyncio.timeout(min(PURPOSE_TIMEOUT_S, left)):
+            answer = await _ask(call.model, purpose_prompt(scope, call.repo_label, sent))
     except Exception as e:  # noqa: BLE001 — a failed purpose call leaves the purpose unstated, never the draft
         degradations.partial("llm", "purpose_model_failed", e)
         call.degrade("purpose_model_skipped")
         return ModelPurpose((), 0, 0, failed=True)
     sentences, uncited = dd.model_sentences(answer)
-    given = [s for s in sentences if dd.cited_within(s.path, s.start, s.end, sent)]
+    given = [s for s in sentences if dd.cited_within(s.path, s.start, s.end, sent)][
+        : dd.PURPOSE_SENTENCES_MAX
+    ]
     failing = await _verify(call, given)
-    kept = tuple(s for s in given if s not in failing)[: dd.PURPOSE_SENTENCES_MAX]
     return ModelPurpose(
-        kept,
+        tuple(s for s in given if s not in failing),
         checked=len(given),
         dropped=uncited + (len(sentences) - len(given)) + len(failing),
         failed=False,
@@ -696,7 +705,7 @@ def _answer(
         remaining=remaining,
         stopped=stopped,
         degraded=list(call.degraded),
-        cost_usd=round(sum(r.cost_usd for r in rows), 6),
+        cost_usd=round(call.cost_usd, 6),
     )
 
 
@@ -714,7 +723,7 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
     after = cursors.decode_bound_key(call.input.cursor, cursor_scope) if call.input.cursor else ""
     groups = await call.repo.scope_groups(
         call.org,
-        call.code_ns,
+        call.trunk,
         prefix=sf.scope.prefix,
         root_group=sf.scope.path,
         non_code=sorted(dd.NON_CODE_LANGS),
@@ -728,7 +737,7 @@ async def _tree(call: _Call, sf: ScopeFiles, as_of: dict[str, Any]) -> CodeDraft
         if len(rows) >= call.input.max_documents or call.elapsed() > START_CUTOFF_S:
             break
         group_path = str(g["group_path"])
-        sg = await draft_doc_facts.resolve_scope(call.repo, call.org, call.code_ns, group_path)
+        sg = await draft_doc_facts.resolve_scope(call.repo, call.org, call.trunk, group_path)
         # A module whose files went away since the groups read, or whose paths entry the
         # anchor grammar refuses, is passed over.
         if sg is not None and not dd.paths_entry_fault(sg.scope):
@@ -775,7 +784,7 @@ async def _index(call: _Call, sf: ScopeFiles, *, head: str) -> DraftDocRow:
     scope = sf.scope
     groups = await call.repo.scope_groups(
         call.org,
-        call.code_ns,
+        call.trunk,
         prefix=scope.prefix,
         root_group=scope.path,
         non_code=sorted(dd.NON_CODE_LANGS),
