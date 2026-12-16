@@ -331,11 +331,11 @@ async def test_an_erasure_page_waits_out_the_digest_sends_of_its_scope(
 
 
 @pytest.mark.parametrize("user_id", [None, "u"])
-async def test_only_a_users_last_page_marks_the_step(
+async def test_a_users_last_page_marks_the_step_and_a_namespaces_does_not(
     monkeypatch: pytest.MonkeyPatch, log: list[tuple[str, Any]], user_id: str | None
 ) -> None:
-    """A user's last page marks the step in its own transaction; a namespace's page marks
-    nothing, since its step marks after its wait (`_erase`)."""
+    """A user's last page marks the step; a namespace's last page marks nothing, since its
+    step marks after its wait (`_erase`)."""
     _, last = await _one_page(monkeypatch, log, user_id, None)
     assert last
     assert ("mark" in _kinds(log)) == (user_id is not None)
