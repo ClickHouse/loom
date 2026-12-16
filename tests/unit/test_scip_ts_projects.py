@@ -669,6 +669,18 @@ def test_an_explicit_member_named_by_a_non_tsconfig_json_selects_itself() -> Non
     assert select_projects_for_delta(["web/jsconfig.json", "lib"], ["web/jsconfig.json"]) == [
         "web/jsconfig.json"
     ]
+    # and its collapse is the same collapse: an umbrella at BASE keeps the
+    # full set whatever the member's config is named
+    assert select_projects_for_delta(
+        ["app/build.json", "libs/core"],
+        ["app/build.json"],
+        {"app/build.json": {"files": [], "references": [{"path": "../a"}]}},
+    ) == ["app/build.json", "libs/core"]
+    assert select_projects_for_delta(
+        ["app/build.json", "libs/core"],
+        ["app/build.json"],
+        {"app/build.json": {"include": ["src"]}},
+    ) == ["app/build.json"]
 
 
 def test_a_hub_that_collapsed_to_a_member_change_selects_every_member(tmp_path: Path) -> None:

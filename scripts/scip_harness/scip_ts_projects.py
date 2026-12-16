@@ -542,7 +542,8 @@ def _walked_config_change(
     the selector cannot tell an umbrella from a leaf, so any config below a
     member's scope is a walked one unless it is exactly the config discovery
     stopped at for some member — the member's own `tsconfig.json`, or the
-    explicit file a member named by a config is. A config below no member's
+    explicit file a member named by a config is (any `.json`: discovery names
+    a member by whatever explicit reference it holds). A config below no member's
     scope is a walked one too: a nested umbrella in a member's ancestor
     directory or a sibling umbrella beside the members. A stop config selects
     only its member: it is a leaf now (a member's own config is the config
@@ -558,9 +559,9 @@ def _walked_config_change(
     if "/" not in path:
         return False  # a root config is shared already
     name = Path(path).name
-    if not (name.startswith("tsconfig") and name.endswith(".json")):
-        return False
     stop = next((p for p in projects if path == _member_stop_config(p)), None)
+    if not (name.startswith("tsconfig") and name.endswith(".json")) and stop is None:
+        return False
     if stop is None:
         return True
     if base_configs is not None:
@@ -722,9 +723,12 @@ def main(argv: list[str] | None = None) -> int:
             # config now collapsed the hub: only the full set retires the
             # members it expanded at BASE.
             base_configs = {}
+            stop_configs = {_member_stop_config(p) for p in args.projects}
             for path in changed:
                 name = Path(posix_path(path)).name
-                if name.startswith("tsconfig") and name.endswith(".json"):
+                if (name.startswith("tsconfig") and name.endswith(".json")) or (
+                    name.endswith(".json") and posix_path(path) in stop_configs
+                ):
                     parsed = _base_config(args.checkout, args.base_rev, posix_path(path))
                     if parsed is not None:
                         base_configs[posix_path(path)] = parsed
