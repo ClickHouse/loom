@@ -7,6 +7,8 @@ import asyncio
 from datetime import datetime
 from typing import Any
 
+import pytest
+
 from server.memory.app.reextract import (
     render_report,
     replay,
@@ -14,6 +16,8 @@ from server.memory.app.reextract import (
     sessions_from_rows,
 )
 from tests.unit.cli_notes import NOTED, run_notes_of
+from tests.unit.login_session import empty_home
+from tests.unit.sdk_signin_header import NOT_HEADER_TEXT, no_part
 
 
 def _row(sid: str, idx: int, content: str, at: datetime, role: str = "user") -> dict[str, Any]:
@@ -253,6 +257,41 @@ def test_reextract_token_falls_back_to_the_saved_token(
     args.token = "flag"
     assert m._cmd_reextract(args) == 0
     assert seen == ["saved", "env", "flag"]
+
+
+def test_a_dry_run_refuses_a_token_a_header_cannot_carry(tmp_path, monkeypatch, capsys) -> None:
+    """Fails when `loom reextract --dry-run`, which resolves a token, goes on with a
+    `LOOM_API_KEY` that holds a character outside printable ASCII: builds a ClickHouse
+    client, ends other than with exit 1 and the one line that names the variable, or
+    prints a part of the token."""
+    import argparse
+
+    import server.cli.maintenance as m
+
+    def get_client() -> Any:
+        raise AssertionError("a ClickHouse client was built")
+
+    monkeypatch.setattr("server.core.ch.get_client", get_client)
+    empty_home(monkeypatch, tmp_path)
+    token = "sk-made\nup-key"
+    monkeypatch.setenv("LOOM_API_KEY", token)
+    args = argparse.Namespace(
+        org="o",
+        namespace="a",
+        into="b",
+        base_url="http://x",
+        token=None,
+        dates="auto",
+        concurrency=1,
+        limit_sessions=0,
+        dry_run=True,
+    )
+    with pytest.raises(SystemExit) as refused:
+        m._cmd_reextract(args)
+    assert refused.value.code == 1
+    out = capsys.readouterr()
+    assert out.err == f"the token from LOOM_API_KEY {NOT_HEADER_TEXT}\n" and out.out == ""
+    assert no_part(out.err)
 
 
 class _Http:

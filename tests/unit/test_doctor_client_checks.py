@@ -23,6 +23,7 @@ import pytest
 
 import server.cli.doctor_client as dc
 from server.cli import _client
+from tests.unit.login_session import empty_home
 from tests.unit.sdk_signin_header import NOT_HEADER_TEXT, no_part
 
 
@@ -96,6 +97,51 @@ def _grades(checks: list[tuple[str, str, str]]) -> dict[str, str]:
 
 def _detail(checks: list[tuple[str, str, str]], name: str) -> str:
     return next(d for n, _, d in checks if n == name)
+
+
+def _refused_token() -> tuple[str, str, str]:
+    """A made-up token of three parts that holds a line feed in its last, with the two
+    parts before it."""
+    head, claims, _signature = _jwt(sub="bob", org="acme", exp=NOW + 30 * 86400).split(".")
+    token = f"{head}.{claims}.sk-made\nup-key"
+    return token, head, claims
+
+
+def _no_token_part(checks: list[tuple[str, str, str]], head: str, claims: str) -> bool:
+    """Whether no check's detail holds a part of the token `_refused_token` makes up: its
+    head, its claims, or either side of the line feed in its last part."""
+    return all(
+        no_part(detail) and head not in detail and claims not in detail
+        for _name, _grade, detail in checks
+    )
+
+
+def _presenting() -> tuple[Any, Any, list[str]]:
+    """Stand-ins for the two request functions that keep the token of every call: the
+    server answers health, and 200 with no rows to every op."""
+    presented: list[str] = []
+
+    def get_json(url: str, token: str, timeout: float) -> tuple[int, dict[str, Any]]:
+        presented.append(token)
+        return 200, {"status": "ok", "build_commit": "abcdef1234", "problems": []}
+
+    def post_json(
+        base_url: str, op: str, body: dict[str, Any], token: str, timeout: float
+    ) -> tuple[int, dict[str, Any]]:
+        presented.append(token)
+        return 200, {"rows": []}
+
+    return get_json, post_json, presented
+
+
+def _codex_entry(home: Path) -> None:
+    """A Codex entry for the server these checks look at by default, which reads its
+    bearer from `LOOM_API_KEY`: the entry `loom install --client codex` registers."""
+    (home / ".codex").mkdir()
+    (home / ".codex" / "config.toml").write_text(
+        f'[mcp_servers.loom]\nurl = "{_client.DEFAULT_BASE_URL}/mcp?toolset=coding"\n'
+        'bearer_token_env_var = "LOOM_API_KEY"\n'
+    )
 
 
 # ---- resolution mirrors the hooks ----
@@ -338,25 +384,14 @@ def test_a_token_a_header_cannot_carry_fails_the_token_line_and_is_presented_to_
     printable ASCII to a request, grade it other than FAIL with the line that names its
     source and the fix, hold a part of it in a line, or leave out the checks after it;
     or when a copy of the same token in the config file is reported as a different one,
-    or a copy that differs is not reported."""
-    head, claims, _signature = _jwt(sub="bob", org="acme", exp=NOW + 30 * 86400).split(".")
-    token = f"{head}.{claims}.sk-made\nup-key"
+    or a copy that differs is not reported, or is reported with words about a run that
+    passes or advice to paste the refused token elsewhere."""
+    token, head, claims = _refused_token()
     if copy != "no copy":
         (tmp_path / ".loom").mkdir()
         saved = token if copy == "the same token" else TOKEN
         (tmp_path / ".loom" / "config.json").write_text(json.dumps({"token": saved}))
-    presented: list[str] = []
-
-    def get_json(url: str, token: str, timeout: float) -> tuple[int, dict[str, Any]]:
-        presented.append(token)
-        return 200, {"status": "ok", "build_commit": "abcdef1234", "problems": []}
-
-    def post_json(
-        base_url: str, op: str, body: dict[str, Any], token: str, timeout: float
-    ) -> tuple[int, dict[str, Any]]:
-        presented.append(token)
-        return 200, {"rows": []}
-
+    get_json, post_json, presented = _presenting()
     checks = dc.client_checks(
         _args(),
         get_json=get_json,
@@ -377,9 +412,14 @@ def test_a_token_a_header_cannot_carry_fails_the_token_line_and_is_presented_to_
         "skipped: no token to present",
     )
     assert presented and not any(presented)
-    assert all(no_part(detail) for _name, _grade, detail in checks)
+    assert _no_token_part(checks, head, claims)
     assert {"client:namespace", "client:recording", "client:reads", "client:flush"} <= set(g)
     assert ("client:token-shadow" in g) == (copy == "another token")
+    if copy == "another token":
+        assert _detail(checks, "client:token-shadow") == (
+            "~/.loom/config.json `token` hold(s) a different token from the one LOOM_API_KEY "
+            "gave this run, which the `client:token` line refuses: that line has the fix."
+        )
 
 
 def test_a_refused_token_gets_an_agent_the_agents_fix() -> None:
@@ -1296,6 +1336,165 @@ def test_codex_registration_env_var_is_checked_and_probed(tmp_path: Path) -> Non
     assert _grades(both)["client:codex:mcp"] == "PASS"
     assert _detail(both, "client:codex:mcp").startswith("[mcp_servers.loom] ")
     assert "$LOOM_API_KEY" in _detail(both, "client:codex:mcp-token")
+
+
+_CODEX_REFUSED = (
+    f"the token from $LOOM_API_KEY (named by ~/.codex/config.toml) {NOT_HEADER_TEXT}. Fix: "
+    "re-export LOOM_API_KEY with a fresh token (`loom mint-token --save` prints one)."
+)
+
+
+@pytest.mark.parametrize("flag", [None, TOKEN], ids=["no flag", "a good --token"])
+def test_a_codex_bearer_a_header_cannot_carry_fails_its_line_and_is_presented_to_no_one(
+    tmp_path: Path, flag: str | None
+) -> None:
+    """Fails when the Codex registration check hands a request the token of the variable
+    its entry names while that token holds a character outside printable ASCII, also
+    beside a `--token` that is sent; grades it other than FAIL with the line that names
+    the variable; drops the token line; or holds a part of the token in a line."""
+    token, head, claims = _refused_token()
+    _codex_entry(tmp_path)
+    get_json, post_json, presented = _presenting()
+    checks = dc.client_checks(
+        _args(token=flag),
+        get_json=get_json,
+        post_json=post_json,
+        home=tmp_path,
+        env={"LOOM_API_KEY": token},
+        tmp=tmp_path,
+        now=NOW,
+    )
+    g = _grades(checks)
+    assert g["client:token"] == ("PASS" if flag else "FAIL")
+    assert (g["client:codex:mcp-token"], _detail(checks, "client:codex:mcp-token")) == (
+        "FAIL",
+        _CODEX_REFUSED,
+    )
+    assert presented and set(presented) <= {"", flag or ""}
+    assert _no_token_part(checks, head, claims)
+
+
+def _refused_connections(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a check opened a connection")
+
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+
+
+def _doctor_with_a_refused_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, str, str]:
+    """The `doctor` module set to run its client checks as the command does, with the
+    command's own `post_op` so that the HTTP library's header rule runs, in a home with
+    a Codex entry and a `LOOM_API_KEY` a header cannot carry: the server answers health
+    and every connection is refused. Answers the module and the token's first two parts."""
+    from server.cli import doctor
+
+    home = empty_home(monkeypatch, tmp_path)
+    token, head, claims = _refused_token()
+    _codex_entry(home)
+    health = (200, {"status": "ok", "build_commit": "abcdef1234", "problems": []})
+    monkeypatch.setattr(_client, "get_json", lambda url, token, timeout=5.0: health)
+    _refused_connections(monkeypatch)
+    checks = dc.client_checks
+    env = {"LOOM_API_KEY": token}
+    monkeypatch.setattr(
+        dc,
+        "client_checks",
+        lambda args, **sends: checks(args, home=home, env=env, tmp=home, now=NOW, **sends),
+    )
+    return doctor, head, claims
+
+
+_EVERY_CLIENT_LINE = {
+    "client:server",
+    "client:token",
+    "client:auth",
+    "client:namespace",
+    "client:recording",
+    "client:reads",
+    "client:codex:mcp",
+    "client:codex:mcp-token",
+    "client:flush",
+}
+
+
+def test_the_client_report_holds_every_check_beside_a_codex_bearer_a_header_cannot_carry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the client checks of `loom doctor`, sent with the command's own
+    request function, answer one line in place of the report, lose the token line or the
+    Codex line, open a connection, or hold a part of the token in a line."""
+    doctor, head, claims = _doctor_with_a_refused_key(tmp_path, monkeypatch)
+    checks = doctor._client_checks(_args())
+    g = _grades(checks)
+    assert _EVERY_CLIENT_LINE <= set(g) and "client" not in g
+    assert (g["client:token"], g["client:codex:mcp-token"]) == ("FAIL", "FAIL")
+    assert _detail(checks, "client:codex:mcp-token") == _CODEX_REFUSED
+    assert _no_token_part(checks, head, claims)
+
+
+def test_a_static_bearer_a_header_cannot_carry_fails_its_line_and_is_not_sent(
+    tmp_path: Path,
+) -> None:
+    """Fails when the check of a static bearer read from another program's entry hands a
+    request one that holds a character outside printable ASCII, grades it other than
+    FAIL with the line that names the entry, or holds a part of it in the line."""
+    head, claims, _signature = TOKEN.split(".")
+    bearer = f"{head}.{claims}.sk-made\u00e9up-key"
+    entry = {"url": "https://loom.test/mcp", "headers": {"Authorization": f"Bearer {bearer}"}}
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude.json").write_text(json.dumps({"mcpServers": {"loom": entry}}))
+    get_json, post_json, presented = _presenting()
+    checks = dc.claude_code_checks(tmp_path, "https://loom.test", post_json=post_json, now=NOW)
+    detail = _detail(checks, "client:claude-code:mcp-token")
+    assert _grades(checks)["client:claude-code:mcp-token"] == "FAIL"
+    assert detail.startswith(
+        f"the token from ~/.claude.json mcpServers.loom {NOT_HEADER_TEXT}. Fix: `claude mcp remove"
+    )
+    assert presented == []
+    assert _no_token_part(checks, head, claims)
+
+
+def test_the_code_access_check_skips_a_credential_a_header_cannot_carry() -> None:
+    """Fails when the code access check posts with a credential that holds a character
+    outside printable ASCII, or skips the credential beside it."""
+    head, claims, _signature = TOKEN.split(".")
+    bearer = f"{head}.{claims}.sk-made\u00e9up-key"
+    get_json, post_json, presented = _presenting()
+    credentials = [("user-scope 'loom'", bearer), ("plugin/hooks", TOKEN)]
+    dc.code_access_check("acme/app", "https://loom.test", credentials, post_json)
+    assert presented == [TOKEN]
+
+
+@pytest.mark.parametrize("as_json", [True, False], ids=["--json", "the table"])
+def test_the_doctor_command_exits_one_and_prints_every_client_check_beside_a_refused_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any, as_json: bool
+) -> None:
+    """Fails when `loom doctor --client`, given a `LOOM_API_KEY` a header cannot carry,
+    exits other than 1, prints one line in place of its client checks, leaves the token
+    line out of the table or of either list of the JSON form, or prints a part of the
+    token."""
+    doctor, head, claims = _doctor_with_a_refused_key(tmp_path, monkeypatch)
+    monkeypatch.setattr(doctor, "_run_doctor_checks", lambda *_: [("python", "PASS", "3.12")])
+    monkeypatch.setattr(doctor, "_doctor_problems", lambda: [])
+    line = f"the token from LOOM_API_KEY {NOT_HEADER_TEXT}. Fix: re-copy it."
+    args = argparse.Namespace(json=as_json, client=True, server_url=None, token=None)
+    assert doctor._cmd_doctor(args) == 1
+    out = capsys.readouterr().out
+    assert no_part(out) and head not in out and claims not in out
+    if as_json:
+        report = json.loads(out)
+        assert report["ok"] is False
+        for listed in (report["checks"], report["client_checks"]):
+            assert _EVERY_CLIENT_LINE <= {c["name"] for c in listed}
+            assert {"name": "client:token", "grade": "FAIL", "detail": line} in listed
+    else:
+        table = [row for row in out.splitlines() if row.startswith("  [")]
+        assert all(any(f"  {name}  " in row for row in table) for name in _EVERY_CLIENT_LINE)
+        assert any(row.startswith("  [FAIL]  client:token ") and line in row for row in table)
 
 
 def test_stranded_flush_jobs_are_a_warning_with_the_cause(tmp_path: Path) -> None:

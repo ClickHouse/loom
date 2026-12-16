@@ -422,12 +422,21 @@ def token_shadow_check(token: str, source: str, home: Path, env: dict[str, str])
     differing = [where for where, t in others if t != token]
     if not differing:
         return []
+    differ = f"{', '.join(differing)} hold(s) a different token from the one {source} gave this run"
+    if token_refusal(token, source):
+        # No request carries this run's token, and it is not one to copy anywhere.
+        return [
+            (
+                "client:token-shadow",
+                WARN,
+                f"{differ}, which the `client:token` line refuses: that line has the fix.",
+            )
+        ]
     return [
         (
             "client:token-shadow",
             WARN,
-            f"{', '.join(differing)} hold(s) a different token from the one {source} gave "
-            "this run. LOOM_API_KEY beats ~/.loom/config.json for the hooks and the plugin's "
+            f"{differ}. LOOM_API_KEY beats ~/.loom/config.json for the hooks and the plugin's "
             "MCP headers, and Claude Code applies settings.json `env` to both — so a "
             "process started with the stale one is rejected while this run passes. Fix: "
             "remove the stale copy (`grep -l LOOM_API_KEY ~/.zshenv ~/.zshrc ~/.bashrc "
@@ -835,8 +844,8 @@ def code_access_check(
         return []
     seen: dict[str, list[str]] = {}
     for label, token in credentials:
-        if not token:
-            continue
+        if not token or token_refusal(token, label):
+            continue  # nothing to send, or a bearer a header cannot carry
         claims = jwt_claims(token)
         status, body = post_json(
             base_url, "code.repos", {"org": claims.get("org") or "", "repo": slug}, token, 10.0
@@ -1112,12 +1121,16 @@ def registration_token_check(
     fix: str,
 ) -> Check:
     """One line for the token a client's MCP registration carries: absent
-    (a note, never a failure — OAuth and header helpers exist), expired or
+    (a note, never a failure — OAuth and header helpers exist), not printable
+    ASCII (FAIL with the line of `token_refusal`, and no request), expired or
     not a JWT (FAIL), rejected by the server (FAIL, with the fix), accepted
     (PASS naming the subject). No `post_json` = shape checks only."""
 
     if not token:
         return (name, PASS, absent_note or "no static bearer")
+    refused = token_refusal(token, source)
+    if refused:
+        return (name, FAIL, f"{refused}. Fix: {fix}.")
     claims = jwt_claims(token)
     if not claims:
         return (name, FAIL, f"the bearer in {source} is not a JWT. Fix: {fix}.")
@@ -1794,6 +1807,7 @@ def code_hook_checks(
     cwd: Path,
     project: Path | None = None,
     carried: Carried = _NOTHING,
+    unstarted: str = "",
 ) -> list[Check]:
     """One `client:code-hook:<client>` line for each client whose code hook `loom install`
     installed, or whose MCP entry it wrote without one; then what the code hook does in
@@ -1802,7 +1816,8 @@ def code_hook_checks(
     Node that hook runs or, for one that runs in its client's process, the Node 18+ on PATH;
     else the Claude Code plugin's, else the Codex plugin's), its lines named
     `client:code-hook:<line>`. A client's files are found as `loom install` finds them,
-    through HOME and the client's own variables."""
+    through HOME and the client's own variables. `unstarted` is why that script is not
+    started (`_unstarted_check`): the `checkout` line then says it, and nothing is run."""
     try:
         shipped = bundle_version()
     except HookInstallError:
@@ -1818,8 +1833,8 @@ def code_hook_checks(
         if runner is None and line[1] != FAIL:
             runner = _hook_code_check(state, env)
     found = runner or _plugin_code_check(home, env, project, carried)
-    if isinstance(found, str):
-        out.append((f"{_CODE_HOOK}:checkout", WARN, found))
+    if isinstance(found, str) or unstarted:
+        out.append((f"{_CODE_HOOK}:checkout", WARN, found if isinstance(found, str) else unstarted))
         return out
     return out + _code_check_lines(*found, cwd, env)
 
@@ -1946,14 +1961,32 @@ def _code_check_lines(node: str, script: Path, cwd: Path, env: dict[str, str]) -
 
 def _checked_token(
     args: argparse.Namespace, home: Path, env: dict[str, str]
-) -> tuple[str, str, str, str]:
-    """The token as found, the token the checks present, its source, and the line of
-    `token_refusal`. A token a header cannot carry is presented to no request ('' in its
-    place), is reported by that line, and is still what its other copies are compared
-    with."""
+) -> tuple[str, str, str, str, str]:
+    """The token as found, the token the checks present, its source, the line of
+    `token_refusal`, and why the code hook's check script is not started
+    (`_unstarted_check`). A token a header cannot carry goes on no request of these
+    checks ('' in its place), is reported by that line, and is still what its other
+    copies are compared with."""
     found, source = found_token(getattr(args, "token", None), home, env)
     refusal = token_refusal(found, source)
-    return found, "" if refusal else found, source, refusal
+    # The script is started with `env` and no flag, so the token judged for it is the
+    # one a run without `--token` finds.
+    unflagged = token_refusal(*found_token(None, home, env)) if source == "--token" else refusal
+    return found, "" if refusal else found, source, refusal, _unstarted_check(unflagged, refusal)
+
+
+def _unstarted_check(unflagged: str, refusal: str) -> str:
+    """Why the code hook's check script is not started; '' when it may be. `unflagged` is
+    the line of `token_refusal` for the token a run with this environment and no
+    `--token` finds: the script is started with that environment and no flag. `refusal`
+    is the line the `client:token` check prints: where it names another token, the line
+    of the refused one is given here, since no other check names it."""
+    if not unflagged:
+        return ""
+    words = "skipped: no check script is started while the token"
+    if unflagged == refusal:
+        return f"{words} is refused; the `client:token` line has the fix"
+    return f"{words} a run without --token finds is refused: {unflagged}"
 
 
 def client_checks(
@@ -1975,7 +2008,7 @@ def client_checks(
     tmp = tmp or Path(env.get("TMPDIR") or "/tmp")
     now = time.time() if now is None else now
     base_url, url_src = resolve_server_url(getattr(args, "server_url", None), home, env)
-    found, token, tok_src, refusal = _checked_token(args, home, env)
+    found, token, tok_src, refusal, unstarted = _checked_token(args, home, env)
     claims = jwt_claims(token) if token else {}
     # What a fix carries so that, run as printed, it acts where these checks looked.
     named = tuple(printed_server(base_url, home, env))
@@ -2044,7 +2077,7 @@ def client_checks(
     checks.extend(codex_checks(home, base_url, env=env, post_json=probe, now=now, carried=carried))
     checks.extend(node_checks(home, env, project))
     cwd = Path(env.get("PWD") or os.getcwd())
-    checks.extend(code_hook_checks(home, env, cwd, project, carried))
+    checks.extend(code_hook_checks(home, env, cwd, project, carried, unstarted))
     checks.append(flush_check(tmp, now))
     from server.cli.native_memory import native_memory_checks  # it imports this module
 

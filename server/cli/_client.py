@@ -231,9 +231,10 @@ def found_token(
 ) -> tuple[str, str]:
     """(token, source) in the order of `resolve_token`, with no token refused: for a
     caller that only compares the token or judges it itself with `token_refusal`.
-    `install.printed_token` compares it with the run's, and the client checks of
-    `loom doctor` present one `token_refusal` refuses to no request and report it as a
-    failed check."""
+    `install.printed_token` compares it with the run's. The client checks of
+    `loom doctor` report one `token_refusal` refuses as a failed check, put it on no
+    request of their own and start no code hook check script while a run without
+    `--token` finds it."""
     return _given_token(explicit, env) or _named_file_token(env) or _saved_token(home, env)
 
 
