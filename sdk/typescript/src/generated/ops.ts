@@ -14581,6 +14581,52 @@ export interface MemoryStatusesOutput {
   rows?: MemoryStatus[];
 }
 
+export interface MemorySuggestionsInput {
+  org: string;
+  namespace: string;
+  mine?: boolean;
+  since?: string | null;
+  memory_keys?: string[];
+  workstream?: string;
+  count_only?: boolean;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface Suggestion {
+  id: string;
+  content_sha256: string;
+  type: "kind" | "link";
+  memory_key: string;
+  memory_excerpt?: string;
+  suggested_kind?: string;
+  suggested_status?: string;
+  relation?: string;
+  direction?: "out" | "in" | null;
+  target_key?: string;
+  target_excerpt?: string;
+  target_kind?: string;
+  target_status?: string;
+  target_set_aside?: string;
+  reason: string;
+  quote?: string;
+  said_by: "user" | "assistant" | "mixed";
+  said_by_person?: string;
+  said_by_you?: boolean;
+  workstream?: string;
+  held?: boolean;
+  needs_kind?: string[];
+  suggested_at: string; // date-time
+  expires_at: string; // date-time
+}
+
+export interface MemorySuggestionsOutput {
+  suggestions?: Suggestion[];
+  total?: number;
+  next_cursor?: string;
+  hidden?: number;
+}
+
 export interface MemorySweepExpiredInput {
   org: string;
   namespace: string;
@@ -20135,6 +20181,7 @@ export type OpName =
   | "memory.set_from_messages"
   | "memory.stack"
   | "memory.statuses"
+  | "memory.suggestions"
   | "memory.sweep_expired"
   | "memory.timeline"
   | "memory.touch"
@@ -20672,6 +20719,7 @@ export interface OpMap {
   "memory.set_from_messages": { input: MemorySetFromMessagesInput; output: MemorySetFromMessagesOutput };
   "memory.stack": { input: MemoryStackInput; output: MemoryStackOutput };
   "memory.statuses": { input: MemoryStatusesInput; output: MemoryStatusesOutput };
+  "memory.suggestions": { input: MemorySuggestionsInput; output: MemorySuggestionsOutput };
   "memory.sweep_expired": { input: MemorySweepExpiredInput; output: MemorySweepExpiredOutput };
   "memory.timeline": { input: MemoryTimelineInput; output: MemoryTimelineOutput };
   "memory.touch": { input: MemoryTouchInput; output: MemoryTouchOutput };
@@ -21209,6 +21257,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.set_from_messages", group: "memory", method: "setFromMessages", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 2700, audit: false, readOnly: false, appliedFields: {"source_class": ""} },
   { name: "memory.stack", group: "memory", method: "stack", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "memory.statuses", group: "memory", method: "statuses", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
+  { name: "memory.suggestions", group: "memory", method: "suggestions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "memory.sweep_expired", group: "memory", method: "sweepExpired", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "memory.timeline", group: "memory", method: "timeline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "memory.touch", group: "memory", method: "touch", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: false },

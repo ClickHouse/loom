@@ -3610,6 +3610,36 @@ fn memory_proposal_decide() {
     );
 }
 #[test]
+fn memory_suggestions() {
+    let value: clickhouse_loom::MemorySuggestionsInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::MemorySuggestionsOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["suggestions"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.suggestions:suggestions"
+    );
+    assert_eq!(
+        encoded["total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.suggestions:total"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.suggestions:next_cursor"
+    );
+    assert_eq!(
+        encoded["hidden"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.suggestions:hidden"
+    );
+}
+#[test]
 fn memory_consolidate() {
     let value: clickhouse_loom::MemoryConsolidateInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\"}")

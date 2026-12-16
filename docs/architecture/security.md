@@ -820,6 +820,9 @@ exist:
   also lists it to a caller who holds a grant or a request there, when its directory row
   is active, and `namespace.join` answers such a caller too; to anyone else the join
   answers it as a missing name.
+- `admin.users` leaves the namespace's memberships out of its listing and its counts
+  (its grants, its requests and its owner row), and answers a call that names it as a
+  call that names a namespace with no members.
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
   it, gets `UNKNOWN_NAMESPACE` with the suggestions a missing name gets, and the near
   name resolves past it (`namespace_resolve.kept_from`), as a `<repository>@<branch>`
@@ -2216,8 +2219,9 @@ no search leg returns it. The other reads that could serve its value follow thre
   `namespace.taxonomy`'s communities, the graph export and search's graph mode and
   expansion.
 - Listed without the value: `memory.list` (no value or hash, `value_truncated: true`, and
-  `contains` does not search it), `conflicts.list`, `memory.proposals`, and the preview of a
-  `memory.move` dry run.
+  `contains` does not search it), `conflicts.list`, `memory.proposals`, `memory.suggestions`
+  (an empty excerpt for a `high` end, and an empty reason and quote when either end is
+  `high`), and the preview of a `memory.move` dry run.
 - Read by key and audited: `memory.get`, `memory.get_by_id`, `memory.bulk_get`,
   `memory.history` (one row per version it serves of a row with any `high` version, since
   the version before a sweep labelled the row holds the same value unlabelled; a redacted

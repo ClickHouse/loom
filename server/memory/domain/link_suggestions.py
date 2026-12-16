@@ -32,6 +32,8 @@ SuggestionType = Literal["kind", "link"]
 SuggestionSaidBy = Literal["user", "assistant", "mixed"]
 SuggestionState = Literal["pending", "accepted", "rejected", "dropped", "stale"]
 JobState = Literal["owed", "running", "done", "skipped", "failed"]
+# Which way a link runs from the row a review lists it under: `out` from it, `in` into it.
+Direction = Literal["out", "in"]
 
 # The migration that creates the three tables and the namespace switch: nothing is written
 # to them, and no switch is set false, until every live replica runs it
@@ -57,6 +59,8 @@ JOB_KEEP: Final = timedelta(days=3)
 STALE_SWEEP: Final = 200
 # Rows one page read scans before it filters by scope.
 LIST_SCAN: Final = 500
+# Characters of a row's text a listed suggestion shows.
+EXCERPT_CHARS: Final = 160
 # Hex characters of the fingerprint every op names a suggestion by.
 WIRE_ID_HEX: Final = 16
 
@@ -107,6 +111,12 @@ def retain_until(
     earlier than `previous`, so no new version brings an older one's removal forward."""
     until = expires_at + PENDING_TAIL if state == "pending" else now + DECIDED_KEEP
     return until if previous is None else max(until, previous)
+
+
+def excerpt(value: Any) -> str:
+    """A row's value as the one line a listed suggestion shows: its text, else its JSON."""
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return one_line(text, EXCERPT_CHARS)
 
 
 # The relations a suggestion may name: the structural ones a row rests on, then the
@@ -190,6 +200,18 @@ _ENDS: Final[Mapping[str, tuple[frozenset[str] | None, frozenset[str] | None]]] 
     "supports": (None, frozenset({"hypothesis"})),
     "refutes": (None, frozenset({"hypothesis"})),
     "tests": (frozenset({"experiment"}), frozenset({"hypothesis"})),
+}
+
+
+def _only(kinds: frozenset[str] | None) -> str:
+    return next(iter(kinds)) if kinds is not None and len(kinds) == 1 else ""
+
+
+# The kind each end of an evidence link must hold, from end then to end ("" for any row):
+# the hypothesis it settles, and the experiment of `tests`. Until an end holds it, the
+# link waits for that end's kind suggestion to be accepted with it.
+EVIDENCE_KINDS: Final[Mapping[str, tuple[str, str]]] = {
+    r: (_only(_ENDS[r][0]), _only(_ENDS[r][1])) for r in EVIDENCE
 }
 # An accept writes kinds first, then structural links, then evidence, so a refutation
 # accepted beside a link that rests on its hypothesis raises that link's note.

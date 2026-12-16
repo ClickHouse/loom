@@ -712,7 +712,13 @@ def _set_write(**body: Any) -> Any:
     inp = MemorySetInput(org="o", namespace="n", agent="a", user_id="u1", value="v", **body)
     # a first write of the key: no live row (`existing`) to revise
     return SimpleNamespace(
-        input=inp, existing=None, retyped_from="", version=1, new_sha="new", memory_id="mine"
+        input=inp,
+        existing=None,
+        retyped_from="",
+        version=1,
+        new_sha="new",
+        memory_id="mine",
+        memory_row={},
     )
 
 

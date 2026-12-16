@@ -5,14 +5,18 @@
 //   loom: no-recall     this prompt (or the next, typed alone) gets no recall
 //   loom: save          this session's turns go to Loom now, with its brief
 //   loom: save "<text>" that text is kept as written, said by the person
+//   loom: work <name>   this session continues the named workstream
+//   loom: work new <name>, loom: work close
+//                       starts one and binds the session; closes the bound one
 //   loom: help          what the switches do and where this session stands
 //
 // also as the user-only skill (`/clickhouse-loom:loom-switch off-record`,
 // Codex `$loom-switch off-record`). The prompt hook applies a switch to the
 // session record (lib/session-lineage.mjs) and answers with one line for the
 // person and one for the agent; no op and no tool sets it. A switch that
-// sends something (`save`) is settled here only where it sends nothing: the
-// hook runs its action (lib/switch-actions.mjs), which answers the lines.
+// sends something (`save`, `work`) is settled here only where it sends
+// nothing: the hook runs its action (lib/switch-actions.mjs), which answers
+// the lines.
 //
 // The filters here keep what an off span covers out of every send: a turn
 // whose time falls in a span, a turn after an `off-record` line in the same
@@ -33,6 +37,7 @@ import {
   keepCloses,
   mergeSpans,
   newRecord,
+  normalizeWorkName,
   offholdPath,
   sessionView,
   writeOffhold,
@@ -60,7 +65,7 @@ const SWITCH_HEAD = /^((?:off|on)(?:[-\s]+(?:the[-\s]+)?record)?|no[-\s]+recall|
 const CLOSE_SKEW_MS = 120000;
 const NEAR_FORMS = ["offrecord", "offtherecord", "onrecord", "ontherecord", "norecall"];
 // The switch words a single 3 to 5 letter word one edit from is refused, typed alone.
-const SHORT_FORMS = ["save"];
+const SHORT_FORMS = ["save", "work"];
 // `save` alone, then only punctuation: `save-as`, `saved` and `saving` are other words.
 const SAVE_ARG = /^save(?![\w-])(.*)$/i;
 const BARE_TAIL = /^[\s,:;.!?—–-]*$/;
@@ -68,6 +73,10 @@ const BARE_TAIL = /^[\s,:;.!?—–-]*$/;
 const VERBATIM = /^save\s+["“](.*)["”]\s*$/i;
 /** The most a verbatim save keeps, in code points, as Python's len counts them. */
 export const VERBATIM_MAX = 2_000;
+// `work` not run into another word (`worked`, `work-in-progress`), then the rest of its line.
+const WORK_ARG = /^work(?![\w-])(.*)$/i;
+// What a work form holds after the word: one word, `new` and one word before it.
+const WORK_TAIL = /^\s+(?:(new)\s+)?(\S+)\s*$/i;
 // The clients whose prompt hook hands a window save off: elsewhere no hand-off serves one.
 const SAVE_CLIENTS = ["claude-code", "codex"];
 // The forms whose near miss holds the text after it on its line (`heldForm`).
@@ -118,6 +127,10 @@ const A_NR = "Loom: recall and file context skipped for this prompt; no Loom loo
 const A_ON = "Loom: back on the record from this prompt; Loom tools work again.";
 const T_DURABLE =
   " Loom could not record this durably; it stays off until this session ends or the temp directory is cleared.";
+// A work switch that changed nothing for a request that failed, or a plugin
+// error: the prompt hook answers it too when the action's library does not load.
+export const WORK_UNREACHABLE =
+  "Loom could not reach the server, so this session's workstream did not change. Try again.";
 const UNREAD = "Loom cannot read ~/.loom/state, so every session is off the record until it can; fix its permissions.";
 const AUTO_MEMORY = {
   "claude-code": " Claude Code auto memory is not paused.",
@@ -157,7 +170,7 @@ function offText(ctx) {
   return parts.join("");
 }
 
-const SWITCH_LIST = "Switches: off-record, on-record, no-recall, save, help.";
+const SWITCH_LIST = "Switches: off-record, on-record, no-recall, save, work, help.";
 
 const TEXTS = {
   "T-OFF": offText,
@@ -175,6 +188,12 @@ const TEXTS = {
   "T-REFUSE-SAVE": () =>
     'Loom: "save …" is not a switch; nothing changed. To keep this session\'s recent turns, type loom: save alone. To keep one sentence as written, type loom: save "<sentence>".',
   "T-TOO-LONG": () => "Loom: a verbatim save holds at most 2,000 characters; nothing was kept.",
+  "T-STILL-WORK": () =>
+    "Loom: still off the record, so Loom can't look up or change workstreams; nothing changed. loom: on-record resumes.",
+  "T-REFUSE-WORK": () =>
+    'Loom: "work …" is not a switch; nothing changed. Use loom: work, loom: work <name>, loom: work new <name> or loom: work close. Names are up to 60 letters, digits, ".", "_" and "-", start and end with a letter or digit, and are not new or close.',
+  // A prompt hook that runs no switch action (Cline's) cannot look a workstream up.
+  "T-NO-WORK": () => "Loom couldn't look up or change workstreams (not available in this client). Nothing changed.",
   "T-NR": () => "Loom: recall and file context skipped for this prompt; memories shown earlier stay in context.",
   "T-NR-NEXT": () =>
     "Loom: recall and file context skipped for the next prompt; memories shown earlier stay in context.",
@@ -201,6 +220,7 @@ const AGENT_LINES = {
   "T-STILL": A_STILL,
   "T-STILL-NR": A_STILL,
   "T-STILL-SAVE": A_STILL,
+  "T-STILL-WORK": A_STILL,
   "T-ON-FAIL": A_STILL,
   "T-UNREAD": A_STILL,
   "T-UNREAD-DOUBLE": A_STILL,
@@ -214,10 +234,15 @@ const AGENT_LINES = {
  *  back, since the host cannot keep the quoted text from the model otherwise. */
 export const REST_HELD = " Your other lines were not run; send them again without the save line.";
 
-/** The line for a save whose action threw or whose library did not load: a
- *  verbatim save kept nothing, and a window save's turns are tried again. */
+/** The line for an action that threw or whose library did not load: a work
+ *  switch changed nothing, a verbatim save kept nothing, and a window save's
+ *  turns are tried again. */
 export const actionFailedLine = (sw) =>
-  sw.mode === "verbatim" ? `Loom: not kept: plugin error.${sw.rest ? REST_HELD : ""}` : failedLine("plugin error");
+  sw.kind === "work"
+    ? WORK_UNREACHABLE
+    : sw.mode === "verbatim"
+      ? `Loom: not kept: plugin error.${sw.rest ? REST_HELD : ""}`
+      : failedLine("plugin error");
 
 /** The person's line for a switch's `outcome` (a T- id). `ctx`: {client,
  *  serverUrl, namespace, sessionId, runId, priorPrompt, recording, shared,
@@ -293,7 +318,7 @@ function editDistance(a, b, max) {
 }
 
 /** Optimal string alignment distance: an adjacent transposition is one edit. */
-function osaDistance(a, b) {
+export function osaDistance(a, b) {
   const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
   for (let j = 0; j <= b.length; j++) d[0][j] = j;
   for (let i = 1; i <= a.length; i++) {
@@ -348,15 +373,18 @@ const PUNCTUATION = /[,:;.!?—–]/;
 
 /**
  * The switch a prompt's first non-blank line names:
- * {kind: "off-record" | "on-record" | "no-recall" | "help" | "save" | "refused" | null,
+ * {kind: "off-record" | "on-record" | "no-recall" | "help" | "save" | "work" | "refused" | null,
  *  typed, rest, skill}, with `mode: "window"` for a save, or `mode: "verbatim"`
- * and its quoted `text` for `save "<text>"`. `rest` is what follows the switch:
- * the rest of its line after any punctuation, then the lines after it; a
- * verbatim save's text is never in it. A one-word form (`off`, `on`, `help`,
- * `save`) with text after it on its line is refused, since that line may be
- * ordinary text (a refused save says `usage: "save"`, or `"save-long"` for a
- * quoted text over VERBATIM_MAX), and so is a near miss (`nearMiss`), or, with
- * text after it on its line, a held near miss in the first one to three words before any
+ * and its quoted `text` for `save "<text>"`, and for a work form `op` ("list",
+ * "new", "continue" or "close") and the `name` of new and continue, as
+ * normalizeWorkName keeps it. `rest` is what follows the switch: the rest of
+ * its line after any punctuation, then the lines after it; a verbatim save's
+ * text is never in it. A one-word form (`off`, `on`, `help`, `save`) with text
+ * after it on its line is refused, since that line may be ordinary text (a
+ * refused save says `usage: "save"`, or `"save-long"` for a quoted text over
+ * VERBATIM_MAX), and so is `work` followed by anything but a name, `new` and a
+ * name, or `close` (`usage: "work"`), a near miss (`nearMiss`), or, with text
+ * after it on its line, a held near miss in the first one to three words before any
  * punctuation (`heldNearMiss`). A `loom:` line that names no switch and is no near miss is
  * null: pasted text such as `loom: Node.js 18+ is required` passes through.
  */
@@ -395,6 +423,17 @@ export function parseSwitch(prompt) {
     if (chars > VERBATIM_MAX) return { kind: "refused", usage: "save-long", typed: "save …", rest: after, skill };
     if (chars) return { kind: "save", mode: "verbatim", text, typed: 'save "…"', rest: after, skill };
     return { kind: "refused", usage: "save", typed: "save …", rest: after, skill };
+  }
+  const work = WORK_ARG.exec(arg);
+  if (work) {
+    if (BARE_TAIL.test(work[1])) return { kind: "work", op: "list", typed: "work", rest: after, skill };
+    const m = WORK_TAIL.exec(work[1]);
+    if (m && !m[1] && m[2].replace(/[.,;:!?]+$/, "").toLowerCase() === "close") {
+      return { kind: "work", op: "close", typed: "work close", rest: after, skill };
+    }
+    const name = m ? normalizeWorkName(m[2]) : null;
+    if (!name) return { kind: "refused", usage: "work", typed: "work …", rest: after, skill };
+    return { kind: "work", op: m[1] ? "new" : "continue", name, typed: "work …", rest: after, skill };
   }
   const head = SWITCH_HEAD.exec(arg);
   if (head) {
@@ -702,8 +741,8 @@ export function noRecallNow(payload, view, event) {
 }
 
 const CLEARED = { turn: "", at_ms: 0 };
-// The refusals that say how to type a save.
-const USAGE_OUTCOMES = { save: "T-REFUSE-SAVE", "save-long": "T-TOO-LONG" };
+// The refusals that say how to type a switch.
+const USAGE_OUTCOMES = { save: "T-REFUSE-SAVE", "save-long": "T-TOO-LONG", work: "T-REFUSE-WORK" };
 
 /**
  * Apply the switch on a UserPromptSubmit payload. `client` is the caller's
@@ -717,10 +756,10 @@ const USAGE_OUTCOMES = { save: "T-REFUSE-SAVE", "save-long": "T-TOO-LONG" };
  * whose prompt's later events would read the session on), the payload with
  * the switch line removed, and the session as it now stands, read as
  * `offView` reads it: the prompt that carries an `off-record` is off whatever
- * could be written, as the hooks beside a Codex writer read it. A save that
- * can run is `action` ({kind: "save", sw}), with both lines "" for the
- * caller's runSwitchAction to answer; this makes no request. A held verbatim
- * save's line with more lines after it ends with REST_HELD.
+ * could be written, as the hooks beside a Codex writer read it. A save or work
+ * form that can run is `action` ({kind: "save" | "work", sw}), with both lines
+ * "" for the caller's runSwitchAction to answer; this makes no request. A held
+ * verbatim save's line with more lines after it ends with REST_HELD.
  * Without a switch, a pending no-recall is bound to this prompt or cleared,
  * and an off session's agent line is A-OFF on every host but Claude Code,
  * the one whose hold surely runs and lets the agent go on: Codex runs it only
@@ -802,6 +841,13 @@ export function applyPromptSwitch(
     // Either form needs a hook that runs its action, and the window form a hand-off too.
     else if (!runsActions || (sw.mode === "window" && !SAVE_CLIENTS.includes(client))) outcome = "T-NO-SAVE";
     else action = { kind: "save", sw };
+  } else if (sw.kind === "work") {
+    if (view.off) outcome = "T-STILL-WORK";
+    else if (!runsActions) outcome = "T-NO-WORK";
+    // `loom: work` alone lists the open workstreams, which no action serves yet.
+    else if (sw.op === "list") outcome = "T-REFUSE-WORK";
+    // The client names a session record the binding starts, where there is none.
+    else action = { kind: "work", sw, client };
   } else outcome = sw.kind === "help" ? "T-HELP" : (USAGE_OUTCOMES[sw.usage] ?? "T-REFUSE");
   if (noRecall && !wrote && !view.unreadable) write(() => ({}));
   const state = view.unreadable

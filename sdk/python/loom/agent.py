@@ -34,6 +34,7 @@ from loom.cost import CostClient
 from loom.credentials import (
     DEFAULT_SERVER,
     StoredLogin,
+    login_command,
     same_server,
     signed_in_server,
     stored_login,
@@ -93,7 +94,9 @@ def _credentials(
     if profile:
         server = signed_in_server(profile)
         if server is None:
-            raise AuthInvalid(f"not signed in (profile {profile!r}); run `loom login`")
+            raise AuthInvalid(
+                f"not signed in (profile {profile!r}); run `{login_command(profile, base_url)}`"
+            )
         if first_key(api_key) or (base_url and not same_server(base_url, server)):
             raise ValueError(
                 f"profile {profile!r} is a session for {server_shown(server)}; "
