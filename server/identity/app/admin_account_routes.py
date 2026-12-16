@@ -9,11 +9,12 @@ from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import Field
 
 from server.auth import agents, machines, oauth, revocation, subject_revocation
 from server.auth.jwt import AuthInfo
 from server.core.ch import set_query_tag
+from server.core.input_bounds import ClosedModel
 from server.core.logging_config import log_value
 from server.core.principals import org_of_end_user_revocation, revocation_refusal
 from server.identity.app import account_admin
@@ -61,16 +62,15 @@ def _invalid(e: ValueError) -> HTTPException:
     return HTTPException(status_code=422, detail={"code": "VALIDATION_FAILED", "message": str(e)})
 
 
-class _Input(BaseModel):
-    # A misspelled field is refused, not dropped: a lost `skip` adopts the bot
-    # it meant to leave out, a lost `org` unlinks an email in every org.
-    model_config = ConfigDict(extra="forbid")
+class _Input(ClosedModel):
+    """A misspelled field is refused, not dropped: a lost `skip` adopts the bot
+    it meant to leave out, a lost `org` unlinks an email in every org."""
 
 
 class AdoptInput(_Input):
     domain: str
     org: str = ""
-    skip: list[str] = []  # emails left out, e.g. bots'
+    skip: list[str] = Field([], fail_fast=True)  # emails left out, e.g. bots'
     apply: bool = False
     keep_tokens: bool = False
 
@@ -168,12 +168,12 @@ async def sso_password_link(input: EmailInput, info: Admin, request: Request) ->
 class BotInput(_Input):
     name: str
     org: str
-    namespace_roles: list[str]
+    namespace_roles: list[str] = Field(fail_fast=True)
     public_key_pem: str = ""
     generate_key: bool = False
     issuer: str = ""
     audience: str = ""
-    claims: list[str] = []
+    claims: list[str] = Field([], fail_fast=True)
     agent_claim: str = ""
     jwks_uri: str = ""
     max_token_s: int = 3600
