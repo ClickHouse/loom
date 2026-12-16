@@ -87,8 +87,9 @@ class EvidenceItem:
     # "(undecided)"), printed before the text, so a cut never takes it; "" for none.
     served_label: str = ""
     # For a passage of a meeting or chat: who speaks in it, when and where its first
-    # turn starts and the link that opens it (` speaker=… at=… offset=… link=…`), printed
-    # in the bracket after the date; "" for any other passage.
+    # turn starts and the link that opens it (` speaker=… at=… offset=… link=…`); for a
+    # decision whose document is gone, ` source_gone=true`. Printed in the bracket after
+    # the date; "" for any other item.
     discussion_labels: str = ""
     # Lines printed right after the item's own, indented as its continuation (a
     # transcript passage's low-confidence words). Measured with the line: a cut shortens

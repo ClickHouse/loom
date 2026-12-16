@@ -7003,7 +7003,45 @@ full stop covers it.
      returns. No rollback goes below rule 336 once any `rests_on` or `decision` mark row
      exists, as rule 336 says. The mixed-version gate does not check this rule.
 
-362. **A recheck time on a memory** (migration `259_memory_recheck.sql`: `recheck_at` and
+362. **Served labels, guidance reasons, inspect buckets and reviewed corrections** (no
+     migration): the `use_guidance` reasons `discussion_unconfirmed`, `check_flags_open`
+     and `source_removed`, the served labels `(unconfirmed meeting)`, `(unconfirmed chat)`
+     and ` source_gone=true` with their legend parts, and `use_guidance` on `memory.get`,
+     `memory.get_by_id` and the review queue's rows are N's only and additive: a client
+     that branches on `next_step` reads both builds, and one that lists reasons reads
+     three new values from N. `knowledge.inspect` changes meaning, which is a break: N
+     counts `confirmed` as a person's confirmation at the current content and adds
+     `pinned` and `process_checked`, while N-1 answers the old `confirmed` (pinned or
+     attested) without them, so the same namespace reads more confirmed decisions on an
+     N-1 replica. The dashboard reads a missing `pinned` or `process_checked` as 0.
+     `reviewed_only` on N also serves a decision the extractor mined whose current content
+     is its reviewer's confirmed correction, which N-1 drops: until every replica is N,
+     the same `reviewed_only` search answers differently by replica, and a later page of
+     one search can disagree with an earlier one. Nothing is stored: a rollback leaves
+     nothing behind but stops serving those decisions under `reviewed_only`, and no
+     erasure is affected. The mixed-version gate does not check this rule.
+
+363. **`erasure.speaker_preview`** (no migration): N-1 answers it as an unknown operation,
+     404 on `/v1/erasure.speaker_preview` and the unknown-operation catalog through
+     `loom_op`. The Python SDK raises `NotFound`, `loom erasure speaker preview` exits 1
+     with the server's words, and the dashboard's preview shows the error and keeps the
+     entries. It reads only tables both builds write and writes nothing but its audit
+     row, so a rollback leaves nothing behind. `tests/unit/test_speaker_preview.py` and
+     `tests/integration/test_speaker_preview.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+364. **A repository's PR decision offers switch** (`code.repo.set_pr_decisions`, no
+     migration): the op is N's only; N-1 answers 404 for it. N-1's `code.repos` sends no
+     `pr_decisions`, which the card reads as no **Decisions and pull requests** group, and
+     N-1 reads no `pr_decisions` row of a trunk's index state. N stores `read_back` off
+     and no call sets it. While N-1 replicas that serve `decision.pr_block` remain, they
+     ignore the switch, so an offer can still appear for a repository whose offers are
+     off; nothing is written, and offers stop once every replica runs N. A status
+     snapshot an N-1 replica published keeps no `pr_decisions` row, so for up to
+     `code_status_ttl_s` an N listing served from it shows offers on.
+     The mixed-version gate does not check this rule.
+
+365. **A recheck time on a memory** (migration `259_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -7081,7 +7119,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 362);
+  recheck columns (rule 365);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);

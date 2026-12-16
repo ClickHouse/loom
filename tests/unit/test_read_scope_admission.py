@@ -182,6 +182,7 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "erasure.request",
         "erasure.status",
         "erasure.list",
+        "erasure.speaker_preview",  # a speaker's words in every user's meetings and chats
         "audit.list",
         "cost.agent_summary",
         "agents.connected",

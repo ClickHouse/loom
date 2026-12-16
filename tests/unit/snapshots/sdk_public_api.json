@@ -528,6 +528,10 @@
               "body",
               "options"
             ],
+            "repo_set_pr_decisions": [
+              "body",
+              "options"
+            ],
             "repo_set_source": [
               "body",
               "options"
@@ -860,6 +864,10 @@
               "options"
             ],
             "request": [
+              "body",
+              "options"
+            ],
+            "speaker_preview": [
               "body",
               "options"
             ],
@@ -3387,6 +3395,15 @@
           "user_id",
           "requester",
           "urgency"
+        ],
+        "speaker_preview": [
+          "namespaces",
+          "emails",
+          "slack_user_ids",
+          "speaker_names",
+          "selection",
+          "earlier",
+          "earlier_revisions"
         ],
         "status": [
           "erasure_id"

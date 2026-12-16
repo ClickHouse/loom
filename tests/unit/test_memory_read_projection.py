@@ -50,8 +50,8 @@ def test_new_input_fields_default_off() -> None:
 # instruction file pays no tokens for it. `events` likewise while the memory names no PR
 # or issue, the upstream changes while nothing it rests on changed, the scope fields while
 # it applies everywhere, and `recheck_after_seconds` for a row with no recheck cadence. A
-# row that is no decision carries no decision trust field and no review field, and a row
-# of no kind no `kind_state`.
+# row that is no decision carries no decision trust field, no review field and no
+# `use_guidance`, and a row of no kind no `kind_state`.
 _UNSCOPED = {"fact_scope", "fact_branch", "fact_scope_label", "fact_scope_ended"}
 _REVIEW_FIELDS = {
     "reviews",
@@ -75,6 +75,7 @@ _NOT_ON_A_PLAIN_READ = {
     *DECISION_TRUST_FIELDS,
     *DECISION_ROW_EXTRAS,
     *_REVIEW_FIELDS,
+    "use_guidance",
     "kind_state",
 }
 # What an entry of a list with no time field never carries: the item fields and the

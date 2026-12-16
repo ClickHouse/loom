@@ -19,6 +19,7 @@ from server.memory.app.decision_trust import (
     TrustFields,
     apply_trust,
     declared_trust_fields,
+    facts_of,
     trust_fields,
 )
 from server.memory.app.event_ref_reads import guidance_event_flags
@@ -406,7 +407,8 @@ async def attach_search_guidance(
         if i in denied or (parked and _fact_row(hit) and not hit.governed and i not in authorized):
             continue
         if _fact_row(hit):
-            apply_trust(hit, trust.get(i))
+            hit_trust = trust.get(i)
+            apply_trust(hit, hit_trust)
             row = usable.get(i) or {
                 "status": hit.status,
                 "source_class": hit.source_class,
@@ -424,6 +426,7 @@ async def attach_search_guidance(
                 event_state="closed" if hit.event else "not_applicable",
                 upstream_state=hit._upstream_flag,
                 pursuit=record_kinds.pursuit(hit.kind_state),
+                discussion=facts_of(hit_trust),
             )
             _settle_recheck(hit, evidence.get(i))
             if parked:

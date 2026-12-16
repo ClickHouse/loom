@@ -3200,8 +3200,10 @@ Run it if the user asked you to open or edit this PR, then tell the user which d
 - **Silent** while the session is off the record, with no Loom token, for a pull request
   of another repository (a fork's), when `gh pr view` fails or the changed paths are not
   read whole, when the server does not serve `decision.pr_block` or answers that a part
-  could not be read, for a repository on another host than github.com
-  (`loom pr decisions` prints the block to paste there), and past 5 seconds.
+  could not be read, when the repository's maintainers turned its decisions blocks off
+  ([decisions in pull requests](../tasks-and-decisions.md#decisions-in-pull-requests)),
+  for a repository on another host than github.com (`loom pr decisions` prints the block
+  to paste there), and past 5 seconds.
 - **The helper.** `bin/loom-pr-decisions.mjs` takes `[<n>] [--repo host/owner/name]
 [--apply] [--expect <hash>] [--overwrite] [--raw]` and prints and exits as
   [`loom pr decisions`](../../reference/cli.md#decisions-in-a-pull-request) does, with

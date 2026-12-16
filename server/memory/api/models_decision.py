@@ -30,6 +30,7 @@ from server.memory.api.models_upstream import NotLive, SettledNote
 from server.memory.domain.decision_schema import Stage
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.review_state import MAX_NOTE_CHARS, MAX_REASON_CHARS, CallerReview
+from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
 
 
@@ -447,6 +448,9 @@ class QueueRow(DecisionTrustOut):
     # Your own standing review of this decision: confirm, correct (your edit, which you
     # confirmed) or reject (your mark); '' when none of yours stands.
     caller_review: CallerReview = ""
+    # How to use the decision: follow, validate as a lead or recheck its source, with the
+    # reasons. Set on every row; absent from an earlier server.
+    use_guidance: UseGuidance | None = None
 
 
 class DecisionReviewQueueOutput(BaseModel):

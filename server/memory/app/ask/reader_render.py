@@ -137,6 +137,7 @@ def render_reader_block(
             contradicted_on=str(_get(h, "contradicted_by_user") or ""),
             upstream=_get(h, "upstream_change"),
             scope=str(_get(h, "fact_scope_label") or ""),
+            unconfirmed=served_label.unconfirmed_of(h),
         )
         labels.append(lbl)
         writer = str(_get(event, "writer") or "") if event else ""
