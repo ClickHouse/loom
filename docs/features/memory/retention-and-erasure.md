@@ -1029,9 +1029,11 @@ each workspace the namespace's Slack sources read) against the rows' address has
 against the clear addresses of person deletes, moves, restores and source retirements. A
 delete by a person, a move, an exclusion from a source and its letting back in, a restore,
 the delete a released hold lets run and an erasure that waited for a hold are found the
-same way. **Check a document** in the dashboard's audit log and the SDK's
-`loom audit document` print the newest of them as one sentence, then each row, newest
-first:
+same way. The answer's `document_sha256s` names the hashes the rows were matched on, so a
+client tells which list of an exclusion row names the document: one call may exclude one
+document and let another back in. **Check a document** in the dashboard's audit log and
+the SDK's `loom audit document` print the newest of them as one sentence, then each row,
+newest first:
 
 ```text
 $ loom audit document https://drive.google.com/file/d/1AbC/view?usp=sharing --namespace legal
@@ -1041,8 +1043,9 @@ Deleted for good by the source's retention on 2026-12-03 14:12 UTC, pass p_9f2c4
 ```
 
 The command exits 0 when it found a row, 1 when it found none ("No deletion recorded for
-this document."), and 2 when the server refused the call. A server a release behind
-ignores the field, names it in `ignored_args` and answers every row: both clients then say
+this document."), and 2 on an empty value or when the server refused the call. A server a
+release behind ignores the field, names it in `ignored_args` and answers every row: the
+Python and TypeScript SDKs raise `NotAppliedError` on that page, and both clients say
 "This server can't check documents yet." and print no sentence.
 
 A Zoom link cannot be matched. A recording source stores a transcript at its meeting

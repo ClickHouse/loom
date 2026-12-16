@@ -1079,8 +1079,10 @@ async def document_addresses_in(
 
     def stored(address: str) -> bool:
         head = heads.get(address)
-        if head is None or not head.deleted:
-            return head is not None
+        if head is None:
+            return False
+        if not head.deleted:
+            return True
         deleted_at = as_aware_utc(head.superseded_at)
         return deleted_at is not None and deleted_at >= floor
 

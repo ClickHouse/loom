@@ -5,12 +5,15 @@ import {
   dayGroups,
   documentVerdict,
   eventLabel,
+  exclusionLabel,
   groupLabel,
   groupRows,
   isPreview,
   isZoomLink,
+  mergeRows,
   timeline,
   type AuditItem,
+  type KnownHashes,
   type SourceKinds,
 } from "./auditGroups";
 
@@ -20,6 +23,8 @@ type FixtureRow = Omit<AuditEntry, "subject" | "request_id"> & { subject: Record
 type Line = { label: string; cause: string; item_type: string; item_time: string };
 type Case = {
   name: string;
+  /** The hashes `audit.list` answers in `document_sha256s`. */
+  matched?: string[];
   rows: FixtureRow[];
   kinds?: SourceKinds;
   sentence: string | null;
@@ -42,8 +47,13 @@ const fixture = text === null ? null : (JSON.parse(text) as Fixture);
 /** The rows as `audit.list` serves them: each subject as JSON text. */
 const wire = (rows: FixtureRow[]): AuditEntry[] =>
   rows.map((r) => ({ ...r, subject: JSON.stringify(r.subject), request_id: "" }));
-const lines = (rows: AuditEntry[], kinds: SourceKinds): Line[] =>
-  timeline(rows, kinds).map(({ label, cause, item_type, item_time }) => ({ label, cause, item_type, item_time }));
+const lines = (rows: AuditEntry[], kinds: SourceKinds, known?: KnownHashes): Line[] =>
+  timeline(rows, kinds, known).map(({ label, cause, item_type, item_time }) => ({
+    label,
+    cause,
+    item_type,
+    item_time,
+  }));
 const WHEN = () => "{when}";
 
 describe("documentVerdict over the shared fixtures", () => {
@@ -52,10 +62,11 @@ describe("documentVerdict over the shared fixtures", () => {
     for (const c of fixture.cases) {
       const rows = wire(c.rows);
       const kinds = c.kinds ?? fixture.kinds;
-      const verdict = documentVerdict(rows, kinds, WHEN);
+      const known = new Set(c.matched ?? []);
+      const verdict = documentVerdict(rows, kinds, known, WHEN);
       expect(verdict?.sentence ?? null, c.name).toBe(c.sentence);
       if (verdict) expect(verdict.row.ts, c.name).toBe(c.verdict_ts ?? rows[0].ts);
-      expect(lines(rows, kinds), c.name).toEqual(c.timeline);
+      expect(lines(rows, kinds, known), c.name).toEqual(c.timeline);
     }
   });
 
@@ -66,8 +77,9 @@ describe("documentVerdict over the shared fixtures", () => {
       fixture.day.groups.map((g) => [g.address_sha256, g.item_time]),
     );
     groups.forEach((g, i) => {
-      expect(documentVerdict(g.rows, fixture.kinds, WHEN)?.sentence).toBe(fixture.day.groups[i].sentence);
-      expect(lines(g.rows, fixture.kinds)).toEqual(fixture.day.groups[i].timeline);
+      const known = new Set([g.address]);
+      expect(documentVerdict(g.rows, fixture.kinds, known, WHEN)?.sentence).toBe(fixture.day.groups[i].sentence);
+      expect(lines(g.rows, fixture.kinds, known)).toEqual(fixture.day.groups[i].timeline);
     });
   });
 
@@ -165,9 +177,27 @@ describe("isPreview", () => {
 
   it("keeps a preview newer than a removal out of the verdict", () => {
     const rows = [row("knowledge.source.set_retention", { action: "preview" }), removed("retention")];
-    expect(documentVerdict(rows, {}, WHEN)?.sentence).toBe(
+    expect(documentVerdict(rows, {}, undefined, WHEN)?.sentence).toBe(
       "Deleted for good by the source's retention on {when}, pass p_1.",
     );
+  });
+});
+
+describe("exclusionLabel", () => {
+  it("reads a let-back-in call from the counts, which a row an older build wrote has too", () => {
+    expect(exclusionLabel({ name: "a", add: 0, remove: 2 })).toBe("Let back in");
+    expect(exclusionLabel({ name: "a", add: 1, remove: 2 })).toBe("Excluded from its source");
+    expect(exclusionLabel({ name: "a", add: 1, remove: 0 })).toBe("Excluded from its source");
+  });
+});
+
+describe("mergeRows", () => {
+  it("keeps the loaded rows a read of the pass that stopped early did not reach", () => {
+    const [newest, middle, oldest] = [removed("retention"), removed("retention"), removed("retention")];
+    // One request writes a pass's rows: each still counts, told apart by its subject.
+    const same = (r: AuditEntry) => ({ ...r, ts: newest.ts, request_id: "rid" });
+    expect(mergeRows([same(newest)], [same(newest), same(middle), same(oldest)])).toHaveLength(3);
+    expect(mergeRows([newest], [middle, oldest, newest])).toEqual([newest, middle, oldest]);
   });
 });
 

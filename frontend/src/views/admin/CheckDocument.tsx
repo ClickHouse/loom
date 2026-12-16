@@ -12,7 +12,7 @@ import { typeNoun } from "../../lib/knowledgeSources";
 import { Alert } from "../../components/ui/Alert";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
-import { dayGroups, documentVerdict, isZoomLink, timeline, type SourceKinds } from "./auditGroups";
+import { dayGroups, documentVerdict, isZoomLink, timeline, type KnownHashes, type SourceKinds } from "./auditGroups";
 
 export const CHECK_DOCUMENT = "Check a document";
 export const ADDRESS_HELP =
@@ -46,18 +46,19 @@ export interface CheckSource {
 }
 
 type Answer =
-  | { kind: "address"; rows: AuditEntry[]; value: string }
+  | { kind: "address"; rows: AuditEntry[]; known: KnownHashes; value: string }
   | { kind: "day"; rows: AuditEntry[]; source: string; day: string }
   | { kind: "not_yet" }
   | { kind: "refused" }
   | { kind: "failed"; error: unknown };
 
-/** Every matching row, newest first, up to MAX_ROWS; null when the server ignored the
- *  document fields (a release behind), which answers every row unfiltered. */
+/** Every matching row, newest first, up to MAX_ROWS, and the hashes the server matched them
+ *  on; null when the server ignored the document fields (a release behind), which answers
+ *  every row unfiltered. */
 async function readRows(
   scope: { org: string; namespace: string },
   filter: { document?: string; document_source?: string; document_day?: string },
-): Promise<AuditEntry[] | null> {
+): Promise<{ rows: AuditEntry[]; known: KnownHashes } | null> {
   const rows: AuditEntry[] = [];
   let cursor: string | undefined;
   for (;;) {
@@ -65,7 +66,8 @@ async function readRows(
     if (page.ignored_args?.some((a) => DOCUMENT_FIELDS.includes(a))) return null;
     rows.push(...(page.rows ?? []));
     cursor = page.next_cursor ?? undefined;
-    if (!cursor || rows.length >= MAX_ROWS) return rows.slice(0, MAX_ROWS);
+    if (!cursor || rows.length >= MAX_ROWS)
+      return { rows: rows.slice(0, MAX_ROWS), known: new Set(page.document_sha256s ?? []) };
   }
 }
 
@@ -113,11 +115,11 @@ export function CheckDocument({
     try {
       if (shownMode === "day") {
         const filter = { document_source: chosenSource, document_day: day.trim() };
-        const rows = await readRows(scope, filter);
-        setAnswer(rows ? { kind: "day", rows, source: chosenSource, day: day.trim() } : { kind: "not_yet" });
+        const read = await readRows(scope, filter);
+        setAnswer(read ? { kind: "day", rows: read.rows, source: chosenSource, day: day.trim() } : { kind: "not_yet" });
       } else {
-        const rows = await readRows(scope, { document: value.trim() });
-        setAnswer(rows ? { kind: "address", rows, value: value.trim() } : { kind: "not_yet" });
+        const read = await readRows(scope, { document: value.trim() });
+        setAnswer(read ? { kind: "address", ...read, value: value.trim() } : { kind: "not_yet" });
       }
     } catch (err) {
       setAnswer(
@@ -222,12 +224,16 @@ function Answered({ answer, kinds, onDay }: { answer: Answer; kinds: SourceKinds
   if (answer.kind === "failed")
     return <Alert state="danger" size="small" text={humanizeError(answer.error, { read: true })} />;
   if (answer.kind === "address") {
-    const verdict = documentVerdict(answer.rows, kinds);
+    const verdict = documentVerdict(answer.rows, kinds, answer.known);
     if (!verdict) return isZoomLink(answer.value) ? <ZoomMiss onDay={onDay} /> : <p className="m-0 text-sm">{NONE}</p>;
-    return <Verdict sentence={verdict.sentence} rows={answer.rows} kinds={kinds} />;
+    return <Verdict sentence={verdict.sentence} rows={answer.rows} kinds={kinds} known={answer.known} />;
   }
-  const groups = dayGroups(answer.rows)
-    .map((g) => ({ ...g, verdict: documentVerdict(g.rows, kinds) }))
+  const all = dayGroups(answer.rows);
+  const groups = all
+    .map((g) => {
+      const known = new Set([g.address]);
+      return { ...g, known, verdict: documentVerdict(g.rows, kinds, known) };
+    })
     .filter((g) => g.verdict !== null);
   if (groups.length === 0)
     return (
@@ -243,21 +249,31 @@ function Answered({ answer, kinds, onDay }: { answer: Answer; kinds: SourceKinds
           <h3 className="m-0 mb-1 text-sm font-semibold">
             Meeting at {listTimeTitle(g.itemTime) || "an unknown time"}
           </h3>
-          <Verdict sentence={g.verdict?.sentence ?? ""} rows={g.rows} kinds={kinds} />
+          <Verdict sentence={g.verdict?.sentence ?? ""} rows={g.rows} kinds={kinds} known={g.known} />
         </section>
       ))}
-      {dayGroups(answer.rows).length >= MAX_DAY_DOCUMENTS && <p className="m-0 text-xs text-text-muted">{FIRST_100}</p>}
+      {all.length >= MAX_DAY_DOCUMENTS && <p className="m-0 text-xs text-text-muted">{FIRST_100}</p>}
     </div>
   );
 }
 
 /** The sentence, then each matching row as a timeline line; never a title. */
-function Verdict({ sentence, rows, kinds }: { sentence: string; rows: AuditEntry[]; kinds: SourceKinds }) {
+function Verdict({
+  sentence,
+  rows,
+  kinds,
+  known,
+}: {
+  sentence: string;
+  rows: AuditEntry[];
+  kinds: SourceKinds;
+  known: KnownHashes;
+}) {
   return (
     <div>
       <p className="m-0 text-sm text-text">{sentence}</p>
       <ul className="m-0 mt-2 list-none p-0 text-xs text-text-muted">
-        {timeline(rows, kinds).map((e, i) => (
+        {timeline(rows, kinds, known).map((e, i) => (
           <li key={`${e.ts}-${i}`} className="py-0.5">
             {[
               listTimeTitle(e.ts),

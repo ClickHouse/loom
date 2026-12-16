@@ -1,5 +1,5 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | review | history | corrections | reports | worklist | holds |
+copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 sources | memory | namespace | instructions | repo-group | docs | agent-use | rename-plan |
 suites | definitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why |
 pr | catch-up | questions`:

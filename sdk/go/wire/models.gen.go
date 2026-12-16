@@ -367,12 +367,13 @@ type AuditListInput struct {
 
 // AuditListOutput is the response from audit.list.
 type AuditListOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Rows        []AuditListRow     `json:"rows"`
-	NextCursor  Optional[string]   `json:"next_cursor,omitempty"`
+	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored        *bool              `json:"mirrored,omitempty"`
+	Degraded        *[]string          `json:"degraded,omitempty"`
+	Rows            []AuditListRow     `json:"rows"`
+	NextCursor      Optional[string]   `json:"next_cursor,omitempty"`
+	DocumentSha256S Optional[[]string] `json:"document_sha256s,omitempty"`
 }
 
 // AuditListRow is a model used by Loom operations.

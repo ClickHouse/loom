@@ -22,6 +22,11 @@ const RESTORABLE = "; restorable for 89 days.";
 
 /** Source name → kind, from the namespace's source list; a name it lacks reads "the source". */
 export type SourceKinds = Readonly<Record<string, string>>;
+/** The document's own address hashes: those `audit.list` answers it matched rows on
+ *  (`document_sha256s`), or a day's transcript's. They tell which list of an exclusion row
+ *  names it. */
+export type KnownHashes = ReadonlySet<string>;
+const NONE_KNOWN: KnownHashes = new Set();
 type Row = Pick<AuditEntry, "ts" | "event_type" | "actor" | "subject"> & { namespace?: string };
 
 /** A row's `subject` is JSON text (an already-parsed object is taken as is). Anything that
@@ -98,11 +103,10 @@ export function retentionLabel(subject: Record<string, unknown>): string {
 }
 
 /** An exclusion row's label: "Excluded from its source", or "Let back in" for a row that
- *  only lets documents back in. */
+ *  only lets documents back in. Read from the counts, which every build writes; a row an
+ *  older build wrote has no hash lists. */
 export function exclusionLabel(subject: Record<string, unknown>): string {
-  return hashes(subject["address_sha256s"]).size === 0 && hashes(subject["released_sha256s"]).size > 0
-    ? LET_BACK_IN
-    : EXCLUDED;
+  return Number(subject["add"] ?? 0) === 0 && Number(subject["remove"] ?? 0) > 0 ? LET_BACK_IN : EXCLUDED;
 }
 
 /** A row that deleted nothing: a dry run or a preview (set_retention's, a legal hold's). */
@@ -159,19 +163,15 @@ export function rewriteCounts(row: Row): [number, number] {
   return [count(s["turns"]), count(s["participants"])];
 }
 
-/** The document's hashes the rows name one by one. */
-function known(rows: readonly Row[]): Set<string> {
-  return new Set(rows.map((r) => text(subjectRecord(r.subject)["address_sha256"])).filter(Boolean));
-}
-
 /** Whether an exclusion row lets the document back in rather than excludes it: by the
- *  document's hash when `hashesKnown` holds it, else by which of the row's lists names any. */
-function letBackIn(row: Row, hashesKnown: Set<string>): boolean {
+ *  document's hash when `known` holds it (one call may exclude one document and let another
+ *  back in), else by which of the row's lists names any. */
+function letBackIn(row: Row, known: KnownHashes): boolean {
   const s = subjectRecord(row.subject);
   const added = hashes(s["address_sha256s"]);
   const released = hashes(s["released_sha256s"]);
-  if ([...hashesKnown].some((h) => released.has(h))) return true;
-  if ([...hashesKnown].some((h) => added.has(h))) return false;
+  if ([...known].some((h) => released.has(h))) return true;
+  if ([...known].some((h) => added.has(h))) return false;
   return added.size === 0 && released.size > 0;
 }
 
@@ -186,7 +186,13 @@ function person(actor: string): string {
   return actor || "-";
 }
 
-function sentence(row: Row, rows: readonly Row[], kinds: SourceKinds, when: (ts: string) => string): string {
+function sentence(
+  row: Row,
+  rows: readonly Row[],
+  kinds: SourceKinds,
+  known: KnownHashes,
+  when: (ts: string) => string,
+): string {
   const s = subjectRecord(row.subject);
   const at = when(row.ts);
   const passed = text(s["pass_id"]) ? `, pass ${text(s["pass_id"])}` : "";
@@ -213,7 +219,7 @@ function sentence(row: Row, rows: readonly Row[], kinds: SourceKinds, when: (ts:
     case RESTORE:
       return `Restored on ${at} by ${who}.`;
     case EXCLUDE:
-      return letBackIn(row, known(rows))
+      return letBackIn(row, known)
         ? `Let back in on ${at} by ${who}.`
         : `Excluded from ${text(s["name"])} on ${at} by ${who}${RESTORABLE}`;
     default:
@@ -242,11 +248,12 @@ function deleteSentence(row: Row, s: Record<string, unknown>, at: string, passed
 export function documentVerdict<R extends Row>(
   rows: readonly R[],
   kinds: SourceKinds,
+  known: KnownHashes = NONE_KNOWN,
   when: (ts: string) => string = listTimeTitle,
 ): { row: R; sentence: string } | null {
   const shown = rows.filter((r) => !isPreview(r));
   const row = shown.find((r) => !changedNothing(r));
-  return row ? { row, sentence: sentence(row, shown, kinds, when) } : null;
+  return row ? { row, sentence: sentence(row, shown, kinds, known, when) } : null;
 }
 
 export interface TimelineEntry {
@@ -259,22 +266,22 @@ export interface TimelineEntry {
   item_time: string;
 }
 
-function timelineLabel(row: Row, rows: readonly Row[]): string {
-  if (row.event_type === EXCLUDE) return letBackIn(row, known(rows)) ? LET_BACK_IN : EXCLUDED;
+function timelineLabel(row: Row, known: KnownHashes): string {
+  if (row.event_type === EXCLUDE) return letBackIn(row, known) ? LET_BACK_IN : EXCLUDED;
   if (row.event_type === RESTORE && subjectRecord(row.subject)["restored"] === false) return "Restore refused";
   return TIMELINE_LABELS[row.event_type] ?? row.event_type;
 }
 
 /** One entry per row that is not a preview, newest first: its time, label, actor, the
  *  cause's words, and the document's item type and time; never a title. */
-export function timeline(rows: readonly Row[], kinds: SourceKinds): TimelineEntry[] {
+export function timeline(rows: readonly Row[], kinds: SourceKinds, known: KnownHashes = NONE_KNOWN): TimelineEntry[] {
   const shown = rows.filter((r) => !isPreview(r));
   return shown.map((row) => {
     const cause = causeOf(row);
     const facts = removalOf(row, shown);
     return {
       ts: row.ts,
-      label: timelineLabel(row, shown),
+      label: timelineLabel(row, known),
       actor: row.actor,
       cause: cause ? causeWords(cause, kindOf(row, shown, kinds)) : "",
       item_type: text(facts["item_type"]),
@@ -368,6 +375,17 @@ export function groupRows<R extends Row>(rows: readonly R[], more: boolean): Aud
   const last = rows.at(-1);
   if (more && last) for (const group of groups.values()) if (group.rows.at(-1) === last) group.more = true;
   return items;
+}
+
+/** Every row of both lists once, newest first. A row is known by its time, request id, type
+ *  and subject: one pass writes its rows in one request, and each names its own document. */
+export function mergeRows<R extends Row & { request_id?: string }>(a: readonly R[], b: readonly R[]): R[] {
+  const byKey = new Map<string, R>();
+  for (const row of [...a, ...b]) {
+    const key = [row.ts, row.request_id ?? "", row.event_type, row.subject].join("\n");
+    if (!byKey.has(key)) byKey.set(key, row);
+  }
+  return [...byKey.values()].sort((x, y) => (x.ts < y.ts ? 1 : x.ts > y.ts ? -1 : 0));
 }
 
 /** A group's label, with the source's name apart (drawn in mono: sources have no title):

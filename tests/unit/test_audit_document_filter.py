@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
+import pydantic
 import pytest
 
 from server.core.errors import AuthInsufficientError, ValidationError
@@ -18,6 +19,7 @@ from server.insights.app import audit as handler
 from server.insights.store import audit as audit_store
 from server.knowledge.app import sources
 from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain.source_links import document_addresses
 from server.knowledge.store import sources as sources_store
 from tests.unit.ch_fake import RecordingCH
 
@@ -69,6 +71,8 @@ def _check(**fields: Any) -> AuditListInput:
         {"namespace": NS, "document_day": date(2026, 11, 4)},
         {"namespace": NS, "document": DOC, "document_source": "board-calls"},
         {"namespace": NS, "document": DOC, "document_day": date(2026, 11, 4)},
+        {"namespace": NS, "document": "  \n"},
+        {"namespace": NS, "document_source": " ", "document_day": date(2026, 11, 4)},
     ],
 )
 async def test_a_check_without_its_fields_is_refused_before_any_read(
@@ -78,6 +82,14 @@ async def test_a_check_without_its_fields_is_refused_before_any_read(
         await handler.handle_audit_list(_check(**fields))
     assert e.value.code == "VALIDATION_FAILED"
     assert not ch.calls and not admin
+
+
+@pytest.mark.parametrize("field", ["document", "document_source"])
+def test_an_empty_value_is_refused_by_the_input(field: str) -> None:
+    """Fails when `document: ""` reaches the handler: read as no filter, it answered every
+    row of the namespace, with no admin check, as the document's record."""
+    with pytest.raises(pydantic.ValidationError):
+        AuditListInput(org=ORG, namespace=NS, **{field: ""})
 
 
 @pytest.mark.parametrize(
@@ -130,11 +142,53 @@ async def test_a_day_reads_its_hashes_then_matches_them(
 async def test_a_day_with_no_document_reads_no_page(
     admin: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when an empty day skips the scope gate: a restricted namespace's read then
+    leaves no `namespace.restricted_access` row."""
+    import server.identity.app.restricted_access as restricted
+
+    noted: list[dict[str, Any]] = []
+
+    async def note(_auth: Any, **at: Any) -> None:
+        noted.append(at)
+
+    monkeypatch.setattr(restricted, "note_restricted_access", note)
     fake = RecordingCH().on("AS h", []).install(monkeypatch, "server.insights.app.audit")
     day = {"document_source": "board-calls", "document_day": date(2026, 11, 4)}
     out = await handler.handle_audit_list(_check(namespace=NS, **day))
-    assert out.rows == [] and out.next_cursor is None
+    assert out.rows == [] and out.next_cursor is None and out.document_sha256s == []
     assert len(fake.calls) == 1
+    assert [(n["op"], n["namespace"]) for n in noted] == [("audit.list", NS)]
+
+
+async def test_a_source_name_is_matched_as_stored(
+    admin: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the day read compares the name as typed: names are stored lower-case,
+    so `Board-Calls` answered that no transcript of the day was deleted."""
+    fake = RecordingCH().on("AS h", []).install(monkeypatch, "server.insights.app.audit")
+    day = {"document_source": " Board-Calls ", "document_day": date(2026, 11, 4)}
+    await handler.handle_audit_list(_check(namespace=NS, **day))
+    [read] = fake.statements("AS h")
+    assert read.params["source"] == "board-calls"
+
+
+async def test_the_answer_names_the_hashes_it_matched(
+    admin: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a check does not answer the hashes the rows were matched on: a client
+    then cannot tell which list of an exclusion call that excluded one document and let
+    another back in names the one checked. A plain read answers as before the check
+    existed, without the field."""
+    fake = RecordingCH().on("AS h", [{"h": "a" * 64}]).on("SELECT ts", [])
+    fake.install(monkeypatch, "server.insights.app.audit")
+    checked = await handler.handle_audit_list(_check(namespace=NS, document=DOC))
+    assert checked.document_sha256s == [address_sha256(a) for a in document_addresses(DOC)]
+    day = {"document_source": "board-calls", "document_day": date(2026, 11, 4)}
+    by_day = await handler.handle_audit_list(_check(namespace=NS, **day))
+    assert by_day.document_sha256s == ["a" * 64]
+    plain = await handler.handle_audit_list(_check(namespace=NS))
+    assert plain.model_dump() == {"rows": [], "next_cursor": None}
+    assert checked.model_dump()["document_sha256s"] == checked.document_sha256s
 
 
 async def test_a_document_matches_every_row_kind_that_names_it(

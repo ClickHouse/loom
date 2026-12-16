@@ -33,15 +33,19 @@ def _entry(e: dict[str, str]) -> dict[str, str]:
 
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_the_verdict_and_timeline_of_each_fixture(case: dict[str, Any]) -> None:
+    """Fails when an exclusion call that excluded one document and let another back in
+    words both alike: the hashes `audit.list` matched tell them apart."""
     rows = _wire_rows(case["rows"])
     kinds = case.get("kinds", FIXTURES["kinds"])
-    verdict = cli_audit._verdict(rows, kinds, when=lambda ts: "{when}")
+    known = frozenset(case.get("matched", ()))
+    verdict = cli_audit._verdict(rows, kinds, known=known, when=lambda ts: "{when}")
     if case["sentence"] is None:
         assert verdict is None
     else:
         assert verdict is not None and verdict[1] == case["sentence"]
         assert verdict[0]["ts"] == case.get("verdict_ts", rows[0]["ts"])
-    assert [_entry(e) for e in cli_audit.timeline(rows, kinds)] == case["timeline"]
+    entries = cli_audit.timeline(rows, kinds, known=known)
+    assert [_entry(e) for e in entries] == case["timeline"]
 
 
 def test_the_day_groups_of_the_fixture() -> None:
@@ -52,12 +56,14 @@ def test_the_day_groups_of_the_fixture() -> None:
     assert [(h, t) for h, t, _ in groups] == [
         (g["address_sha256"], g["item_time"]) for g in DAY["groups"]
     ]
-    for (_, _, members), want in zip(groups, DAY["groups"], strict=True):
-        verdict = cli_audit._verdict(members, FIXTURES["kinds"], when=lambda ts: "{when}")
-        assert verdict is not None and verdict[1] == want["sentence"]
-        assert [_entry(e) for e in cli_audit.timeline(members, FIXTURES["kinds"])] == (
-            want["timeline"]
+    for (address, _, members), want in zip(groups, DAY["groups"], strict=True):
+        known = frozenset({address})
+        verdict = cli_audit._verdict(
+            members, FIXTURES["kinds"], known=known, when=lambda ts: "{when}"
         )
+        assert verdict is not None and verdict[1] == want["sentence"]
+        entries = cli_audit.timeline(members, FIXTURES["kinds"], known=known)
+        assert [_entry(e) for e in entries] == want["timeline"]
 
 
 @pytest.mark.parametrize(("link", "zoom"), FIXTURES["zoom_links"])
@@ -177,7 +183,8 @@ def test_a_server_that_ignores_the_document_exits_2(
     wired: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A server a release behind answers every row, unfiltered: printing a verdict from
-    them would name another document's deletion."""
+    them would name another document's deletion. The SDK raises `NotAppliedError` on such
+    a page (`APPLIED_FIELDS`), and the command prints why."""
     rows = _case("deleted by a person")
     wired(SOURCES, _page(rows, ignored_args=["document"]))
     code, out, err = _run(capsys, DRIVE, "--namespace", "legal")
@@ -207,6 +214,30 @@ def test_json_prints_the_rows(wired: Any, capsys: pytest.CaptureFixture[str]) ->
     wired(SOURCES, _page(rows))
     code, out, _ = _run(capsys, DRIVE, "--namespace", "legal", "--json")
     assert code == 0 and json.loads(out) == _wire_rows(rows)
+
+
+def test_json_exits_1_when_no_row_changed_the_document(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--json` exits 0 on a refused restore alone, which the text mode reads
+    as no deletion recorded."""
+    refused = _case("a refused restore after a delete")[0]
+    wired(SOURCES, _page([refused]))
+    code, out, _ = _run(capsys, DRIVE, "--namespace", "legal", "--json")
+    assert code == 1 and json.loads(out) == _wire_rows([refused])
+
+
+def test_the_sentence_and_timeline_name_the_actor_as_the_cli_does(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command names actors its own way instead of `cli_text.actor_text`:
+    a process prints as "<subject> (process)", as in `loom review` and `loom erasure`."""
+    moved = {**_case("moved")[0], "actor": "process:ci-bot"}
+    wired(SOURCES, _page([moved]))
+    code, out, _ = _run(capsys, DRIVE, "--namespace", "legal")
+    sentence, line = out.splitlines()
+    assert code == 0 and sentence.endswith(" by ci-bot (process).")
+    assert " · ci-bot (process)" in line
 
 
 def test_by_day_prints_one_sentence_per_transcript(
@@ -261,8 +292,19 @@ def test_a_full_day_says_it_shows_the_first_100(
         ("--source", "board-calls"),
         ("--day", "2026-11-04"),
         (),
+        ("",),
+        ("  ",),
+        ("--source", " ", "--day", "2026-11-04"),
     ],
-    ids=["address and day", "source alone", "day alone", "nothing"],
+    ids=[
+        "address and day",
+        "source alone",
+        "day alone",
+        "nothing",
+        "empty address",
+        "blank address",
+        "blank source",
+    ],
 )
 def test_a_usage_error_exits_2_before_a_request(
     wired: Any, capsys: pytest.CaptureFixture[str], argv: tuple[str, ...]

@@ -181,7 +181,7 @@ def is_slack_message_link(value: str) -> bool:
 
 def document_addresses(value: str, *, slack_team_ids: Sequence[str] = ()) -> list[str]:
     """The addresses `value` may name a stored document by, most likely first, each once,
-    MAX_DOCUMENT_ADDRESSES at most: the value as typed, the link without its query and
+    MAX_DOCUMENT_ADDRESSES at most: the value as typed, a web link without its query and
     fragment (`source_sync.source_uri_of`), a Docs or Slides link's `/edit` and `/view`
     forms, a Drive file link's `/view` and `/edit` forms, and a Slack message link's
     thread and channel-day addresses in each workspace of `slack_team_ids`. A person
@@ -189,11 +189,18 @@ def document_addresses(value: str, *, slack_team_ids: Sequence[str] = ()) -> lis
     A Zoom link maps to nothing more: no link a person holds names a transcript's
     recording instance."""
     typed = value.strip()
-    found = [typed, typed.split("#", 1)[0].split("?", 1)[0]]
+    found = [typed, _without_query(typed)]
     found += _google_forms(typed)
     for team_id in slack_team_ids[:MAX_SLACK_TEAMS]:
         found += slack_link_addresses(typed, team_id)
     return [a for a in dict.fromkeys(found) if a][:MAX_DOCUMENT_ADDRESSES]
+
+
+def _without_query(value: str) -> str:
+    """A web link without its query and fragment; '' for any other value, whose `?` or
+    `#` may be part of a stored address (`notes/what?.md`)."""
+    scheme = value.partition("://")[0].lower()
+    return value.split("#", 1)[0].split("?", 1)[0] if scheme in ("http", "https") else ""
 
 
 def _google_forms(link: str) -> list[str]:

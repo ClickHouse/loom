@@ -863,6 +863,13 @@ def test_one_value_names_at_most_the_bound_of_addresses() -> None:
     assert len(found) <= MAX_DOCUMENT_ADDRESSES and len(found) == len(set(found))
 
 
+@pytest.mark.parametrize("address", ["kb://notes/what?.md", "notes/q#1.md"])
+def test_a_stored_address_keeps_its_query_marks(address: str) -> None:
+    """Fails when a `?` or `#` of an address that is no web link is cut: the cut form is
+    another document's address, whose rows would join the check."""
+    assert document_addresses(address) == [address]
+
+
 def test_a_zoom_link_names_only_its_typed_forms() -> None:
     share = "https://acme.zoom.us/rec/share/abc?pwd=x"
     assert document_addresses(share, slack_team_ids=(TEAM,)) == [

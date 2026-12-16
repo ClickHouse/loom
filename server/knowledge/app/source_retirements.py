@@ -469,12 +469,11 @@ async def retire_listed(
     """Retire the copies at `uris`, each a live copy of the source `item` names,
     ASSIGNED_PAGE at most: one commit and one audit row, which names the source, the
     count, `item.reason` and the sha256 of each address retired, never an address. The
-    caller holds the source's turn
-    lease, or retires what the source's exclusion list names, where the next claim
-    retires a copy an upload in flight writes back. A copy under legal hold is kept,
-    with a deferral through `records` when given, and unread holds keep every copy: the
-    queue retries until nothing holds a copy, and the release leg runs a reported
-    copy's deferral."""
+    caller holds the source's turn lease, or retires what the source's exclusion list
+    names, where the next claim retires a copy an upload in flight writes back. A copy
+    under legal hold is kept, with a deferral through `records` when given, and unread
+    holds keep every copy: the queue retries until nothing holds a copy, and the release
+    leg runs a reported copy's deferral."""
     try:
         held = await legal_holds.held_documents(item.org, item.namespace, uris)
     except HoldsUnreadable as e:

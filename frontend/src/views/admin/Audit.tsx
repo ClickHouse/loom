@@ -56,6 +56,7 @@ import {
   groupLine,
   groupRows,
   isPreview,
+  mergeRows,
   retentionLabel,
   subjectRecord,
   type AuditItem,
@@ -824,7 +825,9 @@ export function Audit() {
             <ListState kind="error" things="audit events" error={error} onRetry={() => setReload((n) => n + 1)} />
           )}
           {canCheck && (
+            // Keyed by namespace: a check's value and answer belong to the namespace it ran in.
             <CheckDocument
+              key={identity.namespace}
               open={checking}
               onOpenChange={setChecking}
               org={identity.org}
@@ -1023,7 +1026,8 @@ function AuditGroup({ item, kinds }: { item: Extract<AuditItem, { kind: "group" 
             cursor = r.next_cursor ?? undefined;
             if (!cursor) break;
           }
-          if (live()) setRead({ rows: found.length ? found : item.rows, partial: !!cursor });
+          // A read that stopped early holds only the pass's newest rows; the loaded ones stay.
+          if (live()) setRead({ rows: mergeRows(found, item.rows), partial: !!cursor });
         } catch {
           if (live()) setRead({ rows: item.rows, partial: true });
         }

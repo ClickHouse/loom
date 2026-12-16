@@ -20,6 +20,7 @@ from server.insights.store import audit as audit_repo
 from server.knowledge.app import sources
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.source_links import document_addresses, is_slack_message_link
+from server.knowledge.domain.sources import normalize_name
 from server.memory.app.copy_rule_audit import readable_sources
 from server.operations.base import Role
 from server.operations.read_projection import project_rows
@@ -137,9 +138,12 @@ async def _document_match(input: AuditListInput) -> tuple[list[str], list[str]] 
     """The (address hashes, addresses) a document check matches rows on; None when the
     call sends none. `document` takes every address the value may name a stored document
     by; `document_source` with `document_day` the hashes of that source's documents the
-    day's `.removed` and `.deferred` rows name, ([], []) when there are none."""
+    day's `.removed` and `.deferred` rows name, ([], []) when there are none. A blank
+    value is refused: read as no filter, it would answer every row as the check."""
     by_day = input.document_source is not None or input.document_day is not None
-    if input.document:
+    if input.document is not None:
+        if not input.document.strip():
+            raise ValidationError("document: give the document's address or a link to it")
         if by_day:
             raise ValidationError("document: send it alone, or document_source with document_day")
         ns = await _require_admin(
@@ -156,6 +160,10 @@ async def _document_match(input: AuditListInput) -> tuple[list[str], list[str]] 
         return None
     if input.document_source is None or input.document_day is None:
         raise ValidationError("document_source and document_day: send both")
+    # Stored lower-case, as every source op reads the name it is given.
+    source = normalize_name(input.document_source)
+    if not source:
+        raise ValidationError("document_source: give the source's name")
     ns = await _require_admin(
         input.org,
         input.namespace,
@@ -163,15 +171,14 @@ async def _document_match(input: AuditListInput) -> tuple[list[str], list[str]] 
         "Checking a source's deletions needs a namespace admin.",
     )
     hashes = await audit_repo.removed_on_day(
-        input.org, ns, input.document_source, input.document_day, limit=MAX_DAY_DOCUMENTS
+        input.org, ns, source, input.document_day, limit=MAX_DAY_DOCUMENTS
     )
     return hashes, []
 
 
 async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     document = await _document_match(input)
-    if document == ([], []):
-        return AuditListOutput(rows=[], next_cursor=None)  # no document the day names
+    matched = document[0] if document is not None else None
     ch = get_client()
     scope_where = ""
     params: dict[str, Any] = {}
@@ -203,6 +210,9 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
             return AuditListOutput(rows=[], next_cursor=None)
         scope_where = scope.where
         params.update(scope.params)
+    if document == ([], []):
+        # No document the day names; after the scope gate, which notes the read.
+        return AuditListOutput(rows=[], next_cursor=None, document_sha256s=[])
     read_page = partial(
         audit_repo.list_page,
         input.org,
@@ -238,4 +248,4 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     ]
     next_cursor = _encode_cursor(page[-1].ts, page[-1].request_id) if rows and has_more else None
     project_rows(rows, AuditListRow, input.fields, always=frozenset({"ts"}))
-    return AuditListOutput(rows=rows, next_cursor=next_cursor)
+    return AuditListOutput(rows=rows, next_cursor=next_cursor, document_sha256s=matched)

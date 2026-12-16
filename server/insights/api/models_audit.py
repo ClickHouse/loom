@@ -13,10 +13,11 @@ see org-wide; everyone else only their accessible namespaces).
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Annotated
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
+from server.knowledge.api.models_legal_holds import omit_none
 from server.operations.read_projection import ProjectedRow
 
 _MAX_LIMIT = 500
@@ -49,12 +50,14 @@ class AuditListInput(BaseModel):
     fields: list[str] | None = None
     document: str | None = Field(
         None,
+        min_length=1,
         max_length=2048,
         description="Only the rows about one document: its address, or a Drive or Slack link"
         " to it; needs `namespace` and a namespace admin; default all rows.",
     )
     document_source: str | None = Field(
         None,
+        min_length=1,
         max_length=32,
         description="With document_day: only the rows about this source's documents whose"
         " item time (a meeting's start) falls on that UTC day, at most 100 documents; needs"
@@ -88,3 +91,12 @@ class AuditListOutput(BaseModel):
     rows: list[AuditListRow]
     # Pass back as `cursor` for the next, older page; None when this page is the last.
     next_cursor: str | None = None
+    # With `document`, or `document_source` with `document_day`: the sha256 of each
+    # address the rows were matched on, so a client tells which list of an exclusion row
+    # (`address_sha256s` or `released_sha256s`) names the document; absent otherwise.
+    document_sha256s: list[str] | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unchecked(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # A read that checks no document answers as it did before the check existed.
+        return omit_none(handler(self), ("document_sha256s",))

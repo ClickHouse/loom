@@ -1283,4 +1283,18 @@ describe("Audit previews and passes", () => {
     expect(await screen.findByRole("dialog", { name: "Check a document" })).toBeTruthy();
     expect(screen.getByLabelText("Address or link")).toBeTruthy();
   });
+
+  it("starts Check a document afresh in another namespace", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ana@acme.com", org: "dev", roles: ["ORG_ADMIN"], namespaces: ["ns1"] },
+    });
+    render(<Audit />);
+    await userEvent.click(await screen.findByRole("button", { name: "Check a document" }));
+    await userEvent.type(await screen.findByLabelText("Address or link"), "docs://contract.pdf");
+    expect(screen.getByLabelText("Address or link")).toHaveValue("docs://contract.pdf");
+    act(() => {
+      useStore.setState({ identity: { org: "dev", namespace: "ns2", agent: "loom-ui" } });
+    });
+    await waitFor(() => expect(screen.getByLabelText("Address or link")).toHaveValue(""));
+  });
 });

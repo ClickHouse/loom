@@ -72,6 +72,23 @@ describe("CheckDocument by address", () => {
     );
   });
 
+  it("words one exclusion call by the list the matched hash is in", async () => {
+    const call = {
+      ...row("2026-12-03T14:12:00Z", "knowledge.source.exclude", {
+        name: "board-calls",
+        add: 1,
+        remove: 1,
+        address_sha256s: ["hX"],
+        released_sha256s: ["hY"],
+      }),
+      actor: "human:ana@acme.com",
+    };
+    vi.mocked(listDocumentAudit).mockResolvedValueOnce({ rows: [call], document_sha256s: ["hY"] });
+    open();
+    await checkAddress("https://drive.google.com/file/d/2QrS/view");
+    expect(await screen.findByText(/^Let back in on .* by ana@acme\.com\.$/)).toBeInTheDocument();
+  });
+
   it("says when nothing was recorded", async () => {
     open();
     await checkAddress("https://drive.google.com/file/d/1AbC/view");

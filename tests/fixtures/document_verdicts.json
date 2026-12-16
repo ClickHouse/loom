@@ -1,5 +1,5 @@
 {
-  "_about": "Audit rows of one document, in the subject shapes their writers emit, and the verdict, timeline and day groups the dashboard (auditGroups.ts) and `loom audit document` (cli_audit.py) build from them. `{when}` stands for the verdict row's time as each surface prints it.",
+  "_about": "Audit rows of one document, in the subject shapes their writers emit, and the verdict, timeline and day groups the dashboard (auditGroups.ts) and `loom audit document` (cli_audit.py) build from them. `{when}` stands for the verdict row's time as each surface prints it; a case's `matched` holds the hashes `audit.list` answers in `document_sha256s`.",
   "kinds": {
     "board-calls": "recording",
     "weekly-planning": "recording",
@@ -806,6 +806,82 @@
           "item_type": "",
           "item_time": ""
         },
+        {
+          "label": "Excluded from its source",
+          "cause": "",
+          "item_type": "",
+          "item_time": ""
+        }
+      ]
+    },
+    {
+      "name": "one exclusion call, checked for the document it let back in",
+      "matched": [
+        "adab8e1f1ada86e57e6993483790ac6bd64f74515bd6818f5ed0d019dc998be7"
+      ],
+      "rows": [
+        {
+          "ts": "2026-12-03T14:12:00Z",
+          "event_type": "knowledge.source.exclude",
+          "actor": "human:ana@acme.com",
+          "namespace": "legal",
+          "subject": {
+            "org": "acme",
+            "namespace": "legal",
+            "name": "board-calls",
+            "add": 1,
+            "remove": 1,
+            "excluded": 3,
+            "retired": 1,
+            "address_sha256s": [
+              "1c672acd8131a6f107f79a01dc430940a51699fdf189710f74ec5b870fb7a1de"
+            ],
+            "released_sha256s": [
+              "adab8e1f1ada86e57e6993483790ac6bd64f74515bd6818f5ed0d019dc998be7"
+            ]
+          }
+        }
+      ],
+      "sentence": "Let back in on {when} by ana@acme.com.",
+      "timeline": [
+        {
+          "label": "Let back in",
+          "cause": "",
+          "item_type": "",
+          "item_time": ""
+        }
+      ]
+    },
+    {
+      "name": "one exclusion call, checked for the document it excluded",
+      "matched": [
+        "1c672acd8131a6f107f79a01dc430940a51699fdf189710f74ec5b870fb7a1de"
+      ],
+      "rows": [
+        {
+          "ts": "2026-12-03T14:12:00Z",
+          "event_type": "knowledge.source.exclude",
+          "actor": "human:ana@acme.com",
+          "namespace": "legal",
+          "subject": {
+            "org": "acme",
+            "namespace": "legal",
+            "name": "board-calls",
+            "add": 1,
+            "remove": 1,
+            "excluded": 3,
+            "retired": 1,
+            "address_sha256s": [
+              "1c672acd8131a6f107f79a01dc430940a51699fdf189710f74ec5b870fb7a1de"
+            ],
+            "released_sha256s": [
+              "adab8e1f1ada86e57e6993483790ac6bd64f74515bd6818f5ed0d019dc998be7"
+            ]
+          }
+        }
+      ],
+      "sentence": "Excluded from board-calls on {when} by ana@acme.com; restorable for 89 days.",
+      "timeline": [
         {
           "label": "Excluded from its source",
           "cause": "",

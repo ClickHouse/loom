@@ -12,7 +12,7 @@ instead, and each transcript of that day deleted for good gets its own sentence,
 by its meeting time. Needs a namespace admin.
 
 Exit 0 when a row was found; 1 when none was ("No deletion recorded for this document.");
-2 when the server refused the call or does not check documents yet.
+2 on a usage error, or when the server refused the call or does not check documents yet.
 """
 
 from __future__ import annotations
@@ -28,10 +28,11 @@ from urllib.parse import urlsplit
 
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_docs import EXIT_FAILED, EXIT_NEGATIVE, EXIT_OK
-from loom.cli_holds import _person, cause_by, cause_words
+from loom.cli_holds import cause_by, cause_words
 from loom.cli_person import refused
 from loom.cli_sources import TYPE_NOUNS, _when
-from loom.errors import LoomError
+from loom.cli_text import actor_text
+from loom.errors import LoomError, NotAppliedError
 
 REMOVED: Final = "knowledge.document.removed"
 DEFERRED: Final = "knowledge.document.deferred"
@@ -43,8 +44,6 @@ RESTORE: Final = "knowledge.restore"
 MOVE: Final = "knowledge.move"
 # The actor of a source sync's own retirements (server.knowledge.domain.sources).
 SYNC_ACTOR: Final = "worker:knowledge-source-sync"
-# The inputs a server a release behind names in `ignored_args`.
-DOCUMENT_FIELDS: Final = ("document", "document_source", "document_day")
 PAGE: Final = 100
 MAX_ROWS: Final = 500  # not a setting: five pages hold every row one document collects
 MAX_DAY_DOCUMENTS: Final = 100  # the server's cap on one day's transcripts
@@ -71,6 +70,9 @@ LABELS: Final[Mapping[str, str]] = {
 
 Row = Mapping[str, Any]
 When = Callable[[object], str]
+# The document's own address hashes: those `audit.list` answers it matched rows on, or a
+# day's transcript's. They tell which list of an exclusion row names it.
+Known = frozenset[str]
 
 
 def add_parser(sub: Any) -> None:
@@ -196,9 +198,10 @@ def _rewrite_counts(row: Row) -> tuple[int, int]:
     return count(s.get("turns")), count(s.get("participants"))
 
 
-def _let_back_in(row: Row, known: set[str]) -> bool:
+def _let_back_in(row: Row, known: Known) -> bool:
     """Whether an exclusion row lets the document back in rather than excludes it: by the
-    document's hash when `known` holds it, else by which of the row's lists names any."""
+    document's hash when `known` holds it (one call may exclude one document and let
+    another back in), else by which of the row's lists names any."""
     s = subject_of(row)
     added, released = _hashes(s.get("address_sha256s")), _hashes(s.get("released_sha256s"))
     if known & released:
@@ -215,7 +218,9 @@ def _changed_nothing(row: Row) -> bool:
     )
 
 
-def _sentence(row: Row, rows: Sequence[Row], kinds: Mapping[str, str], when: When) -> str:
+def _sentence(
+    row: Row, rows: Sequence[Row], kinds: Mapping[str, str], known: Known, when: When
+) -> str:
     event, s, at = row.get("event_type"), subject_of(row), when(row.get("ts"))
     passed = f", pass {_line(s['pass_id'])}" if _text(s.get("pass_id")) else ""
     kind = _kind_of(row, rows, kinds)
@@ -232,14 +237,14 @@ def _sentence(row: Row, rows: Sequence[Row], kinds: Mapping[str, str], when: Whe
         return f"A person's words were removed from it by a speaker erasure on {at}."
     if event == HOLD_WAIT_FINISHED:
         return f"An erasure that waited for a legal hold finished on {at}."
-    who = _person(row.get("actor"))
+    who = _line(actor_text(_text(row.get("actor"))))
     if event == MOVE:
         to = _text(s.get("to_namespace")) or _text(row.get("namespace"))
         return f"Moved to {_line(to)} on {at} by {who}."
     if event == RESTORE:
         return f"Restored on {at} by {who}."
     if event == EXCLUDE:
-        if _let_back_in(row, _known(rows)):
+        if _let_back_in(row, known):
             return f"Let back in on {at} by {who}."
         return f"Excluded from {_line(s.get('name'))} on {at} by {who}{RESTORABLE}"
     return _delete_sentence(row, s, at, passed, who)
@@ -264,31 +269,28 @@ def _delete_sentence(row: Row, s: Mapping[str, Any], at: str, passed: str, who: 
     return f"Deleted on {at} by {who}{RESTORABLE}"
 
 
-def _known(rows: Sequence[Row]) -> set[str]:
-    """The document's hashes the rows name one by one."""
-    return {h for r in rows if (h := _text(subject_of(r).get("address_sha256")))}
-
-
 def _verdict(
-    rows: Sequence[Row], kinds: Mapping[str, str], *, when: When = _when
+    rows: Sequence[Row], kinds: Mapping[str, str], *, known: Known = frozenset(), when: When = _when
 ) -> tuple[Row, str] | None:
     """The newest row that changed the document, and its sentence; None when no row did.
     `rows` are newest first, as `audit.list` answers."""
     shown = [r for r in rows if not is_preview(r)]
     row = next((r for r in shown if not _changed_nothing(r)), None)
-    return None if row is None else (row, _sentence(row, shown, kinds, when))
+    return None if row is None else (row, _sentence(row, shown, kinds, known, when))
 
 
-def _label(row: Row, rows: Sequence[Row]) -> str:
+def _label(row: Row, known: Known) -> str:
     event = _text(row.get("event_type"))
     if event == EXCLUDE:
-        return "Let back in" if _let_back_in(row, _known(rows)) else "Excluded from its source"
+        return "Let back in" if _let_back_in(row, known) else "Excluded from its source"
     if event == RESTORE and subject_of(row).get("restored") is False:
         return "Restore refused"
     return LABELS.get(event, event)
 
 
-def timeline(rows: Sequence[Row], kinds: Mapping[str, str]) -> list[dict[str, str]]:
+def timeline(
+    rows: Sequence[Row], kinds: Mapping[str, str], *, known: Known = frozenset()
+) -> list[dict[str, str]]:
     """One entry per row that is not a preview, newest first: its time, label, actor, the
     cause's words, and the document's item type and time; never a title."""
     shown = [r for r in rows if not is_preview(r)]
@@ -298,7 +300,7 @@ def timeline(rows: Sequence[Row], kinds: Mapping[str, str]) -> list[dict[str, st
         out.append(
             {
                 "ts": _text(row.get("ts")),
-                "label": _label(row, shown),
+                "label": _label(row, known),
                 "actor": _text(row.get("actor")),
                 "cause": cause_words(cause, _kind_of(row, shown, kinds)) if cause else "",
                 "item_type": _text(facts.get("item_type")),
@@ -312,7 +314,7 @@ def _timeline_line(entry: Mapping[str, str]) -> str:
     parts = [
         _when(entry["ts"]),
         entry["label"],
-        _person(entry["actor"]) if entry["actor"] else "",
+        actor_text(entry["actor"]),
         entry["cause"],
         TYPE_NOUNS.get(entry["item_type"], (entry["item_type"],))[0],
         _when(entry["item_time"]) if entry["item_time"] else "",
@@ -350,42 +352,58 @@ def _usage(message: str) -> int:
     return EXIT_FAILED
 
 
-def run(args: argparse.Namespace, base_url: str | None) -> int:
-    """Run `loom audit document`; its exit code."""
+def _request(args: argparse.Namespace) -> dict[str, Any] | str:
+    """The check's `audit.list` fields, or the usage error that stops it before a request."""
     by_day = args.source is not None or args.day is not None
     if args.value is not None and by_day:
-        return _usage("give the address, or --source with --day, not both")
+        return "give the address, or --source with --day, not both"
     if by_day and (args.source is None or args.day is None):
-        return _usage("--source and --day go together")
+        return "--source and --day go together"
     if args.value is None and not by_day:
-        return _usage("give the document's address or a link to it, or --source with --day")
+        return "give the document's address or a link to it, or --source with --day"
+    # A blank value would ask for no document at all.
+    if args.value is not None and not args.value.strip():
+        return "the document's address or link is empty"
+    if by_day and not args.source.strip():
+        return "the source's name is empty"
     if args.value is not None:
-        body: dict[str, Any] = {"document": args.value}
-    else:
-        body = {"document_source": args.source, "document_day": args.day.isoformat()}
+        return {"document": args.value}
+    return {"document_source": args.source, "document_day": args.day.isoformat()}
+
+
+def run(args: argparse.Namespace, base_url: str | None) -> int:
+    """Run `loom audit document`; its exit code."""
+    body = _request(args)
+    if isinstance(body, str):
+        return _usage(body)
     try:
-        kinds, rows, ignored = asyncio.run(_read(args, base_url, body))
-    except LoomError as e:
-        return refused("audit document", e)
-    if ignored:
+        kinds, rows, known = asyncio.run(_read(args, base_url, body))
+    except NotAppliedError:
+        # A server a release behind answers every row unfiltered: no verdict from them.
         print(NOT_YET, file=sys.stderr)
         return EXIT_FAILED
+    except LoomError as e:
+        return refused("audit document", e)
+    found = EXIT_OK if _verdict(rows, kinds) is not None else EXIT_NEGATIVE
     if args.json:
         print(json.dumps(rows, indent=2, default=str))
-        found = any(not is_preview(r) for r in rows)
-        return EXIT_OK if found else EXIT_NEGATIVE
+        return found
     if len(rows) >= MAX_ROWS:
         print(f"Only the newest {MAX_ROWS} matching rows are listed.", file=sys.stderr)
-    lines = _by_day(args, rows, kinds) if args.value is None else _of_document(args, rows, kinds)
+    if args.value is None:
+        lines = _by_day(args, rows, kinds)
+    else:
+        lines = _of_document(args, rows, kinds, known)
     print("\n".join(lines))
-    return EXIT_OK if _verdict(rows, kinds) is not None else EXIT_NEGATIVE
+    return found
 
 
 async def _read(
     args: argparse.Namespace, base_url: str | None, body: dict[str, Any]
-) -> tuple[dict[str, str], list[dict[str, Any]], bool]:
-    """(the name -> kind map, the matching rows newest first, whether the server ignored
-    the document fields): one source list, then up to five pages of the audit log."""
+) -> tuple[dict[str, str], list[dict[str, Any]], Known]:
+    """(the name -> kind map, the matching rows newest first, the hashes the server matched
+    them on): one source list, then up to five pages of the audit log. The SDK raises
+    `NotAppliedError` on a page that ignored the document fields."""
     async with _session(args, base_url) as agent:
         kinds = await _kinds(agent)
         rows: list[dict[str, Any]] = []
@@ -394,12 +412,13 @@ async def _read(
             page = await agent.call(
                 "audit.list", {**body, "limit": PAGE, **({"cursor": cursor} if cursor else {})}
             )
-            if set(page.get("ignored_args") or ()) & set(DOCUMENT_FIELDS):
-                return kinds, [], True
             rows += [r for r in page.get("rows") or [] if isinstance(r, dict)]
             cursor = page.get("next_cursor")
             if not cursor or len(rows) >= MAX_ROWS:
-                return kinds, rows[:MAX_ROWS], False
+                known = frozenset(
+                    h for h in page.get("document_sha256s") or () if isinstance(h, str)
+                )
+                return kinds, rows[:MAX_ROWS], known
 
 
 async def _kinds(agent: Any) -> dict[str, str]:
@@ -417,25 +436,26 @@ async def _kinds(agent: Any) -> dict[str, str]:
 
 
 def _of_document(
-    args: argparse.Namespace, rows: Sequence[Row], kinds: Mapping[str, str]
+    args: argparse.Namespace, rows: Sequence[Row], kinds: Mapping[str, str], known: Known
 ) -> list[str]:
-    verdict = _verdict(rows, kinds)
+    verdict = _verdict(rows, kinds, known=known)
     if verdict is None:
         return [ZOOM_MISS if _is_zoom_link(args.value) else NONE]
-    return [verdict[1], *(_timeline_line(e) for e in timeline(rows, kinds))]
+    return [verdict[1], *(_timeline_line(e) for e in timeline(rows, kinds, known=known))]
 
 
 def _by_day(args: argparse.Namespace, rows: Sequence[Row], kinds: Mapping[str, str]) -> list[str]:
-    groups = [(started, members) for _, started, members in _day_groups(rows)]
-    found = [(started, members, _verdict(members, kinds)) for started, members in groups]
+    groups = _day_groups(rows)
     lines: list[str] = []
-    for started, members, verdict in found:
+    for address, started, members in groups:
+        known = frozenset({address})
+        verdict = _verdict(members, kinds, known=known)
         if verdict is None:
             continue
         if lines:
             lines.append("")
         lines += [f"Meeting at {_when(started)}", verdict[1]]
-        lines += [_timeline_line(e) for e in timeline(members, kinds)]
+        lines += [_timeline_line(e) for e in timeline(members, kinds, known=known)]
     if not lines:
         return [
             f"No deletion recorded for a transcript of {_line(args.source)} that started on "

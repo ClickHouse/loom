@@ -901,7 +901,7 @@
  ],
  "loom call": [
   "usage: loom call [-h] [--profile PROFILE] [--server SERVER] [--data DATA] [--org ORG] [--namespace NAMESPACE] [--method {GET,POST}] [--run-id RUN_ID] [--show-request-id] [--list] [target] [fields ...]",
-  "`loom login | logout | whoami | call | token | connect | pointers | curator | skill | copy-rule | proposals | review | history | corrections | reports | worklist | holds | sources | memory | namespace | instructions | repo-group | docs | agent-use | rename-plan | suites | definitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why | pr | catch-up | questions`: use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it with only the SDK installed; the server's `loom` command hands these commands to it.",
+  "`loom login | logout | whoami | call | token | connect | pointers | curator | skill | copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit | sources | memory | namespace | instructions | repo-group | docs | agent-use | rename-plan | suites | definitions | learnings | stewardship | tasks | git-hook | runs | guardrails | why | pr | catch-up | questions`: use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it with only the SDK installed; the server's `loom` command hands these commands to it.",
   "`loom call` reaches the whole API with the stored session (or LOOM_API_KEY):",
   "loom call grants.pending_for_me loom call grants.approve namespace=support subject=bob@example.com decision=approve loom call memory.search query=\"deploy window\" top_k=5 --namespace support loom call /v1/me/service_accounts loom call /v1/me/service_accounts.create --data '{\"name\": \"ci\", \"namespaces\": [\"support\"]}'",
   "`loom call <op> --help` prints the op's reference as the server documents it, and the fields the installed SDK knows when the server cannot be asked. `loom call --list [PREFIX]` lists the server's operations with the role each needs and marks the ones this SDK lacks.",
@@ -2224,7 +2224,7 @@
   "`loom audit document`: whether and why one document was deleted, from the audit log.",
   "loom audit document https://docs.google.com/document/d/1AbC/edit --namespace legal loom audit document 'https://acme.slack.com/archives/C0123ABCD/p1701234567123456' --namespace eng loom audit document --source board-calls --day 2026-11-04 --namespace legal",
   "Takes the document's address, or a Drive or Slack link to it. Prints one sentence (the newest deletion, move, exclusion or restore recorded for it) and then each matching audit row, newest first. Zoom links cannot be matched to a stored transcript: for a recording source's transcripts give --source and --day (the meeting's start, a UTC day) instead, and each transcript of that day deleted for good gets its own sentence, headed by its meeting time. Needs a namespace admin.",
-  "Exit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\"); 2 when the server refused the call or does not check documents yet.",
+  "Exit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\"); 2 on a usage error, or when the server refused the call or does not check documents yet.",
   "positional arguments: {document} document whether and why one document was deleted",
   "options: -h, --help show this help message and exit"
  ],
@@ -2233,7 +2233,7 @@
   "`loom audit document`: whether and why one document was deleted, from the audit log.",
   "loom audit document https://docs.google.com/document/d/1AbC/edit --namespace legal loom audit document 'https://acme.slack.com/archives/C0123ABCD/p1701234567123456' --namespace eng loom audit document --source board-calls --day 2026-11-04 --namespace legal",
   "Takes the document's address, or a Drive or Slack link to it. Prints one sentence (the newest deletion, move, exclusion or restore recorded for it) and then each matching audit row, newest first. Zoom links cannot be matched to a stored transcript: for a recording source's transcripts give --source and --day (the meeting's start, a UTC day) instead, and each transcript of that day deleted for good gets its own sentence, headed by its meeting time. Needs a namespace admin.",
-  "Exit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\"); 2 when the server refused the call or does not check documents yet.",
+  "Exit 0 when a row was found; 1 when none was (\"No deletion recorded for this document.\"); 2 on a usage error, or when the server refused the call or does not check documents yet.",
   "positional arguments: ADDRESS_OR_LINK the document's address, or a Drive or Slack link to it",
   "options: -h, --help show this help message and exit --namespace NAMESPACE the namespace the document lives in --source NAME with --day: the recording source of the transcripts --day YYYY-MM-DD with --source: the UTC day the meetings started on --json print the matching audit rows --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default')"
  ],
