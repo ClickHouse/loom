@@ -107,6 +107,7 @@ def add_parser(sub: Any) -> None:
     p.add_argument("--until", default="", help="a date, a date and time or a commit (default: now)")
     p.add_argument(
         "--repo",
+        type=_checkout.without_user_info,
         help="the repository: owner/name, host/owner/name, a remote URL or a code namespace "
         "(default: the checkout's origin)",
     )

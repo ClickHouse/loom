@@ -37,6 +37,7 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import assigned_sources as assigned
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
     ASSIGNMENT,
@@ -907,7 +908,8 @@ def test_removing_an_assigned_source_queues_its_retirement(registry: _Registry) 
     assert gone.active is False and gone.pending_delete is True
     # The call retired the copies itself: one page, one audit row, none left.
     assert out.documents_pending == 0 and registry.documents == {}
-    assert registry.pages == [sorted(assigned_uri(source_id, d) for d in ("page-1", "page-2"))]
+    [page] = registry.pages
+    assert page == sorted(assigned_uri(source_id, d) for d in ("page-1", "page-2"))
     # The row names who asked: the caller here, the sync worker in a pass.
     [row] = registry.audited
     assert row["event"] == "knowledge.delete" and row["actor"].endswith(f":{HOST}")
@@ -916,6 +918,7 @@ def test_removing_an_assigned_source_queues_its_retirement(registry: _Registry) 
         "source_name": "notes",
         "documents": 2,
         "reason": "removed",
+        "address_sha256s": [address_sha256(uri) for uri in page],
     }
 
 

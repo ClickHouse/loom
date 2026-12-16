@@ -8239,9 +8239,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "session.brief_delete": 250,
     "session.brief_get": 200,
     "session.brief_list": 200,
-    # The deterministic builder and an agent-written overlay are one read and
-    # one insert; the `model` shape is up to `session_brief_max_windows`
-    # sequential model calls (about 47 s for four haiku windows).
+    # The deterministic builder and an agent-written overlay are a read of the brief, then,
+    # under the brief's claim (its take and release), a second read of the head, a clock
+    # read and one insert; the `model` shape is up to `session_brief_max_windows`
+    # sequential model calls (about 47 s for four haiku windows). Under the ClickHouse
+    # authority the claimed tail adds five statements, about 85 ms at their measured p99:
+    # the claim's holder read and take (19 ms each) and release (27 ms), the head read
+    # (15 ms) and the clock read (4 ms). Under the Postgres authority the claim is a row
+    # lease, and the save's measured p50 rose by about 25 ms.
     "session.brief_save": 800,
     # No statement: the content rules read at most 400,000 bytes of text (a package over a
     # size limit is refused without them), off the event loop.
@@ -8499,6 +8504,14 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "publish": the draft text embedded and written through knowledge.upsert's path, with
     # its anchors and marks; skill.decide's figure. Not measured.
     "knowledge.draft_decide": {"publish": 600},
+    # "org_wide": an org admin's rollup under the Postgres authority: one aggregate over
+    # the org's candidates of the kinds it counts, an index-only scan (of
+    # `learning_candidates_org_kind` for one kind, `learning_candidates_by_kind` for
+    # every kind), then the filter of the names it grouped. 20 warm calls on an org of
+    # 1,000,000 candidates in 10,000 namespaces measured p50 6 ms, max 7 ms for the
+    # Health panel's kind; for every kind p50 327 ms, max 354 ms, and p50 356 ms, max
+    # 365 ms after 10,000 counter updates and decisions with autovacuum off.
+    "learnings.quality": {"org_wide": 400},
     # "rewrite": a curator draft's rewrite, which holds one `memory.set` of the reviewer's
     # text: that op's 250 ms on the review's 150 ms. Not measured.
     "learnings.review": {"rewrite": 400},

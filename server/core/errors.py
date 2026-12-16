@@ -1123,7 +1123,9 @@ class OverloadedError(LoomServerError):
     `decision.review` while a live replica lacks the review records table (`retry_after_s`
     30), while another review of the decision is being saved (`retry_after_s` 1), or while
     a namespace erasure runs or the erasure ledger cannot be read when an attestation no
-    record explains must be recorded first (`retry_after_s` 2; nothing was written).
+    record explains must be recorded first (`retry_after_s` 2; nothing was written);
+    `session.brief_save` while another save of the same session brief held its claim past
+    the 10 s wait (`retry_after_s` 2; nothing was written).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1204,10 +1206,11 @@ class BackendUnavailableError(LoomServerError):
     code for their directory. `retry_after_s` is the wait: 1 s, unless the router named
     one, the mirror read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most
     60 s either way), a credit retraction's mutation check or a session-protection proof
-    that was not read asks for 5 s, or a memory deletion met a write fence left to
-    expire, when it is the seconds until that fence expires (1 to 60). A knowledge report
-    or a correction answers it when the directory that names the token's person could not
-    be read, or when its write fence stayed contended: resend the same call. A list at
+    that was not read asks for 5 s, a brief save whose insert was not confirmed asks for
+    30 s, or a memory deletion met a write fence left to expire, when it is the seconds
+    until that fence expires (1 to 60). A knowledge report or a correction answers it
+    when the directory that names the token's person could not be read, or when its
+    write fence stayed contended: resend the same call. A list at
     another time answers it when each of its three readings of a page met an erasure the
     reading before it lacked: resend once the erasures have landed. `cost.summary` answers
     it when the cost rollup refreshed between its two reads three times running: resend
@@ -1233,6 +1236,14 @@ class BackendUnavailableError(LoomServerError):
     the same call, which writes the same decision. `entity.history` answers it with
     `reason: "identity_unavailable"` to a continuation by `entity` whose identity could
     not be read: resend the same cursor.
+
+    `session.brief_save` answers it with `outcome_unknown: true` once its insert was
+    sent and the claim it holds ran out or the insert was not confirmed: the revision may
+    be stored. Sent again after `retry_after_s` (30 s, by when an unconfirmed insert can
+    no longer land), the save answers `already-saved` when the brief's newest revision
+    holds its session and `event_cursor`; otherwise it is merged again, and items the
+    model words differently are kept twice. Before the insert it answers without the
+    field, and nothing was written.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.

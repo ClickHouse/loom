@@ -1066,6 +1066,11 @@ class DocumentListRow(DocumentOwnerRow):
     # Internal, never served: what the row's parse record must match to be current.
     version: int
     content_sha256: str
+    # Internal, never served: the revision whose turn map names a transcript's topic.
+    revision: NotRequired[int]
+    # Internal, never served: a source's copy's `ingested_format` where it is stored; its
+    # `ingested_format` is '', as text no extraction checks.
+    stored_format: NotRequired[str]
 
 
 # What `DocumentOwnerRow` reads of loom.documents.
@@ -1084,7 +1089,7 @@ _LIST_COLUMNS = f"""{_OWNER_COLUMNS},
                content_preview, hidden_json,
                hidden_checked, hidden_visible, hidden_visible_by, hidden_reviewed,
                JSONExtractString(metadata, 'ingested_format') AS ingested_format,
-               version, content_sha256, protected_at"""
+               version, content_sha256, protected_at, revision"""
 
 # A hidden-text filter of a list: `holds` keeps the documents holding a detected hidden
 # passage, `not_checked` those of a checked format whose latest extraction did not check.

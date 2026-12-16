@@ -1,11 +1,16 @@
 // Codex's adapter: its shell tool, whose input may be an argv array and may
 // name the directory the command runs in, as the policy's call; Claude Code's
-// output shapes for the verdict; and the entry, started with `codex` after the
-// event as the Codex plugin's hooks.json starts it.
+// output shapes for the verdict; the entry, started with `codex` after the
+// event as the Codex plugin's hooks.json starts it; and the start hook of a
+// Codex fork.
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { ALLOW_BY_CLIENT } from "../lib/allow-output.mjs";
 import {
   ALLOW_OUTPUT,
@@ -20,8 +25,10 @@ import {
 import { MAX_REFUSAL_CHARS, readAnswer, refusalText } from "../lib/code-shunt.mjs";
 import { reply as claudeReply } from "../lib/adapters/claude-code.mjs";
 import { CLIENT_IDS } from "../lib/code-contract.mjs";
+import { durablePath, writeDurable } from "../lib/durable-state.mjs";
+import { newRecord, sessionView } from "../lib/session-lineage.mjs";
 import { DENYING_POLICY, payload, pluginCopy, runEntry } from "./code-hook-entry.mjs";
-import { withEnv } from "./host-env.mjs";
+import { hostEnv, withEnv } from "./host-env.mjs";
 
 const CWD = path.resolve("/work/repo");
 
@@ -186,4 +193,44 @@ test("a Codex adapter that fails to load gives Codex's allow output and exit 0",
   } finally {
     copy.cleanup();
   }
+});
+
+test("a Codex fork start carries the parent's workstream", async (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-codex-fork-")));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const env = { HOME: dir };
+  const work = { name: "ledger-move", org: "o", namespace: "coding", at_ms: 1 };
+  writeDurable(durablePath("sessions", "parent-cx", { env }), {
+    ...newRecord({ session_id: "parent-cx" }, 1, "codex"),
+    work,
+  });
+  // A Codex fork writes its own session_meta row, then the one it copied.
+  const transcript = path.join(dir, "child.jsonl");
+  const meta = (id) => JSON.stringify({ type: "session_meta", payload: { id } });
+  fs.writeFileSync(transcript, `${meta("child-cx")}\n${meta("parent-cx")}\n`);
+  const start = fileURLToPath(new URL("../../codex-plugin/hooks/loom-session-start.mjs", import.meta.url));
+  await new Promise((resolve) => {
+    const child = spawn(process.execPath, [start, "SessionStart", "codex"], {
+      cwd: dir,
+      env: hostEnv({
+        PATH: process.env.PATH,
+        HOME: dir,
+        TMPDIR: dir,
+        LOOM_BASE_URL: "http://127.0.0.1:9",
+        LOOM_AUTO_SIGNUP: "off",
+      }),
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    child.on("close", resolve);
+    child.stdin.end(
+      JSON.stringify({
+        hook_event_name: "SessionStart",
+        session_id: "child-cx",
+        source: "fork",
+        transcript_path: transcript,
+        cwd: dir,
+      }),
+    );
+  });
+  assert.deepEqual(sessionView("child-cx", { env }).work, work);
 });

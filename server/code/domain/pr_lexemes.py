@@ -34,7 +34,7 @@ from collections.abc import Iterable
 from typing import Final
 
 from server.code.domain.extract.tokenize import code_tokens
-from server.memory.domain.decision_statement import collapse_ws
+from server.core.html_comments import drop_comments
 from server.memory.domain.pr_block import strip_block
 
 # The stored `body_excerpt`: the start of the description, where the changelog
@@ -101,24 +101,13 @@ def linked_issues(body: str) -> list[int]:
     return out
 
 
-def _drop_html_comments(text: str) -> str:
-    """Each `<!-- … -->` replaced by a space. A `<!--` with no `-->` after it ends the
-    search, since none after it has one either: a pattern scans to the end from each."""
-    out: list[str] = []
-    i = 0
-    while (start := text.find("<!--", i)) >= 0 and (end := text.find("-->", start + 4)) >= 0:
-        out += [text[i:start], " "]
-        i = end + 3
-    return "".join(out) + text[i:]
-
-
 def strip_pr_template(body: str) -> str:
     """The description minus the PR-template boilerplate: the Loom decisions
     block, HTML comments and the CI links block, markdown headings, checkbox
     items, the changelog category menu, CI report lines and bare URLs. Prose,
     code spans and identifiers survive — those are the signal."""
     text = _CI_BLOCK_RE.sub(" ", strip_block(body or ""))
-    text = _drop_html_comments(text)
+    text = drop_comments(text)
     kept: list[str] = []
     for line in text.splitlines():
         s = line.strip()
@@ -135,17 +124,6 @@ def strip_pr_template(body: str) -> str:
                 continue
         kept.append(_URL_RE.sub(" ", line))
     return "\n".join(kept)
-
-
-def strip_for_read_back(title: str, body: str) -> str:
-    """What read-back reads of a merged PR: its title, then its description
-    without the Loom block, HTML comments, the CI links block and checkbox
-    lines. LF."""
-    text = _CI_BLOCK_RE.sub(" ", strip_block(body or "").replace("\r\n", "\n"))
-    lines = [ln for ln in _drop_html_comments(text).split("\n") if not _CHECKBOX_RE.match(ln)]
-    kept = "\n".join(lines).strip()
-    head = collapse_ws(title)
-    return f"{head}\n\n{kept}" if head and kept else head or kept
 
 
 def pr_lexemes(title: str, body: str, issue_titles: Iterable[str] = ()) -> str:

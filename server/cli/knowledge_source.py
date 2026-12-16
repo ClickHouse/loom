@@ -1,11 +1,12 @@
-"""`loom knowledge source list|inspect|check|add|update|sync-now|assign|exclude|push|remove`
+"""`loom knowledge source list|inspect|check|add|update|rotate|sync-now|assign|exclude|push|remove`
 and its `worker-*` commands: a namespace's document sources over a running server's
 `knowledge.source.*` ops, as the token's principal. `inspect` prints one stored source
 and `check` probes one; both are in `server.cli.knowledge_source_inspect`. `push` reads,
 starts, confirms and ends the change notifications a source's provider sends; its
 commands are in `server.cli.knowledge_source_push`. Items are
-given as pasted links (`--link`) or as JSON objects (`--item-json`);
-a credential is read from a file, never from the command line. A `slack` add or an
+given as pasted links (`--link`) or as JSON objects (`--item-json`), a recording source's
+meetings as `--meeting-id`; a credential is read from a file, never from the command
+line, by `add` and by `rotate`, which replaces it. A `slack` add or an
 update that adds channels or reads one again (`--read-again`) needs `--members-notified`:
 without it the command prints the notice to post in each channel and the command that
 confirms it, and writes nothing; a field an older server did not apply ends the command
@@ -40,7 +41,7 @@ import json
 import shlex
 import sys
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
@@ -78,6 +79,7 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     _register_reads(ssub)
     _register_add(ssub)
     _register_update(ssub)
+    _register_rotate(ssub)
     p_sync = ssub.add_parser(
         "sync-now",
         help="Record a request to sync a source and print when its sync pass starts; nothing "
@@ -222,9 +224,9 @@ def _register_push(ssub: Any) -> None:
 def _register_add(ssub: Any) -> None:
     p_add = ssub.add_parser(
         "add",
-        help="Register a source from links or items, probed with the credential before "
-        "anything is stored; a source added with a credential file is read by every reader "
-        "of the namespace (knowledge.source.add).",
+        help="Register a source from links or items (a recording source: Zoom meeting ids), "
+        "probed with the credential before anything is stored; a source added with a "
+        "credential file is read by every reader of the namespace (knowledge.source.add).",
     )
     _common(p_add)
     p_add.add_argument("--name", required=True, help="The source's name in the namespace")
@@ -233,6 +235,27 @@ def _register_add(ssub: Any) -> None:
     )
     _items(p_add)
     _include(p_add)
+    p_add.add_argument(
+        "--meeting-id",
+        action="append",
+        default=[],
+        help="A numeric Zoom meeting id (9 to 12 digits); repeat for several, up to 20; "
+        "recording only",
+    )
+    links = p_add.add_mutually_exclusive_group()
+    links.add_argument(
+        "--recording-links",
+        action="store_true",
+        default=False,
+        help="Citations carry the Zoom share link with no passcode; agents may paste it "
+        "(default off)",
+    )
+    links.add_argument(
+        "--no-recording-links",
+        dest="recording_links",
+        action="store_false",
+        help="Citations carry no Zoom link (the default)",
+    )
     p_add.add_argument(
         "--credential-file",
         required=True,
@@ -250,6 +273,23 @@ def _register_add(ssub: Any) -> None:
     )
     _attesting(p_add)
     p_add.set_defaults(func=_cmd_add)
+
+
+def _register_rotate(ssub: Any) -> None:
+    p_rotate = ssub.add_parser(
+        "rotate",
+        help="Replace a source's credential, probed before it is stored; a probe that fails "
+        "stores nothing (knowledge.source.rotate).",
+    )
+    _common(p_rotate)
+    p_rotate.add_argument("--name", required=True, help="The source's name in the namespace")
+    p_rotate.add_argument(
+        "--credential-file",
+        required=True,
+        help="The file holding the replacement credential, of the same form as add's; - reads "
+        "it from stdin",
+    )
+    p_rotate.set_defaults(func=_cmd_rotate)
 
 
 def _register_update(ssub: Any) -> None:
@@ -1005,12 +1045,41 @@ def _cmd_list(args: argparse.Namespace) -> int:
     return _call(args, "knowledge.source.list", {}, notes=notes)
 
 
-def _cmd_add(args: argparse.Namespace) -> int:
+_RECORDING_ITEMS = "a recording source takes --meeting-id, not --link or --item-json"
+_MEETING_ID_ALONE = "--meeting-id and --recording-links go with --kind recording"
+_LINKS_NOT_ADDED = (
+    "Added without recording links: the server that answered does not support them yet. "
+    "Turn them on once every replica runs this build."
+)
+
+
+def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
+    """An add's items as its body sends them: a recording source's meetings in `config`,
+    another kind's links and item objects; None, with the reason printed, for items the
+    kind does not take."""
+    if args.kind.strip().lower() == "recording":
+        if args.link or args.item_json:
+            print(_RECORDING_ITEMS, file=sys.stderr)
+            return None
+        if not args.meeting_id:
+            print("give --meeting-id", file=sys.stderr)
+            return None
+        return {"config": {"provider": "zoom", "ids": args.meeting_id}}
+    if args.meeting_id or args.recording_links:
+        print(_MEETING_ID_ALONE, file=sys.stderr)
+        return None
     if not args.link and not args.item_json:
         print("give --link or --item-json", file=sys.stderr)
-        return 2
+        return None
     items = _item_objects(args.item_json)
     if items is None:
+        return None
+    return {**({"items": items} if items else {}), **({"links": args.link} if args.link else {})}
+
+
+def _cmd_add(args: argparse.Namespace) -> int:
+    fields = _add_items(args)
+    if fields is None:
         return 2
     credential = _text_file(args.credential_file, "--credential-file")
     if credential is None:
@@ -1020,15 +1089,15 @@ def _cmd_add(args: argparse.Namespace) -> int:
         "kind": args.kind,
         "credential": credential,
         "dry_run": args.dry_run,
+        **fields,
     }
-    if items:
-        body["items"] = items
-    if args.link:
-        body["links"] = args.link
     if args.include:
         body["include"] = args.include
     if args.no_mining:
         body["mine_decisions"] = False
+    # Off is the default, so it is never sent.
+    if args.recording_links:
+        body["recording_links"] = True
     if getattr(args, "backfill_days", None) is not None:
         body["backfill_days"] = args.backfill_days
     if getattr(args, "members_notified", False):
@@ -1037,6 +1106,14 @@ def _cmd_add(args: argparse.Namespace) -> int:
         return _slack_dry_run(args, body)
     check = _AppliedCheck(body)
     return check.exit_code(_call(args, "knowledge.source.add", body, show=check, whole=True))
+
+
+def _cmd_rotate(args: argparse.Namespace) -> int:
+    credential = _text_file(args.credential_file, "--credential-file")
+    if credential is None:
+        return 2
+    body = {"name": args.name, "credential": credential}
+    return _call(args, "knowledge.source.rotate", body)
 
 
 # What a Slack add or update without `--members-notified` prints before the notice.
@@ -1049,8 +1126,14 @@ _NOT_APPLIED = (
     "The server that answered did not apply {field}: a Loom process runs an older build; "
     "retry once the rollout is done."
 )
-# The fields a Slack add or update sends that an older server may not apply.
-_CHECKED_FIELDS = ("members_notified", "backfill_days", "read_again")
+# The fields an add or update sends that an older server may not apply, each with the line
+# it prints then.
+_CHECKED_FIELDS: Mapping[str, str] = {
+    "members_notified": _NOT_APPLIED.format(field="members_notified"),
+    "backfill_days": _NOT_APPLIED.format(field="backfill_days"),
+    "read_again": _NOT_APPLIED.format(field="read_again"),
+    "recording_links": _LINKS_NOT_ADDED,
+}
 
 
 def _again(
@@ -1132,7 +1215,7 @@ class _AppliedCheck:
         ignored = out.get("ignored_args") or []
         self.missed = [f for f in _CHECKED_FIELDS if f in self.body and f in ignored]
         for field in self.missed:
-            print(_NOT_APPLIED.format(field=field), file=sys.stderr)
+            print(_CHECKED_FIELDS[field], file=sys.stderr)
 
     def exit_code(self, code: int) -> int:
         """1 for an answer that left a sent field unapplied, else `code`."""

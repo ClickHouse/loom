@@ -26,6 +26,7 @@ from loom.cli_person import AGENT_MARKERS
 from loom.pr_lines import PR_LINES
 
 from server.cli.login import SDK_COMMANDS
+from tests.unit.docs_cli import USER_INFO_MARKS
 from tests.unit.git_repo import git
 from tests.unit.test_cli_curator import _wired
 
@@ -837,6 +838,38 @@ def test_a_repo_that_names_no_host_is_not_readable(monkeypatch, tmp_path, outsid
     code, _, err = _pr(capsys, "42", "--repo", "https://sam:tok@github.com/acme")
     assert code == 2 and "tok" not in err
     assert gh.calls == [] and server.sent == []
+
+
+def test_a_repo_url_is_named_without_its_user_info(monkeypatch, tmp_path, outside, capsys) -> None:
+    """Fails when the line that names a `--repo` URL holds the user info of the URL or the
+    white space around it."""
+    server, gh = _wire(monkeypatch, tmp_path, _Server(_answer()))
+    assert _pr(capsys, "42", "--repo", " https://ci:made-up@github.com/acme ") == (
+        2,
+        "",
+        "https://github.com/acme is not a repository you can read in Loom;"
+        " pass --repo <host/owner/name>.\n",
+    )
+    assert gh.calls == [] and server.sent == []
+
+
+def test_a_repo_url_reaches_gh_the_server_and_the_apply_command_without_its_user_info(
+    monkeypatch, tmp_path, outside, capsys
+) -> None:
+    """Fails when a word gh is called with, the request sent to `decision.pr_block` or a
+    line a dry run prints for `--repo <url>`, the apply command among them, holds the user
+    info of the URL, or when one of them names another repository than the URL's host,
+    owner and name."""
+    server, gh = _wire(monkeypatch, tmp_path, _Server(_added()))
+    code, out, err = _pr(capsys, "42", "--repo", "https://ci:made-up@github.com/acme/shop.git")
+    assert code == 0
+    assert [body["repo"] for body in server.sent] == [REPO]
+    (viewed,) = gh.named("pr view")
+    assert viewed[viewed.index("--repo") + 1] == REPO
+    applying = _apply_line(out)
+    assert applying[applying.index("--repo") + 1] == REPO
+    said = (json.dumps(server.sent), json.dumps(gh.calls), out, err)
+    assert not any(mark in text for text in said for mark in USER_INFO_MARKS)
 
 
 @pytest.mark.parametrize(
