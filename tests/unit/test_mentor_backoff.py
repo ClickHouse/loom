@@ -204,3 +204,59 @@ def test_a_failed_adoption_read_mutes_nothing_and_is_noted(
     monkeypatch.setattr(m.mentor_store, "hints_shown", _boom)
     p = _profile()
     assert not p.facts.get("muted_codes") and "muted_hints: RuntimeError" in p.skipped
+
+
+def _four_hints(muted: tuple[str, ...]) -> mentor_rules.MentorProfile:
+    hints = tuple(
+        mentor_rules.Hint(code=c, severity="info", text=f"text of {c}", ops=()) for c in "abcd"
+    )
+    return mentor_rules.MentorProfile(
+        org="o",
+        namespace="ns",
+        agent="a",
+        window_seconds=1,
+        usage={},
+        sessions=9,
+        facts={"muted_codes": list(muted)},
+        hints=hints,
+    )
+
+
+def _pack_mentor(
+    monkeypatch: pytest.MonkeyPatch, profile: mentor_rules.MentorProfile
+) -> tuple[str, dict[str, Any]]:
+    """The body and the meta the pack's mentor producer puts for `profile`."""
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app import context_pack
+
+    put: dict[str, tuple[str, dict[str, Any]]] = {}
+
+    async def _read(*_identity: str, **_k: Any) -> mentor_rules.MentorProfile:
+        return profile
+
+    def _put(name: str, body: str, **meta: Any) -> None:
+        put[name] = (body, meta)
+
+    monkeypatch.setattr(m, "mentor_profile", _read)
+    asked = ContextPackInput(org="o", namespace="ns", agent="a")
+    asyncio.run(context_pack._advisory_mentor(asked, lambda _name: True, _put))
+    return put["mentor"]
+
+
+def test_the_pack_reports_as_shown_the_hints_its_section_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A muted hint leaves the section, and the next hint takes its place: the meta names
+    the hints the section holds, not the profile's first ones."""
+    body, meta = _pack_mentor(monkeypatch, _four_hints(muted=("a",)))
+    assert [c for c in "abcd" if f"{c}: text of {c}" in body] == ["b", "c", "d"]
+    assert meta["extra_meta"]["shown"] == ["b", "c", "d"]
+    assert meta["extra_meta"]["codes"] == ["a", "b", "c", "d"]
+
+
+def test_the_pack_does_not_report_a_hint_the_character_cap_cut() -> None:
+    profile = _four_hints(muted=("a",))
+    whole, _ = m.pack_section(profile)
+    body, shown = m.pack_section(profile, cap=len(whole) - 1)
+    assert shown == ["b", "c"] and "d: text of d" not in body
+    assert m.render_pack_section(profile, cap=len(whole) - 1) == body

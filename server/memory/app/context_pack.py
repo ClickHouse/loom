@@ -255,7 +255,7 @@ async def _advisory_mentor(
     if not wanted("mentor") or request_narrowed():
         return
     profile = await _mentor_svc.mentor_profile(input.org, input.namespace, input.agent or "-")
-    body = _mentor_svc.render_pack_section(profile)
+    body, shown = _mentor_svc.pack_section(profile)
     if body and profile is not None:
         put(
             "mentor",
@@ -263,7 +263,7 @@ async def _advisory_mentor(
             source_count=len(profile.hints),
             extra_meta={
                 "codes": [h.code for h in profile.hints],
-                "shown": [h.code for h in profile.hints[: _mentor_svc.PACK_MAX_HINTS]],
+                "shown": shown,
                 "sessions": profile.sessions,
             },
         )

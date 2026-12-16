@@ -595,20 +595,19 @@ def unmuted_hints(profile: MentorProfile) -> list[Hint]:
     return [h for h in profile.hints if h.code not in muted]
 
 
-def render_pack_section(
+def pack_section(
     profile: MentorProfile | None, *, cap: int = PACK_CHARS, max_hints: int = PACK_MAX_HINTS
-) -> str:
-    """The `mentor` block of context.pack: up to `max_hints` hints, hard
-    capped; "" when nothing fires. The tail names mentor.brief."""
-    hints = unmuted_hints(profile) if profile is not None else []
+) -> tuple[str, list[str]]:
+    """The `mentor` block of context.pack and the codes of the hints it holds: up to
+    `max_hints` hints that are not muted, hard capped; "" and no code when nothing fires.
+    The tail names mentor.brief."""
+    hints = (unmuted_hints(profile) if profile is not None else [])[:max_hints]
     if not hints:
-        return ""
+        return "", []
     # Over MCP the section is rendered whole, so each op is marked once; a hint's
     # core-listing note is dropped, since the namer marks the op.
     namer = hint_namer.get()
-    items = [
-        f"{h.code}: {without_listing_note(h.text) if namer else h.text}" for h in hints[:max_hints]
-    ]
+    items = [f"{h.code}: {without_listing_note(h.text) if namer else h.text}" for h in hints]
     # Each hint already names its op; the tail points at the evidence behind them.
     tail = "mentor.brief has the evidence"
     while True:
@@ -618,7 +617,14 @@ def render_pack_section(
         if len(body) <= cap or len(items) <= 1:
             break
         items.pop()
-    return body[:cap]
+    return body[:cap], [h.code for h in hints[: len(items)]]
+
+
+def render_pack_section(
+    profile: MentorProfile | None, *, cap: int = PACK_CHARS, max_hints: int = PACK_MAX_HINTS
+) -> str:
+    """The body of `pack_section`."""
+    return pack_section(profile, cap=cap, max_hints=max_hints)[0]
 
 
 def top_hint_line(org: str, namespace: str, agent: str) -> str:
@@ -738,6 +744,7 @@ __all__ = [
     "hint_namer",
     "named_for_caller",
     "named_keys",
+    "pack_section",
     "render_pack_section",
     "reset_cache",
     "session_key_for",
