@@ -36,13 +36,13 @@ _NOT_READS = {
         "drop_outbox", "fail_outbox", "sweep_erasure_evidence", "record_failure", "redact",
         "fold_usage", "republish_targets", "hold_for_republish", "hold", "release_held",
         "clear_payloads", "release_unanswered", "hold_back", "release_parked", "sweep_staged",
-        "bfloat16_floats", "point_old_deliveries", "delete_pg_memory_keys",
+        "bfloat16_floats", "point_old_deliveries",
     },
     "pg_documents": {
         "refuse_unstorable_keys", "encode_row", "decode_row", "commit", "complete",
         "complete_own", "drop_unbacked", "claim_due", "failed", "release", "drop_version",
         "sweep_erasure_evidence", "sweep_settled", "hold_for_republish", "hold_heads",
-        "release_held", "delete_pg_knowledge_by_uris",
+        "release_held",
     },
     # Writes, each in its own transaction, and the ClickHouse projection; `take` commits
     # the token it returns; `expire` is one autocommit delete.
