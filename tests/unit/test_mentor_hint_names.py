@@ -241,8 +241,12 @@ def test_a_registry_that_could_not_be_read_leaves_the_code_index_unknown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The mentor cannot tell whether the agent reads an indexed repository: the plane
-    answers null, `skipped` names the fact and no hint speaks of the code index."""
+    answers null, `skipped` names the fact and no hint speaks of the code index. A
+    registry that was read and holds no entry of the org answers false."""
     _wired(monkeypatch, tm._store(tm._usage(memory__set=40, memory__search=30), 5))
+    # Read, with no entry of the org: the plane is known not to be available.
+    assert _planes(_brief())["code index"] is False
+    m.reset_cache()
 
     def _unread() -> list[Any]:
         raise code_repos.RegistryUnread("the registry of repositories is not read yet")
