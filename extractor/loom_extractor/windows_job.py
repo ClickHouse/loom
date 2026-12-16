@@ -49,6 +49,18 @@ class _Limits(c.Structure):
     )
 
 
+class _Accounting(c.Structure):
+    """JOBOBJECT_BASIC_ACCOUNTING_INFORMATION for one parser."""
+
+    _fields_ = (
+        ("times", c.c_longlong * 4),
+        ("faults", DWORD),
+        ("total", DWORD),
+        ("active", DWORD),
+        ("terminated_for_limit", DWORD),
+    )
+
+
 class _SecurityCapabilities(c.Structure):
     _fields_ = (("sid", HANDLE), ("capabilities", HANDLE), ("count", DWORD), ("reserved", DWORD))
 
@@ -89,6 +101,7 @@ def profile(name: str) -> Iterator[None]:
         raise OSError(f"cannot create parser AppContainer ({result})")
     advapi.FreeSid(sid)
     try:
+        Path(profile_environment(name)["TEMP"]).mkdir(exist_ok=True)
         yield
     finally:
         result = userenv.DeleteAppContainerProfile(name)
@@ -198,6 +211,18 @@ def _start(path: Path, sid: HANDLE, job: HANDLE, limits: str) -> _ProcessInfo:
         kernel.DeleteProcThreadAttributeList(buffer)
 
 
+def _exit_code(job: HANDLE, process: HANDLE) -> int:
+    code = DWORD()
+    _check(kernel.GetExitCodeProcess(process, c.byref(code)))
+    info = _Accounting()
+    _check(kernel.QueryInformationJobObject(job, 1, c.byref(info), c.sizeof(info), None))
+    # A failed commit can end a native reader with STATUS_NO_MEMORY or
+    # STATUS_COMMITMENT_LIMIT without Windows terminating it for a job violation.
+    if info.terminated_for_limit or code.value in (0xC0000017, 0xC000012D):
+        return 4  # child.EXIT_RESOURCE_LIMIT. This helper runs without site-packages.
+    return int(code.value)
+
+
 def run(path: Path, limits: str) -> int:
     sid = HANDLE()
     _check(advapi.ConvertStringSidToSidW(container_sid(path.name), c.byref(sid)))
@@ -211,9 +236,7 @@ def run(path: Path, limits: str) -> int:
         try:
             if kernel.WaitForSingleObject(handle, -1) != 0:
                 raise c.WinError(c.get_last_error())
-            code = DWORD()
-            _check(kernel.GetExitCodeProcess(handle, c.byref(code)))
-            return int(code.value)
+            return _exit_code(job, handle)
         finally:
             kernel.CloseHandle(handle)
     finally:

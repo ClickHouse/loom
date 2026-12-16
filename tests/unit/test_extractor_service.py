@@ -1309,3 +1309,25 @@ async def test_windows_extraction_requires_a_checked_runtime(
     monkeypatch.setattr(service.sys, "platform", "win32")
     with pytest.raises(RuntimeError, match="isolation check"):
         await service.run_child(service.Config(token=TOKEN), b"", {})
+
+
+def test_windows_probe_requires_writable_profile_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from loom_extractor import child
+
+    temp = tmp_path / "Temp"
+    monkeypatch.setenv("TEMP", str(temp))
+    with pytest.raises(FileNotFoundError):
+        child._probe("")
+    temp.mkdir()
+    assert child._probe("") == 0
+    assert not list(temp.iterdir())
+
+
+async def test_a_job_limit_is_a_typed_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _child(tmp_path, monkeypatch, "sys.exit(child.EXIT_RESOURCE_LIMIT)")
+    r = await _extract()
+    assert (r.status_code, r.json()["error"]["code"]) == (422, "resource_limit")

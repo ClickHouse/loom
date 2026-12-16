@@ -307,6 +307,8 @@ async def run_child(config: Config, data: bytes, request: dict[str, object]) -> 
         raise _Refused("resource_limit", f"the artifact is over {config.max_artifact_bytes} bytes")
     if code == 0:
         return out
+    if code == child.EXIT_RESOURCE_LIMIT:
+        raise _Refused("resource_limit", "the extraction reached its CPU or memory limit")
     if code == child.EXIT_REFUSED:
         refused = json.loads(out)["error"]
         raise _Refused(refused["code"], refused["message"])

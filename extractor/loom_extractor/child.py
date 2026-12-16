@@ -30,6 +30,7 @@ from loom_extractor import ocr
 from loom_extractor.source import ExtractionError, Options, extract
 
 EXIT_REFUSED = 3
+EXIT_RESOURCE_LIMIT = 4
 _PR_SET_DUMPABLE = 4
 _PR_SET_NO_NEW_PRIVS = 38
 _PR_SET_SECCOMP = 22
@@ -148,6 +149,8 @@ def read_roots(private: str = "") -> list[str]:
     it; macOS denies `private` last (`seatbelt_profile`) and keeps such a root. The
     service refuses a `private` that holds a root, and on Linux one inside a root
     (`__main__.refuse_unconfinable`)."""
+    if sys.platform == "win32":
+        raise OSError("a Windows parser reads from its AppContainer runtime")
     import pwd
 
     home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
@@ -292,6 +295,8 @@ def restrict_reads(roots: list[str]) -> None:
     reads only under `roots` and the `DEVICES`, writes only to /dev/null, creates,
     removes or executes nothing, and from Linux 6.12 (ABI 6) signals no process but
     itself and what it starts. Needs no-new-privileges (set first) and no privilege."""
+    if sys.platform != "linux":
+        raise OSError("Landlock requires Linux")
     abi = landlock_abi()
     if abi < 1:
         raise OSError("Landlock is not available: the kernel cannot confine reads")
@@ -349,6 +354,8 @@ def confine(private: str = "") -> None:
 
 
 def _limit(memory_bytes: int, cpu_s: int) -> None:
+    if sys.platform == "win32":
+        raise OSError("a Windows parser requires a job before it starts")
     import resource
 
     # macOS refuses an address-space limit: the service holds the child to its memory there.
@@ -377,6 +384,10 @@ def _probe(private: str) -> int:
             pass
         else:
             raise OSError("the parser can list the private directory")
+    import tempfile
+
+    with tempfile.TemporaryFile(dir=os.environ["TEMP"]) as scratch:
+        scratch.write(b"x")
     sys.stdout.buffer.write(b"confined")
     return 0
 
@@ -420,4 +431,7 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    try:
+        sys.exit(main(sys.argv))
+    except MemoryError:  # Even reading the source or writing the refusal can exhaust the limit.
+        sys.exit(EXIT_RESOURCE_LIMIT)
