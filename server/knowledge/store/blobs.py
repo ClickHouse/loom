@@ -745,51 +745,51 @@ async def unnamed_objects(
 
 
 @dataclass(frozen=True)
-class CopyPage:
+class KeyPage:
     rows: list[dict[str, Any]]
     last: tuple[str, ...] | None  # the page's last key; None once the table ended
 
 
-# A sort key's columns in order, each with the name its bound values take (`a_<name>` for
-# the key a page starts after, `z_<name>` for its last).
-_BLOB_KEY = (("org", "org"), ("namespace", "ns"), ("sha256", "sha"))
-_UPLOAD_KEY = (("org", "org"), ("user_id", "uid"), ("namespace", "ns"), ("sha256", "sha"))
+# A sort key's columns in order. Each binds `a_<column>` for the key a page starts after
+# and `z_<column>` for its last.
+_BLOB_KEY = ("org", "namespace", "sha256")
+_UPLOAD_KEY = ("org", "user_id", "namespace", "sha256")
 
 
-def _past(key: Sequence[tuple[str, str]], side: str) -> str:
+def _past(key: Sequence[str], side: str) -> str:
     """The keys after the bound key `a_*` (`side` 'a') or up to and including `z_*` ('z'),
     column by column so ClickHouse's key analysis skips what lies outside them (it does
     not read a tuple comparison)."""
     strict, last = (">", ">") if side == "a" else ("<", "<=")
-    *outer, (col, name) = key
-    sql = f"{col} {last} {{{side}_{name}:String}}"
-    for col, name in reversed(outer):
-        bound = f"{{{side}_{name}:String}}"
+    *outer, col = key
+    sql = f"{col} {last} {{{side}_{col}:String}}"
+    for col in reversed(outer):
+        bound = f"{{{side}_{col}:String}}"
         sql = f"({col} {strict} {bound} OR ({col} = {bound} AND {sql}))"
     return sql
 
 
 async def _key_page(
     table: str,
-    key: Sequence[tuple[str, str]],
+    key: Sequence[str],
     after: Sequence[str],
     limit: int,
-    select: str,
-    tail: str,
     ch: _CHClient,
     *,
+    select: str,
+    tail: str,
     where: str = "",
     params: dict[str, Any] | None = None,
-) -> CopyPage:
+) -> KeyPage:
     """One page of `table` in its key order after the key `after`, reading no data. The
     keys of the next `limit` rows are read first, in key order on one thread, so a page
     reads about its own rows however many the table holds (an aggregate over the rest of
     the table with a LIMIT reads all of it); then `select` and the clauses `tail` run
     within the key range from `after` to the page's last key."""
-    columns = ", ".join(col for col, _ in key)
-    last_key = ", ".join("toString(sha256)" if col == "sha256" else col for col, _ in key)
+    columns = ", ".join(key)
+    last_key = ", ".join("toString(sha256)" if col == "sha256" else col for col in key)
     scope = f"{where} AND " if where else ""
-    start = {f"a_{name}": v for (_, name), v in zip(key, after, strict=True)}
+    start = {f"a_{col}": v for col, v in zip(key, after, strict=True)}
     last = await ch.query_one(
         f"SELECT count() AS n, max(({last_key})) AS last FROM ("
         f"SELECT {columns} FROM {table} WHERE {scope}{_past(key, 'a')} "
@@ -798,16 +798,16 @@ async def _key_page(
         params={**start, "lim": int(limit)},
     )
     if not last or not int(last["n"]):
-        return CopyPage([], None)
+        return KeyPage([], None)
     upper = tuple(str(v) for v in last["last"])
-    end = {f"z_{name}": v for (_, name), v in zip(key, upper, strict=True)}
+    end = {f"z_{col}": v for col, v in zip(key, upper, strict=True)}
     rows = await ch.query_all(
         f"SELECT {select} FROM {table} "
         f"WHERE {scope}org >= {{a_org:String}} AND org <= {{z_org:String}} "
         f"AND {_past(key, 'a')} AND {_past(key, 'z')} {tail}",
         params={**start, **end, **(params or {})},
     )
-    return CopyPage(rows, upper if int(last["n"]) == limit else None)
+    return KeyPage(rows, upper if int(last["n"]) == limit else None)
 
 
 @dataclass(frozen=True)
@@ -832,11 +832,11 @@ async def unnamed_bytes(
         _BLOB_KEY,
         after,
         limit,
-        "org, namespace, toString(sha256) AS sha",
-        "GROUP BY org, namespace, sha256 "
+        ch or _default_client(),
+        select="org, namespace, toString(sha256) AS sha",
+        tail="GROUP BY org, namespace, sha256 "
         "HAVING max(created_at) < now64(3) - INTERVAL {age:UInt32} SECOND "
         "ORDER BY org, namespace, sha256",
-        ch or _default_client(),
         where="location = ''",
         params={"age": int(min_age_s)},
     )
@@ -872,7 +872,7 @@ async def free_bytes(
 
 async def catalog_page(
     after: tuple[str, str, str], limit: int, *, ch: _CHClient | None = None
-) -> CopyPage:
+) -> KeyPage:
     """One page of this table for the copy into Postgres (`_key_page`): each key of the
     next `limit` rows after the key `after`, with its newest size and location and its
     newest `created_at`."""
@@ -881,16 +881,16 @@ async def catalog_page(
         _BLOB_KEY,
         after,
         limit,
-        "org, namespace, toString(sha256) AS sha, argMax(size, created_at) AS size, "
-        "argMax(location, created_at) AS location, max(created_at) AS written_at",
-        "GROUP BY org, namespace, sha256 ORDER BY org, namespace, sha256",
         ch or _default_client(),
+        select="org, namespace, toString(sha256) AS sha, argMax(size, created_at) AS size, "
+        "argMax(location, created_at) AS location, max(created_at) AS written_at",
+        tail="GROUP BY org, namespace, sha256 ORDER BY org, namespace, sha256",
     )
 
 
 async def uploads_page(
     after: tuple[str, str, str, str], limit: int, *, ch: _CHClient | None = None
-) -> CopyPage:
+) -> KeyPage:
     """One page of `loom.blob_uploads` for the copy into Postgres, in its key order (org,
     user_id, namespace, sha256; `_key_page`): one row per user, original and location of
     the next `limit` rows after `after`, with its newest `created_at`."""
@@ -899,10 +899,11 @@ async def uploads_page(
         _UPLOAD_KEY,
         after,
         limit,
-        "org, user_id, namespace, toString(sha256) AS sha, location, max(created_at) AS created_at",
-        "GROUP BY org, user_id, namespace, sha256, location "
-        "ORDER BY org, user_id, namespace, sha256, location",
         ch or _default_client(),
+        select="org, user_id, namespace, toString(sha256) AS sha, location, "
+        "max(created_at) AS created_at",
+        tail="GROUP BY org, user_id, namespace, sha256, location "
+        "ORDER BY org, user_id, namespace, sha256, location",
     )
 
 

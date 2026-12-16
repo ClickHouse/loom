@@ -59,9 +59,9 @@ from server.erasure.domain.held_scope import DocFilter
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store.mutations import current_doc_filter, doc_filter_sql
 from server.erasure.store.predicates import PERSON_COLUMNS, PRINCIPAL_KINDS, label_actors
-from server.knowledge.domain.owed_originals import SWEEP_POSITIONS
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER, SYNC_STATE_COPY
 from server.knowledge.domain.suites import PG_TABLES
+from server.knowledge.domain.sweep_cursors import SWEEP_POSITIONS
 from server.memory.domain.assistant_rules import SOURCE_KIND as ASSISTANT_RULE_KIND
 from server.memory.domain.content_keys import key_sql, open_row
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
@@ -1824,10 +1824,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "a document source's sync state: stamps, statuses, counters, upstream ids and "
         "addresses, revisions and reason codes, the boot copy's record under org '', "
         "under org '' the originals sweep's bytes walk position (an org, a namespace and "
-        "an original's sha256, no bytes), and the sweep's position in a namespace (an "
-        "original's sha256); no memory or document content; deleted by the namespace "
-        "erasure (`pg_knowledge.delete`, the positions `pg_document_catalog.delete`) and "
-        "with the org."
+        "an original's sha256, no bytes) and its namespace walk position (an org and a "
+        "namespace), and the sweep's position in a namespace (an original's sha256); no "
+        "memory or document content; deleted by the namespace erasure "
+        "(`pg_knowledge.delete`, the positions `pg_document_catalog.delete`) and with the "
+        "org."
     ),
     "loom.cursor_entries": (
         "the entries of a loom.cursors row's maps keyed by document (upstream addresses, "

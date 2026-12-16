@@ -215,11 +215,17 @@ def test_under_postgres_an_unpublished_commits_original_is_spared_and_needed(
         deleted.append(list(shas))
         return blobs.Deleted(len(shas))
 
+    positions: list[str] = []
+
+    async def put(org: str, consumer: str, ns: str, scope: str, row: Any) -> None:
+        positions.append(row.value)
+
     monkeypatch.setattr(blobs, "unreferenced", unreferenced)
     monkeypatch.setattr(blobs, "delete", delete)
+    monkeypatch.setattr(blob_gc.pg_cursors, "put", put)
     monkeypatch.setattr(blob_gc, "_BATCH", 2)
     assert asyncio.run(blob_gc.sweep_namespace("o", "ns", 60)) == 1
-    assert deleted == [[gone_sha]]
+    assert deleted == [[gone_sha]] and positions == [gone_sha, ""]
     # A page, then the empty one after it.
     assert order == ["postgres", "clickhouse", "uploads", "postgres", "clickhouse"]
     order.clear()

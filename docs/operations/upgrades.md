@@ -883,7 +883,7 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 322, gives the
    query that sizes it). The new build's first boot then copies the originals' catalog
    rows and upload records into Postgres
-   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 368), one row
+   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 366), one row
    per namespace and original and one per uploader of each: measured at about 25,000 rows
    a second, some 20 million rows within the Helm chart's 15-minute startup probe; a copy
    the probe stops goes on from its last page at the next boot. A router runs `loom router migrate` and

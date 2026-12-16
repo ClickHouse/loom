@@ -26,6 +26,7 @@ from server.erasure.app.saga_steps import NAMESPACE_STEPS, PG_ONLY_STEPS, USER_S
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import org_scope, steps_pg
 from server.knowledge.app import blobs_boot, originals_restore
+from server.knowledge.domain import sweep_cursors
 from server.knowledge.store import blobs, pg_blobs
 from server.knowledge.store.documents import LIVE_ORIGINAL_SQL
 from server.knowledge.store.ingestions import HELD_SQL
@@ -422,15 +423,21 @@ def test_under_postgres_the_sweep_reads_one_page_of_catalog_candidates_a_call(
 
 
 class _Positions:
-    """loom.cursors under the sweep's consumer: the namespaces' positions, and the writes."""
+    """loom.cursors under the sweep's consumers: the namespaces' positions and the walk
+    across namespaces, and the writes of each."""
 
-    def __init__(self, stored: dict[tuple[str, str], str]) -> None:
+    def __init__(self, stored: dict[tuple[str, str], str], walk: str = "") -> None:
         self.stored = stored
+        self.walk = walk
         self.reads: list[list[Any]] = []
         self.written: list[tuple[str, str, str]] = []
+        self.walked: list[list[str]] = []
 
     async def get_many(self, consumer: str, keys: list[Any]) -> list[Any]:
-        assert consumer == blob_gc.SWEEP_POSITIONS
+        if consumer == sweep_cursors.NAMESPACES_CURSOR:
+            assert keys == [("", "", "", "")]
+            return [pg_cursors.Head("", "", "", self.walk, "")] if self.walk else []
+        assert consumer == sweep_cursors.SWEEP_POSITIONS
         self.reads.append(keys)
         return [
             pg_cursors.Head(org, ns, "", self.stored[(org, ns)], "")
@@ -439,23 +446,32 @@ class _Positions:
         ]
 
     async def put(self, org: str, consumer: str, ns: str, scope: str, row: Any) -> None:
-        assert consumer == blob_gc.SWEEP_POSITIONS and scope == ""
+        if consumer == sweep_cursors.NAMESPACES_CURSOR:
+            assert (org, ns, scope) == ("", "", "")
+            self.walk = row.value
+            self.walked.append(json.loads(row.value))
+            return
+        assert consumer == sweep_cursors.SWEEP_POSITIONS and scope == ""
         self.written.append((org, ns, row.value))
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(blob_gc.pg_cursors, "get_many", self.get_many)
+        monkeypatch.setattr(blob_gc.pg_cursors, "put", self.put)
 
 
 def test_under_postgres_a_namespace_walk_goes_on_from_where_the_last_pass_stopped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The positions of a page of namespaces are read at once; a namespace walk starts
-    after its stored sha, reads at most _MAX_BATCHES pages, and its stop is written only
-    when it moved: '' once the namespace ended, so the next pass starts it over."""
+    after its stored sha, reads at most _MAX_BATCHES pages, and writes its stop after each
+    page that moved it: '' once the namespace ended, so the next pass starts it over. The
+    walk across namespaces writes each namespace it swept, and the start at its end."""
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(settings, "document_s3_bucket", "")
     monkeypatch.setattr(blob_gc, "_MAX_BATCHES", 2)
     shas = [f"{i:064x}" for i in range(6)]
     positions = _Positions({(ORG, "big"): shas[0], (ORG, "done"): shas[4]})
-    monkeypatch.setattr(blob_gc.pg_cursors, "get_many", positions.get_many)
-    monkeypatch.setattr(blob_gc.pg_cursors, "put", positions.put)
+    positions.install(monkeypatch)
     reads: list[tuple[str, str]] = []
 
     async def no_bytes(age: int) -> int:
@@ -492,7 +508,56 @@ def test_under_postgres_a_namespace_walk_goes_on_from_where_the_last_pass_stoppe
         ("small", ""),
     ]
     # `big` stopped at the cap; `done` reached its end; `small` had nothing stored.
-    assert positions.written == [(ORG, "big", shas[2]), (ORG, "done", "")]
+    assert positions.written == [
+        (ORG, "big", shas[1]),
+        (ORG, "big", shas[2]),
+        (ORG, "done", shas[5]),
+        (ORG, "done", ""),
+    ]
+    assert positions.walked == [[ORG, "big"], [ORG, "done"], [ORG, "small"], ["", ""]]
+
+
+def test_under_postgres_a_pass_cut_at_its_deadline_goes_on_from_the_namespace_it_reached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The walk across namespaces starts after the namespace swept last; a pass cut while
+    it sweeps one leaves the cursor at the one before, so the next pass sweeps on from
+    there rather than from the first namespace, and starts over once it reached the end.
+    A held namespace is passed over without a write."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    positions = _Positions({}, json.dumps([ORG, "a"]))
+    positions.install(monkeypatch)
+    names = [(ORG, n) for n in ("a", "b", "c", "held", "z")]
+    asked: list[tuple[str, str]] = []
+    swept: list[str] = []
+    cut = {"c"}
+
+    async def namespaces(after: tuple[str, str], limit: int, *_: Any) -> list[tuple[str, str]]:
+        asked.append(after)
+        return [p for p in names if p > after][:limit]
+
+    async def held(org: str, names: list[str]) -> list[str]:
+        return [n for n in names if n == "held"]
+
+    async def sweep(org: str, ns: str, min_age: int, *, after: str) -> int:
+        swept.append(ns)
+        if ns in cut:
+            raise asyncio.CancelledError  # the pass's deadline
+        return 0
+
+    monkeypatch.setattr(blobs, "namespaces", namespaces)
+    monkeypatch.setattr(blob_gc.legal_holds, "namespaces_with_active_holds", held)
+    monkeypatch.setattr(blob_gc, "sweep_namespace", sweep)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(blob_gc._sweep_namespaces(60))
+    assert asked == [(ORG, "a")] and swept == ["b", "c"]
+    assert positions.walked == [[ORG, "b"]]
+
+    cut.clear()
+    assert asyncio.run(blob_gc._sweep_namespaces(60)) == (0, 0)
+    assert asked[1:] == [(ORG, "b")] and swept[2:] == ["c", "z"]
+    assert positions.walked[1:] == [[ORG, "c"], [ORG, "z"], ["", ""]]
 
 
 def _bytes_ch(keys: list[tuple[str, str, str]], n: int) -> RecordingCH:
@@ -533,7 +598,7 @@ def test_the_bytes_page_frees_only_keys_no_catalog_row_holds_by_its_bytes(
     first = ch.calls[0]
     assert "location = ''" in first.sql and "SETTINGS max_threads = 1" in first.sql
     assert "FINAL" not in first.sql and "GROUP BY" not in first.sql
-    assert ch.calls[1].params["age"] == 60 and ch.calls[1].params["z_sha"] == "d\x00"
+    assert ch.calls[1].params["age"] == 60 and ch.calls[1].params["z_sha256"] == "d\x00"
 
     short = asyncio.run(blobs.unnamed_bytes(("", "", ""), 5, 60, ch=_bytes_ch([gone], 1)))
     assert short.after is None
@@ -563,11 +628,11 @@ class _Cursor:
         self.written: list[str] = []
 
     async def get_many(self, consumer: str, keys: list[Any]) -> list[Any]:
-        assert consumer == blob_gc.BYTES_CURSOR and keys == [("", "", "", "")]
+        assert consumer == sweep_cursors.BYTES_CURSOR and keys == [("", "", "", "")]
         return [type("Head", (), {"value": self.value})()] if self.value else []
 
     async def put(self, org: str, consumer: str, ns: str, scope: str, row: Any) -> None:
-        assert (org, consumer, ns, scope) == ("", blob_gc.BYTES_CURSOR, "", "")
+        assert (org, consumer, ns, scope) == ("", sweep_cursors.BYTES_CURSOR, "", "")
         self.value = row.value
         self.written.append(row.value)
 
@@ -678,9 +743,9 @@ def test_the_catalog_copy_resumes_from_its_json_cursor_and_skips_unstorable_rows
     ]
     asked: list[tuple[str, str, str]] = []
 
-    async def catalog_page(after: Any, limit: int, **_: Any) -> blobs.CopyPage:
+    async def catalog_page(after: Any, limit: int, **_: Any) -> blobs.KeyPage:
         asked.append(after)
-        return blobs.CopyPage(rows, (ORG, NS, "b\x00"))
+        return blobs.KeyPage(rows, (ORG, NS, "b\x00"))
 
     async def copy_catalog(conn: list[Any], kept: list[Any]) -> int:
         conn.extend(kept)
@@ -709,9 +774,9 @@ def test_the_uploaders_copy_ends_when_its_table_does(monkeypatch: pytest.MonkeyP
         "created_at": at,
     }
 
-    async def uploads_page(after: Any, limit: int, **_: Any) -> blobs.CopyPage:
+    async def uploads_page(after: Any, limit: int, **_: Any) -> blobs.KeyPage:
         assert after == ("", "", "", "")
-        return blobs.CopyPage([row], None)
+        return blobs.KeyPage([row], None)
 
     async def copy_uploaders(conn: list[Any], kept: list[Any]) -> int:
         conn.extend(kept)
@@ -882,3 +947,27 @@ def test_a_user_s_postgres_upload_records_are_read_beside_loom_blob_uploads(
         steps_memory._BOUND_UPLOADS + " UNION ALL SELECT namespace, blob_path",
         1,
     )
+
+
+def test_under_postgres_a_late_row_naming_a_deleted_object_goes_from_the_catalog_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With a bucket, the rows naming an object the user step deleted go from the catalog
+    after ClickHouse's; with none deleted, Postgres is sent nothing."""
+    from server.erasure.store import steps_memory
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    calls: list[tuple[str, list[Any], list[str]]] = []
+
+    async def naming(org: str, pairs: list[Any], gone: list[str]) -> int:
+        calls.append((org, pairs, gone))
+        return 1
+
+    monkeypatch.setattr(steps_pg, "delete_catalog_rows_naming", naming)
+    ch = RecordingCH().on("SELECT count() AS n FROM loom.document_blobs", [{"n": 0}])
+    gone = [f"s3://{BUCKET}/k"]
+
+    assert asyncio.run(steps_memory._delete_rows_naming(ORG, [(NS, SHA)], gone, ch)) == 1
+    assert calls == [(ORG, [(NS, SHA)], gone)]
+    assert asyncio.run(steps_memory._delete_rows_naming(ORG, [(NS, SHA)], [], ch)) == 0
+    assert len(calls) == 1

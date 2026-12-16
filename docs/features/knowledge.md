@@ -5318,9 +5318,9 @@ than `LOOM_DOCUMENT_BLOB_MIN_AGE_SECONDS`, walking `loom.document_blobs` a page 
 from where its last pass stopped and sparing a namespace with an active legal hold. The
 sweep's walk of a namespace reads catalog rows a page at a time, less the originals
 ClickHouse still names, at most 25 pages a pass, and the next pass goes on from where it
-stopped. After a Postgres restore, `loom reconcile` relinks the catalog rows whose bytes
-the sweep freed to their moved objects
-([backup and recovery](../operations/backup-and-recovery.md)).
+stopped; so does its walk across namespaces, when a pass ends at its deadline. After a
+Postgres restore, `loom reconcile` relinks the catalog rows whose bytes the sweep freed to
+their moved objects ([backup and recovery](../operations/backup-and-recovery.md)).
 
 ## Getting files in: the ingest CLI
 

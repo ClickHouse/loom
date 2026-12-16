@@ -100,11 +100,18 @@ def test_under_postgres_the_sweep_keeps_what_an_upload_holds_and_binds_no_upload
         deleted.extend(shas)
         return blobs.Deleted(len(shas))
 
+    positions: list[str] = []
+
+    async def put(org: str, consumer: str, ns: str, scope: str, row: Any) -> None:
+        positions.append(row.value)
+
     monkeypatch.setattr(pg_uploads, "held_among", held_among)
     monkeypatch.setattr(blobs, "owed_originals", owed)
     monkeypatch.setattr(blobs, "delete", delete)
+    monkeypatch.setattr(blob_gc.pg_cursors, "put", put)
     gone = asyncio.run(blob_gc.sweep_namespace("o", "ns", settings.document_blob_min_age_seconds))
     assert gone == 2 and deleted == [_sha(9000), _sha(9001)]
+    assert positions == [_sha(2), _sha(9001), ""], "the namespace's position after each page"
     assert bound == [[_sha(1), _sha(2)], [_sha(9000), _sha(9001)]]
     assert len(ch.calls) == 2  # each full page's names; the empty third asks nothing
     assert all("knowledge_uploads" not in call.sql for call in ch.calls)

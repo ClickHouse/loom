@@ -5,9 +5,10 @@ them; a switch lands only on the version its walk read; the sweep deletes catalo
 with their bytes and frees the bytes rows no catalog row holds; the first boot's steps copy
 each original's newest row and each upload record's newest time, in pages from a cursor,
 leaving what Postgres cannot store and every ClickHouse row in place; a user's erasure
-deletes the catalog row of each original it erases, and the erasure's Postgres step
-deletes the rows but those another user's write needs or a hold keeps
-(server/knowledge/store/pg_blobs.py, server/knowledge/app/blobs_boot.py)."""
+deletes the catalog row of each original it erases, and of one a late write left naming
+an object it deleted, and the erasure's Postgres step deletes the rows but those another
+user's write needs or a hold keeps (server/knowledge/store/pg_blobs.py,
+server/knowledge/app/blobs_boot.py)."""
 
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ from server.core import object_store as objects
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import steps_pg
 from server.knowledge.app import blobs_boot
-from server.knowledge.domain.owed_originals import SWEEP_POSITIONS
+from server.knowledge.domain.sweep_cursors import SWEEP_POSITIONS
 from server.knowledge.store import blobs, pg_blobs
 from server.knowledge.workers import blob_gc
 from server.settings import settings
@@ -305,13 +306,17 @@ async def test_the_first_boot_copies_each_original_s_newest_row_and_upload_recor
 async def test_the_erasure_step_deletes_the_rows_but_another_user_s_write_or_a_hold(
     ch: Any,
 ) -> None:
-    """The user step deletes the catalog rows of the user's own originals but one naming
-    an object another user's upload record locates, then the user's upload records; the
-    residue counts what each scope holds, less a held namespace's; the namespace step
+    """The user step finds the user's own originals from their Postgres upload records,
+    less one another writer's live document names, and deletes their catalog rows but one
+    naming an object another user's upload record locates, then the user's upload records;
+    the residue counts what each scope holds, less a held namespace's; the namespace step
     deletes the rest."""
+    from server.erasure.app.saga_steps import USER_STEPS
+
     org = unique_org("catalog-pg")
     own = await blobs.put(org, NS, b"own", uploader="ana", ch=ch)
     shared = await blobs.put(org, NS, b"shared", uploader="ana", ch=ch)
+    named = await blobs.put(org, NS, b"named", uploader="ana", ch=ch)
     loc = f"s3://b/documents/{org}/{NS}/{shared}/w"
     await pg.execute(
         "UPDATE loom.document_catalog SET location = $3 WHERE org = $1 AND sha256 = $2",
@@ -321,21 +326,32 @@ async def test_the_erasure_step_deletes_the_rows_but_another_user_s_write_or_a_h
     )
     await pg_blobs.record_upload(org, NS, shared, "ana", loc)
     await pg_blobs.record_upload(org, NS, shared, "bo", loc)
+    document = {
+        "org": org,
+        "namespace": NS,
+        "source_uri": "repo://named",
+        "doc_id": "0" * 32,
+        "user_id": "bo",
+        "blob_path": named,
+        "version": 1,
+        "ingested_at": datetime.now(UTC),
+    }
+    await ch.insert("loom.documents", [document], settings={"async_insert": 0})
     pairs = [(NS, own), (NS, shared)]
 
-    assert await steps_pg.uploaded_by(org, "ana") == sorted(pairs)
+    assert await steps_pg.uploaded_by(org, "ana") == sorted([*pairs, (NS, named)])
     assert await steps_pg.others_uploads(org, "ana", pairs, 3600) == [((NS, shared), loc, True)]
     assert await steps_pg.catalog_named(org, pairs) == {((NS, shared), loc)}
     assert await steps_pg.catalog_scope_counts(org, "s3://b/documents/", namespaces=[NS]) == (1, 0)
     assert await steps_pg.catalog_scope_counts(org, "s3://other/", pairs=pairs) == (1, 1)
 
-    await steps_pg.delete_pg_document_catalog_by_user(org, "ana", pairs)
-    assert [sha for _, sha, _, _ in await _catalog(org)] == [shared]
+    await dict(USER_STEPS)["pg_document_catalog.delete"](org, "ana")
+    assert {sha for _, sha, _, _ in await _catalog(org)} == {shared, named}
     assert await _uploaders(org) == [("bo", NS, shared, loc)]
     user = await steps_pg.pg_residue(org, "user_id", "ana")
     assert user["pg:loom.document_uploaders"] == 0 and "pg:loom.document_catalog" not in user
     namespace = await steps_pg.pg_residue(org, "namespace", NS)
-    assert namespace["pg:loom.document_catalog"] == 1
+    assert namespace["pg:loom.document_catalog"] == 2
     assert namespace["pg:loom.document_uploaders"] == 1
     held = await steps_pg.pg_residue(org, "namespace", NS, held_namespaces=[NS])
     assert held["pg:loom.document_catalog"] == held["pg:loom.document_uploaders"] == 0
@@ -344,6 +360,29 @@ async def test_the_erasure_step_deletes_the_rows_but_another_user_s_write_or_a_h
     await steps_pg.delete_pg_document_catalog_by_namespace(org, NS)
     assert await _catalog(org) == [] and await _uploaders(org) == []
     assert await pg_cursors.get_many(SWEEP_POSITIONS, [(org, NS, "", "")]) == []
+
+
+async def test_a_late_catalog_row_naming_an_object_the_erasure_deleted_goes(ch: Any) -> None:
+    """With a bucket, a user erasure deletes the catalog rows of its originals that name an
+    object it deleted (a write whose row landed after the batch's delete); a row of theirs
+    naming another object stays, and so does another original's."""
+    org = unique_org("catalog-pg")
+    late, kept, other = [
+        await blobs.put(org, NS, data, uploader="ana", ch=ch) for data in (b"l", b"k", b"o")
+    ]
+    gone = f"s3://b/documents/{org}/{NS}/{late}/w1"
+    for sha, location in ((late, gone), (kept, gone + "-kept"), (other, gone)):
+        await pg.execute(
+            "UPDATE loom.document_catalog SET location = $3 WHERE org = $1 AND sha256 = $2",
+            org,
+            sha,
+            location,
+        )
+    pairs = [(NS, late), (NS, kept)]
+
+    # A location Postgres cannot store is left out of the statement.
+    assert await steps_pg.delete_catalog_rows_naming(org, pairs, [gone, "s3://b/\x00"]) == 1
+    assert {sha for _, sha, _, _ in await _catalog(org)} == {kept, other}
 
 
 async def test_a_user_erasure_deletes_the_catalog_row_of_each_original_it_erases(

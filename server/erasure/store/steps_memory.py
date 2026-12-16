@@ -2143,10 +2143,10 @@ async def _erase_user_originals_by_batch(org: str, user_id: str, ch: _CHClient) 
     upload records are read from Postgres, beside those of loom.blob_uploads, and filtered
     a batch at a time (`_still_own`); each batch's catalog rows are Postgres's, deleted
     where this table's are."""
-    uploads = await pg_steps.uploaded_by(org, user_id) if pg.enabled() else None
-    sql, held_params = _users_own_originals([] if uploads is not None else None)
+    uploads = await pg_steps.uploaded_by(org, user_id) if pg.enabled() else []
+    sql, held_params = _users_own_originals()
     rows = await ch.query_all(sql, params={"org": org, "uid": user_id, **held_params})
-    pairs = sorted({(str(r["namespace"]), str(r["sha"])) for r in rows} | set(uploads or ()))
+    pairs = sorted({(str(r["namespace"]), str(r["sha"])) for r in rows} | set(uploads))
     n = 0
     # As many originals per statement as one bound parameter carries.
     for part in chunks(pairs):

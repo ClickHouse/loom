@@ -6519,7 +6519,7 @@ full stop covers it.
      (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads
      (rule 356), `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule
      365), and `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the
-     document catalog's and upload records' copies (rule 368). A step may be added only by
+     document catalog's and upload records' copies (rule 366). A step may be added only by
      a release whose upgrade is a full stop: a process of the build before it would run
      sagas while the step copies. N is the first release after 1.4, whose upgrade is a full
      stop, so no N-1 process runs beside N's first boot.
@@ -7060,7 +7060,7 @@ full stop covers it.
      `tests/unit/test_schema_checks_pg.py` and `tests/integration/test_schema_checks_pg.py`
      check the paths; the mixed-version gate does not check this rule.
 
-368. **The document catalog and upload records live in Postgres under the Postgres
+366. **The document catalog and upload records live in Postgres under the Postgres
      authority** (`loom.document_catalog` and `loom.document_uploaders`, Postgres
      migration `066_document_catalog.sql`): N keeps each original's catalog row (its size,
      location and write time) and each user's upload record of an object in Postgres; a
