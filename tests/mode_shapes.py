@@ -160,6 +160,15 @@ P_ALLOWED: tuple[Allowed, ...] = (
     # The document reads of a search, a get, the writers and the heads a proposal cites:
     # read without sequential consistency, since the heads answer for an own write.
     *_allowed((*_DOCUMENT_READERS, _PROPOSED), ["final:documents"], _HEADS),
+    # The ties of the grant map a search over the caller's namespaces takes their grants
+    # from, sent by the request that finds the map cold: the account rows that tie the
+    # person's spellings. The map's ranks come from the grants' head.
+    *_allowed(
+        ("knowledge.search",),
+        _seq("core.grant_cache._ties", "namespaces", "sso_links"),
+        _SETTINGS,
+        sent_by="some_request",
+    ),
     # What a user erasure reads of the user's identity and documents.
     *_allowed(
         (_USER_ERASURE,),
