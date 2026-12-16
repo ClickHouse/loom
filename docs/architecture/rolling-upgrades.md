@@ -6730,8 +6730,19 @@ full stop covers it.
      every tier the entry may run, and each tier's worker runs the entry, until N's next
      pass publishes it. N-1 ignores the row. An entry another Loom instance indexes gets
      no row here, and its answers judge the tiers its index carries a watermark for, the
-     tier the entry names included only when its index carries it.
-     `tests/unit/test_code_coverage_watch.py` checks the ordering N-1 writes in.
+     tier the entry names included only when its index carries it. N judges the rows a
+     removed entry left the same way. N also waits on a tier before its first run while
+     one of that tier's workers or `code_scip_apply` can run it here; N-1 waits only on a
+     tier with a watermark. N's wait holds for a coverage watch once every process that
+     runs `code_coverage_notify` or serves `code.coverage.watch` runs N. Until then an N-1
+     process can deliver a watch on a commit that the fast tier and every tier with a
+     watermark cover while N still waits on such a first run. That delivery stands: N
+     posts no second event, and its `code.coverage.watch` answers `ready` false with
+     `delivered_at` set until the tier covers the commit. A client that must not act
+     before that first run checks `commit_coverage.waiting_on` once every replica runs N.
+     After a rollback, N-1 delivers each watch N held for a first run.
+     `tests/unit/test_code_coverage_watch.py` checks the ordering N-1 writes in and that a
+     delivery N-1 made stands; the mixed-version gate does not check this rule.
 
 347. **A branch keeps the compiler tiers its entry excludes**
      (`loom.code_repos.scip_excluded_producers`, migration

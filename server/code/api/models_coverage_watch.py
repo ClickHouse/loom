@@ -45,7 +45,7 @@ class CodeCoverageWatchOutput(BaseModel):
     ready: bool = False
     # True when this call posted the event (an already-covered commit).
     emitted: bool = False
-    # When the ready event was posted to the inbox; None while the commit is not covered.
+    # When the ready event was posted to the inbox; None until it is.
     delivered_at: datetime | None = None
     # The event's task_id on the inbox, fixed per (namespace, commit, inbox).
     event_id: str

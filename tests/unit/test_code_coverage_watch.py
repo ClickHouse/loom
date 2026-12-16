@@ -625,3 +625,29 @@ async def test_a_tier_nothing_here_can_run_holds_back_no_watch(
         assert (got.delivered, got.emitted) == (0, 0) and not fake.events
     else:
         assert out.ready and out.emitted and len(fake.events) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_watch_a_previous_build_delivered_before_a_first_run_stays_delivered(
+    fake: Fake, history: tuple[str, list[str]]
+) -> None:
+    """The fast and C++ tiers reach B and B's tree calls for Go, which has not run. A
+    previous build's notifier ignores Go's unset watermark and delivers the watch on B
+    through `deliver`, which both builds share. This build still waits on Go in its answer,
+    posts no second event and keeps the delivery, also once Go reaches B."""
+    _, (_, b, _) = history
+    fake.tree = {"CMakeLists.txt", "go.mod"}
+    fake.state = {"git_head": {"value": b}, "scip_commit": {"value": b}}
+    watch = svc.new_watch(ORG, NS, b, INBOX, "bot")
+    await wrepo.insert_watch_version(watch)
+    earlier = {"tiers": [{"producer": "clang", "label": "C++", "watermark": b}]}
+    emitted, _ = await svc.deliver(watch, earlier)
+    assert emitted and len(fake.events) == 1
+
+    out = await h.handle_code_coverage_watch(_watch(b))
+    assert not out.ready and not out.emitted and out.delivered_at is not None
+    assert out.commit_coverage is not None and out.commit_coverage.waiting_on == ["Go"]
+    assert (await svc.notify_once()).emitted == 0
+
+    fake.state["scip_commit_go"] = {"value": b}
+    assert (await svc.notify_once()).emitted == 0 and len(fake.events) == 1

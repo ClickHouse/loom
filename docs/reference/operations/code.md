@@ -704,7 +704,7 @@ Ask for a task-inbox message when the index covers a commit, instead of polling 
 | `inbox` | `str` | The inbox the event is posted to, as sent. |
 | `ready` | `bool` | True once every tier covers the commit; the event is then on the inbox. |
 | `emitted` | `bool` | True when this call posted the event (an already-covered commit). |
-| `delivered_at` | `datetime \| None` | When the ready event was posted to the inbox; None while the commit is not covered. |
+| `delivered_at` | `datetime \| None` | When the ready event was posted to the inbox; None until it is. |
 | `event_id` | `str` | The event's task_id on the inbox, fixed per (namespace, commit, inbox). |
 | `commit_coverage` | `CodeCommitCoverage \| None` | The commit's per-tier coverage at this call, as `code.index_status` reports it. |
 
