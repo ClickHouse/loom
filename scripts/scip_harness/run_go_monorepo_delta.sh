@@ -5,7 +5,9 @@
 # its own batch (or written to DELTA_OUT_DIR/<dir>.json, each byte of <dir> outside
 # `A-Za-z0-9._+@~-` written `%XX`, so `a/b` is `a%2Fb.json`, or past 241 bytes to
 # `=<SHA-256 of <dir>>.json`; the root module, prefix "", to DELTA_OUT_DIR/.json). A
-# module skipped with nothing to build leaves an empty `<name>.skip` there instead.
+# module skipped with nothing to build leaves an empty `<name>.skip` there instead, and
+# one whose `go mod download` or scip-go fails an empty `<name>.download` or
+# `<name>.scip-go`.
 #
 #   upload mode    run_go_monorepo_delta.sh <checkout> <loom_url> <org> <namespace>
 #   DELTA_OUT_DIR  DELTA_OUT_DIR=/path run_go_monorepo_delta.sh <checkout> --full <head>
@@ -149,6 +151,17 @@ nothing_to_build() {
   output_name name "$2" && : >"$DELTA_OUT_DIR/$name.skip"
 }
 
+# module_failed <dir> <prefix> <step> <log>: say the module's <step> (`go mod download` or
+# `scip-go`) failed, with the last line of <log>, and in DELTA_OUT_DIR leave an empty
+# `<name>.download` or `<name>.scip-go`, from which the worker counts the failure when
+# the job's last MiB, the output it reads, no longer holds the line.
+module_failed() {
+  echo "skip $(dir_token "$1"): $3 failed: $(tail -1 "$4")" >&2
+  [[ -n "${DELTA_OUT_DIR:-}" ]] || return 0
+  local name
+  output_name name "$2" && : >"$DELTA_OUT_DIR/$name.${3##* }"
+}
+
 run_module() {
   # an xargs child: without these a failed conversion would pass as `tail`'s exit
   set -o pipefail
@@ -215,11 +228,11 @@ run_module() {
   if ((window && n < MIN_GO_FILES)) || { ((window && !every)) && [[ ! -s "$work/changed.txt" ]]; }; then
     : >"$work/index.scip" # an empty Index, no `go mod download` or scip-go run
   elif ! (cd "$CHECKOUT/$dir" && go mod download >"$work/download.log" 2>&1); then
-    echo "skip $(dir_token "$dir"): go mod download failed: $(tail -1 "$work/download.log")" >&2
-    return 0
+    module_failed "$dir" "$prefix" "go mod download" "$work/download.log"
+    return
   elif ! (cd "$CHECKOUT/$dir" && "$SCIP_GO" --output "$work/index.scip" >"$work/scip-go.log" 2>&1); then
-    echo "skip $(dir_token "$dir"): scip-go failed: $(tail -1 "$work/scip-go.log")" >&2
-    return 0
+    module_failed "$dir" "$prefix" scip-go "$work/scip-go.log"
+    return
   fi
   if [[ -n "${DELTA_OUT_DIR:-}" ]]; then
     local name
@@ -230,8 +243,8 @@ run_module() {
   fi
   echo "done $(dir_token "$dir")"
 }
-export -f run_module dir_token literal_pathspec output_name nothing_to_build git_paths path_count \
-  window_files convert_delta
+export -f run_module dir_token literal_pathspec output_name nothing_to_build module_failed \
+  git_paths path_count window_files convert_delta
 export CHECKOUT SCIP_GO PYTHON HARNESS_DIR HEAD_SHA BASE LOOM_BASE_URL ORG NS MIN_GO_FILES DELTA_OUT_DIR LOOM_API_KEY EXCLUDE_GENERATED
 # no module: printf would hand xargs one empty name, which runs the checkout as the root
 ((${#DIRS[@]})) || exit 0

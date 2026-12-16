@@ -149,10 +149,13 @@ of `<dir>` outside `A-Za-z0-9._+@~-` written `%XX` (`a/b` is `a%2Fb.json`,
 it. A name past 241 bytes, which would not fit a file name beside the
 converter's `.<name>.json.partial`, is `=` and the SHA-256 of `<dir>` instead,
 which the worker reads back against the run's modules. A module skipped with
-nothing to build leaves an empty `<name>.skip` in `DELTA_OUT_DIR` instead. The
-worker takes a module as built only once it read that delta or that marker,
-not the output's `skip <dir> (…)` line: the output it reads holds only the
-job's last MiB.
+nothing to build leaves an empty `<name>.skip` in `DELTA_OUT_DIR` instead, and
+one whose `go mod download` or scip-go fails an empty `<name>.download` or
+`<name>.scip-go` beside its `skip <dir>: … failed: …` line. The worker takes a
+module as built only once it read that delta or `.skip`, not the output's
+`skip <dir> (…)` line: the output it reads holds only the job's last MiB. A
+module it can account for neither way failed, as the step its marker names
+when the output lost its line.
 
 ```bash
 go install github.com/scip-code/scip-go/cmd/scip-go@v0.2.7   # the image's version; the module moved from sourcegraph/

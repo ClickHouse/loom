@@ -128,6 +128,10 @@ _MODULE_FILES = ("go.mod", "go.sum")
 # A mark `_mark_unbuilt` writes holds this and the base of the run that did not build the
 # file's module; a delta that skips a document marks it with the delta's commit instead.
 _UNBUILT = "unbuilt:"
+# The harness's marker of a module whose step failed, by its suffix, and the failure it
+# reads as when the output no longer holds the module's line (a fetch failure then fails
+# the tier: only the line tells a dependency this host cannot fetch).
+_FAILED_STEPS = {"download": "go mod download failed", "scip-go": "scip-go failed"}
 
 
 @dataclass
@@ -735,8 +739,9 @@ async def _build(
     """Run the harness once per base in `runs` and apply each module's delta, ending the
     unbuilt marks of the modules each run built (`_end_unbuilt`), then mark the files of
     every module no run built (`_mark_unbuilt`), which `_run_repo` needs written before
-    the watermark. Returns the module failure lines (masked) that fail the tier, those
-    whose dependency cannot be fetched here, a line per module of a held run
+    the watermark. Returns the module failure lines (masked, or the failure a module's
+    marker names when the output lost its line) that fail the tier, those whose dependency
+    cannot be fetched here, a line per module of a held run
     (`refusal_held`), the modules to run again with the base each ran from (their dirs
     as printed), and the number of deltas applied."""
     from server.code.app.index.scip_delta import apply_delta
@@ -788,10 +793,11 @@ async def _build(
                     foreign,
                 )
             paths = await asyncio.to_thread(_deltas, out_dir, len(expected))
+            markers = await asyncio.to_thread(_markers, out_dir, selected)
             # A module is built once its delta is read, or once the harness marked it as
             # having nothing to build: a harness that exits 0 has not shown that each delta
             # is there, and its output here holds only the job's last MiB.
-            built = await asyncio.to_thread(_nothing_to_build, out_dir, selected)
+            built = markers.pop("skip", set())
             for path in paths:
                 delta = await open_tier_delta(repo, cfg, WATERMARK, base, target, path, shape)
                 stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
@@ -805,16 +811,17 @@ async def _build(
                     stats.model_dump(),
                 )
             applied += len(paths)
-            # The harness runs each module it is named or fails, so a named one it did not
-            # account for is owed from this base, as a failed one is. A full run lists the
-            # modules itself and leaves out a directory that is not UTF-8, which holds no
-            # rows and could not run again by name: there such a module only ends no mark.
-            if modules and (missing := selected - built - not_built):
-                still_failing.update(dict.fromkeys(missing, base))
-                failed.extend(
-                    f"{_dir_token(m)}: the harness wrote no delta for it" for m in sorted(missing)
+            # The harness runs each module of the run, named or its own listing's, or fails:
+            # one the output accounts for neither way failed, and is owed from this base.
+            # One whose line the output lost names the step its marker does.
+            for m in sorted(selected - built - not_built):
+                why = next(
+                    (step for kind, step in _FAILED_STEPS.items() if m in markers.get(kind, ())),
+                    "the harness wrote no delta for it",
                 )
-                not_built |= missing
+                failed.append(f"{_dir_token(m)}: {why}")
+                still_failing[m] = base
+                not_built.add(m)
             if not_built:
                 unbuilt[base] = not_built
             await _end_unbuilt(repo, cfg, checkout, base, target, (built & selected) - not_built)
@@ -986,12 +993,16 @@ def _dir_token(module: str) -> str:
     return urllib.parse.quote(module, safe="/+@", errors="surrogateescape")
 
 
-def _nothing_to_build(out_dir: Path, modules: set[str]) -> set[str]:
-    """The modules the harness skipped with nothing to build: it leaves an empty
-    `<name>.skip` for each, named as the module's delta would be (`_output_module`)."""
+def _markers(out_dir: Path, modules: set[str]) -> dict[str, set[str]]:
+    """The modules the harness left an empty marker for, by its suffix: `skip` for one
+    with nothing to build, or the step that failed (`_FAILED_STEPS`). A marker is named
+    as the module's delta would be (`_output_module`)."""
+    found: dict[str, set[str]] = {}
     with os.scandir(out_dir) as entries:
-        marked = [Path(e.name) for e in entries if e.name.endswith(".skip")]
-    return {_output_module(path, modules) for path in marked}
+        for entry in entries:
+            if (kind := entry.name.rpartition(".")[2]) == "skip" or kind in _FAILED_STEPS:
+                found.setdefault(kind, set()).add(_output_module(Path(entry.name), modules))
+    return found
 
 
 def _output_module(path: Path, modules: Iterable[str]) -> str:

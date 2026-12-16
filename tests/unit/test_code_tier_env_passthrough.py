@@ -538,7 +538,7 @@ def test_a_three_byte_value_is_masked_in_base64_at_every_offset(before: int, aft
 
 # The Go harness's line for a module that would not build, and the values that spell
 # part of its `skip <module>: ... failed` shape.
-_MODULE_LINE = "./svc: go mod download failed: 401 Unauthorized"
+_MODULE_LINE = "svc: go mod download failed: 401 Unauthorized"
 
 
 class _DictRepo(_StateRepo):
@@ -560,6 +560,9 @@ class _DictRepo(_StateRepo):
 
     async def set_states(self, org: str, ns: str, values: dict[str, str]) -> None:
         self.state.update(values)
+
+    async def live_scip_paths(self, org: str, ns: str) -> set[str]:
+        return set()  # no compiler rows: a module that did not build marks nothing
 
 
 def _go_tier(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str, script: str) -> Any:

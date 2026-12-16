@@ -36,8 +36,10 @@ exit 0
 """
 
 _FAKE_SCIP_GO = """#!/usr/bin/env bash
-# The directory the indexer ran in, NUL-separated: a module name may hold any byte.
+# The directory the indexer ran in, NUL-separated: a module name may hold any byte. It
+# fails in the directory SCIP_GO_FAILS_AT names, when one is set.
 printf '%s\\0' "$PWD" >>"$INDEXED"
+[[ -n "${SCIP_GO_FAILS_AT:-}" && "$PWD" == *"$SCIP_GO_FAILS_AT" ]] && exit 1
 while [[ $# -gt 0 ]]; do [[ "$1" == --output ]] && : >"$2"; shift; done
 """
 
@@ -217,6 +219,18 @@ def test_a_module_with_nothing_to_build_is_marked_beside_the_deltas(tmp_path: Pa
     digest = hashlib.sha256(long_dir.encode()).hexdigest()
     assert sorted(os.listdir(out)) == sorted(["lib.json", "svc.skip", f"={digest}.skip"])
     assert {w._output_module(Path(name), modules) for name in os.listdir(out)} == set(modules)
+
+
+def test_a_module_that_fails_leaves_a_marker_of_the_step_that_failed(tmp_path: Path) -> None:
+    """A module whose `go mod download` or scip-go fails leaves an empty `<name>.download`
+    or `<name>.scip-go` beside the deltas: the worker counts the failure from it when the
+    job's last MiB, the output it reads, no longer holds the module's line."""
+    repo = _repo(tmp_path, ["lib", "svc/api", "svc/web"])
+    proc, _ = _run(tmp_path, repo, {"GO_FAILS_AT": "svc/api", "SCIP_GO_FAILS_AT": "svc/web"})
+    assert proc.returncode == 0, proc.stderr
+    assert "skip svc/web: scip-go failed" in proc.stderr
+    out = sorted(os.listdir(tmp_path / "deltas"))
+    assert out == ["lib.json", "svc%2Fapi.download", "svc%2Fweb.scip-go"]
 
 
 def test_selected_modules_reach_the_harness_nul_separated(tmp_path: Path) -> None:

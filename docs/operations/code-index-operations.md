@@ -2125,11 +2125,13 @@ from a retried module's base holds that module's run only: the window's modules 
 and the watermark moves on. Each refused run is held at its target; a pass with several
 holds runs the rest. A held module is still owed, and the unreachable modules of its pass
 stay owed with it, running again on every pass until it builds. A module counts as built
-once the pass read its delta, or the harness's marker that it had nothing to build. One the
-pass ran by name that the output accounts for neither way fails the tier and runs again
-as a failed one does; in a full run, whose harness lists the modules itself, such a module
-only keeps its marks. The watermark moves past the changes of a module the pass did not
-build (failed, unreachable, held, or run by name and not accounted for), so each
+once the pass read its delta, or the harness's marker that it had nothing to build. One
+the harness's output accounts for neither way, as when a long run's output kept only its
+last MiB, fails the tier and runs again as a failed one does; a failure the harness marked
+fails as the step it names (a dependency this host cannot fetch then fails the tier too).
+A module whose directory is not UTF-8 is none: no tier holds rows under it. The watermark
+moves past the changes of a module the pass did not build (failed, unreachable, held, or
+not accounted for), so each
 changed Go file of that module that holds compiler rows (in a full run, or when the window
 changed the module's own `go.mod` or `go.sum`, each file of the module that does) is marked
 stale, as a skipped document is, and answers name it in `scip_stale_files`. The mark ends

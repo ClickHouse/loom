@@ -736,7 +736,7 @@ async def test_a_full_run_for_an_unnamed_module_failure_that_times_out_runs_agai
         log = logs.pop(0)
         if isinstance(log, BaseException):
             raise log
-        return Unmasked(log.encode())
+        return _built(out_dir, head, modules, log)
 
     _host(monkeypatch, tmp_path)
     monkeypatch.setattr(w, "git", AsyncMock())
@@ -1329,35 +1329,41 @@ async def test_a_module_line_names_the_module_as_the_harness_prints_it(
 
 
 @pytest.mark.asyncio
-async def test_a_full_run_owes_no_module_its_harness_leaves_out(monkeypatch, tmp_path: Path):
-    """A full run lists the modules itself and leaves out a directory that is not UTF-8,
-    which the worker's listing reads with a replacement character: that module holds no
-    rows and could not run by name, so it is not retried and fails nothing. It ends no
-    mark either, while the module whose delta the run read ends its own."""
+@pytest.mark.parametrize("left", ["failure marker", "nothing"])
+async def test_a_full_run_owes_a_module_whose_output_line_was_cut(
+    monkeypatch, tmp_path: Path, left: str
+) -> None:
+    """A full run's `lib` fails scip-go, and later output pushes its line out of the job's
+    last MiB, all of the output the worker reads. From the `<name>.scip-go` marker the
+    harness leaves, or with nothing of it left at all, `lib` fails the tier, runs again from
+    the full run's base and has its files with rows marked, while `svc`'s delta applies and
+    ends `svc`'s mark."""
     from server.code.app.index import scip_delta
     from server.code.domain.index import tier_health
 
-    left_out = "svc/n\ufffd"
-    state = {
-        "git_head": "b" * 40,
-        "scip_commit_go": "",
-        **{f"scip_stale:go:{m}/a.go": "unbuilt:" for m in ("svc", left_out)},
-    }
+    state = {"git_head": "b" * 40, "scip_commit_go": "", "scip_stale:go:svc/a.go": "unbuilt:"}
+
+    async def fake_harness(co, base, head, out_dir, modules, cfg):
+        if left == "failure marker":
+            (out_dir / "lib.scip-go").touch()
+        return _built(out_dir, head, modules, "done svc\n")
+
     _host(monkeypatch, tmp_path)
     monkeypatch.setattr(w, "git", AsyncMock())
-    monkeypatch.setattr(w, "_run_harness", _harness("done svc\n"))
-    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["svc", left_out]))
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
     monkeypatch.setattr(scip_delta, "uncovered_of", AsyncMock(return_value=set()))
-    p1, p2 = _patched(_marked_repo(state), [_Cfg()])
+    repo = _marked_repo(state)
+    repo.live_scip_paths.return_value = {"lib/a.go", "svc/a.go"}
+    p1, p2 = _patched(repo, [_Cfg()])
     with p1, p2:
         res = await w.run_pass()
-    assert not res.errors and res.modules_indexed == 1
-    assert not state.get("scip_commit_go_retry") and state["scip_commit_go"] == "b" * 40
-    assert tier_health.parse("go", state["tier_health:go"]).state == "ok"
-    assert _marks(state) == {
-        "scip_stale:go:svc/a.go": "",
-        f"scip_stale:go:{left_out}/a.go": "unbuilt:",
-    }
+    why = "scip-go failed" if left == "failure marker" else "the harness wrote no delta for it"
+    assert res.modules_skipped == [f"code-go: lib: {why}"] and res.modules_indexed == 1
+    assert _marks(state) == {"scip_stale:go:lib/a.go": "unbuilt:", "scip_stale:go:svc/a.go": ""}
+    assert json.loads(state["scip_commit_go_retry"]) == {"lib": ""}
+    record = tier_health.parse("go", state["tier_health:go"])
+    assert record.failing and record.kind == "module" and f"lib: {why}" in record.error
 
 
 @pytest.mark.asyncio
@@ -2051,6 +2057,8 @@ async def test_a_native_pass_after_an_upload_s_batch_indexes_every_module(
     """The batch held only the modules its producer built, so no window from its commit
     can vouch for the others. A module failure the upload recorded with
     no module named runs every module too, and still retires the window's deletions."""
+    from server.code.app.index.scip_delta import ScipApplyStats
+
     if unnamed_failure:
         runs = [("--full", [])]
     _host(monkeypatch, tmp_path)
@@ -2062,13 +2070,13 @@ async def test_a_native_pass_after_an_upload_s_batch_indexes_every_module(
 
     async def fake_harness(co, base, head, out_dir, modules, cfg):
         built.append((base, modules))
-        return Unmasked(b"done a\n")
+        return _built(out_dir, head, modules, "done a\n")
 
     async def changed(co, base, head, *, deleted_only: bool = False) -> list[str]:
         assert (base, head, deleted_only) == (_B, _T, True)  # only the window's deletions
         return ["a/gone.go", "a/README.md"]
 
-    applied = AsyncMock()
+    applied = AsyncMock(return_value=ScipApplyStats())
     monkeypatch.setattr(w, "git", AsyncMock())
     monkeypatch.setattr(w, "_run_harness", fake_harness)
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
@@ -2080,7 +2088,7 @@ async def test_a_native_pass_after_an_upload_s_batch_indexes_every_module(
     assert repo.details[w.WATERMARK] == ("batch-1" if not runs else "")
     # the full run past the batch still retires the files the window deletes
     deletions = [c.args[3].deleted_files for c in applied.await_args_list]
-    assert deletions == ([["a/gone.go"]] if target == _T else [])
+    assert [d for d in deletions if d] == ([["a/gone.go"]] if target == _T else [])
 
 
 @pytest.mark.asyncio
@@ -2494,6 +2502,8 @@ async def test_an_upload_s_window_the_bare_clone_cannot_read_stays_owed(
     the pass cannot list the window's deletions: the commit is kept in `DELETED_SINCE`
     before the watermark moves past it, and a pass whose clone holds it retires the
     window and empties the key."""
+    from server.code.app.index.scip_delta import ScipApplyStats
+
     _host(monkeypatch, tmp_path)
     state = {"git_head": _T, w.WATERMARK: _B}
     repo = _stateful_repo(state, details={w.WATERMARK: "batch-1"})
@@ -2506,17 +2516,19 @@ async def test_an_upload_s_window_the_bare_clone_cannot_read_stays_owed(
             raise w.BaseUnknown("shallow")
         return ["a/gone.go"]
 
-    applied = AsyncMock()
+    applied = AsyncMock(return_value=ScipApplyStats())
     monkeypatch.setattr(w, "_unnamed_module_failure", AsyncMock(return_value=False))
     monkeypatch.setattr(w, "git", AsyncMock())
-    monkeypatch.setattr(w, "_run_harness", AsyncMock(return_value=Unmasked(b"done a\n")))
+    monkeypatch.setattr(w, "_run_harness", _harness("done a\n"))
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
     monkeypatch.setattr(w, "_changed_paths", changed)
     monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", applied)
     await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
     assert state[w.WATERMARK] == _T and json.loads(state[w.DELETED_SINCE]) == [_B]
     assert repo.writes.index(w.DELETED_SINCE) < repo.writes.index(w.WATERMARK)
-    applied.assert_not_awaited()  # the full run applies its documents through the harness
+    # the full run's delta lists no deletion
+    assert [c.args[3].deleted_files for c in applied.await_args_list] == [[]]
+    applied.reset_mock()
     holds_base, repo.details[w.WATERMARK] = True, ""
     state["git_head"] = _T  # the tier is current: the owed window is all that is left
     await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
