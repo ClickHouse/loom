@@ -6553,7 +6553,7 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these twenty-one steps:
+     the start runs them first. N names these twenty-two steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6572,11 +6572,13 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      compiler-tier batches still to apply (rule 408), `table_copied:service_accounts` and
      `table_copied:machine_identities`, which copy every service-account token and bot into
      Postgres, revoked and disabled ones too, `table_copied:namespace_invites`, which copies
-     the invitations the ClickHouse TTL still keeps, `heads_copied:document_catalog` and
-     `heads_copied:document_uploaders`, the document catalog's and upload records' copies
-     (rule 417), `queue_carried:memory_projection_failures`, which copies the active and
-     abandoned projection failures (rule 423), `queue_carried:memory_webhook_outbox`, which
-     copies the webhook events of the last 3 days not yet delivered (rule 432), and
+     the invitations the ClickHouse TTL still keeps, `heads_copied:conflict_allowlist`,
+     which copies the live conflict allowlist pairs and keeps the ClickHouse table (rule
+     440), `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the
+     document catalog's and upload records' copies (rule 417),
+     `queue_carried:memory_projection_failures`, which copies the active and abandoned
+     projection failures (rule 423), `queue_carried:memory_webhook_outbox`, which copies the
+     webhook events of the last 3 days not yet delivered (rule 432), and
      `queue_carried:code_coverage_watches`, which copies the live undelivered coverage
      watches (rule 435). A step may be added only by a release whose upgrade is a full stop:
      a process of the build before it would run sagas while the step copies. N is the first
@@ -8760,6 +8762,30 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_pg_memory_reads.py`, `tests/unit/test_past_time_read.py` and
      `tests/integration/test_memory_get.py` check N's side, and the mixed-version gate does
      not check this rule.
+
+440. **The conflict allowlist lives in Postgres under the Postgres authority**
+     (`loom.conflict_allowlist`, Postgres migration `093_conflict_allowlist.sql`; the
+     one-time step `heads_copied:conflict_allowlist`): N's allows (`conflicts.resolve`) and
+     removes (`conflicts.allowlist_remove`) write the pairs' Postgres rows alone, each in
+     one transaction under the namespace's refusal locks, and N's reads of the pairs read
+     Postgres. No allow, remove, listing, conflict check or dispute read of N touches
+     ClickHouse's `loom.conflict_allowlist`, which N keeps: N's erasure deletes a
+     namespace's Postgres pairs with the step `pg_curation.delete` and still tombstones
+     their ClickHouse rows with `curation.tombstone`, and an org's deletion deletes both.
+     N's first boot copies each live ClickHouse pair into Postgres and keeps the ClickHouse
+     rows. N-1 writes and reads the pairs in ClickHouse alone, so beside N each build would
+     miss the other's allows and removes: N is the first release after 1.4, whose upgrade is
+     a full stop, so no N-1 process runs beside N. Under the ClickHouse authority N writes
+     and reads `loom.conflict_allowlist` in ClickHouse with the statements N-1 runs, and
+     runs no step. A rollback is the full stop's restore; N-1 ignores the Postgres table. A
+     remove of N deletes the Postgres row alone and leaves the ClickHouse row live, so an
+     N-1 started without the restore serves the pairs as they stood at the upgrade: a pair N
+     allowed is flagged again, a pair an operator removed under N is silently allowed again,
+     and a namespace N erased stays erased. `tests/unit/test_conflict_allowlist_pg.py` and
+     `tests/unit/test_conflict_allowlist_boot_copy.py` check the writes, the reads and the
+     copy, and `tests/integration/test_conflict_allowlist_pg.py` and
+     `tests/integration/test_boot_copies_ch.py` check them on live stores; the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 
