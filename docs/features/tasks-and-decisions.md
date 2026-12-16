@@ -1530,8 +1530,12 @@ row's id (`memory.get_by_id`, `memory.update_by_id`, `memory.apply_everywhere` a
 session's erasure, read with a token whose roles cover that namespace) and a copy into the namespace (`memory.copy_to`,
 `memory.cross_promote`) are judged by the same rules once the handler has found the row and admitted the caller on its
 namespace (for a copy, on the namespace it writes to), before it writes or serves. An id the caller cannot read answers
-as a missing one, and no rule is read for it. For a call judged in its handler, the leaves read the agent, user and
-session the call is recorded under in the trace.
+as a missing one, and no rule is read for it. A code read of a repository (`code.why`, `code.catch_up`,
+`code.draft_targets`) is judged the same way by the rules of the code namespace it reads, once the handler has admitted
+the caller on it: the repository's trunk namespace, or for `code.why` and `code.catch_up` the branch namespace of that
+repository the call names. A repository the caller cannot read answers as an unknown one, and no rule is read for it.
+`audit.list` of a namespace is judged by the rules of the namespace it names, once. For a call judged in its handler,
+the leaves read the agent, user and session the call is recorded under in the trace.
 
 ### Modes
 

@@ -1,12 +1,14 @@
-"""A namespace's history rules judge a call addressed by a row's id, and a copy into the
-namespace, as they judge a call that names it: once the handler has the row and has
-admitted the caller on the row's namespace, before it writes, audits or serves.
+"""A namespace's history rules judge a call addressed by a row's id, a copy into the
+namespace and a code read of a repository whose trunk it is, as they judge a call that
+names it: once the handler has the row and has admitted the caller on the row's
+namespace, before it reads, writes, audits or serves.
 
 The real ops run behind the real router and MCP dispatch (`tests.unit.nesting_transports`)
 with their own handlers over stand-in stores. The policy side is real: the mode, the rule
 cache, the evaluator, the decision row and the refusal, over a stand-in rule store and
-trace. The token reads namespace `n` of org `o`; `(o, n)` is restricted and holds one rule
-that denies every call it applies to, unless a case says otherwise."""
+trace. The token reads namespace `n` of org `o`; `(o, n)` is restricted, is the trunk of
+the repository `acme/app` and holds one rule that denies every call it applies to, unless
+a case says otherwise."""
 
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ import contextlib
 import dataclasses
 import json
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -27,11 +30,13 @@ import server.memory.store as memory_repo
 import server.transport.mcp_call as mcp_call
 from server.auth import authz
 from server.auth.context import set_current_auth
+from server.code.app import catch_up, draft_targets, repo_scope, why
 from server.core import request_work
 from server.core.errors import register_exception_handler
 from server.erasure.app import handlers as erasure_handlers
 from server.identity.app import history_policy, policy_gate
 from server.identity.store import policy as policy_repo
+from server.insights.app import audit as audit_app
 from server.insights.app import mentor
 from server.memory.api.models_crud import MemoryRedactOutput, MemoryUpdateByIdOutput
 from server.memory.api.models_decision import DecisionReviewOutput
@@ -67,6 +72,7 @@ from tests.unit.test_ledger_row_handler_namespace import (
 _TEXT = "text-canary"
 _PATTERN = "p1"
 _ERASURE = "e1"
+_REPO = "acme/app"
 _RULE = "no-calls-here"
 # A count is never below zero, so a `forbid` rule on this leaf denies every call it
 # applies to, and a `require` rule on it denies none.
@@ -157,14 +163,15 @@ class _Answer:
 @dataclasses.dataclass
 class _Served:
     """The ops behind both transports with their own handlers, over stand-in stores:
-    namespace `holder` holds `held` under `_MID`, a pattern, an erasure and a version."""
+    namespace `holder` holds `held` under `_MID`, a pattern, an erasure and a version, and
+    is the trunk of the repository `_REPO`."""
 
     wired: Transports
     rows: list[Any]  # the ledger rows the transports filed
     held: MemoryRow | None
     holder: str = "n"
-    # Each write, audit or served answer a handler reached after its check, and whether
-    # the request held a kept call there.
+    # Each read, write, audit or served answer a handler reached after its check, and
+    # whether the request held a kept call there.
     reached: list[str] = dataclasses.field(default_factory=list)
     kept: list[bool] = dataclasses.field(default_factory=list)
 
@@ -254,6 +261,13 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     async def _nothing_upstream(*_a: Any, **_k: Any) -> RowUpstream:
         return RowUpstream([], 0)
 
+    def _repository() -> repo_scope.Repository:
+        return repo_scope.Repository("r1", _REPO, out.holder)
+
+    def _answers(answer: Any, *_a: Any, **_k: Any) -> Any:
+        out.reached.append("served")
+        return answer
+
     updated = MemoryUpdateByIdOutput(updated=True, new_version=8, content_sha256="abc")
     reviewed = DecisionReviewOutput(
         changed=False,
@@ -291,6 +305,24 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     monkeypatch.setattr(memory_handlers, "upstream_changes", _nothing_upstream)
     monkeypatch.setattr(memory_handlers, "row_trust", reaches("trust", RowTrust()))
     monkeypatch.setattr(mentor, "call_hint", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        repo_scope, "resolve_repository", lambda _o, ref: _repository() if ref == _REPO else None
+    )
+    monkeypatch.setattr(repo_scope, "repositories_by_id", lambda _o: {"r1": _repository()})
+    monkeypatch.setattr(
+        repo_scope, "namespace_repo_tag", lambda _o, ns: "repo:r1" if ns == out.holder else ""
+    )
+    monkeypatch.setattr(repo_scope, "repo_for_namespace", lambda _o, _ns: SimpleNamespace())
+    monkeypatch.setattr(why, "_traced", _answers)
+    monkeypatch.setattr(catch_up, "_traced", _answers)
+    monkeypatch.setattr(catch_up, "_now", lambda: _NOW)
+    monkeypatch.setattr(
+        draft_targets, "CodeRepo", lambda: SimpleNamespace(draft_target_counts=reaches("read"))
+    )
+    monkeypatch.setattr(
+        "server.identity.app.restricted_access.note_restricted_access", reaches("audit")
+    )
+    monkeypatch.setattr(audit_app.audit_repo, "list_page", reaches("read", []))
     wired = wire(monkeypatch, [op for op in ALL_OPERATIONS if op.name in _OPS], rows)
     register_exception_handler(wired.app)
     out = _Served(wired=wired, rows=rows, held=_held_row())
@@ -302,9 +334,12 @@ _BY_KEY = {"org": "o", "namespace": "n", "memory_key": "k", "agent": "a"}
 _COPY = {"from_org": "o", "from_namespace": "source", "to_namespace": "n"}
 _DECISION = {"memory_type": "decision"}
 _SCOPED = {"tags": ["scope:session", "lineage:s1"]}
+_FILE = {"org": "o", "repo": _REPO, "path": "src/a.py"}
+_NOW = datetime(2030, 1, 1)  # the time `code.catch_up` reads, which its answer states
 
 # Each call a namespace's rules judge in its handler: the op, the call addressed by the
-# row's id (a copy: into `n`), and the columns of the head it acts on.
+# row's id (a copy: into `n`; a code read: of the repository whose trunk is `n`), and the
+# columns of the head it acts on.
 _CALLS: dict[str, tuple[str, dict[str, Any], dict[str, Any]]] = {
     "memory.update_by_id": ("memory.update_by_id", {**_BY_ID, "value": _TEXT}, {}),
     "memory.apply_everywhere": ("memory.apply_everywhere", _BY_ID, _SCOPED),
@@ -321,6 +356,9 @@ _CALLS: dict[str, tuple[str, dict[str, Any], dict[str, Any]]] = {
     "memory.get_by_id": ("memory.get_by_id", _BY_ID, {}),
     "memory.get_by_id at another time": ("memory.get_by_id", {**_BY_ID, "known_as_of": _THEN}, {}),
     "erasure.status": ("erasure.status", {"erasure_id": _ERASURE}, {}),
+    "code.why": ("code.why", {**_FILE, "start_line": 1, "end_line": 2}, {}),
+    "code.catch_up": ("code.catch_up", _FILE, {}),
+    "code.draft_targets": ("code.draft_targets", _FILE, {}),
 }
 # The same row named by its namespace and key, for the ops that take both forms.
 _NAMED: dict[str, tuple[str, dict[str, Any]]] = {
@@ -328,18 +366,36 @@ _NAMED: dict[str, tuple[str, dict[str, Any]]] = {
     "memory.apply_everywhere": ("memory.apply_everywhere", _BY_KEY),
     "memory.verify": ("memory.verify", _BY_KEY),
 }
-_OPS = {op for op, _body, _columns in _CALLS.values()} | {op for op, _body in _NAMED.values()}
+# The calls that name the namespace their handler's check notes: the gate asked it.
+_NAMES_IT: dict[str, tuple[str, dict[str, Any], str]] = {
+    "audit.list": ("audit.list", {"org": "o", "namespace": "n"}, "read"),
+    "code.why": (
+        "code.why",
+        {"org": "o", "namespace": "n", "path": "src/a.py", "start_line": 1, "end_line": 2},
+        "served",
+    ),
+    "code.catch_up": (
+        "code.catch_up",
+        {"org": "o", "namespace": "n", "path": "src/a.py"},
+        "served",
+    ),
+}
+_OPS = (
+    {op for op, _body, _columns in _CALLS.values()}
+    | {op for op, _body in _NAMED.values()}
+    | {op for op, _body, _reached in _NAMES_IT.values()}
+)
 _COPIES = ("memory.copy_to", "memory.cross_promote")  # they name the namespace they write to
 _TRANSPORTS = ["http", "mcp"]
 
 
-def _over(calls: Iterable[str]) -> list[tuple[str, str]]:
+def _over(calls: Iterable[str], of: dict[str, tuple[Any, ...]] = _CALLS) -> list[tuple[str, str]]:
     """Each of `calls` on each transport that serves its op: MCP serves no hidden op."""
     return [
         (call, transport)
         for call in calls
         for transport in _TRANSPORTS
-        if transport == "http" or not is_hidden(_CALLS[call][0])
+        if transport == "http" or not is_hidden(of[call][0])
     ]
 
 
@@ -385,11 +441,13 @@ _EVERY_CALL = _over(sorted(_CALLS))
 def test_a_call_by_id_is_refused_by_the_rule_of_the_rows_namespace(
     served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch, call: str, transport: str
 ) -> None:
-    """Fails when a call addressed by a row's id, or a copy into the namespace, whose
-    handler admitted the caller on a namespace with a rule that denies it, writes, leaves
-    an audit row or serves; leaves no decision row in that namespace; or files its ledger
-    row outside it or with a text-class entry. The ops that also take a namespace and a
-    key are answered the same by key."""
+    """Fails when a call addressed by a row's id, a copy into the namespace, or a code
+    read of a repository (`code.why`, `code.catch_up`, `code.draft_targets`), whose
+    handler admitted the caller on a namespace with a rule that denies it (the row's, the
+    one the copy writes to, the repository's trunk), reads, writes, leaves an audit row or
+    serves; leaves no decision row in that namespace; or files its ledger row outside it
+    or with a text-class entry. The ops that also take a namespace and a key are answered
+    the same by key."""
     op, body = _by_id(served, monkeypatch, call)
     _is_refusal(served.send(transport, op, body), op, transport)
     assert served.reached == []
@@ -403,7 +461,7 @@ def test_a_call_by_id_is_refused_by_the_rule_of_the_rows_namespace(
 
 
 @pytest.mark.parametrize("transport", _TRANSPORTS)
-@pytest.mark.parametrize("call", ["memory.update_by_id", "memory.get_by_id"])
+@pytest.mark.parametrize("call", ["memory.update_by_id", "memory.get_by_id", "code.why"])
 @pytest.mark.parametrize(
     ("mode", "condition", "decided"),
     [("enforce", _NEVER, "allow"), ("shadow", _ALWAYS, "deny")],
@@ -418,9 +476,10 @@ def test_a_call_by_id_no_rule_blocks_is_served_and_its_decision_recorded(
     condition: dict[str, Any],
     decided: str,
 ) -> None:
-    """Fails when a call by id whose namespace holds a rule that applies and does not
-    deny, or that denies while the deployment only measures (`shadow`), is not served, or
-    leaves no decision row in the row's namespace: `allow`, or `deny` and not enforced."""
+    """Fails when a call by id, or a code read of a repository, whose namespace holds a
+    rule that applies and does not deny, or that denies while the deployment only measures
+    (`shadow`), is not served, or leaves no decision row in the row's namespace (the
+    repository's trunk): `allow`, or `deny` and not enforced."""
     monkeypatch.setattr(settings, "policy_mode", mode)
     rules.stored[("o", "n")] = [_rule(condition)]
     op, body = _by_id(served, monkeypatch, call)
@@ -501,7 +560,9 @@ def test_a_call_answered_as_for_a_missing_row_reads_no_rule(
     (the id is held by a namespace the token has no role on, the head is gone when it is
     read, the row is another user's under a narrowed read scope or `high` and past its
     retention) reads a rule of the namespace that holds the id, leaves a decision row, or
-    is answered otherwise than the same call of an id no namespace holds."""
+    is answered otherwise than the same call of an id no namespace holds. A code read of
+    a repository whose trunk the token has no role on is answered as the read of a
+    repository that is not configured, and reads no rule of the trunk."""
     rules.stored[("o", "other")] = [_rule()]
     op, body = _by_id(served, monkeypatch, call)
     not_there(served, monkeypatch)
@@ -513,14 +574,15 @@ def test_a_call_answered_as_for_a_missing_row_reads_no_rule(
     assert rules.decisions == []
 
 
-_UNHELD_IDS = {"memory_id": _UNHELD, "pattern_id": "p0", "erasure_id": "e0"}
+_UNHELD_IDS = {"memory_id": _UNHELD, "pattern_id": "p0", "erasure_id": "e0", "repo": "acme/none"}
 
 
 def _without_ids(answer: _Answer) -> tuple[bool, int | None, str]:
     """The answer, but for the id the call named."""
     said = json.dumps(answer.body, sort_keys=True, default=str)
-    for named in (_MID, _PATTERN, _ERASURE, *_UNHELD_IDS.values()):
+    for named in (_MID, _PATTERN, _ERASURE, _REPO, *_UNHELD_IDS.values()):
         said = said.replace(f'"{named}"', '"<id>"').replace(f"'{named}'", "'<id>'")
+        said = said.replace(f" {named} ", " <id> ")  # a repository, named in a sentence
     return answer.refused, answer.status, said
 
 
@@ -611,6 +673,46 @@ def test_a_namespace_is_asked_once_for_a_call(
     assert not served.send("http", op, body).refused
     assert rules.decided() == [(op, "mine", "allow", False), (op, "n", "allow", False)]
     assert served.reached == ["lease", "write"] * 2
+
+
+_NAMING = _over(sorted(_NAMES_IT), _NAMES_IT)
+
+
+@pytest.mark.parametrize(("call", "transport"), _NAMING, ids=_ids(_NAMING))
+def test_a_call_that_names_the_namespace_its_handlers_check_notes_is_judged_once(
+    served: _Served, rules: _Rules, call: str, transport: str
+) -> None:
+    """Fails when `audit.list` of a namespace, or `code.why` or `code.catch_up` of a code
+    namespace the call names, whose handler's check notes the namespace the gate asked,
+    is not served, leaves two decision rows in that namespace or none, or files its ledger
+    row outside it."""
+    rules.stored[("o", "n")] = [_rule(_NEVER)]
+    op, body, reached = _NAMES_IT[call]
+    assert not served.send(transport, op, body).refused
+    assert served.reached[-1] == reached
+    assert rules.read == [("o", "n")]
+    assert rules.decided() == [(op, "n", "allow", False)]
+    row = served.row()
+    assert (row.org, row.namespace, row.success) == ("o", "n", True)
+
+
+@pytest.mark.parametrize("transport", _TRANSPORTS)
+def test_a_code_read_of_a_repository_is_judged_by_its_trunk_beside_the_namespace_the_gate_asked(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when a code read that names a repository and no namespace, on a deployment
+    whose code namespace is another than the repository's trunk, is not judged by the
+    rules of both: the deployment's code namespace at the gate and the trunk in the
+    handler, once each."""
+    monkeypatch.setattr(settings, "code_org", "o")
+    monkeypatch.setattr(settings, "code_namespace", "codens")
+    monkeypatch.setattr(settings, "code_self_service_enabled", False)
+    applies = _rule(_NEVER)
+    rules.stored = {("o", "n"): [applies], ("o", "codens"): [applies]}
+    op, body = _by_id(served, monkeypatch, "code.why")
+    assert not served.send(transport, op, body).refused
+    assert served.reached == ["served"]
+    assert rules.decided() == [(op, "codens", "allow", False), (op, "n", "allow", False)]
 
 
 @pytest.mark.parametrize("transport", _TRANSPORTS)

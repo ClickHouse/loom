@@ -272,8 +272,11 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   the call, so a stored answer never reaches another principal.
 - The history policy of a call addressed by a row's id, and of a copy into a
   namespace, runs in its handler for the namespace that holds the row (the one the
-  copy writes to), after the handler's own check of the caller on it. Its refusal is
-  the same `403 POLICY_FORBIDDEN`.
+  copy writes to), after the handler's own check of the caller on it. So does that
+  of `code.why`, `code.catch_up` and `code.draft_targets`, for the code namespace
+  the handler reads: the trunk of the repository the call names. `audit.list` of a
+  namespace is judged once, for the namespace it names. The refusal is the same
+  `403 POLICY_FORBIDDEN`.
 - A rate limiter or traffic classifier that fails lets the request through and
   logs the failure: an outage of that machinery degrades fairness, not
   availability.
