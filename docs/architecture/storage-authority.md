@@ -98,12 +98,13 @@ waves and keep the earliest send deadline. Under the Postgres authority a delive
 take none: the publication lanes' memory rows, search documents and old vectors' retirement
 hold only the refusal locks and checks in Postgres, and a verified session digest's send
 goes through a delivery row of its own ([publication](#publication)). Nor does a content
-send (evidence, chunks, user corrections): it commits a content delivery row instead
-([content deliveries](#content-deliveries)). Every other sender keeps its fence there,
-shared promotion and retirement among them until `shared` has a Postgres head
-([storage layout](storage-layout.md#waves)), and so does every sender under the ClickHouse
-authority. Memory rows commit before their embedding rows are inserted, so a refused value
-write publishes no searchable text.
+send (evidence, chunks, user corrections, and the search documents and vector retirements
+no delivery owes): it commits a content delivery row instead
+([content deliveries](#content-deliveries)). Every other sender keeps its fence there
+(`tests/unit/test_refusal_fence_census.py` lists them), shared promotion and retirement
+among them until `shared` has a Postgres head ([storage layout](storage-layout.md#waves)),
+and so does every sender under the ClickHouse authority. Memory rows commit before their
+embedding rows are inserted, so a refused value write publishes no searchable text.
 The timeout and send guard use absolute deadlines sampled before the remaining
 holder budget is read, so a process suspension cannot extend its ownership window.
 Contending writers wait within the effective write timeout's admission budget. A
@@ -207,7 +208,7 @@ that moves it.
 | `loom.memory_revisions`                 | `(org, namespace, seq)`                                    | every committed row, append-only (a redaction scrubs one in place, and with `LOOM_PG_PAYLOAD_CLEAR_ENABLED` the clearing pass clears a delivered one's payload past the horizon: [payload clearing](#payload-clearing)), with its hash-only audit row and its metadata in typed columns ([revision metadata](#revision-metadata)); no reader reads a revision from it                                                |
 | `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token; deleted when the last target lands                                                                                                                                                                                                |
 | `loom.memory_unconfirmed`               | `(org, namespace, id)`                                     | on a replicated ClickHouse, the rows ClickHouse acknowledged that no confirm has seen on every replica: a table, a witness row's key and version, and the revision (`seq`) of a delivery's marker; keys and versions, no values ([confirmed publication](#confirmed-publication))                                                                                                                                    |
-| `loom.content_deliveries`               | `(org, namespace, token)`                                  | a ClickHouse send of evidence, chunks or a user correction that may still land: a random token and its lease end, no content ([content deliveries](#content-deliveries))                                                                                                                                                                                                                                             |
+| `loom.content_deliveries`               | `(org, namespace, token)`                                  | a ClickHouse send of evidence, chunks, a user correction or a search document no delivery owes that may still land: a random token and its lease end, no content ([content deliveries](#content-deliveries))                                                                                                                                                                                                         |
 | `loom.memory_journal`                   | `(org, namespace, seq, committed_at)`                      | each commit's payload (its stored row without its typed columns and its audit row) with its identity in typed columns, append-only, partitioned by the hour of the commit; written by the commit, by `loom reconcile`'s hold and by a partition drop's carry-forward, kept for the journal's horizon, and read by every reader of a revision ([the journal and the vector stage](#the-journal-and-the-vector-stage)) |
 | `loom.memory_journal_floor`             | `(org, namespace)`                                         | the highest seq of the namespace the journal may lack: its generation when migration 067 ran, raised to a partition's highest seq before the partition is dropped                                                                                                                                                                                                                                                    |
 | `loom.memory_vector_stage`              | `(org, namespace, memory_id, version)`                     | UNLOGGED: the vectors and conflict resolver mark of a writer's search document for one version, written by its commit, until a send publishes them                                                                                                                                                                                                                                                                   |
@@ -1103,15 +1104,19 @@ the three under this authority, and the boot refuses the two settings.
 ### Content deliveries
 
 A ClickHouse send of memory content that no memory delivery publishes (an evidence row, a
-long value's chunks, a user correction) takes no refusal fence under this authority. Before
-its checked transaction it commits one row of `loom.content_deliveries` per (org, namespace)
-of its rows, in one autocommitted statement, leased for `LOOM_PG_DELIVERY_LEASE_SECONDS`
-(`server/core/content_deliveries.py`). The checked transaction takes the refusal locks,
+long value's chunks, a user correction, and a search document or vector retirement: an
+embedding fill, a fence, an entity copy, a retirement of a key's older vectors) takes no
+refusal fence under this authority. Before its checked transaction it commits one row of
+`loom.content_deliveries` per (org, namespace) of its rows, in one autocommitted statement,
+leased for `LOOM_PG_DELIVERY_LEASE_SECONDS` (`server/core/content_deliveries.py`). The
+checked transaction takes the refusal locks (and for search documents the heads' locks),
 checks the refusals and the open erasures, runs the insert, which starts only within the
 row's lease, and deletes the row as its last statement. A send refused before it sent
 anything (a held lock, an open erasure, a refused value, checks that outlasted the lease)
-deletes its row at once, through a cancellation too; one whose insert may still be running
-(a timeout, a cancel) leaves it, and the retention sweep deletes it once its lease and the
+deletes its row at once, through a cancellation too. So does a search document send whose
+orphan vector delete, which is synchronous, answered before a later check refused it:
+nothing it sent can still land. One whose insert or delete may still be running (a
+timeout, a cancel) leaves it, and the retention sweep deletes it once its lease and the
 insert bound have passed. So a send costs two round trips where a fence took three, an org
 has no cap on its sends in flight, and an uncertain send holds back no other writer.
 
@@ -1788,11 +1793,12 @@ its deliveries owe, and the session digests sent through `loom.summary_deliverie
 latest lease in the scope (the user's rows, or the namespaces') each page reads under the
 lock a digest's checking transaction shares. A write's own ClickHouse copies of search rows
 after its publish (a delete's or expiry's vector retirement, a fence, a lift, a status or
-expiry mirror) and what is derived from it (the graph projection, conflict judging, the
-background workers) are writes like any other: one racing an erasure of its scope is the
-race it is under the ClickHouse authority, and the erasure's ClickHouse steps and residue
-census cover what lands before the census. A delivery another holder took over and finished
-is kept settled until that bound has passed after both its lease and its `fenced_until`,
+expiry mirror) and the embedding worker's fills are content sends, which the step waits for
+as well (below). What else is derived from a write (the graph projection, conflict judging,
+the other background workers) is a write like any other: one racing an erasure of its
+scope is the race it is under the ClickHouse authority, and the erasure's ClickHouse steps
+and residue census cover what lands before the census. A delivery another holder took over
+and finished is kept settled until that bound has passed after both its lease and its `fenced_until`,
 since the publisher it replaced may still be sending, so the erasure waits for it too;
 a parked delivery is waited for by its `fenced_until`, the last moment a holder that no
 longer holds it may send (the lease of its last holder when a claim parks it, or the

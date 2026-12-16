@@ -166,6 +166,78 @@ async def test_a_purged_decision_leaves_postgres_and_its_id_stays_as_evidence(or
     assert (await _pg_left(org, [kept_id]))["heads"] == 1
 
 
+class _HeldInsert:
+    """A ClickHouse client whose first insert into `table` sets `entered`, then waits for
+    `release` before it is sent."""
+
+    def __init__(self, client: Any, table: str) -> None:
+        self.client, self.table = client, table
+        self.entered, self.release = asyncio.Event(), asyncio.Event()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.client, name)
+
+    async def insert(self, table: str, *args: Any, **kwargs: Any) -> Any:
+        if table == self.table and not self.entered.is_set():
+            self.entered.set()
+            await self.release.wait()
+        return await self.client.insert(table, *args, **kwargs)
+
+
+@pytest.mark.skipif(not pg.enabled(), reason="the Postgres authority's content delivery rows")
+async def test_a_vector_send_held_over_a_purged_key_leaves_no_vector(org: str) -> None:
+    """A search document of a decision no delivery owes, held inside its insert with the
+    key's head locked when the purge starts, takes no stripe the purge's forget fence
+    waits for: the purge waits for the head lock instead, and deletes what the send
+    landed before it confirms the key."""
+    from server.memory.store import inserts, pg_memory
+    from server.memory.store.rows import search_document_row
+
+    ns = "decisions"
+    await lineage.add(org, ns, URI)
+    gone = sorted(await lineage.mine(org, ns, URI))[0]
+    gone_id = (await lineage.rows(org, ns))[gone]["memory_id"]
+    key = (org, ns, EXTRACTOR_AGENT, "-", "-", gone)
+    head = (await pg_memory.heads_by_keys([key]))[key]
+    mined = await get_client().query_one(
+        "SELECT embedding_model, embedding FROM loom.memory_embeddings FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}",
+        {"org": org, "ns": ns, "key": gone},
+    )
+    assert mined
+    excerpt = f"an excerpt only the held send carries {gone_id}"
+    document = search_document_row(
+        head,
+        embedding_model=mined["embedding_model"],
+        embedding=list(mined["embedding"]),
+        key_embedding=[],
+        key_text="",
+        excerpt=excerpt,
+    )
+    held = _HeldInsert(get_client(), "loom.memory_embeddings")
+    sending = asyncio.create_task(inserts.insert_embedding_rows([document], ch=held))
+    purging: asyncio.Task[list[int]] | None = None
+    try:
+        await asyncio.wait_for(held.entered.wait(), timeout=30)
+        purging = asyncio.create_task(_purge(org, ns, gone))
+        await asyncio.sleep(1)
+        held.release.set()
+        assert len(await asyncio.wait_for(sending, timeout=30)) == 1
+        answers = await asyncio.wait_for(purging, timeout=60)
+    finally:
+        held.release.set()
+        await asyncio.gather(sending, *([purging] if purging else []), return_exceptions=True)
+    assert answers[-1] == 1
+    assert await _ids_left(org, ns, gone, [gone_id]) == {}
+    where = "org = {org:String} AND content_excerpt = {excerpt:String}"
+    assert await _count("loom.memory_embeddings", where, {"org": org, "excerpt": excerpt}) == 0
+    async with pg.connection() as conn:
+        assert (
+            await conn.fetchval("SELECT count(*) FROM loom.content_deliveries WHERE org = $1", org)
+            == 0
+        )
+
+
 async def _purge_both_incarnations(org: str) -> tuple[list[str], list[int]]:
     """A key deleted and written again holds two memory ids; the purge reads both from
     the history and deletes the ClickHouse rows of both. Answers the two ids and the

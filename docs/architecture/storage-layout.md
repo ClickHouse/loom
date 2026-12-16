@@ -453,7 +453,9 @@ namespace's backlog), and the cell's `pg_delivery` and `knowledge_pg_delivery` l
 publish what is left, all under the delivery fencing. Nothing else writes the rows a
 commit owes ClickHouse but the `datasets` exception below; rewrites of derived rows in
 those tables (a pending-embed row's re-embed, the conflict resolver's version rows, the
-provider rebuild's table renamed in whole with writers drained) publish no commit. No
+provider rebuild's table renamed in whole with writers drained) publish no commit. Under
+Postgres a search document rewrite among them commits a content delivery row that an
+erasure waits for ([content deliveries](storage-authority.md#content-deliveries)). No
 staging table or queue is in ClickHouse. Work a revision owes ClickHouse is a target bit
 on its delivery row.
 

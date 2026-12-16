@@ -10414,6 +10414,76 @@ async def test_a_digest_send_deletes_its_namespaces_delivery_rows_that_bound_not
         await pg.close_pool()
 
 
+@pytest.mark.usefixtures("process_ch")
+async def test_a_refusal_step_does_not_wait_for_a_vector_send_and_the_erasure_waits_for_its_row(
+    call: Any, pg_conn: Any, org: str, ch_client: Any
+) -> None:
+    """An embedding fill no delivery owes, held inside its insert, holds a content delivery
+    row and no fence, so a namespace erasure's refusal step does not wait for it.
+    `pg_memory.delete` waits until the row goes when the fill lands, and
+    `memory.refusals.delivered` then records the fill's excerpt, which is refused."""
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.erasure.app.saga_steps import NAMESPACE_STEPS, authority_steps
+    from server.memory.store import inserts, rows
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    excerpt = f"an excerpt only the held fill carries {uuid.uuid4().hex}"
+    made = await call("memory.set", _set(ns, "k", f"a fact {uuid.uuid4().hex}", classify=False))
+    assert made.status_code == 200, made.text
+    await _published(pg_conn, org)
+    head = await _head_row(pg_conn, org, ns)
+    model, vector = ch_client.query(
+        "SELECT embedding_model, embedding FROM loom.memory_embeddings FINAL "
+        "WHERE org = {o:String} AND namespace = {n:String} AND memory_key = 'k'",
+        parameters={"o": org, "n": ns},
+        settings=_SEQUENTIAL,
+    ).result_rows[0]
+    fill = rows.search_document_row(
+        head,
+        embedding_model=model,
+        embedding=list(vector),
+        key_embedding=[],
+        key_text="",
+        excerpt=excerpt,
+    )
+    rows_of = "SELECT count(*) FROM loom.content_deliveries WHERE org = $1"
+    held = _HeldInsert(get_client(), "loom.memory_embeddings")
+    steps = dict(authority_steps(NAMESPACE_STEPS))
+    sending = asyncio.create_task(inserts.insert_embedding_rows([fill], ch=held))
+    deleting: asyncio.Task[Any] | None = None
+    try:
+        await asyncio.wait_for(held.entered.wait(), timeout=30)
+        assert await pg_conn.fetchval(rows_of, org) == 1
+        # Well inside the write limit a drain waits on a held fence.
+        await asyncio.wait_for(steps["memory.refusals"](org, ns), timeout=20)
+        assert not sending.done()
+        deleting = asyncio.create_task(steps["pg_memory.delete"](org, ns))
+        await asyncio.sleep(1)
+        assert not deleting.done()
+        held.release.set()
+        assert len(await asyncio.wait_for(sending, timeout=30)) == 1
+        # The row's lease and the insert bound are more than a minute away.
+        await asyncio.wait_for(deleting, timeout=15)
+        recorded = await steps["memory.refusals.delivered"](org, ns)
+    finally:
+        held.release.set()
+        await asyncio.gather(sending, *([deleting] if deleting else []), return_exceptions=True)
+        await pg.close_pool()
+    assert recorded > 0
+    assert await pg_conn.fetchval(rows_of, org) == 0
+    landed = ch_client.query(
+        "SELECT count() FROM loom.memory_embeddings WHERE org = {o:String} "
+        "AND content_excerpt = {e:String}",
+        parameters={"o": org, "e": excerpt},
+        settings=_SEQUENTIAL,
+    ).result_rows[0][0]
+    assert landed == 1
+    returned = await call("memory.set", _set(ns, "again", excerpt, classify=False))
+    assert returned.status_code == 422, returned.text
+    assert returned.json()["detail"]["reason"] == "forgotten"
+
+
 async def test_a_member_deleted_in_postgres_ahead_of_clickhouse_skips_the_cluster(
     call: Any, pg_conn: Any, org: str
 ) -> None:

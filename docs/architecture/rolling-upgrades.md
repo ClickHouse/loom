@@ -7229,13 +7229,15 @@ full stop covers it.
 
 375. **A content send takes no refusal fence** (Postgres authority; migration
      `068_content_deliveries.sql` in `schemas/pg_migrations/`, no setting and no gate): an
-     evidence, chunk or user-correction send commits a `loom.content_deliveries` row before
-     its checked transaction instead of taking `memory_refusal/` stripes, and deletes it
-     once its send answered. The `memory.refusals` step's drain therefore no longer waits
-     for these sends and the step reads neither `loom.memory_evidence` nor
-     `loom.memory_chunks`: `pg_memory.delete` waits until the rows of its scope are gone,
-     and `memory.refusals.delivered` (rule 153) captures both tables after it. A 1.4 process
-     fences these sends and reads both tables in its first capture, before any wait, so its
+     evidence, chunk or user-correction send, and a search document or vector retirement no
+     delivery owes (`inserts.insert_embedding_rows` without `delivered`), commits a
+     `loom.content_deliveries` row before its checked transaction instead of taking
+     `memory_refusal/` stripes, and deletes it once its send answered. The `memory.refusals`
+     step's drain therefore no longer waits for these sends and the step reads neither
+     `loom.memory_evidence` nor `loom.memory_chunks`: `pg_memory.delete` waits until the
+     rows of its scope are gone, and `memory.refusals.delivered` (rule 153) captures both
+     tables, with the search documents, after it. A 1.4 process fences these sends and reads
+     both tables and the search documents in its first capture, before any wait, so its
      saga would miss what N's unfenced send lands after its refusal step. N is the first
      release after 1.4, whose upgrade is a full stop, so no N-1 process serves beside it,
      and a saga a 1.4 process started and N resumes runs the wait and the capture in N's
@@ -7246,6 +7248,7 @@ full stop covers it.
      tables. A rollback is the full stop's restore, which leaves the table empty: N-1 reads
      nothing of it and fences these sends again. `tests/unit/test_content_deliveries.py`
      checks the send, its row and its fence under ClickHouse alone,
+     `tests/unit/test_refusal_fence_census.py` the senders that keep their stripes,
      `tests/unit/test_memory_refusals.py` the capture split,
      `tests/unit/test_decision_purge.py` the purge's wait, and
      `tests/integration/test_content_deliveries.py` the statements on a real Postgres; the
