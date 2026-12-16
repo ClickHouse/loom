@@ -99,20 +99,14 @@ _DELETES = (
 # or restored from a snapshot entry without one) in a scope with a point refusal: the
 # delete's refusal holds the hash of the value, matched in `_unhashed`. A redaction of
 # one replaces the value the refusal's hash names, and keeps the empty hash: it is read
-# as a delete whatever its value, unless `memory.move` wrote it, which names the row it
-# moved the value to (`duplicate_of`, on a row that is no duplicate), while that row is a
-# live head: it still serves the value. One the store deleted since refused it too. A
-# move by a build before that name, 1.4's among them, names none and is read as a
-# delete: removing more than the store did, never serving what it removed. An apply's
-# tombstone and a sweep's are read by `_DELETES`.
+# as a delete whatever its value. So is one `memory.move` wrote, whose value the row it
+# moved to may serve, or a later delete of that row may have refused: the record cannot
+# tell them apart, and an apply removes more than the store did rather than serve what
+# it removed. An apply's tombstone and a sweep's are read by `_DELETES`.
 _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "'' AS swept, tombstoned_at, source_trace, {served} AS served, "
-    "isNotNull(redacted_at) AND (duplicate_of = '' OR status = 'duplicate' OR duplicate_of "
-    "NOT IN (SELECT toString(memory_id) FROM loom.memory FINAL WHERE org = {{org:String}} "
-    "AND tombstoned_at IS NULL AND memory_id IN (SELECT toUUIDOrNull(duplicate_of) "
-    "FROM loom.memory_versions WHERE org = {{org:String}} AND isNotNull(redacted_at) "
-    "AND duplicate_of != ''))) AS scrubbed "
+    "isNotNull(redacted_at) AS scrubbed "
     "FROM loom.memory_versions "
     "WHERE org = {{org:String}} AND tombstoned_at IS NOT NULL AND content_sha256 IN ('', '0') "
     "AND NOT startsWith(source_trace, {{carried:String}}) "
@@ -772,8 +766,8 @@ def _head_keeps(
 
 async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     """The tombstones `_UNHASHED` reads whose value a point refusal of its own identity
-    holds, or whose value a redaction replaced on a tombstone no move wrote, a page at a
-    time, each page's refusals read once the page is read."""
+    holds, or whose value a redaction replaced, a page at a time, each page's refusals
+    read once the page is read."""
     from server.core.repo_base import query_all_sliced
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX

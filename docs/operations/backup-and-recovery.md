@@ -719,14 +719,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   version it checked: the apply removes no later version, since a write that call did not
   see was written again above its tombstone. A delete of a row stored with no hash is
   told by the hash of its value that its refusal holds; once a redaction replaced that
-  value, any such tombstone in a scope with a point refusal is read as a delete, except
-  one `memory.move` wrote, which names the row it moved the value to, while that row is
-  live. A move by a build
-  before that name (1.4 among them) names none: its tombstone reads as a delete, and the
-  apply removes the key from a copy that may not hold the moved row. It holds each
-  redaction, the live blacklist
-  patterns, the completed erasures of the ledger's last 89 days and the grant
-  revocations, each with its time. In a copy an earlier apply wrote to, it also holds as
+  value, any such tombstone in a scope with a point refusal is read as a delete. So is
+  one `memory.move` wrote, since the record cannot tell whether the row it moved to still
+  serves the value or was deleted since: the apply then removes the key from a copy that
+  may not hold the moved row, removing more than the store did and never serving what it
+  removed. It holds each redaction, the live blacklist patterns, the completed erasures
+  of the ledger's last 89 days and the grant revocations, each with its time. In a copy an earlier apply wrote to, it also holds as
   a redaction each head that apply kept with what it cleared beside the value (below),
   from that apply's `memory.redact` row: its reason reads `restore-carry`, since the row
   holds the caller's as a digest. A session's erasure is read from the audit row of its

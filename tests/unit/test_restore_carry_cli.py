@@ -4055,8 +4055,8 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
     k2 expired. Agent b's k3 expired with the text a deleted: b holds a point refusal of
     another value, and a's refusal is not its identity's. A redaction of a's deleted k5
     replaced the value its refusal's hash names and kept the empty hash, and so did one of
-    a's deleted duplicate k7; a's k6 was moved, and its redacted tombstone names the live
-    row that serves the value, while k9 was moved to a row deleted since; a's k8 was swept,
+    a's deleted duplicate k7. a's k6 was moved to a live row and k9 to a row deleted
+    since: neither redacted tombstone tells which, and both are read. a's k8 was swept,
     which the delete read reads whatever its hash."""
     from server.memory.domain.redaction_lineage import REDACTED_VALUE
     from server.memory.store.sql import SERVED_VALUE
@@ -4114,7 +4114,7 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
         return [r async for r in restore_carry._unhashed(clickhouse_local.LocalCH(*setup), "o")]
 
     read_back = [(r["agent"], r["memory_key"]) for r in asyncio.run(read())]
-    assert read_back == [("a", "k1"), ("a", "k5"), ("a", "k7"), ("a", "k9")]
+    assert read_back == [("a", "k1"), ("a", "k5"), ("a", "k6"), ("a", "k7"), ("a", "k9")]
 
 
 def test_a_refusal_of_another_identity_of_the_value_does_not_stand_for_one(
