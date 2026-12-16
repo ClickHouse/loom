@@ -1430,12 +1430,12 @@ def test_the_build_commands_see_only_an_allowlisted_environment(tmp_path: Path) 
     assert "CREDENTIAL LEAK" not in calls
 
 
-# What a build may see: jvm_build.py's allowlist, the pass's Gradle home, sbt and
-# coursier directories it names (GRADLE_USER_HOME never an inherited one), and what bash
-# sets in every process it starts.
+# What a build may see: jvm_build.py's allowlist, the pass's Gradle home and coursier
+# cache it names (GRADLE_USER_HOME never an inherited one), and what bash sets in every
+# process it starts.
 _BUILD_ENV_NAMES = (
     {"PATH", "HOME", "JAVA_HOME", "MAVEN_OPTS", "LANG", "TMPDIR"}
-    | {"GRADLE_USER_HOME", "JVM_SBT_DIR", "COURSIER_CACHE"}
+    | {"GRADLE_USER_HOME", "COURSIER_CACHE"}
     | {
         name
         for proxy in ("http_proxy", "https_proxy", "no_proxy", "all_proxy")

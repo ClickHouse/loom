@@ -733,9 +733,10 @@ upload one. When the harness reports that no build root builds the tree (its
 left other sources out (`>> jvm: sources left out of the build:`), the note's kind is
 `jvm_partly_built`. An sbt root runs where `sbt` is on the job's `PATH`; without it the
 harness skips every sbt root with a reason the note names. The worker counts sbt among
-the build tools it stores beside the note only when the job can see it: on its search
-path, with a home the sandbox mounts (not under `HOME`, `var/` or the install root). So
-the first pass after sbt is installed where the job sees it rebuilds every root. An sbt
+the build tools it stores beside the note only when the job can see it: the search-path
+directory it is found in and its home both mount in the sandbox (neither under `HOME`,
+`var/` nor the install root). So the first pass after sbt is installed where the job sees
+it rebuilds every root. An sbt
 root that owns no Scala source outside its `project/` and resources (a Java project
 built with sbt, or Scala only in the meta-build) is skipped with that reason, since its
 build documents nothing. Each project of an sbt build converts under its own SCIP

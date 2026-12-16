@@ -239,11 +239,10 @@ def test_the_gradle_home_is_writable_and_the_builds_own(tmp_path: Path, sandboxe
 
 def test_sbt_directories_are_writable_and_named_to_the_build(tmp_path: Path) -> None:
     """sbt's boot, global and Ivy directories and the coursier cache are the pass's,
-    shared by every build: mounted writable and named in JVM_SBT_DIR and COURSIER_CACHE."""
+    shared by every build: mounted writable, the cache named in COURSIER_CACHE."""
     work = tmp_path / "work"
     captured = _job(tmp_path, "")
     assert {str(work / "sbt"), str(work / "coursier")} <= {str(p) for p in captured["writable"]}
-    assert captured["env"]["JVM_SBT_DIR"] == str(work / "sbt")
     assert captured["env"]["COURSIER_CACHE"] == str(work / "coursier")
 
 

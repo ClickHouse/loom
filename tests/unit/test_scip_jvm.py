@@ -417,15 +417,37 @@ def test_definitions_keep_their_own_module_scope_on_a_chain_collision(tmp_path: 
             0,
         ),
     ]
+    # a caller in module three, which defines no App: its reference carries module
+    # three's coordinate, so neither the exact map nor the chain map holds it
+    caller = (
+        "package example;\n\nclass Caller {\n    void call() {\n        App.main();\n    }\n}\n"
+    )
+    _source(tmp_path, "three/src/main/java/example/Caller.java", caller)
+    m3_caller = [
+        _occ(
+            "semanticdb maven maven/com.example/three 0.1.0 example/Caller#call().",
+            *_at(caller, "call"),
+            1,
+        ),
+        _occ(
+            "semanticdb maven maven/com.example/three 0.1.0 example/App#main().",
+            *_at(caller, "main"),
+            0,
+        ),
+    ]
     data = _index(
         _document("one/src/main/java/example/App.java", m1),
         _document("two/src/main/java/example/App.java", m2_app),
         _document("two/src/main/java/example/Driver.java", m2_driver),
+        _document("three/src/main/java/example/Caller.java", m3_caller),
     )
     run = c._prepare(
         data, pb, source_root=root, exclude_generated=False, path_prefix="", skips=c._Skips()
     )
-    assert "example/App#main()." not in c._JVM
+    called = c._convert_document(
+        _document("three/src/main/java/example/Caller.java", m3_caller), run
+    )
+    assert called["edges"] == []
     out = c._convert_document(_document("two/src/main/java/example/Driver.java", m2_driver), run)
     rows = {s["qualified_name"]: s for s in out["symbols"]}
     assert (

@@ -543,13 +543,12 @@ wherever the harness was started, and an operator's
 `LOOM_CODE_SANDBOX_REQUIRED` is honoured. The build sees only an allowlist of the
 harness's environment (`PATH`, `HOME`, `JAVA_HOME`, `MAVEN_OPTS`, `SCIP_JAVA_OPTS`,
 `JVM_TMP`, `JVM_HEAP_MB`, `JVM_GRADLE_JVMARGS`, `LANG`, `TMPDIR` and the proxy
-variables) and `GRADLE_USER_HOME`, the pass's Gradle user home, with the pass's
-`JVM_SBT_DIR` and `COURSIER_CACHE`, and the last MiB
-of its output (the job's output tail) is the root's log. Inside the sandbox it may
-write only the worktree, its own temporary directory, the Maven cache, the Gradle user
-home and sbt's directories, never the
-pass's lists or index, and its one route out is the job's relay, which the command
-reaches behind `jvm_env.sh`. Maven reads no proxy variable, so `jvm_env.sh`
+variables) and `GRADLE_USER_HOME` and `COURSIER_CACHE`, the pass's Gradle user home and
+coursier cache, and the last MiB of its output (the job's output tail) is the root's
+log. Inside the sandbox it may write only the worktree, its own temporary directory,
+the Maven cache, the Gradle user home and sbt's directories, never the pass's lists or
+index, and its one route out is the job's relay, which the command reaches behind
+`jvm_env.sh`. Maven reads no proxy variable, so `jvm_env.sh`
 writes the relay into a `settings.xml` of the job's own `HOME` and points
 `user.home` there; the JVM's own downloads (the Maven wrapper's downloader) read
 the `http(s).proxyHost` and `http(s).proxyPort` properties it adds to

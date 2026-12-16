@@ -106,7 +106,9 @@ def main() -> int:
         help="the Gradle user home, shared by every build: never an inherited GRADLE_USER_HOME",
     )
     ap.add_argument(
-        "--sbt-dir", required=True, help="sbt's boot, global and Ivy directories (JVM_SBT_DIR)"
+        "--sbt-dir",
+        required=True,
+        help="sbt's boot, global and Ivy directories, shared by every build",
     )
     ap.add_argument(
         "--coursier", required=True, help="the coursier cache sbt resolves into (COURSIER_CACHE)"
@@ -145,9 +147,9 @@ def main() -> int:
     if sandboxed:
         # the sandbox's scratch home is the job's own, so jvm_env.sh may write there
         env["JVM_OWN_HOME"] = "1"
-    # sbt's directories and coursier's cache, named on its command line and read from
-    # COURSIER_CACHE, are the pass's, as the Maven repository is
-    env["JVM_SBT_DIR"], env["COURSIER_CACHE"] = args.sbt_dir, args.coursier
+    # sbt's directories, named on its command line, and coursier's cache, which coursier
+    # reads from COURSIER_CACHE, are the pass's, as the Maven repository is
+    env["COURSIER_CACHE"] = args.coursier
     writable += [Path(args.sbt_dir), Path(args.coursier)]
     # Every build in the pass resolves its dependencies into one local
     # repository. An operator's -Dmaven.repo.local in MAVEN_OPTS wins, and that
