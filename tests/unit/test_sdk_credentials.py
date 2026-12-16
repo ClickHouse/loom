@@ -2024,9 +2024,7 @@ def test_a_previous_build_s_answer_names_the_sign_out_of_its_profile(server) -> 
     assert "work" in _stored()["profiles"]
 
 
-_BARE_COMMAND = re.compile(
-    r"run `loom (?:login|logout)`|`loom call /v1/me/service_accounts`", re.ASCII
-)
+_BARE_COMMAND = re.compile(r"run `loom (?:login|logout)`|`loom call /v1/me/service_accounts`")
 
 
 def test_no_text_of_the_library_names_a_sign_in_command_without_its_options() -> None:

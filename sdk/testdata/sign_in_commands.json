@@ -81,7 +81,7 @@
     },
     {
       "name": "a no-break space, a zero-width space and a line separator",
-      "profile": "a b​c d",
+      "profile": "a\u00a0b\u200bc\u2028d",
       "server": null,
       "login": "loom login --profile 'a\\xa0b\\u200bc\\u2028d'"
     },
@@ -93,7 +93,7 @@
     },
     {
       "name": "a character above the basic plane that is not printable",
-      "profile": "a󠀁b",
+      "profile": "a\udb40\udc01b",
       "server": null,
       "login": "loom login --profile 'a\\U000e0001b'"
     }
