@@ -403,6 +403,14 @@ def test_block_claims() -> None:
     )
 
 
+def test_unedited_claims() -> None:
+    block = _block(RETRY)
+    assert pb.unedited_claims(f"Why.\n\n{block}") == (f"{RETRY.outcome} because {RETRY.reasoning}",)
+    assert pb.unedited_claims(block.replace("retry tick", "retry tock")) == ()  # edited
+    assert pb.unedited_claims(block.split("\n", 1)[1]) == ()  # an end marker alone: broken
+    assert pb.unedited_claims("Why.") == ()
+
+
 def test_a_fold_without_its_key_line_is_no_entry_and_leaves_the_next_whole() -> None:
     block = _block(RETRY, PART_SIZE)
     broken = block.replace(f"**Loom key:** `{RETRY.key}`\n", "", 1)

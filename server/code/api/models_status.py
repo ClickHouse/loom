@@ -30,6 +30,7 @@ class CodeIndexStatusInput(_CodeIdentity):
         default_factory=list,
         description="With `commit`: the PR's changed paths; the answer lists those a later "
         "merge changed.",
+        fail_fast=True,
     )
     # A compact answer (identity, watermarks, lags, tiers, commit_coverage) without
     # `state`, the op catalogue and the workers — ~116 KB → ~2 KB on a large repository.

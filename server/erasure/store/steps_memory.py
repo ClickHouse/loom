@@ -1723,8 +1723,8 @@ async def delete_documents_by_user(
 # from the record of their uploads (`loom.blob_uploads`: a document version that
 # named one may since have been replaced and merged away) and from their
 # documents, originals and extraction artifacts alike, so bytes whose catalog
-# row never landed are found too.
-_USERS_OWN_ORIGINALS = (
+# row never landed are found too. `_users_own_originals` closes the statement.
+_USERS_ORIGINALS_HEAD = (
     "SELECT DISTINCT namespace, sha FROM ("
     " SELECT namespace, toString(sha256) AS sha FROM loom.blob_uploads"
     " WHERE org = {org:String} AND user_id = {uid:String}"
@@ -1741,20 +1741,29 @@ _USERS_OWN_ORIGINALS = (
     " UNION ALL SELECT namespace, artifact_sha256 FROM loom.documents FINAL"
     " WHERE org = {org:String} AND user_id != {uid:String} AND artifact_sha256 != ''"
     " AND superseded_at IS NULL"
+)
+_OTHERS_UPLOADS_HOLD = (
     " UNION ALL SELECT namespace, toString(sha256) FROM loom.knowledge_uploads"
     " WHERE org = {org:String} AND user_id != {uid:String} AND expires_at > now64(3)"
+)
+_OTHERS_INGESTIONS_HOLD = (
     " UNION ALL SELECT namespace, toString(sha256) FROM loom.knowledge_ingestions FINAL"
     " WHERE org = {org:String} AND user_id != {uid:String}"
-    " AND state IN ('pending', 'processing'))"
+    " AND state IN ('pending', 'processing')"
 )
 
 
 def _users_own_originals() -> tuple[str, dict[str, Any]]:
-    """`_USERS_OWN_ORIGINALS` with the legal-hold filter of the block on its outer
-    WHERE, whose `sha` is the union's alias: the originals a hold keeps are never read,
-    so neither their objects nor their catalog rows are deleted."""
+    """The statement above, with the legal-hold filter of the block on its outer WHERE,
+    whose `sha` is the union's alias: the originals a hold keeps are never read, so neither
+    their objects nor their catalog rows are deleted. Under the Postgres authority it leaves
+    out the uploads, which are Postgres's: `_others_owed_originals` reads other users' for
+    the pairs of a batch, so none of theirs is bound into ClickHouse."""
+    from server.core import pg
+
+    uploads = "" if pg.enabled() else _OTHERS_UPLOADS_HOLD
     held, params = doc_filter_sql("loom.document_blobs", sha="sha")
-    return _USERS_OWN_ORIGINALS + held, params
+    return _USERS_ORIGINALS_HEAD + uploads + _OTHERS_INGESTIONS_HOLD + ")" + held, params
 
 
 # The catalog rows of those originals, by the pairs bound: reading the subquery
@@ -2048,8 +2057,8 @@ async def _still_own(
 async def _others_owed_originals(org: str, user_id: str, pairs: list[_Original]) -> set[_Original]:
     """Under the Postgres authority, which of `pairs` (namespace, sha) the originals and
     extraction artifacts of other writers' unpublished commits in the org are, or the
-    originals their open ingestion jobs read: one batch's worth at most, however many
-    deliveries or jobs are open."""
+    originals their open ingestion jobs read or their unexpired uploads hold: one batch's
+    worth at most, however many deliveries, jobs or uploads are open."""
     from server.core import pg
 
     # No delivery or job holds an org, or a namespace, Postgres cannot store.
@@ -2067,7 +2076,10 @@ async def _others_owed_originals(org: str, user_id: str, pairs: list[_Original])
         f"WHERE org = $1 AND {NEEDS_ORIGINAL} AND {in_pairs}{others} "
         "UNION SELECT namespace, sha FROM (SELECT namespace, row->>'sha256' AS sha "
         f"FROM loom.knowledge_jobs WHERE org = $1 AND {OPEN_JOB}{others}) AS j "
-        f"WHERE {in_pairs}",
+        f"WHERE {in_pairs} "
+        "UNION SELECT namespace, sha256 FROM loom.knowledge_uploads "
+        "WHERE org = $1 AND expires_at > now() AND (namespace, sha256) IN "
+        f"(SELECT * FROM unnest($2::text[], $3::text[])){others}",
         *args,
     )
     return {(str(r["namespace"]), str(r["sha"])) for r in rows}

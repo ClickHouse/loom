@@ -99,10 +99,16 @@ FIELD_NAMES = {
 # does not know reads as `Unknown` instead of failing the whole response.
 OPEN_ENUMS = frozenset(
     {
+        "CheckFlagOutCategory",
+        "CheckFlagOutField",
+        "ConfirmationState",
         "KindStateKind",
         "SessionBriefCloseOutputState",
         "SetAsideReason",
         "SettledNoteChange",
+        "SuggestionDirection",
+        "SuggestionSaidBy",
+        "SuggestionType",
         "UpstreamChangeChange",
         "UpstreamFlagChange",
         "UseGuidanceReasonsItem",

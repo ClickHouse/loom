@@ -36,7 +36,7 @@ hit carries its `source_resource_id` and its `verification` state; a
 decision's rendered line carries the source after its value. `printed` names
 the rows `rendered` prints, each with its line there, so a reader that was
 already given a line can leave it out; a team row, a decision and a constraint
-are marked `binding`, to be left in.
+are marked `binding`, to be left in, unless refuted or set aside.
 """
 
 from __future__ import annotations
@@ -194,7 +194,8 @@ class _MemoryForFilePrintedRow(BaseModel):
     # code state there.
     line: str
     # True for a team row, a decision or a constraint: it states what holds for the
-    # file, so a reader leaves its line in under every file that names it.
+    # file, so a reader leaves its line in under every file that names it. A refuted or
+    # set-aside row states nothing that holds and is never binding.
     binding: bool = False
 
 
@@ -223,7 +224,8 @@ class MemoryForFileOutput(BaseModel):
     # in the same order among themselves. The rows of the taken-up namespaces
     # (`include_taken_up`) are last, namespace by namespace in the take-up order.
     hits: list[_MemoryForFileHit]
-    # Prompt-ready block: decisions and constraints whole, the other rows cut at token_budget;
+    # Prompt-ready block: decisions and constraints whole, the other rows (a refuted or
+    # set-aside decision or constraint among them) cut at token_budget;
     # a row the caller wrote in another of their namespaces on one capped line, in the room
     # the others left; a taken-up namespace's row on one capped line that names its
     # namespace and author, after the other rows and outside token_budget. A row that

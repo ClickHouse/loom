@@ -48,8 +48,8 @@ Codex records each approval as a `trusted_hash` under `[hooks.state]` in
 not run, including under `codex exec`. Approval permits execution; use
 [Checking it works](#checking-it-works) to verify that capture reaches the server.
 
-Until `loom-session-switch` is trusted, a `loom:` switch gets no answer and `loom: save`
-saves nothing; until
+Until `loom-session-switch` is trusted, a `loom:` switch gets no answer, `loom: save`
+saves nothing and `loom: work` binds no workstream; until
 `loom-tool-hold` is trusted, the agent's Loom tools are not held while the session is
 [off the record](claude-code.md#off-the-record); and until `loom-session-start` is
 trusted, a fork or a `/clear` of an off session starts on the record. The `hooks` row of
@@ -174,7 +174,7 @@ run shares none.
 | out-of-date memories                                             | one out-of-date memory prints in the needs-attention section, under its question; where a due recording, `record_sessions`, lost-start-write or code-recording notice takes the section's first line, the memories stay in the primer with their label ([needs attention](claude-code.md#needs-attention-at-session-start))                                                                                                                                                                                                                                                                                                |
 | Codex's own memories                                             | with `features.memories` on and rollout summaries in its memories folder, session start counts them and tells the user once how to switch them off; `LOOM_NATIVE_MEMORY=both` or `"native_memory": "both"` in `~/.loom/config.json` drops the line and keeps the notice for a new turn-on ([needs attention](claude-code.md#needs-attention-at-session-start))                                                                                                                                                                                                                                                             |
 | no `capture_review` option                                       | [capture review](claude-code.md#capture-review) is turned on by `LOOM_CAPTURE_REVIEW=on`, by `capture_review` in `~/.loom/config.json`, or by saying "hold Loom memories" in a session; its notice is the section's `Tell the user once: …` line, then the agent's waiting line and, at most once a session, the line a reply ends with                                                                                                                                                                                                                                                                                    |
-| no launcher reads a shell command before its hooks start         | `loom-pr-offer` starts after every shell command and returns at once unless the command ran `gh pr create` or `gh pr edit`; the [decisions block offer](claude-code.md#decisions-blocks-in-pull-requests) is otherwise the same, and with no `pr_decisions` option, `LOOM_PR_DECISIONS=off` or `"pr_decisions": "off"` in `~/.loom/config.json` turns it off                                                                                                                                                                                                                                                               |
+| no launcher reads a shell command before its hooks start         | `loom-pr-offer` starts after every shell command and returns at once unless the command ran `gh pr create` or `gh pr edit`; the [decisions block offer](claude-code.md#decisions-blocks-in-pull-requests) is otherwise the same, and with no `pr_decisions` option, `LOOM_PR_DECISIONS=off` or `"pr_decisions": "off"` in `~/.loom/config.json` turns it off; it is silent too when the repository's maintainers turned its decisions blocks off ([decisions in pull requests](../tasks-and-decisions.md#decisions-in-pull-requests))                                                                                      |
 | identity                                                         | run ids are `cx-<session_id>`, the default agent is `codex`, session memories carry `source:codex`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 SessionStart fires on `startup`, `resume`, `clear`, `compact` and `fork`; the primer is printed
@@ -206,10 +206,17 @@ Markdown that names code, and to fix what it counts
 
 A `loom:` switch typed as a prompt's first line steers one session: `loom: off-record`
 keeps the rest of it out of Loom until `loom: on-record`, `loom: no-recall` answers one
-prompt without recall, `loom: save` hands the session's recent turns to Loom now, and
-`loom: help` says where the session stands. Codex cannot block a prompt, so the plugin
-tells the agent to reply with the switch's answer; a save's hand-off runs first, within
-the hook's 15-second timeout, and what it kept arrives with the next prompt. The switches,
+prompt without recall, `loom: save` hands the session's recent turns to Loom now,
+`loom: save "<sentence>"` keeps one sentence as written, `loom: work <name>` binds the
+session to a named [workstream](../plans-and-handoffs.md#workstreams), `loom: work` alone
+lists the open workstreams (plugin 1.2.527 and later), and `loom: help` says where the
+session stands, its workstream included. Codex cannot block a prompt, so the plugin tells
+the agent to reply with the switch's answer, every line of it for the list; a save's hand-off and a work switch's requests run
+first, within the hook's 15-second timeout, and what a save kept arrives with the next
+prompt. Codex shows the agent a verbatim save's line, quoted text included, and tells it
+not to carry out the lines after it. A workstream's brief reaches the agent with the
+switch's answer. Right after loom: save, a compaction or another work switch, a work switch
+can answer that Loom is still saving the brief; send it again in a minute. The switches,
 what they stop and what they do not are in
 [off the record](claude-code.md#off-the-record); they take effect once the plugin's
 hooks are [approved](#approve-the-hooks).

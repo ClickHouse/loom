@@ -6,10 +6,16 @@
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { inspectKnowledgeSource, setSourceRetention, updateKnowledgeSource } from "../api/knowledgeSources";
+import {
+  inspectKnowledgeSource,
+  setSourceRetention,
+  setSourceRules,
+  updateKnowledgeSource,
+  type SetRulesResult,
+} from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
-import type { KnowledgeSourceDetail, WouldDelete } from "../lib/knowledgeSources";
+import type { KnowledgeSourceDetail, RuleOut, RulePreview, WouldDelete } from "../lib/knowledgeSources";
 import { axeViolations, unlabeledControls } from "../test/axe";
 import { retentionChange, SourcePrivacyDialog } from "./SourcePrivacyDialog";
 
@@ -17,6 +23,7 @@ vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
   inspectKnowledgeSource: vi.fn(),
   setSourceRetention: vi.fn(),
+  setSourceRules: vi.fn(),
   updateKnowledgeSource: vi.fn(),
 }));
 vi.mock("../components/Toast", async (importOriginal) => ({
@@ -106,7 +113,7 @@ const refused = (status: number, code: string, detail: Record<string, unknown> =
 
 const sent = () => vi.mocked(setSourceRetention).mock.calls.map(([, , body]) => body);
 
-function open(kind = "recording") {
+function open(kind = "recording", openAt?: { rule: string }) {
   const onChanged = vi.fn();
   const onClose = vi.fn();
   render(
@@ -114,6 +121,7 @@ function open(kind = "recording") {
       org="acme"
       namespace="eng"
       source={{ name: NAME, kind }}
+      openAt={openAt}
       onChanged={onChanged}
       onClose={onClose}
     />,
@@ -640,5 +648,345 @@ describe("retentionChange", () => {
     expect(retentionChange(d, { on: "off", days: "30", scope: "discussions" })).toEqual({ retention_days: 0 });
     expect(retentionChange(d, { on: "on", days: "0", scope: "discussions" })).toBeNull();
     expect(retentionChange(detail(), { on: "off", days: "30", scope: "" })).toBeNull();
+  });
+});
+
+describe("SourcePrivacyDialog: exclusion rules", () => {
+  const RULE = (over: Partial<RuleOut> = {}): RuleOut => ({
+    rule_id: "r_14",
+    kind: "title_contains",
+    value: { text: "[privileged]" },
+    note: "",
+    created_by: "ana@acme.com",
+    created_at: "2026-12-03T10:00:00Z",
+    removed: 2,
+    excluded: 0,
+    unchecked: 0,
+    pending_change: "",
+    ...over,
+  });
+  const preview = (over: Partial<RulePreview> = {}): RulePreview => ({
+    index: 0,
+    rule_id: "",
+    kind: "title_contains",
+    matches: 0,
+    partial: 0,
+    sample: [],
+    unchecked: { count: 0, reason: "" },
+    warnings: [],
+    meeting_id: "",
+    ...over,
+  });
+  const rulesAnswer = (over: Partial<SetRulesResult> = {}): SetRulesResult => ({
+    name: NAME,
+    rules: [],
+    previews: [],
+    would_delete: null,
+    returns_now: 0,
+    returns_now_exact: true,
+    pending_changes: [],
+    removed: "",
+    changed: false,
+    ...over,
+  });
+  const rulesSent = () => vi.mocked(setSourceRules).mock.calls.map(([, , body]) => body);
+  const section = async () =>
+    (await screen.findByRole("heading", { name: "Exclusion rules" })).closest("section") as HTMLElement;
+  const withRules = (rules: RuleOut[], over: Partial<KnowledgeSourceDetail> = {}) =>
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail({ rules, ...over }));
+  const typeName = async (user: ReturnType<typeof userEvent.setup>) =>
+    user.type(screen.getByRole("textbox", { name: `Type ${NAME} to confirm` }), NAME);
+
+  // Fails when a rule kind's row loses its words, its author, its count or its Remove…, or a
+  // reader of the rule is not told what removing it brings back from the store.
+  it("lists every rule kind by number with what removing it reads again", async () => {
+    withRules([
+      RULE({ rule_id: "r_20", kind: "document", value: { address: "zoom/prep" }, note: "Board prep", removed: 1 }),
+      RULE({}),
+      RULE({ rule_id: "r_3", kind: "participant", value: { email: "ben@acme.com" }, removed: 0 }),
+      RULE({ rule_id: "r_5", kind: "meeting", value: { meeting_id: "84512345678" }, removed: 0 }),
+      RULE({
+        rule_id: "r_7",
+        kind: "occurrence",
+        value: { meeting_id: "84512345678", date: "2026-12-20", timezone: "Europe/Berlin" },
+        removed: 0,
+      }),
+      RULE({ rule_id: "r_9", kind: "unreadable", value: {}, created_by: "", removed: 0 }),
+    ]);
+    open();
+    const rules = await section();
+    const rows = within(rules).getAllByRole("listitem");
+    expect(rows.map((r) => r.querySelector("p")?.textContent)).toEqual([
+      "Attended by ben@acme.com · added by ana@acme.com on Dec 3, 2026",
+      "Meeting 84512345678 · added by ana@acme.com on Dec 3, 2026",
+      "Meeting 84512345678 on Dec 20, 2026 (Europe/Berlin) · added by ana@acme.com on Dec 3, 2026",
+      "A rule Loom couldn't read",
+      "Title contains '[privileged]' · added by ana@acme.com on Dec 3, 2026 · removed 2",
+      "One document: Board prep · deleted for good on Dec 3, 2026 by ana@acme.com",
+    ]);
+    expect(rows[4]).toHaveTextContent(
+      "Removing it: new meetings with this title will be read again. The 2 transcripts it removed were deleted for good; only those that Zoom still lists (last 30 days) come back.",
+    );
+    expect(within(rules).getAllByRole("button", { name: /^Remove rule r_/ })).toHaveLength(6);
+  });
+
+  // Fails when the removal is sent without its dry run, without the typed name, or the
+  // confirm does not say what comes back now.
+  it("Remove… counts what comes back, then sends remove with the name", async () => {
+    withRules([RULE()]);
+    vi.mocked(setSourceRules)
+      .mockResolvedValueOnce(rulesAnswer({ returns_now: 2, previews: [preview({ index: null, rule_id: "r_14" })] }))
+      .mockResolvedValueOnce(rulesAnswer({ changed: true, removed: "Removed rule r_14." }));
+    const { user, onChanged } = open();
+    await user.click(within(await section()).getByRole("button", { name: /^Remove rule r_14/ }));
+    const asked = await screen.findByRole("heading", { name: "Remove this rule?" });
+    const step = asked.parentElement as HTMLElement;
+    expect(step).toHaveTextContent("Meetings titled '[privileged]' will be read and mined again from the next sync.");
+    expect(step).toHaveTextContent("2 that Zoom still lists (last 30 days) come back now.");
+    const button = within(step).getByRole("button", { name: "Remove rule" });
+    expect(button).toBeDisabled();
+    await typeName(user);
+    await user.click(button);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Removed rule r_14.", "ok"));
+    expect(rulesSent()).toEqual([
+      { remove: ["r_14"], dry_run: true },
+      { remove: ["r_14"], confirm: NAME },
+    ]);
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  // Fails when a document rule's removal is not asked as letting its document back in, or
+  // the store words do not follow the source's kind.
+  it.each([
+    ["recording", "if Zoom still lists it (last 30 days)"],
+    ["gdrive", "if Drive still has it"],
+  ])("a %s document rule's Remove… asks to let it back in", async (kind, store) => {
+    withRules([RULE({ rule_id: "r_20", kind: "document", value: { address: "a" }, note: "Board prep" })], {
+      kind,
+      retention_scope: "all",
+    });
+    vi.mocked(setSourceRules)
+      .mockResolvedValueOnce(rulesAnswer({ returns_now: 1 }))
+      .mockResolvedValueOnce(rulesAnswer({ changed: true, removed: "Removed rule r_20." }));
+    const { user } = open(kind);
+    await user.click(within(await section()).getByRole("button", { name: "Remove rule r_20: Board prep" }));
+    const asked = await screen.findByRole("heading", { name: "Let 'Board prep' back in?" });
+    expect(asked.parentElement).toHaveTextContent(
+      `It was deleted for good. ${NAME} reads it again at its next sync ${store}, and mines its decisions again if mining is on.`,
+    );
+    await typeName(user);
+    await user.click(screen.getByRole("button", { name: "Let back in" }));
+    await waitFor(() => expect(rulesSent()).toHaveLength(2));
+    expect(rulesSent()[1]).toEqual({ remove: ["r_20"], confirm: NAME });
+  });
+
+  // Fails when the empty section says nothing of what a rule does, or Add a rule offers a
+  // document rule (excluded from the Library) or another kind's choices.
+  it("the empty state, and Add a rule's choices without a document rule", async () => {
+    withRules([]);
+    const { user } = open();
+    const rules = await section();
+    expect(rules).toHaveTextContent(
+      "No exclusion rule on this source. A rule keeps meetings or threads out before Loom reads them. A document deleted for good with Exclude from its source… in the Library is listed here too.",
+    );
+    await user.click(within(rules).getByRole("button", { name: "Add a rule" }));
+    expect(
+      within(rules)
+        .getAllByRole("radio")
+        .map((r) => r.getAttribute("aria-label")),
+    ).toEqual([
+      "Never read meetings whose title contains…",
+      "Never read meetings attended by…",
+      "Never read this series…",
+      "Never read one occurrence…",
+    ]);
+    await user.click(within(rules).getByRole("radio", { name: "Never read this series…" }));
+    expect(within(rules).getByRole("textbox", { name: "Meeting ID" })).toHaveAccessibleDescription(
+      "The 9 to 12 digit meeting ID from the Zoom invite. From a transcript in the Library, Exclude from its source… offers its series with the ID filled in.",
+    );
+  });
+
+  // Fails when a rule that deletes is saved without its typed confirm or its hash, when its
+  // confirm is not its own (retention's words), or the preview leaves out what it found.
+  it("a rule that deletes is previewed, then confirmed with the name and the hash", async () => {
+    withRules([]);
+    vi.mocked(setSourceRules)
+      .mockResolvedValueOnce(
+        rulesAnswer({
+          previews: [
+            preview({
+              matches: 2,
+              sample: [
+                {
+                  title: "Meeting 84512345678 2026-11-04 15:00 UTC",
+                  first_line: "[privileged] board call",
+                  item_time: "2026-11-04T15:00:00Z",
+                  matched_field: "topic",
+                  matched_text: "[privileged] board call",
+                },
+              ],
+              unchecked: { count: 3, reason: "no_topic" },
+            }),
+          ],
+          would_delete: would({
+            documents: 2,
+            by_type: { meeting_transcript: 2 },
+            decisions_deleted: 5,
+            decisions_kept: 1,
+          }),
+        }),
+      )
+      .mockResolvedValueOnce(
+        rulesAnswer({
+          changed: true,
+          pending_changes: [
+            { ...PENDING, id: "pc_40", cause: "rule:r_1", documents: 2, by_type: { meeting_transcript: 2 } },
+          ],
+        }),
+      );
+    const { user } = open();
+    const rules = await section();
+    await user.click(within(rules).getByRole("button", { name: "Add a rule" }));
+    await user.click(within(rules).getByRole("radio", { name: "Never read meetings whose title contains…" }));
+    await user.type(within(rules).getByRole("textbox", { name: "Title contains" }), "[[privileged]");
+    await user.click(within(rules).getByRole("button", { name: "Preview" }));
+    const asked = await screen.findByRole("heading", { name: `Add this exclusion rule to ${NAME}?` });
+    const step = asked.parentElement as HTMLElement;
+    expect(step).toHaveTextContent("Matches 2 stored transcripts.");
+    expect(step).toHaveTextContent("[privileged] board call · Nov 4, 2026, 15:00 UTC · topic: [privileged] board call");
+    expect(step).toHaveTextContent(
+      "3 transcripts have no meeting topic Loom can read, so this rule can't match them. They stay in Loom. Exclude them one by one if needed.",
+    );
+    expect(step).toHaveTextContent(
+      "2 meeting transcripts and 5 decisions mined only from them will be deleted 1 hour after you confirm, and cannot be restored. Until then, Cancel on the source's row stops it.",
+    );
+    expect(step).toHaveTextContent("1 decision a person kept stays, marked 'Source gone'.");
+    const button = within(step).getByRole("button", { name: "Delete and add rule" });
+    expect(button).toBeDisabled();
+    await typeName(user);
+    await user.click(button);
+    await waitFor(() => expect(rulesSent()).toHaveLength(2));
+    const rule = { kind: "title_contains", value: { text: "[privileged]" } };
+    expect(rulesSent()).toEqual([
+      { add: [rule], dry_run: true },
+      { add: [rule], confirm: NAME, preview_sha256: HASH },
+    ]);
+    expect(toast).toHaveBeenCalledWith(
+      `Added the exclusion rule to ${NAME}. 2 meeting transcripts will be deleted at 14:00 UTC (in 1 hour). Until then, Cancel on the source's row stops it.`,
+      "ok",
+    );
+  });
+
+  // Fails when a rule that matches nothing asks for the name, or a name-only attendee rule
+  // is saved without its warning.
+  it("a rule with no match saves on Add rule, with the name-only warning", async () => {
+    withRules([]);
+    vi.mocked(setSourceRules)
+      .mockResolvedValueOnce(rulesAnswer({ previews: [preview({ kind: "participant", warnings: ["name_only"] })] }))
+      .mockResolvedValueOnce(rulesAnswer({ changed: true }));
+    const { user } = open();
+    const rules = await section();
+    await user.click(within(rules).getByRole("button", { name: "Add a rule" }));
+    await user.click(within(rules).getByRole("radio", { name: "Never read meetings attended by…" }));
+    await user.type(within(rules).getByRole("textbox", { name: "Attendee's email or name" }), "Ben");
+    await user.click(within(rules).getByRole("button", { name: "Preview" }));
+    expect(
+      await within(rules).findByText("Matches anyone shown as 'Ben'. Use an email to match one person."),
+    ).toBeInTheDocument();
+    expect(within(rules).queryByRole("textbox", { name: `Type ${NAME} to confirm` })).toBeNull();
+    await user.click(within(rules).getByRole("button", { name: "Add rule" }));
+    await waitFor(() => expect(rulesSent()).toHaveLength(2));
+    expect(rulesSent()[1]).toEqual({ add: [{ kind: "participant", value: { speaker_name: "Ben" } }] });
+    expect(toast).toHaveBeenCalledWith(`Added the exclusion rule to ${NAME}. Loom never reads what it matches.`, "ok");
+  });
+
+  // Fails when a refusal of the attendee scope or of the rule limit is not worded.
+  it.each([
+    [
+      new ApiError({ status: 422, code: "RULE_UNCHECKABLE", message: "scope", detail: {} }),
+      "This source cannot check attendees: its Zoom app lacks the participants read scope. Add the scope in Zoom, then rotate the credential.",
+    ],
+    [
+      new ApiError({ status: 422, code: "BAD_CONFIG", message: "limit", detail: { reason: "rule_limit" } }),
+      "This source has 100 exclusion rules, the most it takes. Remove one first.",
+    ],
+  ])("words a refused preview", async (error, words) => {
+    withRules([]);
+    vi.mocked(setSourceRules).mockRejectedValueOnce(error);
+    const { user } = open();
+    const rules = await section();
+    await user.click(within(rules).getByRole("button", { name: "Add a rule" }));
+    await user.click(within(rules).getByRole("radio", { name: "Never read meetings attended by…" }));
+    await user.type(within(rules).getByRole("textbox", { name: "Attendee's email or name" }), "ben@acme.com");
+    await user.click(within(rules).getByRole("button", { name: "Preview" }));
+    expect(await within(rules).findByText(words)).toBeInTheDocument();
+  });
+
+  // Fails when Open the rule lands anywhere but that rule's Remove…, or an id no longer
+  // listed leaves the focus nowhere in the section.
+  it("openAt focuses the rule's Remove…, and an unknown id the section's heading", async () => {
+    withRules([RULE({ rule_id: "r_3" }), RULE()]);
+    open("recording", { rule: "r_14" });
+    const remove = await screen.findByRole("button", { name: /^Remove rule r_14/ });
+    await waitFor(() => expect(remove).toHaveFocus());
+    cleanup();
+    open("recording", { rule: "r_99" });
+    const heading = await screen.findByRole("heading", { name: "Exclusion rules" });
+    await waitFor(() => expect(heading).toHaveFocus());
+  });
+
+  // Fails when rules Loom couldn't read are removed without the dry run's count or the
+  // typed name, or another rule is named with them.
+  it("removes the rules Loom couldn't read after counting what comes back", async () => {
+    withRules([
+      RULE(),
+      RULE({ rule_id: "r_9", kind: "unreadable", value: {} }),
+      RULE({ rule_id: "r_11", kind: "unreadable", value: {} }),
+    ]);
+    vi.mocked(setSourceRules)
+      .mockResolvedValueOnce(rulesAnswer({ returns_now: 4 }))
+      .mockResolvedValueOnce(rulesAnswer({ changed: true, removed: "Removed rules r_9 and r_11." }));
+    const { user } = open();
+    await user.click(within(await section()).getByRole("button", { name: "Remove the rules Loom couldn't read" }));
+    const asked = await screen.findByRole("heading", {
+      name: "Remove the rules Loom couldn't read? Add them again if they are still needed.",
+    });
+    expect(asked.parentElement).toHaveTextContent("4 items these rules excluded come back at the next sync.");
+    await typeName(user);
+    await user.click(screen.getByRole("button", { name: "Remove the rules Loom couldn't read" }));
+    await waitFor(() => expect(rulesSent()).toHaveLength(2));
+    expect(rulesSent()).toEqual([
+      { remove: ["r_9", "r_11"], dry_run: true },
+      { remove: ["r_9", "r_11"], confirm: NAME },
+    ]);
+  });
+
+  // Fails when a row's button or a field of the add form has no name, or the occurrence's
+  // UTC window is not shown for the day and zone typed.
+  it("labels every control of the rows and the add form, and shows an occurrence's UTC window", async () => {
+    withRules([RULE(), RULE({ rule_id: "r_9", kind: "unreadable", value: {} })]);
+    const { user } = open();
+    const rules = await section();
+    await user.click(within(rules).getByRole("button", { name: "Add a rule" }));
+    await user.click(within(rules).getByRole("radio", { name: "Never read one occurrence…" }));
+    await user.type(within(rules).getByRole("textbox", { name: "Meeting ID" }), "84512345678");
+    await user.type(within(rules).getByRole("textbox", { name: "Date (YYYY-MM-DD)" }), "2026-12-20");
+    const zone = within(rules).getByRole("textbox", { name: "Time zone" });
+    await user.clear(zone);
+    await user.type(zone, "Europe/Berlin");
+    expect(rules).toHaveTextContent("The day reads 2026-12-19 23:00 to 2026-12-20 23:00 UTC.");
+    expect(within(rules).getByRole("button", { name: "Preview" })).toBeEnabled();
+    expect(unlabeledControls(document.body)).toEqual([]);
+    vi.useRealTimers();
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when a source whose answer carries no rules (a reader, an older server) is drawn
+  // an Exclusion rules section.
+  it("draws no section without the admin's rules", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail());
+    open();
+    await screen.findByRole("switch", { name: "Delete automatically" });
+    expect(screen.queryByRole("heading", { name: "Exclusion rules" })).toBeNull();
   });
 });

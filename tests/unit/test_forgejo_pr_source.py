@@ -20,8 +20,10 @@ import pytest
 
 from server.clients import forgejo
 from server.clients.github import GitHubError, RateLimited
+from server.code.app import pr_decisions_state
 from server.code.domain.index import repos as r
 from server.code.domain.index.remote import forgejo_api_repo, pr_web_url
+from server.code.domain.pr_decisions import DEFAULT
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
 
@@ -356,6 +358,8 @@ async def test_worker_writes_pr_rows_for_a_forgejo_entry(monkeypatch: pytest.Mon
         patch("server.code.domain.index.repos.configured_repos", return_value=[_forgejo_entry()]),
         patch.object(forgejo, "get_client", return_value=_replay(routes, calls)),
         patch.object(w.run_links, "resolve_pending", AsyncMock()),
+        # The trunk's PR decision switches: read-back off, so the pass queues nothing.
+        patch.object(pr_decisions_state, "read_state", AsyncMock(return_value=DEFAULT)),
     ):
         result = await w.run_pass()
     assert result.errors == [] and result.prs_upserted == 4 and result.reviews_upserted == 0
@@ -392,6 +396,8 @@ async def test_a_pass_counts_the_prs_of_every_entry() -> None:
         patch("server.code.domain.index.repos.configured_repos", return_value=entries),
         patch.object(forgejo, "get_client", return_value=_replay(routes, [])),
         patch.object(w.run_links, "resolve_pending", AsyncMock()),
+        # The trunk's PR decision switches: read-back off, so the pass queues nothing.
+        patch.object(pr_decisions_state, "read_state", AsyncMock(return_value=DEFAULT)),
     ):
         result = await w.run_pass()
     assert result.errors == [] and result.prs_upserted == 8  # 4 for each entry
@@ -590,6 +596,8 @@ async def test_the_worker_reads_past_ten_pages_of_other_branches_to_its_cursor()
         patch("server.code.domain.index.repos.configured_repos", return_value=[_forgejo_entry()]),
         patch.object(forgejo, "get_client", return_value=_replay(routes, [])),
         patch.object(w.run_links, "resolve_pending", AsyncMock()),
+        # The trunk's PR decision switches: read-back off, so the pass queues nothing.
+        patch.object(pr_decisions_state, "read_state", AsyncMock(return_value=DEFAULT)),
     ):
         result = await w.run_pass()
     assert result.errors == []

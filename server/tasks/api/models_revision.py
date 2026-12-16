@@ -6,8 +6,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, Field, model_validator
 
+from server.core.input_bounds import ClosedModel
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.tasks.domain.revision_comparison import NOTE, TASK_SET_VALUES
 
@@ -209,13 +210,12 @@ _TaskSetValues = Annotated[
 ]
 
 
-class RunCompareRevisionsTaskSet(BaseModel):
+class RunCompareRevisionsTaskSet(ClosedModel):
     """The runs a comparison counts, by what their run rows hold. Each field lists up
     to 20 exact values; an empty list takes any value, and an empty string in a list
     takes the runs that recorded none."""
 
     # A field that is not one of the four is refused: ignored, it would filter nothing.
-    model_config = ConfigDict(extra="forbid")
 
     # The agents whose runs are counted.
     agent: _TaskSetValues = Field(default_factory=list)

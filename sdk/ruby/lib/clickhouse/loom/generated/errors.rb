@@ -700,6 +700,11 @@ module ClickHouse
       CODE = "NAMESPACE_TAKEN"
     end
 
+    # `NOTHING_TO_SET`: Server code
+    class NothingToSet < Error
+      CODE = "NOTHING_TO_SET"
+    end
+
     # `NOT_A_QUESTION_INBOX`: HTTP 422. 422 — `question.ask`'s `to` names an inbox (`inbox`) whose name does not start with `questions-`.
     class NotAQuestionInbox < Error
       CODE = "NOT_A_QUESTION_INBOX"
@@ -1043,6 +1048,11 @@ module ClickHouse
     # `ROLE_CEILING`: Server code
     class RoleCeiling < Error
       CODE = "ROLE_CEILING"
+    end
+
+    # `RULE_UNCHECKABLE`: HTTP 422. 422 — a `participant` exclusion rule on a source whose credential cannot read participants: the message names the missing read scope (`missing_scope`).
+    class RuleUncheckable < Error
+      CODE = "RULE_UNCHECKABLE"
     end
 
     # `RUN_CHECKS_LIMIT`: HTTP 409. 409 — `run.progress` or `run.complete` reported checks whose new ids would take the run past the distinct check ids it may hold (`limit`); `held` is how many it holds.
@@ -1481,6 +1491,7 @@ module ClickHouse
       "NAMESPACE_NOT_ACCESSIBLE" => NamespaceNotAccessible,
       "NAMESPACE_NOT_FOUND" => NamespaceNotFound,
       "NAMESPACE_TAKEN" => NamespaceTaken,
+      "NOTHING_TO_SET" => NothingToSet,
       "NOT_A_QUESTION_INBOX" => NotAQuestionInbox,
       "NOT_A_REPO" => NotARepo,
       "NOT_A_SOURCE" => NotASource,
@@ -1550,6 +1561,7 @@ module ClickHouse
       "RESOURCE_NOT_FOUND" => ResourceNotFound,
       "RESTRICTED_NOT_OPEN" => RestrictedNotOpen,
       "ROLE_CEILING" => RoleCeiling,
+      "RULE_UNCHECKABLE" => RuleUncheckable,
       "RUN_CHECKS_LIMIT" => RunChecksLimit,
       "RUN_NOT_ACTIVE" => RunNotActive,
       "RUN_NOT_YOURS" => RunNotYours,

@@ -400,6 +400,10 @@
               "body",
               "options"
             ],
+            "draft_targets": [
+              "body",
+              "options"
+            ],
             "edit_context": [
               "body",
               "options"
@@ -521,6 +525,10 @@
               "options"
             ],
             "repo_set_documents": [
+              "body",
+              "options"
+            ],
+            "repo_set_pr_decisions": [
               "body",
               "options"
             ],
@@ -856,6 +864,10 @@
               "options"
             ],
             "request": [
+              "body",
+              "options"
+            ],
+            "speaker_preview": [
               "body",
               "options"
             ],
@@ -1300,6 +1312,10 @@
               "options"
             ],
             "source_set_retention": [
+              "body",
+              "options"
+            ],
+            "source_set_rules": [
               "body",
               "options"
             ],
@@ -1778,6 +1794,10 @@
               "options"
             ],
             "statuses": [
+              "body",
+              "options"
+            ],
+            "suggestions": [
               "body",
               "options"
             ],
@@ -3114,6 +3134,7 @@
           "caused_by",
           "influenced_by",
           "depends_on",
+          "supersedes",
           "tags",
           "run_id",
           "session_id",
@@ -3380,6 +3401,15 @@
           "requester",
           "urgency"
         ],
+        "speaker_preview": [
+          "namespaces",
+          "emails",
+          "slack_user_ids",
+          "speaker_names",
+          "selection",
+          "earlier",
+          "earlier_revisions"
+        ],
         "status": [
           "erasure_id"
         ]
@@ -3481,7 +3511,8 @@
           "derived_from",
           "replaces",
           "change_note",
-          "expected_draft_sha256"
+          "expected_draft_sha256",
+          "decisions"
         ],
         "bulk_add": [
           "entries",
@@ -3656,7 +3687,8 @@
           "derived_from",
           "replaces",
           "change_note",
-          "expected_draft_sha256"
+          "expected_draft_sha256",
+          "decisions"
         ],
         "wait_for_ingest": [
           "ingestion_id",

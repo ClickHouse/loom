@@ -60,9 +60,9 @@ directory `~/.loom/.credentials.lock.d.breaking`, so a break never renames a
 lock taken after a release.
 
 A blank or whitespace key counts as no key, so the next source is read and an exported-but-empty
-variable does not become `Authorization: Bearer `. The key is held in an
-ECMAScript private field: `JSON.stringify` shows `apiKey: "…1234"` and
-`util.inspect` shows no key at all.
+variable does not become `Authorization: Bearer `. The key and the headers of the `headers` option are held in
+ECMAScript private fields: `JSON.stringify` shows `apiKey: "…1234"` and no
+header, and `util.inspect` shows neither.
 
 An error message, `JSON.stringify` and `util.inspect` of a client, its
 transport or a login, a log line, the lines `login()` prints and the `server`
@@ -103,6 +103,13 @@ server; on the stock stack's fake providers it abstains or returns a stub.
   - `callRaw(name, body)` calls an op the generated table does not know (a newer
     server): untyped, and with no `Idempotency-Key` unless you pass
     `idempotencyKey`.
+  - An op name is two or more parts joined by a dot, each an ASCII letter followed
+    by ASCII letters, digits and underscores. `call`, `callWithResponse` and
+    `callRaw` reject any other name with a `LoomError` of category `input` and send
+    nothing; the message repeats the name only when it is 1 to 64 characters of
+    printable ASCII. A route under `/v1/` that is no op goes through
+    `client.transport.get(path)` or `client.transport.post(path, body)`, where
+    `path` is the part after `/v1/`.
   - `capabilities()` pairs `ops.capabilities` with the token's own claims
     (decoded, not verified), cached 60 s; `spec(name)` reads one op's generated
     spec.
@@ -539,7 +546,11 @@ Pass a `logger` (debug, info, warn, error; `console` by default) and a
 `logLevel` (`debug`, `info`, `warn`, `error`, `off`; default from
 `LOOM_LOG_LEVEL`, else `warn`). One line per completed
 call is logged at info, retries at warn, the final failure at error, and the
-request with redacted headers at debug. Every request carries `X-Request-Id` (a
+request with redacted headers at debug: a header whose name ends in
+`Authorization`, `Cookie`, `Key`, `Secret` or `Token` in any letter case,
+`Idempotency-Key` excepted, is a credential header and shows at most its scheme
+word and the last four characters of its value, and any other header is logged
+as given. Every request carries `X-Request-Id` (a
 `requestId` that is not 1 to 64 letters, digits, `.`, `_` or `-` is replaced by a
 generated one before sending, with a warning),
 `X-Loom-SDK` (`loom-ts/<version>`), `X-Loom-Runtime` and

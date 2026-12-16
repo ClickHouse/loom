@@ -154,7 +154,7 @@ accounts, each with its own assignments. A subject is offered 2,000 sources at m
   the document when a listing names it: Loom answers the upload `unchanged` and writes
   nothing, and the turn counts it `unchanged` and goes on.
   `loom knowledge source exclude` puts a document on the list and takes it off
-  ([excluding a document of a source](../features/knowledge.md#excluding-a-document-of-a-source)).
+  ([excluding documents from a source](../features/knowledge.md#excluding-documents-from-a-source)).
 - A full turn whose listing no longer names more than a tenth of the source's copies
   (`LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX`) retires none of them: Loom answers the
   commit with the number it held, and the worker reports no further absent document in

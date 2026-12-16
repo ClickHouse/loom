@@ -29,7 +29,14 @@ from server.memory.api.models_for_file import (
 )
 from server.memory.api.models_kinds import kind_state
 from server.memory.app.code_link_reads import guidance_code_states, relocated
-from server.memory.app.decision_trust import apply_trust, declared_trust_fields, trust_fields
+from server.memory.app.decision_trust import (
+    GUIDANCE_WIRE,
+    TrustFields,
+    apply_trust,
+    declared_trust_fields,
+    facts_of,
+    trust_fields,
+)
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.instruction_hide import drop_stated_rows, present_refs
 from server.memory.app.read_receipts import note_selected
@@ -42,9 +49,11 @@ from server.memory.domain import (
     fact_scope,
     fix_record,
     memory_stage,
+    record_kinds,
     served_label,
     session_change,
 )
+from server.memory.domain.check_flags import check_lines
 from server.memory.domain.context_layout import author_label
 from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
@@ -128,8 +137,8 @@ _READ_BYTES = f"if({_WHOLE_ROW}, {{whole_bytes:UInt32}}, {_VALUE_BYTES})"
 
 def _select(scope: str, columns: str = "") -> str:
     """The rows read for a file, of the namespaces `scope` names, on the line
-    `fact_scope.in_line_params` binds: a row off it leaves before the LIMIT, so it takes
-    no served row's place."""
+    `fact_scope.in_line_params` binds: a row off it, and with `standing_only` an undecided,
+    refuted or set-aside row, leaves before the LIMIT, so it takes no served row's place."""
     return f"""
 SELECT
     memory_key, memory_type,
@@ -152,6 +161,8 @@ WHERE org = {{org:String}} AND {scope}
   AND status IN {{statuses:Array(String)}}
   AND (length({{tags:Array(String)}}) = 0 OR hasAny(tags, {{tags:Array(String)}}))
   AND ({{whole_only:UInt8}} = 0 OR {_WHOLE_ROW})
+  AND ({{standing_only:UInt8}} = 0
+       OR NOT ({memory_stage.UNDECIDED_SQL} OR {record_kinds.NOT_CURRENT_SQL}))
   AND {fact_scope.in_line_sql()}
 """
 
@@ -267,9 +278,16 @@ def _is_decision(hit: dict[str, Any]) -> bool:
     return is_decision(str(hit.get("memory_type") or ""), hit.get("tags") or [])
 
 
+def _standing(hit: dict[str, Any]) -> bool:
+    """Whether the row states what holds now: neither refuted nor set aside
+    (`record_kinds.state_value`)."""
+    return not record_kinds.state_value(str(hit.get("memory_type") or ""), hit.get("tags") or ())
+
+
 def _is_whole(hit: dict[str, Any]) -> bool:
-    """A decision or a constraint: printed whole, outside the token budget."""
-    return is_whole_row(str(hit.get("memory_type") or ""), hit.get("tags") or [])
+    """A decision or a constraint that holds now: printed whole, outside the token budget.
+    A refuted or set-aside one is held to the budget on one capped line, as other rows are."""
+    return _standing(hit) and is_whole_row(str(hit.get("memory_type") or ""), hit.get("tags") or [])
 
 
 def _fix_places(hit: dict[str, Any], names: Collection[str]) -> list[tuple[str, str]]:
@@ -337,9 +355,10 @@ class _Stage(NamedTuple):
     and the one parenthetical its line prints (`printed`), each "" for none: read once per
     row (`_stage_of`), where the row is first laid out, and handed to what prints its line
     and its legend. The out-of-date label, when the row carries an event, else the day a
-    user contradicted it, else its scope label is the one printed; the stage's label still
-    says what the row is (the `[decision]` marker, a team line's head), since an
-    out-of-date, contradicted or scoped rule or decision is still one."""
+    user contradicted it, else its kind label when it is refuted or set aside
+    (`served_label.kind_label`), else its upstream or scope label is the one printed; the
+    stage's label still says what the row is (the `[decision]` marker, a team line's
+    head), since an out-of-date, contradicted or scoped rule or decision is still one."""
 
     stage: str
     label: str
@@ -348,21 +367,26 @@ class _Stage(NamedTuple):
 
 def _stage_of(hit: dict[str, Any]) -> _Stage:
     """The row's `_Stage`. A served row holds its `verification`, which stands for its
-    attestation columns."""
+    attestation columns. A refuted or set-aside row's stage label is its kind label
+    (`served_label.kind_label`), as an undecided row's is its own: neither is headed as a
+    current rule or decision."""
     stage = memory_stage.row_stage(hit)
     said_by = memory_stage.said_by_of(hit.get("tags") or ())
     unverified = _unverified_pr(hit)
+    not_current = served_label.not_current_of(hit)
     return _Stage(
         stage,
-        served_label.label(stage, said_by, unverified_pr=unverified),
+        served_label.label(stage, said_by, not_current=not_current, unverified_pr=unverified),
         served_label.line_label(
             stage,
             said_by,
             _event(hit),
+            not_current=not_current,
             contradicted_on=str(hit.get("contradicted_by_user") or ""),
             upstream=hit.get("upstream_change"),
             scope=printed_scope_label(hit),
             unverified_pr=unverified,
+            unconfirmed=served_label.unconfirmed_of(hit),
         ),
     )
 
@@ -476,7 +500,14 @@ def _team_line(hit: dict[str, Any], now: datetime, st: _Stage, *, decision: bool
     head = f"{kind} ({who})" if who else kind
     marks = _marker(hit, show_decision=False) + _status_notes(hit, decision=decision)
     body = _body(hit, st, decision=decision, whole=not named)
-    return f"- {head}{marks}: {body} [id: {hit['memory_key']}]"
+    return _with_checks(f"- {head}{marks}: {body} [id: {hit['memory_key']}]", hit)
+
+
+def _with_checks(line: str, hit: dict[str, Any]) -> str:
+    """A row's line, then under it one `Check …` line for each text of a meeting
+    decision that no person checked (`check_flags.check_lines`): the row prints with them
+    or is left out with them."""
+    return "\n".join([line, *(f"  {c}" for c in check_lines(hit.get("check_flags") or ()))])
 
 
 def _removal_footer(hits: list[dict[str, Any]], home: str) -> str:
@@ -558,7 +589,8 @@ def _row_line(
         marks += f" (superseded by {_key_named(newer)})"
     # An out-of-date row the caller did not write names its writer: it is theirs to fix.
     by = author_label([writer]) if (writer := _event(h).get("writer")) else ""
-    return f"- {_own_name(h, home)}{marks}{by}: {_body(h, st, decision=decision, whole=whole)}"
+    body = _body(h, st, decision=decision, whole=whole)
+    return _with_checks(f"- {_own_name(h, home)}{marks}{by}: {body}", h)
 
 
 def _key_named(hit: dict[str, Any]) -> str:
@@ -914,6 +946,7 @@ async def _rows_for(
     *,
     line: ServeLine,
     whole_only: bool = False,
+    standing_only: bool = False,
     full_values: bool = False,
     include_source_links: bool = False,
 ) -> list[dict[str, Any]]:
@@ -921,7 +954,8 @@ async def _rows_for(
     (`linked`: memory_id -> its links here, read alongside the files match; None when that
     read failed), each stamped with its namespace, those links (`links`), their worst
     state and the commit that put it there.
-    `whole_only` keeps decisions and constraints only (the rows printed whole)."""
+    `whole_only` keeps decisions and constraints only (the rows printed whole);
+    `standing_only` leaves out undecided, refuted and set-aside rows."""
     statuses = ["active", "conflicted"] if input.include_conflicted else ["active"]
     params = {
         "org": input.org,
@@ -932,6 +966,7 @@ async def _rows_for(
         "lim": int(input.top_k),
         "whole_bytes": _whole_bytes(),
         "whole_only": int(whole_only),
+        "standing_only": int(standing_only),
         "full_values": int(full_values),
         "include_source_links": int(include_source_links),
         **fact_scope.in_line_params(line),
@@ -1120,6 +1155,7 @@ async def _merged_rows(
     *,
     line: ServeLine,
     whole_only: bool = False,
+    standing_only: bool = False,
     full_values: bool = False,
     include_source_links: bool = False,
 ) -> tuple[list[dict[str, Any]], bool, int]:
@@ -1141,6 +1177,7 @@ async def _merged_rows(
             linked,
             line=line,
             whole_only=whole_only,
+            standing_only=standing_only,
             full_values=full_values,
             include_source_links=include_source_links,
         )
@@ -1158,6 +1195,7 @@ async def _merged_rows(
                     linked,
                     line=line,
                     whole_only=whole_only,
+                    standing_only=standing_only,
                     full_values=full_values,
                     include_source_links=include_source_links,
                 )
@@ -1247,6 +1285,7 @@ async def _read_own(
         "lim": int(input.top_k),
         "whole_bytes": _whole_bytes(),
         "whole_only": 0,
+        "standing_only": 0,
         "full_values": 0,
         "include_source_links": 0,
         **fact_scope.in_line_params(line),
@@ -1371,6 +1410,7 @@ async def _read_taken_up(
         "lim": int(input.top_k),
         "whole_bytes": _whole_bytes(),
         "whole_only": 0,
+        "standing_only": 0,
         "full_values": 0,
         "include_source_links": 0,
         **fact_scope.in_line_params(line),
@@ -1475,17 +1515,21 @@ async def guided_file_rows(
     *,
     local_code_changes: set[str] | None = None,
     unchecked: frozenset[str] = frozenset(),
-) -> None:
+    want: frozenset[str] = GUIDANCE_WIRE,
+) -> dict[str, TrustFields]:
     """Project guidance from visible memory revisions, independently of their path links,
     and set each out-of-date row's `event` (`guidance_event_flags`) and the newest
     change of each row a memory it rests on changed (`upstream_change`,
     `upstream.row_flags`). A row in `unchecked` was served from trunk's state, so no
-    code state vouches for it."""
-    code_states, source_states, flags, upstream = await asyncio.gather(
+    code state vouches for it. A decision's trust fields, the ones `want` names and
+    those its guidance is decided with, are read beside the guidance reads: answered by
+    memory_id."""
+    code_states, source_states, flags, upstream, trust = await asyncio.gather(
         guidance_code_states(org, rows),
         guidance_source_states(org, rows),
         guidance_event_flags(org, [_with_status(row) for row in rows]),
         row_flags(org, rows, op="memory.for_file"),
+        trust_fields(org, rows, want=want | GUIDANCE_WIRE),
     )
     for row, state, source_state, flag, (upstream_state, changed) in zip(
         rows, code_states, source_states, flags, upstream, strict=True
@@ -1508,7 +1552,12 @@ async def guided_file_rows(
             stage=memory_stage.row_stage(row),
             event_state="closed" if flag else "not_applicable",
             upstream_state=upstream_state,
+            pursuit=record_kinds.state_value(
+                str(row.get("memory_type") or ""), row.get("tags") or ()
+            ),
+            discussion=facts_of(trust.get(str(row.get("memory_id")))),
         )
+    return trust
 
 
 def _with_status(row: dict[str, Any]) -> dict[str, Any]:
@@ -1523,11 +1572,11 @@ async def listing_rows(
     """(rows, links skipped) for a reader that lists several files' rows itself: each row the
     hit memory.for_file serves with its `memory_id` and `supersedes_ids` (the older rows it
     is placed above), and whether the code-links read failed (a row reached only by a link
-    is then missing). No undecided row is listed, nor a row kept for one session, branch
-    or person. Values are complete so the reader can apply its own output budget.
-    `whole_only` keeps decisions and constraints (typed `decision`, or tagged `decision`
-    or `constraint`). `include_source_links` carries private checked link metadata for
-    callers that match the listing to retained source windows."""
+    is then missing). No undecided, refuted or set-aside row is listed, nor a row kept for
+    one session, branch or person. Values are complete so the reader can apply its own
+    output budget. `whole_only` keeps decisions and constraints (typed `decision`, or
+    tagged `decision` or `constraint`). `include_source_links` carries private checked link
+    metadata for callers that match the listing to retained source windows."""
     path = repo_relative(input.path)
     rows, skipped, _dropped = await _merged_rows(
         input,
@@ -1535,12 +1584,15 @@ async def listing_rows(
         # The listing serves several sessions alike: the line that names none.
         line=ServeLine(),
         whole_only=whole_only,
+        # A review brief or a lesson is standing guidance, and its header has no place for
+        # a label legend: an undecided, refuted or set-aside row is left out before the
+        # LIMIT, so it takes no standing row's place, and again after the head filter,
+        # whose Postgres head may carry newer tags or pin.
+        standing_only=True,
         full_values=True,
         include_source_links=include_source_links,
     )
-    # A review brief or a lesson is standing guidance, and its header has no place for a
-    # label legend: an undecided row is left out.
-    rows = [r for r in rows if memory_stage.row_stage(r) != "undecided"]
+    rows = [r for r in rows if memory_stage.row_stage(r) != "undecided" and _standing(r)]
     await guided_file_rows(input.org, rows)
     return [
         _with_ids(_hit(r, input), r)
@@ -1624,11 +1676,7 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     # client loads: the agent has that line in its context.
     refs = await present_refs(input.org, op="memory.for_file")
     rows, stated = drop_stated_rows(rows, refs)
-    # A decision's trust fields read nothing the guidance sets, so they are read beside it.
-    _, trust = await asyncio.gather(
-        guided_file_rows(input.org, rows),
-        trust_fields(input.org, rows, want=declared_trust_fields(_MemoryForFileHit)),
-    )
+    trust = await guided_file_rows(input.org, rows, want=declared_trust_fields(_MemoryForFileHit))
     # The rows the answer carries, past the head filter (`current_file_rows`): a row it
     # dropped has no receipt. Each row carries its namespace.
     note_selected(input.namespace, rows)
@@ -1639,10 +1687,11 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     for r in rows:
         hit = _hit(r, input)
         hits.append(hit)
+        # Before the row is laid out: an unconfirmed meeting decision's label reads them.
+        apply_trust(hit, trust.get(str(r["memory_id"])))
         row = _with_ids(hit, r) | {"own": bool(r.get("own"))}
         # A taken-up row is read by its `files` alone, so it is never marked `unlinked`.
         to_render.append(row | {"taken_up": True} if r.get("taken_up") else _as_printed(row))
-        apply_trust(hit, trust.get(str(r["memory_id"])))
 
     shown: list[dict[str, Any]] = []
     rendered, tokens, truncated = render_block(
@@ -1666,7 +1715,7 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
                 namespace=str(h["namespace"]),
                 memory_key=str(h["memory_key"]),
                 line=h["line"],
-                binding=_is_whole(h) or _is_team(h, input.namespace),
+                binding=_is_whole(h) or (_is_team(h, input.namespace) and _standing(h)),
             )
             for h in shown
         ],

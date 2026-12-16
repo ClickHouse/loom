@@ -1,7 +1,8 @@
 """Memory reads the code plane serves from: the memories linked to a symbol card, the
-decisions that govern a set of files or a drafted document's scope, and the directories a
-user's memories name. The statements are `server.memory.store.code_plane_reads`,
-`server.memory.store.code_links` and those of `memory.for_file`."""
+decisions that govern a set of files or a drafted document's scope, the directories a
+user's memories name and the undecided decisions read back from merged PRs. The
+statements are `server.memory.store.code_plane_reads`, `server.memory.store.code_links`
+and those of `memory.for_file`."""
 
 from __future__ import annotations
 
@@ -541,3 +542,9 @@ async def user_file_dirs(
     for f in await reads.user_file_paths(org, user_id, namespaces, scope=scope):
         dirs.setdefault(f.rsplit("/", 1)[0] if "/" in f else f, None)
     return list(dirs)
+
+
+async def undecided_pr_decisions(pairs: Sequence[tuple[str, str]]) -> dict[tuple[str, str], int]:
+    """Per (org, trunk) with any, the live undecided decisions read back from merged PRs:
+    the repository card's Review count."""
+    return await reads.undecided_pr_decisions(pairs)

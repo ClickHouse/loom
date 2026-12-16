@@ -7226,6 +7226,33 @@ def test_a_marked_hit_moves_down_within_the_served_results() -> None:
     assert sorted(out, key=lambda h: -h.rank_score) == out
 
 
+def test_a_not_current_hit_ranks_below_an_equal_current_hit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a refuted hypothesis or a set-aside row is served above a current row of
+    equal relevance, or left out: it moves down as a row whose code changed does, under
+    the same setting, read from the tags its leg read."""
+    from server.memory.app.search.output import mark_not_current, move_stale
+
+    monkeypatch.setattr(settings, "memory_search_code_changed_places", 3)
+    hits = _ranked("hyp:x", "hyp:open", "exp:y", "b", "c")
+    for hit in hits:
+        hit.rank_score = 0.5
+    states = {
+        "hyp:x": ("hypothesis", ("kind-status:refuted", "kind-status-by:writer")),
+        "hyp:open": ("hypothesis", ("kind-status:open",)),
+        "exp:y": ("experiment", ("set-aside:priority", "set-aside-on:2026-12-14")),
+    }
+    for hit in hits:
+        hit.memory_type, hit._row_tags = states.get(hit.memory_key, ("semantic", ()))
+    mark_not_current(hits)
+    assert [h._kind_ranked_down for h in hits] == [True, False, True, False, False]
+    out = move_stale(hits, _search())
+    assert [h.memory_key for h in out] == ["hyp:open", "b", "c", "hyp:x", "exp:y"]
+    assert [h.score_components.get("not_current_places") for h in out[3:]] == [-3.0, -2.0]
+    assert sorted(out, key=lambda h: -h.rank_score) == out
+
+
 def test_a_marked_hit_never_leaves_the_results_and_unmarked_ones_never_move() -> None:
     out = code_change.rank_down(_ranked("a", "b", "c", down=("a", "b")), 3)
     assert [h.memory_key for h in out] == ["c", "a", "b"]  # in their own order, last

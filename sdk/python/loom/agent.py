@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from types import TracebackType
 from typing import Any, Literal
 
-from loom._address import server_shown
+from loom._address import op_path, server_shown
 from loom._logging import logger
 from loom.account import AccountClient
 from loom.assistant import AssistantClient
@@ -34,6 +34,7 @@ from loom.cost import CostClient
 from loom.credentials import (
     DEFAULT_SERVER,
     StoredLogin,
+    login_command,
     same_server,
     signed_in_server,
     stored_login,
@@ -93,7 +94,9 @@ def _credentials(
     if profile:
         server = signed_in_server(profile)
         if server is None:
-            raise AuthInvalid(f"not signed in (profile {profile!r}); run `loom login`")
+            raise AuthInvalid(
+                f"not signed in (profile {profile!r}); run `{login_command(profile, base_url)}`"
+            )
         if first_key(api_key) or (base_url and not same_server(base_url, server)):
             raise ValueError(
                 f"profile {profile!r} is a session for {server_shown(server)}; "
@@ -306,6 +309,7 @@ class Agent:
         fields: dict[str, Any],
     ) -> tuple[str, dict[str, Any], str | None]:
         """(path, payload, idempotency key) for `call` / `call_with_meta`."""
+        path = op_path(op)
         from loom.ops import spec as _spec
 
         payload: dict[str, Any] = {
@@ -315,7 +319,6 @@ class Agent:
             **(body or {}),
             **fields,
         }
-        path = f"/v1/{op}"
         stamp_write(path, payload, current_run_id())
         s = _spec(op)
         key = idempotency_key
@@ -349,6 +352,10 @@ class Agent:
         `Idempotency-Key` unless you supply one. `loom.ops.OPS` names every served op and
         `loom.ops.<Op>Input` its fields, for completion and type checking.
         `call_with_meta` is the same call returning the response metadata.
+
+        An op name is two or more parts joined by a dot, each an ASCII letter
+        followed by ASCII letters, digits and underscores: any other value
+        raises `ValueError` and nothing is sent.
         """
         path, payload, key = self._prepare_call(
             op,

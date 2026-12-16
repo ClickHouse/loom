@@ -104,17 +104,18 @@ if TYPE_CHECKING:
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
 _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
-# A topic, a link, a date, anchor warnings, the properties, the living fields, a replacer
-# and the protection come with a list row whatever `fields` names: a reader that asked for one by
-# name would get a 422 from a replica still on a build without it. A projected row carries
-# no key for one that holds null or the value of a document without it, given here (`[]`
-# for `open_drafts`: no draft waits); `properties` is `{}`, not None, for a document
-# parsed with no property.
+# A topic, a link, a date, anchor and decision warnings, the properties, the living
+# fields, a replacer and the protection come with a list row whatever `fields` names: a
+# reader that asked for one by name would get a 422 from a replica still on a build
+# without it. A projected row carries no key for one that holds null or the value of a
+# document without it, given here (`[]` for `open_drafts`: no draft waits); `properties`
+# is `{}`, not None, for a document parsed with no property.
 _LIST_WHEN_SET: Mapping[str, object] = {
     "topic": "",
     "source_link": None,
     "source_modified_at": None,
     "anchor_warnings": 0,
+    "decision_warnings": 0,
     "properties": None,
     "text_owner": None,
     "marks": [],
@@ -661,6 +662,9 @@ def list_entries(
             source_link=link,
             source_modified_at=date,
             anchor_warnings=facts.parsed.anchor_warnings.get((r["namespace"], r["source_uri"]), 0),
+            decision_warnings=facts.parsed.decision_warnings.get(
+                (r["namespace"], r["source_uri"]), 0
+            ),
             properties=facts.parsed.properties.get((r["namespace"], r["source_uri"])),
             replaced_by=links_read.replaced_by_out(
                 facts.replaced_by.get((r["namespace"], r["source_uri"]))
@@ -905,7 +909,7 @@ async def _outline_marks(doc: DocumentRow) -> list[tuple[str, MarkOut]]:
     served = marks_read.served(page)[key]
     if not served.marks:
         return []
-    owner = text_owner_of(doc, uri=doc.source_uri)
+    owner = text_owner_of(doc, uri=doc.source_uri, repo_names=page.names)
     verdicts = await document_rules.read_verdicts(
         doc.org,
         [ReaderDoc(doc.namespace, doc.source_uri, owner.kind, doc.protected_by)],
@@ -1212,6 +1216,8 @@ def _living(
         ingestion_id=row.ingestion_id,
         source_link=output.source_link or "",
         repo_names=page.names if page is not None else repo_display_names(row.org),
+        namespace=row.namespace,
+        content_sha256=row.content_sha256,
     )
     covering = document_review.covering_prefix(row.source_uri, rules.protected_prefixes)
     output.protected = bool(row.protected_by) or covering is not None

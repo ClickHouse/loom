@@ -29,6 +29,16 @@ describe("generated table", () => {
 });
 
 describe("LoomClient", () => {
+  it.each([
+    [{}, "loom login --profile staging"],
+    [{ baseUrl: "https://loom.staging.example" }, "loom login --server https://loom.staging.example --profile staging"],
+  ])("built on a profile that holds no session with %j, names the whole sign-in", (given, named) => {
+    // The home of this file holds no stored session.
+    expect(() => new LoomClient({ profile: "staging", ...given })).toThrow(
+      `not signed in (profile 'staging'); run \`${named}\``,
+    );
+  });
+
   it("routes call() and the group accessors to the dotted op path", async () => {
     const { c, calls } = client();
     await c.call("memory.search", { org: "o", namespace: "n", query: "q" });

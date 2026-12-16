@@ -1,7 +1,8 @@
 """The suggestion store on a real ClickHouse: a suggestion reads back with every column it
 was written with, a new version replaces the old, the due read skips leased and old jobs,
-the page cursor walks every pending suggestion once, pending kinds come newest first, and
-a revision's read finds the suggestions bound to it at either end."""
+the page cursor walks every pending suggestion once, a read of some keys' kinds answers
+every one past newer links, pending kinds come newest first, and a revision's read finds
+the suggestions bound to it at either end."""
 
 from __future__ import annotations
 
@@ -130,6 +131,23 @@ async def test_pending_page_cursor_walks_every_row() -> None:
     assert await store.pending_count(org, "team", now=NOW) == len(rows)
     named = await store.pending_for_keys(org, "team", ["t3"], now=NOW)
     assert [r["from_key"] for r in named] == ["k3"]
+
+
+async def test_kind_read_answers_every_kind_past_newer_links() -> None:
+    """More links name the key than a key read answers for it, all newer than its kind
+    suggestions; read for its kinds alone, the key answers each of them."""
+    org = unique_org("sugg-key-kinds")
+    links = [
+        _link(org, n, to_key="hyp", target_key="hyp", suggested_at=NOW - timedelta(seconds=n))
+        for n in range(store._PER_KEY + 5)
+    ]
+    older = NOW - timedelta(hours=1)
+    kinds = [_kind(org, "hyp", k, suggested_at=older) for k in ("hypothesis", "decision")]
+    await store.put_suggestions([*links, *kinds, _kind(org, "other", "hypothesis")])
+    named = await store.pending_for_keys(org, "team", ["hyp"], now=NOW)
+    assert len(named) == store._PER_KEY and {r["type"] for r in named} == {"link"}
+    only = await store.pending_for_keys(org, "team", ["hyp"], now=NOW, kinds_only=True)
+    assert sorted(r["suggested_kind"] for r in only) == ["decision", "hypothesis"]
 
 
 async def test_pending_kind_rows_newest_first() -> None:

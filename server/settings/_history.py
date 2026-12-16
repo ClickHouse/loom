@@ -244,4 +244,28 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
             "A centred 200-character excerpt carries the match; the prompt budget holds more turns."
         ),
     ),
+    DefaultChange(
+        version="1.5.0",
+        name="pg_publish_interval_ms",
+        old=250,
+        new=100,
+        why=(
+            "Under the Postgres authority the publication lanes send every memory write, so "
+            "a write waits up to one lane pass for its first send; a cell's two lanes at "
+            "100 ms still send at most 20 inserts a second into each memory table."
+        ),
+    ),
+    DefaultChange(
+        version="1.5.0",
+        name="code_scip_jvm_delta_enabled",
+        old=False,
+        new=True,
+        why=(
+            "The JVM compiler-tier worker runs the repository's Maven build once per touched "
+            "root, names a failed build's cause and owner, and keeps each entry's dependency "
+            "caches across passes, so it is on wherever the other compiler tiers are; Loom "
+            "Lite keeps it off. Stop host runs of the JVM upload harness before the upgrade: "
+            "an upload now yields to the worker where it runs."
+        ),
+    ),
 )

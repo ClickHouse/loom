@@ -149,7 +149,7 @@ class _PrPostImage(BaseModel):
     # or modifies (at most 50, within the request body cap; one over
     # `code_ingest_max_file_bytes` is not parsed). Needs `pr_number`.
     pr_files: dict[str, str] = Field(
-        default_factory=dict, max_length=PR_FILES_MAX, json_schema_extra=MCP_HIDDEN
+        default_factory=dict, max_length=PR_FILES_MAX, json_schema_extra=MCP_HIDDEN, fail_fast=True
     )
     # The PR's unified diff against its merge-base (at most 1,500,000 characters):
     # its hunks say which functions the PR modifies, its paths name the files it

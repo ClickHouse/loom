@@ -19,6 +19,7 @@ from server.memory.app.decision_trust import (
     TrustFields,
     apply_trust,
     declared_trust_fields,
+    facts_of,
     trust_fields,
 )
 from server.memory.app.event_ref_reads import guidance_event_flags
@@ -35,7 +36,7 @@ from server.memory.app.search.user_contradicted import (
 )
 from server.memory.app.serve_line import current_serve_line, mark_hits
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
-from server.memory.domain import fact_scope, memory_stage
+from server.memory.domain import fact_scope, memory_stage, record_kinds
 from server.memory.domain.code_change import UNLINKED, worst
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.redaction_lineage import is_content_hash
@@ -397,7 +398,8 @@ async def attach_search_guidance(
         if i in denied or (parked and _fact_row(hit) and not hit.governed and i not in authorized):
             continue
         if _fact_row(hit):
-            apply_trust(hit, trust.get(i))
+            hit_trust = trust.get(i)
+            apply_trust(hit, hit_trust)
             row = usable.get(i, {"status": hit.status, "source_class": hit.source_class})
             attach_stage(hit, row)
             hit.event = event_flags.get(i)
@@ -409,6 +411,8 @@ async def attach_search_guidance(
                 stage=hit.stage,
                 event_state="closed" if hit.event else "not_applicable",
                 upstream_state=hit._upstream_flag,
+                pursuit=record_kinds.pursuit(hit.kind_state),
+                discussion=facts_of(hit_trust),
             )
             if parked:
                 # Link state can change while the served memory revision stays the same.

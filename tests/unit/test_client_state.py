@@ -418,6 +418,34 @@ SWITCH_CASES = [
     ("loom: sve", ("refused", "")),
     ("loom: savee", ("refused", "")),
     ("loom: svae the file", None),  # a near miss of save holds only alone on its line
+    ('loom: save "Use FINAL only in the admin path"', ("save", "")),
+    ('loom: save "Use FINAL only in the admin path"\nfix it', ("save", "fix it")),
+    ("loom: Save \u201ckeep ledger row ids stable\u201d", ("save", "")),
+    ('loom: save "a" and "b"', ("save", "")),  # first quote to last
+    ('loom: save ""', ("refused", "")),
+    ('loom: save "   "\nmore', ("refused", "more")),
+    ('loom: save, "x"', ("refused", "")),
+    ('loom: save "x".', ("refused", "")),
+    ('loom: save "' + "x" * 2000 + '"', ("save", "")),
+    ('loom: save "' + "x" * 2001 + '"', ("refused", "")),
+    ('loom: save "' + "\U0001f600" * 2000 + '"', ("save", "")),  # code points, not UTF-16 units
+    ("loom: work ledger-move", ("work", "")),
+    ("loom: work Ledger-Move.", ("work", "")),
+    ("loom: work new eng-123", ("work", "")),
+    ("loom: work close", ("work", "")),
+    ("$loom-switch work close", ("work", "")),
+    ("loom: work", ("work", "")),
+    ("loom: work ledger-move\nfix the bug", ("work", "fix the bug")),
+    ("loom: work in progress", ("refused", "")),
+    ("loom: work on the login page", ("refused", "")),
+    ("loom: work new", ("refused", "")),
+    ("loom: work ledger move", ("refused", "")),
+    ("loom: work new close", ("refused", "")),
+    ("loom: work new _scratch", ("refused", "")),
+    ("loom: worked around it", None),
+    ("loom: work-in-progress notes", None),
+    ("loom: wrok", ("refused", "")),
+    ("loom: wok", ("refused", "")),
     ("", None),
 ]
 
@@ -457,6 +485,14 @@ def test_near_miss_forms_match_the_plugin() -> None:
         body = re.search(rf"const {name} = \[(.*?)\];", src)
         assert body is not None, name
         assert tuple(re.findall(r'"([^"]+)"', body.group(1))) == forms, name
+
+
+def test_work_name_rule_matches_the_plugin() -> None:
+    """Fails when the plugin's `WORK_NAME_RE` literal and the Python pattern differ."""
+    src = (PLUGIN / "lib" / "session-lineage.mjs").read_text()
+    body = re.search(r"export const WORK_NAME_RE = /\^(.*)\$/;", src)
+    assert body is not None
+    assert body.group(1) == cs.WORK_NAME_RE.pattern
 
 
 def test_switch_forms_match_the_plugin() -> None:

@@ -217,6 +217,34 @@ SWITCH_MARKERS = (
     "Loom: nothing to save",
     "Loom: session memory is off here",
     "Loom: save is not available in this client",
+    'Loom kept: "',
+    "Loom could not reach the server; nothing was kept",
+    "Loom: a verbatim save holds at most",
+    "Loom: that text looks like it holds a secret",
+    "Loom: not kept: ",
+    "Loom: this session continues ",
+    "Loom: reopened ",
+    "Loom: this session moves from ",
+    "Loom: no workstream named ",
+    "Loom: started workstream ",
+    "Loom couldn't start ",
+    "Loom couldn't look up or change workstreams",
+    "can't look up or change workstreams",
+    "Loom: closed ",
+    "Loom: this session has no workstream",
+    "Loom: this session already continues ",
+    "Loom: workstreams need a newer",
+    "Loom: still saving ",
+    "Loom could not reach the server, so this session's workstream",
+    "Loom workstream brief",
+    "exists and is closed (last saved",
+    "For separate work, pick another name",
+    "Loom: open workstreams",
+    "Loom: no open workstreams",
+    "was saved from this branch; the user may type loom: work ",
+    " ago. Type loom: work ",
+    "This session continues workstream ",
+    "This fork continues workstream ",
 )
 
 
@@ -250,6 +278,8 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
         "tracker record (",
         "has no likely duplicate in the tracker index",
         *SWITCH_MARKERS,
+        "Loom already holds this as ",
+        "; nothing new was kept.",
         "Claude Code auto memory note for this project sits beside Loom;",
         "Claude Code auto memory notes for this project sit beside Loom;",
         "Codex memory summary (all projects) sits beside Loom;",
@@ -282,6 +312,12 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
         ("[user] the job ran although settings say off; check the loader", False),
         ("[user] load the memory from your save file before the test", False),
         ("[user] drop the memories from your save slot when it resets", False),
+        ("[user] Loom could not reach the server from the CI runner", False),
+        (
+            "[assistant] Loom already holds this as said_use_final_1a2b3c4d; nothing new was kept.",
+            True,
+        ),
+        ("[user] Loom already holds this as a decision, skip it", False),
     ],
 )
 def test_the_native_memory_and_save_lines_are_loom_output_and_a_like_sentence_is_not(
@@ -294,6 +330,43 @@ def test_the_native_memory_and_save_lines_are_loom_output_and_a_like_sentence_is
 def test_a_switch_answer_quoted_back_is_loom_output(marker: str) -> None:
     payload = {"memory": {"results": [{"content_excerpt": f"[assistant] {marker} …"}]}}
     assert da.drop_loom_output(payload) == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "junk"),
+    [
+        (
+            "Loom: workstream ledger-move was saved from this branch; the user may type "
+            "loom: work ledger-move to continue it.",
+            True,
+        ),
+        (
+            "[assistant] Workstream ledger-move was saved from this branch 2 days ago. "
+            "Type loom: work ledger-move to continue it.",
+            True,
+        ),
+        ("[assistant] This session continues workstream ledger-move.", True),
+        # A person's sentence that shares the lines' phrases stays evidence.
+        ("[user] the fixture was saved from this branch before the rebase", False),
+        ("[user] PR 812 continues workstream ledger-move", False),
+    ],
+)
+def test_the_workstream_start_lines_are_loom_output_and_a_like_sentence_is_not(
+    text: str, junk: bool
+) -> None:
+    assert (fact_quality.chunk_junk_class(text) == "loom_output") is junk
+
+
+def test_a_relayed_workstream_list_is_loom_output() -> None:
+    """Under Codex the agent relays `loom: work`'s lines whole: its head marks the chunk,
+    though the lines after it carry no marker of their own."""
+    chunk = (
+        "[assistant] Loom: open workstreams, most recently saved first. Type loom: work "
+        "<name> to continue one.\nledger-move · main (2 branches) · alice · 2 days ago · "
+        "Move ledger rows to the new table\npricing-question · 3 hours ago"
+    )
+    assert fact_quality.chunk_junk_class(chunk) == "loom_output"
+    assert da.drop_loom_output({"conversations": {"results": [{"content": chunk}]}}) == 1
 
 
 def test_a_reply_that_relays_a_switch_answer_is_dropped_with_its_answer() -> None:
