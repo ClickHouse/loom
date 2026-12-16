@@ -4,7 +4,7 @@ loses its section window, when the turns around a quote come from another revisi
 text or from a namespace the caller cannot read, when more than five other quotes are
 served or their count is off, when a participant viewer is not offered confirm or is
 refused in words that name another's email, when a sensitive decision offers a review
-its row has no hash for, when a marked-wrong row is kept after its mark is withdrawn or
+its row has no hash for or serves the words of its quotes or check flags, when a marked-wrong row is kept after its mark is withdrawn or
 its head reopened, or offers no reopen to its marker or a namespace admin, when a
 recorded decision is given an item, when another meeting's title or link reaches a
 caller who cannot read it, or when a decision past the record limit takes its page with
@@ -260,6 +260,30 @@ async def test_a_sensitive_decision_offers_no_review_that_needs_its_hash(queue: 
     held = dict.fromkeys(("confirm", "correct", "reject"), SENSITIVE)
     assert served.review_refusals == held
     assert served.review_refusal_text == dict.fromkeys(held, OPEN_TO_REVIEW)
+
+
+async def test_a_sensitive_decision_serves_who_said_its_quote_and_none_of_its_words(
+    queue: _Queue,
+) -> None:
+    flag = CheckFlag("name", "Monday", "quote", 0, 28, 34, None, None, "Sunday")
+    row = queue.add(1, quotes=(_ana_quote(), _quote("Point 1.")), check_flags=(flag,))
+    ana_at = TEXT.index(ANA_LINE)
+    queue.maps[(NS, "zoom://m1", 2)] = _map(((ana_at + 10, ana_at + 18, 0.41, 760_500),))
+    queue.texts[(NS, "zoom://m1", 2)] = TEXT
+    (plain,) = (await _list(include_quotes=True)).rows
+    queue.heads[str(row.memory_id)] = row.model_copy(update={"sensitivity": "high"})
+    queue.calls.clear()
+    (served,) = (await _list(include_quotes=True)).rows
+    assert plain.quote is not None and served.quote is not None
+    kept = ("speaker", "turn_id", "said_at", "offset_text", "link", "link_kind")
+    assert served.quote.model_dump(include=set(kept)) == plain.quote.model_dump(include=set(kept))
+    assert served.quote.text == served.quote.turn_before == served.quote.turn_after == ""
+    assert served.quote.check_spans == served.quote.low_confidence_spans == []
+    assert served.check_flags == served.more_quotes == [] and served.more_quotes_count == 0
+    served_json = served.model_dump_json()
+    assert not [w for w in (ANA_LINE, BEN_LINE, "Point 1.", "Monday") if w in served_json]
+    # Turns it would not serve are not read.
+    assert not [c for c in queue.calls if c.startswith(("turn_maps", "turn_texts"))]
 
 
 def _marked(queue: _Queue, n: int, *, sec: float = 1, **edge: object) -> tuple[str, str]:

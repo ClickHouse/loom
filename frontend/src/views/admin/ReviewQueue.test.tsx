@@ -305,6 +305,8 @@ describe("ReviewQueue", () => {
     // A test that opens Duplicates as an admin reads them; the next one starts from none.
     vi.mocked(listMemoryDuplicates).mockClear();
     vi.mocked(listDocumentDuplicates).mockClear();
+    // Every render probes the Meetings and chat tab: a test counts its own probes.
+    vi.mocked(listReviewQueue).mockClear();
     vi.mocked(listAllowlist).mockResolvedValue({ rows: [] });
     vi.mocked(listLearnings).mockResolvedValue({ rows: [] });
     vi.mocked(listAutoResolved).mockReset();

@@ -733,6 +733,8 @@ def test_list_sends_a_sensitive_decisions_reader_to_show(
     server.queue.append(_page(high))
     assert _list_cmd() == 0
     lines = capsys.readouterr().out.splitlines()
+    # Its check flags, which the list leaves out, print as an empty field.
+    assert lines[0].endswith("  Ben 12:34 into the recording  -"), lines[0]
     assert (
         lines[1] == f"    (sensitive: loom review show {MID} --namespace eng --org acme reads it)"
     )

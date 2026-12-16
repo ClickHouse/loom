@@ -123,6 +123,7 @@ describe("MemoryInspector decision trust", () => {
   afterEach(() => {
     cleanup();
     useStore.setState({ whoami: null, myNamespaces: null, identity: null, inspectedMemoryKey: null });
+    window.history.replaceState(null, "", "/");
   });
 
   it("shows where a decision came from and who said it", async () => {
@@ -160,6 +161,34 @@ describe("MemoryInspector decision trust", () => {
       omit_high_value: true,
     });
     expect(await screen.findByText(/ana@acme.com \(participant\) ·/)).toBeInTheDocument();
+  });
+
+  // Fails if the drawer's link opens the page's queue for a decision of another namespace,
+  // where its key matches nothing.
+  it("links an unconfirmed decision to the Review queue of the drawer's namespace", async () => {
+    vi.mocked(getMemory).mockResolvedValue({
+      ...DECISION,
+      confirmation: {
+        state: "unconfirmed",
+        by: [],
+        process_checked: false,
+        stale_review: false,
+        needs_evidence: false,
+        marked_wrong: null,
+      },
+    });
+    const ops = { ...identity, namespace: "ops" };
+    render(<MemoryInspector identity={ops} memoryKey="beta-date" onClose={() => {}} onChanged={() => {}} />);
+    const link = await screen.findByRole("link", { name: "Unconfirmed: review it in the Review queue" });
+    const href = new URL(link.getAttribute("href") ?? "", "http://x");
+    expect(href.pathname).toBe("/admin/review_queue");
+    expect(Object.fromEntries(href.searchParams)).toEqual({ namespace: "ops", tab: "meetings_chat", key: "beta-date" });
+    await userEvent.click(link);
+    expect(useStore.getState().identity).toEqual(ops);
+    expect(useStore.getState().view).toBe("admin:review_queue");
+    expect(window.location.pathname + window.location.search).toBe(
+      "/admin/review_queue?namespace=ops&tab=meetings_chat&key=beta-date",
+    );
   });
 
   it("shows none of them from a server a release behind", async () => {

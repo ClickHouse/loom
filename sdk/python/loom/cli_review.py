@@ -18,14 +18,15 @@ confirm, edit or mark it wrong, or withdraw your confirmation or mark.
 `list` sends decision.review_queue and prints two lines per decision, newest meeting or
 conversation first. The first line holds six fields separated by two spaces: the
 memory_id, the confirmation state, the origin, the item's title and date, the speaker
-with where in the recording, and the open check flags; an empty field prints `-`. The
-second, indented, holds the outcome, or for a sensitive decision the `show` command that
-reads it. `--mine` keeps the meetings and Slack conversations
-you took part in; `--window-days D` (default 30) bounds the item's date and
-`--all-dates` lists every date; `--source-uri` keeps one meeting or conversation, `--key`
-one decision. `--marked-wrong` lists the decisions whose mark stands instead, newest mark
-first. The content_sha256 a confirm names is printed by `show` and in `--json` only. When
-more rows wait, the last line is the command for the next page.
+with where in the recording, and the open check flags; an empty field prints `-`, and so
+do a sensitive decision's check flags. The second, indented, holds the outcome, or for a
+sensitive decision the `show` command that reads it. `--mine` keeps the meetings and
+Slack conversations you took part in; `--window-days D` (default 30) bounds the item's
+date and `--all-dates` lists every date; `--source-uri` keeps one meeting or
+conversation, `--key` one decision. `--marked-wrong` lists the decisions whose mark
+stands instead, newest mark first. The content_sha256 a confirm names is printed by
+`show` and in `--json` only. When more rows wait, the last line is the command for the
+next page.
 
 `show` reads the decision with memory.get_by_id and prints it, its origin, the quote with
 its speaker, offset and UTC time, its check flags, its confirmation and the full
@@ -383,20 +384,22 @@ def _outcome_text(row: Mapping[str, Any], args: argparse.Namespace, namespace: s
 
 
 def _fields(row: Mapping[str, Any]) -> list[str]:
-    """The six fields of a waiting row's first line."""
+    """The six fields of a waiting row's first line; a sensitive decision's check flags,
+    which the list leaves out, print `-`."""
     confirmation = row.get("confirmation")
     state = confirmation.get("state") if isinstance(confirmation, Mapping) else ""
     quote = row.get("quote")
     said = ""
     if isinstance(quote, Mapping):
         said = f"{quote.get('speaker') or ''} {quote.get('offset_text') or ''}"
+    high = row.get("sensitivity") == "high"
     return [
         _field(row.get("memory_id")),
         _field(state),
         _field(row.get("origin")),
         _field(_item_text(row.get("item"))),
         _field(said),
-        _field(flags_text(row.get("check_flags"))),
+        _field("" if high else flags_text(row.get("check_flags"))),
     ]
 
 

@@ -182,6 +182,7 @@ describe("DiscussionReviewPanel", () => {
 
   it("a sensitive decision opens in its drawer, and offers no review that names its text", async () => {
     const open = "This decision is sensitive, so the list leaves out its text. Open the decision to review it.";
+    const quote = queueRow().quote;
     answered({
       rows: [
         row({
@@ -189,6 +190,7 @@ describe("DiscussionReviewPanel", () => {
           outcome: "",
           scenario: "",
           content_sha256: "",
+          quote: quote && { ...quote, text: "", turn_before: "", turn_after: "" },
           review_actions: [],
           review_refusals: { confirm: "sensitive" },
           review_refusal_text: { confirm: open },
@@ -202,6 +204,10 @@ describe("DiscussionReviewPanel", () => {
     expect(inspect).toHaveBeenCalledWith("decision:1", { namespace: "ns-a" });
     expect(screen.getByText(open)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+    // Its quote says who said it and when, with no words to quote.
+    const item = screen.getByRole("listitem");
+    expect(within(item).getByText(/^Said by Ben · 0:05 into recording 2 of 2/)).toBeInTheDocument();
+    expect(item.querySelector("blockquote")).toBeNull();
   });
 
   it("a review made in the list reads it again, and tells the tab to count again", async () => {

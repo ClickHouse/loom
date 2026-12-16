@@ -22,7 +22,7 @@ import json
 import time
 from collections.abc import Awaitable, Coroutine, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
-from typing import Any, Final, Literal, NamedTuple, TypeGuard
+from typing import Any, Final, NamedTuple, TypeGuard
 
 from pydantic import BaseModel
 
@@ -57,7 +57,9 @@ from server.memory.domain.quote_turns import (
 )
 from server.memory.domain.review_copy import refusal_text
 from server.memory.domain.review_state import (
+    CALLER_REVIEWS,
     DISCUSSION_ORIGINS,
+    CallerReview,
     ReviewRecord,
     RowFacts,
     adopted,
@@ -171,15 +173,6 @@ def review_offer(
     return ReviewOffer(participant, actions, refusals)
 
 
-CallerReview = Literal["", "confirm", "correct", "reject"]
-# The action of a standing record, as `caller_review` serves it.
-_CALLER_REVIEWS: Final[dict[str, CallerReview]] = {
-    "confirm": "confirm",
-    "correct": "correct",
-    "reject": "reject",
-}
-
-
 class ReviewChoice(NamedTuple):
     """The review fields one decision serves one caller."""
 
@@ -217,6 +210,7 @@ def review_choice(
     mine = (
         own_reject(records, caller) if row.status == "rejected" else own_standing(records, caller)
     )
+    action = mine.action if mine is not None else ""
     return ReviewChoice(
         offer.actions,
         offer.refusals,
@@ -225,7 +219,7 @@ def review_choice(
             for a, why in offer.refusals.items()
         },
         offer.participant,
-        _CALLER_REVIEWS.get(mine.action, "") if mine is not None else "",
+        action if action in CALLER_REVIEWS else "",
     )
 
 
@@ -957,7 +951,6 @@ async def _row_trust(
 __all__ = [
     "ACTION_WIRE",
     "TRUST_WIRE",
-    "CallerReview",
     "CitedDocs",
     "ReviewChoice",
     "ReviewOffer",

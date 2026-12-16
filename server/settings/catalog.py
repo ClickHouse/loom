@@ -7588,9 +7588,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # 363 ms; 200 repeat confirms, which write nothing, p50 139 ms and p99 176 ms.
     "decision.review": 2000,
     # The fleet-version check (cached), the caller's spellings, one key-page statement
-    # over the namespace's edges, heads and turn participants, one round of six keyed
-    # reads side by side (the edges, the heads, the decision records, the review records,
-    # the cited documents' facts, the write grant), and the turn maps and texts of the
+    # over the namespace's edges, heads and turn participants, one round of reads side by
+    # side (the edges, the heads, the decision records, the review records, the cited
+    # documents' facts, the write and admin grants), and the turn maps and texts of the
     # quoted revisions. Against a local server, timed over HTTP after 20 warm-up calls,
     # 200 first pages of 20 in a namespace of 150,000 extractor decisions (75,000 mined
     # from 25,000 meetings and Slack conversations) measured p50 207 ms and p99 235 ms

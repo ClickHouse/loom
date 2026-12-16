@@ -957,8 +957,9 @@ has confirmed, newest meeting or conversation first, from `decision.review_queue
 decision takes two lines. The first holds six fields separated by two spaces: the
 `memory_id`, the confirmation, the origin, the meeting's title and date, who said the quote
 and where in the recording, and the open check flags; an empty field prints `-`. The second
-is the outcome, indented four spaces. A sensitive decision's outcome is left out of the
-list, and its second line is the `loom review show` command that reads it.
+is the outcome, indented four spaces. A sensitive decision's outcome and check flags are
+left out of the list: its check flags field prints `-`, and its second line is the
+`loom review show` command that reads it.
 
 ```console
 $ loom review list --namespace eng --mine

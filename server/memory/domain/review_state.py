@@ -70,6 +70,10 @@ AS_ADMIN = "as_admin"
 MARKED_WRONG_REASON = "marked wrong in review "
 # A person's records, and a process's, by the kind of confirmation they are.
 PERSON_ACTIONS = ("confirm", "correct")
+# The action of a caller's own standing review as reads serve it (`caller_review`): their
+# mark on a rejected decision, else their confirm or correct; '' when none stands.
+CallerReview = Literal["", "confirm", "correct", "reject"]
+CALLER_REVIEWS: tuple[CallerReview, ...] = ("confirm", "correct", "reject")
 _STANDING_ACTIONS = (*PERSON_ACTIONS, "process_checked")
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MS = timedelta(milliseconds=1)
@@ -604,6 +608,7 @@ def allowed_actions(
 __all__ = [
     "ADMIN_REQUIRED",
     "AS_ADMIN",
+    "CALLER_REVIEWS",
     "CORRECTABLE_FIELDS",
     "DECISION_REVIEW_MIGRATION",
     "DISCUSSION_ORIGINS",
@@ -628,6 +633,7 @@ __all__ = [
     "SENSITIVE",
     "USE_DECISION_REVIEW",
     "WRITER_REQUIRED",
+    "CallerReview",
     "Confirmation",
     "ConfirmedBy",
     "MarkedWrong",

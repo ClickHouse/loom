@@ -29,7 +29,7 @@ from server.memory.api.models_trust import Confirmation, DecisionTrustOut, Quote
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.memory.domain.decision_schema import Stage
 from server.memory.domain.provenance import DeclaredSourceClass
-from server.memory.domain.review_state import MAX_NOTE_CHARS, MAX_REASON_CHARS
+from server.memory.domain.review_state import MAX_NOTE_CHARS, MAX_REASON_CHARS, CallerReview
 from server.operations.base import MCP_HIDDEN
 
 
@@ -404,8 +404,10 @@ class QueueRow(DecisionTrustOut):
     namespace: str
     memory_key: str
     # '' | low | medium | high. A high decision's content_sha256, outcome and scenario
-    # are '', and the reviews naming the hash are refused with reason `sensitive`: its
-    # read by id (memory.get_by_id, audited) serves them.
+    # are '', its check_flags and more_quotes are empty, its quote keeps who said it, when
+    # and its link with text '' and no turns or spans, and the reviews naming the hash are
+    # refused with reason `sensitive`: its read by id (memory.get_by_id, audited) serves
+    # them.
     sensitivity: str = ""
     # '' for a decision whose sensitivity is high.
     content_sha256: str
@@ -436,7 +438,7 @@ class QueueRow(DecisionTrustOut):
     caller_participant: bool = False
     # Your own standing review of this decision: confirm, correct (your edit, which you
     # confirmed) or reject (your mark); '' when none of yours stands.
-    caller_review: Literal["", "confirm", "correct", "reject"] = ""
+    caller_review: CallerReview = ""
 
 
 class DecisionReviewQueueOutput(BaseModel):

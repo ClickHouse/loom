@@ -127,6 +127,11 @@ class _Kept:
     cite: tuple[str, list[str]] | None = None
     page_time: datetime | None = None  # the time S-Q1 ordered it by
 
+    @property
+    def high(self) -> bool:
+        """Its words are read only by id, audited: the list serves none of them."""
+        return self.head.sensitivity == "high"
+
 
 class _Grants(NamedTuple):
     """The caller's grants on the queue's namespace."""
@@ -463,7 +468,7 @@ async def _served(
     wanted: dict[str, set[tuple[str, int]]] = {}
     for r in kept:
         e = r.edge
-        if e is not None and e.quotes and e.doc_namespace in docs.readable:
+        if e is not None and e.quotes and not r.high and e.doc_namespace in docs.readable:
             wanted.setdefault(e.doc_namespace, set()).add((e.source_uri, e.doc_revision))
     maps, texts = await _turn_context(input.org, wanted) if wanted else ({}, {})
     ctx = _Context(caller, aliases, grants, docs, parts, maps, texts, input.marked_wrong)
@@ -471,8 +476,7 @@ async def _served(
 
 
 def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
-    head, edge = r.head, r.edge
-    high = head.sensitivity == "high"
+    head, edge, high = r.head, r.edge, r.high
     # A rejected head's record may be gone: the marked view serves the statement as
     # memory.get_by_id does, and the record's category and scenario while it stands.
     parts = ctx.parts.get((head.agent, head.user_id, head.session_id, head.memory_key))
@@ -483,11 +487,11 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
     facts = cited_facts(edge, r.cite, ctx.docs.facts) if is_mined(head) else None
     readable = edge is None or edge.doc_namespace in ctx.docs.readable
     shown = facts if readable else None
-    quote, more = _quotes(edge, shown, readable, ctx) if edge is not None else (None, [])
+    quote, more = (None, []) if edge is None else _quotes(edge, shown, readable, ctx, high=high)
     row = QueueRow(
         origin=cast(Origin, r.origin),
         confirmation=r.confirmation,
-        check_flags=check_flags_out(edge, r.confirmation) if edge is not None else [],
+        check_flags=[] if edge is None or high else check_flags_out(edge, r.confirmation),
         memory_id=str(head.memory_id),
         namespace=head.namespace,
         memory_key=head.memory_key,
@@ -563,17 +567,20 @@ def _item(
 
 
 def _quotes(
-    edge: LineageEdge, facts: ItemFacts | None, readable: bool, ctx: _Context
+    edge: LineageEdge, facts: ItemFacts | None, readable: bool, ctx: _Context, *, high: bool
 ) -> tuple[QueueQuote | None, list[QuoteOut]]:
     """The outcome quote with its check-flag spans, low-confidence spans and the turns
-    around it, and the other supporting quotes (at most MORE_QUOTES)."""
+    around it, and the other supporting quotes (at most MORE_QUOTES). A high decision's
+    quotes hold its words: its outcome quote keeps only who said it, when and its link."""
     if not edge.quotes:
         return None, []
     first, *others = edge.quotes
+    base = quote_out(edge.origin, edge.section, first, facts, doc_readable=readable)
+    if high:
+        return QueueQuote(**(base.model_dump() | {"text": ""})), []
     at = (edge.doc_namespace, edge.source_uri, edge.doc_revision)
     tmap, text = (ctx.maps.get(at), ctx.texts.get(at)) if readable else (None, None)
     before, after = _around(first, tmap, text)
-    base = quote_out(edge.origin, edge.section, first, facts, doc_readable=readable)
     quote = QueueQuote(
         **base.model_dump(),
         check_spans=[

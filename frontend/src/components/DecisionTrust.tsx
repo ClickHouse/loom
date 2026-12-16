@@ -176,47 +176,56 @@ export function reviewNotice(degraded: readonly string[] | undefined): { line: s
   return null;
 }
 
+/** Where a decision waits in the Review queue: its namespace and memory_key. */
+export interface QueuePlace {
+  namespace: string;
+  memoryKey: string;
+}
+
 /** A meeting or chat decision's confirmation, beside its origin; none on a rejected row,
  *  whose lifecycle badge says it, and none from a server a release behind. A read whose
- *  review records went unread says so instead of "Unconfirmed". With `queueKey` (the
- *  decision's memory_key), an unconfirmed label links to the decision in the Review queue's
- *  Meetings and chat tab. */
+ *  review records went unread says so instead of "Unconfirmed". With `queue`, an
+ *  unconfirmed label links to the decision in the Review queue's Meetings and chat tab of
+ *  its namespace. */
 export function ConfirmationLabel({
   origin,
   confirmation,
   status,
   degraded,
-  queueKey,
+  queue,
 }: {
   origin: DecisionOrigin;
   confirmation: DecisionConfirmation | undefined;
   status?: string | null;
   degraded?: readonly string[];
-  queueKey?: string;
+  queue?: QueuePlace;
 }) {
   if (!confirmation || status === "rejected" || (origin !== "meeting" && origin !== "chat")) return null;
   if (reviewsUnread(degraded)) return <Badge size="sm" state="warning" text="Reviews could not be read" />;
   const stands = confirmation.state !== "unconfirmed" && !confirmation.marked_wrong;
   const state = confirmation.marked_wrong ? "warning" : stands ? "success" : "neutral";
   const badge = <Badge size="sm" state={state} text={confirmationText(origin, confirmation)} />;
-  if (!queueKey || stands || confirmation.marked_wrong) return badge;
-  return <QueueLink memoryKey={queueKey}>{badge}</QueueLink>;
+  if (!queue || stands || confirmation.marked_wrong) return badge;
+  return <QueueLink place={queue}>{badge}</QueueLink>;
 }
 
-/** The decision `memoryKey` in the Review queue's Meetings and chat tab, at every date: a
- *  plain click opens it here, a modified one is the browser's. */
-function QueueLink({ memoryKey, children }: { memoryKey: string; children: ReactNode }) {
-  const navigate = useStore((s) => s.navigate);
-  const query = { tab: "meetings_chat", key: memoryKey };
+/** The decision in the Review queue's Meetings and chat tab of its namespace, at every
+ *  date: a plain click opens it here, switching to that namespace first (the queue lists
+ *  the page's namespace), and a modified one is the browser's. */
+function QueueLink({ place, children }: { place: QueuePlace; children: ReactNode }) {
+  const query = { tab: "meetings_chat", key: place.memoryKey };
   return (
     <a
-      href={navigationHref("admin:review_queue", query)}
+      href={navigationHref("admin:review_queue", query, place.namespace)}
       aria-label="Unconfirmed: review it in the Review queue"
       className="rounded no-underline"
       onClick={(e: MouseEvent) => {
         if (isModifiedClick(e)) return;
         e.preventDefault();
-        navigate("admin:review_queue", { query });
+        const s = useStore.getState();
+        if (s.identity && s.identity.namespace !== place.namespace)
+          s.setIdentity({ ...s.identity, namespace: place.namespace });
+        s.navigate("admin:review_queue", { query });
       }}
     >
       {children}

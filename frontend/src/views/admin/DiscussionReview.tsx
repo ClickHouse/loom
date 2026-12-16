@@ -376,7 +376,13 @@ function QueueRowView({
       ) : (
         <p className="m-0 mt-2 text-sm font-medium [overflow-wrap:anywhere]">{row.outcome}</p>
       )}
-      {row.quote && <QuoteView row={row} quote={row.quote} />}
+      {/* A sensitive decision's quote holds its words: the list serves who said it and when. */}
+      {row.quote &&
+        (row.sensitivity === "high" ? (
+          <SaidBy quote={row.quote} origin={row.origin} />
+        ) : (
+          <QuoteView row={row} quote={row.quote} />
+        ))}
       <MoreQuotes row={row} marked={marked} />
       {onShowAll && uri && (
         <Button type="secondary" htmlType="button" className="mt-2" onClick={() => onShowAll(uri)}>

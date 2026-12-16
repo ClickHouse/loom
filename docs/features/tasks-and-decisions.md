@@ -612,9 +612,11 @@ A decision leaves the list once a person confirms it or marks it wrong, and once
 or a removal of its meeting reaches it. A row from a meeting in a namespace the caller
 cannot read keeps the quote's text, speaker and time, and leaves out the meeting's title,
 its link and the turns around the quote. A sensitive decision (`sensitivity` `high`) is
-listed without its outcome, scenario and `content_sha256`, and each review that names the
-hash is refused with reason `sensitive`: its read by id, which is audited, serves them. A
-read that could not decide the actions offers none and names
+listed without its outcome, scenario, `content_sha256` and check flags, and without the
+words of its quotes, which usually hold the same words: its quote keeps the speaker, the
+time and the link. Each review that names the hash is refused with reason `sensitive`: its
+read by id, which is audited, serves them. A read that could not decide the actions offers
+none and names
 `decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
 
 In the dashboard the Review queue's **Meetings and chat** tab holds the list, with its

@@ -1953,7 +1953,7 @@ export function MemoryInspector({
                             confirmation={detail.confirmation}
                             status={detail.status}
                             degraded={detail.degraded}
-                            queueKey={memoryKey}
+                            queue={{ namespace: identity.namespace, memoryKey }}
                           />
                         )}
                       </dd>
