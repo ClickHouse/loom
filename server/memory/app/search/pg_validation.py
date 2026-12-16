@@ -60,7 +60,24 @@ async def admit(
     listing = await unconfirmed.listing()
     seen = await pg_memory.barrier(org, namespaces, owed, parked=parked, marked=listing is not None)
     if seen.parked:
-        _note_parked()
+        note_parked()
+    return await settle(org, namespaces, seen, listing, cap_s, owed, parked=parked)
+
+
+async def settle(
+    org: str,
+    namespaces: Sequence[str] | None,
+    seen: pg_memory.Barrier,
+    listing: unconfirmed.Listing | None,
+    cap_s: float | None,
+    owed: int = pg_memory.SEARCHED,
+    *,
+    parked: pg_memory.Parked | None = None,
+) -> bool:
+    """The wait `admit` describes, for what a statement of the barrier's kind saw (`seen`,
+    read under `listing`), and whether the rest of the read goes sequentially. The search
+    overlay's gap read (`server.memory.app.search.overlay`) waits here too, for the
+    namespaces past its cap and the markers it captured."""
     confirming = listing if listing is not None and not listing.shared else None
     if not seen.behind and not (confirming and seen.marked):
         return bool(seen.marked)
@@ -85,11 +102,11 @@ async def admit(
         and not seen.parked
         and await pg_memory.parked_in(org, list(seen.behind), owed, parked)
     ):
-        _note_parked()
+        note_parked()
     return True
 
 
-def _note_parked() -> None:
+def note_parked() -> None:
     degradations.partial("memory.search", "writes_parked")
 
 

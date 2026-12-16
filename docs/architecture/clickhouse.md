@@ -2811,10 +2811,11 @@ adds `select_sequential_consistency = 1` where it matters:
   re-runs the search that way while the wall budget has time left
   (`LOOM_CH_READ_YOUR_WRITES`); a re-run the budget skips names
   `memory.search: read_your_writes_unchecked` in `degraded`, as a failed one does. Under the
-  Postgres authority the search barrier's statement decides instead: the search reads
-  sequentially when a delivery of a namespace it reads is owed or an unconfirmed marker of
-  one stands ([storage authority](storage-authority.md#search)), and only an empty pool
-  re-runs it that way.
+  Postgres authority the search's gap statement decides instead: the search scores the
+  revisions still owed from Postgres, and reads sequentially when an unconfirmed marker of
+  a namespace it reads stands or it waited for a namespace past the gap's cap
+  ([storage authority](storage-authority.md#search)); only an empty pool re-runs it that
+  way.
 - **A `facts.traverse` of a namespace whose graph was written** within the same window
   walks under `sequential_reads()` and is not kept in the walk memo.
 

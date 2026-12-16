@@ -4436,26 +4436,32 @@ async def test_an_empty_parked_page_with_more_behind_it_does_not_abstain(
 async def test_a_search_caps_its_barrier_wait_on_a_reentrant_pass_only(
     monkeypatch: pytest.MonkeyPatch, depth: int, cap: float | None
 ) -> None:
-    """A first pass waits the barrier's own bound; a fallback or re-read pass no longer
-    than its parent's time left."""
+    """A namespace whose gap is past the cap is waited for as at the barrier: a first pass
+    the barrier's own bound, a fallback or re-read pass no longer than its parent's time
+    left."""
     from contextlib import ExitStack
 
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.search import handler, pg_validation
 
-    seen: list[tuple[str, list[str], float | None]] = []
+    seen: list[tuple[str, dict[str, int], float | None]] = []
 
-    async def _admit(org: str, namespaces: Any, cap_s: float | None, **_: Any) -> bool:
-        seen.append((org, list(namespaces), cap_s))
+    async def _settle(org: str, _ns: Any, barrier: Any, _l: Any, cap_s: Any, **_: Any) -> bool:
+        seen.append((org, dict(barrier.behind), cap_s))
         return False
 
-    monkeypatch.setattr(pg_validation, "admit", _admit)
+    async def _gap(*_: Any, **__: Any) -> pg_memory.Gap:
+        return pg_memory.Gap({}, {"n": 9}, 0)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "gap", _gap)
+    monkeypatch.setattr(pg_validation, "settle", _settle)
     run = SimpleNamespace(namespaces=["n"], sequential_scope=ExitStack())
     budget = SimpleNamespace(wall_left_s=lambda: 0.4)
     search = MemorySearchInput(org="o", namespace="n", query="q", memory_type="semantic")
     search._pass_depth = depth
     await handler._admit(search, run, budget, None, "fake-ngram-1024")
-    assert seen == [("o", ["n"], cap)]
+    assert seen == [("o", {"n": 9}, cap)]
 
 
 @pytest.mark.parametrize(("cap", "bound"), [(None, 2.0), (0.3, 0.3)])

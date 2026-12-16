@@ -7234,6 +7234,12 @@
           "type": "integer",
           "description": "Memories one Postgres commit of a `namespace.restore` writes; each batch commits within a writer's lease (`pg_publish_lease_seconds`)."
         },
+        "pg_search_overlay_rows": {
+          "default": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Revisions per namespace ClickHouse may not hold yet that a memory.search scores from Postgres beside its legs; a search of a namespace with more waits for them."
+        },
         "pg_statement_timeout_ms": {
           "default": 5000,
           "minimum": 100,
