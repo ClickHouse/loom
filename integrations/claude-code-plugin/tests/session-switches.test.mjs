@@ -555,7 +555,8 @@ test("a client whose prompt hook has no hand-off answers that save is not availa
     const r = b.apply("loom: save", { client });
     assert.deepEqual([r.person, r.agent, "action" in r], [none, "", false], client);
   }
-  // The verbatim form needs no hand-off, only a hook that runs its action: Cline's runs none.
+  // The verbatim form needs no hand-off, only a hook that runs its action: Cline's runs
+  // none, and its model has the whole prompt, so the lines after it run.
   assert.equal(b.apply('loom: save "keep row ids"', { client: "generic" }).action?.kind, "save");
   const cline = b.run(() =>
     applyPromptSwitch(
@@ -563,10 +564,7 @@ test("a client whose prompt hook has no hand-off answers that save is not availa
       { client: "cline", runsActions: false, env: b.env, now: 1000 },
     ),
   );
-  assert.deepEqual(
-    [cline.person, cline.block, "action" in cline],
-    [`${none} Your other lines were not run; send them again without the save line.`, true, false],
-  );
+  assert.deepEqual([cline.person, cline.block, "action" in cline], [none, false, false]);
 });
 
 test("save with text answers how to save; T-REFUSE and T-HELP list save", (t) => {

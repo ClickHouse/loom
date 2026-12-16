@@ -416,8 +416,8 @@ def switch_word(text: str) -> tuple[str, str] | None:
         if _BARE_TAIL.fullmatch(save.group(1)):
             return "save", after
         quoted = _VERBATIM.fullmatch(arg)
-        kept = len(quoted.group(1).strip()) if quoted else 0
-        return ("save" if 0 < kept <= _VERBATIM_MAX else "refused"), after
+        chars = len(quoted.group(1).strip()) if quoted else 0
+        return ("save" if 0 < chars <= _VERBATIM_MAX else "refused"), after
     if head := _SWITCH_HEAD.match(arg):
         form = _fold(head.group(1))
         rest = head.group(2).strip()

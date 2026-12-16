@@ -27,6 +27,7 @@ import crypto from "node:crypto";
 
 import { compose } from "./attention.mjs";
 import { durablePath, updateDurable } from "./durable-state.mjs";
+import { failedLine } from "./save-report.mjs";
 import {
   capSpans,
   keepCloses,
@@ -212,6 +213,11 @@ const AGENT_LINES = {
 /** Ends the line of a verbatim save with more lines after it: they are held
  *  back, since the host cannot keep the quoted text from the model otherwise. */
 export const REST_HELD = " Your other lines were not run; send them again without the save line.";
+
+/** The line for a save whose action threw or whose library did not load: a
+ *  verbatim save kept nothing, and a window save's turns are tried again. */
+export const actionFailedLine = (sw) =>
+  sw.mode === "verbatim" ? `Loom: not kept: plugin error.${sw.rest ? REST_HELD : ""}` : failedLine("plugin error");
 
 /** The person's line for a switch's `outcome` (a T- id). `ctx`: {client,
  *  serverUrl, namespace, sessionId, runId, priorPrompt, recording, shared,
@@ -705,16 +711,16 @@ const USAGE_OUTCOMES = { save: "T-REFUSE-SAVE", "save-long": "T-TOO-LONG" };
  * action (Cline's, `promptSwitchAnswer`); `context()` gives what T-OFF names
  * (`confirmationText`) and is called only for it. Returns {sw, view, person,
  * agent, block, stripped, action?}: the person's and the agent's lines (""
- * for none), whether the prompt is not run (a switch with nothing after it, a
- * verbatim save, whose quoted text the model must not get, and an
- * `off-record` written nowhere, whose prompt's later events would read the
- * session on), the payload with the switch line removed, and the session as
- * it now stands, read as `offView` reads it: the prompt that carries an
- * `off-record` is off whatever could be written, as the hooks beside a Codex
- * writer read it. A save that can run is `action` ({kind: "save", sw}), with
- * both lines "" for the caller's runSwitchAction to answer; this makes no
- * request. A verbatim save's line with more lines after it ends with
- * REST_HELD.
+ * for none), whether the prompt is not run (a switch with nothing after it;
+ * a verbatim save, even one too long to keep, whose quoted text the model
+ * must not get, where the hook runs actions; an `off-record` written nowhere,
+ * whose prompt's later events would read the session on), the payload with
+ * the switch line removed, and the session as it now stands, read as
+ * `offView` reads it: the prompt that carries an `off-record` is off whatever
+ * could be written, as the hooks beside a Codex writer read it. A save that
+ * can run is `action` ({kind: "save", sw}), with both lines "" for the
+ * caller's runSwitchAction to answer; this makes no request. A held verbatim
+ * save's line with more lines after it ends with REST_HELD.
  * Without a switch, a pending no-recall is bound to this prompt or cleared,
  * and an off session's agent line is A-OFF on every host but Claude Code,
  * the one whose hold surely runs and lets the agent go on: Codex runs it only
@@ -810,7 +816,9 @@ export function applyPromptSwitch(
     state,
     ...(outcome === "T-OFF" ? context() : {}),
   };
-  const held = sw.mode === "verbatim" || sw.usage === "save-long";
+  // T-NO-SAVE comes from a hook that runs no action (Cline's): its model has the whole
+  // prompt and nothing was kept, so there is nothing to hold.
+  const held = (sw.mode === "verbatim" && outcome !== "T-NO-SAVE") || sw.usage === "save-long";
   const person = confirmationText(outcome, ctx);
   return {
     sw,

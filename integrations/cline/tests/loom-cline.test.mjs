@@ -277,10 +277,13 @@ test("a verbatim save answers that save is not available, since Cline's prompt h
   const { run } = fakeRun({ "loom-session-start.mjs": "PRIMER" });
   const prompt = 'loom: save "keep ledger row ids"\nfix the parser';
   await handle("UserPromptSubmit", { ...task, userPromptSubmit: { prompt } }, { tmp, run });
+  // The model has the whole prompt and nothing was kept: the lines after it run, and
+  // the first tool call tells the agent.
   const found = await handleRaw("PreToolUse", { ...task, preToolUse: { toolName: "read_files" } }, { tmp, run });
+  assert.equal(found.cancel, "");
   assert.equal(
-    found.cancel,
-    "Loom: save is not available in this client; nothing was saved. Your other lines were not run; send them again without the save line.",
+    found.context,
+    "Tell the user this line, word for word: Loom: save is not available in this client; nothing was saved.\n\nPRIMER",
   );
   found.done();
 });

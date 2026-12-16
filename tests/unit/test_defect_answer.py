@@ -219,7 +219,7 @@ SWITCH_MARKERS = (
     "Loom: save is not available in this client",
     'Loom kept: "',
     "Loom already holds this as ",
-    "Loom could not reach the server",
+    "Loom could not reach the server; nothing was kept",
     "Loom: a verbatim save holds at most",
     "Loom: that text looks like it holds a secret",
     "Loom: not kept: ",
@@ -288,6 +288,7 @@ def test_loom_output_markers_are_real_plugin_strings() -> None:
         ("[user] the job ran although settings say off; check the loader", False),
         ("[user] load the memory from your save file before the test", False),
         ("[user] drop the memories from your save slot when it resets", False),
+        ("[user] Loom could not reach the server from the CI runner", False),
     ],
 )
 def test_the_native_memory_and_save_lines_are_loom_output_and_a_like_sentence_is_not(

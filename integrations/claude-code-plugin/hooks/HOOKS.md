@@ -171,8 +171,9 @@ recall or file context, `loom: save` to hand the session's recent turns to
 Loom now, `loom: save "<sentence>"` to keep one sentence as written, and
 `loom: help`. Under Claude Code `loom-record`
 applies the switch before anything else reads the session and blocks a
-prompt that is only a switch, or whose `off-record` could be kept nowhere,
-with the person's answer; under Codex and the generic wiring
+prompt that is only a switch, whose `off-record` could be kept nowhere, or
+that starts with a verbatim save (`loom: save "<text>"`, even one too long
+to keep), with the person's answer; under Codex and the generic wiring
 `loom-session-switch` does, first at each prompt, and tells the agent to
 reply with the answer (`lib/session-switches.mjs`). Cline's prompt hook
 applies it before `loom-run` and gives the agent that answer with the next

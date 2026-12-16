@@ -35,7 +35,7 @@ import { failedLine } from "./save-report.mjs";
 import { briefEnabled, spokenAge } from "./session-brief.mjs";
 import { briefHandOff, memoryHandOff, newWindowId, workTags } from "./session-handoff.mjs";
 import { captureTags } from "./session-memory.mjs";
-import { REST_HELD } from "./session-switches.mjs";
+import { REST_HELD, actionFailedLine } from "./session-switches.mjs";
 
 /** The most a switch's action takes before the hook answers. */
 export const SWITCH_ACTION_MS = 12_000;
@@ -209,6 +209,6 @@ export async function runSwitchAction(
     const a = verbatim ? await saveVerbatim(payload, sw, opts) : await saveWindow(payload, opts);
     return { ...a, person: a.person + held };
   } catch {
-    return answer((verbatim ? "Loom: not kept: plugin error." : failedLine("plugin error")) + held);
+    return answer(actionFailedLine(sw));
   }
 }

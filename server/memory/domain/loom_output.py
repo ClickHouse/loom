@@ -45,7 +45,7 @@ LOOM_OUTPUT_RE = re.compile(
     # A save's own answers when typed
     r"Loom: saving this session's|Loom: nothing to save|Loom: session memory is off here|"
     r"Loom: save is not available in this client|"
-    r"Loom kept: \"|Loom already holds this as |Loom could not reach the server|"
+    r"Loom kept: \"|Loom already holds this as |Loom could not reach the server; nothing was kept|"
     r"Loom: a verbatim save holds at most|Loom: that text looks like it holds a secret|"
     r"Loom: not kept: |"
     # The session-start attention section's header

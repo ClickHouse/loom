@@ -406,9 +406,9 @@ a secret check on the client still apply, and a refusal says why. Sending the sa
 again restates the same key, so after "Loom could not reach the server; nothing was kept.
 Send it again." a resend is safe; text the store already holds under another key keeps
 nothing new and names that key. The quoted text never reaches the agent in Claude Code,
-nor any capture, so it is not extracted a second time. A prompt that starts with a
-verbatim save does not run the lines after it, in Claude Code or in Codex: send them again
-without the save line. `LOOM_SESSION_MEMORY=off` does not stop this form, since you write
+nor any capture, so it is not extracted a second time. In Claude Code a prompt that starts
+with a verbatim save does not run the lines after it, and in Codex the agent is told not to
+carry them out: send them again without the save line. `LOOM_SESSION_MEMORY=off` does not stop this form, since you write
 the memory yourself; off the record, no token or the memory plane off do. It works on the
 generic wiring too; Cline answers that save is not available.
 
