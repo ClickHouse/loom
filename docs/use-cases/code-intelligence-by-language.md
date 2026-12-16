@@ -20,6 +20,12 @@ hand-written scanners. The full list of extensions and edges is the
 compiler tiers' setup is in
 [code index operations](../operations/code-index-operations.md#compiler-tier).
 
+A repository's build manifests choose its compiler tier. One added in the dashboard can
+name the tier instead, under **Advanced** → **Compiler tier**: Java, Kotlin and Scala
+take **Java / Kotlin / Scala (scip-java)**, which an SDK call to `code.repo.add` sends as
+`scip_producer: "jvm"`
+([adding repositories](../features/code-index/repositories.md#repository-profiles-and-compiler-preflight)).
+
 An answer names the tier behind it (`tier: "scip"` for the compiler tier, `"treesitter"`
 for the fast tier), and `code.coverage` reports what a namespace holds per language and
 tier: each language's `tier` (`compiler`, `fast` or `text_search_only`) and, in
