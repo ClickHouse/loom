@@ -476,6 +476,8 @@ async def _target_suppression(
         return None
     try:
         suppress = await suppression.suppressor(doc.org, dst)
+        if not suppress.entries:
+            return None
         held = await legal_holds.held_set(doc.org, dst)
     except (suppression.SuppressionUnreadable, HoldsUnreadable) as e:
         raise _SuppressionUnread from e

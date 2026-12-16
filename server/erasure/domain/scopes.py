@@ -17,7 +17,11 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from server.core.naming import is_reserved_name, named
-from server.erasure.domain.person_hash import person_hash, title_token_hashes
+from server.erasure.domain.person_hash import (
+    normalize_identifier,
+    person_hash,
+    title_token_hashes,
+)
 from server.knowledge.domain.session_refs import MAX_SESSION_ID, NO_SESSION
 
 # What a user erasure writes in place of the identifiers it scrubs (a user id, a memory
@@ -40,7 +44,7 @@ HOLD_WAITS_MIGRATION = 253
 # The migration that creates loom.speaker_suppressions and the ledger's `reference` and
 # `detail` columns. A `speaker` scope, and a non-empty `reference` on any scope, is written
 # only once every live replica runs it (rolling-upgrade rule 379).
-# tests/unit/test_speaker_migrations.py ties it to the file. Not a setting.
+# tests/unit/test_erasure_census_speaker.py ties it to the file. Not a setting.
 SPEAKER_ERASURE_MIGRATION = 261
 
 # The most namespaces one speaker preview searches, and one speaker erasure names: the
@@ -415,12 +419,15 @@ def _identifiers(value: object, *, hashed: bool) -> tuple[tuple[str, ...], ...]:
         raise ValueError("speaker scope_value: name at least one identifier")
     if any(len(ids) > MAX_IDENTIFIERS for ids in found):
         raise ValueError(f"speaker scope_value: at most {MAX_IDENTIFIERS} identifiers of a kind")
-    emails, slack, _names = found
+    emails, slack, names = found
     if hashed:
         if not all(_HASH.match(h) for ids in found for h in ids):
             raise ValueError("speaker scope_value: a stored identifier is a 64-hex hash")
-    elif any("@" not in e for e in emails) or any(not _SLACK_ID.match(x) for x in slack):
+        return found
+    if any("@" not in e for e in emails) or any(not _SLACK_ID.match(x) for x in slack):
         raise ValueError("speaker scope_value: an email holds '@'; a Slack id is U… or W…")
+    if any(not normalize_identifier("name", n) for n in names):
+        raise ValueError("speaker scope_value: a speaker name is blank")
     return found
 
 
@@ -460,6 +467,20 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
     if _hashes(turns, "preview_turns") > MAX_PREVIEW_TURNS:
         raise ValueError(f"speaker scope_value: send at most {MAX_PREVIEW_TURNS:,} turn hashes")
     narrowed = _by_document(parsed.get("narrowed", {}), "narrowed", namespaces)
+    title_tokens = _strings(parsed.get("title_tokens", []), "title_tokens")
+    if hashed:
+        # Stored labels and title tokens are name hashes: a clear one never reaches a fence.
+        _hashes(selection, "selection")
+        _hashes(narrowed, "narrowed")
+        if not all(_HASH.match(h) for h in title_tokens):
+            raise ValueError("speaker scope_value: title_tokens holds 64-hex hashes only")
+    elif any(
+        not normalize_identifier("name", x)
+        for d in selection.values()
+        for v in d.values()
+        for x in v
+    ):
+        raise ValueError("speaker scope_value: a selected name is blank")
     reach = parsed.get("decisions_reach", "scope")
     if reach not in ("org", "scope"):
         raise ValueError("speaker scope_value: decisions_reach is org or scope")
@@ -479,7 +500,7 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
         include_naming_decisions=bool(parsed.get("include_naming_decisions", False)),
         retitle_later=bool(parsed.get("retitle_later", False)),
         hashed=hashed,
-        title_tokens=_strings(parsed.get("title_tokens", []), "title_tokens"),
+        title_tokens=title_tokens,
         preview_turns=turns,
         preview_sha256=str(preview or ""),
         report=(str(report.get("namespace") or ""), str(report.get("report_id") or "")),
@@ -489,13 +510,9 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
 
 
 def _name_hashes(org: str, labels: Sequence[str]) -> list[str]:
-    out: set[str] = set()
-    for label in labels:
-        try:
-            out.add(person_hash(org, "name", label))
-        except ValueError:
-            continue  # a blank label names nobody
-    return sorted(out)
+    """The labels' name hashes, sorted and distinct. ValueError for a blank one, which
+    `parse_speaker_scope` refuses in a request."""
+    return sorted({person_hash(org, "name", label) for label in labels})
 
 
 def hash_speaker_scope(

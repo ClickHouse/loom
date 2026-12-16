@@ -147,7 +147,9 @@ def _require_encodable_names(input: ErasureRequestInput) -> None:
     elif input.scope_type == "speaker":
         scope = parse_speaker_scope(input.scope_value)
         names = [*scope.namespaces, *scope.emails, *scope.slack_user_ids, *scope.speaker_names]
-        names += [u for docs in scope.selection.values() for u in docs]
+        # Every address the scope names: the saga hashes each one before it writes.
+        for by_uri in (scope.selection, scope.preview_turns, scope.titles):
+            names += [u for docs in by_uri.values() for u in docs]
         names += [
             x for docs in scope.selection.values() for labels in docs.values() for x in labels
         ]
@@ -870,12 +872,26 @@ def _flat_wildcard(auth: AuthInfo) -> bool:
     return not auth.has_ns_roles() and "*" in (auth.namespaces or ())
 
 
-async def _administers_any(auth: AuthInfo | None, org: str) -> bool:
+async def _administers_any(auth: AuthInfo | None, org: str, params: Mapping[str, Any]) -> bool:
+    """Whether the caller is admin anywhere in `org`; `params` are `_list_scope`'s, whose
+    admin namespaces are not read twice."""
     if auth is None or authz.org_wide_admin(auth, org):
         return True
     if _flat_wildcard(auth):
         return auth.has_role(Role.ADMIN)
+    if "admin_ns" in params:
+        return bool(params["admin_ns"])
     return bool(await _admin_namespaces(org))
+
+
+def _person_key(input: ErasureListInput) -> str:
+    """What binds a list cursor to its `person_email`: the email's hash, '' for none."""
+    if not input.person_email:
+        return ""
+    try:
+        return person_hash(input.org, "email", input.person_email)
+    except ValueError:
+        return "-"  # a blank email lists nothing, and its cursor fits no other list
 
 
 def _shown_scope_of_row(auth: AuthInfo | None, r: Mapping[str, Any]) -> str:
@@ -893,7 +909,10 @@ async def handle_erasure_list(input: ErasureListInput) -> ErasureListOutput:
     """Audit-shaped roll-up of the org's erasures the caller may see: the
     org-wide view for an org admin, the namespace sagas of the caller's own
     namespaces otherwise."""
-    cursor_scope = ("erasure.list", input.org, input.status or "")
+    # A person's list binds the email's hash too; a list without one keeps the scope a
+    # build before `person_email` issued its cursors under.
+    person = _person_key(input)
+    cursor_scope = ("erasure.list", input.org, input.status or "", *([person] if person else []))
     after = decode_bound_cursor(input.cursor, cursor_scope) if input.cursor else None
     scope = await _list_scope(input.org)
     if scope is None:
@@ -901,7 +920,7 @@ async def handle_erasure_list(input: ErasureListInput) -> ErasureListOutput:
     auth = auth_context.current_auth()
     where, params = scope[0], dict(scope[1])
     if input.person_email:
-        if not await _administers_any(auth, input.org):
+        if not await _administers_any(auth, input.org, params):
             return ErasureListOutput(rows=[])
         org_admin = auth is None or authz.org_wide_admin(auth, input.org)
         where += _person_where(input.org, input.person_email, org_admin, params)

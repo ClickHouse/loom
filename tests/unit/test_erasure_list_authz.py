@@ -206,3 +206,80 @@ async def test_requester_lists_own_session_deletes(monkeypatch):
     assert await _listed(monkeypatch, member, member=["mine"]) == own
     wildcard = _auth("bob", ("*",), (Role.VIEWER,))
     assert await _listed(monkeypatch, wildcard, hidden=["vault"]) == own
+
+
+def _rows_ch(monkeypatch, seen: list[str] | None = None) -> None:
+    import server.core.ch as chmod
+
+    class _Rows(_CH):
+        async def query_all(self, sql, *a, **k):
+            if seen is not None:
+                seen.append(sql)
+            return []
+
+    monkeypatch.setattr(chmod, "get_client", lambda: _Rows())
+
+
+@pytest.mark.asyncio
+async def test_a_person_cursor_fits_only_that_persons_list(monkeypatch) -> None:
+    """A cursor issued for one email's list is refused on another's; a cursor of a list
+    without an email keeps the scope it always had, so an older build's cursor reads on."""
+    from datetime import UTC, datetime
+
+    import server.auth.context as ctx
+    from server.core.cursors import encode_bound_cursor
+    from server.core.errors import ValidationError
+    from server.erasure.api.erasure import ErasureListInput
+    from server.erasure.app import handlers as h
+    from server.erasure.domain.person_hash import person_hash
+
+    monkeypatch.setattr(ctx, "current_auth", lambda: None)
+    _rows_ch(monkeypatch)
+    at = datetime(2026, 5, 1, tzinfo=UTC)
+    ana = person_hash("dev", "email", "ana@acme.com")
+    issued = encode_bound_cursor(("erasure.list", "dev", "", ana), at, "x")
+    ok = ErasureListInput(org="dev", person_email="Ana@Acme.com", cursor=issued)
+    assert (await h.handle_erasure_list(ok)).rows == []
+    other = ErasureListInput(org="dev", person_email="ben@acme.com", cursor=issued)
+    with pytest.raises(ValidationError):
+        await h.handle_erasure_list(other)
+    plain = encode_bound_cursor(("erasure.list", "dev", ""), at, "x")
+    assert (await h.handle_erasure_list(ErasureListInput(org="dev", cursor=plain))).rows == []
+    with pytest.raises(ValidationError):
+        await h.handle_erasure_list(ErasureListInput(org="dev", cursor=issued))
+
+
+@pytest.mark.asyncio
+async def test_a_person_list_reads_the_admin_namespaces_once(monkeypatch) -> None:
+    """A namespace admin's person list reuses the admin namespaces its scope read."""
+    import server.auth.context as ctx
+    from server.erasure.api.erasure import ErasureListInput
+    from server.erasure.app import handlers as h
+
+    monkeypatch.setattr(ctx, "current_auth", lambda: _auth("ana", ("eng",), (Role.ADMIN,)))
+
+    async def _members(org):
+        return ["eng"]
+
+    async def _hidden(org):
+        return []
+
+    reads: list[str] = []
+
+    async def _admins(org):
+        reads.append(org)
+        return ["eng"]
+
+    async def _view(auth, org, hidden, params):
+        return ""
+
+    monkeypatch.setattr(ctx, "rollup_member_namespaces", _members)
+    monkeypatch.setattr(ctx, "restricted_namespaces_hidden_from", _hidden)
+    monkeypatch.setattr(h, "_admin_namespaces", _admins)
+    monkeypatch.setattr(h, "_speaker_view", _view)
+    seen: list[str] = []
+    _rows_ch(monkeypatch, seen)
+    out = await h.handle_erasure_list(ErasureListInput(org="dev", person_email="ana@acme.com"))
+    assert out.rows == []
+    assert reads == ["dev"]
+    assert seen and "{person:String}" in seen[0]

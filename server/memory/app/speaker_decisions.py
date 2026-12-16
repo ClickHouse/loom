@@ -15,6 +15,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
+from server.core import pg
 from server.erasure.domain.person_hash import Needles
 from server.erasure.domain.speaker_match import names_person, quotes_person
 from server.knowledge.domain.discussion import normalize_name
@@ -24,7 +25,7 @@ from server.memory.app.decisions import parse_record_json
 from server.memory.domain.decision_statement import alternatives
 from server.memory.domain.lineage import LineageEdge, MemoryKey
 from server.memory.domain.trust import row_content_sha256
-from server.memory.store import MemoryRow, memory_rows_by_identity_keys, records
+from server.memory.store import MemoryRow, memory_rows_by_identity_keys, pg_memory, records
 from server.memory.store import decision_purge as purge_store
 from server.memory.store import decision_sources as store
 
@@ -206,22 +207,32 @@ async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> int:
 
 
 async def residue(org: str, keys: Sequence[MemoryKey]) -> dict[str, int]:
-    """What the recorded decision keys still hold: rows of `loom.memory` and
-    `loom.memory_versions` (`decisions:loom.memory`) and edges not yet written deleted
-    (`decisions:loom.decision_sources`). A key with nothing left counts nothing."""
+    """What the recorded decision keys still hold, by census key: rows of `loom.memory`
+    (every version), `loom.memory_versions` and `loom.decision_reviews`
+    (`decisions:<table>`), edges not yet written deleted (`decisions:loom.decision_sources`)
+    and, under the Postgres authority, its heads and revisions
+    (`decisions:pg:memory_current`, `decisions:pg:memory_revisions`). A key with nothing
+    left counts nothing."""
+    wanted = sorted(set(keys))
     by_ns: dict[str, list[str]] = defaultdict(list)
-    for k in keys:
+    for k in wanted:
         by_ns[k[0]].append(k[4])
     out: dict[str, int] = defaultdict(int)
     for ns, names in sorted(by_ns.items()):
         for start in range(0, len(names), PURGE_BATCH):
-            part = sorted(set(names[start : start + PURGE_BATCH]))
-            left = await purge_store.residue(org, ns, part, {})
-            out["decisions:loom.memory"] += sum(left.values())
-    edges = await store.edges_of_decisions(org, sorted(set(keys)))
+            for table, n in (
+                await purge_store.rows_left(org, ns, names[start : start + PURGE_BATCH])
+            ).items():
+                out[f"decisions:{table}"] += n
+    edges = await store.edges_of_decisions(org, wanted)
     out["decisions:loom.decision_sources"] += sum(
         1 for found in edges.values() for e in found if e.state in _SERVED_EDGES
     )
+    if pg.enabled():
+        for start in range(0, len(wanted), PURGE_BATCH):
+            identities = [(org, *k) for k in wanted[start : start + PURGE_BATCH]]
+            for table, n in (await pg_memory.key_rows_left(identities)).items():
+                out[f"decisions:pg:{table}"] += n
     return {t: n for t, n in out.items() if n}
 
 

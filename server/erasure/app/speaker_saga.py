@@ -437,12 +437,9 @@ def request_audit_subject(input: ErasureRequestInput, response: Any) -> dict[str
         {person_hash(input.org, "email", e) for e in scope.emails}
         | {person_hash(input.org, "slack_id", x) for x in scope.slack_user_ids}
     )
-    stored = hash_speaker_scope(
-        input.org, scope, preview_sha256="", narrowed={}, decisions_reach="scope"
-    )
     return {
         "scope_type": "speaker",
-        "scope": speaker_summary(stored),
+        "scope": speaker_summary(input.scope_value),
         "person_sha256": hashes,
         "reference": input.reference,
         "requester": _stored_requester(input.org, input.requester, scope),
@@ -693,6 +690,8 @@ async def _found_for_page(
     turn_ids: dict[str, tuple[int, frozenset[int]]] = {}
     for d in loaded.values():
         p = plan_document(run, ns, d)
+        # A decision quotes a turn: a document where the person only attends has none,
+        # and `speaker.rewrite` takes them off its participants.
         if p is None or not p.m.turn_ids:
             continue
         _matched(runs, labels, turn_ids, d, p.m)
@@ -716,7 +715,8 @@ def _matched(
     d: LoadedDoc,
     m: DocMatch,
 ) -> None:
-    bodies = [sm.turn_body(d.text, t) for t in d.turn_map.turns if t.turn_id in set(m.turn_ids)]
+    mine = set(m.turn_ids)
+    bodies = [sm.turn_body(d.text, t) for t in d.turn_map.turns if t.turn_id in mine]
     runs[d.source_uri] = sm.quote_runs(bodies)
     labels[d.source_uri] = frozenset(normalize_name(x) for x in m.labels)
     turn_ids[d.source_uri] = (d.row.revision, frozenset(m.turn_ids))
@@ -765,8 +765,14 @@ async def step_decisions(run: SpeakerRun) -> int:
         new = sorted(keys - set(run.items.decisions))
         await run.record([("decision", k[0], json.dumps(list(k)), "") for k in new])
     ordered = sorted(keys)
-    await speaker_decisions.purge(run.org, ordered, erasure_id=run.erasure_id)
+    confirmed = await speaker_decisions.purge(run.org, ordered, erasure_id=run.erasure_id)
     await _drop_answer_caches(run.org, {*run.scope.namespaces, *(k[0] for k in ordered)})
+    if confirmed < len(ordered):
+        # A fence that was busy or a content send in flight: the step runs again over the
+        # recorded keys before the rewrite loses the text the quotes are matched on.
+        raise SpeakerPurgeIncomplete(
+            f"{len(ordered) - confirmed} decisions wait for a purge to finish"
+        )
     if not run.replay:
         run.counts["decisions_purged"] = len(keys)
         run.counts["decisions_outside_scope"] = len(outside - keys)
@@ -960,13 +966,21 @@ async def _remove_deleted(run: SpeakerRun, ns: str, uris: Sequence[str], held: H
             run.org, ns, free, erasure_id=run.erasure_id, held=held
         )
         if res.deferred:
-            deferred = await legal_holds.held_documents(run.org, ns, res.deferred)
+            # A hold placed since `held` was read: the holds read now name it, else the
+            # step runs again and judges the document anew.
+            now = await legal_holds.held_documents(run.org, ns, res.deferred)
+            waits = {u: ids for u in res.deferred if (ids := now.get(u, ()))}
             await _hold_waits(
                 run,
                 ns,
-                {u: deferred.get(u, ()) or (0,) for u in res.deferred},
-                {u: len(plans[u].m.turn_ids) for u in res.deferred},
+                waits,
+                {u: len(plans[u].m.turn_ids) for u in waits},
+                {u: loaded[u].source_name for u in waits},
             )
+            if unnamed := len(res.deferred) - len(waits):
+                raise SpeakerPurgeIncomplete(
+                    f"{unnamed} deleted documents wait for their legal holds to be read"
+                )
         removed += len(res.removed)
     return removed
 
@@ -1109,12 +1123,11 @@ async def step_purge_versions(run: SpeakerRun) -> int:
     await _drop_answer_caches(
         run.org, {*run.scope.namespaces, *(k[0] for k in run.items.decisions)}
     )
-    if not run.replay or run.counts.get("documents_rewritten") is not None:
-        run.counts.update(_document_counts(run.items, heads))
-        run.counts["titles_kept"] = sum(len(u) for u in run.items.titles_kept.values())
-        run.counts["deleted_documents_purged"] = sum(
-            len(_unheld(run, ns, d)) for ns, d in run.items.deleted.items()
-        )
+    run.counts.update(_document_counts(run.items, heads))
+    run.counts["titles_kept"] = sum(len(u) for u in run.items.titles_kept.values())
+    run.counts["deleted_documents_purged"] = sum(
+        len(_unheld(run, ns, d)) for ns, d in run.items.deleted.items()
+    )
     await run.save()
     await _mark_pg_step(run, "speaker.purge_versions")
     return purged
@@ -1262,7 +1275,7 @@ async def replay_steps(
             with erasure_mutations.step_scope(name):
                 try:
                     await step(run)
-                except Exception as e:
+                except Exception as e:  # any step error is reported as that step's
                     raise ErasureStepError(name, e) from e
 
 
@@ -1416,8 +1429,9 @@ async def erase_released(
                 se.person, d.turn_map, d.text, selected=se.selected_for(address_sha256(uri))
             )
             retitle_at = _release_retitle(se, d)
-            if m.turn_ids:
-                await _release_decisions(org, namespace, d, m, se, erasure_id)
+            if m.turn_ids and not await _release_decisions(org, namespace, d, m, se, erasure_id):
+                left.add(uri)
+                continue
             if m.turn_ids or m.participants or retitle_at is not None:
                 removed[uri] = frozenset(sm.removed_turn_keys(d.turn_map, d.text, m.turn_ids))
                 r = await speaker_documents.rewrite_document(
@@ -1444,13 +1458,18 @@ async def erase_released(
             )
             if not (m.turn_ids or m.participants):
                 continue
-            if m.turn_ids:
-                await _release_decisions(org, namespace, d, m, se, erasure_id)
+            if m.turn_ids and not await _release_decisions(org, namespace, d, m, se, erasure_id):
+                left.add(uri)
+                continue
             gone[uri] = d.row.doc_id
         if gone:
-            await speaker_documents.remove_deleted(
+            removal = await speaker_documents.remove_deleted(
                 org, namespace, sorted(gone), erasure_id=erasure_id, held=held
             )
+            # A hold the removal found keeps the document restorable: it waits on.
+            left |= set(removal.deferred)
+            gone = {u: doc_id for u, doc_id in gone.items() if u not in left}
+        if gone:
             res = await speaker_documents.purge_deleted(
                 org,
                 namespace,
@@ -1499,7 +1518,10 @@ async def _release_again(
 
 async def _release_decisions(
     org: str, namespace: str, d: LoadedDoc, m: DocMatch, se: SuppressionEntry, erasure_id: str
-) -> None:
+) -> bool:
+    """The in-reach decisions that quote the person in `d` purged; whether every one was
+    confirmed. A release records no keys, so the caller keeps the old text, which the next
+    pass matches the quotes on again, until they are."""
     found = await _found_for_entry(org, namespace, d, m, se)
     keys = sorted(
         {
@@ -1508,9 +1530,11 @@ async def _release_decisions(
             if _wanted(f, bool(se.include_naming_decisions)) and se.reaches(f.key[0])
         }
     )
-    if keys:
-        await speaker_decisions.purge(org, keys, erasure_id=erasure_id)
-        await _drop_answer_caches(org, {namespace, *(k[0] for k in keys)})
+    if not keys:
+        return True
+    confirmed = await speaker_decisions.purge(org, keys, erasure_id=erasure_id)
+    await _drop_answer_caches(org, {namespace, *(k[0] for k in keys)})
+    return confirmed >= len(keys)
 
 
 async def document_residue(

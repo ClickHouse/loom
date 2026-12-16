@@ -570,8 +570,9 @@ async def rewrite_document(
     """A new revision of `d` without the person's turns and participants (and with a
     neutral title when `retitle_at`), stored through the document funnel as the writer it
     had: unguarded, so a participant-only plan stores its reduced map, and checked against
-    the version loaded (`read_version`), so a write since is never overwritten. Nothing is
-    stored when the new text, title or topic still holds a removed turn's 8-word run."""
+    the version loaded (`read_version`), so a write since is never overwritten: that, or
+    an answer that stored nothing, is a `conflict`, audited as nothing. Nothing is stored
+    when the new text, title or topic still holds a removed turn's 8-word run."""
     r = speaker_text.remove_turns(
         d.text,
         d.turn_map,
@@ -608,10 +609,9 @@ async def rewrite_document(
         "actor": row.actor if row.actor in SOURCE_METADATA_OWNERS else SPEAKER_ERASURE_ACTOR,
         "source_class": row.source_class or "asserted",
     }
-    revision = row.revision + 1
     try:
         with _as_writer(stamp["actor"]), customer.for_org(org, namespace=ns):
-            await writes.handle_knowledge_upsert(
+            out = await writes.handle_knowledge_upsert(
                 body,
                 stamp=stamp,
                 carry_original=False,
@@ -624,7 +624,13 @@ async def rewrite_document(
     except HeadMoved:
         return Rewritten(False, True, row.revision, 0, 0, False)
     except PublicationPending:
-        pass  # committed; the delivery worker publishes it
+        revision = row.revision + 1  # committed over the version read; the worker publishes it
+    else:
+        if not out.written:
+            # Stored nothing (a writer won the source, or the write was held): the caller
+            # reads the head again, as after a move.
+            return Rewritten(False, True, int(out.revision or row.revision), 0, 0, False)
+        revision = int(out.revision or row.revision + 1)
     await audit_rewritten(org, ns, d, r, erasure_id=erasure_id, actor=actor)
     return Rewritten(True, False, revision, r.turns_removed, r.participants_removed, r.retitled)
 

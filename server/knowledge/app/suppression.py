@@ -110,7 +110,7 @@ class Suppressor:
                 selected=entry.selected_for(address),
             )
             if held:
-                if m.turn_ids or m.participants:
+                if m.turn_ids or m.participants or _retitles(entry, current, address):
                     kept += len(m.turn_ids)
                     matched.append(entry.entry_id)
                     by_entry[entry.entry_id] = (0, len(m.turn_ids))
@@ -166,7 +166,7 @@ async def suppressor(org: str, namespace: str) -> Suppressor:
     try:
         with sequential_reads():
             entries = await speaker_entries.active_entries(org, namespace)
-    except Exception as e:
+    except Exception as e:  # any failed read stops the write, never lets it through
         raise SuppressionUnreadable(namespace) from e
     return Suppressor.of(org, entries)
 
@@ -177,7 +177,7 @@ async def entry_ids(org: str, namespace: str) -> frozenset[str]:
     try:
         with sequential_reads():
             return await speaker_entries.entry_ids(org, namespace)
-    except Exception as e:
+    except Exception as e:  # any failed read stops the write, never lets it through
         raise SuppressionUnreadable(namespace) from e
 
 
@@ -234,16 +234,15 @@ async def record_held(
     hold_ids: Sequence[int],
     source_name: str,
 ) -> None:
-    """One wait row per entry whose turns the holds `hold_ids` kept in a write stored in
-    `namespace`, so their release erases them. Raises: the write is tried again. A row
-    written ahead of a write that never lands is harmless: the release finds no turn."""
+    """One wait row per entry whose turns, participants or title the holds `hold_ids` kept
+    in a write stored in `namespace`, so their release erases them; a silent attendee's
+    row counts no turn. Raises: the write is tried again. A row written ahead of a write
+    that never lands is harmless: the release finds nothing to erase."""
     if not hold_ids:
         return
     from server.erasure.app import hold_waits  # its runners reach the knowledge app
 
     for entry_id, (_dropped, kept) in sorted(result.by_entry.items()):
-        if not kept:
-            continue
         erasure_id, reference = result.erasures[entry_id]
         await hold_waits.record_waits(
             org,

@@ -215,13 +215,18 @@ holds no email.
 
 ### Steps
 
-| Step                     | Does                                                                                                                                                                                                                                                                                                           |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `speaker.suppress`       | Writes one suppression entry per namespace (`entry_id` from the erasure id and the namespace, so a resume writes the same one), then waits for every sync turn that read the entries before they existed: it takes each source's turn lease, for at most the longest sync pass plus the lease's TTL.           |
-| `speaker.decisions`      | Records, then purges with every version and copy, each decision in reach that quotes the person (and names them, when asked): the namespaces named, or every namespace for an org admin's erasure. The cached answers of those namespaces go with them.                                                        |
-| `speaker.rewrite`        | Rewrites each found document's head without the person's turns, participants and the titles that name them, through the knowledge write funnel (`handle_knowledge_upsert` with the head's revision expected); removes deleted documents for good; retitles the `document` exclusion rule notes that name them. |
-| `speaker.purge_versions` | Purges every version below each rewritten head, and every version of each removed document (`purge_documents`, `purge_cause` `erasure`).                                                                                                                                                                       |
-| `verify.residue`         | Waits until two source claims have passed since the entries were written, and for the sync turns again, then counts what is left per census key.                                                                                                                                                               |
+| Step                     | Does                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `speaker.suppress`       | Writes one suppression entry per namespace (`entry_id` from the erasure id and the namespace, so a resume writes the same one), then waits for every sync turn that read the entries before they existed: it reads each source's turn lease holder and waits until that holder's turn ends, for at most the longest sync pass plus the lease's TTL.                  |
+| `speaker.decisions`      | Records, then purges with every version and copy, each decision in reach that quotes the person (and names them, when asked): the namespaces named, or every namespace for an org admin's erasure. The cached answers of those namespaces go with them. A key the purge does not confirm leaves the step to run again.                                               |
+| `speaker.rewrite`        | Rewrites each found document's head without the person's turns, participants and the titles that name them, through the knowledge write funnel (`handle_knowledge_upsert` with no expected revision, refused when the document was written since the version read); removes deleted documents for good; retitles the `document` exclusion rule notes that name them. |
+| `speaker.purge_versions` | Purges every version below each rewritten head, and every version of each removed document (`purge_documents`, `purge_cause` `erasure`).                                                                                                                                                                                                                             |
+| `verify.residue`         | Waits until two source claims have passed since the entries were written, and for the sync turns again, then counts what is left per census key.                                                                                                                                                                                                                     |
+
+The rewrite sends no expected revision because a plan that only takes the person off the
+participants leaves the text unchanged, and a guarded write of the same text stores
+nothing; `read_version` still refuses a write over a newer one. An answer that stored
+nothing is taken as a moved head: the head is read again and planned anew, once.
 
 Before each write a step records what it is about to change in
 `loom.speaker_erasure_items` (the address and revision read, the removed turns' hashes,
@@ -246,11 +251,20 @@ claim is held answers `in_progress` and writes nothing.
 
 ### Census keys and recovery
 
-The residue census counts per key: `turns:`, `participants:` and `titles:` of a head,
-`versions:` below a rewritten head, `deleted:` restorable documents, `decisions:` still
-stored and `notes:` naming the person. A census that finds residue reopens the step that
-owns its key (`versions:` → `speaker.purge_versions`, `decisions:` →
-`speaker.decisions`, `notes:` and the rest → `speaker.rewrite`), and drops that step's
+The residue census (`speaker_saga.speaker_residue`) counts per key, held documents left
+out:
+
+| Key                                 | Counts                                                                                                                                                                 | Reopens                  |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| `loom.discussion_turns`             | The person's turns and participants still in a head, and head turns whose hash a recorded removal holds (a removed turn back under another label).                     | `speaker.rewrite`        |
+| `loom.documents`                    | A title still due its neutral form, a deleted document found since that holds the person, and a recorded deleted document with no privacy removal record.              | `speaker.rewrite`        |
+| `versions:<table>`                  | Rows below a rewritten head, and rows of a removed deleted document.                                                                                                   | `speaker.purge_versions` |
+| `loom.decision_sources`             | Decisions mined, since the decisions step started, from a recorded document at or below the revision the saga read.                                                    | `speaker.decisions`      |
+| `decisions:<table>`                 | Rows the recorded decision keys still hold in `loom.memory`, `loom.memory_versions`, `loom.decision_reviews`, and their edges still served in `loom.decision_sources`. | `speaker.decisions`      |
+| `decisions:pg:<table>`              | Under the Postgres authority, their heads in `memory_current` and revisions in `memory_revisions`.                                                                     | `speaker.decisions`      |
+| `notes:loom.knowledge_source_rules` | `document` exclusion rule notes the retitle would still change.                                                                                                        | `speaker.rewrite`        |
+
+A census that finds residue reopens the step that owns its key and drops that step's
 `pg_steps` mark, as for the Postgres-only steps.
 
 `speaker.decisions`, `speaker.rewrite` and `speaker.purge_versions` mark `pg_steps` once
@@ -291,11 +305,15 @@ Entries stay until a namespace erasure or the org's deletion removes them
 A hold wins over a speaker erasure. The saga lists a held document and leaves it, and a
 write that an entry hits on a held document stores the person's turns: both write a wait
 row (`erasure_hold_waits`, with the entry id and the turns kept) with `reopen_done`, so
-turns stored again under a later hold are erased at its release too. On release the
-runner (`hold_waits.RELEASE_RUNNERS["speaker"]`, `speaker_saga.erase_released`) reads the
-entry and, for each document no other hold keeps, purges the decisions that quote the
-person, rewrites the head, removes a deleted one for good and purges the versions below.
-A document that conflicts twice or still holds the person stays waiting.
+turns stored again under a later hold are erased at its release too. A held write where
+the person only attends, or only a title names them, writes its wait row too, with no
+turn counted. On release the runner (`hold_waits.RELEASE_RUNNERS["speaker"]`,
+`speaker_saga.erase_released`) reads the entry and, for each document no other hold
+keeps, purges the decisions that quote the person, rewrites the head, removes a deleted
+one for good and purges the versions below. A release records no decision keys, so a
+document whose decisions the purge does not confirm keeps its text, which the next pass
+matches the quotes on again. A document that conflicts twice, whose removal a hold
+defers, or that still holds the person stays waiting.
 
 ## Rolling upgrade
 

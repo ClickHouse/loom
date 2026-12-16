@@ -292,3 +292,36 @@ async def test_after_write_audits_each_entry_and_waits_for_each_held_one(
     assert waits[0]["turns"] == {ADDRESS: 2}
     assert waits[0]["args"][4] == {ADDRESS: (7,)}
     assert all(w["reopen_done"] for w in waits)
+
+
+async def test_a_held_silent_attendee_and_a_held_title_each_get_a_wait_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hold keeps a person who only attended, and a title that names a person who never
+    spoke: the release must find a wait row for each, so it counts no turn but is written."""
+    from server.erasure.app import hold_waits
+
+    waits: list[dict[str, Any]] = []
+
+    async def record_waits(*a: Any, **kw: Any) -> None:
+        waits.append(kw)
+
+    monkeypatch.setattr(hold_waits, "record_waits", record_waits)
+    cy = _person(("cy@acme.com",), ("Cy Dee",))
+    dee = _person(names=("Dee Ko",))
+    item = _item(
+        [("Ben Ode", "ben@acme.com"), ("Cy Dee", "cy@acme.com")],
+        [("Ben Ode", 0, "Agreed")],
+        title="Interview: Dee Ko",
+    )
+    s = suppression.Suppressor.of(
+        ORG, [_entry("sx_cy", cy), _entry("sx_dee", dee, retitle_later=True)]
+    )
+    held = s.apply(item, held=True)
+    assert held.item is item
+    assert held.by_entry == {"sx_cy": (0, 0), "sx_dee": (0, 0)}
+    await suppression.record_held(ORG, "eng", ADDRESS, held, hold_ids=(7,), source_name="zoom")
+    assert [(w["suppression_entry"], w["turns"]) for w in waits] == [
+        ("sx_cy", {ADDRESS: 0}),
+        ("sx_dee", {ADDRESS: 0}),
+    ]

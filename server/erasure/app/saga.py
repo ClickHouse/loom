@@ -912,13 +912,17 @@ def _verify_columns(verify: dict[str, Any]) -> VerifyColumns:
 
 def _erased_namespaces(scope_type: str, scope_value: str | Sequence[str]) -> list[str] | None:
     """The namespaces an erasure webhook names; None for a user's erasure (every one), none
-    for a session's, which erased no memory row; a speaker erasure's scope namespaces."""
+    for a session's, which erased no memory row; a speaker erasure's scope namespaces, or
+    None (every one) when its stored scope cannot be read."""
     if scope_type == "user_id":
         return None
     if scope_type == "session":
         return []
     if scope_type == "speaker":
-        return list(parse_speaker_scope(str(scope_value)).namespaces)
+        try:
+            return list(parse_speaker_scope(str(scope_value)).namespaces)
+        except ValueError:
+            return None
     return [scope_value] if isinstance(scope_value, str) else list(scope_value)
 
 

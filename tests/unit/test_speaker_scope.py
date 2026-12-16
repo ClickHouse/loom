@@ -76,6 +76,8 @@ def test_the_stored_form_parses_hashed_and_holds_no_clear_identifier() -> None:
         {"identifiers": {"slack_user_ids": ["x123"]}},
         {"identifiers": {}},
         {"v": "speaker:v0"},
+        {"identifiers": {"speaker_names": ["\u3000 "]}},  # a name that normalizes to blank
+        {"selection": {"eng": {"kb://eng/m1": ["  "]}}},
     ],
 )
 def test_a_shape_outside_the_wire_contract_is_refused(changes: dict[str, Any]) -> None:
@@ -140,3 +142,21 @@ def test_the_fence_of_a_stored_scope_and_of_its_fence_form_agree() -> None:
 def test_an_unreadable_fence_raises(value: str) -> None:
     with pytest.raises(ValueError):
         scopes.speaker_fence_of(value)
+
+
+@pytest.mark.parametrize("field", ["selection", "narrowed", "title_tokens"])
+def test_a_stored_scope_holding_a_clear_name_is_refused(field: str) -> None:
+    parsed = json.loads(_stored())
+    if field == "title_tokens":
+        parsed[field] = ["ana"]
+    else:
+        parsed[field] = {"eng": {"kb://eng/m1": ["Ana Ruiz"]}}
+    with pytest.raises(ValueError):
+        scopes.parse_speaker_scope(json.dumps(parsed))
+
+
+def test_an_unreadable_speaker_scope_announces_every_namespace() -> None:
+    from server.erasure.app.saga import _erased_namespaces
+
+    assert _erased_namespaces("speaker", _stored()) == ["eng", "support"]
+    assert _erased_namespaces("speaker", "not json") is None
