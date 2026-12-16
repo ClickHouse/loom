@@ -970,8 +970,6 @@ def test_a_narrowed_read_makes_the_rationale_unknown() -> None:
     sec = rb.rationale_section([], "", narrowed=True, budget_tokens=0)
     assert sec["verdict"] == "unknown" and sec["causes"] == ["read_scope_narrowed"]
     assert sec["rows"] == [] and sec["rows_total"] == 0
-    # a caller that may read the trunk is not told it lacks the grant
-    assert "trunk_not_readable" not in sec["causes"]
 
 
 def test_rationale_is_unlimited_by_default_but_honors_a_positive_cap():

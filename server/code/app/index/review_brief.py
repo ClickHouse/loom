@@ -1279,7 +1279,7 @@ def rationale_section(
     if refused:
         causes.append("trunk_not_readable")
     if narrowed:
-        # a caller that may read the trunk: its request reads one user's or session's rows
+        # its own cause: the grant on the trunk is not read for a narrowed request
         causes.append("read_scope_narrowed")
     if diff is None and "unknown" in verdicts:
         causes.append("diff_unread")
