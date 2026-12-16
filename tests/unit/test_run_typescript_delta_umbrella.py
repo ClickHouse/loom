@@ -868,6 +868,45 @@ def test_delta_member_tsconfig_only_reindexes_that_member(tmp_path: Path) -> Non
     assert "--base" in convert_args
 
 
+def test_delta_explicit_json_member_config_only_rebuilds(tmp_path: Path) -> None:
+    """A root may name a member by an explicit config that is not a tsconfig
+    (a `build.json`). The selector rebuilds that member for its own change,
+    so a window holding only that config must set the config-only rebuild:
+    the pass converts what it reindexed (no --changed-files window) instead
+    of exiting empty and advancing the watermark over a delta never made."""
+    repo = tmp_path / "repo"
+    files = {
+        "tsconfig.json": json.dumps(
+            {
+                "files": [],
+                "references": [{"path": "packages/app/build.json"}, {"path": "libs/core"}],
+            }
+        ),
+        "packages/app/build.json": json.dumps({"include": ["src"]}),
+        "packages/app/src/a.ts": "export const a = 1;\n",
+        "libs/core/tsconfig.json": json.dumps({"include": ["src"]}),
+        "libs/core/src/b.ts": "export const b = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "packages/app/build.json").write_text(json.dumps({"include": ["src", "extra"]}))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "member build.json")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/app/build.json"]
+    assert (tmp_path / "delta.json").is_file()
+    convert_args = _convert_args(log)
+    assert "--changed-files" not in convert_args
+    assert "--base" in convert_args
+
+
 def test_mixed_member_tsconfig_and_typescript_converts_full_member_index(
     tmp_path: Path,
 ) -> None:

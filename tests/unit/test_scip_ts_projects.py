@@ -701,6 +701,40 @@ def test_an_explicit_member_named_by_a_non_tsconfig_json_selects_itself() -> Non
     ) == ["tsconfig.json", "other"]
 
 
+def test_has_config_recognises_an_explicit_member_config(tmp_path: Path) -> None:
+    """`has-config` gates the config-only rebuild: it must recognise the same
+    set the selector treats as a member's own change, or a config-only window
+    reindexes members and exits without converting, and the worker advances
+    the watermark over a delta never made."""
+    changed = tmp_path / "changed.txt"
+    deleted = tmp_path / "deleted.txt"
+    changed.write_bytes(b"packages/app/build.json\0")
+    deleted.write_bytes(b"")
+
+    def run(*projects: str) -> int:
+        return subprocess.run(
+            [
+                sys.executable,
+                str(_SCRIPT),
+                "has-config",
+                "--changed-file-list",
+                str(changed),
+                "--deleted-file-list",
+                str(deleted),
+                "--",
+                *projects,
+            ],
+            capture_output=True,
+        ).returncode
+
+    assert run("packages/app/build.json", "libs/core") == 0
+    # not a member's own config: unowned, so it rebuilds no one
+    assert run("libs/core") == 1
+    # the tsconfig name guard still owns every tsconfig*
+    changed.write_bytes(b"libs/core/tsconfig.json\0")
+    assert run("libs/core") == 0
+
+
 def test_a_deleted_explicit_member_reads_its_base_config_too() -> None:
     """Deleting an explicit member's config is that member's own change:
     HEAD discovery still names the member (the reference resolves to nothing,

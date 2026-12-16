@@ -517,6 +517,21 @@ def is_project_config_change(relpath: str) -> bool:
     return name.startswith("tsconfig") and name.endswith(".json")
 
 
+def is_member_config_change(relpath: str, projects: list[str]) -> bool:
+    """A change that can rebuild a member: `is_project_config_change`, or an
+    explicit member's own config whatever it is named (`app/build.json`,
+    `web/jsconfig.json`) — the same set the selector treats as a member's own
+    change, deleted cases included: a deleted member config is that member's
+    own change, and the member survives discovery as a phantom (a reference
+    to a missing target is still a member), so the pass reindexes it, the
+    indexer fails it, and its rows stay as skipped — as for a deleted
+    `tsconfig.json`. A member *directory* named `x.json` cannot collide: its
+    changes ride under `x.json/`, never as the bare path."""
+    return is_project_config_change(relpath) or posix_path(relpath) in {
+        _member_stop_config(project) for project in projects
+    }
+
+
 def is_index_trigger(relpath: str) -> bool:
     """A path that should select its owning member for (re)indexing."""
     return is_typescript_path(relpath) or is_project_config_change(relpath)
@@ -634,7 +649,9 @@ def select_projects_for_delta(
         for path in changed_paths
         if is_typescript_path(path) and not any(project_owns(project, path) for project in projects)
     ]
-    if unowned_ts and (selected or any(is_project_config_change(path) for path in changed_paths)):
+    if unowned_ts and (
+        selected or any(is_member_config_change(path, projects) for path in changed_paths)
+    ):
         # The converter reads definition kinds from the members it is given, so a
         # narrower set would write fewer `calls` edges for the owned files than the
         # full set does; an unowned manifest rebuilds every member, as before.
@@ -696,10 +713,17 @@ def main(argv: list[str] | None = None) -> int:
 
     config = sub.add_parser(
         "has-config",
-        help="exit 0 if the window contains a package manifest, lockfile, or tsconfig",
+        help="exit 0 if the window contains a package manifest, lockfile, tsconfig, "
+        "or a discovered member's own config",
     )
     config.add_argument("--changed-file-list", type=Path)
     config.add_argument("--deleted-file-list", type=Path)
+    config.add_argument(
+        "projects",
+        nargs="*",
+        help="discovered members, so an explicit member config named something "
+        "but tsconfig* (build.json, jsconfig.json) counts as its member's change",
+    )
 
     args = parser.parse_args(argv)
     if args.cmd == "discover":
@@ -715,7 +739,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if any(is_shared_change(path) for path in changed) else 1
     elif args.cmd == "has-config":
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
-        return 0 if any(is_project_config_change(path) for path in changed) else 1
+        projects = list(args.projects)
+        return 0 if any(is_member_config_change(path, projects) for path in changed) else 1
     else:
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
         base_configs: dict[str, dict] | None = None

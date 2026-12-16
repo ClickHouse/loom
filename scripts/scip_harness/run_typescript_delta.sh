@@ -410,11 +410,15 @@ if [[ "$BASE" != "--full" ]]; then
       PROJECTS=()
     fi
     # A package manifest, lockfile, or tsconfig in a selected member (or a
-    # shared root config) can change resolution. Convert the full selected
-    # indexes; keep TypeScript deletions so removed files still drop out
-    # of the compiler rows. An unowned config does not rebuild anyone.
+    # shared root config) can change resolution. So can an explicit member's
+    # own config whatever it is named: the selector rebuilds that member for
+    # it, and a config-only window must convert what it reindexed. Convert
+    # the full selected indexes; keep TypeScript deletions so removed files
+    # still drop out of the compiler rows. An unowned config does not rebuild
+    # anyone.
     if [[ ${#PROJECTS[@]} -gt 0 ]] \
-      && "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config "${filter_args[@]}"; then
+      && "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config "${filter_args[@]}" \
+        -- "${PROJECTS[@]}"; then
       CONFIG_ONLY_REBUILD=1
     fi
   fi
