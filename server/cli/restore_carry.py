@@ -1900,9 +1900,9 @@ def _last_run_before_point(run: _Apply, e: dict[str, Any]) -> bool:
     completed row from before the point stands for that run. Every saga but a session's
     fences its scope's writes. A session saga fences none, and the recovery worker can
     resume one it listed before a run completed it: that later run deletes the turns
-    written since. The copy holds its deletes when its census, or when a receipt (an
-    older build's) names none, the erasure's time in the file, which follows every
-    census, is before the point."""
+    written since. The copy holds its deletes when the last census is before the point.
+    With no census time in the file (an older build's receipt names none, or wrote
+    none), the erasure's time there, which follows every census, stands for it."""
     if e["scope_type"] != "session":
         return True
     return _before_point(run, datetime.fromisoformat(e.get("verified_at") or e["at"]))

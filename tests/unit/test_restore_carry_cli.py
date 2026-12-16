@@ -2380,10 +2380,11 @@ def test_a_session_completion_in_the_copy_stands_only_for_a_last_census_before_t
 ) -> None:
     """The recovery worker can list a session saga before a run completes it and resume it
     once a turn lands: that run deletes the turn. A completed row the copy holds from
-    before the point stands for the saga's last run only when that run's census, or when
-    an older build's receipt names none, the erasure's time in the file, is earlier than
-    the point less the clocks' skew: else every step runs. The apply's own completed row
-    stands for it, so the record applied again issues nothing."""
+    before the point stands for the saga's last run only when that run's census is
+    earlier than the point less the clocks' skew: else every step runs. With no census
+    time in the file (an older build's receipt names none, or wrote none), the erasure's
+    time there stands for it. The apply's own completed row stands for the run, so the
+    record applied again issues nothing."""
     from server.storage.retention_state import CLOCK_MARGIN_S
 
     completed = [_ledger("completed", []) | {"saga_scope": "session"}]
