@@ -2,7 +2,7 @@
 
 Server-free: reads only what the Transport derives when it is built, its
 Authorization header or the sign-in its repr names. `LOOM_API_KEY` is the one
-variable a key is read from.
+variable an `api_key` is read from.
 """
 
 from __future__ import annotations
