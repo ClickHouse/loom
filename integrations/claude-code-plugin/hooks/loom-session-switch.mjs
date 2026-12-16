@@ -3,15 +3,16 @@
 //
 // Applies a prompt's `loom:` switch (lib/session-switches.mjs) to the session
 // record, and runs the action of one that sends something (`loom: save`,
-// lib/switch-actions.mjs) within its budget. Codex cannot block a prompt, and
-// its other prompt hooks run beside this one, so the answer goes to the
-// agent: its line, then the person's line with an instruction to reply with
-// it word for word, and nothing else when the prompt was only the switch or
-// must not run (`relayContext` in lib/run-hook.mjs). Every prompt reaches the
-// model, so each also carries what the session's earlier saves kept
-// (lib/save-report.mjs), once each. The hooks beside it read the session
-// toward off (`offView`), so none of them sends what an `off-record` prompt
-// typed, and none treats an `on-record` as done before this hook wrote it.
+// `loom: work`, lib/switch-actions.mjs) within its budget. Codex cannot block
+// a prompt, and its other prompt hooks run beside this one, so the answer
+// goes to the agent: its line, then the person's line with an instruction to
+// reply with it word for word, and nothing else when the prompt was only the
+// switch or must not run (`relayContext` in lib/run-hook.mjs). Every prompt
+// reaches the model, so each also carries what the session's earlier saves
+// kept (lib/save-report.mjs), once each, and the brief of a workstream the
+// session just continued. The hooks beside it read the session toward off
+// (`offView`), so none of them sends what an `off-record` prompt typed, and
+// none treats an `on-record` as done before this hook wrote it.
 // While a session is off, every other prompt tells the agent not to call the
 // Loom tools: Codex runs the tool hold only once it is trusted, and the
 // generic wiring has none.

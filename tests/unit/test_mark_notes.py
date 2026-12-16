@@ -661,6 +661,8 @@ _CATALOGUE = frozenset(
         "decision_warning.argument_adds",
         "decision_warning.decision_key_in_supersedes",
         "decision_warning.limit_exceeded",
+        *(f"decision_merge.{c}" for c in ("not_a_key", "property", "multiline", "unreadable")),
+        "decisions_need_text",
         # REFUSALS
         "approved_sha256",
         "author_drafts_max",

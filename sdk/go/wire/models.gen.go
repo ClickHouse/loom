@@ -6258,6 +6258,13 @@ type DecisionView struct {
 	RevokeReason Optional[string] `json:"revoke_reason,omitempty"`
 }
 
+// DecisionWarningOut is a model used by Loom operations.
+type DecisionWarningOut struct {
+	Key     string `json:"key"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
 // DecisionsNotRestored is a model used by Loom operations.
 type DecisionsNotRestored struct {
 	Replaced *int64 `json:"replaced,omitempty"`
@@ -8486,6 +8493,7 @@ type KnowledgeAddInput struct {
 	ExpectedRevision    Optional[int64]             `json:"expected_revision,omitempty"`
 	DerivedFrom         Optional[[]DerivedFromIn]   `json:"derived_from,omitempty"`
 	Replaces            Optional[[]string]          `json:"replaces,omitempty"`
+	Decisions           *[]string                   `json:"decisions,omitempty"`
 	ChangeNote          *string                     `json:"change_note,omitempty"`
 	ExpectedDraftSHA256 Optional[string]            `json:"expected_draft_sha256,omitempty"`
 }
@@ -8516,6 +8524,7 @@ type KnowledgeAddOutput struct {
 	AnchorWarnings    *[]AnchorWarningOut       `json:"anchor_warnings,omitempty"`
 	PropertiesSkipped *[]string                 `json:"properties_skipped,omitempty"`
 	LinkWarnings      *[]LinkWarningOut         `json:"link_warnings,omitempty"`
+	DecisionWarnings  *[]DecisionWarningOut     `json:"decision_warnings,omitempty"`
 }
 
 // KnowledgeBulkAddInput is the request to knowledge.bulk_add.
@@ -9382,6 +9391,7 @@ type KnowledgeListEntry struct {
 	SourceLink               Optional[string]            `json:"source_link,omitempty"`
 	SourceModifiedAt         Optional[string]            `json:"source_modified_at,omitempty"`
 	AnchorWarnings           *int64                      `json:"anchor_warnings,omitempty"`
+	DecisionWarnings         *int64                      `json:"decision_warnings,omitempty"`
 	Properties               Optional[map[string]string] `json:"properties,omitempty"`
 	Protected                Optional[bool]              `json:"protected,omitempty"`
 	ProtectedBy              Optional[string]            `json:"protected_by,omitempty"`
@@ -11056,6 +11066,7 @@ type KnowledgeUpsertInput struct {
 	ExpectedRevision    Optional[int64]             `json:"expected_revision,omitempty"`
 	DerivedFrom         Optional[[]DerivedFromIn]   `json:"derived_from,omitempty"`
 	Replaces            Optional[[]string]          `json:"replaces,omitempty"`
+	Decisions           *[]string                   `json:"decisions,omitempty"`
 	ChangeNote          *string                     `json:"change_note,omitempty"`
 	ExpectedDraftSHA256 Optional[string]            `json:"expected_draft_sha256,omitempty"`
 }
@@ -11089,6 +11100,7 @@ type KnowledgeUpsertOutput struct {
 	AnchorWarnings      *[]AnchorWarningOut       `json:"anchor_warnings,omitempty"`
 	PropertiesSkipped   *[]string                 `json:"properties_skipped,omitempty"`
 	LinkWarnings        *[]LinkWarningOut         `json:"link_warnings,omitempty"`
+	DecisionWarnings    *[]DecisionWarningOut     `json:"decision_warnings,omitempty"`
 }
 
 // KnowledgeVectorSearchSetInput is the request to knowledge.vector_search_set.

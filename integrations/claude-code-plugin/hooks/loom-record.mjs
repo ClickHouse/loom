@@ -45,11 +45,13 @@
 // save "<text>"`, even one too long to keep) is blocked with the person's
 // answer; any other prompt with text after the switch runs on without the
 // switch line, the answer as the systemMessage and the agent's line first in
-// the context. A switch that sends something (`loom: save`) runs its action
-// (lib/switch-actions.mjs), alone on a blocked prompt and otherwise beside
-// the scripts the host waits for, whose waits end inside the host's timeout
-// for the hook. A prompt that reaches the model also carries what the
-// session's earlier saves kept (lib/save-report.mjs), once each.
+// the context. A switch that sends something (`loom: save`, `loom: work`) runs
+// its action (lib/switch-actions.mjs), alone on a blocked prompt and otherwise
+// beside the scripts the host waits for, whose waits end inside the host's
+// timeout for the hook. A prompt that reaches the model also carries what the
+// session's earlier saves kept (lib/save-report.mjs), once each, and the
+// brief of a workstream the session just continued, after the switch line,
+// with the scripts' contexts cut to keep the whole within what the host shows.
 // While the session is off the record, and at an `off-record` prompt that
 // runs, the hook starts only the scripts the host waits for that send nothing
 // (`local`), before a compaction none, and a copy only at a prompt and at the
@@ -319,16 +321,21 @@ function records(event, payload, names, off, due) {
  *  block, else the context the scripts add as one context; null when none
  *  answered. A switch's lines (`switched`, from applyPromptSwitch) lead: the
  *  person's as the systemMessage, which the model never sees, so the agent's
- *  line, or the person's where the switch has none, opens the context. The
- *  host shows one systemMessage: the switch's, else the first script's (the
- *  file context's documents-off notice). */
-export function mergedAnswer(event, answers, switched = {}) {
+ *  line, or the person's where the switch has none, opens the context, and
+ *  the workstream briefs due (`switched.briefs`) follow it. Past `maxChars`
+ *  the scripts' contexts go whole, from the last, so a brief reaches the
+ *  agent inline and a recalled-data block keeps its close tag. The host shows
+ *  one systemMessage: the switch's, else the first script's (the file
+ *  context's documents-off notice). */
+export function mergedAnswer(event, answers, switched = {}, { maxChars = Infinity } = {}) {
   const all = (answers || []).filter(Boolean);
   const reasons = all.filter((a) => a.decision === "block" && a.reason).map((a) => a.reason);
   if (reasons.length) return { decision: "block", reason: reasons.join("\n") };
-  const { person, agent } = switched;
-  const texts = [person && (agent || person), ...all.map((a) => a.hookSpecificOutput?.additionalContext)];
-  const context = texts.filter(Boolean).join("\n");
+  const { person, agent, briefs = [] } = switched;
+  const lead = [person && (agent || person), ...briefs].filter(Boolean);
+  const scripts = all.map((a) => a.hookSpecificOutput?.additionalContext).filter(Boolean);
+  while (scripts.length && [...lead, ...scripts].join("\n").length > maxChars) scripts.pop();
+  const context = [...lead, ...scripts].join("\n");
   const answer = context ? { hookSpecificOutput: { hookEventName: event, additionalContext: context } } : null;
   const systemMessage = person || all.find((a) => a.systemMessage)?.systemMessage;
   return systemMessage ? { systemMessage, ...answer } : answer;
@@ -466,7 +473,10 @@ async function hook(script, event, client) {
   const lines = prompt
     ? withDueNotices(payload.session_id, acted ? await acted : switched, { agentKeys: !off, personToAgent: true })
     : switched;
-  const answer = mergedAnswer(event, waited ? await waited : [], lines);
+  // A workstream brief must reach the agent inline: the context stays within
+  // what the host shows whole.
+  const maxChars = lines.briefs?.length ? (await import("../lib/session-start.mjs")).PRIMER_TEXT_MAX : Infinity;
+  const answer = mergedAnswer(event, waited ? await waited : [], lines, { maxChars });
   // Exits itself: a host that never closes stdin would hold the process open.
   if (answer) printHookAnswer(answer, () => process.exit(0));
   else process.exit(0);
