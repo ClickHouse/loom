@@ -296,6 +296,7 @@ class _PinInput(BaseModel):
 
 class _SealInput(BaseModel):
     name: str = ""
+    token: str = ""
     secrets: list[int]
 
 
@@ -608,6 +609,18 @@ def test_the_line_about_a_hidden_value_follows_only_an_example_that_hides_one() 
         "optional: block_key, separator\n"
         'example: {"addition": "hello"}'
     )
+
+
+def test_a_missing_array_argument_under_a_credential_name_gets_no_line() -> None:
+    """Fails when the line follows an example whose only `…` under a credential's name
+    fills a missing array argument, which the caller did not send, or is missing once
+    the caller sent a credential beside it."""
+    message, data = _refused(_SealInput, {**IDENT, "name": "ci"})
+    assert data["example"] == {"name": "ci", "secrets": "…"}
+    assert _from_example(message) == ['example: {"name": "ci", "secrets": "…"}']
+    message, data = _refused(_SealInput, {**IDENT, "name": "ci", "token": _SECRET})
+    assert data["example"] == {"name": "ci", "token": "…", "secrets": "…"}
+    assert _from_example(message)[1:] == [HIDDEN_VALUE_LINE]
 
 
 @pytest.mark.parametrize("value", ["p" * 400, "p\ud800"], ids=["400-characters", "lone-surrogate"])

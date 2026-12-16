@@ -312,8 +312,8 @@ def _retry_example(
     near: dict[str, str | None],
     errors: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], str, bool] | None:
-    """The example call as shown, its text, and whether the mask changed the call: the
-    example then hides a value the caller sent."""
+    """The example call as shown, its text, and whether the example hides a value the
+    caller sent: the `…` that fills a missing argument hides none."""
     if not isinstance(arguments, dict):
         return None
     has_correction = any(near.values())
@@ -349,7 +349,10 @@ def _retry_example(
             model.model_validate({**identity, **call})
         except ValidationError:
             return None
-    return told, shown, told != call
+    # A correction fills nothing, so every argument of its example was sent; without one
+    # an argument the call did not hold is a filled slot.
+    was_sent = call.keys() if has_correction else call.keys() & kept.keys()
+    return told, shown, any(told[key] != call[key] for key in was_sent)
 
 
 def _one_line(text: str) -> str:
