@@ -556,15 +556,25 @@ test("a client whose prompt hook has no hand-off answers that save is not availa
     assert.deepEqual([r.person, r.agent, "action" in r], [none, "", false], client);
   }
   // The verbatim form needs no hand-off, only a hook that runs its action: Cline's runs
-  // none, and its model has the whole prompt, so the lines after it run.
+  // none, and its model has the whole prompt, so the lines after it run, whatever the answer.
   assert.equal(b.apply('loom: save "keep row ids"', { client: "generic" }).action?.kind, "save");
-  const cline = b.run(() =>
-    applyPromptSwitch(
-      { session_id: "s1", prompt: 'loom: save "keep row ids"\nfix it' },
-      { client: "cline", runsActions: false, env: b.env, now: 1000 },
-    ),
+  const cline = (prompt) =>
+    b.run(() =>
+      applyPromptSwitch({ session_id: "s1", prompt }, { client: "cline", runsActions: false, env: b.env, now: 1000 }),
+    );
+  const verbatim = cline('loom: save "keep row ids"\nfix it');
+  assert.deepEqual([verbatim.person, verbatim.block, "action" in verbatim], [none, false, false]);
+  const long = cline(`loom: save "${"x".repeat(2001)}"\nfix it`);
+  assert.deepEqual(
+    [long.person, long.block],
+    ["Loom: a verbatim save holds at most 2,000 characters; nothing was kept.", false],
   );
-  assert.deepEqual([cline.person, cline.block, "action" in cline], [none, false, false]);
+  b.apply("loom: off-record");
+  const off = cline('loom: save "keep row ids"\nfix it');
+  assert.deepEqual(
+    [off.person, off.block],
+    ["Loom: still off the record; nothing was saved. loom: on-record resumes.", false],
+  );
 });
 
 test("save with text answers how to save; T-REFUSE and T-HELP list save", (t) => {

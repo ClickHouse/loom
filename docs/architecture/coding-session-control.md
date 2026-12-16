@@ -454,8 +454,8 @@ extracted. Claude Code can erase a prompt but not rewrite it, so a verbatim save
 line blocks its prompt even with lines after it, kept or refused as too long, and the
 answer ends "Your other lines were not run; send them again without the save line.";
 Codex gets the lead that tells the agent not to carry out the prompt. Under Cline, which
-answers that save is not available, the lines after it run: its model has read the whole
-prompt, and nothing was kept.
+answers that save is not available or that the quote is too long, the lines after it run:
+its model has read the whole prompt, and nothing was kept.
 
 ### The lease
 

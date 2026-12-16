@@ -816,9 +816,8 @@ export function applyPromptSwitch(
     state,
     ...(outcome === "T-OFF" ? context() : {}),
   };
-  // T-NO-SAVE comes from a hook that runs no action (Cline's): its model has the whole
-  // prompt and nothing was kept, so there is nothing to hold.
-  const held = (sw.mode === "verbatim" && outcome !== "T-NO-SAVE") || sw.usage === "save-long";
+  // A hook that runs no action (Cline's) holds nothing: its model has the whole prompt and nothing was kept.
+  const held = runsActions && (sw.mode === "verbatim" || sw.usage === "save-long");
   const person = confirmationText(outcome, ctx);
   return {
     sw,

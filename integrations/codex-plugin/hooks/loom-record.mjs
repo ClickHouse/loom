@@ -296,7 +296,7 @@ function run(raw, names, payload, waits, opts) {
 }
 
 /** A switch's action (applyPromptSwitch's `action`), its library loaded for it
- *  alone: its answer, or that the save failed where the library does not load.
+ *  alone: its answer, or actionFailedLine's where the library does not load.
  *  Never rejects. */
 function act(switched, payload) {
   return import("../lib/switch-actions.mjs").then(
@@ -368,9 +368,10 @@ async function hook(script, event, client) {
   const sent = off ? { ...base, loom_off_record: true } : base;
   let job = sent === payload ? raw : JSON.stringify(sent);
   if (switched.block) {
-    // A prompt that is only a switch, or one whose `off-record` could be kept
-    // nowhere while the session reads on: the person reads the answer, and
-    // nothing else runs but the switch's action, which answers it.
+    // A prompt that is only a switch, one whose `off-record` could be kept
+    // nowhere while the session reads on, or one that starts with a verbatim
+    // save, even one too long to keep: the person reads the answer, and nothing
+    // else runs but the switch's action, which answers it.
     process.stdin.destroy();
     const { person } = switched.action ? await act(switched, payload) : switched;
     return printHookAnswer({ decision: "block", reason: person }, () => process.exit(0));
