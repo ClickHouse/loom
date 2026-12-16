@@ -519,7 +519,9 @@ def test_each_workers_cursor_at_its_widest_fits_max_cursor(worker: str) -> None:
     import importlib
 
     mod = importlib.import_module(worker)
-    widest = 253402300799  # 9999-12-31T23:59:59Z
+    # A sweep deletes only rows whose key has passed, so its cursor and its rescan times are
+    # past wall times: at their widest, 16 digits of microseconds and 10 of seconds.
+    widest = 9_999_999_999  # 2286-11-20T17:46:39Z
     states = {
         s.name: pg_sweep._State(widest * 10**6 + 999999, widest, widest) for s in mod.sweeps()
     }
