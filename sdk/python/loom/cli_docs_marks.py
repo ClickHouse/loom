@@ -70,6 +70,7 @@ from loom.cli_docs import (
     Stop,
     add_command,
     address,
+    checkout_repository,
     client_channel,
     confirm_on_terminal,
     knowledge_address,
@@ -335,7 +336,7 @@ async def run_stale(args: argparse.Namespace, agent: Agent) -> int:
     if repo:
         row = await one_repository(agent, repo)
     elif not args.namespace and (origin := _checkout.origin_repo()):
-        row = await one_repository(agent, origin)
+        row = await checkout_repository(agent, origin)
         repo = row["namespace"] if row is not None else ""
     if args.refresh and row is not None:
         await _refresh(agent, row["namespace"])

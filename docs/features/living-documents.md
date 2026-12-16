@@ -370,7 +370,10 @@ page's sources under `built from`), and `--refresh` asks Loom to check the repos
 (its hint shows only for a writer or admin of it; a refused refresh still lists). The
 listing printed as text is saved, readable by you only, for `confirm --row`; `--json`
 removes the saved one, since its rows are not numbered. It exits 0 when it listed,
-empty or not, and 2 for a repository the server does not know or you cannot read.
+empty or not, and 2 for a repository the server does not know or you cannot read; with
+neither `--repo` nor `--namespace`, a checkout whose repository the server does not
+index, or indexes with no document address (its remote names no host, owner and name),
+lists the session's namespace.
 
 `confirm` takes one of four forms, each with a `--note`:
 

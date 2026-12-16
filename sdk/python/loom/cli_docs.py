@@ -860,15 +860,27 @@ def knowledge_address(target: str) -> tuple[str, str] | None:
     return None
 
 
+async def checkout_repository(agent: Agent, origin: str) -> dict[str, Any] | None:
+    """The trunk row of the repository a checkout's `origin` names, when it names one
+    repository this server indexes. None when it names none or several, or one the server
+    serves an empty id for: its remote names no host, owner and name, so no document is
+    its own, and a command acts as in a checkout of a repository this server does not
+    index. The row of a server that serves no id is returned as it is."""
+    row = await one_repository(agent, origin)
+    if row is None or (row.get("documents") or {}).get("repo_id") == "":
+        return None
+    return row
+
+
 async def _checkout_document(agent: Agent, target: str) -> tuple[str, str] | None:
     """The repository document of `target` when it is a file of the current checkout and
-    the checkout's origin names one repository this server indexes and gives its
-    documents an address; None otherwise."""
+    the checkout's origin names a repository (`checkout_repository`) whose documents have
+    an address; None otherwise."""
     found = _checkout.file_in_checkout(target)
     if found is None:
         return None
     path, origin = found
-    row = await one_repository(agent, origin)
+    row = await checkout_repository(agent, origin)
     if row is None or not _repo_id(row):
         return None
     return row["namespace"], _repo_document_uri(_repo_id(row), path)
