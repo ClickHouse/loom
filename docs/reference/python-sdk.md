@@ -683,7 +683,10 @@ operator's fix ends; connection errors retried; a call that may have run (timed
 out, cut off or broken off) retried only for idempotent ops that are not
 read-only (`retry_timeouts="idempotent"`), since the server deduplicates their
 `Idempotency-Key` (a timed-out `memory.ask` is not run twice); a `Retry-After`
-on a retried status honoured up to 60 s. A 429 is paced, not retried.
+on a retried status honoured up to 60 s. A 429 is paced, not retried. An op of
+kind `idempotent, no replay` in the
+[operations reference](./operations.md#reading-the-table) is resent by the same
+rules and runs again, since the server stores no answer of it.
 
 ```python
 from loom import Agent, RetryPolicy
