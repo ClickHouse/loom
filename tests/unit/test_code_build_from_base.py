@@ -2058,11 +2058,15 @@ async def test_a_seed_control_write_under_a_lost_entry_lease_writes_nothing(
 
 
 async def test_a_give_up_refuses_when_another_pass_published_under_it(
-    seed_control: Any,
+    seed_control: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A pass that observed `choose` and found rows another pass published must not
-    discard that published branch: the `giving_up` reservation is refused and the
-    document is left as published."""
+    discard that published branch or start a full build over it: the `giving_up`
+    reservation is refused, `SeedMoved` reaches the partial-progress handler in
+    `build_step`, and the bootstrap leg runs no `index_slice`."""
+    from server.code.app.index import bootstrap, ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult, RepoPass
+
     _hold(seed.CHOOSE, candidates=["code-main"], chunk_id_seed="code-main")
     detail = _doc()
 
@@ -2080,7 +2084,22 @@ async def test_a_give_up_refuses_when_another_pass_published_under_it(
             return 3
 
     repo = _Published({})
-    assert await seed._choose(repo, _cfg(), "c" * 40, detail) is None
+    full_build: list[str] = []
+
+    async def index_slice(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        full_build.append("started")
+        return {"done": 0, "total": 0, "stage": "indexing"}
+
+    monkeypatch.setattr(bootstrap, "index_slice", index_slice)
+    plan = RepoPass(_cfg(), repo, "c" * 40, "", True, bootstrap=True)
+    from types import SimpleNamespace
+
+    await ingest_pass._bootstrap_leg(
+        plan,
+        CodeIngestResult(),
+        SimpleNamespace(stop_after=None),  # type: ignore[arg-type]
+    )
+    assert full_build == [], "the full build never starts over the published branch"
     assert repo.discarded == []
     body = _doc()
     assert body["phase"] == seed_state.DONE and body["chunk_id_seed"] == "code-main"
@@ -2104,7 +2123,8 @@ async def test_a_stale_choose_give_up_does_not_settle_a_document_another_pass_mo
     )
     before = _doc()
     repo = _Repo({"code-feat": {"backfill_cursor:index": {"value": "12"}}})
-    await seed._give_up(repo, _cfg(), "no base qualifies", expect=(seed.CHOOSE,), epoch="e")
+    with pytest.raises(seed_state.SeedMoved):
+        await seed._give_up(repo, _cfg(), "no base qualifies", expect=(seed.CHOOSE,), epoch="e")
     assert repo.discarded == [] and repo.written == []
     assert _doc() == before
     assert seed_control.rev(_ORG, "code-feat") == 2
@@ -2239,7 +2259,8 @@ async def test_a_give_up_stops_on_another_incarnation(seed_control: Any) -> None
     another incarnation is not turned into a give-up."""
     _hold(seed.HEAL, base="code-main", epoch="old")
     repo = _Repo()
-    await seed._give_up(repo, _cfg(), "why", expect=(seed.HEAL,), epoch="other")
+    with pytest.raises(seed_state.SeedMoved):
+        await seed._give_up(repo, _cfg(), "why", expect=(seed.HEAL,), epoch="other")
     assert repo.discarded == []
     assert _doc()["phase"] == seed.HEAL
 

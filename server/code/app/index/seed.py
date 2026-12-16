@@ -331,7 +331,7 @@ async def _give_up(
     if leftover or reservable:
         if not reservable:
             logger.info("seed: %s: give-up stopped: the document is not a build to end", cfg.label)
-            return
+            raise seed_state.SeedMoved(f"{cfg.namespace}: the document is not a build to end")
         try:
             await seed_state.advance(
                 cfg.org,
@@ -343,8 +343,12 @@ async def _give_up(
                 discard=discard,
             )
         except seed_state.SeedMoved as e:
+            # Another pass advanced or published the document since this give-up
+            # read it: this pass must not start a full build over that state. The
+            # caller's partial-progress handler stops the pass; the next pass reads
+            # what is there.
             logger.info("seed: %s: give-up stopped: %s", cfg.label, e)
-            return
+            raise
         # The build left the choice, so what it copied is live under the branch and the
         # full build's manifest must not carry it. That holds when a slice cursor is
         # already written too: it is either a writer that took the entry after the copy or
