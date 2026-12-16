@@ -256,12 +256,15 @@ def test_a_read_only_row_refuses_a_recheck_field_only_where_it_changes_what_a_re
         assert ei.value.detail["refused_action"] == "expire"
     # A field that writes what the plain restatement writes anyway changes nothing, so the
     # lock admits it: no time to clear, the date the row holds, a passed one-off date the
-    # restatement clears, the cadence the restatement moves forward.
+    # restatement clears, the cadence the restatement moves forward, and the row's own time
+    # sent back (the dashboard's tag and expiry changes).
     for row, fields in (
         (locked, {"clear_recheck": True}),
         (ahead, {"recheck_at": ahead.recheck_at}),
         (passed, {"clear_recheck": True}),
         (weekly, {"recheck_after_seconds": _WEEK}),
+        (weekly, {"recheck_at": weekly.recheck_at, "recheck_after_seconds": _WEEK}),
+        (passed, {"recheck_at": passed.recheck_at}),
     ):
         assert mw._guard_existing_row(row, restated.model_copy(update=fields), "") == (True, None)
 
