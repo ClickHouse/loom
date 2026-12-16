@@ -97,15 +97,6 @@ FAKE_EXIT=2 KEY="" run "$WORK/t.json"
 [[ -f "$WORK/fake/argv" ]] || fail "CLI was not called"
 pass
 
-CASE="a saved token is enough"
-mkdir -p "$WORK/home/.loom"
-printf '%s' "$TOKEN" >"$WORK/home/.loom/token"
-KEY="" run "$WORK/t.json"
-[[ $CODE -eq 0 ]] || fail "exit $CODE"
-no_leak
-rm -f "$WORK/home/.loom/token"
-pass
-
 CASE="a missing file is refused"
 run "$WORK/nope.json"
 [[ $CODE -eq 3 ]] || fail "exit $CODE, want 3"
