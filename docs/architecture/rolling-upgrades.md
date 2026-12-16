@@ -3237,7 +3237,7 @@ full stop covers it.
      in the same page as the consolidated rows it fed, so N-1's read of the dependents
      through the keys still held misses none still present. N resumes an N-1 run the same
      way, and an N-1 run committed all of its scope or none. Only N's last page of a user's
-     scope marks the step, and a namespace's step marks it after its wait (rule 337), so a
+     scope marks the step, and a namespace's step marks it after its wait (rule 339), so a
      restore between pages runs it again on either build. A rollback needs no step.
      `tests/integration/test_pg_authority.py` checks a run stopped between pages and
      resumed, and the mixed-version gate does not check this rule.
