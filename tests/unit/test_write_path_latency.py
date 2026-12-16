@@ -132,6 +132,7 @@ async def _post_insert(
         approval_hashes={json.dumps(value): "sha"},
         source_class="asserted",
         writer_actor="u",
+        memory_row={"content_sha256": "sha"},
         had_existing_row=revised,
     )
     await set_commit._set_post_insert(
@@ -187,7 +188,7 @@ async def test_a_plain_insert_projects_its_edges_as_an_embedded_write_does(
         new_sha="sha",
         serialized_value=json.dumps("Alice works with Bob"),
         approval_hashes={json.dumps("Alice works with Bob"): "sha"},
-        memory_row={"version": 2},
+        memory_row={"version": 2, "content_sha256": "sha"},
         memory_id="m1",
         had_existing_row=revised,
     )
@@ -270,7 +271,7 @@ async def test_under_postgres_a_write_projects_its_graph_after_its_flush(
         new_sha="sha",
         serialized_value=json.dumps("Alice works with Bob"),
         approval_hashes={json.dumps("Alice works with Bob"): "sha"},
-        memory_row={"version": 2},
+        memory_row={"version": 2, "content_sha256": "sha"},
         memory_id="m1",
         had_existing_row=revised,
     )
@@ -330,7 +331,7 @@ async def test_under_postgres_an_embedded_write_projects_its_graph_after_its_flu
         new_sha="sha",
         serialized_value=json.dumps("Alice works with Bob"),
         approval_hashes={json.dumps("Alice works with Bob"): "sha"},
-        memory_row={"version": 2},
+        memory_row={"version": 2, "content_sha256": "sha"},
         memory_id="m1",
         had_existing_row=revised,
     )
@@ -388,6 +389,7 @@ def _revision(*, relations: bool = False, restated: bool = False, memory_type: s
         memory_row={
             "org": "o",
             "namespace": "n",
+            "content_sha256": "sha",
             "version": 2,
             "status": "active",
             "memory_type": memory_type,

@@ -515,7 +515,7 @@ async def _revision_graph_beside(w: _SetWrite, ch: Any) -> None:
             *_entity_projection_tail(
                 input,
                 memory_id=w.memory_id,
-                content_sha256=w.new_sha,
+                content_sha256=w.memory_row["content_sha256"],
                 revised=True,
                 answered_at_commit=True,
             )
@@ -740,7 +740,7 @@ async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
 
 async def _plain_graph_followups(w: _SetWrite, ch: Any) -> None:
     """A receipt failure must not leave the previous value's graph live."""
-    input, memory_id, new_sha = w.input, w.memory_id, w.new_sha
+    input, memory_id = w.input, w.memory_id
     memory_row, had_existing_row = w.memory_row, w.had_existing_row
     high = memory_row.get("sensitivity") == "high"
     # A high row's value is never mined into the graph; the entities its writer declared
@@ -757,7 +757,7 @@ async def _plain_graph_followups(w: _SetWrite, ch: Any) -> None:
             *_entity_projection_tail(
                 input,
                 memory_id=memory_id,
-                content_sha256=new_sha,
+                content_sha256=memory_row["content_sha256"],
                 revised=had_existing_row,
                 ents=declared,
                 high=high,
@@ -1397,7 +1397,7 @@ async def _set_post_insert(
         tail += _entity_projection_tail(
             input,
             memory_id=memory_id,
-            content_sha256=w.new_sha,
+            content_sha256=w.memory_row["content_sha256"],
             revised=w.had_existing_row,
             answered_at_commit=_answers_at_commit(w),
         )
@@ -1411,7 +1411,7 @@ def _note_revised_value(w: _SetWrite) -> None:
     from server.memory.app import graph_write_marks
 
     if w.had_existing_row:
-        graph_write_marks.note_revision(w.existing, w.memory_row, w.new_sha)
+        graph_write_marks.note_revision(w.existing, w.memory_row, w.memory_row["content_sha256"])
 
 
 def _entity_projection_tail(

@@ -85,6 +85,7 @@ def _write(*, kind: str = "episodic", high: bool = False, dry_run: bool = False)
         "session_id": input.session_id,
         "memory_key": input.memory_key,
         "memory_id": w.memory_id,
+        "content_sha256": w.new_sha,
         "version": 7,
         "sensitivity": "high" if high else "low",
     }

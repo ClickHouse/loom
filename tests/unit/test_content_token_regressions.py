@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+from functools import partial
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from server.core.errors import PreconditionFailedError
 from server.core.hashing import sha256_value
 from server.memory.api.models_crud import MemorySetInput
+from server.memory.app import after_write, edge_links, graph_holders, graph_write_marks, set_commit
 from server.memory.app.curation import _served_sha256
 from server.memory.app.get_output import row_output
 from server.memory.app.promote import _shared_vector_row
@@ -24,6 +27,82 @@ from server.memory.store.rows import _hydrate
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_memory_verify import _NOW, _row
+
+
+@pytest.mark.parametrize("mode", ["projection", "complete"])
+@pytest.mark.parametrize("path", ["plain", "embedded", "deferred"])
+async def test_verified_restatement_projects_the_additional_entity_pair(monkeypatch, mode, path):
+    from server.memory.app import entity_resolution, key_supersession
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", mode)
+    full = {"keep": 1, "omitted": None}
+    token = sha256_value({"keep": 1} if mode == "projection" else full)
+    old = _row(value=full, content_sha256=token, verified_by="human:reader", verified_sha256=token)
+    w = _SetWrite(
+        input=MemorySetInput(
+            org=old.org,
+            namespace=old.namespace,
+            agent=old.agent,
+            memory_key=old.memory_key,
+            memory_type=old.memory_type,
+            value=full,
+            entities=["alice", "bob"],
+            classify=False,
+        ),
+        version=old.version + 1,
+        retyped_from="",
+        existing=old,
+        expires_at=None,
+        serialized_value=json.dumps(full),
+        new_sha=sha256_value(full),
+        restated=True,
+        had_existing_row=True,
+        memory_id=old.memory_id,
+    )
+    _set_build_memory_row(w)
+    ch = RecordingCH()
+
+    async def holders(org, namespace, versions, **kwargs):
+        assert (org, namespace) == (old.org, old.namespace)
+        return {mid for mid, digest in versions if (mid, digest) == (w.memory_id, token)}
+
+    def failed(message, *args):
+        raise AssertionError(message % args)
+
+    monkeypatch.setattr(graph_holders, "rows_holding", holders)
+    monkeypatch.setattr(entity_resolution, "resolve_entities_for_write", AsyncMock())
+    monkeypatch.setattr(edge_links, "end_overtaken_edges", AsyncMock())
+    monkeypatch.setattr(
+        edge_links,
+        "project_memory_set_entities",
+        partial(edge_links.project_memory_set_entities, ch=ch),
+    )
+    monkeypatch.setattr(set_commit.log, "warning", failed)
+    monkeypatch.setattr(set_commit.pg, "enabled", lambda: path == "deferred")
+    monkeypatch.setattr(set_commit.pg_publish, "own_write_published", AsyncMock())
+    monkeypatch.setattr(set_commit, "_relations_and_follow", AsyncMock())
+    monkeypatch.setattr(set_commit, "_receipt_for_set", AsyncMock())
+    monkeypatch.setattr(key_supersession, "supersede_same_key_rows", AsyncMock())
+    monkeypatch.setattr(graph_write_marks, "track", AsyncMock())
+    noted = Mock()
+    monkeypatch.setattr(graph_write_marks, "note_revision", noted)
+    if path == "embedded":
+        await set_commit._set_post_insert(
+            w, ch=ch, cfg=SimpleNamespace(policy="newest_wins"), verdict="clear", project=True
+        )
+    else:
+        await set_commit._plain_graph_followups(w, ch)
+    await after_write.drain(timeout_s=1)
+    (link,) = ch.inserted("loom.entity_edge_rows")
+    assert (link["memory_id"], link["content_sha256"], link["entity_a"], link["entity_b"]) == (
+        w.memory_id,
+        token,
+        "alice",
+        "bob",
+    )
+    (edge,) = ch.inserted("loom.entity_edges")
+    assert (edge["entity_a"], edge["entity_b"], edge["invalid_at"]) == ("alice", "bob", None)
+    noted.assert_called_once_with(old, w.memory_row, token)
 
 
 @pytest.mark.parametrize("mode", ["projection", "complete"])

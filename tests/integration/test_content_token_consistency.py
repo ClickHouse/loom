@@ -77,6 +77,33 @@ def test_repeat_set_keeps_the_current_verification(api, person, ch_client):
         assert answer["verification"] == after["verification"]
 
 
+@pytest.mark.parametrize("memory_type", ["definition", "semantic"])
+def test_verified_restatement_adds_an_edge_at_the_written_digest(api, ch_client, memory_type):
+    scope, call = api
+    value = {"keep": 1, "omitted": None}
+    fields = dict(memory_key="k", value=value, memory_type=memory_type, classify=False)
+    call("memory.set", **fields, entities=["alice"])
+    before = call("memory.get", memory_key="k")
+    call("memory.verify", memory_key="k", if_match_sha256=before["content_sha256"])
+    call("memory.set", **fields, entities=["alice", "bob"])
+    after = call("memory.get", memory_key="k")
+    assert after["verification"] == "process"
+    assert after["content_sha256"] == before["content_sha256"]
+    params = {"org": scope["org"], "ns": scope["namespace"], "id": after["memory_id"]}
+    links = ch_client.query(
+        "SELECT entity_a, entity_b, content_sha256 FROM loom.entity_edge_rows FINAL "
+        "WHERE org={org:String} AND namespace={ns:String} AND memory_id={id:UUID}",
+        parameters=params,
+    ).result_rows
+    assert links == [("alice", "bob", after["content_sha256"])]
+    edges = ch_client.query(
+        "SELECT entity_a, entity_b, invalid_at FROM loom.entity_edges "
+        "WHERE org={org:String} AND namespace={ns:String}",
+        parameters=params,
+    ).result_rows
+    assert edges == [("alice", "bob", None)]
+
+
 def test_promotion_keeps_verified_content_in_the_shared_embedding(api, ch_client):
     scope, call = api
     value = {"fact": "Use the configured region", "omitted": None}

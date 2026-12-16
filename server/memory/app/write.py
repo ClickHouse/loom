@@ -57,6 +57,7 @@ from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.trust import (
     canonical_content_sha256,
+    hash_is_set,
     row_content_hash,
     same_content_as_stored,
 )
@@ -630,7 +631,11 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "created_at": preserved_created_at,
         "updated_at": now_naive,
         # An identical restatement keeps the digest SQL and older readers attest.
-        "content_sha256": (existing.content_sha256 or new_sha) if w.restated else new_sha,
+        "content_sha256": (
+            existing.content_sha256
+            if w.restated and hash_is_set(existing.content_sha256)
+            else new_sha
+        ),
         "reinforcement_count": reinforcement_count_for_insert,
         "last_reinforced_at": last_reinforced_at_for_insert,
         "mentioned_at": mentioned_at_for_insert,
@@ -671,14 +676,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         memory_row = memory_repo.build_revision_row(
             existing,
             memory_row,
-            capture_origin=app_provenance.revision_capture_origin(
-                str(existing.content_sha256 or ""),
-                (
-                    str(existing.content_sha256 or "")
-                    if same_content_as_stored(input.value, sha256_value(existing.value))
-                    else str(memory_row.get("content_sha256") or "")
-                ),
-            ),
+            capture_origin=None if w.restated else app_provenance.capture_origin(),
         )
     else:
         import server.memory.store as memory_repo

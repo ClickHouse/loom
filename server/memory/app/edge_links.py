@@ -106,7 +106,13 @@ async def project_memory_set_entities(
     with traced("entities.write_edges", entities=len(ents)):
         # The edges store the names as written; the map only keeps reads current.
         await asyncio.gather(
-            projections.write_entity_edges(bulk_like, [result], ch=ch, wait_visible=wait_visible),
+            projections.write_entity_edges(
+                bulk_like,
+                [result],
+                ch=ch,
+                wait_visible=wait_visible,
+                content_sha256=content_sha256,
+            ),
             entity_resolution.resolve_entities_for_write(input.org, input.namespace, ents, ch=ch),
         )
     # Revised or retired while the edges were written: its close may have run before
