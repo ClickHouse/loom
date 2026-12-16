@@ -981,3 +981,50 @@ def test_merge_does_not_truncate_an_input_named_like_the_temporary(tmp_path: Pat
         "result.scip.tmp",
         "second.scip",
     ]
+
+
+def test_a_failed_member_with_a_dot_glob_include_marks_only_the_hidden_file_failed(
+    tmp_path: Path,
+) -> None:
+    """`../../shared/.*.ts` compiles `shared/.helper.ts`: the dot in the glob
+    component stays, so the failed member keeps the hidden file's rows and does
+    not take the visible sibling."""
+    (tmp_path / "packages/c").mkdir(parents=True)
+    (tmp_path / "packages/c/tsconfig.json").write_text(
+        json.dumps({"include": ["src", "../../shared/.*.ts"]})
+    )
+    (tmp_path / "packages/d").mkdir()
+    (tmp_path / "packages/d/tsconfig.json").write_text(json.dumps({"include": ["src"]}))
+    part = tmp_path / "d.scip"
+    part.write_bytes(_index_with_docs(["packages/d/src/b.ts"]))
+    candidates = tmp_path / "candidates.txt"
+    candidates.write_bytes(b"packages/d/src/b.ts\0shared/.helper.ts\0shared/helper.ts\0")
+    out = tmp_path / "failed.txt"
+    args = ["--output", str(tmp_path / "merged.scip"), "--project", "packages/d"]
+    args += ["--known-project", "packages/c", "--known-project", "packages/d"]
+    args += ["--failed-project", "packages/c", "--paths", str(candidates)]
+    args += ["--failed-paths", str(out), "--checkout", str(tmp_path)]
+    assert _MOD.main([*args, str(part)]) == 0
+    assert [p for p in out.read_bytes().decode().split("\0") if p] == ["shared/.helper.ts"]
+
+
+def test_a_failed_member_with_a_same_folder_hidden_glob_marks_no_sibling_failed(
+    tmp_path: Path,
+) -> None:
+    """`.*` in member `app` stays in `app`: the failed member's hidden file is
+    failed with it, but the sibling file its glob cannot name is not."""
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app/tsconfig.json").write_text(json.dumps({"include": [".*"]}))
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other/tsconfig.json").write_text(json.dumps({"include": ["src"]}))
+    part = tmp_path / "other.scip"
+    part.write_bytes(_index_with_docs(["other/src/b.ts"]))
+    candidates = tmp_path / "candidates.txt"
+    candidates.write_bytes(b"app/.hidden.ts\0app-extra.ts\0app.ts\0other/src/b.ts\0")
+    out = tmp_path / "failed.txt"
+    args = ["--output", str(tmp_path / "merged.scip"), "--project", "other"]
+    args += ["--known-project", "app", "--known-project", "other"]
+    args += ["--failed-project", "app", "--paths", str(candidates)]
+    args += ["--failed-paths", str(out), "--checkout", str(tmp_path)]
+    assert _MOD.main([*args, str(part)]) == 0
+    assert [p for p in out.read_bytes().decode().split("\0") if p] == ["app/.hidden.ts"]

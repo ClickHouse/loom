@@ -849,3 +849,84 @@ def test_plan_runs_a_jsconfig_as_it_is(tmp_path: Path) -> None:
         ("web/jsconfig.json", False),
         ("lib", False),
     ]
+
+
+def test_delta_keeps_a_dot_prefixed_glob_component_after_a_directory(tmp_path: Path) -> None:
+    """`../shared/.*.ts` from member `app` names hidden files in `shared`: the
+    directory normalizes on its own and the glob component keeps its leading
+    dot, so the delta and failed-member ownership both see `shared/.helper.ts`."""
+    projects = ["app", "other"]
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["src", "../shared/.*.ts"]}))
+    _write(tmp_path, "other/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, ["shared/.helper.ts"], checkout=tmp_path) == ["app"]
+    assert select_projects_for_delta(projects, ["shared/helper.ts"], checkout=tmp_path) == []
+    assert select_projects_for_delta(projects, ["shared/.helper.tsx"], checkout=tmp_path) == []
+
+
+def test_delta_and_ownership_treat_a_same_folder_hidden_glob_as_inside(tmp_path: Path) -> None:
+    """`.*` in member `app` names hidden files in its own folder: its container
+    is `app`, not its parent, so it selects no sibling and marks no sibling
+    failed, while a hidden file inside the member still selects it."""
+    projects = ["app", "other"]
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"include": [".*"]}))
+    _write(tmp_path, "other/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, ["app/.hidden.ts"], checkout=tmp_path) == ["app"]
+    assert select_projects_for_delta(projects, ["app-extra.ts"], checkout=tmp_path) == []
+    assert select_projects_for_delta(projects, ["app.ts"], checkout=tmp_path) == []
+    assert _MOD._outside_entries(tmp_path / "app/tsconfig.json", tmp_path / "app", tmp_path) == []
+    assert _MOD._files_stay_in(tmp_path / "app/tsconfig.json", tmp_path / "app") is True
+
+
+def test_delta_keeps_a_dot_glob_from_an_extended_config(tmp_path: Path) -> None:
+    """A shared config's `.*` names hidden files at its own directory, not
+    every file beside the member it configures."""
+    projects = ["packages/app", "packages/other"]
+    _write(tmp_path, "tsconfig.shared.json", json.dumps({"include": [".*"]}))
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.json",
+        json.dumps({"extends": "../../tsconfig.shared.json", "include": ["src"]}),
+    )
+    _write(tmp_path, "packages/other/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, [".hidden.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
+    assert select_projects_for_delta(projects, ["visible.ts"], checkout=tmp_path) == []
+
+
+def test_entry_container_normalizes_only_the_directory_and_keeps_the_glob_component(
+    tmp_path: Path,
+) -> None:
+    app = tmp_path / "app"
+    shared = tmp_path / "shared"
+    assert _MOD._entry_container(".*", app) == ("", str(app))
+    assert _MOD._entry_container("./.*.ts", app) == ("./", str(app))
+    assert _MOD._entry_container("..*.ts", app) == ("", str(app))
+    assert _MOD._entry_container("../shared/.*.ts", app) == ("../shared/", str(shared))
+    assert _MOD._entry_container("../shared/helper.ts", app) == (
+        "../shared/helper.ts",
+        str(shared / "helper.ts"),
+    )
+
+
+def test_plan_skips_a_reference_whose_hidden_glob_stays_in_a_sibling_member(
+    tmp_path: Path,
+) -> None:
+    """`.*` in a package member stays in that member's directory: a root
+    member's reference to it does not run, because the more specific member
+    owns every document it emits."""
+    _write(
+        tmp_path,
+        "tsconfig.repo.json",
+        json.dumps(
+            {
+                "include": ["*.ts"],
+                "references": [{"path": "./packages/a/tsconfig.build.json"}],
+            }
+        ),
+    )
+    _write(tmp_path, "packages/a/tsconfig.build.json", json.dumps({"include": [".*"]}))
+    known = ["packages/a", "tsconfig.repo.json"]
+    runs, merge = plan_project_runs(tmp_path, ["tsconfig.repo.json"], known)
+    assert [run.target for run in runs] == ["tsconfig.repo.json"]
+    assert merge == [(0, "tsconfig.repo.json")]

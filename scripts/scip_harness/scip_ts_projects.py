@@ -309,17 +309,22 @@ def _extended_config(config: Path, spec: str) -> Path | None:
 
 def _entry_container(entry: str, config_parent: Path) -> tuple[str, str]:
     """(`fixed`, `container`) for a `files`/`include` `entry` read from a config
-    in `config_parent`: the entry's path up to the first glob character, and
-    the deepest directory every file the entry can name sits in. The fixed part
-    before the globbed component may resolve to a directory the entry reaches
-    outside of — `../app*.ts` from member `app` names the sibling
-    `app-extra.ts` — so a glob that starts inside a component is contained by
-    that component's parent, not by the fixed part's own path."""
-    fixed = _GLOB_CHARS.split(entry, maxsplit=1)[0]
-    path = os.path.normpath(os.path.join(config_parent, fixed))
-    if _GLOB_CHARS.search(entry) and fixed and not fixed.endswith(("/", os.sep)):
-        path = os.path.dirname(path)
-    return fixed, path
+    in `config_parent`: `fixed` is the literal directory part before the path
+    component holding the first glob character — the whole entry for a fixed
+    entry — so the globbed component, leading dot included, stays in
+    `entry[len(fixed):]`; `container` is the deepest directory every file the
+    entry can name sits in. The globbed component's parent contains it, not the
+    fixed part's own normalized path: `../app*.ts` from member `app` names the
+    sibling `app-extra.ts`, `../shared/.*.ts` keeps its dot in `shared`, and
+    `.*` names hidden files in the config's own directory, not its parent."""
+    glob = _GLOB_CHARS.search(entry)
+    if glob is None:
+        return entry, os.path.normpath(os.path.join(config_parent, entry))
+    fixed = entry[: glob.start()]
+    slash = max(fixed.rfind("/"), fixed.rfind(os.sep))
+    directory = fixed[: slash + 1] if slash >= 0 else ""
+    path = os.path.normpath(os.path.join(config_parent, directory or "."))
+    return directory, path
 
 
 def _files_stay_in(config: Path, directory: Path, seen: set[Path] | None = None) -> bool:
@@ -388,30 +393,31 @@ def _outside_entries(
         if entry.lower().startswith(_CONFIG_DIR):
             entry = str(directory) + entry[len(_CONFIG_DIR) :]
         fixed, container = _entry_container(entry, config.parent)
-        path = Path(os.path.normpath(os.path.join(config.parent, fixed)))
         if Path(container).is_relative_to(directory):
             continue
         try:
-            rel = path.relative_to(checkout)
+            rel = Path(container).relative_to(checkout)
         except ValueError:
             continue
         prefix = posix_path(str(rel))
         if prefix == ".":
             prefix = ""
-        # The entry as a checkout-relative pattern: the checkout-relative
-        # fixed path above, with the glob part the entry carries after it —
-        # `shared/foo` + `*.ts` for a mid-component glob, `shared` + `/**/*.ts`
-        # when the glob opens a component.
         rest = entry[len(fixed) :]
-        if rest and fixed.endswith("/"):
-            rest = f"/{rest}"
-        pattern = posix_path(os.path.normpath(f"{prefix}{rest}")).lstrip("/")
+        if _GLOB_CHARS.search(entry):
+            # The directory part above is normalized on its own; the whole glob
+            # component follows it, leading dot included, so `shared/.*.ts`
+            # keeps its dot instead of rebuilding as `shared*.ts`.
+            pattern = posix_path(f"{prefix}/{rest}" if prefix else rest).lstrip("/")
+        else:
+            pattern = posix_path(prefix).lstrip("/")
+        while "//" in pattern:
+            pattern = pattern.replace("//", "/")
         if pattern in ("", "."):
             pattern = ""
         if _GLOB_CHARS.search(entry) and entry.endswith(("/", os.sep)) and pattern not in ("", "."):
             # a glob entry ending in a separator names directories: the files
             # under every directory it matches are included, at any depth
-            pattern = f"{pattern}/**/*"
+            pattern = f"{pattern.rstrip('/')}/**/*"
         if pattern not in out:
             out.append(pattern)
     extends = data.get("extends") or []
