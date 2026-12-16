@@ -717,7 +717,7 @@ test("an off session's help names the workstream without a request", (t) => {
   bindWork(b, "ledger-move");
   const on = b.apply("loom: help");
   // On the record, whether the workstream is closed is the action's to ask.
-  assert.deepEqual([on.person, on.block, on.action], ["", true, { kind: "help", sw: on.sw, name: "ledger-move" }]);
+  assert.deepEqual([on.person, on.block, on.action], ["", true, { kind: "help", sw: on.sw }]);
   b.apply("loom: off-record");
   const off = b.apply("loom: help");
   assert.equal("action" in off, false);
@@ -729,10 +729,23 @@ test("an off session's help names the workstream without a request", (t) => {
   );
   assert.equal("action" in cline, false);
   assert.ok(cline.person.endsWith(" This session: on the record, workstream ledger-move."), cline.person);
-  // The action's library failing to load names the workstream without "(closed)".
+  // The action's library failing to load names the workstream without "(closed)", only
+  // where the binding is the hook's org and namespace, and none where the scope cannot be read.
+  const failed = (scopeOf) => actionFailedLine(on.action, { view: on.view, scopeOf });
   assert.equal(
-    actionFailedLine(on.action),
+    failed(() => ({ org: "o", namespace: "coding" })),
     confirmationText("T-HELP", { state: "on the record, workstream ledger-move" }),
+  );
+  const unnamed = confirmationText("T-HELP", { state: "on the record" });
+  assert.equal(
+    failed(() => ({ org: "o", namespace: "other" })),
+    unnamed,
+  );
+  assert.equal(
+    failed(() => {
+      throw new Error("no git");
+    }),
+    unnamed,
   );
 });
 

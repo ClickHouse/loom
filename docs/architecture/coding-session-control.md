@@ -664,12 +664,14 @@ deadline:
   the branch count when there are several; who saved it last, unless the caller did; its
   age; and its goal's first line. The bound workstream, when the list leaves it out
   (closed, or saved earlier), comes from one `session.brief_get` with its sections.
-  Since that answer does not say who is calling, its line always names who saved it. An
-  older server names `key_prefixes` or `state` in `ignored_args` and would list every
-  brief, so the answer says workstreams need a newer server. The list binds nothing and
-  runs no `leave`. Each line is a line of the person's answer; Codex's lead then asks for
-  "these lines", since an agent told "this line" relays the first alone, and a due save
-  report follows the list on a line of its own.
+  Since that answer does not say who is calling, its line always names who saved it; and
+  since it names no repository for the head (`repos` lists them first saved first), the
+  line names a repository only for a workstream saved from one. An older server names
+  `key_prefixes` or `state` in `ignored_args` and would list every brief, so the answer
+  says workstreams need a newer server. The list binds nothing and runs no `leave`. Each
+  line is a line of the person's answer; Codex's lead then asks for "these lines", since
+  an agent told "this line" relays the first alone, and a due save report follows the
+  list on a line of its own.
 - **Close.** `session.brief_close` (`state: "closed"`), then the binding is cleared; a
   coded 404 (the brief is gone) clears it too. The close does not wait for `leave`'s
   save, whose bound (90 seconds by default) outlasts the action's 12 seconds, so the
@@ -711,9 +713,11 @@ person's line.
 bound to one it is an action (`helpLine` in `lib/switch-actions.mjs`): one
 `session.brief_get`, bounded at 1.5 seconds, adds "(closed)" when the brief is closed,
 and a get that fails or comes late leaves it out. Help is the switch people type when
-Loom misbehaves, so the bound is shorter than other actions', and a library failure
-still answers the help text with the workstream's name. An off session's help names the
-binding with no request, and an unbound session's help sends nothing.
+Loom misbehaves, so the bound is shorter than other actions', and an action that throws
+or whose library fails to load still answers the help text (`actionFailedLine`). The
+action, and that answer, name the workstream only when the binding is the hook's org and
+namespace. An off session's help names the binding with no request, and an unbound
+session's help sends nothing.
 
 The start hook (`lib/workstream-start.mjs`) adds two things:
 
@@ -724,8 +728,10 @@ The start hook (`lib/workstream-start.mjs`) adds two things:
   exactly one workstream comes back and the branch brief was not saved after the
   workstream's last save from this branch (`branch_saved_at`), a last-slot item of the
   needs-attention section points the agent at it and the person's notice gives the line
-  to type. The hook never binds: only the person does. No answer, or one that names a
-  filter in `ignored_args` (an older server), points at none.
+  to type. The notice is keyed by the workstream: one workstream's shows at most once a
+  day in a namespace, and does not hold back another's. The hook never binds: only the
+  person does. No answer, or one that names a filter in `ignored_args` (an older
+  server), points at none.
 - **The continued workstream.** A resumed, compacted or forked start of a session bound
   to a workstream in the hook's scope shows a priority-3 notice naming it at each such
   start; a fork's also says that `loom: work new <name>` starts separate work, since a

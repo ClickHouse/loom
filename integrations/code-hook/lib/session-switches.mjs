@@ -34,6 +34,7 @@ import { compose } from "./attention.mjs";
 import { durablePath, updateDurable } from "./durable-state.mjs";
 import { failedLine } from "./save-report.mjs";
 import {
+  boundWorkName,
   capSpans,
   keepCloses,
   mergeSpans,
@@ -239,17 +240,26 @@ export const REST_HELD = " Your other lines were not run; send them again withou
 export const workState = (record, name) => (name ? `${record}, workstream ${name}` : record);
 
 /** The line for an action (applyPromptSwitch's) that threw or whose library
- *  did not load: help names the workstream without asking whether it is
- *  closed, a work switch changed nothing, a verbatim save kept nothing, and a
- *  window save's turns are tried again. */
-export const actionFailedLine = ({ kind, sw, name }) =>
-  kind === "help"
-    ? confirmationText("T-HELP", { state: workState("on the record", name) })
-    : kind === "work"
-      ? WORK_UNREACHABLE
-      : sw.mode === "verbatim"
-        ? `Loom: not kept: plugin error.${sw.rest ? REST_HELD : ""}`
-        : failedLine("plugin error");
+ *  did not load: help names the workstream the session `view` is bound to in
+ *  the hook's scope (`scopeOf()`, resolveScope's), as the action does, and
+ *  none where that scope cannot be read, without asking whether it is closed;
+ *  a work switch changed nothing, a verbatim save kept nothing, and a window
+ *  save's turns are tried again. */
+export function actionFailedLine({ kind, sw }, { view, scopeOf } = {}) {
+  if (kind === "help") {
+    let name = "";
+    try {
+      name = boundWorkName(view, scopeOf());
+    } catch {
+      /* no scope: a binding that may be another namespace's is not named */
+    }
+    return confirmationText("T-HELP", { state: workState("on the record", name) });
+  }
+  if (kind === "work") return WORK_UNREACHABLE;
+  return sw.mode === "verbatim"
+    ? `Loom: not kept: plugin error.${sw.rest ? REST_HELD : ""}`
+    : failedLine("plugin error");
+}
 
 /** The person's line for a switch's `outcome` (a T- id). `ctx`: {client,
  *  serverUrl, namespace, sessionId, runId, priorPrompt, recording, shared,
@@ -856,7 +866,7 @@ export function applyPromptSwitch(
     else action = { kind: "work", sw, client };
   } else if (sw.kind === "help" && runsActions && view.work && !view.off) {
     // Whether the bound workstream is closed is the server's to say: the action asks.
-    action = { kind: "help", sw, name: view.work.name };
+    action = { kind: "help", sw };
   } else outcome = sw.kind === "help" ? "T-HELP" : (USAGE_OUTCOMES[sw.usage] ?? "T-REFUSE");
   if (noRecall && !wrote && !view.unreadable) write(() => ({}));
   const state = view.unreadable

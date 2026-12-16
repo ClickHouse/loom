@@ -79,7 +79,8 @@ export async function workPointerProvider({
   return [
     {
       slot: 6,
-      key: "work-pointer",
+      // The person's notice of one key shows at most once a day; another workstream's is not held back.
+      key: `work-pointer:${name}`,
       noun: "workstream",
       line: `Loom: workstream ${name} was saved from this branch; the user may type loom: work ${name} to continue it.`,
       person: `Workstream ${name} was saved from this branch ${age} ago. Type loom: work ${name} to continue it.`,

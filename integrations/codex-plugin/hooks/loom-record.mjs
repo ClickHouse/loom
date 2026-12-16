@@ -302,9 +302,10 @@ function run(raw, names, payload, waits, opts) {
  *  alone: its answer, or actionFailedLine's where the library does not load.
  *  Never rejects. */
 function act(switched, payload) {
+  const scopeOf = () => resolveScope(payload.cwd || process.cwd());
   return import("../lib/switch-actions.mjs").then(
     ({ runSwitchAction }) => runSwitchAction(switched, payload),
-    () => ({ person: actionFailedLine(switched.action), agent: "" }),
+    () => ({ person: actionFailedLine(switched.action, { view: switched.view, scopeOf }), agent: "" }),
   );
 }
 

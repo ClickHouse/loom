@@ -320,6 +320,9 @@ const briefRepo = (g) => repoName((g.repos ?? []).at(-1) ?? "") || plain(g.proje
 /** How long ago the server time `at` is, in spokenAge's words. */
 const ageOf = (at, now) => spokenAge(now - msOf(at));
 
+/** The hook's scope: the payload's checkout's, else the process directory's. */
+const hookScope = (payload) => resolveScope(String(payload.cwd || process.cwd()));
+
 /** The identity every workstream request carries, with `extra`. */
 const idBody = (scope, sid, extra) => ({
   org: scope.org,
@@ -353,11 +356,13 @@ function listLine(i, { old, slug, now }) {
     .join(" · ");
 }
 
-/** A brief_get answer (with sections) as a brief_list item: its newest
- *  repository, branch count and goal. It says nothing of who the caller is. */
+/** A brief_get answer (with sections) as a brief_list item: its branch
+ *  count, goal and repository. It says nothing of who the caller is or which
+ *  repository the head was saved from (`repos` lists them first saved
+ *  first), so the repository is named only for a brief saved from one. */
 const listItem = (g) => ({
   ...g,
-  repo: (g.repos ?? []).at(-1) ?? "",
+  repo: g.repos?.length === 1 ? g.repos[0] : "",
   branches_count: g.branches?.length ?? 0,
   goal: g.sections?.goal ?? "",
 });
@@ -386,8 +391,8 @@ async function workList(old, { scope, body, requestOpts, deps, now }) {
     old && !shown.some((i) => i.brief_key === key)
       ? bodyOf(await deps.post("session.brief_get", body({ brief_key: key, include_sections: true }), requestOpts()))
       : null;
-  const where = { old, slug: scope.repo?.slug, now };
-  const lines = [...shown, ...(g?.found ? [listItem(g)] : [])].map((i) => listLine(i, where));
+  const lineOpts = { old, slug: scope.repo?.slug, now };
+  const lines = [...shown, ...(g?.found ? [listItem(g)] : [])].map((i) => listLine(i, lineOpts));
   if (!lines.length) return LIST_NONE_LINE;
   return [LIST_HEAD, ...lines, ...(items.length > LIST_SHOWN ? [LIST_MORE] : [])].join("\n");
 }
@@ -401,7 +406,7 @@ async function workList(old, { scope, body, requestOpts, deps, now }) {
  * @returns {Promise<string>}
  */
 async function helpLine(payload, { view, env, deps }) {
-  const scope = resolveScope(String(payload.cwd || process.cwd()));
+  const scope = hookScope(payload);
   const name = boundWorkName(view, scope);
   const state = workState("on the record", name);
   if (!name || !planeEnabled("memory", env) || !deps.resolveToken()) return confirmationText("T-HELP", { state });
@@ -655,6 +660,6 @@ export async function runSwitchAction(
     const a = await saveVerbatim(payload, sw, opts);
     return { ...a, person: a.person + (sw.rest ? REST_HELD : "") };
   } catch {
-    return answer(actionFailedLine(action));
+    return answer(actionFailedLine(action, { view: switched.view, scopeOf: () => hookScope(payload) }));
   }
 }

@@ -241,8 +241,10 @@ SWITCH_MARKERS = (
     "For separate work, pick another name",
     "Loom: open workstreams",
     "Loom: no open workstreams",
-    "was saved from this branch",
-    "continues workstream ",
+    "was saved from this branch; the user may type loom: work ",
+    " ago. Type loom: work ",
+    "This session continues workstream ",
+    "This fork continues workstream ",
 )
 
 
@@ -328,6 +330,31 @@ def test_the_native_memory_and_save_lines_are_loom_output_and_a_like_sentence_is
 def test_a_switch_answer_quoted_back_is_loom_output(marker: str) -> None:
     payload = {"memory": {"results": [{"content_excerpt": f"[assistant] {marker} …"}]}}
     assert da.drop_loom_output(payload) == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "junk"),
+    [
+        (
+            "Loom: workstream ledger-move was saved from this branch; the user may type "
+            "loom: work ledger-move to continue it.",
+            True,
+        ),
+        (
+            "[assistant] Workstream ledger-move was saved from this branch 2 days ago. "
+            "Type loom: work ledger-move to continue it.",
+            True,
+        ),
+        ("[assistant] This session continues workstream ledger-move.", True),
+        # A person's sentence that shares the lines' phrases stays evidence.
+        ("[user] the fixture was saved from this branch before the rebase", False),
+        ("[user] PR 812 continues workstream ledger-move", False),
+    ],
+)
+def test_the_workstream_start_lines_are_loom_output_and_a_like_sentence_is_not(
+    text: str, junk: bool
+) -> None:
+    assert (fact_quality.chunk_junk_class(text) == "loom_output") is junk
 
 
 def test_a_relayed_workstream_list_is_loom_output() -> None:

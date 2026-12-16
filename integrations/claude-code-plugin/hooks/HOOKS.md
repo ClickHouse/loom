@@ -274,7 +274,8 @@ be written ([Cline hooks](../../cline/README.md#off-the-record)).
   when it is not the session's and the branch count when it has several;
   who saved it last, unless the caller did; how long ago; and the first line
   of its goal. A bound workstream the list leaves out, closed or saved
-  earlier, follows from one session.brief_get. A server that names
+  earlier, follows from one session.brief_get, its line naming a repository
+  only for a workstream saved from one. A server that names
   `key_prefixes` or `state` in `ignored_args` would list every brief, so the
   answer says the server is older. `loom: help` names the bound workstream
   in the session's state; in an on-record session it sends one
@@ -871,11 +872,12 @@ in.
   repository and branch in the last 30 days and the branch brief was not
   saved after it, a last-slot item of the needs-attention section points the
   agent at it, and the person's notice names it with the line to type,
-  `loom: work <name>`; the hook never binds the session. No answer, a server
-  that names a filter in `ignored_args`, no token or the memory plane off
-  point at none. A resumed, compacted or forked session bound to a
-  workstream gets a notice naming it at each such start; a fork's adds that
-  separate work starts with `loom: work new <name>`.
+  `loom: work <name>`, at most once a day for one workstream in a namespace;
+  the hook never binds the session. No answer, a server that names a filter
+  in `ignored_args`, no token or the memory plane off point at none. A
+  resumed, compacted or forked session bound to a workstream gets a notice
+  naming it at each such start; a fork's adds that separate work starts with
+  `loom: work new <name>`.
 - **loom-session-start, needs attention.** The primer ends with at most one
   `## Loom: needs attention` section (`lib/attention.mjs`), and the session
   start shows the person at most one notice. The section holds at most 3 item

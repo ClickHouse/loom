@@ -424,16 +424,17 @@ holds anything else, such as `loom: work in progress`, is refused with the forms
 name rule. Right after loom: save, a compaction or another work switch, a work switch can
 answer that Loom is still saving the brief; send it again in a minute.
 
-`loom: work` alone (plugin 1.2.527 and later, with the next server release) lists the open
-workstreams you can read, most recently saved first, up to 10, one line each: its name,
-marked `(this session)` for this session's; its last branch, with the repository when it
-is not this one and the branch count when it has several; who saved it last, unless you
-did; how long ago; and its goal's first line. `loom: help` names this session's workstream
-and says `(closed)` when it is. A new session on a branch other than the default, bound to
-none, is pointed at the workstream saved from that branch in the last 30 days when there is
-exactly one and the branch's own brief is not newer: the start shows the line to type. A
-resumed, compacted or forked session that is bound shows the workstream it continues; a
-fork also says that `loom: work new <name>` starts separate work.
+`loom: work` alone (plugin 1.2.527 and later, with a server that serves the
+`session.brief_list` filters `key_prefixes` and `state`) lists the open workstreams you can
+read, most recently saved first, up to 10, one line each: its name, marked `(this session)`
+for this session's; its last branch, with the repository when it is not this one and the
+branch count when it has several; who saved it last, unless you did; how long ago; and its
+goal's first line. `loom: help` names this session's workstream and says `(closed)` when it
+is. A new session on a branch other than the default, bound to none, is pointed at the
+workstream saved from that branch in the last 30 days when there is exactly one and the
+branch's own brief is not newer: the start shows the line to type, at most once a day for
+one workstream. A resumed, compacted or forked session that is bound shows the workstream
+it continues; a fork also says that `loom: work new <name>` starts separate work.
 
 While a session is off the record, its hooks send nothing it says or does: no capture,
 no conversation turn, no recall or file context, no session memory, brief, working-memory

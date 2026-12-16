@@ -3302,7 +3302,7 @@ test("a new session on a branch with exactly one workstream gets the pointer", a
       answer: (now) => ({ briefs: [workItem("ledger-move", 2 * DAY, now)] }),
     });
     assert.deepEqual(items, [
-      { slot: 6, key: "work-pointer", noun: "workstream", line: POINTER_LINE, person: POINTER },
+      { slot: 6, key: "work-pointer:ledger-move", noun: "workstream", line: POINTER_LINE, person: POINTER },
     ]);
     assert.deepEqual(sent, [
       [
@@ -3339,14 +3339,25 @@ test("a new session on a branch with exactly one workstream gets the pointer", a
   assert.equal(prefixed.items[0]?.person, POINTER);
 
   // The hook as the host runs it: the agent's line in the attention section, the person's notice.
+  let saved = "ledger-move";
   const loom = await fakeLoom({
-    answers: { "session.brief_list": () => ({ briefs: [workItem("ledger-move", 2 * DAY, Date.now())] }) },
+    answers: { "session.brief_list": () => ({ briefs: [workItem(saved, 2 * DAY, Date.now())] }) },
   });
   t.after(loom.close);
   const env = { ...PLUGIN, CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url, "memory") };
-  const out = JSON.parse(await startSession(loom.url, dir, home, { env, source: "startup" }));
+  const start = () => startSession(loom.url, dir, home, { env, source: "startup" });
+  const out = JSON.parse(await start());
   assert.equal(out.systemMessage, POINTER);
   assert.ok(out.hookSpecificOutput.additionalContext.includes(`\n## Loom: needs attention\n${POINTER_LINE}`));
+  // In the same namespace another workstream's notice is due at once; the same one's waits a day.
+  saved = "eng-123";
+  assert.equal(
+    JSON.parse(await start()).systemMessage,
+    "Workstream eng-123 was saved from this branch 2 days ago. Type loom: work eng-123 to continue it.",
+  );
+  saved = "ledger-move";
+  const again = await start();
+  assert.deepEqual([again.includes(POINTER), again.includes(POINTER_LINE)], [false, true]);
 });
 
 test("no pointer when the branch brief is newer, when two match, on the default branch, off the record, or when bound", async (t) => {

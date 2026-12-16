@@ -13,6 +13,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { withEnv } from "./host-env.mjs";
 
 import { releaseLease, takeLease } from "../lib/cursor-lease.mjs";
 import { runFlushJob } from "../lib/flush-job.mjs";
@@ -1114,6 +1115,24 @@ test("the bound workstream is marked, closed or not", async () => {
   );
   assert.deepEqual(kinds(closed), ["session.brief_list", "session.brief_get"]);
   assert.deepEqual([closed.log[1][2].brief_key, closed.log[1][2].include_sections], ["work/ledger-move", true]);
+  // Saved from this repository, then another: brief_get names neither as the head's
+  // (`repos` come first saved first), so the line names none.
+  const fromRepos = async (repos) => {
+    const f = fake({
+      "session.brief_list": listOf([]),
+      "session.brief_get": ok(got("ledger-move", { ...CLOSED, repos })),
+    });
+    return (await work("list", undefined, f, { p: inLoom(), view: viewOf("ledger-move") })).person.split("\n")[1];
+  };
+  assert.equal(
+    await fromRepos(["github.com/acme/loom", "github.com/acme/billing"]),
+    "ledger-move (this session, closed) · fix/ledger-tests (2 branches) · alice · 2 hours ago · Move the ledger to the new store.",
+  );
+  // From one other repository: the line names it.
+  assert.equal(
+    await fromRepos(["github.com/acme/billing"]),
+    "ledger-move (this session, closed) · fix/ledger-tests in billing (2 branches) · alice · 2 hours ago · Move the ledger to the new store.",
+  );
   // Gone: nothing to show for it.
   const gone = fake({
     "session.brief_list": listOf([]),
@@ -1154,7 +1173,7 @@ test("a refused list answers WS-REFUSED, an unreached one WS-UNREACHABLE", async
 
 const helpSwitch = (view) => ({
   view,
-  action: { kind: "help", sw: { kind: "help", typed: "help", rest: "", skill: false }, name: view.work?.name },
+  action: { kind: "help", sw: { kind: "help", typed: "help", rest: "", skill: false } },
 });
 const help = (f, { view = viewOf("ledger-move"), env = {} } = {}) =>
   runSwitchAction(helpSwitch(view), payload(), { env, now: NOW, deps: f.deps });
@@ -1187,6 +1206,13 @@ test("help names the workstream and closed", async () => {
     helpText("on the record, workstream ledger-move"),
   );
   assert.deepEqual(none.log, []);
+  // A get that throws answers the fallback, which names the workstream of this scope.
+  const thrown = fake({
+    "session.brief_get": () => {
+      throw new Error("boom");
+    },
+  });
+  assert.equal((await help(thrown)).person, helpText("on the record, workstream ledger-move"));
   // A binding of another namespace does not apply here: none is named or asked about.
   const other = fake();
   const elsewhere = { ...VIEW, work: { ...bound("ledger-move"), namespace: "other" } };
@@ -1203,16 +1229,11 @@ test("help answers within 2 s when the server holds the request", async (t) => {
     held.close();
   });
   const url = `http://127.0.0.1:${held.address().port}`;
-  // A request bound of 10 s: help's own bound is the one that holds.
-  const bound = process.env.LOOM_HOOK_TIMEOUT_MS;
-  process.env.LOOM_HOOK_TIMEOUT_MS = "10000";
-  t.after(() => {
-    process.env.LOOM_HOOK_TIMEOUT_MS = bound;
-  });
   const f = fake();
   f.deps.post = (op, body, opts) => postBoundedResult(op, body, { ...opts, token: "tok", serverUrl: url });
   const started = Date.now();
-  const a = await help(f);
+  // A request bound of 10 s: help's own bound is the one that holds.
+  const a = await withEnv({ LOOM_HOOK_TIMEOUT_MS: "10000" }, () => help(f));
   assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
   assert.equal(a.person, helpText("on the record, workstream ledger-move"));
 });
