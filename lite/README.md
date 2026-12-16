@@ -1,3 +1,5 @@
+<!-- mcp-name: io.github.ClickHouse/loom -->
+
 # Loom Lite
 
 [ClickHouse Loom](https://github.com/ClickHouse/loom) for one user on this machine:
@@ -7,22 +9,19 @@ Docker, no database to run, and no API key needed to start.
 
 ## Run it
 
-It installs once the chdb-core release it pins is on PyPI; Loom publishes this package
-only then.
+```bash
+pip install clickhouse-loom-lite
+clickhouse-loom-lite
+```
+
+or, with no install:
 
 ```bash
 uvx --python 3.13 clickhouse-loom-lite
 ```
 
-or install it once and run it whenever you need it:
-
-```bash
-pipx install --python 3.13 clickhouse-loom-lite
-clickhouse-loom-lite
-```
-
-It runs on Python 3.12 or 3.13, which `--python` names whatever Python the machine
-runs by default. Lite needs a machine with at least 4 GiB of memory. Loom answers on
+It runs on Python 3.12 or 3.13. `--python` names that interpreter when the machine's
+default Python is another version. Lite needs a machine with at least 4 GiB of memory. Loom answers on
 `http://127.0.0.1:7777`: the dashboard at `/`, the API at `/v1/<op>` and MCP at `/mcp`.
 Its data stays in `~/.loom/lite` (or `LOOM_CHDB_PATH`); to back it up, stop Lite and
 copy the directory and the settings it starts with
