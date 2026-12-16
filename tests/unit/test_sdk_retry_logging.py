@@ -458,12 +458,137 @@ SHOWN = [
     ("Set-Cookie", "sid=made-up-1; Path=/; HttpOnly", "…"),
     ("X-Loom-On-Behalf-Of", "made-up-subject", "made-up-subject"),
     ("Idempotency-Key", "made-up-idem-0001", "made-up-idem-0001"),
+    ("X-Auth-Token", "made-up-token-0001", "…0001"),
+    ("X-Session-Token", "made-up-first made-up-second", "…cond"),
+    ("ACCESS-TOKEN", "short", "…"),
+    ("X-AccessToken", "made-up-token-0001", "…0001"),
+    ("X-Gateway-Secret", "made-up-secret-0001", "…0001"),
+    ("X-Subscription-Key", "made-up-key-0001", "…0001"),
+    ("apikey", "made-up-key-0001", "…0001"),
+    ("X-Auth-Token ", "made-up-token-0001", "…0001"),
+    ("X-Forwarded-Authorization", "Bearer made-up-token-0001", "Bearer …0001"),
+    ("X-Forwarded-Authorization", "Basic bWFkZTp1cC1wYXNzd29yZA==", "Basic …"),
+    ("X-Upstream-Cookie", "sid=made-up-1; t=made-up-2", "…up-2"),
+    ("X-Idempotency-Key", "made-up-idem-0001", "…0001"),
+    ("IDEMPOTENCY-KEY", "made-up-idem-0001", "made-up-idem-0001"),
+    ("X-Token-Count", "made-up-count", "made-up-count"),
+    ("Keep-Alive", "timeout=5", "timeout=5"),
+    ("X-Team", "made-up-team", "made-up-team"),
 ]
 
 
 @pytest.mark.parametrize(("name", "value", "shown"), SHOWN)
 def test_a_log_line_shows_a_header_as_its_row_says(name: str, value: str, shown: str) -> None:
     assert redact_header_value(name, value) == shown
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("X-Api-Key", 12345678901),
+        ("X-Api-Key", None),
+        ("X-Api-Key", ["made-up-key-0001"]),
+        ("X-Api-Key", b"made-up-key-0001"),
+        ("Authorization", b"Basic bWFkZTp1cC1wYXNzd29yZA=="),
+        (b"X-Api-Key", "made-up-key-0001"),
+        (b"X-Team", "made-up-team"),
+    ],
+    ids=["a number", "None", "a list", "bytes", "a Basic credential as bytes"]
+    + ["a bytes name", "a bytes name outside the rule"],
+)
+def test_a_log_line_shows_a_credential_header_that_is_not_text_as_an_ellipsis_alone(
+    name: Any, value: Any
+) -> None:
+    """Fails when the redactor raises for, or shows a character of, a credential header
+    whose value is not `str`, or a header whose name is not `str`."""
+    assert redact_header_value(name, value) == "…"
+
+
+def test_a_log_line_shows_any_other_header_as_given_whatever_its_value() -> None:
+    """Fails when a header outside the rule is converted, redacted or refused for the
+    type of its value."""
+    team: Any = 5
+    assert redact_header_value("X-Team", team) == 5
+    assert redact_headers({"X-Team": team, "X-Api-Key": team}) == {"X-Team": 5, "X-Api-Key": "…"}
+
+
+async def test_the_debug_line_shows_a_header_under_a_bytes_name_as_an_ellipsis_alone(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when a header whose name is `bytes` is not sent, or when a record holds a
+    part of its value."""
+    seen: list[httpx.Headers] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req.headers)
+        return httpx.Response(200, json={"ok": True})
+
+    t = Transport("http://x", api_key=KEY)
+    _mock(t, handler)
+    extra: Any = {b"X-Api-Key": "made-up-key-0001"}
+    with caplog.at_level(logging.DEBUG, logger="loom"):
+        await t.post_with_meta("/v1/memory.get", {}, extra_headers=extra)
+    await t.close()
+    assert seen[0]["x-api-key"] == "made-up-key-0001"
+    debug = [r for r in caplog.records if r.name == "loom" and r.levelno == logging.DEBUG]
+    assert len(debug) == 1 and isinstance(debug[0].args, tuple)
+    headers = debug[0].args[-1]
+    assert isinstance(headers, dict) and headers[b"X-Api-Key"] == "…"
+    for r in caplog.records:
+        assert "made-up-key" not in r.getMessage() and "made-up-key" not in repr(r.args)
+
+
+async def test_the_header_copy_of_the_debug_line_is_built_only_for_a_line_that_is_written(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, sleeps: list[float]
+) -> None:
+    """Fails when a call above DEBUG runs the redactor, so that a raise there fails the
+    call, or when a call at DEBUG builds another number of copies than its attempts."""
+    import loom.transport as tmod
+
+    def refuses(headers: Any) -> dict[str, str]:
+        raise AssertionError("no debug line is written at WARNING")
+
+    answers = [503, 200]
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        status = answers.pop(0)
+        return httpx.Response(status, json={"detail": {"code": "OVERLOADED", "message": "busy"}})
+
+    t = Transport("http://x", api_key=KEY, retry={"backoff_s": 0.001})
+    _mock(t, handler)
+    monkeypatch.setattr(tmod, "redact_headers", refuses)
+    with caplog.at_level(logging.WARNING, logger="loom"):
+        out = await t.post_with_meta("/v1/memory.get", {})
+    assert (out.status, out.attempts, answers) == (200, 2, [])
+
+    copies: list[dict[str, str]] = []
+
+    def counts(headers: Any) -> dict[str, str]:
+        copies.append(redact_headers(headers))
+        return copies[-1]
+
+    answers += [503, 200]
+    monkeypatch.setattr(tmod, "redact_headers", counts)
+    with caplog.at_level(logging.DEBUG, logger="loom"):
+        out = await t.post_with_meta("/v1/memory.get", {})
+    await t.close()
+    assert (out.attempts, len(copies)) == (2, 2)
+    assert [c["X-Loom-Retry-Count"] for c in copies] == ["0", "1"]
+
+
+async def test_a_header_value_the_http_library_does_not_carry_raises_that_library_s_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when a value that is neither `str` nor `bytes` fails in the redactor for a
+    credential header, where any other header raises the HTTP library's `TypeError`."""
+    t = Transport("http://x", api_key=KEY)
+    _mock(t, lambda req: httpx.Response(200, json={}))
+    for name in ("X-Api-Key", "X-Team"):
+        extra: Any = {name: 12345678901}
+        with caplog.at_level(logging.WARNING, logger="loom"), pytest.raises(TypeError) as refused:
+            await t.post_with_meta("/v1/memory.get", {}, extra_headers=extra)
+        assert "Header value must be str or bytes" in str(refused.value)
+    await t.close()
 
 
 def test_a_basic_credential_in_free_text_shows_no_character_of_its_value() -> None:

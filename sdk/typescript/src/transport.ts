@@ -62,6 +62,7 @@ import {
   redactHeaders,
   redactSecret,
   withLevel,
+  writesDebug,
 } from "./logging.js";
 import type { TokenProvider } from "./machine.js";
 import { checkApplied } from "./not-applied.js";
@@ -274,8 +275,8 @@ export class Transport {
   #apiKey: string | undefined;
   /** Hands over the bearer token per request, when there is no static key. */
   #provider: TokenProvider | undefined;
-  /** Every non-credential header sent with each request. */
-  private readonly headers: Record<string, string>;
+  /** Every header sent with each request but the bearer; a private field, as the key is. */
+  readonly #headers: Record<string, string>;
   /** Each attempt's timeout, but for an op with a `clientTimeoutMs` while `timeoutMs` is unset; it also bounds durable Session state barriers. */
   readonly timeoutMs: number;
   /** `timeoutMs` was not given, so an op's own `clientTimeoutMs` applies. */
@@ -311,7 +312,7 @@ export class Transport {
       );
     if (this.#apiKey && opts.tokenProvider) throw new LoomError("Transport: pass apiKey or tokenProvider, not both");
     this.#provider = opts.tokenProvider;
-    this.headers = {
+    this.#headers = {
       "Content-Type": "application/json",
       Accept: "application/json",
       "X-Loom-SDK": SDK_IDENT,
@@ -319,11 +320,12 @@ export class Transport {
       ...(opts.headers ?? {}),
     };
     // Browsers forbid setting User-Agent on fetch; everywhere else it names the SDK.
-    if (!isBrowser() && !("User-Agent" in this.headers)) this.headers["User-Agent"] = SDK_IDENT;
+    if (!isBrowser() && !("User-Agent" in this.#headers)) this.#headers["User-Agent"] = SDK_IDENT;
     // `apiKey` is the one credential: a caller header of any case would ride along as a second one.
-    for (const name of Object.keys(this.headers)) if (name.toLowerCase() === "authorization") delete this.headers[name];
+    for (const name of Object.keys(this.#headers))
+      if (name.toLowerCase() === "authorization") delete this.#headers[name];
     this.consumer = opts.consumer ?? "";
-    if (opts.onBehalfOf) this.headers["X-Loom-On-Behalf-Of"] = opts.onBehalfOf;
+    if (opts.onBehalfOf) this.#headers["X-Loom-On-Behalf-Of"] = opts.onBehalfOf;
     if (opts.declareSessionProtection) {
       // The declaration promises what only a handle enforces.
       if (!opts.sessionProtection)
@@ -333,9 +335,9 @@ export class Transport {
           false,
         );
       // One value: the server reads a repeated header as no declaration.
-      for (const name of Object.keys(this.headers))
-        if (name.toLowerCase() === "x-loom-session-protection") delete this.headers[name];
-      this.headers["X-Loom-Session-Protection"] = "v1";
+      for (const name of Object.keys(this.#headers))
+        if (name.toLowerCase() === "x-loom-session-protection") delete this.#headers[name];
+      this.#headers["X-Loom-Session-Protection"] = "v1";
     }
     this.timeoutMs = opts.timeoutMs ?? 60_000;
     this.timeoutUnset = opts.timeoutMs === undefined;
@@ -451,7 +453,7 @@ export class Transport {
     let refusal: LoomError | undefined;
     for (;;) {
       const headers: Record<string, string> = {
-        ...this.headers,
+        ...this.#headers,
         ...(opts.headers ?? {}),
         Accept: "text/event-stream",
         "X-Request-Id": requestId,
@@ -517,7 +519,7 @@ export class Transport {
     opts: CallOptions,
     query = "",
   ): Promise<CallResult<T>> {
-    const headers: Record<string, string> = { ...this.headers };
+    const headers: Record<string, string> = { ...this.#headers };
     if (this.#apiKey) headers.Authorization = `Bearer ${this.#apiKey}`;
     const given = opts.requestId;
     const requestId = given && REQUEST_ID.test(given) ? given : randomId();
@@ -772,10 +774,12 @@ export class Transport {
       }
       // What the token wait left of this attempt's timeout.
       const responseMs = Math.max(0, timeoutMs - (Date.now() - asked));
-      this.log.debug(
-        `${op} → ${method} ${url} attempt ${attempt} waits ${responseMs} of ${timeoutMs} ms bytes ${payload?.length ?? 0}`,
-        redactHeaders(headers),
-      );
+      // The copy of the headers is built only for a line that is written.
+      if (writesDebug(this.log))
+        this.log.debug(
+          `${op} → ${method} ${url} attempt ${attempt} waits ${responseMs} of ${timeoutMs} ms bytes ${payload?.length ?? 0}`,
+          redactHeaders(headers),
+        );
       throwIfAborted(ctx);
       const t0 = this.now();
       const ex = await this.exchange(ctx, responseMs);

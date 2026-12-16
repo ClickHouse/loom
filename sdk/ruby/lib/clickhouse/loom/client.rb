@@ -489,8 +489,10 @@ module ClickHouse
       def attempt(op, spec, body, headers, policy, state)
         state[:attempt_started] = now
         state[:answering] = false
-        @log.debug("#{op} → POST #{Logging.server_shown(@base_url)}/v1/#{op} attempt #{state[:attempt]} waits " \
-                   "#{(@read_timeout * 1000).round} ms bytes #{body.bytesize} #{Logging.redact_headers(headers)}")
+        if @log.debug?
+          @log.debug("#{op} → POST #{Logging.server_shown(@base_url)}/v1/#{op} attempt #{state[:attempt]} waits " \
+                     "#{(@read_timeout * 1000).round} ms bytes #{body.bytesize} #{Logging.redact_headers(headers)}")
+        end
         post(op, body, headers, state)
       rescue *NETWORK_ERRORS => e
         # An answer whose head arrived and whose body did not cannot be checked.

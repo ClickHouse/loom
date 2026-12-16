@@ -14,12 +14,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import logging
 import platform
 import re
 import sys
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC
 from email.utils import parsedate_to_datetime
@@ -29,7 +30,7 @@ from typing import Any
 import httpx
 
 from loom._address import sendable, server_shown
-from loom._logging import logger, redact_headers, redact_secret
+from loom._logging import is_credential_header, logger, redact_headers, redact_secret
 from loom._not_applied import check_applied
 from loom._protected_stream import protect_event_stream
 from loom._version import __version__
@@ -260,7 +261,7 @@ def _mark_maybe_applied(err: LoomError, *, idempotent: bool) -> None:
 
 
 def unreachable_error(
-    base_url: str, exc: BaseException, *, request_id: str = ""
+    base_url: str, exc: BaseException, *, request_id: str = "", headers: Iterable[object] = ()
 ) -> BackendUnavailable:
     """`BackendUnavailable` for a request that got no complete response:
     `cannot reach <address>: <reason>`, `response from <address> cut off:
@@ -271,7 +272,10 @@ def unreachable_error(
     a request httpx will not build (`httpx.LocalProtocolError`) it is the name alone:
     that text describes the request, headers included, and no part of a request
     belongs in a text that names a server. The httpx exception rides along as
-    `__cause__`."""
+    `__cause__`, but for a request httpx will not build when one of `headers`, the
+    names of the request's headers beyond the transport's own, is a credential header
+    (`is_credential_header`): httpx's text quotes the value it refuses and names no
+    header, so the error then has no cause."""
     shown = server_shown(base_url)
     detail = "" if isinstance(exc, httpx.LocalProtocolError) else str(exc).strip()
     reason = type(exc).__name__ + (f": {detail}" if detail else "")
@@ -285,7 +289,9 @@ def unreachable_error(
     err.code = NETWORK_ERROR_CODE
     err.status = 0
     err.request_id = request_id
-    err.__cause__ = exc
+    refused = isinstance(exc, httpx.LocalProtocolError)
+    if not (refused and any(is_credential_header(name) for name in headers)):
+        err.__cause__ = exc
     if isinstance(exc, _CONNECTION_ERRORS):
         _set_sdk_class(err, "dependency", True)  # the server never saw it
     elif isinstance(exc, httpx.LocalProtocolError):
@@ -675,6 +681,7 @@ class Transport:
         if roots:
             sent["Accept-Encoding"] = "identity"
         timeout = httpx.Timeout(self._timeout_s, read=read_timeout_s or self._timeout_s)
+        unreachable: BackendUnavailable | None = None
         try:
             async with contextlib.AsyncExitStack() as stack:
                 with automatic_for(automatic), observation_scope(roots):
@@ -692,7 +699,10 @@ class Transport:
                     protect_event_stream(resp, response_roots(self.session_protection))
                 yield resp
         except httpx.RequestError as e:
-            raise unreachable_error(self.base_url, e, request_id=request_id) from e
+            # Raised after this clause, so an error that has no cause has no context either.
+            unreachable = unreachable_error(self.base_url, e, request_id=request_id, headers=sent)
+        if unreachable is not None:
+            raise unreachable
 
     async def post_with_meta(
         self,
@@ -841,14 +851,17 @@ class Transport:
             attempt += 1
             call.sent += 1
             sent = {**self._ident_headers, **headers, "X-Loom-Retry-Count": str(call.sent - 1)}
-            logger.debug(
-                "%s attempt %d/%d timeout %s headers %s",
-                op_path,
-                attempt,
-                policy.max_attempts,
-                request_kwargs["timeout"].read if request_kwargs else self._timeout_s,
-                redact_headers({**dict(self._client.headers), **sent}),
-            )
+            # The copy of the headers is built only for a line that is written.
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug(
+                    "%s attempt %d/%d timeout %s headers %s",
+                    op_path,
+                    attempt,
+                    policy.max_attempts,
+                    request_kwargs["timeout"].read if request_kwargs else self._timeout_s,
+                    redact_headers({**dict(self._client.headers), **sent}),
+                )
+            unreachable: BackendUnavailable | None = None
             t0 = time.monotonic()
             try:
                 resp = await self._client.post(
@@ -897,7 +910,12 @@ class Transport:
                 )
                 continue
             except httpx.RequestError as e:
-                raise unreachable_error(self.base_url, e, request_id=request_id) from e
+                # Raised after this clause, so an error that has no cause has no context either.
+                unreachable = unreachable_error(
+                    self.base_url, e, request_id=request_id, headers=sent
+                )
+            if unreachable is not None:
+                raise unreachable
             elapsed_ms = (time.monotonic() - t0) * 1000
             self._record_rate_state(op_path, resp)
             echoed = resp.headers.get("X-Request-Id") or request_id

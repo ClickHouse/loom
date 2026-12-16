@@ -203,12 +203,85 @@ class LoggingTest < LoomTest
     ["Set-Cookie", "sid=made-up-1; Path=/; HttpOnly", "…"],
     ["X-Loom-On-Behalf-Of", "made-up-subject", "made-up-subject"],
     ["Idempotency-Key", "made-up-idem-0001", "made-up-idem-0001"],
+    ["X-Auth-Token", "made-up-token-0001", "…0001"],
+    ["X-Session-Token", "made-up-first made-up-second", "…cond"],
+    ["ACCESS-TOKEN", "short", "…"],
+    ["X-AccessToken", "made-up-token-0001", "…0001"],
+    ["X-Gateway-Secret", "made-up-secret-0001", "…0001"],
+    ["X-Subscription-Key", "made-up-key-0001", "…0001"],
+    ["apikey", "made-up-key-0001", "…0001"],
+    ["X-Auth-Token ", "made-up-token-0001", "…0001"],
+    ["X-Forwarded-Authorization", "Bearer made-up-token-0001", "Bearer …0001"],
+    ["X-Forwarded-Authorization", "Basic bWFkZTp1cC1wYXNzd29yZA==", "Basic …"],
+    ["X-Upstream-Cookie", "sid=made-up-1; t=made-up-2", "…up-2"],
+    ["X-Idempotency-Key", "made-up-idem-0001", "…0001"],
+    ["IDEMPOTENCY-KEY", "made-up-idem-0001", "made-up-idem-0001"],
+    ["X-Token-Count", "made-up-count", "made-up-count"],
+    ["Keep-Alive", "timeout=5", "timeout=5"],
+    ["X-Team", "made-up-team", "made-up-team"],
   ].freeze
 
   HEADER_ROWS.each_with_index do |(name, value, shown), row|
     define_method(format("test_a_log_line_shows_the_header_of_row_%02d_as_the_row_says", row + 1)) do
       assert_equal shown, Loom::Logging.redact_header_value(name, value), "#{name}: #{value.inspect}"
     end
+  end
+
+  # A binary string joins the line's text only where it is ASCII.
+  def test_a_credential_whose_last_characters_are_not_ascii_text_shows_no_character
+    key = "made-up-key-\xC3\xA9\xC3\xA9".b
+
+    assert_equal "Bearer …", Loom::Logging.redact_header_value("Authorization", "Bearer #{key}".b)
+    assert_equal "…", Loom::Logging.redact_header_value("X-Api-Key", key)
+    assert_equal "…0001", Loom::Logging.redact_header_value("X-Api-Key", "made-up-key-0001".b)
+  end
+
+  def test_a_header_name_or_value_that_is_no_string_is_read_as_its_text
+    assert_equal "Bearer …0001", Loom::Logging.redact_header_value(:authorization, "Bearer made-up-token-0001")
+    assert_equal "…", Loom::Logging.redact_header_value("X-Api-Key", nil)
+  end
+
+  # Loom::Logging.redact_headers answered by +double+ while the block runs, and by the
+  # module after it.
+  def with_redact_headers(double)
+    logging = Loom::Logging.singleton_class
+    logging.send(:alias_method, :redact_headers_of_the_module, :redact_headers)
+    logging.send(:define_method, :redact_headers, &double)
+    yield
+  ensure
+    logging.send(:remove_method, :redact_headers)
+    logging.send(:alias_method, :redact_headers, :redact_headers_of_the_module)
+    logging.send(:remove_method, :redact_headers_of_the_module)
+  end
+
+  def test_the_header_copy_of_the_debug_line_is_not_built_without_a_logger_or_above_debug
+    with_redact_headers(->(_headers) { raise "no debug line is written" }) do
+      respond_json(200, { found: false })
+      assert_equal false, client.memory.get(memory_key: "k")["found"]
+      respond_json(200, { found: false })
+      assert_equal false, client(logger: @log, log_level: :warn).memory.get(memory_key: "k")["found"]
+      respond_json(200, { found: false })
+      assert_equal false, client(logger: @log, log_level: :off).memory.get(memory_key: "k")["found"]
+    end
+    assert_empty @log.lines
+  end
+
+  def test_the_header_copy_of_the_debug_line_is_built_once_per_attempt_at_debug
+    copies = []
+    counts = lambda do |headers|
+      copies << Loom::Logging.redact_headers_of_the_module(headers)
+      copies.last
+    end
+    with_redact_headers(counts) do
+      respond_json(503, { detail: { code: "OVERLOADED", message: "busy", category: "capacity", retryable: true } })
+      respond_json(200, { found: false })
+      client(api_key: KEY, logger: @log, log_level: :debug, retry_policy: { max_attempts: 3, backoff_jitter: 0 },
+             sleeper: ->(_) {}).memory.get(memory_key: "k")
+    end
+
+    assert_equal 2, copies.size
+    assert_equal 2, @log.at(:debug).size
+    copies.each { |copy| assert_equal "Bearer …1234", copy["Authorization"] }
   end
 
   # Neither a token nor a letters-only secret is repeated, from either source.

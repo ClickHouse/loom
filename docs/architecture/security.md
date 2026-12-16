@@ -2688,7 +2688,9 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   (`sdk/typescript/src/logging.ts`) prepares every logged header value. `toJSON` shows the
   credential only as `apiKeyHint`, and the key lives in a private field that `inspect` does
   not show. These hold for `post` in the
-  [transport property tests](../development/testing.md#sdk-transport-properties).
+  [transport property tests](../development/testing.md#sdk-transport-properties). The headers
+  of `TransportOptions.headers` live in a private field beside the key, and `redactHeaders`
+  is called only for a line that is written.
 
 ## Invariants
 

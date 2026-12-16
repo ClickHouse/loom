@@ -42,13 +42,16 @@ Routes outside the operation registry are on `agent.account` (service
 accounts, MCP client setup, the default namespace, the sharing summary) and
 `agent.deployment` (health, workers, model settings, claim release); see
 [use Loom without the dashboard](../guides/without-the-dashboard.md). An `api_key` or a `LOOM_API_KEY` that is empty or only whitespace counts as not given, and the next source is read. The key never appears in a
-`repr` or a log line: a credential header (`Authorization`,
-`Proxy-Authorization`, `X-Api-Key`, `Cookie`, `Set-Cookie`) is logged as `…`
-followed by the last four characters of the last word of its value, and by none
-when that word is eight characters or fewer; `Authorization` and
-`Proxy-Authorization` keep their scheme word when it is `Bearer`, `Basic` or
-`Token` in any letter case (`Bearer …1234`), a `Basic` credential shows no
-character, and a value of one word is all secret. A server address in the
+`repr` or a log line: a credential header is one whose name ends in
+`Authorization`, `Cookie`, `Key`, `Secret` or `Token` in any letter case
+(`X-Api-Key`, `Proxy-Authorization`, `X-Auth-Token`), `Idempotency-Key`
+excepted; it is logged as `…` followed by the last four characters of the last
+word of its value, and by none when that word is eight characters or fewer; a
+name that ends in `Authorization` keeps its scheme word when it is `Bearer`,
+`Basic` or `Token` (`Bearer …1234`), and a `Basic` credential shows no
+character; a value that is not text is logged as `…`; any other header is
+logged as given, so a credential under another name belongs at a level above
+debug. A server address in the
 `repr` of a client or of its transport,
 an error message, the lines `loom.login()` prints and the `server` of
 `loom.whoami()` is written without any `user:password@`, query or fragment.
@@ -577,7 +580,9 @@ whose body has neither, or one the SDK raised itself:
 - a call that may have run (a response that was cut off, a write that broke off, or one
   that did not arrive in time) is `dependency` and retryable only on an idempotent op;
 - a request that could not be sent (code `NETWORK`) is not retryable on any op: `input`
-  for one httpx will not send (an invalid header), `dependency` for a proxy refusal;
+  for one httpx will not send (an invalid header), `dependency` for a proxy refusal. The
+  error for one httpx will not send names httpx's error by its type alone, and has no
+  cause when the call or the stream gave a credential header;
 - a 2xx whose body is not a JSON object (`INVALID_RESPONSE`) is `internal`;
 - a 2xx answer that did not apply a field the call sent (`NotAppliedError`) is
   `dependency`, retryable only when the call stored nothing: another replica may know the
