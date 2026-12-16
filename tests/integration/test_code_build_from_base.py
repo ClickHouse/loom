@@ -318,7 +318,7 @@ async def test_a_branch_built_from_its_base_answers_as_the_same_head_built_in_fu
 
 
 async def test_a_base_written_to_during_the_copy_is_copied_again(env, monkeypatch) -> None:
-    from server.code.app.index import gitrepo, seed
+    from server.code.app.index import gitrepo, seed, seed_state
     from server.code.app.index.ingest import ingest_file
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
@@ -351,6 +351,14 @@ async def test_a_base_written_to_during_the_copy_is_copied_again(env, monkeypatc
 
     monkeypatch.setattr(CodeRepo, "seed_copy_table", copy_and_write)
     await seed.offer(seeded.org, seeded.namespace, [base.namespace])
+    await seed_state.advance(
+        seeded.org,
+        seeded.namespace,
+        seed.COPY,
+        expect=(seed.CHOOSE,),
+        base=base.namespace,
+        chunk_id_seed=base.namespace,
+    )
     assert await seed.copy(repo, seeded, base) == ""
 
     assert copies.count("loom.code_files") == 2
@@ -834,7 +842,7 @@ async def test_a_branch_that_takes_the_full_build_after_the_copy_keeps_none_of_t
 ) -> None:
     import json
 
-    from server.code.app.index import dependents, seed
+    from server.code.app.index import dependents, seed, seed_state
 
     repo, entries, work = env
     base, seeded = entries["base"], entries["seeded"]
@@ -844,6 +852,14 @@ async def test_a_branch_that_takes_the_full_build_after_the_copy_keeps_none_of_t
     await dependents.owe(repo, base.org, base.namespace, {"src/a.py": []})
     await repo.set_state(base.org, base.namespace, seed._EDGES_OWED_KEY, "workers")
     await seed.offer(seeded.org, seeded.namespace, [base.namespace])
+    await seed_state.advance(
+        seeded.org,
+        seeded.namespace,
+        seed.COPY,
+        expect=(seed.CHOOSE,),
+        base=base.namespace,
+        chunk_id_seed=base.namespace,
+    )
     assert await seed.copy(repo, seeded, base) == ""
     state = await repo.all_state(seeded.org, seeded.namespace)
     assert state["dependents_pending"]["value"] == "1" and "extractor_stamp" in state
