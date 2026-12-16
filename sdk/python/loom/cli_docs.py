@@ -59,8 +59,8 @@ if TYPE_CHECKING:
 
 EXIT_OK, EXIT_NEGATIVE, EXIT_FAILED = 0, 1, 2
 # Every string a `loom docs` command prints of its own, by key; `loom call` prints
-# `cli.no_terminal` and `cli.declined` too, and every command that prints a refusal of
-# the server prints `cli.refused_field` and `cli.refused_more` under it (`refused_lines`).
+# `cli.no_terminal` and `cli.declined` too, and a command that prints a refusal through
+# `refused_lines` prints `cli.refused_field` and `cli.refused_more` under it.
 CLI_TEXT: Mapping[str, str] = {
     "cli.refused": "loom docs {cmd}: {message} ({reason})",
     # One line a field of a refused request, under the refusal.
