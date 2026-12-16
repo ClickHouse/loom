@@ -999,14 +999,14 @@ $ loom review list --namespace eng --marked-wrong
 ## Check a decision's confirmation
 
 `loom review show` prints a decision mined from a meeting, a chat or a document with the
-quote it was mined from, the words to check against the recording, who confirmed it and
-its full `content_sha256`, from `memory.get_by_id`. `--save FILE` writes the decision's
+quote it was mined from, who confirmed it, one `Check …` line for each word no person
+checked against the recording yet, and its full `content_sha256`, from `memory.get_by_id`. `--save FILE` writes the decision's
 `memory_id`, `namespace` and `content_sha256`, the hash a later review names.
 
 ```console
 $ loom review show 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --save d.json
 Decided Drop the Redis session cache.
-From a meeting transcript · confirmed by ana@acme.com (participant)
+From a meeting transcript · unconfirmed
 Quote, Ben · 12:34 into the recording · 2026-11-03 14:12 UTC:
   so let's drop the Redis session cache and keep the in-process one at 18 MB
 Check the number 18 at 12:34 into the recording

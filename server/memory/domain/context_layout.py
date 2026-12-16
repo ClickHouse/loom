@@ -260,11 +260,46 @@ def _procedure_line(m: Any, label: str, steps: str, avoid: str) -> str:
 
 
 def _trim(text: str, char_budget: int) -> tuple[str, bool]:
+    """`text` cut to `char_budget` with a truncation mark; never between a decision's line
+    and its check lines (`item_safe_cut`)."""
     if len(text) <= char_budget:
         return text, False
     if char_budget <= 20:
-        return text[:char_budget], True
-    return text[: char_budget - 16].rstrip() + "\n...[truncated]", True
+        return text[: item_safe_cut(text, char_budget)], True
+    return text[: item_safe_cut(text, char_budget - 16)].rstrip() + "\n...[truncated]", True
+
+
+# A check line a decision's line is followed by (`check_flags.check_lines`), as the decisions
+# section prints it or, indented under its item, an evidence list.
+_CHECK_LINE = re.compile(r"(?:  )?Check the (?:number|name|term) ")
+
+
+def item_safe_cut(text: str, cut: int) -> int:
+    """Where to cut `text` so that no decision is left without its check lines: a cut
+    after the start of an item's `- [` line that has check lines among the lines under it
+    and before the end of the last of them moves back to the start of that `- [` line, so
+    the decision drops with them; any other cut stays where it is. An item's lines are its
+    `- [` line, then each line indented under it (`one_item`) or a check line."""
+    # The `- [` line of the item the cut falls in, up from the line holding the cut.
+    start = text.rfind("\n", 0, cut) + 1
+    while not text.startswith("- [", start):
+        if start == 0 or not _under_item(text, start):
+            return cut
+        start = text.rfind("\n", 0, start - 1) + 1
+    # The end of the item's last check line.
+    last_check = -1
+    newline = text.find("\n", start)
+    while newline != -1 and _under_item(text, newline + 1):
+        following = text.find("\n", newline + 1)
+        if _CHECK_LINE.match(text, newline + 1):
+            last_check = len(text) if following == -1 else following
+        newline = following
+    return start if start < cut < last_check else cut
+
+
+def _under_item(text: str, at: int) -> bool:
+    """Whether the line starting at `at` belongs to the item above it."""
+    return text.startswith("  ", at) or bool(_CHECK_LINE.match(text, at))
 
 
 def _section_budget(input: Any, name: str, fallback_tokens: int) -> int:

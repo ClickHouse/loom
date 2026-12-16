@@ -481,7 +481,7 @@ async def _served(
         e = r.edge
         if e is not None and e.quotes and not r.high and e.doc_namespace in docs.readable:
             wanted.setdefault(e.doc_namespace, set()).add((e.source_uri, e.doc_revision))
-    trusted = {str(r.head.memory_id): _trust(r) for r in kept}
+    trusted = {str(r.head.memory_id): _trust(r, docs) for r in kept}
     left = min(GUIDANCE_TIMEOUT_S, request_time_left_s(_OP))
     (maps, texts), guidance = await asyncio.gather(
         _turn_context(input.org, wanted) if wanted else skipped(({}, {})),
@@ -493,13 +493,22 @@ async def _served(
     return [_queue_row(r, ctx, include_quotes=input.include_quotes) for r in kept]
 
 
-def _trust(r: _Kept) -> TrustFields:
+def _trust(r: _Kept, docs: CitedDocs) -> TrustFields:
     """The trust fields a row serves and its guidance is decided with: a high decision
-    serves no check flags."""
+    serves no check flags. A flag's offset names its recording file against the item's
+    file count, which a document the caller may not read leaves unknown."""
     edge = r.edge
+    if edge is None or r.high:
+        flags = []
+    else:
+        facts = (
+            cited_facts(edge, r.cite, docs.facts) if edge.doc_namespace in docs.readable else None
+        )
+        files = facts.recording_files if facts is not None else 0
+        flags = check_flags_out(edge, r.confirmation, files=files)
     return TrustFields(
         origin=r.origin,
-        check_flags=[] if edge is None or r.high else check_flags_out(edge, r.confirmation),
+        check_flags=flags,
         source_gone=source_gone_of(edge),
         confirmation=r.confirmation,
     )

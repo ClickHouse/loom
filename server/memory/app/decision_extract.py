@@ -88,7 +88,7 @@ import functools
 import logging
 import secrets
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, Literal
@@ -111,7 +111,9 @@ from server.llm import customer
 from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.app import decision_lineage
 from server.memory.app import decisions as svc
+from server.memory.app.check_flag_inputs import entity_names, glossary_terms
 from server.memory.domain import decision_extract as dx
+from server.memory.domain.check_flags import check_flags, entity_candidates
 from server.memory.domain.corpus_synthesis import CorpusChunk, Window, windows
 from server.memory.domain.decision_provenance import DecisionProvenance
 from server.memory.domain.decision_schema import CONSTRAINT_TAG, PROPOSED_TAG, SOURCE_CHANGED_TAG
@@ -120,6 +122,7 @@ from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
 from server.memory.domain.files import detect_value_files, normalize_files
 from server.memory.domain.lineage import (
     EXTRACTOR_AGENT,
+    CheckFlag,
     LineageEdge,
     Quote,
     citation_prefix,
@@ -742,15 +745,15 @@ async def _record_edges(
     batch landed: the rows stand, and a later run (or, for a document, the lineage
     worker) writes a missing edge."""
     cands = {svc.decision_key(c.category, c.scenario): c for c, _section, _texts in state.kept}
-    keys = [
-        r.memory_key
+    bodies = {
+        r.memory_key: r.body
         for r in report.records
         if r.action in ("written", "revised", "unchanged") and r.memory_key in cands
-    ]
-    if not keys:
+    }
+    if not bodies:
         return
     try:
-        mined = await _wanted_edges(org, t, source, state, cands, keys)
+        mined = await _wanted_edges(org, t, source, state, cands, bodies)
         if mined and _may_go_on(report, may_write):
             missed = await decision_lineage.record_mined(
                 org, [(row, replace(fresh, doc_user_id=source.owner)) for row, fresh in mined]
@@ -758,7 +761,7 @@ async def _record_edges(
             report.edges_moved += [e.key[4] for e in missed]
     except Exception as e:  # noqa: BLE001 — the decisions are written; a later run adds their edges
         log.warning("decisions extract: edges of %s not written: %s", source.source_uri, e)
-        report.edges_unwritten += [f"{key}: {_refusal(e)}" for key in keys]
+        report.edges_unwritten += [f"{key}: {_refusal(e)}" for key in bodies]
 
 
 async def _wanted_edges(
@@ -767,13 +770,15 @@ async def _wanted_edges(
     source: ExtractSource,
     state: _Kept,
     cands: dict[str, dx.Candidate],
-    keys: list[str],
+    bodies: Mapping[str, Mapping[str, Any]],
 ) -> list[tuple[MemoryRow, LineageEdge]]:
-    """Each of `keys`' rows citing this source, paired with the edge just mined for it,
-    where `edge_wanted` says the edge read before the writes is to be written."""
-    idents = [(org, t.rows_namespace, EXTRACTOR_AGENT, "-", "-", k) for k in keys]
+    """Each row of `bodies` (key -> the decision.record body it was reconciled with) citing
+    this source, paired with the edge just mined for it, a meeting decision's with its
+    check flags, where `edge_wanted` says the edge read before the writes is to be
+    written."""
+    idents = [(org, t.rows_namespace, EXTRACTOR_AGENT, "-", "-", k) for k in bodies]
     rows = await memory_rows_by_identity_keys(idents, sequential=True)
-    mined: list[tuple[MemoryRow, LineageEdge]] = []
+    cited: list[tuple[MemoryRow, str, tuple[Quote, ...]]] = []
     for ident in idents:
         row = rows.get(ident)
         section = (
@@ -782,6 +787,12 @@ async def _wanted_edges(
         if row is None or section is None:
             continue
         quotes = state.quotes.get(row.memory_key) or _quotes(cands[row.memory_key], state.located)
+        cited.append((row, section, quotes))
+    flags = await _meeting_flags(
+        org, t, state.located, {row.memory_key: (bodies[row.memory_key], q) for row, _s, q in cited}
+    )
+    mined: list[tuple[MemoryRow, LineageEdge]] = []
+    for row, section, quotes in cited:
         fresh = decision_lineage.fresh_edge(
             org,
             row,
@@ -791,11 +802,65 @@ async def _wanted_edges(
             doc_revision=source.revision,
             doc_metadata=source.metadata,
             quotes=quotes,
-            check_flags=(),
+            check_flags=flags.get(row.memory_key, ()),
         )
         if decision_lineage.edge_wanted(state.edges.get(row.memory_key), row, fresh):
             mined.append((row, fresh))
     return mined
+
+
+async def _meeting_flags(
+    org: str,
+    t: Target,
+    loc: Located | None,
+    said: Mapping[str, tuple[Mapping[str, Any], tuple[Quote, ...]]],
+) -> dict[str, tuple[CheckFlag, ...]]:
+    """key -> the check flags of each decision of a meeting transcript (`said`: key -> its
+    decision.record body and located quotes), matched against the speakers and
+    participants of the turn map, the target namespace's glossary and the names its
+    entity graph types: one glossary read and one entity read for the run. A read that
+    fails flags without its words and is named in `degraded`; another origin carries no
+    flags (chat is typed, a document was not heard)."""
+    if loc is None or loc.origin != "meeting" or not said:
+        return {}
+    texts = {key: _flag_fields(body) for key, (body, _q) in said.items()}
+    candidates = sorted(
+        {c for key, (_b, quotes) in said.items() for c in entity_candidates(texts[key], quotes)}
+    )
+    (terms, entities) = await asyncio.gather(
+        _flag_words(glossary_terms(org, t.rows_namespace), "glossary_unread"),
+        _flag_words(entity_names(org, t.rows_namespace, candidates), "entity_names_unread"),
+    )
+    tmap = loc.turn_map
+    speakers = (
+        [turn.speaker for turn in tmap.turns] + [p.name for p in tmap.participants] if tmap else []
+    )
+    return {
+        key: tuple(
+            check_flags(texts[key], quotes, speakers=speakers, entities=entities, terms=terms)
+        )
+        for key, (_body, quotes) in said.items()
+    }
+
+
+def _flag_fields(body: Mapping[str, Any]) -> dict[str, str]:
+    """The decision fields a check flag is found in, as the record body holds them."""
+    alts = body.get("alternatives") or []
+    return {
+        "outcome": str(body.get("outcome") or ""),
+        "reasoning": str(body.get("reasoning") or ""),
+        "scenario": str(body.get("scenario") or ""),
+        "alternatives": "\n".join(str(a) for a in alts) if isinstance(alts, list) else "",
+    }
+
+
+async def _flag_words(read: Coroutine[Any, Any, tuple[str, ...]], note: str) -> tuple[str, ...]:
+    """The words one read gives check flags; none, named in `degraded`, when it fails."""
+    try:
+        return await read
+    except Exception as e:  # noqa: BLE001 — a flag input degrades flags, never mining
+        degradations.partial("decisions.extract", note, e)
+        return ()
 
 
 async def _document_owner(org: str, namespace: str, source_uri: str) -> str:

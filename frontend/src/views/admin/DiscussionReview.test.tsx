@@ -5,6 +5,7 @@ import type { DecisionCheckFlag } from "../../api";
 import { reviewDecision, type ReviewResult } from "../../api/decisionReview";
 import { listReviewQueue, type ReviewQueuePage } from "../../api/reviewQueue";
 import { ApiError } from "../../lib/errors";
+import { axeViolations } from "../../test/axe";
 import { SENSITIVE_LABEL } from "../../lib/format";
 import { urlParam, useStore } from "../../lib/state";
 import { queueRow } from "../../test/reviewQueue";
@@ -158,9 +159,17 @@ describe("DiscussionReviewPanel", () => {
       rows: [
         row({
           check_flags: [
-            flag(),
-            flag({ category: "name", text: "Russia", char_start: 20, char_end: 26, suggestion: "Rusk" }),
-            flag({ field: "outcome", char_start: 0, char_end: 4 }),
+            flag({ offset_text: "0:05 into recording 2 of 2", recording_file: 2 }),
+            flag({ category: "name", text: "Russia", char_start: 20, char_end: 26 }),
+            flag({ category: "term_near", text: "Russia", char_start: 20, char_end: 26, suggestion: "Rusk" }),
+            flag({
+              category: "term",
+              text: "Rollout",
+              field: "outcome",
+              quote_index: null,
+              char_start: 0,
+              char_end: 4,
+            }),
           ],
         }),
       ],
@@ -172,10 +181,19 @@ describe("DiscussionReviewPanel", () => {
     expect(item.querySelector("#flag-m-1-0")?.textContent).toBe("Russia (check flag: name, may be Rusk)");
     expect(item.querySelector("#flag-m-1-1")?.textContent).toBe("18 (check flag: number)");
     expect(item.querySelector("#flag-m-1-2")).toBeNull();
+    // Each chip names its span's mark; the outcome's term has no span on screen and names none.
+    const number = within(item).getByRole("button", { name: "18 · number · 0:05 into recording 2 of 2" });
+    expect(number).toHaveAttribute("aria-describedby", "flag-m-1-1");
+    expect(number).toHaveAccessibleDescription(/check flag: number/);
+    const name = within(item).getByRole("button", { name: "Russia · name · may be 'Rusk'" });
+    expect(name).toHaveAttribute("aria-describedby", "flag-m-1-0");
+    expect(within(item).getByRole("button", { name: "Rollout · term" })).not.toHaveAttribute("aria-describedby");
+    expect(await axeViolations(item)).toEqual([]);
     const before = within(item).getByText("Ana Ruiz: Where do we start?");
     expect(before.className).toContain("text-text-muted");
     expect(before.className).not.toContain("opacity");
-    expect(within(item).getByText(/0:05 into recording 2 of 2/)).toBeInTheDocument();
+    // The quote's line and the number chip both say where to listen.
+    expect(within(item).getAllByText(/0:05 into recording 2 of 2/)).toHaveLength(2);
     expect(within(item).getByRole("button", { name: "Open recording" })).toBeInTheDocument();
     expect(within(item).getByText("(Nov 3, 2026, 14:00 UTC)", { exact: false })).toHaveClass("sr-only");
   });

@@ -7167,6 +7167,18 @@ full stop covers it.
      `tests/integration/test_learnings_boot.py` checks it on a live ClickHouse and
      Postgres; the mixed-version gate does not check this rule.
 
+371. **Check flags on meeting decisions** (no migration): only N's extractor writes check
+     flags, into the `check_flags` column the lineage edge already has; an edge an older
+     build wrote reads `[]` until its transcript is mined again, and N-1 writes `[]` when it
+     mines. N serves the flags with `recording_file` and `offset_text`, additive fields,
+     prints a `Check …` line under the decision in agent text, and cuts a section never
+     between a decision and its check lines; N-1 serves `check_flags: []` and prints no
+     check line, so the same decision reads with or without its flags by replica. A
+     flag's `reviewed` is read from the review records both builds write, and a confirm on
+     either build reviews every flag. A rollback leaves the flags on the edges, which N-1
+     reads and does not serve; erasure empties them with the edge's quotes on both builds.
+     The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
