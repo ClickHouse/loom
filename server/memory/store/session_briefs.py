@@ -16,7 +16,8 @@ version of a brief, never an older one that still matches.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from datetime import datetime
 from hashlib import sha256
 from typing import Any
 
@@ -241,24 +242,29 @@ async def revision_count(ch: Any, org: str, namespace: str, brief_key: str) -> i
 
 
 async def branch_rows(
-    ch: Any, org: str, namespace: str, brief_keys: Sequence[str]
+    ch: Any, org: str, namespace: str, since: Mapping[str, datetime]
 ) -> list[dict[str, Any]]:
-    """(brief_key, repo, branch, first_at, last_at) per branch the keys' revisions name,
-    each key's first reached first. A detached checkout's `HEAD` and a revision saved
-    before the columns existed name none."""
+    """(brief_key, repo, branch, first_at) per branch each key's revisions name since its
+    head's `created_at` (`since`: key to that time), each key's first reached first. A
+    deleted and re-created name starts fresh, and the LIMIT counts only its current life.
+    A detached checkout's `HEAD` and a revision saved before the columns existed name none."""
+    keys = list(since)
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
-        "keys": list(brief_keys),
-        "lim": min(64 * len(brief_keys), 3200),
+        "keys": keys,
+        "since": [since[k] for k in keys],
+        "lim": min(64 * len(keys), 3200),
     }
     with own_write_reads():
         rows = await ch.query_all(
             f"""
-            SELECT brief_key, repo, branch, min(updated_at) AS first_at, max(updated_at) AS last_at
+            SELECT brief_key, repo, branch, min(updated_at) AS first_at
             FROM {REVISIONS}
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND brief_key IN {{keys:Array(String)}}
+              AND updated_at
+                  >= {{since:Array(DateTime64(3))}}[indexOf({{keys:Array(String)}}, brief_key)]
               AND branch NOT IN ('', 'HEAD')
             GROUP BY brief_key, repo, branch
             ORDER BY brief_key, first_at
@@ -270,8 +276,8 @@ async def branch_rows(
 
 
 async def insert_mark(ch: Any, row: dict[str, Any]) -> None:
-    """Write a close or reopen whole, above every earlier mark, committed: the next read
-    sees it."""
+    """Write a close or reopen whole, versioned by the writing replica's wall clock
+    (`next_version`), committed: the next read sees it."""
     mark = {**row, "version": next_version()}
     await ch.insert(
         MARKS, [{c: mark[c] for c in MARK_COLUMNS}], settings=committed_insert_settings()

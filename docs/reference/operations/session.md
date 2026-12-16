@@ -23,7 +23,7 @@ Close a workstream brief (`work/<name>`) or reopen it.
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `brief_key` | `str` | required | The workstream brief, as session.brief_list shows it. |
-| `state` | `Literal['closed', 'open']` | required | `closed` takes it off the open list; `open` puts it back. |
+| `state` | `Literal['closed', 'open']` | required | `closed` records a person's close of the workstream; `open` reopens it. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

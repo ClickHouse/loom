@@ -13,6 +13,7 @@ as a mark beside it, which `session.brief_get` reads.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from contextlib import AbstractAsyncContextManager
@@ -682,13 +683,16 @@ async def handle_session_brief_get(inp: SessionBriefGetInput) -> SessionBriefGet
     rendered = str(row.get("rendered") or "")
     if inp.full:
         rendered = sb_render.with_client_summary(rendered, sections)
-    branches, repos = sb.branch_history(
-        await repo.branch_rows(ch, inp.org, inp.namespace, [key]), head
-    )
+    history = repo.branch_rows(ch, inp.org, inp.namespace, {key: head["created_at"]})
     closed_at, closed_by = None, ""
     name = sb.work_name(key)
-    if name is not None:
-        marks = await repo.marks_for(ch, inp.org, inp.namespace, [key])
+    if name is None:
+        branches, repos = sb.branch_history(await history, head)
+    else:
+        rows, marks = await asyncio.gather(
+            history, repo.marks_for(ch, inp.org, inp.namespace, [key])
+        )
+        branches, repos = sb.branch_history(rows, head)
         closed_at, closed_by = sb.closed_mark(marks.get(key), head)
         header = sb_render.workstream_header(name, branches, repos, closed_at is not None)
         rendered = f"{header}\n{rendered}"
@@ -792,7 +796,7 @@ async def handle_session_brief_close(inp: SessionBriefCloseInput) -> SessionBrie
         raise HTTPException(
             status_code=422,
             detail={
-                "code": "not_a_workstream",
+                "code": "NOT_A_WORKSTREAM",
                 "message": "only a workstream brief (work/<name>) can be closed or reopened",
             },
         )

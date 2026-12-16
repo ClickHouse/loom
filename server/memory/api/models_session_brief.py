@@ -253,7 +253,8 @@ class SessionBriefCloseInput(_Identity):
 
     # The workstream brief, as session.brief_list shows it.
     brief_key: str = Field(..., min_length=1, max_length=STORED_KEY_MAX, pattern=STORED_KEY_PATTERN)
-    # `closed` takes it off the open list; `open` puts it back. No brief save changes it.
+    # `closed` records a person's close of the workstream; `open` reopens it. No brief save
+    # changes it.
     state: Literal["closed", "open"]
 
 

@@ -271,7 +271,7 @@ async def test_close_refuses_another_brief_and_a_missing_one(desk: _Desk) -> Non
     await desk.save("auto/app/main", "main", "not a workstream")
     r = await desk.post("session.brief_close", brief_key="auto/app/main", state="closed")
     assert r.status_code == 422, r.text[:400]
-    assert r.json()["detail"]["code"] == "not_a_workstream", r.text[:400]
+    assert r.json()["detail"]["code"] == "NOT_A_WORKSTREAM", r.text[:400]
 
     _, missing = _work("missing")
     r = await desk.post("session.brief_close", brief_key=missing, state="closed")

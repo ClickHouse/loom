@@ -43,10 +43,9 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from operator import itemgetter
 from typing import Any, Final, Literal
 from urllib.parse import quote, unquote
 
@@ -58,9 +57,11 @@ PROMPT_VERSION = "sb-5"
 # a name the user chose. Path-like, no spaces, bounded.
 BRIEF_KEY_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,159}$"
 _BRIEF_KEY_RE = re.compile(BRIEF_KEY_PATTERN)
-# A key as stored: a requested key, optionally behind the owner prefix of
-# `owner_key_prefix`. A namespace-wide token lists and addresses briefs this way.
-STORED_KEY_PATTERN = r"^(~[A-Za-z0-9_.%-]+~([A-Za-z0-9_.%-]+~)?)?" + BRIEF_KEY_PATTERN[1:]
+# The owner prefix `owner_key_prefix` writes: `~<user>~` or `~<user>~<session>~`.
+_OWNER_PREFIX = r"~[A-Za-z0-9_.%-]+~(?:[A-Za-z0-9_.%-]+~)?"
+# A key as stored: a requested key, optionally behind the owner prefix. A
+# namespace-wide token lists and addresses briefs this way.
+STORED_KEY_PATTERN = rf"^(?:{_OWNER_PREFIX})?" + BRIEF_KEY_PATTERN[1:]
 STORED_KEY_MAX = 600
 _STORED_KEY_RE = re.compile(STORED_KEY_PATTERN)
 
@@ -250,9 +251,7 @@ def auto_brief_key(project: str, branch: str) -> str:
 BRIEF_MARKS_MIGRATION: Final = 256  # tests/unit/test_brief_marks_migration_constant.py ties it
 # A workstream name: lower case, starting and ending with a letter or digit.
 WORK_NAME_PATTERN: Final = r"[a-z0-9](?:[a-z0-9._-]{0,58}[a-z0-9])?"
-_WORK_KEY_RE = re.compile(
-    r"(?:~[A-Za-z0-9_.%-]+~(?:[A-Za-z0-9_.%-]+~)?)?work/(" + WORK_NAME_PATTERN + ")"
-)
+_WORK_KEY_RE = re.compile(rf"(?:{_OWNER_PREFIX})?work/({WORK_NAME_PATTERN})")
 # What a detached checkout or a save without a branch stores.
 _NO_BRANCH = frozenset({"", "HEAD"})
 
@@ -275,15 +274,14 @@ def closed_mark(
 
 
 def branch_history(
-    rows: Iterable[Mapping[str, Any]], head: Mapping[str, Any]
+    rows: Sequence[Mapping[str, Any]], head: Mapping[str, Any]
 ) -> tuple[list[str], list[str]]:
-    """The branches and repositories one brief's revisions were saved from since the head's
-    `created_at` (a re-created name starts fresh), first reached first, from `branch_rows`.
-    The head's own are added: revisions saved before the columns existed name none."""
-    since = head["created_at"]
-    reached = sorted((r for r in rows if r["last_at"] >= since), key=itemgetter("first_at"))
-    branches = dict.fromkeys(r["branch"] for r in reached)
-    repos = dict.fromkeys(r["repo"] for r in reached if r["repo"])
+    """The branches and repositories one brief's revisions were saved from, first reached
+    first, from `branch_rows` (which reads only the revisions since the head's
+    `created_at`, so a re-created name starts fresh) in its order. The head's own are
+    added: revisions saved before the columns existed name none."""
+    branches = dict.fromkeys(r["branch"] for r in rows)
+    repos = dict.fromkeys(r["repo"] for r in rows if r["repo"])
     if head["branch"] not in _NO_BRANCH:
         branches.setdefault(head["branch"])
     if head["repo"]:

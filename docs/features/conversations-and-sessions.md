@@ -479,7 +479,7 @@ several branches revise. A name is 1 to 60 lower-case letters, digits, `.`, `_` 
 starting and ending with a letter or digit. `session.brief_close` with `state: "closed"`
 records that a person closed it, and `state: "open"` reopens it. The state is a mark kept
 beside the brief, so no save reopens a closed workstream. A key that is not a workstream
-answers 422 `not_a_workstream`; a missing or deleted brief, or one outside the caller's
+answers 422 `NOT_A_WORKSTREAM`; a missing or deleted brief, or one outside the caller's
 read scope, answers 404. While a replica still runs a build without workstream marks, the
 op answers 503 `OVERLOADED` with a 30 second retry. Every revision records the repository
 and branch it was saved from: `brief_get` serves `branches` and `repos`, first reached

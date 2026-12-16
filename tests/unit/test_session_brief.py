@@ -479,17 +479,17 @@ class _MemCH:
                     newest[k] = m
             return list(newest.values())
         if "GROUP BY brief_key, repo, branch" in sql:
+            since = dict(zip(p["keys"], p["since"], strict=True))
             groups: dict[tuple[str, str, str], dict[str, Any]] = {}
             for r in self.revisions:
-                if r["brief_key"] not in p["keys"] or r["branch"] in ("", "HEAD"):
+                k, at = r["brief_key"], r["updated_at"]
+                if k not in since or at < since[k] or r["branch"] in ("", "HEAD"):
                     continue
-                at = r["updated_at"]
                 g = groups.setdefault(
-                    (r["brief_key"], r["repo"], r["branch"]),
-                    {"brief_key": r["brief_key"], "repo": r["repo"], "branch": r["branch"]}
-                    | {"first_at": at, "last_at": at},
+                    (k, r["repo"], r["branch"]),
+                    {"brief_key": k, "repo": r["repo"], "branch": r["branch"], "first_at": at},
                 )
-                g["first_at"], g["last_at"] = min(g["first_at"], at), max(g["last_at"], at)
+                g["first_at"] = min(g["first_at"], at)
             return sorted(groups.values(), key=lambda g: (g["brief_key"], g["first_at"]))
         assert "LIMIT 1 BY brief_key" in sql
         rows = [r for r in self._newest().values() if r["tombstoned_at"] is None]
@@ -1093,7 +1093,7 @@ def test_close_refuses_a_key_that_is_not_a_workstream_with_422(mem, fleet) -> No
     _save(brief_key="auto/loom/main", sections={"goal": "g"})
     with pytest.raises(HTTPException) as e:
         _close("auto/loom/main")
-    assert e.value.status_code == 422 and e.value.detail["code"] == "not_a_workstream"
+    assert e.value.status_code == 422 and e.value.detail["code"] == "NOT_A_WORKSTREAM"
     assert mem.marks == [] and fleet == []
 
 
@@ -1205,6 +1205,18 @@ def test_a_deleted_and_recreated_workstream_reads_open_and_starts_fresh(mem, fle
     _save(brief_key="work/x", branch="new", sections={"goal": "second"})
     got = _get("work/x")
     assert (got.closed_at, got.branches) == (None, ["new"])
+
+
+def test_a_recreated_workstream_orders_its_branches_by_its_new_life(mem, monkeypatch) -> None:
+    """A branch reached before the delete and again after it counts from its return."""
+    start = h.naive_utc_now()
+    ticks = (start + timedelta(seconds=n) for n in range(1, 1000))
+    monkeypatch.setattr(h, "naive_utc_now", lambda: next(ticks))
+    _save(brief_key="work/x", branch="a", sections={"goal": "first"})
+    asyncio.run(h.handle_session_brief_delete(SessionBriefDeleteInput(**IDENT, brief_key="work/x")))
+    _save(brief_key="work/x", branch="b", sections={"goal": "second"})
+    _save(brief_key="work/x", branch="a", sections={"status": "back on a"})
+    assert _get("work/x").branches == ["b", "a"]
 
 
 def test_a_revision_cut_off_by_the_output_cap_keeps_its_finished_keys() -> None:

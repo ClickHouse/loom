@@ -369,8 +369,7 @@ _INSTEAD: dict[str, str] = {
     "knowledge.suites.submit_results": "a runner records results; nothing to call",
     "knowledge.suites.dismiss_drafts": "a maintainer dismisses drafts in the dashboard",
     "session.brief_close": (
-        "a person closes a workstream by typing loom: work close and reopens it with "
-        "loom: work <name>; nothing to call"
+        f"{OPERATIONS_BY_NAME['session.brief_close'].refused_instead} Nothing to call."
     ),
     # The dashboard places, as the op's HTTP role refusal names them.
     "entity.decide": (

@@ -165,10 +165,11 @@ async def delete_context_blobs_by_user(
 
 
 # A session brief condenses a session's work — its goal, decisions, errors
-# and file paths — so it is memory content. The current
-# revision (RMT) and the append-only history (MergeTree, filled by a view)
-# both carry the user axis; erasure deletes both outright rather than
-# tombstoning, because the history table has no tombstone to hide behind.
+# and file paths — so it is memory content. The current revision (RMT), the
+# append-only history (MergeTree, filled by a view) and a person's close or
+# reopen marks (RMT) all carry the user axis; erasure deletes them outright
+# rather than tombstoning, because the history table has no tombstone to hide
+# behind.
 _SESSION_BRIEF_TABLES = (
     "loom.session_briefs",
     "loom.session_brief_revisions",
