@@ -470,7 +470,8 @@ REFUSALS: dict[str, str] = {
         "rests_on takes decision:<16 hex>, <namespace>/decision:<16 hex> or "
         "memory:<namespace>/decision:<16 hex>."
     ),
-    # knowledge.list `rests_on` naming a bare key over several namespaces (422).
+    # knowledge.list `rests_on` naming a bare key on a repository's list or over several
+    # namespaces (422).
     "rests_on_needs_namespace": (
         "rests_on: {key} names no namespace, which a list of a repository or of several "
         "namespaces needs; write <namespace>/{key}."

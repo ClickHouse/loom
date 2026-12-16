@@ -465,32 +465,34 @@ async def test_rests_on_refusals(
     assert "list" not in world.asked
 
 
-@pytest.mark.parametrize("holding", [[NS], []])
-async def test_a_repository_list_refuses_a_bare_rests_on_however_many_namespaces_hold_marks(
-    world: World, monkeypatch: pytest.MonkeyPatch, holding: list[str]
-) -> None:
-    """Fails when a bare key resolves in the one namespace that holds a repository's marks
-    now: the filter would then name another decision as marks come and go."""
-    monkeypatch.setattr(document_reads, "readable_repo", AsyncMock(return_value=WIDGETS))
-    monkeypatch.setattr(marks_read, "repo_namespaces", AsyncMock(return_value=holding))
-    with pytest.raises(ValidationError) as refused:
-        await document_reads.handle_knowledge_list(_input(stale=True, repo="r1", rests_on=DECISION))
-    assert refused.value.extra == {"reason": "rests_on_needs_namespace"}
-    assert "list" not in world.asked and "stale_page" not in world.asked
+UNKNOWN_REPO = {"stale": True, "repo": "acme/nothing"}
 
 
-async def test_a_malformed_rests_on_is_refused_before_any_read(
-    world: World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("rests_on", "scope", "reason"),
+    [
+        ("decision:ABC", UNKNOWN_REPO, "rests_on_invalid"),
+        ("decision:ABC", {}, "rests_on_invalid"),
+        (DECISION, UNKNOWN_REPO, "rests_on_needs_namespace"),
+    ],
+)
+async def test_a_rests_on_the_request_refuses_is_refused_before_any_read(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    rests_on: str,
+    scope: dict[str, Any],
+    reason: str,
 ) -> None:
-    """Fails when a malformed `rests_on` reads the repository or the namespaces first, so
-    beside an unknown `repo` it answers an empty list in place of 422."""
+    """Fails when a malformed `rests_on`, or a bare key on a repository's list, reads the
+    repository or the namespaces first: beside an unknown `repo` it then answers an empty
+    list in place of 422, and a bare key resolves in the one namespace holding the
+    repository's marks now, naming another decision as marks come and go."""
     resolve = AsyncMock(side_effect=AssertionError("read before the request was refused"))
     monkeypatch.setattr(document_reads, "readable_repo", resolve)
     monkeypatch.setattr(document_reads, "readable_namespaces", resolve)
-    for scope in ({"stale": True, "repo": "acme/nothing"}, {}):
-        with pytest.raises(ValidationError) as refused:
-            await document_reads.handle_knowledge_list(_input(rests_on="decision:ABC", **scope))
-        assert refused.value.extra == {"reason": "rests_on_invalid"}
+    with pytest.raises(ValidationError) as refused:
+        await document_reads.handle_knowledge_list(_input(rests_on=rests_on, **scope))
+    assert refused.value.extra == {"reason": reason}
     resolve.assert_not_awaited()
 
 

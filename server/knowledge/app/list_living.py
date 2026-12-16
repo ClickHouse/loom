@@ -74,10 +74,18 @@ def refuse_unpaired(input: KnowledgeListInput) -> None:
 
 
 def refuse_bad_rests_on(input: KnowledgeListInput) -> None:
-    """422 `rests_on_invalid`, before any read, for a `rests_on` in no decision form."""
-    if input.rests_on and decision_links.parse_ref(input.rests_on, "") is None:
+    """422, before any read, for a `rests_on` in no decision form, and for a bare key on a
+    repository's list: its namespaces are those holding its marks now, so a bare key would
+    name another decision as marks come and go."""
+    if not input.rests_on:
+        return
+    ref = decision_links.parse_ref(input.rests_on, "")
+    if ref is None:
         reason = "rests_on_invalid"
         raise ValidationError(mark_notes.REFUSALS[reason], reason=reason)
+    if input.repo and not ref.namespace:
+        reason = "rests_on_needs_namespace"
+        raise ValidationError(mark_notes.REFUSALS[reason].format(key=ref.key), reason=reason)
 
 
 def both(*terms: Term | None) -> Term:
@@ -220,9 +228,8 @@ async def select(
 def rests_on_ref(input: KnowledgeListInput, namespaces: Sequence[str]) -> DecisionRef:
     """The `rests_on` filter's decision, whose form `refuse_bad_rests_on` checked: a bare
     key in the list's one namespace; 422 `rests_on_needs_namespace` for a bare key in a
-    list over several namespaces or a repository's, whose namespaces are those holding its
-    marks now: there a bare key would name another decision as marks come and go."""
-    home = namespaces[0] if not input.repo and len(namespaces) == 1 else ""
+    list over several namespaces (`refuse_bad_rests_on` refuses one on a repository's)."""
+    home = namespaces[0] if len(namespaces) == 1 else ""
     ref = decision_links.parse_ref(input.rests_on, home)
     assert ref is not None  # refuse_bad_rests_on refused every other form
     if not ref.namespace:
