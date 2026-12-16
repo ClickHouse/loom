@@ -434,11 +434,12 @@ _REFUSED = [
             "org": "o",
             "namespace": "n",
             "name": "s",
-            "add": [{"kind": "thread", "value": _keyed(3)}],
+            "add": [{"kind": "thread", "value": _keyed(_MANY)}],
         },
         collection="value",
         items={"k0"},
         built=1,
+        listed=({**_WRONG_TEXT, "loc": ["add", 0, "value", "k0"]},),
     ),
 ]
 
