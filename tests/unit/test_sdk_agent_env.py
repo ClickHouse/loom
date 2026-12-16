@@ -1,7 +1,8 @@
 """Unit coverage for SDK credential resolution from the environment.
 
-Server-free: only inspects the Authorization header the Transport derives
-at construction time. `LOOM_API_KEY` is the one credential variable.
+Server-free: reads only what the Transport derives when it is built, its
+Authorization header or the sign-in its repr names. `LOOM_API_KEY` is the one
+variable a key is read from.
 """
 
 from __future__ import annotations
