@@ -602,9 +602,10 @@ texts sent alone go unanswered in a row with no answer between, the org's calls 
 unanswered: the pass records a failed leg, sends none of its other calls, and leaves it out
 of the next pass's scans, so its stubs cannot hold back the other orgs'. A second org's call
 unanswered after that means the provider is down, and the pass sends no other call. When
-nothing answered after the last such org, the table's watermark goes back to the floor of
-the scan that read the page, so a later pass reads those stubs again without waiting for a
-scan from version 0. `loom code backfill --phase embed` stops and exits 1 once its org's
+the provider answered nothing after the last text it left, the table's watermark goes back
+to the floor of the scan that read the page, so a later pass reads those stubs again
+without waiting for a scan from version 0; a text left while later texts were answered
+waits for that scan. `loom code backfill --phase embed` stops and exits 1 once its org's
 calls count as unanswered.
 Until `LOOM_CODE_READY_EMBED_COVERAGE` of a namespace's chunks have vectors,
 `code.search` answers from its lexical legs and says so.

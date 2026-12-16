@@ -329,10 +329,11 @@ async def _recover_table(
     scan a pass reads them once — unless the page held only
     stale stub versions (rows FINAL says are already embedded): then the
     scan chains above its watermark, up to `_MAX_SCANS_PER_TABLE` a pass,
-    until a page yields live stubs or the backlog ends. When the provider has
-    answered none of the calls since the last org it left (`Outage`), the
-    watermark goes back to the floor of the scan that read the page, so the next
-    pass reads it again, not only the next full scan."""
+    until a page yields live stubs or the backlog ends. When the provider
+    answered no call after the last text it left (`Outage`), which a page of a
+    few stubs cannot tell from an outage, the watermark goes back to the floor of
+    the scan that read the page, so the next pass reads it again, not only the
+    next full scan."""
     page_floor = floor = 0 if from_zero else int(_watermark.get(table, 0))
     limit = _batch() * max(1, len(repos))
     rows: list[dict[str, Any]] = []
@@ -392,7 +393,7 @@ async def _recover_table(
         result=result,
         refused=refused,
     )
-    if result.outage.down:
+    if result.outage.run:
         _watermark[table] = page_floor
     return embedded
 

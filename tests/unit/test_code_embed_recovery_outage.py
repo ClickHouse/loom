@@ -240,6 +240,29 @@ def test_the_stubs_an_outage_left_are_read_again_once_the_provider_answers(scans
     assert w._watermark == {"code_chunks": 300, "code_summaries": 300}
 
 
+def test_a_page_of_fewer_stubs_than_the_stop_is_read_again(scans: Any) -> None:
+    """Two stubs cannot reach the stop, so the provider is not known to be down; with no
+    answer after them, the next pass reads them again instead of the next full scan."""
+    _repo, emb = scans(
+        {"code_chunks": [_chunk_stub("n1", i, 100 * i) for i in (1, 2)]}, [("o", "n1")]
+    )
+    result = asyncio.run(w.run_pass())
+    assert result.provider_unavailable == 2 and result.unanswered == set()
+    assert w._watermark["code_chunks"] == 50
+    emb.down = False
+    assert asyncio.run(w.run_pass()).chunks_embedded == 2
+
+
+def test_a_text_left_while_later_texts_answer_waits_for_the_full_scan(scans: Any) -> None:
+    """The provider answered after the text it left: the page is not read again."""
+    stubs = [{**_chunk_stub("n1", i, 100 * i), "context_text": f"def f{i}()"} for i in (1, 2, 3)]
+    _repo, emb = scans({"code_chunks": stubs}, [("o", "n1")])
+    emb.down, emb.unanswered = False, ("def f2()",)
+    result = asyncio.run(w.run_pass())
+    assert result.chunks_embedded == 2 and result.provider_unavailable == 1
+    assert w._watermark["code_chunks"] == 300
+
+
 def test_the_watermark_goes_back_only_to_the_page_the_outage_left(
     monkeypatch: pytest.MonkeyPatch, scans: Any
 ) -> None:
