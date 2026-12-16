@@ -394,3 +394,22 @@ def test_a_decision_with_no_record_is_named_by_its_key() -> None:
         (p,) = stored_decision_mark(change).parts
         text = note(DecisionPage(textless).served(p, "team-arch"))
         assert text.startswith(lead) and '""' not in text, text
+
+
+def test_decision_fix_redraft() -> None:
+    """A redraft lists the decisions as they are now: it is the fix in place of the key
+    edits, and a confirm follows for a part whose key stays right (N3.10)."""
+    command = "loom docs from-code src/pkg --repo code-shop"
+    owner = TextOwner(kind="loom", redraft=command)
+
+    def fix(*parts: ServedDecision, mode: Any = "publish") -> str:
+        return mark_notes.decision_fix(parts, owner, mode, draft_clears=False)
+
+    assert fix(superseded()) == fix(changed("retired")) == f"redraft it with `{command}`"
+    confirm = f"redraft it with `{command}`; publish it, then confirm it is still accurate"
+    assert fix(changed("revised")) == fix(changed("outcome_recorded")) == confirm
+    assert fix(superseded(), changed("revised")) == confirm
+    assert fix(changed("revised"), mode="draft") == confirm
+    # The code drafter's write is refused on a protected document: it keeps its clause.
+    assert "redraft" not in fix(superseded(), mode="protected")
+    assert note(changed("revised"), owner=owner).endswith(f"; {confirm}")

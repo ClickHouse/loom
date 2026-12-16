@@ -83,6 +83,8 @@ def _owner(hit: _SearchHit, row: PageDocument | None, names: Mapping[str, str]) 
         source_link=hit.source_link or "",
         repo_names=names,
         synced_name=hit.synced_from.name if hit.synced_from else "",
+        namespace=row["namespace"],
+        content_sha256=row["content_sha256"],
     )
 
 
