@@ -386,16 +386,49 @@ def test_the_example_shows_a_placeholder_at_every_depth() -> None:
         "user": "svc",
         "login": {"user": "svc", "password": _SECRET, "credential_mode": "connected"},
         "logins": [{"password": _SECRET}, [{"api_key": _SECRET}]],
-        "config": {"proxy": {"authorization": [_SECRET]}, "client_secret": {"value": _SECRET}},
+        "config": {
+            "proxy": {"authorization": [_SECRET]},
+            "client_secret": {"value": _SECRET},
+            "headers": {"Authorization": _SECRET, "X-Api-Key": _SECRET, "clientSecret": _SECRET},
+        },
     }
     assert masked(_RotateInput, call) == {
         "user": "svc",
         "login": {"user": "svc", "password": "…", "credential_mode": "connected"},
         "logins": [{"password": "…"}, [{"api_key": "…"}]],
-        "config": {"proxy": {"authorization": "…"}, "client_secret": "…"},
+        "config": {
+            "proxy": {"authorization": "…"},
+            "client_secret": "…",
+            "headers": {"Authorization": "…", "X-Api-Key": "…", "clientSecret": "…"},
+        },
     }
     assert call["login"] == {"user": "svc", "password": _SECRET, "credential_mode": "connected"}
     assert call["config"]["proxy"] == {"authorization": [_SECRET]}
+
+
+@pytest.mark.parametrize(
+    ("key", "hidden"),
+    [
+        ("Cookie", True),
+        ("PASSWORD", True),
+        ("apiKey", True),
+        ("accessToken", True),
+        ("client-secret", True),
+        ("Proxy Authorization", True),
+        ("DBPassword", True),
+        ("OAuth2Token", True),
+        ("tokenBudget", False),
+        ("maxTokens", False),
+        ("passwordRef", False),
+        ("Key", False),
+    ],
+)
+def test_the_name_rule_reads_a_key_in_the_spelling_the_caller_chose(key: str, hidden: bool) -> None:
+    """Fails when an object with no model keeps the value under a credential's name
+    written in another case or with another separator, or hides one under a name the
+    rule leaves out in lower snake case."""
+    shown = masked(None, {"config": {key: _SECRET}})
+    assert shown == {"config": {key: "…" if hidden else _SECRET}}
 
 
 def test_a_correction_is_validated_with_the_values_as_sent() -> None:
@@ -430,6 +463,25 @@ def test_a_call_too_long_to_show_is_not_read_to_its_end(monkeypatch: pytest.Monk
     message, data = feedback(op, arguments, validation_errors(refused.value))
     assert "example" not in data and "example:" not in message
     assert set(read) <= {"password", "config", "user"}
+
+
+def test_a_name_longer_than_an_example_is_not_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the name rule reads a name that no example has room for."""
+    read: list[str] = []
+
+    def _named(name: str) -> bool:
+        read.append(name)
+        return is_credential(name)
+
+    monkeypatch.setattr("server.transport.arg_feedback.is_credential", _named)
+    op = probe("probe.rotate", _RotateInput, _RotateOutput, _never_run)
+    arguments = {**IDENT, "password": _SECRET, "config": {"aB" * 161: _SECRET}}
+    with pytest.raises(ValidationError) as refused:
+        _RotateInput.model_validate(arguments)
+    message, data = feedback(op, arguments, validation_errors(refused.value))
+    assert "example" not in data and "example:" not in message
+    assert set(read) <= {"password", "config", "user"}
+    assert masked(None, {"a" * 320: _SECRET}) == {"a" * 320: _SECRET}
 
 
 def test_the_example_keeps_a_value_that_is_no_credential() -> None:

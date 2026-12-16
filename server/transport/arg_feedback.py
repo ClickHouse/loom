@@ -16,6 +16,7 @@ whose name marks a credential (`masked`).
 from __future__ import annotations
 
 import json
+import re
 import types
 from typing import Annotated, Any, Union, get_args, get_origin
 
@@ -227,16 +228,26 @@ class TooLongToShow(Exception):
     """A call holds more values than an example has characters."""
 
 
+# The name rule reads a field name in lower snake case; an object with no model holds
+# the caller's own spelling (`Authorization`, `apiKey`, `client-secret`, `DBPassword`).
+_WORD_BREAK = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|[^A-Za-z0-9]+")
+
+
+def _marks_credential(key: str) -> bool:
+    return is_credential(_WORD_BREAK.sub("_", key).lower())
+
+
 def masked(model: type[BaseModel] | None, value: Any) -> Any:
     """`value` as an example shows it: in every object, at any depth, `…` in place of a
     non-empty string, array or object under a name that marks a credential
-    (`audit.is_credential`). A field `model` declares as a Literal or Enum keeps its
-    value, which names a mode; an object in an array is read with no model. `value`
-    and what it holds are not changed.
+    (`audit.is_credential`, on the name in lower snake case). A field `model` declares
+    as a Literal or Enum keeps its value, which names a mode; an object in an array is
+    read with no model. `value` and what it holds are not changed.
 
     Raises `TooLongToShow` once the objects and arrays read hold more members than an
-    example has characters. A member is at least one character of the text, so no
-    example shows that call, and the rest of it is not read."""
+    example has characters, or at a name longer than an example. A member is at least
+    one character of the text and a name is in it whole, so no example shows that call,
+    and the rest of it is not read."""
     room = _MAX_EXAMPLE_CHARS
 
     def walk(model: type[BaseModel] | None, value: Any) -> Any:
@@ -251,11 +262,13 @@ def masked(model: type[BaseModel] | None, value: Any) -> Any:
         fields = model.model_fields if model is not None else {}
         out: dict[Any, Any] = {}
         for key, item in value.items():
+            if isinstance(key, str) and len(key) > _MAX_EXAMPLE_CHARS:
+                raise TooLongToShow
             info = fields.get(key) if isinstance(key, str) else None
             annotation = info.annotation if info is not None else None
             if (
                 isinstance(key, str)
-                and is_credential(key)
+                and _marks_credential(key)
                 and item
                 and isinstance(item, str | list | dict)
                 and not is_vocabulary(annotation)
