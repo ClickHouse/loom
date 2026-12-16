@@ -25,19 +25,16 @@ from server.memory.store import pg_memory
 from server.memory.store.rows import MEMORY_PERSISTED_COLS, build_first_version_row
 from server.settings import settings
 from tests.fixtures.previous_usage_fold import fold_alter
+from tests.unit._pg_tables import migrated_sql
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
 
 NOW = datetime(2030, 1, 2, 3, 4, 5)
 
 
 def test_every_postgres_table_has_a_class() -> None:
-    created = {
-        m.group(1)
-        for path in sorted(PG_MIGRATIONS_DIR.glob("*.sql"))
-        for m in re.finditer(
-            r"CREATE (?:UNLOGGED )?TABLE IF NOT EXISTS loom\.(\w+)", path.read_text()
-        )
-    }
+    created = set(
+        re.findall(r"CREATE (?:UNLOGGED )?TABLE IF NOT EXISTS loom\.(\w+)", migrated_sql())
+    )
     assert created == set(authority_copy.TABLE_CLASSES)
 
 

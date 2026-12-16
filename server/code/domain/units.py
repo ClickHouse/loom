@@ -121,9 +121,11 @@ LARGE_REPLY_TOOLS: tuple[str, ...] = ("loom_code_read", "loom_code_rename_plan",
 
 
 def reply_chars(payload: Any) -> int:
-    """The length of the MCP text block the transport writes for `payload`
-    (`json.dumps(..., default=str)`, ASCII-escaped). Measured on the full payload, before
-    the transport leans it, so it bounds the leaned text and the structured content."""
+    """An upper bound on the MCP text block the transport writes for `payload`, in
+    characters and in UTF-8 bytes: its JSON ASCII-escaped (`json.dumps(..., default=str)`),
+    where the block writes a visible non-ASCII character as itself (`tool_text`). Measured
+    on the full payload, before the transport leans it, so it bounds the leaned text and
+    the structured content."""
     return len(json.dumps(payload, default=str))
 
 

@@ -234,8 +234,6 @@ GENERIC_SQL_EXCLUSIONS = {
         ("sql", "INSERT INTO", "{t}"): 6,
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
     },
-    # Each namespace's Postgres write stamp, only ever raised.
-    "server/core/write_stamps.py": {("", "INSERT INTO", "{TABLE}"): 1},
     # The unconfirmed markers of a clear or a direct write, and the sweep's delete.
     "server/core/unconfirmed.py": {
         ("", "INSERT INTO", "{TABLE}"): 1,
