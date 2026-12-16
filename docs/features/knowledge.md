@@ -1980,7 +1980,7 @@ of the first.
 | `active`                   | Verified notifications ask for the source's turn.                                       | None.                                                                                                         |
 | `expired`                  | A `gdrive` channel passed its expiry without a renewal.                                 | Call `push_configure` again, and check in the worker status that `knowledge_source_push` runs.                |
 | `obsolete`                 | The source's credential or items changed after the setup.                               | Call `push_configure` again; for `linear` and `notion`, give the provider the new address.                    |
-| any, with `enabled: false` | The deployment's switch is off: no callback is answered.                                | An operator sets `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED=true`. A setup can still be read and disabled meanwhile. |
+| any, with `enabled: false` | The deployment's switch is off: every callback is refused (403).                        | An operator sets `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED=true`. A setup can still be read and disabled meanwhile. |
 
 Three bounds limit the turns and the documents that notifications cost, however many a
 provider sends:

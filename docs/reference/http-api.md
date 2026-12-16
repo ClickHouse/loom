@@ -170,9 +170,9 @@ and tokens in [Tokens and grants](../guides/tokens-and-grants.md). There is no
 
 A document source's provider posts its change notifications to one route, the only
 inbound webhook route: GitHub and tracker data are pulled by workers, and task-inbox
-webhooks are outbound (`task_webhook_deliver`). The route is not a registry op and
-takes no bearer token: the delivery's signature or channel token is checked against
-the source's push setup.
+and memory webhooks are outbound (`task_webhook_deliver`, `memory_webhook_deliver`).
+The route is not a registry op and takes no bearer token: the delivery's signature or
+channel token is checked against the source's push setup.
 
 | Method and path                                                        | Auth                 | What it is                                                                                                                                                                                                                                              |
 | ---------------------------------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -192,11 +192,13 @@ The route answers a delivery in the order it checks it:
   `NAMESPACE_INACTIVE` or `PERSONAL_NAMESPACE` for a namespace that holds no source.
 - 200 for a delivery it accepts.
 
-A delivery the handler has not answered within 4 seconds fails with 500 and no error
-code, including one still waiting for the lease that serializes writes to the
-namespace's sources. Other refusals, such as a 503 while a store the handler reads does
-not answer, carry their code in the
-[error envelope](./errors.md#the-error-envelope-over-http).
+The route's own 403, 413 and 200 have an empty body, so a refused delivery learns
+nothing about the setup. The 422 before the handler lists the failed checks in
+`detail`. The coded 409 and 422 answers, and other refusals such as a 503 while a
+store the handler reads does not answer, carry their code in the
+[error envelope](./errors.md#the-error-envelope-over-http). A delivery the handler has
+not answered within 4 seconds fails with 500 and no error code, including one still
+waiting for the lease that serializes writes to the namespace's sources.
 
 ## Request
 
