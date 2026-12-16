@@ -20,6 +20,7 @@ from typing import Any, Literal
 from urllib.parse import urlencode
 
 from server.code.domain.anchor import bare_name
+from server.code.domain.extract.context_text import module_of
 from server.code.domain.index import repo_documents
 from server.code.domain.index.remote import host_owner_name
 from server.knowledge.domain.anchor_grammar import AnchorWarning, Declared, parse_entry
@@ -29,6 +30,10 @@ PurposeFrom = Literal["docstring", "readme", "model", "none"]
 PublicHeading = Literal["Public symbols", "Top-level symbols"]
 # What a call does with one document: write a draft, or answer why it writes none.
 Step = Literal["unchanged", "skipped", "edited_since_draft", "write"]
+# A scope Explore offers to draft for a file: its directory, or the module above it.
+DraftTargetKind = Literal["directory", "module"]
+DOC_TAG = "source-kind:code_doc"  # on every document drafted from code, with repo:<id>
+INDEX_PREFIX = "code-doc-index:"  # a tree's index page's address
 
 # The sections in the order a document prints them.
 SECTIONS: tuple[Section, ...] = ("entry_points", "public", "called_by", "calls_into", "tests")
@@ -277,6 +282,21 @@ def scope_of(path: str, file_at_path: bool) -> Scope:
     """The file at `path` when one lives there, else the directory; the root is always
     a directory."""
     return Scope(path, is_dir=not (file_at_path and path))
+
+
+def targets_of(path: str) -> list[tuple[str, DraftTargetKind]]:
+    """The scopes Explore offers to draft for the file at `path` (normalized, not the
+    root): its directory, then its module (`module_of`, the first two segments, as
+    code_files.module stores it) when that is a directory above the file's.
+    `src/pkg/storage/s3.py` gives `src/pkg/storage` and `src/pkg`; `src/pkg/x.py` gives
+    `src/pkg`; `src/a.py` gives `src` (its module is the file itself); `a.py` gives the
+    root, ''."""
+    directory = path.rpartition("/")[0]
+    module = module_of(path)
+    out: list[tuple[str, DraftTargetKind]] = [(directory, "directory")]
+    if directory.startswith(f"{module}/"):
+        out.append((module, "module"))
+    return out
 
 
 def all_names(symbols: Sequence[Mapping[str, Any]]) -> frozenset[str] | None:
@@ -724,7 +744,7 @@ def address(*, scope: Scope, in_trunk: bool, repo_ref: str) -> str:
 
 def index_address(*, scope: Scope, in_trunk: bool, repo_ref: str) -> str:
     """The index page's address, by `address`'s rule."""
-    return _address("code-doc-index:", scope, in_trunk, repo_ref)
+    return _address(INDEX_PREFIX, scope, in_trunk, repo_ref)
 
 
 def library_path(namespace: str, source_uri: str) -> str:

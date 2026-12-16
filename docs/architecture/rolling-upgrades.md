@@ -6936,7 +6936,18 @@ full stop covers it.
      `tests/integration/test_knowledge_uploads_pg.py` check the paths; the
      mixed-version gate does not check this rule.
 
-357. **History rules for a call addressed by a row's id** (no migration): N asks the
+357. **Explore's draft buttons and the redraft a note names are N's only**
+     (`code.draft_targets`, no migration): N serves the op, and N's dashboard calls it and
+     `code.draft_doc`. An N-1 replica answers both with a 404 that carries no code, which
+     the Explore panel reads as an absent op: it shows no button, or after a click says
+     the server does not draft documents from code. `code.draft_doc` keeps rule 350's
+     gate. A mark note of N names the command that drafts a code document again while its
+     live text is the drafted text; N-1's names the usual fix, so only the text differs.
+     N reads the drafted hash from the document's existing `metadata` and
+     `content_sha256` columns; nothing is stored. The mixed-version gate does not check
+     this rule.
+
+358. **History rules for a call addressed by a row's id** (no migration): N asks the
      rules of the namespace that holds the row, or that a copy writes to, in the op's
      handler. They hold for these calls, and `policy.decisions` lists them, once every
      replica runs N. Nothing is stored in a new shape, and a rollback needs no step.
