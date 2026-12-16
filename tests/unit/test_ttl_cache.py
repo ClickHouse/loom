@@ -184,6 +184,21 @@ def test_a_live_head_dropped_before_an_expired_entry_counts(clock: list[float]) 
     assert c.evicted == 1 and "new" in c and "live" not in c
 
 
+def test_a_voided_entry_is_treated_as_expired(clock: list[float]) -> None:
+    c: TtlCache[str, int] = TtlCache(10.0, name="test", maxsize=2)
+    void: set[str] = set()
+    c.voided = lambda key, _: key in void
+    c.put("a", 1)
+    c.put("b", 1)
+    void.add("a")
+    c.put("c", 1)  # the voided head leaves first, not counted
+    assert c.evicted == 0 and len(c) == 2 and "b" in c and "c" in c
+    void.add("b")
+    assert c.get("b") is None and len(c) == 1  # the read dropped it
+    void.add("c")
+    assert c.pop("c") is None
+
+
 def test_weight_drops_and_counts_the_least_recent_but_keeps_one_entry(
     clock: list[float],
 ) -> None:

@@ -231,3 +231,20 @@ def test_a_move_that_names_no_row_drops_only_its_orgs_entries(
     assert entries.get(("other", "a")) == 2
     entries.put((ORG, "a"), 3, entries.heard(ORG))
     assert entries.get((ORG, "a")) == 3
+
+
+def test_entries_a_nameless_move_voided_leave_without_counting_as_evictions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(grant_cache, "_namespace_hooks", [])
+    cache: TtlCache[tuple[str, str], tuple[int, int]] = TtlCache(
+        60.0, name="test.named_entries", maxsize=4
+    )
+    entries: NamedEntries[int] = NamedEntries(cache)
+    for i in range(4):
+        entries.put((ORG, f"n{i}"), i, entries.heard(ORG))
+    grant_cache._namespace_changed(ORG, None)
+    for i in range(4):
+        entries.put(("other", f"n{i}"), i, entries.heard("other"))
+    assert cache.evicted == 0 and len(cache) == 4
+    assert [entries.get(("other", f"n{i}")) for i in range(4)] == [0, 1, 2, 3]

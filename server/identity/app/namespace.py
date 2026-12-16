@@ -855,8 +855,8 @@ async def handle_namespace_register(
     from server.identity.app.traffic_class_registry import note_registered
 
     note_registered(input.org, input.namespace, row)
-    # The next search in this process runs the defaults just written — no re-read, no wait
-    # for the cache to expire.
+    # Under ClickHouse-only the next search in this process runs the defaults just written;
+    # under Postgres the commit dropped the entry and the next search reads the head.
     _rd.note_registered(input.org, input.namespace, row)
 
     if existing is None:
