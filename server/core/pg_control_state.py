@@ -141,9 +141,10 @@ class PgControlState:
         `term`) is additionally fenced by that term in the same statement: when the term
         has ended, the fence matches no row and the read-back decides — a live key (the
         new leader's) answers False, the row stays live. A feature's delete is not
-        leader-only code and passes `election_fence.NO_TERM` (nothing to fence) or
-        `election_fence.UNFENCED` (`on` mode's term), which keeps the unfenced
-        statement."""
+        leader-only code: no captured term (None) sends the unfenced statement, and
+        `election_fence.UNFENCED` (`on` mode's term) rides the fenced statement with
+        its unfenced arg true — true for every term, so it deletes without reading a
+        token. `NO_TERM` is neither: fenced with no token, it matches no row."""
         write_deadline.check("a control-state delete")
         args: tuple[Any, ...] = (key, rev, gen, TOMBSTONE_BODY, TOMBSTONE_BODY)
         if term is None:
