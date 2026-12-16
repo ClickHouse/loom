@@ -176,7 +176,9 @@ async def _heal_world(
         missing = {
             p: "b" * 40 for p in sorted(repo.tombstoned) if p in repo.live and p not in unindexable
         }
-        return reconcile.ReconcileResult(head=head, stale=stale, missing=missing, gone=[])
+        return reconcile.ReconcileResult(
+            head=head, stale=stale, missing=missing, gone=[], tree_ok=True
+        )
 
     async def heal_batch(
         repo_: Any, cfg: Any, head: str, paths: Any, owed: Any, result: Any, stop_after: Any
@@ -294,7 +296,7 @@ async def test_an_ignore_rule_added_between_two_calls_retires_the_copied_file(
 
     async def find_stale_paths(repo_: Any, git_dir: str, org: str, ns: str, head: str, **_kw: Any):
         live = {p for p in repo.live if p not in repo.tombstoned}
-        return reconcile.ReconcileResult(head=head, indexed=live)
+        return reconcile.ReconcileResult(head=head, indexed=live, tree_ok=True)
 
     async def heal_batch(
         repo_: Any, cfg: Any, head: str, paths: Any, owed: Any, result: Any, stop_after: Any
@@ -355,6 +357,48 @@ async def test_a_moved_head_starts_the_heal_tries_afresh(monkeypatch: pytest.Mon
     assert repo.attempted[0] == "src/a.py"  # healed again, its old head's tries not spent
     assert len(repo.attempted) == seed._HEAL_TRIES  # and tried afresh
     assert _doc()["head"] == head
+
+
+async def test_a_failed_tree_listing_keeps_the_build_in_heal_until_it_recovers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A heal whose `ls-tree` fails has incomplete missing/gone measures, not zero work:
+    the build stays in heal and the next call lists the head again and adds the file."""
+    import importlib
+
+    reconcile = importlib.import_module("server.code.app.index.reconcile")
+    repo = _HealRepo(["src/a.py"])
+    await _heal_world(monkeypatch, repo)
+    state = {"calls": 0, "added": False}
+
+    async def find_stale(repo_: Any, git_dir: str, org: str, ns: str, head: str, **_kw: Any) -> Any:
+        state["calls"] += 1
+        if state["calls"] == 1:
+            return reconcile.ReconcileResult(head=head, tree_ok=False)
+        missing = {} if state["added"] else {"src/new.py": "b" * 40}
+        return reconcile.ReconcileResult(head=head, missing=missing, tree_ok=True)
+
+    async def heal_batch(
+        repo_: Any, cfg: Any, head: str, paths: Any, owed: Any, result: Any, stop_after: Any
+    ) -> tuple[list[str], dict[str, str]]:
+        _stale, missing, _gone = paths
+        if missing:
+            repo.attempted.extend(missing)
+            state["added"] = True
+            return list(missing), {}
+        return [], {}
+
+    monkeypatch.setattr(reconcile, "find_stale_paths", find_stale)
+    monkeypatch.setattr(seed, "_heal_batch", heal_batch)
+    head = "c" * 40
+    owed = await seed._heal_phase(repo, _cfg(), head, {"base": "code-main"}, None, None)
+    assert owed > 0, "a failed listing is not zero work"
+    assert _doc()["phase"] == seed.HEAL
+    assert state["calls"] == 1
+
+    owed = await seed._heal_phase(repo, _cfg(), head, _doc(), None, None)
+    assert owed == 0
+    assert repo.attempted == ["src/new.py"], "the listing recovered and the added file was healed"
 
 
 async def test_the_heal_scope_takes_a_generated_file_the_full_build_declares(
@@ -1782,7 +1826,7 @@ async def test_a_moved_head_rewinds_the_stored_phase_before_healing(
     async def find_stale(repo_: Any, git_dir: str, org: str, ns: str, head: str, **_kw: Any) -> Any:
         calls["stale"] += 1
         stale = ["src/a.py"] if calls["stale"] == 1 else []
-        return reconcile.ReconcileResult(head=head, stale=stale, missing={}, gone=[])
+        return reconcile.ReconcileResult(head=head, stale=stale, missing={}, gone=[], tree_ok=True)
 
     async def heal(repo_: Any, cfg: Any, head: str, paths: list[str], **_kw: Any) -> Any:
         return reconcile.HealResult(attempted=len(paths), file_stats=[])

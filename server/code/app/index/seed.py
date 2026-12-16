@@ -716,7 +716,14 @@ async def _heal_phase(
         # missing paths by scope.
         gone = sorted(set(found.gone) | {p for p in found.indexed if not in_scope(p)})
         owed = len(stale) + len(missing) + len(gone)
-        if not (owed or record) or (stop_after is not None and time.monotonic() >= stop_after):
+        if not (owed or record):
+            if not found.tree_ok:
+                # The head tree could not be listed: the missing and gone measures are
+                # incomplete, so zero work here is not nothing owed. Stay in heal for
+                # the next call to list the head again.
+                return 1 + len(record)
+            break
+        if stop_after is not None and time.monotonic() >= stop_after:
             break
         attempted, refused = await _heal_batch(
             repo, cfg, head, (stale, missing, gone), record, result, stop_after
