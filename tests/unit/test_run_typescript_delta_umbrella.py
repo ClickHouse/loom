@@ -1936,3 +1936,39 @@ def test_a_member_the_umbrella_drops_has_its_files_retired(tmp_path: Path) -> No
         "packages/app/worker/w.ts",
     ]
     assert delta["deleted_files"] == ["packages/lib/src/b.ts"]
+
+
+@pytest.mark.parametrize("extends", [True, False], ids=["extended", "read-by-none"])
+def test_an_alias_moved_in_the_root_jsconfig_reindexes_the_members_that_read_it(
+    tmp_path: Path, extends: bool
+) -> None:
+    """The umbrella's root jsconfig.json moves its `paths` alias. When `app` extends it,
+    as tsc 5.9.3 `--showConfig` shows `app` reading the alias, every member is indexed
+    and converted whole, as for a shared root tsconfig. When no config reads it, tsc
+    shows no member holding the alias, and the window, with no TypeScript change, writes
+    no delta."""
+    repo = _repo(tmp_path)
+    alias = {"compilerOptions": {"baseUrl": ".", "paths": {"@x": ["shared/one.ts"]}}}
+    app = {"include": ["src"], **({"extends": "../../jsconfig.json"} if extends else {})}
+    for rel, text in {
+        "jsconfig.json": json.dumps(alias),
+        "shared/one.ts": "export function f() {}\n",
+        "shared/two.ts": "export function f() {}\n",
+        "packages/app/tsconfig.json": json.dumps(app),
+        "packages/app/src/a.ts": 'import { f } from "@x";\nf();\n',
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    base = _commit(repo, "alias to one")
+    alias["compilerOptions"]["paths"] = {"@x": ["shared/two.ts"]}
+    (repo / "jsconfig.json").write_text(json.dumps(alias))
+    head = _commit(repo, "alias to two")
+    log = _run(tmp_path, repo, base, head)
+    if not extends:
+        assert _runs(log) == []
+        assert not (tmp_path / "delta.json").exists()
+        return
+    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
+    convert_args = _convert_args(log)
+    assert "--changed-files" not in convert_args
+    assert convert_args[convert_args.index("--base") + 1] == base

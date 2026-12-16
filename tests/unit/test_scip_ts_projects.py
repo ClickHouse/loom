@@ -675,6 +675,36 @@ def test_a_jsconfig_and_the_configs_it_extends_count_as_configs(tmp_path: Path) 
     assert _MOD.extended_configs(tmp_path).names == {"config/js.json"}
 
 
+@pytest.mark.parametrize("extends", [True, False], ids=["extended", "read-by-none"])
+def test_a_root_jsconfig_selects_every_member_whose_resolution_it_reaches(
+    tmp_path: Path, extends: bool
+) -> None:
+    """An umbrella's root jsconfig.json holds a `paths` alias. TypeScript reads a project
+    through its tsconfig.json alone (tsc 5.9.3 `-p` on a directory holding only a
+    jsconfig.json finds no project), so the root jsconfig.json reaches a member only
+    through an `extends` entry or a reference. When `app` extends it, tsc's `--showConfig`
+    for `app` holds the alias, and the walk lists it as a config `app` extends: a change
+    to it keeps the full set, as a shared root tsconfig does. When no config reads it, no
+    member's resolution holds the alias and the change selects none."""
+    projects = ["packages/app", "packages/lib"]
+    references = [{"path": project} for project in projects]
+    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": references}))
+    _write(
+        tmp_path,
+        "jsconfig.json",
+        json.dumps({"compilerOptions": {"baseUrl": ".", "paths": {"@x": ["shared/one.ts"]}}}),
+    )
+    app = {"include": ["src"], **({"extends": "../../jsconfig.json"} if extends else {})}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(app))
+    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps({"include": ["src"]}))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    extended = _MOD.extended_configs(tmp_path, projects)
+    assert ("jsconfig.json" in extended.names) is extends
+    selected = select_projects_for_delta(projects, ["jsconfig.json"], extended)
+    assert selected == (projects if extends else [])
+
+
 @pytest.mark.parametrize("spec", ["./config/base.json", "./config/base"])
 def test_a_config_a_tsconfig_still_extends_after_it_was_deleted_counts(
     tmp_path: Path, spec: str
