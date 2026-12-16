@@ -895,11 +895,14 @@ local embedding model in `~/.loom/models` does not: a start fetches it again.
 
 ### Backing up Lite
 
-1. Stop Lite: Ctrl-C in the terminal that runs `loom lite`, or, for a Lite an
-   application started with `loom.lite.start`, SIGTERM to the `pid` in
-   `<dir>/lite.json`. Wait for `lite.json` to go: Lite removes it once its server and
-   extractor have exited.
-2. Check that no process holds the directory: `lsof +D ~/.loom/lite` prints nothing. The
+1. Press Ctrl-C in the terminal that runs `loom lite`. If an application started Lite
+   with `loom.lite.start`, send SIGTERM to the `pid` in `<dir>/lite.json` on Linux or
+   macOS. On Windows create an empty `lite.stop` beside `lite.json`. For the default
+   directory, run `New-Item -ItemType File "$HOME/.loom/lite/lite.stop"` in PowerShell.
+   Wait for `lite.json` to disappear. Lite removes it after the server and extractor exit.
+2. Check that no process holds the directory. On Linux and macOS, `lsof +D ~/.loom/lite`
+   prints nothing. On Windows search for the directory path under Associated Handles
+   in the CPU tab of Resource Monitor. The
    engine keeps its files open while it runs, so this also finds a server still
    starting, which has no `lite.json` yet, and one that a killed `loom lite` left
    running. Stop any process it lists and check again. `loom lite --path <dir>` is not
@@ -958,8 +961,10 @@ removed since. The restore ends both before any client reaches it:
    loom bot list
    ```
 
-   Move the directory aside, copy the backup to its path with `cp -a`, and put its
-   settings back.
+   Move the directory aside. On Linux and macOS, copy the backup to its path with
+   `cp -a`. On Windows create a private destination with access limited to your account,
+   administrators and the system. Copy the contents of the backup into it, including
+   the key and coordination directory. Put the settings back.
 
 3. With Lite still stopped, run the restore cleanup, then the same with `--apply`. The
    `loom lite` command takes the same flags:

@@ -7,19 +7,21 @@ import os
 import runpy
 import sys
 import threading
+import time
 from pathlib import Path
 
 from server.cli._paths import write_private
 
 
 def _wait_for_stop() -> None:
-    # A blocking os.read holds the C runtime's descriptor lock while native modules
-    # such as NumPy load. Read the Windows pipe handle directly.
+    # A pending synchronous read can stall native modules that inspect stdin.
     import win32api
-    import win32file
+    import win32pipe
 
     try:
-        win32file.ReadFile(win32api.GetStdHandle(-10), 1)  # STD_INPUT_HANDLE
+        pipe = win32api.GetStdHandle(-10)  # STD_INPUT_HANDLE
+        while not win32pipe.PeekNamedPipe(pipe, 0)[1]:
+            time.sleep(0.25)
     except win32api.error as e:
         if e.winerror != 109:  # ERROR_BROKEN_PIPE is the normal stop.
             raise

@@ -373,6 +373,9 @@ def _held_by_another_start(data: Path) -> tuple[int | None, str | None]:
 
 def _server_env(settings: Any, data: Path, port: int) -> dict[str, str]:
     env = {**os.environ, "LOOM_STORAGE": "chdb", "LOOM_CHDB_PATH": str(data)}
+    if _WINDOWS:
+        # The server and the restore commands must read identical UTF-8 migration bytes.
+        env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     env.setdefault("LOOM_ENV_FILE", str(data / SETTINGS_FILE))
     env.setdefault("LOOM_INSTANCE_LABEL", f"lite:{port}")
     if settings.jwt_secret_is_dev_default():

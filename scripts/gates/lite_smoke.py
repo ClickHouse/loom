@@ -81,7 +81,7 @@ def restore_cleanup(data: Path, *flags: str) -> None:
     argv = [*lite.command(), "--path", str(data), "--restore-cleanup", *flags]
     deadline = time.monotonic() + RECENT_PASS_S
     while True:
-        done = subprocess.run(argv, capture_output=True, text=True, check=False)
+        done = subprocess.run(argv, capture_output=True, encoding="utf-8", check=False)
         print(done.stdout + done.stderr, end="")
         if done.returncode == 0:
             return

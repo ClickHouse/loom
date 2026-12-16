@@ -820,3 +820,14 @@ def test_a_windows_start_waits_for_the_interpreter_and_drains_by_pipe(
     server.wait.assert_called_once()
     server.terminate.assert_not_called()
     server.kill.assert_not_called()
+
+
+def test_windows_serving_and_restore_share_utf8_migrations(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(lite, "_WINDOWS", True)
+    monkeypatch.setenv("PYTHONUTF8", "0")
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    env = lite._server_env(Settings(_env_file=None), tmp_path, 7777)
+    assert env["PYTHONUTF8"] == "1"
+    assert env["PYTHONIOENCODING"] == "utf-8"

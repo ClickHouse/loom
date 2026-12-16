@@ -111,7 +111,7 @@ jobs:
           one='{"runner":["ubuntu-24.04"],"python":["3.12"]}'
           matrix=$all
           if [ "$EVENT" = pull_request ]; then
-            lite='^(\.github/workflows/lite\.yml|lite/|hatch_build\.py|pyproject\.toml|uv\.lock|server/cli/lite\.py|server/core/chdb\.py|server/core/paths\.py|extractor/|sdk/python/loom/lite\.py|scripts/gates/lite_)'
+            lite='^(\.github/workflows/lite\.yml|lite/|hatch_build\.py|pyproject\.toml|uv\.lock|server/cli/(lite|_lite_child)\.py|server/core/(chdb|paths|file_lock)\.py|extractor/|sdk/python/loom/lite\.py|scripts/gates/lite_)'
             git diff --name-only "origin/$BASE_REF...HEAD" | grep -Eq "$lite" || matrix=$one
           fi
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
@@ -223,8 +223,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -260,7 +258,7 @@ jobs:
           LOOM_LLM_PROVIDER: fake
         run: |
           uv run --no-project --python "$PYTHON" --with ./sdk/python \
-            python scripts/gates/lite_smoke.py "$RUNNER_TEMP/lite-data"
+            python -X utf8 scripts/gates/lite_smoke.py "$RUNNER_TEMP/lite-data"
       - name: Loom Lite's log
         if: ${{ failure() }}
         run: tail -n 200 "$RUNNER_TEMP/lite-data/lite.log" "$RUNNER_TEMP/lite-data/extractor.log" || true

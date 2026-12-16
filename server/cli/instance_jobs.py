@@ -342,7 +342,7 @@ def _scratch() -> tuple[Path, int]:
     """A new scratch directory, and the open lock that keeps every sweep from it. The lock
     file is named `_HELD` once locked, so no sweep finds it unlocked."""
     if os.name == "nt":
-        raise OSError("instance transfers require POSIX scratch directory locks")
+        raise TransferRefused("instance transfers require POSIX scratch directory locks")
     import fcntl
 
     tmp = Path(tempfile.mkdtemp(prefix=_SCRATCH, dir=_work_dir()))
