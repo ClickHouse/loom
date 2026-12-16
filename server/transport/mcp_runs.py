@@ -107,9 +107,9 @@ def subject_of(auth: Any) -> str:
 
 
 class CallerSession(NamedTuple):
-    """The key of what a process keeps for an MCP session: the caller and the session id
-    together. A session id is the client's choice, so the same id under another token is
-    another session."""
+    """The key of a session's kept agent, its reading-rule mark and its claimed run's
+    check: the caller and the session id together. A session id is the client's choice,
+    so the same id under another token is another session."""
 
     # The token's own org claim ("*" for a token of every org) and subject; "-" each
     # with no token, so every request with no token is one caller.
