@@ -116,6 +116,7 @@ from server.memory.domain.corpus_synthesis import CorpusChunk, Window, windows
 from server.memory.domain.decision_provenance import DecisionProvenance
 from server.memory.domain.decision_schema import CONSTRAINT_TAG, PROPOSED_TAG, SOURCE_CHANGED_TAG
 from server.memory.domain.decision_statement import alternatives, collapse_ws, memory_value
+from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
 from server.memory.domain.files import detect_value_files, normalize_files
 from server.memory.domain.lineage import (
     EXTRACTOR_AGENT,
@@ -2553,19 +2554,19 @@ async def _delete_row(report: ExtractReport, row: MemoryRow, edge: LineageEdge |
     once the source states it again. The store drops only a live edge, and keeps an
     erasure-stamped one, the mark that purges the key's versions. A drop that fails
     leaves the row, reported as refused. A tombstone that does not land (the row deleted
-    or rewritten since the read, reported as a race) puts the dropped edge back, so a
-    person's delete still reads as one; a tombstone write that fails leaves the row
-    without an edge, which the next run's backfill gives back. False when the row was not
-    deleted."""
+    or rewritten since the read) is reported as a race, and may put the dropped edge back
+    (`_put_back`); a tombstone write that fails leaves the row without an edge, which the
+    next run's backfill gives back. False when the row was not deleted."""
     from server.memory.api.models_crud import MemoryDeleteVersionInput
     from server.memory.app.handlers import handle_memory_delete_version
 
     if report.dry_run:
         return True
-    dropped: list[LineageEdge] = []
+    dropped: LineageEdge | None = None
     if edge is not None:
         try:
-            dropped = await decision_sources.drop_edges(row.org, [edge])
+            if await decision_sources.drop_edges(row.org, [edge]):
+                dropped = edge
         except Exception as e:  # noqa: BLE001 — the row stays, with its edge, for the next run
             log.warning("decisions extract: edge of %s not dropped: %s", row.memory_key, e)
             report.refused.append(f"{row.memory_key}: {_refusal(e)}")
@@ -2584,11 +2585,36 @@ async def _delete_row(report: ExtractReport, row: MemoryRow, edge: LineageEdge |
     # Gone, or rewritten since it was read: the next run judges what is there.
     moved = "deleted" if not out.found else "rewritten"
     report.races.append(f"{row.memory_key}: {moved} since the run read it")
-    if dropped:
-        try:
-            # At the version read: an edge written since (an erasure stamp) outranks it.
-            await decision_sources.write_edges(dropped, version=dropped[0].version)
-        except Exception as e:  # noqa: BLE001 — the race is reported; the run goes on
-            log.warning("decisions extract: edge of %s not put back: %s", row.memory_key, e)
-            report.refused.append(f"{row.memory_key}: {_refusal(e)}")
+    if dropped is not None:
+        await _put_back(report, row, dropped)
     return False
+
+
+async def _put_back(report: ExtractReport, row: MemoryRow, edge: LineageEdge) -> None:
+    """Write back the live edge `_delete_row` dropped before a tombstone that did not
+    land, at the version read (an edge written since, such as an erasure stamp, outranks
+    it), when the key's newest version is a principal's delete of the row the edge names
+    (`lineage.deleted_by_principal`), so that delete still reads as one. Any other newest
+    version keeps the edge dropped: none (a namespace erasure or a purge took the key's
+    versions and the edge's quotes), a cascade tombstone, a standing row (rewritten, which
+    the next run's backfill gives an edge), or a `memory.delete_version` tombstone, which
+    may be another run's retire of the row and would then read as a person's delete. A
+    principal's own `memory.delete_version` that wins the race, a delete ClickHouse does
+    not hold yet (the Postgres authority's publisher lag) and a put-back that fails
+    (reported as refused) leave the edge dropped too: nothing writes it again, so that
+    delete does not read as a person's, and a later run may write the decision again while
+    the source states it."""
+    try:
+        with own_write_reads():
+            last = await decision_sources.last_versions(row.org, row.namespace, [row.memory_key])
+        lv = last.get(row.memory_key)
+        if (
+            lv is None
+            or lv.trace.startswith(DELETE_VERSION_TRACE)
+            or not deleted_by_principal(edge, lv.memory_id, lv.tombstoned, lv.trace)
+        ):
+            return
+        await decision_sources.write_edges([edge], version=edge.version)
+    except Exception as e:  # noqa: BLE001 — the race is reported; the run goes on
+        log.warning("decisions extract: edge of %s not put back: %s", row.memory_key, e)
+        report.refused.append(f"{row.memory_key}: {_refusal(e)}")

@@ -29,7 +29,11 @@ from server.memory.domain import lineage
 from server.memory.domain.corpus_synthesis import CorpusChunk, Window
 from server.memory.domain.decision_provenance import DecisionProvenance
 from server.memory.domain.decision_schema import PR_SOURCE_TAG
-from server.memory.domain.delete_marks import cascade_privacy_trace, cascade_trace
+from server.memory.domain.delete_marks import (
+    cascade_privacy_trace,
+    cascade_trace,
+    delete_version_trace,
+)
 from server.memory.store import WriterRecord, decision_sources
 from server.memory.store.records import RecordHistory
 from server.observability import degradations
@@ -2699,15 +2703,47 @@ async def test_a_row_deleted_before_its_delete_is_a_race(monkeypatch) -> None:
     assert report.refused == [] and cli.exit_code(report) == 0
 
 
-@pytest.mark.parametrize("since", ["deleted_before", "moved_on"])
-@pytest.mark.asyncio
-async def test_a_delete_that_lost_a_race_puts_the_edge_back(monkeypatch, since: str) -> None:
-    """Fails when the edge dropped before a tombstone that did not land stays dropped: a
-    person's delete would no longer read as one, so the decision would be written again
-    while the source states it, and a row rewritten since would lose its edge."""
+def _lost_race(monkeypatch: pytest.MonkeyPatch, since: str, newest: str) -> tuple[_World, _Row]:
+    """A run whose delete of its row `decision:gone` did not land: the row was
+    `deleted_before` or `moved_on` since the read, and the key's newest version is
+    `newest`: a person's delete, another run's retire (`memory.delete_version`), the
+    cascade's tombstone, the rewritten row standing, or none (erased)."""
     world = _World(monkeypatch, [])
     world.record("decision:gone", {"reasoning": "gone"})
-    getattr(world, since).add("decision:gone")
+    (row,) = world.rows
+    getattr(world, since).add(row.memory_key)
+    newest_of = {
+        "person": _gone(row.memory_id),
+        "run": _gone(row.memory_id, delete_version_trace(row.version)),
+        "cascade": _gone(row.memory_id, cascade_trace("deleted")),
+        "standing": decision_sources.LastVersion(row.memory_id, False, ""),
+    }
+    if newest in newest_of:
+        world.last[row.memory_key] = newest_of[newest]
+    return world, row
+
+
+@pytest.mark.parametrize(
+    ("since", "newest", "put"),
+    [
+        ("deleted_before", "person", True),
+        ("deleted_before", "erased", False),
+        ("deleted_before", "run", False),
+        ("deleted_before", "cascade", False),
+        ("moved_on", "standing", False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_delete_that_lost_a_race_puts_the_edge_back_only_under_a_persons_delete(
+    monkeypatch, since: str, newest: str, put: bool
+) -> None:
+    """Fails when the edge dropped before a tombstone that did not land stays dropped
+    under a person's delete, which then no longer reads as one (the decision is written
+    again while the source states it), or comes back under anything else: with no version
+    left (an erasure or a purge) it brings the erased quotes back, under another run's
+    retire it reads as a person's delete, and a rewritten row gets its edge from the next
+    run's backfill."""
+    world, row = _lost_race(monkeypatch, since, newest)
     put_back: list[tuple[lineage.LineageEdge, int | None]] = []
 
     async def write_edges(edges, *, version=None, ch=None):
@@ -2716,20 +2752,20 @@ async def test_a_delete_that_lost_a_race_puts_the_edge_back(monkeypatch, since: 
     monkeypatch.setattr(decision_sources, "write_edges", write_edges)
     report = await _run()
     (dropped,) = world.edge_drops
-    assert put_back == [(dropped, dropped.version)]
+    assert put_back == ([(dropped, dropped.version)] if put else [])
+    assert world.last_reads == [[row.memory_key]]
     assert report.retired == [] and report.refused == []
 
 
+@pytest.mark.parametrize("failing", ["last_versions", "write_edges"])
 @pytest.mark.asyncio
-async def test_a_failed_put_back_is_refused(monkeypatch) -> None:
-    world = _World(monkeypatch, [])
-    world.record("decision:gone", {"reasoning": "gone"})
-    world.deleted_before.add("decision:gone")
+async def test_a_failed_put_back_is_refused(monkeypatch, failing: str) -> None:
+    _lost_race(monkeypatch, "deleted_before", "person")
 
-    async def write_edges(edges, *, version=None, ch=None):
-        raise TimeoutError("edge write timed out")
+    async def fail(*args, **kwargs):
+        raise TimeoutError(f"{failing} timed out")
 
-    monkeypatch.setattr(decision_sources, "write_edges", write_edges)
+    monkeypatch.setattr(decision_sources, failing, fail)
     report = await _run()
     assert report.races == ["decision:gone: deleted since the run read it"]
     assert report.refused == ["decision:gone: failed: TimeoutError"]

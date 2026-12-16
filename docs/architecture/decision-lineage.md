@@ -55,7 +55,10 @@ row with a condition on the version, read the answer back and report a head that
 since. `drop_edges` deletes an edge only up to the version it read, by its full key and
 with no state predicate, so a version written since (an erasure stamp) stays and an
 older `kept` version cannot surface under `FINAL`. No writer rewrites an edge from its own
-copy. Every list parameter is sliced to one form field (`ch_params.chunks`), so a few
+copy. The one write of an own copy is the extractor's put-back of an edge its retire
+dropped (below): at the version read, so an erasure stamp written since outranks it, and
+only under a principal's delete of the row, which a namespace erasure or a purge does not
+leave. Every list parameter is sliced to one form field (`ch_params.chunks`), so a few
 hundred long addresses never exceed a field.
 
 - **The extractor** (`server/memory/app/decision_extract.py`) reads its own rows on a
@@ -87,9 +90,19 @@ hundred long addresses never exceed a field.
   a person's delete ([pull request descriptions](#pull-request-descriptions)). A drop that
   fails leaves the row, reported as refused. A tombstone that does not land, because the
   row was deleted or rewritten since the read, puts the dropped edge back at the version
-  read, so a person's delete of the row still reads as one and an edge written since
-  outranks it. A row whose tombstone write fails stands without an edge until the next
-  run's backfill gives it one. A failed edge step lists its
+  read only when the key's newest version is a principal's delete of the row
+  (`lineage.deleted_by_principal`), so that delete still reads as one and an edge written
+  since outranks it. Any other newest version keeps the edge dropped: none (a namespace
+  erasure or a purge took the key's versions, and the edge's quotes with them), a
+  cascade tombstone, a standing row (rewritten since, which the backfill gives an edge),
+  or a `memory.delete_version` tombstone, which may be another run's retire of the row
+  and would then read as a person's delete. So a principal's own
+  `memory.delete_version` that wins this race is not told apart, nor is a delete
+  ClickHouse does not hold yet under the Postgres authority, and a put-back that fails
+  is listed in `refused` with nothing writing that edge again: in those cases the delete
+  does not read as a person's, and a later run may write the decision again while the
+  source states it. A row whose tombstone write fails stands without an edge until the
+  next run's backfill gives it one. A failed edge step lists its
   keys in the run's `edges_unwritten`, as edges that may not be written: the row stays
   written, and the next run (or, for a document, the lineage worker) writes a missing
   edge. A rewrite that found the stored edge

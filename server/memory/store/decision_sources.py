@@ -6,8 +6,11 @@ land only while the edge's head is still at the version its caller read, at that
 + 1, and `drop_edges` deletes only up to it. The erasure scrubs stamp above every version
 they read (`server/erasure/store/steps_lineage.py`), so a stale act can neither bring an
 erased quote back nor replace the `erasure` cause, and `drop_edges` never deletes a
-stamped edge. Every list a caller sizes is bound a slice at a time, each within one
-form field (`ch_params`)."""
+stamped edge. The one write of an own copy is the extractor's put-back of an edge its
+retire dropped (`decision_extract._put_back`): at the version read, so a stamp written
+since outranks it, and only while the key's newest version is a principal's delete of
+the row, which a namespace erasure or a purge does not leave. Every list a caller sizes
+is bound a slice at a time, each within one form field (`ch_params`)."""
 
 from __future__ import annotations
 
@@ -577,7 +580,8 @@ async def drop_edges(
     under FINAL, and a version written since the read (an erasure stamp) stays. A live
     edge read with its erasure stamp is left too: the stamp is the mark the cascade
     purges the key's versions by. Callers pass own edges: an earlier edge is the record
-    of its incarnation. Answers the edges deleted."""
+    of its incarnation. Answers the live, unstamped edges it asked to delete, whether or
+    not a row was still there."""
     _read_copies(edges)
     live = [e for e in edges if e.state == "live" and e.cause != ERASURE_CAUSE]
     for part in ch_params.chunks_multi(live, widths=_drop_widths):
