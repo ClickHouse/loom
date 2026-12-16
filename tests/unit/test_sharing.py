@@ -421,6 +421,40 @@ def test_a_knowledge_search_reads_up_to_its_own_cap(monkeypatch: pytest.MonkeyPa
     assert {"collection", "personal"} <= set(settings.knowledge_search_fanout_kinds.split(","))
 
 
+def test_namespaces_skipped_names_the_cap_a_knowledge_search_stops_at(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.codegen.docs_reference import _class_comments
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
+    from server.knowledge.app import knowledge_search
+    from server.memory.api.models_loom_search import SearchOutput
+    from server.settings import settings
+
+    passed: list[tuple[int | None, str | None]] = []
+
+    async def split(
+        org: str, namespace: str, scope: str | None, *, cap: int | None, kinds: str | None
+    ) -> tuple[list[str], list[str]]:
+        passed.append((cap, kinds))
+        return [namespace], []
+
+    monkeypatch.setattr(settings, "knowledge_search_max_namespaces", 40)
+    monkeypatch.setattr(knowledge_search, "namespaces_to_search", split)
+    asyncio.run(
+        knowledge_search.resolve_search(KnowledgeSearchInput(org=ORG, namespace="col-0", query="q"))
+    )
+    assert passed == [(40, settings.knowledge_search_fanout_kinds)], (
+        "an all_mine search sweeps the knowledge kinds up to knowledge_search_max_namespaces"
+    )
+    # The reference page renders this comment as the field's description.
+    described = _class_comments(KnowledgeSearchOutput)["namespaces_skipped"]
+    assert "`knowledge_search_max_namespaces`" in described
+    # loom_search lists what its memory fan-out cut; its knowledge leg is this search.
+    unified = _class_comments(SearchOutput)["namespaces_skipped"]
+    assert "`memory_search_fanout_max_namespaces`" in unified
+    assert "`knowledge_search_max_namespaces`" in unified
+
+
 # ── personal collections, scoped and delegated tokens ─────────────────────
 
 

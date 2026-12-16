@@ -92,6 +92,15 @@ def test_lock_mode_shares_only_when_the_lock_inherits_the_configured_group(
     assert lock_file_mode(str(tmp_path / "job.lock")) == expected
 
 
+def test_windows_locks_do_not_query_the_posix_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from server.code.app.index import repo_modes
+
+    monkeypatch.setattr(repo_modes, "os", SimpleNamespace(name="nt"))
+    assert lock_file_mode("job.lock") == 0o600
+
+
 def test_a_new_checkout_and_what_git_writes_in_it_are_group_writable(
     tmp_path: Path, under_repo_umask: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

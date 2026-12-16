@@ -92,6 +92,7 @@ async def _plans(
     model: str,
     max_chars: int,
 ) -> list[_Plan]:
+    from server.code.app.index.cpu_gate import off_loop
     from server.code.app.index.ingest_chunks import _chunks_for
     from server.code.domain.extract.lang_reference import REFERENCE_LANG
 
@@ -102,7 +103,7 @@ async def _plans(
             continue
         try:
             # chunking can parse again (a host file's shell, a TLA+ spec): off the event loop
-            chunks, prefixes, _facets = await asyncio.to_thread(
+            chunks, prefixes, _facets = await off_loop(
                 _chunks_for, pf, path, sources[path], max_chars, None, got[1]
             )
         except Exception:  # noqa: BLE001 — the file's own ingest records the error

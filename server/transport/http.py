@@ -34,6 +34,7 @@ from server.auth.authz import ActedForRefused
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.fail_closed import answered_unverified
 from server.auth.jwt import AuthInfo
+from server.clients._http_errors import ConfigurationRefused, provider_refusal
 from server.code.app.common import (
     schedule_code_trace_validation_failure,
 )
@@ -720,6 +721,17 @@ async def _grant_capture_level(op: Operation, call: _HttpCall) -> None:
     genai.set_capture_level(level)
 
 
+async def _call_handler(op: Operation, payload: Any, call: _HttpCall) -> Any:
+    """The handler's result, with what its handler's own admission leaves
+    (`gates.handled`); a provider's refused key or unknown model is raised as the
+    PROVIDER_REFUSED it is answered as, as the MCP transport answers it
+    (`gates.handler_refusal`)."""
+    try:
+        return await gates.handled(op, call.auth, call.target, payload, transport="http")
+    except ConfigurationRefused as refused:
+        raise provider_refusal(refused) from refused
+
+
 async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[Any, int, int]:
     """The handler call, then the audit row of the restricted namespace the handler's own
     check admitted the caller on (`gates.handled`). A failure leaves its ledger row (which
@@ -733,7 +745,7 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
     ratelimit.keep_charge()  # the handler runs: the early charge is spent
     try:
         with llm_free.serving(op):
-            result = await gates.handled(op, call.auth, call.target, payload, transport="http")
+            result = await _call_handler(op, payload, call)
     except HTTPException as he:
         elapsed_ms = request_work.ms_since(began)
         _emit_event(

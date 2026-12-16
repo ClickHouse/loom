@@ -75,6 +75,9 @@ mod knowledge_files;
 #[path = "session_protection/mod.rs"]
 mod session_protection;
 
+#[path = "model_tools/mod.rs"]
+mod model_tools;
+
 #[cfg(feature = "blocking")]
 #[path = "blocking_cases/mod.rs"]
 mod blocking_cases;
