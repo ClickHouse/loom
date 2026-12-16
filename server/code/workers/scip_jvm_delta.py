@@ -17,6 +17,7 @@ as the tier's (`tier_caches`), and its `work/` is removed after every pass.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import re
@@ -29,10 +30,10 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from server.code.app.index import tier_caches, tier_checkout, tier_health
 from server.code.app.index.compiler_tier import (
-    _gc_checkout,
     checkout_fetch_args,
     compiler_target,
     fetch_timeout_s,
+    gc_tier_checkout,
     git,
     gone_documents,
     harness_failure,
@@ -51,6 +52,8 @@ from server.core.paths import SCIP_HARNESS_DIR
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     from server.code.domain.index.repos import RepoConfig
     from server.code.domain.index.state import IndexState
     from server.code.store.index import CodeRepo
@@ -103,7 +106,8 @@ class JvmDirs(NamedTuple):
 
 async def run_pass() -> CodeScipJvmDeltaResult:
     # No gc_checkout: a pass the tier finds current, or skips, can hold a tree it did not
-    # create; _run_repo repacks the checkout only once own_checkout has accepted it.
+    # create. _run_repo repacks the checkout after every build own_checkout accepted the
+    # tree for, last, the note written and a failed build included (_gc_after).
     return await run_tier(
         "code_scip_jvm_delta",
         PRODUCER,
@@ -260,55 +264,75 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipJvmDeltaRes
         result.skipped.append(f"{cfg.namespace}: {unusable}")
         return None
     await asyncio.to_thread(tier_checkout.mark_checkout, checkout, PRODUCER)
-    fetch_s = fetch_timeout_s()  # one read for every git step
-    await git(checkout, *checkout_fetch_args(bare, target), local_remote=bare, timeout_s=fetch_s)
-    await tier_checkout.move_checkout(checkout, target, timeout_s=fetch_s)
-    dirs = await asyncio.to_thread(prepare_jvm_dirs, cfg, full=not scip_commit)
-    stats = None
-    try:
-        out = await _run_harness(checkout, scip_commit or "--full", target, dirs, tools, cfg=cfg)
-        try:
-            delta = await open_tier_delta(
-                repo,
-                cfg,
-                WATERMARK,
-                scip_commit,
-                target,
-                dirs.work / "delta.json",
-                {},
-                versions=JVM_DELTA_VERSIONS,
-            )
-        except FileNotFoundError:
-            # the harness writes no delta when the window holds no JVM change
-            logger.info("code_scip_jvm_delta: %s no JVM changes in window", cfg.namespace)
-        else:
-            from server.code.app.index.scip_delta import apply_delta
-
-            if not scip_commit:
-                # a full run sees the whole tree: a JVM document it does not emit is gone
-                delta.deleted_files = gone_documents(
-                    await repo.live_scip_paths(cfg.org, cfg.namespace), delta, PRODUCER
-                )
-            stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
-    finally:
-        await asyncio.to_thread(_after_pass, dirs, checkout, cfg)
-    await _move_watermark(repo, cfg, target, reached_at)
-    await _gc_checkout(cfg, PRODUCER)
-    if stats is not None:
-        result.deltas_applied += 1
-        logger.info(
-            "code_scip_jvm_delta: %s %s..%s applied %s",
-            cfg.namespace,
-            (scip_commit or "full")[:8],
-            target[:8],
-            stats.model_dump(),
+    async with _gc_after(cfg):
+        fetch_s = fetch_timeout_s()  # one read for every git step
+        await git(
+            checkout, *checkout_fetch_args(bare, target), local_remote=bare, timeout_s=fetch_s
         )
-    if note := _note(out):
-        kind, text = note
-        await tier_health.note_unavailable(repo, cfg.org, cfg.namespace, PRODUCER, text, kind=kind)
-        return False  # the note stands for this pass: no ok record clears it
-    _log_left_out(cfg, out)
+        await tier_checkout.move_checkout(checkout, target, timeout_s=fetch_s)
+        dirs = await asyncio.to_thread(prepare_jvm_dirs, cfg, full=not scip_commit)
+        stats = None
+        try:
+            out = await _run_harness(
+                checkout, scip_commit or "--full", target, dirs, tools, cfg=cfg
+            )
+            try:
+                delta = await open_tier_delta(
+                    repo,
+                    cfg,
+                    WATERMARK,
+                    scip_commit,
+                    target,
+                    dirs.work / "delta.json",
+                    {},
+                    versions=JVM_DELTA_VERSIONS,
+                )
+            except FileNotFoundError:
+                # the harness writes no delta when the window holds no JVM change
+                logger.info("code_scip_jvm_delta: %s no JVM changes in window", cfg.namespace)
+            else:
+                from server.code.app.index.scip_delta import apply_delta
+
+                if not scip_commit:
+                    # a full run sees the whole tree: a JVM document it does not emit is gone
+                    delta.deleted_files = gone_documents(
+                        await repo.live_scip_paths(cfg.org, cfg.namespace), delta, PRODUCER
+                    )
+                stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
+        finally:
+            await asyncio.to_thread(_after_pass, dirs, checkout, cfg)
+        await _move_watermark(repo, cfg, target, reached_at)
+        if stats is not None:
+            result.deltas_applied += 1
+            logger.info(
+                "code_scip_jvm_delta: %s %s..%s applied %s",
+                cfg.namespace,
+                (scip_commit or "full")[:8],
+                target[:8],
+                stats.model_dump(),
+            )
+        if note := _note(out):
+            kind, text = note
+            await tier_health.note_unavailable(
+                repo, cfg.org, cfg.namespace, PRODUCER, text, kind=kind
+            )
+            return False  # the note stands for this pass: no ok record clears it
+        _log_left_out(cfg, out)
     return None
+
+
+@contextlib.asynccontextmanager
+async def _gc_after(cfg: RepoConfig) -> AsyncIterator[None]:
+    """The tier's checkout repacked when due (`gc_tier_checkout`) once the work in it
+    ends, whether the pass applied, noted or failed, so the objects a build that keeps
+    failing fetches are packed too. A cancelled or stopped pass (a BaseException) leaves
+    the gc to the next one: no gc keeps a pass the supervisor cut running."""
+    try:
+        yield
+    except Exception:
+        await gc_tier_checkout(cfg, PRODUCER)
+        raise
+    await gc_tier_checkout(cfg, PRODUCER)
 
 
 def prepare_jvm_dirs(cfg: RepoConfig, *, full: bool) -> JvmDirs:
@@ -338,9 +362,9 @@ def _after_pass(dirs: JvmDirs, checkout: Path, cfg: RepoConfig) -> None:
 
 
 def _harness_env(dirs: JvmDirs, tools: _Tools, cfg: RepoConfig) -> dict[str, str]:
-    """The harness's environment. No writer token, entry token
-    or LOOM_* setting: the build runs the repository's own code. HOME is the pass's own,
-    never the server's, which a build would fill with ~/.m2 outside the sandbox."""
+    """The harness's environment. No writer token, entry token or LOOM_* setting: the
+    build runs the repository's own code. HOME is the pass's own, never the server's,
+    which a build would fill with ~/.m2 outside the sandbox."""
     return {
         **passthrough_env(cfg),
         **git_config_env(),

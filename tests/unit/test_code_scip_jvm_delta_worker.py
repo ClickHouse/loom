@@ -7,6 +7,7 @@ built is a note, not a failure, and a pass that finds the tier current keeps it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -29,6 +30,7 @@ from server.code.app.index.tier_health import ToolOutputError
 from server.code.domain.index import tier_health
 from server.code.workers import scip_jvm_delta as w
 from server.settings import settings
+from server.workers.pass_context import PassStopped
 from tests.unit.code_fixtures import repo_config
 
 not_root = pytest.mark.skipif(os.geteuid() == 0, reason="root reads and writes any mode")
@@ -140,7 +142,7 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
         on_harness=None,
     )
     monkeypatch.setattr(w, "_tools", lambda: (tools, ""))
-    monkeypatch.setattr(w, "_gc_checkout", AsyncMock())
+    monkeypatch.setattr(w, "gc_tier_checkout", AsyncMock())
 
     async def fake_git(cwd: Path, *args: str, **_kw: Any) -> None:
         h.git.append(args)
@@ -238,7 +240,7 @@ async def test_window_moves_watermark_with_reached_at(host: _Host) -> None:
     assert host.applied[0][0].deleted_files == []  # a window retires only what it names
     [(_, value, at)] = [row for row in repo.writes if row[0] == "scip_commit_jvm"]
     assert value == HEAD and at == watermark_time(int(T0.timestamp())) == T0
-    w._gc_checkout.assert_awaited_once()  # the tier's own checkout, once it took it
+    w.gc_tier_checkout.assert_awaited_once()  # the tier's own checkout, once it took it
 
 
 @pytest.mark.asyncio
@@ -306,6 +308,57 @@ async def test_build_failure_records_failing(host: _Host, monkeypatch: pytest.Mo
     record = repo.record()
     assert (record.state, record.kind) == ("failing", "harness")
     assert "BUILD FAILURE" in record.error
+
+
+@pytest.mark.asyncio
+async def test_a_failed_build_repacks_the_checkout(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build that keeps failing still fetches into the checkout own_checkout accepted:
+    the gc runs after it, as after an applied pass."""
+    await _exit_with(monkeypatch, host, 1, "[ERROR] BUILD FAILURE\n")
+    res = await _pass(_Repo(git_head=HEAD, scip_commit_jvm=BASE))
+    assert res.errors and host.harness == [("run", "")]
+    w.gc_tier_checkout.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", [asyncio.CancelledError, PassStopped])
+async def test_a_stopped_pass_leaves_the_gc_to_the_next(
+    host: _Host, stop: type[BaseException]
+) -> None:
+    """A pass cancelled or stopped mid-build runs no gc, which would keep a pass the
+    supervisor cut running for as long as the gc takes."""
+
+    def stopped(*_a: Any) -> None:
+        raise stop
+
+    host.on_harness = stopped
+    with pytest.raises(stop):
+        await _pass(_Repo(git_head=HEAD, scip_commit_jvm=BASE))
+    assert not (_entry(host) / "work").exists()  # _after_pass still ran
+    w.gc_tier_checkout.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_note_is_written_before_the_gc(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gc, which can run for minutes, comes last: a pass cut in it has already
+    written the note beside the watermark, so the next pass, finding the tier current,
+    keeps the note instead of recording ok."""
+    host.out = f"{w.NOTHING_BUILT}{NOT_BUILT}\n"
+    repo = _Repo(git_head=HEAD)
+    at_gc: list[tuple[str, tier_health.TierHealth | None]] = []
+
+    async def gc(cfg: Any, producer: str) -> None:
+        at_gc.append((repo.state.get("scip_commit_jvm", ""), repo.record()))
+
+    monkeypatch.setattr(w, "gc_tier_checkout", gc)
+    await _pass(repo)
+    [(watermark, record)] = at_gc
+    assert watermark == HEAD
+    assert record is not None and (record.state, record.kind) == ("unavailable", "jvm_not_built")
 
 
 # ---------------------------------------------------------------------------
@@ -589,7 +642,7 @@ async def test_foreign_checkout_keeps_its_packs(
     assert res.errors
     assert _packs(clone) == before
     assert mark.stat().st_mtime == 0
-    w._gc_checkout.assert_not_awaited()
+    w.gc_tier_checkout.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -605,7 +658,7 @@ async def test_a_pass_that_does_not_take_the_checkout_never_repacks_it(
     mark.write_text("")
     os.utime(mark, (0, 0))  # a gc would be due
     before = _packs(clone)
-    monkeypatch.setattr(w, "_gc_checkout", compiler_tier._gc_checkout)
+    monkeypatch.setattr(w, "gc_tier_checkout", compiler_tier.gc_tier_checkout)
     if why == "no-toolchain":
         monkeypatch.setattr(w, "_tools", lambda: (None, "mvn missing"))
     watermark = HEAD if why == "current" else BASE

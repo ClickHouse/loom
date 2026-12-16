@@ -349,6 +349,47 @@ async def test_lite_names_the_switch_of_a_go_tier_it_does_not_run(
     assert [w for w in out.quality_warnings if w.startswith("scip-go")] == go_warnings
 
 
+class _MavenTree(_FakeRepo):
+    """A tree with a root pom.xml, which calls for the jvm tier."""
+
+    async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+        return {"pom.xml"}
+
+    async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+        return []
+
+
+@pytest.mark.asyncio
+async def test_the_jvm_card_names_both_workers_that_move_its_watermark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An entry naming jvm gets the jvm card: the worker's per-merge delta and the
+    uploads code_scip_apply applies both move scip_commit_jvm. A server cannot tell
+    whether a workers pod runs the worker, so with it off here the warning names both."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    monkeypatch.setattr(index_status, "CodeRepo", _MavenTree)
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(settings, "code_scip_jvm_delta_enabled", False)
+    monkeypatch.setattr(
+        settings, "code_repos_json", '[{"namespace": "code-clickhouse", "scip_producer": "jvm"}]'
+    )
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+
+    [card] = [t for t in out.compiler_tiers if t.producer == "jvm"]
+    assert card.primary and card.watermark_key == "scip_commit_jvm"
+    assert card.workers == ["code_scip_jvm_delta", "code_scip_apply"]
+    assert card.note == (
+        "Per-merge delta in the tier's working tree, a Maven build per module; a first run "
+        "indexes the tree. Uploads through code.scip_ingest move it too."
+    )
+    assert [w for w in out.quality_warnings if w.startswith("scip-java")] == [
+        "scip-java is available for this tree but has not run "
+        "(code_scip_jvm_delta, code_scip_apply)."
+    ]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("apply", [False, True], ids=["lite", "lite-uploads"])
 async def test_lite_says_the_jvm_worker_is_off_by_default_and_asks_for_no_switch(
@@ -359,14 +400,7 @@ async def test_lite_says_the_jvm_worker_is_off_by_default_and_asks_for_no_switch
     code_scip_apply runs."""
     from server.code.api.models_status import CodeIndexStatusInput
 
-    class MavenTree(_FakeRepo):
-        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
-            return {"pom.xml"}
-
-        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
-            return []
-
-    monkeypatch.setattr(index_status, "CodeRepo", MavenTree)
+    monkeypatch.setattr(index_status, "CodeRepo", _MavenTree)
     monkeypatch.setattr(settings, "storage", "chdb")
     monkeypatch.setattr(settings, "code_scip_jvm_delta_enabled", False)
     monkeypatch.setattr(settings, "code_scip_apply_enabled", apply)
