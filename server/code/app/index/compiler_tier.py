@@ -72,6 +72,9 @@ SKIPPED_WARNING = "scip_to_delta: warning: skipped document"
 _SKIPPED_LOGGED = 5
 # what a pass notes for an entry whose file-rows fence is held (`settle_file_rows`)
 FILE_ROWS_HELD = "file-rows fence held; the watermark moves next pass"
+# what it notes after the watermark's key for one a batch moved while it built
+# (`BuildSuperseded`)
+BUILD_SUPERSEDED = "moved while the pass built; the next pass builds from it"
 
 # The exit code every tier harness gives when the window's base commit is
 # not in the checkout (history rewritten, a squashed or force-pushed branch):
@@ -171,10 +174,12 @@ async def run_tier[R: TierResult](
         except (FileRowsHeld, BuildSuperseded) as e:
             # Held, or its watermark written since it read it, as a batch that published
             # while it built writes it: not failed, the record stays and the next pass
-            # moves the watermark.
-            result.skipped.append(
-                f"{cfg.namespace}: {FILE_ROWS_HELD if isinstance(e, FileRowsHeld) else e}"
+            # moves the watermark. The versions the claim read are logged.
+            logger.info("%s: %s skipped: %s", worker, cfg.namespace, e)
+            why = (
+                FILE_ROWS_HELD if isinstance(e, FileRowsHeld) else f"{watermark} {BUILD_SUPERSEDED}"
             )
+            result.skipped.append(f"{cfg.namespace}: {why}")
         else:
             await _record_success(repo, cfg, tier, ran=ran, skipped=len(result.skipped) > skips)
         if gc_checkout:

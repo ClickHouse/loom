@@ -890,7 +890,7 @@ async def test_a_tier_pass_whose_build_a_batch_superseded_skips_the_entry(
         result = await compiler_tier.run_tier(
             "code_scip_py_delta", "python", "scip_commit_py", CodeScipPyDeltaResult(), run_repo
         )
-    assert result.skipped == ["n: scip_commit_py moved while the pass built"]
+    assert result.skipped == [f"n: scip_commit_py {compiler_tier.BUILD_SUPERSEDED}"]
     assert result.errors == []
     record.assert_not_awaited()
     success.assert_not_awaited()
