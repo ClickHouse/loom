@@ -79,6 +79,12 @@ class _Repo:
     async def seed_discard(self, org: str, ns: str) -> None:
         self.discarded.append(ns)
 
+    async def clear_state_if(self, org: str, ns: str, key: str, expect: str) -> None:
+        """The conditional clear: the row goes only while it still reads `expect`."""
+        row = self.state.get(ns, {}).get(key) or {}
+        if str(row.get("value") or "") == expect:
+            self.state[ns].pop(key, None)
+
     async def seed_error_payloads(self, org: str, ns: str, mark: int) -> list[str]:
         return []
 
@@ -450,7 +456,9 @@ async def test_a_finish_after_the_watermark_refuses_another_finishs_done(
     with pytest.raises(seed_state.SeedMoved, match="ended before it could complete"):
         await seed._finish(repo, _cfg(), h1, "code-main")
     assert _doc()["phase"] == seed_state.DONE, "the other finish's document stands"
-    assert repo.state["code-feat"]["git_head"]["value"] == "", "the delayed finish undid its head"
+    assert await repo.get_state(_ORG, "code-feat", "git_head") == "", (
+        "the delayed finish undid its head"
+    )
 
 
 async def test_a_give_up_paused_in_the_watermark_read_keeps_the_new_head() -> None:
@@ -489,14 +497,34 @@ async def test_a_give_up_paused_at_the_watermark_write_keeps_the_new_rows() -> N
     repo = _Repo({"code-feat": {"git_head": {"value": head1, "detail": "seeded"}}})
     state = {"second": False}
 
-    async def writing_set_state(org: str, ns: str, key: str, value: str, detail: str = "") -> None:
-        await _Repo.set_state(repo, org, ns, key, value, detail)
-        if key == "git_head" and not state["second"]:
-            state["second"] = True
-            await seed._give_up(_Repo(), _cfg(), "the base is no longer an index here")
-            await repo.set_state(_ORG, "code-feat", "git_head", head2, detail="bootstrap")
+    import inspect
 
-    repo.set_state = writing_set_state  # type: ignore[method-assign]
+    if "clear_state_if" in inspect.getsource(seed._clear_watermark):
+        # the CAS shape: the pause lands inside the conditional clear's write
+        original = repo.clear_state_if
+
+        async def writing_clear(org: str, ns: str, key: str, expect: str) -> None:
+            await original(org, ns, key, expect)
+            if key == "git_head" and not state["second"]:
+                state["second"] = True
+                await seed._give_up(_Repo(), _cfg(), "the base is no longer an index here")
+                await repo.set_state(_ORG, "code-feat", "git_head", head2, detail="bootstrap")
+
+        repo.clear_state_if = writing_clear  # type: ignore[method-assign]
+    else:
+        # the check-then-write shape: the pause lands inside the clear's plain write
+        original = repo.set_state
+
+        async def writing_set_state(
+            org: str, ns: str, key: str, value: str, detail: str = ""
+        ) -> None:
+            await original(org, ns, key, value, detail)
+            if key == "git_head" and not state["second"]:
+                state["second"] = True
+                await seed._give_up(_Repo(), _cfg(), "the base is no longer an index here")
+                await repo.set_state(_ORG, "code-feat", "git_head", head2, detail="bootstrap")
+
+        repo.set_state = writing_set_state  # type: ignore[method-assign]
     with pytest.raises(seed_state.SeedMoved, match="ended the give-up"):
         await seed._give_up(repo, _cfg(), "a full build is under way")
     assert repo.discarded == [], "the old discard takes no rows of the new build"
@@ -570,6 +598,151 @@ async def test_a_give_up_paused_at_its_drop_does_not_end_a_new_build() -> None:
         seed._drop_carried = original  # type: ignore[assignment]
     assert _doc()["phase"] == seed.HEAL, "the new build's document is not the old give-up's to end"
     assert _doc().get("phase") != "done", "the new build is not settled by the old give-up"
+
+
+async def test_a_give_up_settles_only_the_document_its_recheck_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The settlement's read is an await (QA D1): pause a second pass INSIDE it. The
+    second pass settles this reservation and starts a full build during the read, so the
+    read returns the new build's HEAL document; the settlement must stop, not pin to that
+    unvalidated generation and end the new build mid-build."""
+    head1 = "c" * 40
+    _hold(seed.HEAL, base="code-main", carried_from="code-main")
+    repo = _Repo({"code-feat": {"git_head": {"value": head1, "detail": "seeded"}}})
+    state = {"armed": False, "second": False}
+    original = seed_state.read
+    real_remember = seed.id_seed.remember
+
+    def arming_remember(org: str, ns: str, seed_value: Any) -> None:
+        if ns == "code-feat" and seed_value == "":
+            state["armed"] = True
+        real_remember(org, ns, seed_value)
+
+    async def reading_read(org: str, ns: str) -> Any:
+        if state["armed"] and not state["second"]:
+            state["armed"] = False
+            state["second"] = True
+            # the second pass settles this reservation and starts a full build
+            await seed._give_up(_Repo(), _cfg(), "the base is no longer an index here")
+            await seed_state.advance(
+                _ORG, "code-feat", seed.HEAL, expect=("done",), head="e" * 40, base="code-main"
+            )
+        return await original(org, ns)
+
+    monkeypatch.setattr(seed.id_seed, "remember", arming_remember)
+    monkeypatch.setattr(seed_state, "read", reading_read)
+    with pytest.raises(seed_state.SeedMoved, match="ended the give-up"):
+        await seed._give_up(repo, _cfg(), "a full build is under way")
+    assert _doc()["phase"] == seed.HEAL, "the new build's document is not the old give-up's to end"
+    assert _doc().get("full") != "a full build is under way", "the old give-up ends no new build"
+
+
+async def test_a_give_up_whose_clear_lands_after_a_new_head_keeps_the_new_head() -> None:
+    """The watermark clear's own write is an await (QA D2): the second pass publishes a
+    full build's head while the old clear is in flight. A check-then-write clear wipes
+    that head; the clear must be a compare-and-delete on the head it read."""
+    import inspect
+
+    head1, head2 = "c" * 40, "e" * 40
+    _hold(seed.HEAL, base="code-main")
+    repo = _Repo({"code-feat": {"git_head": {"value": head1, "detail": "seeded"}}})
+    state = {"second": False}
+
+    async def second_pass() -> None:
+        if state["second"]:
+            return
+        state["second"] = True
+        # the second pass settles this reservation and publishes a full build's head
+        await seed._give_up(_Repo(), _cfg(), "the base is no longer an index here")
+        await repo.set_state(_ORG, "code-feat", "git_head", head2, detail="bootstrap")
+
+    if "clear_state_if" in inspect.getsource(seed._clear_watermark):
+        # the CAS shape: the pause lands before the conditional clear applies
+        original = repo.clear_state_if
+
+        async def clearing_clear(org: str, ns: str, key: str, expect: str) -> None:
+            if key == "git_head":
+                await second_pass()
+            await original(org, ns, key, expect)
+
+        repo.clear_state_if = clearing_clear  # type: ignore[method-assign]
+    else:
+        # the check-then-write shape: the pause lands inside the clear's plain write
+        original = repo.set_state
+
+        async def clearing_set_state(
+            org: str, ns: str, key: str, value: str, detail: str = ""
+        ) -> None:
+            if key == "git_head" and value == "":
+                await second_pass()
+            await original(org, ns, key, value, detail)
+
+        repo.set_state = clearing_set_state  # type: ignore[method-assign]
+    with pytest.raises(seed_state.SeedMoved, match="ended the give-up"):
+        await seed._give_up(repo, _cfg(), "a full build is under way")
+    assert await repo.get_state(_ORG, "code-feat", "git_head") == head2, "the new head stands"
+    assert repo.discarded == [], "the old discard takes no rows of the new build"
+
+
+async def test_a_finish_undo_keeps_a_head_published_after_its_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The finish's undo reads the head it wrote, then clears it (QA D3): pause inside
+    the clear, let a newer build settle the rewound document and publish its head, and
+    the undo must clear only the head it wrote — a compare-and-delete, not a
+    read-then-write."""
+    import inspect
+
+    from server.code.app.index import bootstrap
+
+    h1, h2 = "c" * 40, "d" * 40
+    _hold(seed.FINISH, base="code-main", chunk_id_seed="code-main", head=h1)
+    repo = _StateRepo({"code-feat": {}})
+    state = {"second": False}
+
+    async def rewinding_finish(repo_: Any, org: str, ns: str, head: str, *_a: Any, **_k: Any):
+        # the watermark of this finish lands, then a rewind takes the document
+        await repo_.set_state(org, ns, "git_head", h1, detail="seeded")
+        await seed_state.advance(org, ns, seed.HEAL, expect=(seed.FINISH,), head=h2)
+        return "indexing"
+
+    async def second_pass() -> None:
+        if state["second"]:
+            return
+        state["second"] = True
+        # a newer build finishes: the rewound document settles and its head publishes
+        await seed_state.settle(_ORG, "code-feat", full="a full build is under way")
+        await repo.set_state(_ORG, "code-feat", "git_head", h2, detail="bootstrap")
+
+    if "clear_state_if" in inspect.getsource(seed._finish):
+        # the CAS shape: the pause lands before the conditional clear applies
+        original = repo.clear_state_if
+
+        async def clearing_clear(org: str, ns: str, key: str, expect: str) -> None:
+            if key == "git_head":
+                await second_pass()
+            await original(org, ns, key, expect)
+
+        repo.clear_state_if = clearing_clear  # type: ignore[method-assign]
+    else:
+        # the read-then-write shape: the pause lands after the undo's read
+        original = repo.get_state
+
+        async def reading_get_state(org: str, ns: str, key: str) -> str:
+            value = await original(org, ns, key)
+            if key == "git_head" and value == h1:
+                await second_pass()
+            return value
+
+        repo.get_state = reading_get_state  # type: ignore[method-assign]
+    monkeypatch.setattr(bootstrap, "finish_first_index", rewinding_finish)
+    with pytest.raises(seed_state.SeedMoved, match="ended before it could complete"):
+        await seed._finish(repo, _cfg(), h1, "code-main")
+    assert await repo.get_state(_ORG, "code-feat", "git_head") == h2, (
+        "the newer build keeps its head"
+    )
+    assert _doc()["phase"] == seed_state.DONE, "the newer build's document stands"
 
 
 async def test_a_restart_with_mixed_chunk_versions_retires_only_the_empty_file(

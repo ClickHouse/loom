@@ -447,8 +447,20 @@ async def _give_up(
     await _hold()
     id_seed.remember(cfg.org, cfg.namespace, "")
     ending = await seed_state.read(cfg.org, cfg.namespace)
-    if ending is None:
-        raise seed_state.SeedMoved(f"{cfg.namespace}: the give-up's document is gone")
+    # The read itself is an await: the document it returns must still be the
+    # `giving_up` this call reserved. A second pass that settled this reservation
+    # during the read has moved the document on, and that document is not this
+    # settlement's to end. The settlement then pins the generation this very read
+    # observed, so a pass that publishes between the read and the settle loses the
+    # compare-and-set.
+    if (
+        ending is None
+        or str(ending.body.get("phase") or "") != GIVING_UP
+        or str(ending.body.get("epoch") or "") != observed_epoch
+    ):
+        raise seed_state.SeedMoved(
+            f"{cfg.namespace}: another pass ended the give-up while this one was settling"
+        )
     if not await seed_state.settle(
         cfg.org, cfg.namespace, expect_generation=seed_state.generation(ending), full=why
     ):
@@ -465,11 +477,16 @@ async def _clear_watermark(repo: Any, org: str, ns: str, *, hold_ownership: Any 
     `hold_ownership` is the give-up's ownership recheck, awaited between the watermark
     read and its clear: a discard that paused at the read may return to a head a second
     pass published for a full build that finished meanwhile, and that head is not its to
-    clear."""
-    if await repo.get_state(org, ns, "git_head"):
-        if hold_ownership is not None:
-            await hold_ownership()
-        await repo.set_state(org, ns, "git_head", "")
+    clear. The clear itself is a compare-and-delete on the head this call read: a head
+    written after that read is another build's watermark, and its row no longer matches
+    the delete's value — the check and the write are one statement, not a read then a
+    write."""
+    head = await repo.get_state(org, ns, "git_head")
+    if not head:
+        return
+    if hold_ownership is not None:
+        await hold_ownership()
+    await repo.clear_state_if(org, ns, "git_head", head)
 
 
 async def _choose(repo: Any, cfg: Any, head: str, detail: dict[str, Any]) -> str | None:
@@ -1276,9 +1293,9 @@ async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any
             return {"done": files, "total": files, "stage": stage}
         # A rewind moved the document while the watermark was being written: this
         # finish wrote its head over the rewind's cleared watermark, and readers would
-        # see the partial newer build at this head. Undo only what this finish wrote —
-        # a newer finish's head is not ours to clear.
-        if await repo.get_state(cfg.org, cfg.namespace, "git_head") == head:
-            await _clear_watermark(repo, cfg.org, cfg.namespace)
+        # see the partial newer build at this head. Undo only what this finish wrote:
+        # the clear is a compare-and-delete on this finish's own head, so a head a
+        # newer build published after the completion failed is left standing.
+        await repo.clear_state_if(cfg.org, cfg.namespace, "git_head", head)
         raise
     return {"done": files, "total": files, "stage": stage}

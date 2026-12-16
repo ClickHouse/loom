@@ -455,6 +455,21 @@ class CodeRepoBase:
                     params={"org": org, "ns": ns, "keys": part},
                 )
 
+    async def clear_state_if(self, org: str, ns: str, key: str, expect: str) -> None:
+        """Delete the `key` row while it still reads `expect`: the conditional clear a
+        delayed pass uses to return a watermark it read. A value written after that read
+        is another pass's watermark, and its newest row no longer matches the delete's
+        value, so the row stands; the check and the delete are one statement, never a
+        read followed by a separate write."""
+        with _fenced():
+            await self._ch.execute(
+                "DELETE FROM loom.code_index_state WHERE org = {org:String}"
+                " AND namespace = {ns:String} AND state_key = {key:String}"
+                " AND state_value = {expect:String}"
+                " SETTINGS lightweight_deletes_sync = 2",
+                params={"org": org, "ns": ns, "key": key, "expect": expect},
+            )
+
     async def rewrite_state(
         self, org: str, ns: str, key: str, value: str, detail: str = ""
     ) -> None:
