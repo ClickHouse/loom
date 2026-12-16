@@ -111,6 +111,62 @@ async def test_both_version_tables_scrub_every_text_column() -> None:
         assert (params["v"], params["copies"]) == (17, [])
 
 
+async def test_the_beside_value_scrub_clears_the_rest_of_what_the_scrub_clears() -> None:
+    """`scrub_beside_value`, for a restored head whose value the store's head serves: every
+    text column the scrub clears but the value's two, on the named version of the key
+    alone, in both version tables, once a count finds it holds one of them."""
+    ch = _StubCH()
+    assert await redaction.scrub_beside_value(_KEY, _MID, 17, ch=ch) == 2
+    assert [_table(sql) for sql, _ in ch.statements] == ["loom.memory", "loom.memory_versions"]
+    for sql, params in ch.statements:
+        name = _table(sql).removeprefix("loom.")
+        cols = set(_assignments(sql))
+        assert cols == _stored_text_columns(name) - {"value", "value_json"}, sorted(cols)
+        assert all(col in redaction.HOLDS_BESIDE_VALUE for col in cols)
+        assert redaction.HOLDS_BESIDE_VALUE in sql
+        assert "memory_id = {mid:UUID} AND version = {v:UInt64}" in sql
+        assert (params["v"], params["ns"], params["key"]) == (17, "shop", "customer")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_beside_value_scrub_keeps_the_value_and_clears_its_evidence() -> None:
+    """On clickhouse-local: equal values need not share their evidence. The named version
+    keeps its value and loses its evidence, rejection reason and terms in both version
+    tables; an older version of the key keeps its own; a second run rewrites nothing."""
+    from tests.unit.clickhouse_local import ddl
+    from tests.unit.test_profile_redaction import _StatefulLocalCH
+
+    org, namespace, agent, user_id, session_id, key = _KEY
+
+    def insert(table: str, version: int, evidence: str) -> str:
+        return (
+            f"INSERT INTO loom.{table} (org, namespace, agent, user_id, session_id, "
+            "memory_key, memory_type, value, memory_id, content_sha256, version, evidence, "
+            "rejection_reason, entities, concepts) VALUES "
+            f"('{org}', '{namespace}', '{agent}', '{user_id}', '{session_id}', '{key}', "
+            f"'semantic', '\"approved\"', '{_MID}', '{_TEXT_SHA}', {version}, '{evidence}', "
+            f"'{_REASON}', ['078-05-1120'], ['ssn'])"
+        )
+
+    tables = ("memory", "memory_versions")
+    rows = [insert("memory_versions", 1, "an older quote")]
+    rows += [insert(t, 2, f"said: {SECRET}") for t in tables]
+    ch = _StatefulLocalCH(*(ddl(t) for t in tables), *rows)
+    assert await redaction.scrub_beside_value(_KEY, _MID, 2, ch=ch) == 2
+    assert await redaction.scrub_beside_value(_KEY, _MID, 2, ch=ch) == 0
+    for table in tables:
+        got = await ch.query_all(
+            "SELECT version, value, evidence, rejection_reason, entities, concepts "
+            f"FROM loom.{table} ORDER BY version"
+        )
+        stored = {int(r["version"]): r for r in got}
+        cleared = {"evidence": "", "rejection_reason": "", "entities": [], "concepts": []}
+        assert stored[2] == {"version": 2, "value": '"approved"', **cleared}, table
+        if table == "memory_versions":
+            assert stored[1]["evidence"] == "an older quote"
+            assert stored[1]["rejection_reason"] == _REASON
+
+
 async def test_a_rollback_to_a_redacted_version_never_revives_the_object() -> None:
     """namespace.rollback reinstates a mirror row through fetch_version_rows
     (hydrate) and build_memory_version_row: the new head must carry no text, and no

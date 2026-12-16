@@ -865,7 +865,9 @@ audit row), scrubs again a version the copy holds
 unredacted, or holds scrubbed by a redaction that may not have reached its derived rows
 and no apply has ended since, in place when it is the copy's head (the write that
 replaced it was lost with the restore) unless the store's head still serves its text,
-which a redaction leaves. A redaction may have stopped when its call ended after the
+which a redaction leaves: that head keeps its value and loses what the redaction cleared
+beside it, its evidence, which equal values need not share, its rejection reason and
+extracted terms, with the cached answers and precedents of its key. A redaction may have stopped when its call ended after the
 backup started, by the store's audit row of the version or of the version on its key
 whose call gave it the same mark, else by its time; or when a failed apply's call marked
 it. The apply also writes each refusal fingerprint the copy does not hold for the

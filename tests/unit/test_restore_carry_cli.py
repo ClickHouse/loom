@@ -1475,6 +1475,117 @@ def test_an_unfinished_session_erasure_of_the_copy_is_to_send_again(
     assert "send `erasure.request` for the session again" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("beside", [True, False])
+def test_the_copy_s_head_keeps_the_value_the_store_serves_and_loses_what_its_redaction_cleared(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    beside: bool,
+) -> None:
+    """Equal values need not share their evidence. v4 held a private quote; the store
+    wrote another value, then v4's again without the quote, and redacted v4: its head
+    serves v4's value, and the redaction left it. The copy's head is v4 with its quote.
+    Its value stays, and the rest the redaction cleared goes, with the key's cached
+    answers and precedents, which `memory.redact` deleted; its `memory.redact` row is
+    written. A head that holds none of it is skipped, as a second run finds it."""
+    import server.memory.store as memory_repo
+
+    def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"mid": m, "version": v, "redacted_at": None} for m, v in params["pairs"]]
+
+    def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        served = {"served": '"approved"', "beside": int(beside)}
+        return [{"mid": m, "version": v, **served} for m, v in params["pairs"]]
+
+    ch = RecordingCH().on("FROM loom.memory FINAL", heads)
+    copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", versions)))
+    entry = _redaction(AFTER) | {"head_keeps": 1}
+    target = SimpleNamespace(
+        memory_id=entry["memory_id"],
+        namespace="n",
+        agent="a",
+        user_id="u1",
+        session_id="-",
+        memory_key="k",
+        redacted_at=None,
+    )
+    scrubbed: list[tuple[Any, ...]] = []
+    deleted: list[tuple[str, ...]] = []
+
+    async def find(org: str, memory_id: str, version: int, **_: Any) -> Any:
+        return target
+
+    async def scrub_beside(key: tuple[str, ...], memory_id: str, version: int, **_: Any) -> int:
+        scrubbed.append((key, memory_id, version))
+        return 2
+
+    def deleter(name: str) -> Any:
+        async def delete(org: str, memory_key: str, **_: Any) -> int:
+            deleted.append((name, org, memory_key))
+            return 0
+
+        return delete
+
+    caches = (
+        "delete_llm_response_cache_by_key",
+        "delete_code_answers_by_key",
+        "delete_ask_precedents_by_key",
+    )
+    monkeypatch.setattr(memory_repo, "find_history_target", find)
+    monkeypatch.setattr(memory_repo, "scrub_beside_value", scrub_beside)
+    for name in caches:
+        monkeypatch.setattr(memory_repo, name, deleter(name))
+    path = _record(tmp_path, entry)
+    assert _run(path, apply=False, ch=copy.ch) == 0
+    dry = capsys.readouterr().out
+    assert scrubbed == deleted == [] and copy.audits == []
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    out = capsys.readouterr().out
+    line = f"v4 at {_iso(AFTER)}: "
+    assert copy.names() == []  # no redaction of the value
+    heads_read = copy.ch.statements("FROM loom.memory FINAL")
+    assert heads_read and all("notEmpty(entities)" in r.sql for r in heads_read)
+    if not beside:
+        status = "skipped: the copy's head, whose text the store's head still serves"
+        assert f"{line}{status}\n" in dry and f"{line}{status}\n" in out
+        assert scrubbed == deleted == [] and copy.audits == []
+        return
+    kept = "its value kept, which the store's head still serves"
+    assert f"{line}would issue, {kept}\n" in dry
+    assert f"{line}issued, {kept}\n" in out
+    assert scrubbed == [(("o", "n", "a", "u1", "-", "k"), entry["memory_id"], 4)]
+    assert deleted == [(name, "o", "k") for name in caches]
+    ((op, row),) = copy.audits
+    assert op == "memory.redact" and row["subject"]["restore_carry"] is True
+    assert (row["subject"]["memory_id"], row["subject"]["version"]) == (entry["memory_id"], 4)
+
+
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
+def test_the_copy_s_heads_read_says_which_hold_what_a_redaction_clears_beside_the_value() -> None:
+    """On clickhouse-local. Equal values need not share their evidence: a head with
+    evidence, a rejection reason or extracted terms holds what the store's redaction of
+    its version cleared beside the value, and one with none of them holds nothing."""
+    from server.memory.store.redaction import HOLDS_BESIDE_VALUE
+    from server.memory.store.sql import SERVED_VALUE
+    from tests.unit import clickhouse_local
+
+    held: dict[int, dict[str, Any]] = {
+        1: {"evidence": "a private quote"},
+        2: {},
+        3: {"rejection_reason": "it quotes the value"},
+        4: {"entities": ["alice"]},
+        5: {"concepts": ["ssn"]},
+    }
+    rows = [_version_row("ns1", f"k{v}", _M, v, "a" * 64, **c) for v, c in held.items()]
+    setup = [clickhouse_local.ddl("memory"), *(_insert("memory", r) for r in rows)]
+    sql = restore_carry._COPY_HEADS.format(served=SERVED_VALUE, beside=HOLDS_BESIDE_VALUE)
+    got = clickhouse_local.run(setup, sql, {"org": "o", "pairs": [(_M, v) for v in held]})
+    assert {int(r["version"]): int(r["beside"]) for r in got} == {1: 1, 2: 0, 3: 1, 4: 1, 5: 1}
+
+
 @pytest.mark.parametrize(
     ("held", "head", "target", "unscrubbed", "keeps", "status"),
     [
@@ -1535,7 +1646,9 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
         return [{"mid": m, "version": v, **h} for m, v in params["pairs"] for h in held]
 
     def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        rows = [{"mid": m, "version": v, "served": '"text"'} for m, v in params["pairs"]]
+        rows = [
+            {"mid": m, "version": v, "served": '"text"', "beside": 0} for m, v in params["pairs"]
+        ]
         return rows if head else []
 
     def ended(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2235,7 +2348,8 @@ def test_a_copy_that_is_the_copys_head_is_listed_as_the_apply_scrubs_it(
     one second with other texts are two calls."""
 
     def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"mid": m, "version": v, "served": '"a"'} for m, v in params["pairs"] if v == 5]
+        head = {"served": '"a"', "beside": 0}
+        return [{"mid": m, "version": v, **head} for m, v in params["pairs"] if v == 5]
 
     copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.memory FINAL", heads)))
     named = _redaction(AFTER)
@@ -2270,7 +2384,7 @@ def test_a_version_stored_with_no_hash_keeps_its_head_by_the_hash_of_its_value(
     assert restore_carry._head_keeps("0", "0", "") == {"head_keeps": 0, "head_value": ""}
 
     def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"mid": m, "version": v, "served": served} for m, v in params["pairs"]]
+        return [{"mid": m, "version": v, "served": served, "beside": 0} for m, v in params["pairs"]]
 
     copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.memory FINAL", heads)))
     calls: list[dict[str, Any]] = []
@@ -3454,7 +3568,9 @@ def test_the_redactions_read_leaves_out_only_an_expiry_shell() -> None:
     versions = [
         _version_row("ns1", "k", _M, 1, s, **scrubbed, redaction_reason="leak|human:erin"),
         _version_row("ns1", "k", _M, 2, s, **scrubbed, redaction_reason=prefixed),
-        _version_row("ns1", "k", _M, 3, ANONYMIZED_SHA, **shell, redaction_reason=ANONYMIZED_REASON),
+        _version_row(
+            "ns1", "k", _M, 3, ANONYMIZED_SHA, **shell, redaction_reason=ANONYMIZED_REASON
+        ),
         _version_row(
             "ns1", "k", _M, 4, ANONYMIZED_SHA, **shell, redaction_reason=f"{ANONYMIZED_REASON}|ttl"
         ),

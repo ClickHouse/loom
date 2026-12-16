@@ -76,6 +76,11 @@ Out of scope, with the reason:
 The version rows are rewritten with ALTER UPDATE (mutations_sync = 2). Each
 derived-row purge has a count twin over the same predicate, so
 a second run finds nothing.
+
+`scrub_beside_value` clears on one version what the scrub clears beside its value and
+keeps the value: `loom restore-carry apply` runs it on a restored copy whose head is a
+version the store redacted while the store's own head serves the same value, as a
+redaction leaves the live head. The rows derived from the value serve that head.
 """
 
 from __future__ import annotations
@@ -112,6 +117,15 @@ _MEMORY_SCRUB = """ALTER TABLE loom.memory UPDATE
 _VERSIONS_SCRUB = """ALTER TABLE loom.memory_versions UPDATE
     value = '"[REDACTED]"', value_json = '{}', evidence = '', rejection_reason = '',
     entities = [], concepts = []"""
+# What those clear beside the value, for a version whose value stays (`scrub_beside_value`),
+# and a row that still holds any of it.
+_MEMORY_BESIDE_SCRUB = """ALTER TABLE loom.memory UPDATE
+    evidence = '', rejection_reason = '', entities = [], concepts = []"""
+_VERSIONS_BESIDE_SCRUB = """ALTER TABLE loom.memory_versions UPDATE
+    evidence = '', rejection_reason = '', entities = [], concepts = []"""
+HOLDS_BESIDE_VALUE = (
+    "(evidence != '' OR rejection_reason != '' OR notEmpty(entities) OR notEmpty(concepts))"
+)
 # The derived rows that do not serve the live head are deleted, not rewritten:
 # an UPDATE of memory_embeddings leaves patch parts that switch the fact leg's
 # codes-first read off, and the erasure purges delete these tables the same
@@ -285,6 +299,38 @@ async def delete_ask_precedents_by_key(
         {"org": org, "key": memory_key},
         ch=ch,
     )
+
+
+async def scrub_beside_value(
+    key: IdentityKey, memory_id: str, version: int, *, ch: _CHClient | None = None
+) -> int:
+    """Clear on the named (memory_id, version) of `key` what a redaction clears beside the
+    value, which stays: its evidence, which may quote another text than the value, the
+    rejection reason and the terms extracted with it. `loom restore-carry apply` runs it on
+    a restored copy whose head is a version the store redacted while its own head serves
+    the same value, which a redaction leaves; it refuses under the Postgres authority.
+    Returns the rows rewritten; a second run finds none."""
+    org, namespace, agent, user_id, session_id, memory_key = key
+    where = (
+        "org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} "
+        "AND user_id = {u:String} AND session_id = {sid:String} AND memory_key = {key:String} "
+        f"AND memory_id = {{mid:UUID}} AND version = {{v:UInt64}} AND {HOLDS_BESIDE_VALUE}"
+    )
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "u": user_id,
+        "sid": session_id,
+        "key": memory_key,
+        "mid": memory_id,
+        "v": version,
+    }
+    scrubs = [
+        Scrub("loom.memory", _MEMORY_BESIDE_SCRUB, where, params),
+        Scrub("loom.memory_versions", _VERSIONS_BESIDE_SCRUB, where, params),
+    ]
+    return sum((await run_scrubs(scrubs, apply=True, ch=ch)).values())
 
 
 async def redact_versions(

@@ -54,6 +54,8 @@ ISSUED = "issued"
 # A session erasure whose last census is before the point (`_erasure`).
 _UNRUN = "no step: its last census found the session empty before the point"
 SCRUBBED_WITH = "skipped: scrubbed with an earlier entry's redaction"
+# A redaction of the copy's head whose value the store's head serves (`_scrub_beside`).
+_VALUE_KEPT = "its value kept, which the store's head still serves"
 # The apply's exit code when nothing failed and it names an erasure it does not carry, or
 # the point is older than the session erasures the record holds.
 UNCARRIED_EXIT = 3
@@ -198,10 +200,11 @@ _COPY_VERSIONS = (
     "FROM loom.memory_versions WHERE org = {org:String} "
     "AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))} GROUP BY memory_id, version"
 )
-# The live heads among those versions, with the value each serves.
+# The live heads among those versions, with the value each serves and whether it holds
+# what a redaction clears beside the value.
 _COPY_HEADS = (
-    "SELECT toString(memory_id) AS mid, version, {served} AS served FROM loom.memory FINAL "
-    "WHERE org = {{org:String}} AND (memory_id, version) IN "
+    "SELECT toString(memory_id) AS mid, version, {served} AS served, {beside} AS beside "
+    "FROM loom.memory FINAL WHERE org = {{org:String}} AND (memory_id, version) IN "
     "{{pairs:Array(Tuple(UUID, UInt64))}} AND tombstoned_at IS NULL"
 )
 # When an apply's redaction of each of those versions last ended in the copy since the
@@ -1631,9 +1634,11 @@ async def _sweeps_audited(run: _Apply) -> int:
 
 async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
     """Whether the copy holds each entry's version, its `redacted_at` when it does,
-    whether it is a key's live head in the copy, with the hash of the value it serves, and
-    whether an apply's redaction of it ended since the export."""
+    whether it is a key's live head in the copy, with the hash of the value it serves and
+    whether it holds what a redaction clears beside the value, and whether an apply's
+    redaction of it ended since the export."""
     from server.core.ch_params import chunks
+    from server.memory.store.redaction import HOLDS_BESIDE_VALUE
     from server.memory.store.sql import SERVED_VALUE
 
     held: dict[tuple[str, str, int], dict[str, Any]] = {}
@@ -1645,10 +1650,14 @@ async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
             for r in await run.ch.query_all(_COPY_VERSIONS, params=params):
                 at = (org, str(r["mid"]), int(r["version"]))
                 held[at] = {"redacted_at": r["redacted_at"], "head": False}
-            heads = _COPY_HEADS.format(served=SERVED_VALUE)
+            heads = _COPY_HEADS.format(served=SERVED_VALUE, beside=HOLDS_BESIDE_VALUE)
             for r in await run.ch.query_all(heads, params=params):
                 if (at := (org, str(r["mid"]), int(r["version"]))) in held:
-                    held[at] |= {"head": True, "head_value": _value_sha(r["served"])}
+                    held[at] |= {
+                        "head": True,
+                        "head_value": _value_sha(r["served"]),
+                        "beside": bool(r["beside"]),
+                    }
             since_export = params | {"exported": to_naive_utc(run.exported)}
             for r in await run.ch.query_all(_REDACTED_BY_APPLY, params=since_export):
                 ended[(org, str(r["mid"]), int(r["version"]))] = as_aware_utc(r["last"])
@@ -1669,8 +1678,9 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     """The version scrubbed again with the reason and actor it was scrubbed with, past the
     op's gates, as `loom reconcile` replays a redaction. When the copy serves it as the
     key's head, the write that replaced it lost with the restore, it is scrubbed in place
-    with its derived rows, unless the store's head still serves its text: a redaction
-    leaves the live head."""
+    with its derived rows, unless the store's head still serves its text, which a
+    redaction leaves: then only what the redaction cleared beside the value
+    (`_scrub_beside`)."""
     import server.memory.store as memory_repo
     from server.memory.app.curation import redact_version_with_copies
 
@@ -1691,6 +1701,8 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         e["head_value"] and held.get("head_value") == e["head_value"]
     )
     if held["head"] and keeps:
+        if held["beside"]:
+            return await _scrub_beside(run, e)
         return "skipped: the copy's head, whose text the store's head still serves"
     if not run.apply:
         run.redactions.add(_call(e))
@@ -1722,6 +1734,35 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     run.scrubbed.update((org, str(m), int(v)) for m, v in versions)
     await _redacted(e)
     return ISSUED
+
+
+async def _scrub_beside(run: _Apply, e: dict[str, Any]) -> str:
+    """The copy's head, a version the store redacted while its own head serves the same
+    value: the value stays, and what the redaction cleared beside it goes, its evidence
+    first, which equal values need not share, with the cached answers and precedents of
+    the key, which `memory.redact` deleted. Its `memory.redact` row is written."""
+    import server.memory.store as memory_repo
+
+    if not run.apply:
+        return f"{WOULD}, {_VALUE_KEPT}"
+    org, memory_id, version = str(e["org"]), str(e["memory_id"]), int(e["version"])
+    target = await memory_repo.find_history_target(org, memory_id, version, ch=run.ch)
+    if target is None:
+        return "skipped: the copy does not hold the version"
+    key = (
+        org,
+        target.namespace,
+        target.agent,
+        target.user_id,
+        target.session_id,
+        target.memory_key,
+    )
+    await memory_repo.scrub_beside_value(key, memory_id, version, ch=run.ch)
+    await memory_repo.delete_llm_response_cache_by_key(org, target.memory_key, ch=run.ch)
+    await memory_repo.delete_code_answers_by_key(org, target.memory_key, ch=run.ch)
+    await memory_repo.delete_ask_precedents_by_key(org, target.memory_key, ch=run.ch)
+    await _redacted(e)
+    return f"{ISSUED}, {_VALUE_KEPT}"
 
 
 def _scrub_again(run: _Apply, e: dict[str, Any], held: dict[str, Any]) -> bool:
