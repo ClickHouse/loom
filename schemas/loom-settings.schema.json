@@ -7213,7 +7213,7 @@
           "default": 5,
           "minimum": 1,
           "type": "integer",
-          "description": "Seconds a memory write waits for the publication lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it answers PUBLICATION_PENDING, and holds the deliveries of a commit it writes ClickHouse rows of its own for; also how long a knowledge write holds its document's delivery."
+          "description": "Seconds a request that sends rows to ClickHouse itself holds their delivery, past which it sends nothing more; a memory write also waits this long for the publication lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it answers PUBLICATION_PENDING."
         },
         "pg_restore_batch_rows": {
           "default": 500,
