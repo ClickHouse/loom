@@ -67,10 +67,10 @@ _REPLACE = (
     "ON CONFLICT (org, namespace, slot) DO UPDATE SET value = EXCLUDED.value, "
     f"detail = EXCLUDED.detail, actor = EXCLUDED.actor, written_at = {_VERSION}"
 )
-# Only an erasure's own reset (it carries `drop`) is written over an erasure's reset whose
-# partition drop is still to come: its resume finds the namespace by that row. The one
-# other is the restore reset (`WRITE_RESTORE_RESET`). Neither side is ever NULL: a missing
-# key is simply not contained.
+# Only an erasure's own reset (it carries `drop`) and the restore reset
+# (`WRITE_RESTORE_RESET`, which says why) are written over an erasure's reset whose
+# partition drop is still to come: the erasure's resume finds the namespace by that row.
+# Neither side is ever NULL: a missing key is simply not contained.
 _PENDING = f"'{json.dumps(PENDING_DETAIL, sort_keys=True)}'::jsonb"
 _UNLESS_PENDING = f" WHERE EXCLUDED.detail ? 'drop' OR NOT t.detail @> {_PENDING}"
 

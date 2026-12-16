@@ -1156,13 +1156,13 @@ first when it resumes. No other request but `loom reconcile`'s restore reset (ab
 written over a drop that is to come: the others leave the namespace out, since the
 erasure's second `reset` is later than any they would have written. A namespace erasure
 waits what is left of 120 s since the last fill start of its own namespaces, drops their
-partitions and then deletes the namespace's state rows. A write, a move or a restore that an erasure
-overtook deletes or retires its chunks and then reads the state again, not from its
-cache, because its index rows went in first. Where the namespace's method is `hnsw` it
-writes a `reset`. Where the namespace has no index, because the erasure deleted its
-state rows or its method was turned off and the build has written `off`, it drops the
-namespace's partitions of `chunk_vectors`, which no search reads and no build would
-empty. It then
+partitions and then deletes the namespace's state rows. A write, a move or a restore
+that an erasure overtook deletes or retires its chunks and then reads the state again,
+not from its cache, because its index rows went in first. Where the namespace's method
+is `hnsw` it writes a `reset`. Where the namespace has no index, because the erasure
+deleted its state rows or its method was turned off and the build has written `off`, it
+drops the namespace's partitions of `chunk_vectors`, which no search reads and no build
+would empty. It then
 reads the state once more and writes a `reset` when the method was turned on while the
 drop ran, or when the state cannot be read: the drop removed rows of that index. Where
 the method was turned off and the build has not written `off` yet, it drops nothing: a
