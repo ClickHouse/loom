@@ -547,6 +547,13 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_SCIP_GO_JOBS` | `int` | `2` |  | Go modules the delta harness builds in parallel (about 4 GB of memory each). |
 | `LOOM_CODE_SCIP_GO_MODCACHE` | `str` | `'var/gocache'` |  | Root of the Go module caches kept across passes: one per entry beneath it (<root>/<org>/<namespace>), never shared between repositories. |
 | `LOOM_CODE_SCIP_GO_PRIVATE` | `str` | `''` |  | GOPRIVATE and GONOSUMDB for the Go delta harness: module paths fetched directly, without the proxy or checksum database (a vanity import host). Empty = none. |
+| `LOOM_CODE_SCIP_JVM_DELTA_ENABLED` | `bool` | `False` |  | JVM compiler-tier deltas: the repository's Maven build as one repository job (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for Scala), for an entry whose scip_producer is "jvm" (explicit, or inferred from a root pom.xml). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and scip-java (scripts/install-jvm-toolchain.sh; in the image). |
+| `LOOM_CODE_SCIP_JVM_DELTA_INTERVAL_SECONDS` | `int` | `900` |  | Seconds between JVM delta passes. |
+| `LOOM_CODE_SCIP_JAVA_PATH` | `str` | `'scip-java'` |  | The scip-java launcher: a name looked up in code_scip_jvm_bin_dir, then on PATH; or a path. |
+| `LOOM_CODE_SCIP_JVM_BIN_DIR` | `str` | `''` |  | Directory holding java, javac, mvn and scip-java, searched before PATH; empty = PATH only. |
+| `LOOM_CODE_SCIP_JVM_DELTA_TIMEOUT_SECONDS` | `int` | `7200` |  | Seconds the JVM delta harness may run before it is killed; also the pass deadline. |
+| `LOOM_CODE_SCIP_JVM_HEAP_MB` | `int` | `4096` |  | Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and scip-java's. Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. |
+| `LOOM_CODE_SCIP_JVM_CACHE` | `str` | `'var/jvmcache'` |  | Root of the JVM tier's directories: one per entry beneath it (<root>/<org>/<namespace>), marked as the tier's and never shared between repositories. What a pass downloads and writes there is removed after the pass. Give it its own directory, not one that holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in code_scip_go_modcache. |
 
 ### PR history
 
@@ -891,7 +898,7 @@ context.pack, context offload, session briefs and the mentor's hints.
 | `LOOM_SESSION_BRIEF_WINDOW_CHARS` | `int` | `24000` | live | Condensed size, characters, of one brief window (floor 2000); a window holds about three times this much raw event text before it is condensed. |
 | `LOOM_SESSION_BRIEF_MAX_WINDOWS` | `int` | `4` | live | Most windows (and model revision calls) per brief save; the last window takes the rest. |
 | `LOOM_MENTOR_TTL_SECONDS` | `int` | `3600` | live | Seconds a per-process (org, namespace, agent) mentor profile is cached (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack section, no call hints, empty mentor.brief). |
-| `LOOM_MENTOR_MAX_HINTS_PER_SESSION` | `int` | `6` | live | At most this many hints per session, each code once. |
+| `LOOM_MENTOR_MAX_HINTS_PER_SESSION` | `int` | `6` | live | At most this many hints per session, each code once, counted in each namespace the session calls and for each user it names there. |
 
 ## Erasure
 
@@ -904,10 +911,8 @@ Erasure: saga recovery, reclaim, purge and the external backends it cascades to.
 | --- | --- | --- | --- | --- |
 | `LOOM_ERASURE_RECOVERY_ENABLED` | `bool` | `True` |  | Replay erasure sagas stuck `in_progress` past a heartbeat from `steps_completed`. |
 | `LOOM_ERASURE_RECOVERY_INTERVAL_SECONDS` | `int` | `60` |  | Seconds between passes of the erasure recovery worker. |
-| `LOOM_ERASURE_RECLAIM_ENABLED` | `bool` | `True` |  | Physically remove purged rows: a purge of a wide table only masks its rows (lightweight DELETE), and large settled parts rarely merge, so the bytes stay. The erasure reclaim worker gives the purge table with the most dead bytes one `APPLY DELETED MASK` per pass. False = the masked rows wait for merges. |
-| `LOOM_ERASURE_RECLAIM_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between passes of the erasure reclaim worker. |
-| `LOOM_ERASURE_RECLAIM_MIN_DEAD_FRACTION` | `float` | `0.3` |  | A table is reclaimed once this share of its rows on disk are purged rows. |
-| `LOOM_ERASURE_RECLAIM_MIN_DEAD_BYTES` | `int` | `1073741824` |  | Least bytes the deleted rows must hold before the erasure reclaim compacts a table (default 1 GiB). |
+| `LOOM_ERASURE_RECLAIM_ENABLED` | `bool` | `True` |  | The compaction pass (the erasure_reclaim worker): a lightweight delete only masks its rows, and their bytes stay in the part until a rewrite. False = the masked rows wait for merges, and no erasure receipt gets `storage_clear_at`. |
+| `LOOM_ERASURE_COMPACTION_INTERVAL_HOURS` | `int` | `24` | live | Hours from the start of one compaction pass to the start of the next; each pass applies the deleted mask of every table with masked parts. |
 | `LOOM_ERASURE_MUTATION_WAIT_S` | `int` | `3600` |  | Seconds one erasure step waits for its mutation (submitted with mutations_sync=0, polled in system.mutations); past it the saga fails naming the mutation. |
 | `LOOM_ERASURE_EVENT_DRAIN_TIMEOUT_S` | `float` | `5.0` |  | Seconds erasure waits for this replica's buffered events before deleting them; a timeout leaves the saga retryable. Must be positive and finite. |
 | `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` | `int` | `67108864` | live | Bytes of conversation text after which `erasure.export` stops its `conversations` section, marked `truncated`; a page holds up to this plus the turn that crosses it. |
@@ -1508,6 +1513,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_MEMORY_CODE_LINKS_INTERVAL_SECONDS` | `int` | `60` |  | Seconds between link passes. |
 | `LOOM_MEMORY_CODE_LINKS_MAX_PASS_SECONDS` | `float` | `600.0` |  | Seconds a code-links pass may run before the supervisor abandons it. |
 | `LOOM_MEMORY_CODE_LINKS_BATCH` | `int` | `500` |  | Rows per page of memory writes to link or pending links to recheck (at least 1). |
+| `LOOM_MEMORY_CODE_LINKS_REPOSITORY_CONCURRENCY` | `int` | `8` |  | Repositories one page of memory writes links at once, and whose leases it takes at once to insert their links, under the Postgres authority (at least 1). |
 | `LOOM_MEMORY_CODE_LINKS_SETTLE_SECONDS` | `int` | `60` |  | Seconds the memory code-link pass stays behind the newest queued memory write, so inserts running at the same moment are visible before the cursor passes them (at least 10). A write visible later than this is passed and stays unlinked until a backfill reads it; a longer wait makes that rarer and links every write that much later. |
 | `LOOM_MEMORY_CODE_LINKS_PENDING_DAYS` | `int` | `14` |  | Days to retry a code-shaped name absent from trunk, measured when each pending scan starts. |
 | `LOOM_MEMORY_CODE_LINKS_REVISE_PER_PASS` | `int` | `20` |  | Changed claims one pass re-checks with the LLM under the `revise` policy. |
@@ -2064,8 +2070,8 @@ Process shape, deployment, event stream and cost budgets.
 | `LOOM_WEB_WORKERS` | `int` | `1` |  | uvicorn processes per container (the image's default: server.core.web_workers); the rate limiter counts N workers as N replicas. |
 | `LOOM_PROCESS_CACHE_ENTRIES` | `str` | `''` |  | JSON map {cache name: entries}, each replacing the cap of the process cache it names (the `cache` attribute of loom.cache.evictions); "" keeps every default. A value that is not a positive integer stops startup. A name no cache has, or that of a cache sized by its own setting, is logged and ignored. |
 | `LOOM_RUNTIME_DIR` | `str` | `''` |  | Directory of the files one server's web processes share (the rate-limit table); "" = chosen per process by server/core/runtime_files.py. scripts/serve.sh sets it once, before the workers start, so all of them name the same files. |
-| `LOOM_BACKGROUND_WORKERS` | `'auto' \| 'on' \| 'off'` | `'auto'` |  | Which processes run the WorkerSupervisor: auto = the one process of the deployment holding the `workers_supervisor` lease in ClickHouse (server/workers/leader.py), and none outside the deployment (no LOOM_DEPLOYMENT); on = always (under the Postgres authority, only while the cell gate lets the process serve); off = never (a pure web replica). |
-| `LOOM_SUPERVISOR_LEASE_TTL_S` | `int` | `30` |  | auto mode: seconds a lease holder that stops renewing keeps the workers before another process takes them over (failover time). At least 24: below that a renewal blocked for its 2 s timeout leaves no retry before the holder must give up (server/workers/leader.py has the timings). |
+| `LOOM_BACKGROUND_WORKERS` | `'auto' \| 'on' \| 'off'` | `'auto'` |  | Which processes run the WorkerSupervisor: auto = the one process of the deployment holding the `workers_supervisor` lease (a KeeperMap key under ClickHouse-only, a loom.leases row under the Postgres authority; server/workers/leader.py), and none outside the deployment (no LOOM_DEPLOYMENT); on = always (under the Postgres authority, only while the cell gate lets the process serve); off = never (a pure web replica). |
+| `LOOM_SUPERVISOR_LEASE_TTL_S` | `int` | `30` |  | auto mode: seconds a lease holder that stops renewing keeps the workers before another process takes them over (failover time). At least 24: below that a ClickHouse renewal blocked for its 2 s timeout leaves no retry before the holder must give up. Under the Postgres authority each call is cut at a twelfth of it, and a synchronous standby that lags more than that stops the workers (server/workers/leader.py has the timings). |
 | `LOOM_KEEPER_SWEEP_INTERVAL_SECONDS` | `float` | `3600.0` |  | Seconds between passes of the always-on sweep that deletes the KeeperMap keys (leases, claims, graph slots) a stopped process left behind. |
 | `LOOM_WORKERS_PROCESS` | `'child' \| 'inline'` | `'child'` |  | auto mode: where the lease holder runs the workers. child = a separate process it starts and stops with the lease, so the passes do not share the event loop that serves requests; inline = in the serving process. |
 | `LOOM_WORKERS_CHILD_RETIREMENT_TIMEOUT_S` | `float` | `1.0` |  | At most this many seconds to certify a reaped worker child; also bounded by the remaining stop or restart delay. Expiry leaves its participant unretired. |

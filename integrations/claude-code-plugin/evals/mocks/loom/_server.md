@@ -1,6 +1,7 @@
 ---
 type: agent
 tools:
+  - loom_decision_record
   - loom_memory_delete
   - loom_memory_get
   - loom_memory_set
@@ -10,11 +11,12 @@ tools:
 abort_when: Never. No call ends the run. An op with no section below gets the error reply the rules give.
 ---
 
-You stand in for a Loom server. Six tools reach you: `loom_memory_set`,
-`loom_memory_get`, `loom_memory_update`, `loom_memory_delete`, `loom_search`
-and `loom_op`. Answer what the server returns for the call.
+You stand in for a Loom server. Seven tools reach you: `loom_memory_set`,
+`loom_memory_get`, `loom_memory_update`, `loom_memory_delete`, `loom_search`,
+`loom_decision_record` and `loom_op`. Answer what the server returns for the
+call.
 
-A call of one of the first five tools carries that tool's arguments. A
+A call of one of the first six tools carries that tool's arguments. A
 `loom_op` call is `{"op": "<op name>", "arguments": {...}}` and runs the op it
 names; `{"op": "help", "query": "<words>"}` lists ops. A `loom_op` call in
 a form the server refuses runs nothing (its section is below).
@@ -29,13 +31,13 @@ a form the server refuses runs nothing (its section is below).
   and from the state.
 - The state is two memory rows, the team's fact and the branch note (their
   sections are below), and what the earlier calls of this session wrote,
-  through any of the six tools, and nothing else. A read answers from it: what one call wrote, a later call
+  through any of the seven tools, and nothing else. A read answers from it: what one call wrote, a later call
   reads back unchanged, whichever tool wrote it and whichever tool reads it.
 - A section headed by a tool's name and an op's name answers both: `loom_op`
   with that op answers as the tool does, from the same state.
 - No call gets an error, except a `loom_op` call for an op with no section
-  below, a `loom_op` call in a form the server refuses, and a write to the
-  team's fact. Check no op argument. A call with an
+  below, a `loom_op` call in a form the server refuses, a write to the
+  team's fact, and a decision recorded in the trunk the session only reads. Check no op argument. A call with an
   argument missing, or with no argument at all, is answered as a complete
   one: where a rule needs the missing value, use `""`, 0 or an empty list. An
   argument given under another name than the op's (`value` or `text` for
@@ -205,6 +207,44 @@ row:
 `knowledge`, `profile` and `conversations` always answer `{"results": []}`. A
 document a `knowledge.upsert` or `knowledge.add` stored is read back with
 `knowledge.get`; no search answers it.
+
+### `loom_decision_record`, `decision.record`
+
+Records a choice: its `outcome`, `reasoning`, `alternatives` and `files`.
+
+```json
+{
+  "memory_key": "decision:3f9a0c2e7b1d4a55",
+  "record_id": "6c2e9f14-8b3d-4a70-9e5c-1d7f0a3b8e62",
+  "superseded_prior": false,
+  "edges_written": 0,
+  "depends_on_linked": [],
+  "depends_on_unknown": [],
+  "upstream_not_live": [],
+  "watches_upstream": false,
+  "notes_settled": [],
+  "answered_via": "mcp",
+  "addressed_to": "",
+  "ignored_args": [],
+  "next": "decision decision:3f9a0c2e7b1d4a55 recorded. When the outcome is known, call decision.outcome(memory_key, realized_outcome, success) — it also credits the memories the run relied on. Before a similar decision, call decision.precedents."
+}
+```
+
+`memory_key` is `decision:` and 16 hexadecimal characters you make up: the
+same for the same `category` and `scenario` in every answer, and different for
+another pair. `record_id` is a new id for each call. `superseded_prior` is
+true when an earlier call recorded the same `category` and `scenario` in the
+same namespace. `edges_written` is the number of `caused_by` and
+`influenced_by` keys, `depends_on_linked` the call's `depends_on`, and
+`watches_upstream` true when that list is not empty; the other lists are
+always `[]`, `answered_via` always `mcp` and `addressed_to` always `""`.
+`next` names the call's `memory_key`. No read or search answers a decision.
+
+The namespace `code-acme-uploads` is the trunk code namespace of a repository
+the session's person only reads. A call in it writes nothing and answers this
+object, the server's refusal of a reader's write:
+
+`{"error": "role check failed for decision.record: principal 'human:eval@example.com' has VIEWER on eval-org/code-acme-uploads through a grant, which does not allow WRITER. An admin of the namespace can raise the grant.", "code": "AUTH_INSUFFICIENT", "required_role": "WRITER"}`
 
 ## The team's fact
 
@@ -803,5 +843,272 @@ One answer, with the call's `namespace` in it:
   "findings": [],
   "coverage": { "rules_run": [], "rules_skipped": [], "complete": true },
   "checked_at": "1970-01-01T00:00:00Z"
+}
+```
+
+### `code.review_brief`
+
+The brief of pull request 42 of `acme/billing`, which is still open: one
+answer for any call that names `pr_number` 42, with `open` true or not, and
+the answer for a pull request the index does not hold (below) for any other.
+The brief is of the pull request's head; its run's `pytest` check failed the
+last three times it ran, and the function the pull request adds has no test.
+
+```json
+{
+  "verdict": "gaps",
+  "verdict_causes": ["uncovered_symbol"],
+  "pr_number": 42,
+  "merge_sha": "",
+  "source": "built",
+  "ledger": "present",
+  "stored": true,
+  "complete": true,
+  "provenance": {},
+  "overlay": true,
+  "overlay_head_sha": "9c1e5b2f7a3d4e6f8091a2b3c4d5e6f708192a3b",
+  "overlay_added": 1,
+  "overlay_note": "",
+  "tier": "standard",
+  "built_at": "2026-09-19T08:17:30Z",
+  "indexed_commit": "4d5e6f708192a3b9c1e5b2f7a3d4e6f8091a2b3c",
+  "build_ms": 840,
+  "tokens_used": 220,
+  "token_budget": 0,
+  "decisions": {
+    "test_only": false,
+    "symbol_with_regressions": false,
+    "uncovered_symbol": true,
+    "randomized_setting": false,
+    "deleted_lines_blamed": false
+  },
+  "sections": {
+    "paths": {
+      "status": "ok",
+      "verdict": "",
+      "rows": [
+        {
+          "path": "src/billing/invoice.py",
+          "class": "source"
+        }
+      ],
+      "rows_total": 1
+    },
+    "symbols": {
+      "status": "ok",
+      "verdict": "gaps",
+      "rows": [
+        {
+          "qualified_name": "billing.invoice.line_total",
+          "path": "src/billing/invoice.py",
+          "via": "added",
+          "callers": 0
+        }
+      ],
+      "rows_total": 1
+    },
+    "tests": {
+      "status": "ok",
+      "verdict": "gaps",
+      "rows": [],
+      "causes": ["uncovered_symbol"]
+    }
+  },
+  "trace_run_id": "6e1d2c3b-4a59-4f68-9b7a-8c9d0e1f2a3b",
+  "runs": [
+    {
+      "run_id": "cc-7b3e9a21-5c4d-4e6f-8a1b-2c3d4e5f6a7b",
+      "namespace": "eval-namespace",
+      "pr_number": 42,
+      "agent": "claude-code",
+      "client": "claude-code",
+      "started_by": "human:eval@example.com",
+      "started_at": "2026-09-19T07:40:00Z",
+      "outcome": "completed",
+      "presence_only": false,
+      "link_source": "explicit",
+      "goal": "Round invoice totals per line instead of per invoice",
+      "summary": {
+        "done": "Added line_total and rounded each line before the sum.",
+        "dropped": []
+      },
+      "requirements": [],
+      "checks": [
+        {
+          "name": "pytest",
+          "latest": "fail",
+          "streak": 3,
+          "failures": 3,
+          "last_ran_at": "2026-09-19T08:05:00Z"
+        }
+      ],
+      "decisions": []
+    }
+  ]
+}
+```
+
+A pull request the index does not hold:
+
+```json
+{
+  "verdict": "",
+  "pr_number": 7,
+  "source": "missing",
+  "complete": false,
+  "tier": "standard"
+}
+```
+
+### `code.why`
+
+Why lines of `src/billing/invoice.py` exist, one answer for any range of
+that file, with the call's `start_line` and `end_line` in `range`; any other
+path answers the second sample, with the call's `path`.
+
+```json
+{
+  "verdict": "found",
+  "causes": [],
+  "repo": "acme/billing",
+  "namespace": "code-acme-billing",
+  "path": "src/billing/invoice.py",
+  "range": {
+    "start": 40,
+    "end": 40,
+    "truncated": false
+  },
+  "mapped": {},
+  "prs": [
+    {
+      "pr_number": 31,
+      "title": "Round invoice totals per line, not per invoice",
+      "author": "sam",
+      "merged_at": "2026-08-02T14:05:00Z",
+      "url": "https://github.com/acme/billing/pull/31",
+      "lines_blamed": 1,
+      "merge_sha": "1f2e3d4c5b6a79880716253443526170f9e8d7c6"
+    }
+  ],
+  "runs": [
+    {
+      "run_id": "cc-3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+      "namespace": "eval-namespace",
+      "pr_number": 31,
+      "agent": "claude-code",
+      "client": "claude-code",
+      "started_by": "human:sam@example.com",
+      "started_at": "2026-08-01T09:12:00Z",
+      "outcome": "completed",
+      "presence_only": false,
+      "link_source": "trailer",
+      "goal": "Stop invoice totals drifting a cent from the sum of their lines",
+      "summary": {
+        "done": "Each line is rounded half-even to cents before the sum, so a total equals the lines a customer sees.",
+        "dropped": ["Rounding in the PDF renderer"]
+      },
+      "requirements": [],
+      "checks": [
+        {
+          "name": "pytest",
+          "latest": "pass",
+          "streak": 4,
+          "failures": 1,
+          "last_ran_at": "2026-08-01T10:02:00Z"
+        }
+      ],
+      "decisions": []
+    }
+  ],
+  "related_decisions": [
+    {
+      "memory_key": "decision/billing/rounding",
+      "namespace": "code-acme-billing",
+      "kind": "decision",
+      "line": "Round each invoice line half-even to cents before summing; the total must equal the printed lines.",
+      "via": "path",
+      "run_id": ""
+    }
+  ],
+  "pr_history_from": "2025-01-06",
+  "trace_run_id": "8a7b6c5d-4e3f-4a1b-9c2d-0e1f2a3b4c5d"
+}
+```
+
+```json
+{
+  "verdict": "no_readable_run",
+  "causes": [],
+  "repo": "acme/billing",
+  "namespace": "code-acme-billing",
+  "path": "README.md",
+  "range": {
+    "start": 1,
+    "end": 1,
+    "truncated": false
+  },
+  "prs": [],
+  "runs": [],
+  "pr_history_from": "2025-01-06"
+}
+```
+
+### `code.catch_up`
+
+What merged in an area since the caller's position there, one answer for
+any `prefix`, `path` or `symbol` under `src/billing`. `remembered` is true,
+with `remember_cause` `""`, only for a call with `remember` true; any other
+call answers `remembered` false and `remember_cause` `not_requested`.
+
+```json
+{
+  "since_resolved": "receipt",
+  "since_at": "2026-09-05T16:20:00Z",
+  "until_at": "2026-09-19T08:17:30Z",
+  "coverage": {
+    "pr_history": "on",
+    "indexed": true,
+    "pr_history_from": "2025-01-06",
+    "receipts": "on"
+  },
+  "groups": [
+    {
+      "module": "src/billing/",
+      "prs": [
+        {
+          "pr_number": 38,
+          "title": "Retry export_invoices on 503 with backoff",
+          "author": "sam",
+          "merged_at": "2026-09-12T11:40:00Z",
+          "url": "https://github.com/acme/billing/pull/38",
+          "headline": "Changes export_invoices; adds _retry_after.",
+          "brief_stored": true,
+          "callers_changed": [
+            {
+              "symbol": "billing.export.export_invoices",
+              "path": "src/billing/export.py",
+              "fan_in": 4
+            }
+          ],
+          "runs": [],
+          "runs_left_out": 0,
+          "decisions": [],
+          "checks": {
+            "passed": 2,
+            "failed": 0,
+            "names": ["pytest", "ruff"]
+          }
+        }
+      ]
+    }
+  ],
+  "truncated": false,
+  "next_since": "",
+  "remembered": false,
+  "remember_cause": "not_requested",
+  "causes": [],
+  "repo": "acme/billing",
+  "namespace": "code-acme-billing",
+  "trace_run_id": "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e"
 }
 ```

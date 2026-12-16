@@ -636,6 +636,7 @@ def test_entity_vectors_is_in_the_census_for_both_scopes() -> None:
         "loom.conversation_embeddings",
         "loom.document_rules",  # configuration its step deletes, uncounted (STEP_ONLY_TABLES)
         "loom.embedding_cache",  # deleted org-wide, uncounted: traffic refills it
+        "loom.erasure_hold_waits",  # held addresses an erasure skipped (STEP_ONLY_TABLES)
         "loom.instance_transfer_parts",  # dropped with its transfer, counted by its org rows
         "loom.instance_transfers",
     }:
@@ -1508,7 +1509,7 @@ async def test_completed_since_rewrites_the_documents_naming_the_user_up_to_the_
     monkeypatch.setattr(steps_pg, "scrub_pg_document_people", pg_scrubbed)
     row = {"org": "o", "id": "c1"}
     left = await hygiene._document_people_left(
-        object(), row, "user", spellings, since, resume=resume
+        object(), row, "user", "alice", spellings, since, resume=resume
     )
     if resume:
         assert left == 0
@@ -1522,7 +1523,8 @@ async def test_completed_since_rewrites_the_documents_naming_the_user_up_to_the_
         assert (left, steps) == (2, [])
     assert erasure_mutations.current_saga() == ("", "")
     assert (
-        await hygiene._document_people_left(object(), row, "namespace", [], since, resume=True) == 0
+        await hygiene._document_people_left(object(), row, "namespace", "n", [], since, resume=True)
+        == 0
     )
 
 

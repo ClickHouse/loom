@@ -225,3 +225,33 @@ tests:
       - eval_time: 20m
         alertname: LoomIntegrityInvariantBroken
         exp_alerts: []
+  - name: a Slack source's walk 93,000 s behind stays quiet
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_slack_follow_lag_seconds{job="loom/loom.loom",instance="loom-workers-0:7",check="walk"}
+        values: 93000x120
+    alert_rule_test:
+      - eval_time: 1h30m
+        alertname: LoomSlackFollowBehind
+        exp_alerts: []
+  - name: a Slack source's walk 94,000 s behind for an hour
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_slack_follow_lag_seconds{job="loom/loom.loom",instance="loom-workers-0:7",check="walk"}
+        values: 94000x120
+      - series: loom_knowledge_slack_follow_lag_seconds{job="loom/loom.loom",instance="loom-workers-0:7",check="recent_replies"}
+        values: 3600x120
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LoomSlackFollowBehind
+        exp_alerts: []
+      - eval_time: 1h30m
+        alertname: LoomSlackFollowBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: "A Slack source has not followed Slack's deletions and edits for more than 26 hours"
+              description: "knowledge.source.list names it: slack_changes_reflected_at or slack_reply_edits_reflected_at in its sync block is older than 26 hours. Its turns may be rate limited, failing, or larger than their share of the pass (raise knowledge_source_sync_max_pass_seconds). The deployment may hold more Slack sources than one pass turns: about 5 typical sources per Slack app token and 80 in all at the defaults; split a token's sources over more Slack apps, or raise knowledge_source_sync_max_pass_seconds (each 600 s adds about 5 sources per token). Its daily walk lists every message since each channel was added and grows with the source's age: lower knowledge_source_sync_full_interval_seconds so walks start sooner (every source then lists in full more often)."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomslackfollowbehind

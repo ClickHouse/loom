@@ -149,9 +149,21 @@ LANES: tuple[Lane, ...] = (
         "java/",
         "java",
         "a record, a Spring / JDBC repository and the SQL it runs, a generic interface, a "
-        "generic annotated class with a constructor and delegating calls, and Spring, JAX-RS "
-        "and Micronaut controllers whose annotation routes are facets",
-        limits="`extends` / `implements` derive no inherits edge",
+        "generic annotated class with a constructor and delegating calls, a class extending "
+        "it, two interfaces extending a library type, by name and by a `*` import, Spring, "
+        "JAX-RS and Micronaut controllers whose annotation routes are facets, and a Spring "
+        "functional router whose routes are facets",
+        limits="a base binds only to a type in a file its name can come from: its import's "
+        "file, or a file named after it in the file's own package or a package it imports "
+        "with `*`; a library or `java.lang` base and a base qualified by a package are no "
+        "edge (F1); a base named like a `java.lang` type (`Record`, `Module`, `Process`) is "
+        "no edge unless the file imports it by name or declares it, also when the class's "
+        "own package declares a type of that name; a nested class's base binds only to a "
+        "type declared inside the nearest enclosing type that has a base of its own, which "
+        "may inherit a member type of that name, and a class in an anonymous class or an "
+        "enum constant's body gets no edge to its bases; a class declared in a block or an anonymous "
+        "class is no base outside it, and its own base named like such a class is no edge; "
+        "a file whose tree has a syntax error binds a base only to a type it declares",
     ),
     Lane(
         "js/", "javascript", "CommonJS exports, prototype methods, an IIFE and function expressions"
@@ -209,6 +221,30 @@ LANES: tuple[Lane, ...] = (
         "expands to every action, whatever `only` or `except` keep",
     ),
     Lane("prisma/", "prisma", "models, relations, an enum and attributes of the vendored schema"),
+    Lane(
+        "scala/",
+        "scala",
+        "a billing module: a case class with a companion object, a trait with an abstract "
+        "member, an enum, an opaque type, a class with a secondary constructor, a package "
+        "object, a top-level extension, calls bound within the file and across it (a Java "
+        "class's too), a test suite and a script's top-level calls bound from the file",
+        limits="a type name binds only to a type in a file it can come from: an import "
+        "resolves to no file, so an imported type name has no edge; a wildcard import whose "
+        "directory declares none of the file's type names, a library's or a repository "
+        "object's, leaves every type name the file neither declares nor imports with no edge, "
+        "its own package's included; a type name of both a wildcard's package and a package "
+        "in force, of two packages in force, or of two packages the file imports with "
+        "wildcards, has no edge, since imports and packaging blocks are read file-wide, and "
+        "so has one that a file other than a Python, TypeScript or JavaScript one in a "
+        "directory outside the file's source roots named like one of those packages also "
+        "declares (another sbt subproject's copy); a file with code both inside and outside "
+        "packaging blocks leaves every type name it neither declares nor imports with no "
+        "edge; a type of package scala or java.lang has no edge; a file whose tree has a "
+        "syntax error binds a type name only to a type it declares; a method call binds by "
+        "its own name; a Scala 3 top-level definition is a member of its file, not of the "
+        "JVM compiler tier's synthetic object",
+        manifests=((".java", frozenset({"java"})),),
+    ),
     Lane("proto/", "proto", "a package, an import, messages, an enum, a service and its RPCs"),
     Lane(
         "thrift/",
@@ -655,7 +691,7 @@ def _summarize() -> dict[str, Any]:
         if pf.lang in LANE_UNIT_LANGS:
             # The reference sites over the lane's table, as `ingest._lane_site_edges`
             lane = lane_module(pf.lang)
-            es = [*es, *bind_lane_sites(pf, lane, lane.reference_sites(pf), gated)]
+            es = [*es, *bind_lane_sites(pf, lane, lane.reference_sites(pf), gated, present_all)]
         if pf.lang in ("tla", "tla_config", "flatbuffers", "cmake", "doc"):
             # In-file edges plus the references bound
             # through the corpus's own name table, as `ingest._simple_lane_edges`
@@ -678,6 +714,11 @@ def _summarize() -> dict[str, Any]:
             sql_gated = gate_name_table(name_table, SQL_LANG)
             es = [*es, *sql_edges(rel, mod, statements, pf.symbols, sql_gated)]
             es.extend(_column_edges(rel, mod, statements, pf, sql_gated))
+        if pf.lang == "java":
+            # The bases under F1 against the corpus paths, as `ingest._java_heritage_edges`
+            from server.code.domain.extract.lang_java import heritage_edges, heritage_sites
+
+            es = [*es, *heritage_edges(pf, heritage_sites(pf), gated, present_all)]
         if (
             pf.lang in ts_langs
             or pf.lang in ("rust", "config", "python", "java")

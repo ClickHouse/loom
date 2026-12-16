@@ -59,6 +59,22 @@ describe("a deleted decision's footer", () => {
     vi.clearAllMocks();
   });
 
+  // Fails if a repository's trunk, whose review restores nothing, offers a Restore.
+  it("on a trunk says when the row was deleted and offers no Restore", () => {
+    render(
+      <DeletedMemoryFooter
+        entry={memory({ source_trace: "" })}
+        place={PLACE}
+        restoreReason={null}
+        restores={false}
+        docs={null}
+        onRestored={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/^Deleted/)).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it("offers nothing for a decision deleted for good for privacy", () => {
     footer(memory({ source_trace: "decision_cascade:privacy:retention" }), new Map());
     expect(screen.getByText(PRIVACY_LINE)).toBeInTheDocument();

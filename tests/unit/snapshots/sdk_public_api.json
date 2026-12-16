@@ -224,6 +224,7 @@
           "branch",
           "head_sha",
           "session_id",
+          "run_id",
           "trigger",
           "if_revision"
         ]
@@ -806,6 +807,10 @@
               "options"
             ],
             "record": [
+              "body",
+              "options"
+            ],
+            "review": [
               "body",
               "options"
             ]
@@ -3095,6 +3100,12 @@
           "source_resource_id",
           "source_class",
           "answered_via"
+        ],
+        "review": [
+          "memory_id",
+          "action",
+          "if_match_sha256",
+          "note"
         ]
       }
     },
@@ -3989,6 +4000,8 @@
           "known_as_of",
           "as_of",
           "stated_dates_only",
+          "since",
+          "until",
           "include_tags",
           "include_usage",
           "include_duplicates",

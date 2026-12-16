@@ -712,7 +712,7 @@ One legal hold, released ones too, and with `documents` a page of the documents 
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `hold_id` | `str` | required | The hold, "H-7". |
 | `documents` | `bool` | `False` | List the documents the hold covers. |
-| `waiting_only` | `bool` | `False` | Only documents whose deletion waits on a legal hold; implies documents. |
+| `waiting_only` | `bool` | `False` | Only documents whose deletion or erasure waits on a legal hold; implies documents. |
 | `if_removed` | `list[HoldTargetInput]` | *(computed)* | List the documents these targets of the hold cover and no other target of it covers, what removing them lets go, in place of the hold's documents; implies documents. |
 | `limit` | `int` | `100` | Documents per page, 1-500. |
 | `cursor` | `str \| None` | `None` | The previous page's next_cursor, sent with the same filters. |
@@ -743,7 +743,7 @@ A namespace's legal holds, newest first, with what each covers.
 | `holds` | `list[Hold]` |  |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; null on the last. |
 | `partial` | `bool` | True when `namespaces: ["*"]` left out restricted namespaces or collections you aren't a member of, so the list may not be complete; names none of them. |
-| `placement` | `Literal['open', 'not_in_release', 'rolling_out']` | Whether a hold can be placed now: `open`; `not_in_release`, this release cannot place holds; `rolling_out`, once every server runs this release. |
+| `placement` | `Literal['open', 'not_in_release', 'rolling_out']` | Whether a hold can be placed now: `open`; `rolling_out`, once every server runs this release; `not_in_release`, from a server of an older release that cannot place them. |
 
 ## `knowledge.legal_hold.place`
 
@@ -1669,7 +1669,8 @@ Add items to a registered document source or remove them, change a gdrive source
 | `mine_decisions` | `bool \| None` | `None` | Shared source only: whether the sync worker mines the source's documents for decisions; default unchanged. false stops mining from the next document and leaves the decisions already mined; true is refused (BAD_CONFIG) for a mirrored source… |
 | `paused` | `bool \| None` | `None` | Worker source only: true pauses it and false resumes it; default unchanged. |
 | `repo` | `str \| None` | `None` | Shared source only: the repository its documents describe, as add takes it; '' clears it and None keeps it. |
-| `members_notified` | `bool \| None` | `None` | slack only: true says the caller posted the notice in each channel added; required with add_items or add_links on a slack source (without it the call checks the channels and answers the notice, writing nothing), recorded in the audit log… |
+| `members_notified` | `bool \| None` | `None` | slack only: true says the caller posted the notice in each channel added or read again; required with add_items, add_links or read_again on a slack source (without it the call checks the channels and answers the notice, writing nothing)… |
+| `read_again` | `list[str]` | *(computed)* | slack only: channel ids the source holds to check and read again from now, each with its backfill_days before; after a channel turned private, was shared, deleted, archived or the app was removed. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

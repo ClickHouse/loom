@@ -2403,6 +2403,7 @@ export interface CodeRepoRemoveOutput {
   erasure_id?: string;
   mirror_removed?: boolean;
   sources_deactivated?: string[];
+  namespace_under_legal_hold?: boolean;
 }
 
 export interface CodeRepoRemoveAllInput {
@@ -4637,6 +4638,79 @@ export interface DecisionOutcomeOutput {
   memories_credited?: number;
 }
 
+export interface DecisionPrBlockInput {
+  org: string;
+  namespace: string;
+  repo?: string;
+  pr_number?: number;
+  run_id?: string;
+  branch?: string;
+  pr_files?: string[];
+  pr_files_complete?: boolean;
+  body?: string | null;
+  namespaces?: string[];
+}
+
+export interface PrBlockDecision {
+  key: string;
+  namespace: string;
+  stage: "decided" | "proposed";
+  line: string;
+}
+
+export interface PrBlockRemoved {
+  key: string;
+  line: string;
+  why: "superseded" | "retired" | "expired" | "private";
+  successor_line?: string;
+}
+
+export interface PrBlockElsewhere {
+  count?: number;
+  prs?: number[];
+}
+
+export interface PrBlockWithheld {
+  private?: number;
+  sensitive?: number;
+  private_keys?: PrBlockKey[];
+}
+
+export interface PrBlockKey {
+  key: string;
+  namespace: string;
+}
+
+export interface PrBlockNotCurrent {
+  superseded?: number;
+  retired?: number;
+  expired?: number;
+}
+
+export interface DecisionPrBlockOutput {
+  block?: string;
+  hash?: string;
+  offer_hash?: string;
+  preview?: string;
+  body?: string | null;
+  changed?: boolean;
+  body_chars?: number;
+  decisions?: PrBlockDecision[];
+  added?: PrBlockDecision[];
+  removed?: PrBlockRemoved[];
+  more?: number;
+  elsewhere?: PrBlockElsewhere;
+  withheld?: PrBlockWithheld;
+  not_current?: PrBlockNotCurrent;
+  redacted?: number;
+  runs?: string[];
+  runs_from?: Array<"linked" | "run" | "block" | "branch">;
+  edited?: boolean;
+  forge?: "github" | "forgejo" | "";
+  degraded?: string[];
+  ignored_args?: string[];
+}
+
 export interface DecisionPrecedentsInput {
   org: string;
   namespace: string;
@@ -4713,6 +4787,30 @@ export interface DecisionRecordOutput {
   addressed_to?: string;
   ignored_args?: string[];
   next?: string;
+}
+
+export interface DecisionReviewInput {
+  org: string;
+  namespace: string;
+  memory_id: string;
+  action: "confirm" | "withdraw";
+  if_match_sha256?: string;
+  note?: string;
+}
+
+export interface DecisionReviewOutput {
+  changed: boolean;
+  memory_id: string;
+  namespace: string;
+  version: number;
+  content_sha256: string;
+  status: string;
+  confirmation: Confirmation;
+  review_id?: string;
+  actor?: string;
+  check_flags_reviewed?: number;
+  sha256_before?: string;
+  participant?: boolean;
 }
 
 export interface EntityDecideInput {
@@ -4928,6 +5026,16 @@ export interface ErasureListRow {
   reversals_count?: number;
   residue_count?: number;
   verified_at?: string | null;
+  held_skipped?: number | null;
+  waiting_on_holds?: WaitingOnHold[] | null;
+  holds_partial?: boolean | null;
+}
+
+export interface WaitingOnHold {
+  hold_id: string | null;
+  namespace: string;
+  documents: number;
+  turns?: number;
 }
 
 export interface ErasureListOutput {
@@ -4995,9 +5103,13 @@ export interface ErasureStatusOutput {
   residue?: Record<string, number>;
   verified_at?: string | null;
   census?: Record<string, number> | null;
+  storage_clear_at?: string | null;
   purge?: boolean;
   sources_without_reader?: SourceWithoutReader[] | null;
   sources_without_reader_truncated?: boolean;
+  held_skipped?: number | null;
+  waiting_on_holds?: WaitingOnHold[] | null;
+  holds_partial?: boolean | null;
 }
 
 export interface ExtractionPolicyClearInput {
@@ -7595,6 +7707,7 @@ export interface Hold {
   coverage: TargetCoverage[];
   documents: number;
   deferred_deletions?: Record<string, number> | null;
+  waiting_erasures?: WaitingErasure[] | null;
 }
 
 export interface HoldTargetOut {
@@ -7609,6 +7722,13 @@ export interface TargetCoverage {
   documents: number;
 }
 
+export interface WaitingErasure {
+  erasure_id: string;
+  reference?: string;
+  documents: number;
+  turns?: number;
+}
+
 export interface HeldDocument {
   source_uri: string;
   title: string;
@@ -7616,6 +7736,7 @@ export interface HeldDocument {
   target: string;
   deferred_cause?: string | null;
   also_held_by?: string[];
+  waiting_erasure?: string | null;
 }
 
 export interface KnowledgeLegalHoldGetOutput {
@@ -8761,7 +8882,14 @@ export interface KnowledgeSourceSync {
   verified_gap_seconds?: number;
   /** `withhold` when the source's sync passes arrive less often than the bound past which its copies are withheld, `delete` when less often than the bound past which */
   outside_bound?: string;
+  /** For a source assigned to a worker subject: when its next sync pass is due, ISO UTC; empty while it waits for a person or is paused. For a source whose last sync */
   next_due_at?: string;
+  /** Slack only: every change Slack's history shows (a message deleted or edited, a thread deleted, a reply added or deleted) made before this time is reflected in L */
+  slack_changes_reflected_at?: string;
+  /** Slack only: every edit of a reply made before this time, in a thread with a message in the last 7 days, is reflected in Loom, ISO UTC; usually about 20 hours be */
+  slack_reply_edits_reflected_at?: string;
+  /** Slack only: the same for threads with no message in the last 7 days; usually 7 days or more behind now. */
+  slack_old_reply_edits_reflected_at?: string;
   documents_seen?: number;
   changed?: number;
   removed?: number;
@@ -9130,8 +9258,10 @@ export interface KnowledgeSourceUpdateInput {
   paused?: boolean | null;
   /** Shared source only: the repository its documents describe, as add takes it; '' clears it and None keeps it. Its live documents are tagged again over the next sy */
   repo?: string | null;
-  /** slack only: true says the caller posted the notice in each channel added; required with add_items or add_links on a slack source (without it the call checks the */
+  /** slack only: true says the caller posted the notice in each channel added or read again; required with add_items, add_links or read_again on a slack source (with */
   members_notified?: boolean | null;
+  /** slack only: channel ids the source holds to check and read again from now, each with its backfill_days before; after a channel turned private, was shared, delet */
+  read_again?: string[];
 }
 
 export interface KnowledgeSourceUpdateOutput {
@@ -10952,6 +11082,11 @@ export interface MemoryGetOutput {
   quote?: QuoteOut | null;
   source_gone?: boolean;
   reviews?: ReviewEntry[] | null;
+  review_actions?: string[] | null;
+  review_refusals?: Record<string, string> | null;
+  review_refusal_text?: Record<string, string> | null;
+  caller_participant?: boolean | null;
+  caller_review?: "" | "confirm" | "correct" | null;
   superseded_by?: string;
   duplicate_of?: string;
   conflict_verdict?: string;
@@ -12137,6 +12272,11 @@ export interface MemoryGetByIdOutput {
   quote?: QuoteOut | null;
   source_gone?: boolean;
   reviews?: ReviewEntry[] | null;
+  review_actions?: string[] | null;
+  review_refusals?: Record<string, string> | null;
+  review_refusal_text?: Record<string, string> | null;
+  caller_participant?: boolean | null;
+  caller_review?: "" | "confirm" | "correct" | null;
 }
 
 export interface MemoryHealthInput {
@@ -18796,6 +18936,7 @@ export interface TrackerSourceRemoveOutput {
   name: string;
   deactivated?: boolean;
   namespaces_retired?: string[];
+  namespaces_under_legal_hold?: string[];
 }
 
 export interface TrackerSourceRotateInput {
@@ -19277,8 +19418,10 @@ export type OpName =
   | "curator.status"
   | "decision.chain"
   | "decision.outcome"
+  | "decision.pr_block"
   | "decision.precedents"
   | "decision.record"
+  | "decision.review"
   | "entity.decide"
   | "entity.history"
   | "erasure.export"
@@ -19807,8 +19950,10 @@ export interface OpMap {
   "curator.status": { input: CuratorStatusInput; output: CuratorStatusOutput };
   "decision.chain": { input: DecisionChainInput; output: DecisionChainOutput };
   "decision.outcome": { input: DecisionOutcomeInput; output: DecisionOutcomeOutput };
+  "decision.pr_block": { input: DecisionPrBlockInput; output: DecisionPrBlockOutput };
   "decision.precedents": { input: DecisionPrecedentsInput; output: DecisionPrecedentsOutput };
   "decision.record": { input: DecisionRecordInput; output: DecisionRecordOutput };
+  "decision.review": { input: DecisionReviewInput; output: DecisionReviewOutput };
   "entity.decide": { input: EntityDecideInput; output: EntityDecideOutput };
   "entity.history": { input: EntityHistoryInput; output: EntityHistoryOutput };
   "erasure.export": { input: ErasureExportInput; output: ErasureExportOutput };
@@ -20337,8 +20482,10 @@ export const OPS: readonly OpSpec[] = [
   { name: "curator.status", group: "curator", method: "status", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "decision.chain", group: "decision", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
+  { name: "decision.pr_block", group: "decision", method: "prBlock", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true },
   { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"namespaces": ""} },
   { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": ""} },
+  { name: "decision.review", group: "decision", method: "review", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "entity.decide", group: "entity", method: "decide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "entity.history", group: "entity", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "erasure.export", group: "erasure", method: "export", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
@@ -20445,7 +20592,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.remove", group: "knowledge", method: "sourceRemove", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.source.rotate", group: "knowledge", method: "sourceRotate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": ""} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": ""} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false },

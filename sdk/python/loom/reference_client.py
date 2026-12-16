@@ -26,7 +26,9 @@ Every method is fail-soft by default: a 5xx after the transport's retries, a
 429 past the wait budget, or any 4xx comes back as `CallResult(ok=False,
 code=...)` instead of an exception, so a hook inside someone else's session
 degrades to "no memory this turn" rather than a stack trace. Construct with
-`fail_soft=False` to get the SDK's typed exceptions instead.
+`fail_soft=False` to get the SDK's typed exceptions instead. Construction itself
+raises for a `base_url` or an `api_key` the transport refuses; every call after it
+is fail-soft.
 """
 
 from __future__ import annotations

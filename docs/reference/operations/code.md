@@ -1227,7 +1227,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `org_readable` | `bool` | Deployment-level read rule (LOOM_CODE_ORG_READABLE / per-entry): when true every org principal reads this entry regardless of visibility. |
 | `path_prefixes` | `list[str]` | The path prefixes the entry indexes; `[""]` = the whole tree. |
 | `counts` | `dict[str, int]` | Live row counts per code table (`code_files`, `code_chunks`, `code_symbols`, …); empty in the brief answer. |
-| `state` | `dict[str, dict[str, str]]` | Every code_index_state row: {key: {value, detail, updated_at}}. |
+| `state` | `dict[str, dict[str, str]]` | Every code_index_state row: {key: {value, detail, updated_at}}; in Postgres mode without the document sources' sync rows, which `knowledge.source.*` serve. |
 | `workers` | `dict[str, CodeWorkerStatus]` | Per `code_*` worker, its enabled flag, interval and last pass; empty in the brief answer. |
 | `build_commit` | `str` | Capability catalogue: the build this server runs and every served code.* operation with the request fields its input model accepts, so a client checks for a route or a field instead of probing for a 404 or a 422. |
 | `ops` | `list[str]` | Every served `code.*` operation, sorted; empty in the brief answer. |
@@ -1551,7 +1551,7 @@ Add a repository's branch as a new read-only index.
 | `path_prefixes` | `list[str]` | *(computed)* | Path prefixes to index (`src/`, `lib/`); blank entries are dropped, [] indexes the whole tree. |
 | `exclude` | `list[str]` | *(computed)* | Globs never indexed for this repository (`vendor/`, `*.generated.go`); [] keeps the deployment's default exclude list. |
 | `exclude_generated` | `bool` | `True` | Refuse generated content (Go's `// Code generated … DO NOT EDIT.` header, the `@generated` marker, the repository's `.gitattributes` linguist rules) — on unless the maintainer says otherwise |
-| `scip_producer` | `Literal['', 'go', 'typescript', 'clang', 'python']` | `''` | The compiler tier's producer; "" infers it from the tree's manifests (go.mod → go, tsconfig / package.json → typescript, a root CMakeLists.txt → clang, pyproject → python) |
+| `scip_producer` | `Literal['', 'go', 'typescript', 'clang', 'python']` | `''` | The compiler tier's producer; "" infers it from the tree's manifests (go.mod → go, tsconfig / package.json → typescript, a root CMakeLists.txt → clang, pyproject → python, a root pom.xml → jvm) |
 | `branches` | `list[str]` | *(computed)* | More branches chosen at add time, each its own index sharing the mirror and inheriting rule, token, git proxy identity and paths; per-branch refusals come back in `skipped`, never undoing the ones registered. |
 
 | Output field | Type | Meaning |
@@ -1654,6 +1654,7 @@ Retire a repository index.
 | `erasure_id` | `str` | The erasure saga that purges them — follow it with erasure.status; erasure_recovery resumes it. |
 | `mirror_removed` | `bool` | True when the bare mirror was deleted because no other branch of the repository uses it. |
 | `sources_deactivated` | `list[str]` | The document sources registered on the namespace (knowledge.source.add), now inactive with their credentials cleared. |
+| `namespace_under_legal_hold` | `bool` | True when a legal hold became active on the namespace during the removal: the namespace stays with its held documents, everything else is erased; release the hold, then delete the namespace with namespace.delete. |
 
 ## `code.repo.remove_all`
 

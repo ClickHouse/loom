@@ -121,10 +121,12 @@ class CodeTierHealth(BaseModel):
 
     # fetch | ingest | clang | typescript | go | python | jvm | clang_full (the weekly C++ full run)
     tier: str
-    state: str = "ok"  # ok | failing | unavailable (left out for a dependency it cannot fetch)
+    # ok | failing | unavailable (a note: left out for a dependency it cannot fetch, or no
+    # build root built)
+    state: str = "ok"
     # credential | pin_missing | submodule_url | egress | network | timeout | file_refused |
     # disk | git_lock | permission | harness | module | dependency_unavailable | cmake |
-    # unknown
+    # jvm_not_built | unknown
     kind: str = ""
     error: str = ""  # the end of the error output, credentials redacted
     fix: str = ""
@@ -209,7 +211,8 @@ class CodeIndexStatusOutput(BaseModel):
     # Live row counts per code table (`code_files`, `code_chunks`, `code_symbols`, …); empty
     # in the brief answer.
     counts: dict[str, int] = Field(default_factory=dict)
-    # Every code_index_state row: {key: {value, detail, updated_at}}.
+    # Every code_index_state row: {key: {value, detail, updated_at}}; in Postgres mode
+    # without the document sources' sync rows, which `knowledge.source.*` serve.
     state: dict[str, dict[str, str]] = Field(default_factory=dict)
     # Per `code_*` worker, its enabled flag, interval and last pass; empty in the brief answer.
     workers: dict[str, CodeWorkerStatus] = Field(default_factory=dict)

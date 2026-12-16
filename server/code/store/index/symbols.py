@@ -36,6 +36,16 @@ FUNCTION_KINDS: tuple[str, ...] = ("function", "method", "fixture")
 # note can tell whether there are others.
 STALE_SHOWN = 3
 STALE_SAMPLE = STALE_SHOWN + 1
+# Paths whose rows spell a member after a `.` (Java's and Scala's `<scope>::Type.member`)
+_DOT_MEMBER_PATH = r"\.(java|scala|sc)$"
+# The kinds of a `.` member there, the JVM lanes': the objects and columns a Java file's
+# SQL creates are named under the file's scope too (`<scope>::Analytics.events`), so a
+# Scala type alias (`type`) is left out with SQL's `CREATE TYPE`; it has no callers to
+# fold. A SQL `CREATE FUNCTION` is a `function` too, but its signature is
+# `function <name>`, where a Java method's is its parameter list, a Scala method's its
+# type and parameter lists (empty for `def total: Long`), and the compiler tier's a JVM
+# descriptor
+_DOT_MEMBER_KINDS = ("class", "interface", "enum", "record", "function")
 
 
 def _marks_in_force(keys: str) -> str:
@@ -953,25 +963,49 @@ class SymbolsMixin(CodeRepoBase):
     async def members_of(
         self, org: str, ns: str, qualified_names: list[str], limit: int = 64
     ) -> list[dict[str, Any]]:
-        """Direct members of container symbols: rows whose
-        qualified name extends a seed's by exactly one `::` segment. The key
-        starts `(org, namespace, tier, qualified_name)`, so each seed is a
-        range read per tier, never a namespace scan."""
+        """Direct members of container symbols: rows whose qualified name extends a
+        seed's by exactly one `::` segment, or for a Java or Scala row one `.` member (a
+        nested type `m::Outer.Inner` is a member of `m::Outer`, its method
+        `m::Outer.Inner.run` is not). A `.` member is a type or a method a JVM lane or the
+        compiler tier wrote, never an object or a column of the file's SQL
+        (`_DOT_MEMBER_KINDS`). The key starts `(org, namespace, tier, qualified_name)`,
+        and the key analysis reads no bound inside `arrayExists`: `lo` and `hi` hold every
+        seed's members (`q::…` and `q.…` sort from `q` to below `q;`), so the read is one
+        range per tier, from the least seed to the greatest. Each arm tests the prefix
+        first and the path pattern last. The pattern is bound, never interpolated
+        (ClickHouse string literals eat backslashes)."""
         if not qualified_names:
             return []
+        seeds = qualified_names[:8]
         rows = await self._ch.query_all(
             """
             SELECT symbol_id, qualified_name, name, kind, path, tier, start_line
             FROM loom.code_symbols FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              AND qualified_name >= {lo:String} AND qualified_name < {hi:String}
               AND arrayExists(
-                    q -> startsWith(qualified_name, concat(q, '::'))
-                         AND position(substring(qualified_name, length(q) + 3), '::') = 0,
+                    q -> (startsWith(qualified_name, concat(q, '::'))
+                          AND position(substring(qualified_name, length(q) + 3), '::') = 0)
+                         OR (startsWith(qualified_name, concat(q, '.'))
+                             AND position(substring(qualified_name, length(q) + 2), '.') = 0
+                             AND has({dot_member_kinds:Array(String)}, kind)
+                             AND NOT (kind = 'function' AND startsWith(signature, 'function '))
+                             AND match(path, {dot_member_path:String})),
                     {qns:Array(String)})
             ORDER BY qualified_name
             LIMIT {limit:UInt32}
             """,
-            {"org": org, "ns": ns, "qns": qualified_names[:8], "limit": int(limit)},
+            {
+                "org": org,
+                "ns": ns,
+                "qns": seeds,
+                "lo": min(seeds),
+                # `;` sorts after both `:` and `.`, in bytes as in code points
+                "hi": max(f"{q};" for q in seeds),
+                "limit": int(limit),
+                "dot_member_path": _DOT_MEMBER_PATH,
+                "dot_member_kinds": list(_DOT_MEMBER_KINDS),
+            },
         )
         return _prefer_scip(rows)
 

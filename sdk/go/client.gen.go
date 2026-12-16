@@ -1382,6 +1382,12 @@ type DecisionOutcomeInput = wire.DecisionOutcomeInput
 // DecisionOutcomeOutput is the response from decision.outcome.
 type DecisionOutcomeOutput = wire.DecisionOutcomeOutput
 
+// DecisionPrBlockInput is the request to decision.pr_block.
+type DecisionPrBlockInput = wire.DecisionPrBlockInput
+
+// DecisionPrBlockOutput is the response from decision.pr_block.
+type DecisionPrBlockOutput = wire.DecisionPrBlockOutput
+
 // DecisionPrecedentsInput is the request to decision.precedents.
 type DecisionPrecedentsInput = wire.DecisionPrecedentsInput
 
@@ -1393,6 +1399,12 @@ type DecisionRecordInput = wire.DecisionRecordInput
 
 // DecisionRecordOutput is the response from decision.record.
 type DecisionRecordOutput = wire.DecisionRecordOutput
+
+// DecisionReviewInput is the request to decision.review.
+type DecisionReviewInput = wire.DecisionReviewInput
+
+// DecisionReviewOutput is the response from decision.review.
+type DecisionReviewOutput = wire.DecisionReviewOutput
 
 // DecisionRow is a model used by Loom operations.
 type DecisionRow = wire.DecisionRow
@@ -4055,6 +4067,24 @@ type PolicySetOutput = wire.PolicySetOutput
 // PostingsState is a model used by Loom operations.
 type PostingsState = wire.PostingsState
 
+// PrBlockDecision is a model used by Loom operations.
+type PrBlockDecision = wire.PrBlockDecision
+
+// PrBlockElsewhere is a model used by Loom operations.
+type PrBlockElsewhere = wire.PrBlockElsewhere
+
+// PrBlockKey is a model used by Loom operations.
+type PrBlockKey = wire.PrBlockKey
+
+// PrBlockNotCurrent is a model used by Loom operations.
+type PrBlockNotCurrent = wire.PrBlockNotCurrent
+
+// PrBlockRemoved is a model used by Loom operations.
+type PrBlockRemoved = wire.PrBlockRemoved
+
+// PrBlockWithheld is a model used by Loom operations.
+type PrBlockWithheld = wire.PrBlockWithheld
+
 // Precision is a model used by Loom operations.
 type Precision = wire.Precision
 
@@ -5356,6 +5386,12 @@ type VectorSearchStatusOutput = wire.VectorSearchStatusOutput
 
 // VisibleTo is a model used by Loom operations.
 type VisibleTo = wire.VisibleTo
+
+// WaitingErasure is a model used by Loom operations.
+type WaitingErasure = wire.WaitingErasure
+
+// WaitingOnHold is a model used by Loom operations.
+type WaitingOnHold = wire.WaitingOnHold
 
 // WebhookDeliveriesInput is the request to webhook.deliveries.
 type WebhookDeliveriesInput = wire.WebhookDeliveriesInput
@@ -7565,6 +7601,19 @@ func (s DecisionService) Outcome(ctx context.Context, in DecisionOutcomeInput) (
 	return callOperation[DecisionOutcomeOutput](s.client, ctx, "decision.outcome", in)
 }
 
+// PrBlock calls decision.pr_block.
+// Use WithInput to supply additional request fields.
+func (s DecisionService) PrBlock(ctx context.Context, opts ...Option[DecisionPrBlockInput]) (*DecisionPrBlockOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DecisionPrBlockOutput](s.client, ctx, "decision.pr_block", in)
+}
+
 // Precedents calls decision.precedents.
 // Use WithInput to supply additional request fields.
 func (s DecisionService) Precedents(ctx context.Context, query string, opts ...Option[DecisionPrecedentsInput]) (*DecisionPrecedentsOutput, error) {
@@ -7594,6 +7643,17 @@ func (s DecisionService) Record(ctx context.Context, in DecisionRecordInput) (*D
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[DecisionRecordOutput](s.client, ctx, "decision.record", in)
+}
+
+// Review calls decision.review.
+func (s DecisionService) Review(ctx context.Context, in DecisionReviewInput) (*DecisionReviewOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DecisionReviewOutput](s.client, ctx, "decision.review", in)
 }
 
 // Decide calls entity.decide.
@@ -13058,8 +13118,10 @@ var operationPolicies = map[string]operationPolicy{
 	"curator.status":                         {idempotent: true, readOnly: false},
 	"decision.chain":                         {idempotent: true, readOnly: true},
 	"decision.outcome":                       {idempotent: false, readOnly: false},
+	"decision.pr_block":                      {idempotent: true, readOnly: true},
 	"decision.precedents":                    {idempotent: true, readOnly: true},
 	"decision.record":                        {idempotent: true, readOnly: false},
+	"decision.review":                        {idempotent: true, readOnly: false},
 	"entity.decide":                          {idempotent: true, readOnly: false},
 	"entity.history":                         {idempotent: true, readOnly: true},
 	"erasure.export":                         {idempotent: true, readOnly: false},

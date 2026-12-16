@@ -31,8 +31,9 @@ when the deployment indexes more than one repository.
 ## Prerequisites
 
 - **The image.** It includes the parser grammars (the `code` extra), Go with scip-go,
-  Node with scip-typescript and scip-python, and npm, pnpm, Yarn and Bun for
-  automatic TypeScript dependency preparation. Docker users do not install these
+  Node with scip-typescript and scip-python, npm, pnpm, Yarn and Bun for
+  automatic TypeScript dependency preparation, and a JDK, Maven and scip-java for the
+  JVM tier ([JVM toolchain](#jvm-toolchain)). Docker users do not install these
   on the host. ClickHouse is the only required running service.
 - **Native server toolchains.** Install Python 3.12+, Git and Node.js 22+ with npm,
   then run these commands from the Loom checkout before starting the server:
@@ -123,28 +124,28 @@ LOOM_CODE_REPOS_JSON='[
 ]'
 ```
 
-| Field                                | Meaning                                                                                                                                                                                               |
-| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `namespace`, `org`                   | where the index lives                                                                                                                                                                                 |
-| `repo`                               | `owner/name` on GitHub, `host/owner/name` on a Forgejo host                                                                                                                                           |
-| `git_dir`, `git_remote`              | the bare clone and its remote; entries that share a clone name the same remote                                                                                                                        |
-| `git_branch`                         | the branch this namespace tracks                                                                                                                                                                      |
-| `path_prefixes`                      | prefixes to index (list or comma-separated); an entry without it indexes the whole tree minus the built-in denylist                                                                                   |
-| `exclude`                            | globs never indexed (list or comma-separated)                                                                                                                                                         |
-| `embed_exclude`                      | globs indexed but never described or embedded (see below): symbols, edges, the test map and the lexical leg keep them                                                                                 |
-| `exclude_generated`                  | refuse files whose content marks them generated (`Code generated … DO NOT EDIT.`, `@generated`)                                                                                                       |
-| `include_contrib_paths`              | vendored `contrib/` paths to index anyway, so their definitions bind the repository's call sites                                                                                                      |
-| `depends_on`                         | other code namespaces this code calls into; a definition missing here is looked up there                                                                                                              |
-| `embed_reuse_from`                   | a namespace whose embeddings are reused when the chunk text is identical (a release branch of the same repository)                                                                                    |
-| `public`                             | the repository is public on its host: anyone in the org can join its index as a reader at once                                                                                                        |
-| `classification`                     | `restricted` for a private repository: a maintainer approves each reader, and it is never org-readable                                                                                                |
-| `scip_producer`, `scip_checkout_dir` | the compiler-tier indexer (`clang`, `typescript`, `python`, `go`; unset, the tree's build files pick; [`jvm`](#compiler-tier) only when named, never inferred, an uploaded tier) and its working tree |
-| `scip_extra_producers`               | further compiler-tier producers over the same tree (a Python repository with a TypeScript frontend), each in its own checkout; a `jvm` extra has no checkout Loom manages                             |
-| `git_extra_branches`                 | globs of other remote branches the shared mirror should carry                                                                                                                                         |
-| `github_token`                       | per-entry override of `LOOM_CODE_GITHUB_TOKEN`                                                                                                                                                        |
-| `forge`                              | `forgejo` for a Forgejo host: its pull requests are read from the host's API                                                                                                                          |
-| `git_proxy_identity`                 | the user name its git presents to an operator's [git proxy](#git-through-a-forward-proxy); unset, the deployment's default                                                                            |
-| `indexer`                            | who builds the index: `local` (default) or `external`, [another Loom instance](#an-entry-indexed-by-another-loom-instance)                                                                            |
+| Field                                | Meaning                                                                                                                                        |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `namespace`, `org`                   | where the index lives                                                                                                                          |
+| `repo`                               | `owner/name` on GitHub, `host/owner/name` on a Forgejo host                                                                                    |
+| `git_dir`, `git_remote`              | the bare clone and its remote; entries that share a clone name the same remote                                                                 |
+| `git_branch`                         | the branch this namespace tracks                                                                                                               |
+| `path_prefixes`                      | prefixes to index (list or comma-separated); an entry without it indexes the whole tree minus the built-in denylist                            |
+| `exclude`                            | globs never indexed (list or comma-separated)                                                                                                  |
+| `embed_exclude`                      | globs indexed but never described or embedded (see below): symbols, edges, the test map and the lexical leg keep them                          |
+| `exclude_generated`                  | refuse files whose content marks them generated (`Code generated … DO NOT EDIT.`, `@generated`)                                                |
+| `include_contrib_paths`              | vendored `contrib/` paths to index anyway, so their definitions bind the repository's call sites                                               |
+| `depends_on`                         | other code namespaces this code calls into; a definition missing here is looked up there                                                       |
+| `embed_reuse_from`                   | a namespace whose embeddings are reused when the chunk text is identical (a release branch of the same repository)                             |
+| `public`                             | the repository is public on its host: anyone in the org can join its index as a reader at once                                                 |
+| `classification`                     | `restricted` for a private repository: a maintainer approves each reader, and it is never org-readable                                         |
+| `scip_producer`, `scip_checkout_dir` | the compiler-tier indexer (`clang`, `typescript`, `python`, `go`, [`jvm`](#jvm-tier); unset, the tree's build files pick) and its working tree |
+| `scip_extra_producers`               | further compiler-tier producers over the same tree (a Python repository with a TypeScript frontend), each in its own checkout                  |
+| `git_extra_branches`                 | globs of other remote branches the shared mirror should carry                                                                                  |
+| `github_token`                       | per-entry override of `LOOM_CODE_GITHUB_TOKEN`                                                                                                 |
+| `forge`                              | `forgejo` for a Forgejo host: its pull requests are read from the host's API                                                                   |
+| `git_proxy_identity`                 | the user name its git presents to an operator's [git proxy](#git-through-a-forward-proxy); unset, the deployment's default                     |
+| `indexer`                            | who builds the index: `local` (default) or `external`, [another Loom instance](#an-entry-indexed-by-another-loom-instance)                     |
 
 Name a `git_remote` host in ASCII, as punycode for an internationalised name: a page
 add refuses any other, so the two spell a host alike.
@@ -625,54 +626,21 @@ and applies the delta in-process, on whichever process holds the workers lease. 
 compiler tier does not wait for the parser tier's `git_head`; only an entry's first
 index does.
 
-| Language   | `scip_producer` | Worker flag                                                   | Host needs                                                                                                          |
-| ---------- | --------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| C / C++    | `clang`         | `LOOM_CODE_SCIP_DELTA_ENABLED`, `LOOM_CODE_SCIP_FULL_ENABLED` | clang 22, CMake and ninja (in the image) and scip-clang (in the amd64 image; elsewhere `LOOM_CODE_SCIP_CLANG_PATH`) |
-| TypeScript | `typescript`    | `LOOM_CODE_SCIP_TS_DELTA_ENABLED`                             | Node and the pinned indexer/package managers (included in the image); dependencies are prepared automatically       |
-| Python     | `python`        | `LOOM_CODE_SCIP_PY_DELTA_ENABLED`                             | scip-python (in the image)                                                                                          |
-| Go         | `go`            | `LOOM_CODE_SCIP_GO_DELTA_ENABLED`                             | Go and scip-go (in the image)                                                                                       |
+| Language     | `scip_producer` | Worker flag                                                   | Host needs                                                                                                          |
+| ------------ | --------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| C / C++      | `clang`         | `LOOM_CODE_SCIP_DELTA_ENABLED`, `LOOM_CODE_SCIP_FULL_ENABLED` | clang 22, CMake and ninja (in the image) and scip-clang (in the amd64 image; elsewhere `LOOM_CODE_SCIP_CLANG_PATH`) |
+| TypeScript   | `typescript`    | `LOOM_CODE_SCIP_TS_DELTA_ENABLED`                             | Node and the pinned indexer/package managers (included in the image); dependencies are prepared automatically       |
+| Python       | `python`        | `LOOM_CODE_SCIP_PY_DELTA_ENABLED`                             | scip-python (in the image)                                                                                          |
+| Go           | `go`            | `LOOM_CODE_SCIP_GO_DELTA_ENABLED`                             | Go and scip-go (in the image)                                                                                       |
+| Java / Scala | `jvm`           | `LOOM_CODE_SCIP_JVM_DELTA_ENABLED` (off by default)           | Linux, a JDK 17 or later, Maven and scip-java (in the image); [JVM tier](#jvm-tier)                                 |
 
-Java and Scala have no worker. For an entry that names `jvm` as its `scip_producer` or in
-`scip_extra_producers`, run `scripts/scip_harness/run_jvm_delta.sh` with a writer token on
-a host or CI job that has `mvn`, a JDK 11 or later and scip-java, under
-`loom code entry-lock --org ORG --namespace NS --tier jvm -- <command>` so that no other
-pass runs on the entry at the same time and the run is recorded as the tier's health.
-`code_scip_apply` must be on: it applies the upload and moves `scip_commit_jvm`. Each Maven
-module builds as a repository job in a temporary worktree of the indexed commit, so the
-checkout's working tree (its tracked files, local edits and build output) is neither
-written nor cleaned. The pass does write to the checkout's repository: an upload fetches
-the indexed commit into it, and a pass that builds registers its worktree there (removed
-when the pass ends, left behind if the pass is killed), so a checkout this user cannot
-write fails. Those git commands run no hook, whatever the checkout's `core.hooksPath`
-names: a hook would run outside the sandbox with the pass's credentials. The worktree holds no submodule content, so a build that reads a submodule
-fails. Inside the sandbox Maven reaches public repositories through the job's relay alone
-(Maven Central, unless a pom names another) and never reads the operator's
-`~/.m2/settings.xml`, so a build that resolves through a private mirror or a repository
-that needs credentials fails. A failed build uploads nothing. Scala needs the SemanticDB
-compiler plugin declared in the module's pom; the harness README has the setup and the
-module rules. An upload builds only a module the entry keeps a source of: one whose sources
-all lie outside its `path_prefixes` or are refused by its `exclude` globs, or by the
-built-in denylist when `LOOM_CODE_INGEST_DENYLIST_BUILTIN` is on, is a skip line with no
-scip-java build of its own. The root `mvn install` still builds every module the root pom
-lists, so a refused module that fails there fails the pass when a kept module is
-Scala-only or resolves a sibling the install left out: take such a module out of the root
-pom's `<modules>`. A JVM upload from any other uploader
-(`scip_to_delta.py --producer scip-java` in a CI job) must name `--indexed-at`, the Unix
-second the fast tier reached the commit: `code.repos` gives it as the entry's `indexed_at`,
-the `git_head` row's time (`YYYY-MM-DD HH:MM:SS`, UTC), which dates only the commit
-`git_head` names. The converter refuses to upload without it, and `code_scip_apply` fails
-such a batch before it writes a row or moves `scip_commit_jvm`. The converter also reads
-the source to bound every call edge, under `--source-root`, else the index's
-`project_root`: the directory at the commit that the index's document paths are relative
-to. For one module's scip-java index converted with `--path-prefix`, that is the module
-directory; for an index `semanticdb_to_scip.py --prefix` merged, the repository checkout.
-A document whose source the root does not hold carries no call edges, and the converter
-prints one warning with their count and the root it read.
+The worker of the Java and Scala tier is off by default, and an upload from the JVM harness
+run elsewhere moves it too ([JVM tier](#jvm-tier)).
 
 An entry that names no `scip_producer` gets every tier whose build file its tree carries:
 `go.mod` (at any depth) for Go; `tsconfig.json`, `jsconfig.json` or `package.json` at the
 root for TypeScript; a root `CMakeLists.txt` for C/C++; `pyproject.toml`, `setup.py` or
-`requirements.txt` at the root for Python. `code.index_status` lists them as
+`requirements.txt` at the root for Python; a root `pom.xml` for Java and Scala. `code.index_status` lists them as
 `compiler_candidates`. Name the producer where a build file is incidental, such as a C++
 repository whose `pyproject.toml` only serves its test tooling. Add tiers beside a named
 producer with `scip_extra_producers`. A tier the tree's build files identify, that the entry
@@ -960,6 +928,182 @@ memory the workers process has. The full index of such a tree takes about an hou
 - **Manual and CI producers** live in `scripts/scip_harness/` (`run_delta.sh`,
   `run_typescript_delta.sh`, `run_python_delta.sh`, `run_go_monorepo_delta.sh`,
   `run_jvm_delta.sh`, `scip_to_delta.py`; see its README).
+
+### JVM tier
+
+Java and Scala under Maven get their compiler tier from the `code_scip_jvm_delta` worker,
+or from uploads of the JVM harness run elsewhere. The worker is off by default, and off
+under Loom Lite: turned on, it runs the repository's Maven build on every merge and
+downloads every dependency the build needs on each pass. Turn it on with
+`LOOM_CODE_SCIP_JVM_DELTA_ENABLED=true` once host runs of the upload harness for the
+deployment's entries have stopped: the upload harness does not yield to the worker, and
+both move `scip_commit_jvm`.
+
+The worker owns an entry whose `scip_producer` is `jvm`, that names `jvm` in
+`scip_extra_producers`, or that names no producer and has a `pom.xml` at the root. When
+the branch head in the entry's mirror is past `scip_commit_jvm`, a pass runs
+`run_jvm_delta.sh` in job mode as one repository job in the tier's checkout, converts the
+index to a delta of the JVM files the window touched and applies it in process. A first
+run indexes the whole tree and retires the compiler rows of every Java and Scala file it
+no longer indexes. The watermark is dated when the fast tier reached `git_head` as the pass
+began, so a file the fast tier rewrote while the build ran reads as stale against the
+build's rows. In this release the build is the harness's Maven build: a root
+`mvn install` with every plugin the poms bind, then scip-java in each module, as
+`scripts/scip_harness/README.md` describes. A failed build moves no watermark and fails
+the entry's `jvm` record, with kind `harness` unless its output names another cause (a
+full disk, a timeout), and every pass downloads the dependencies again into a Maven
+repository of its own. Gradle, sbt, Bazel, Mill and Ant
+builds are not built: an entry that names `jvm` for a tree with Java or Scala sources and
+no `pom.xml` fails the same way.
+
+| Setting                                     | Default        | What it does                                                                                                 |
+| ------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------ |
+| `LOOM_CODE_SCIP_JVM_DELTA_ENABLED`          | `false`        | runs the worker                                                                                              |
+| `LOOM_CODE_SCIP_JVM_DELTA_INTERVAL_SECONDS` | 900            | seconds between passes                                                                                       |
+| `LOOM_CODE_SCIP_JVM_DELTA_TIMEOUT_SECONDS`  | 7200           | how long one pass's job may run                                                                              |
+| `LOOM_CODE_SCIP_JAVA_PATH`                  | `scip-java`    | the launcher: a name is looked up in `LOOM_CODE_SCIP_JVM_BIN_DIR`, then on `PATH`; a path is used as written |
+| `LOOM_CODE_SCIP_JVM_BIN_DIR`                | empty          | a directory holding `java`, `javac`, `mvn` and `scip-java`, searched before `PATH`                           |
+| `LOOM_CODE_SCIP_JVM_HEAP_MB`                | 4096           | the heap of each JVM the build starts, capped at three quarters of `LOOM_CODE_SANDBOX_MEMORY_MB`             |
+| `LOOM_CODE_SCIP_JVM_CACHE`                  | `var/jvmcache` | the root of the tier's per-entry directories                                                                 |
+
+The worker runs on Linux only and skips the entry elsewhere. It needs a JDK 17 or later
+with `javac` beside its `java` (a JRE is a skip), Maven and scip-java, each found in
+`LOOM_CODE_SCIP_JVM_BIN_DIR`, then on `PATH`; the image carries them
+([JVM toolchain](#jvm-toolchain)). The JDK it checked comes first on the build's `PATH`,
+so every `java` and `javac` the build runs by name is that JDK's. A missing tool, an older
+JDK or a JDK whose version it cannot read is a skip in `workers.status` that names it.
+
+The build runs the repository's own plugins, so a self-registered entry gets the tier only
+where the [repository-job sandbox](#repository-job-sandbox) runs. Inside the sandbox
+Maven reaches public repositories through the job's relay alone; an operator's own proxy
+(`LOOM_CODE_GIT_PROXY_URL`, an `HTTPS_PROXY` of its own) is not wired into Maven. The job
+gets no credentials: no writer token, entry token or `LOOM_*` setting, and no
+`~/.m2/settings.xml` of the server's user, so a build that resolves through a private
+mirror or a repository that needs credentials fails. An operator's entry gets the
+variables `LOOM_CODE_TIER_ENV_PASSTHROUGH` names, as every tier does.
+
+Each JVM the build starts gets `LOOM_CODE_SCIP_JVM_HEAP_MB` as its heap, capped at three
+quarters of `LOOM_CODE_SANDBOX_MEMORY_MB` (the cap is logged at info). Up to three JVMs
+run at once (Maven's, the javac it forks and scip-java's), so a pass needs about three
+heaps plus each JVM's metaspace and code cache: about 14 GiB at the default 4 GiB heap.
+A lower `LOOM_CODE_SCIP_JVM_HEAP_MB` lowers it.
+
+**The tier's directory.** Each entry has a directory of its own under
+`LOOM_CODE_SCIP_JVM_CACHE`, `<root>/<org>/<namespace>`, mode 0700 like `<root>/<org>`,
+holding the marker `.loom-tier-cache` whose first line is `tier=jvm`. A pass writes its
+delta, its Maven repository and its build's `HOME` in the entry's `work/`, which it
+removes after the pass, whether the pass applied or failed. A full run empties the entry
+first, the marker kept. The tier refuses, with kind `permission`, an existing entry
+directory that holds anything and that it did not mark, and leaves it as it was. The root
+must be a directory of its own: one that is or holds HOME, the Loom install,
+`LOOM_CODE_REPOS_ROOT`, `LOOM_CODE_SCIP_CHECKOUT_DIR` or the env file, or that is, holds
+or sits in `LOOM_CODE_SCIP_GO_MODCACHE`, is a skip naming the reason. Nothing removes an
+entry's directory when the entry goes; remove it by hand.
+
+**The tier's checkout.** The tier builds in its own checkout: `scip_checkout_dir` when the
+entry's `scip_producer` is `jvm`, else `<scip_checkout_dir>.jvm`. Before every build the
+worker moves it to the target with `git checkout --force` and `git clean -ffdxq`, which
+removes untracked and ignored files, so that checkout must hold nothing else: not a
+working clone, and not the tree an operator passes to the upload harness. The worker
+takes a checkout that is missing or empty, one its marker (`.git/loom-tier-checkout`)
+names as the jvm tier's, or one at a path Loom derives for the entry:
+`LOOM_CODE_SCIP_CHECKOUT_DIR` itself, `checkout-<namespace>` beside it or under
+`LOOM_CODE_REPOS_ROOT`, or `<base checkout>.jvm`. It refuses any other tree with kind
+`permission` before git or Loom touches it, so a clone kept beside those paths stays as it
+was, its `.git` and packs included; the fix names the setting to change. It marks every
+checkout it takes, and repacks only those. The build's output, roughly the size of the
+repository's build tree, stays in the checkout until the next pass cleans it, so size the
+checkout volume for it per JVM entry.
+
+**A tree no build root built.** When the harness prints that no build root of the tree
+builds, the pass moves the watermark and records a note, not a failure: the entry's `jvm`
+record reads state `unavailable` with kind `jvm_not_built`, and its text names each
+skipped root with its reason and the sources under no root. The repository card shows it
+as `<branch>: no build root built: <roots and reasons>, since <time>` with the fix. A pass
+that finds the tier current keeps the note; the first pass that builds a root clears it.
+
+What each place shows for the tier:
+
+| State                                                  | `code.coverage` (per language)                                                      | Health tab, compiler-tier card                                                                                                        | Repository card                                                                                   | `code.index_status`                                                                                                                          |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Worker switched off                                    | Java and Scala `fast`, unless an upload applied                                     | an entry naming `jvm`: the jvm card, watermark unset; an inferred entry: the not-configured card, whose manifest list names `pom.xml` | nothing                                                                                           | `warnings` says the worker is off by default and asks for no switch, and, where `code_scip_apply` runs, that an uploaded index still applies |
+| On, before the first pass and during a long first pass | `fast`                                                                              | as above                                                                                                                              | nothing                                                                                           | `warnings`: `scip-java is available for this tree but has not run (code_scip_jvm_delta, code_scip_apply)`                                    |
+| After a pass that applied                              | Java `compiler`; Scala `compiler` where its SemanticDB payloads applied             | the jvm card (an inferred entry gets it once the watermark is set), its watermark and lag                                             | nothing: an ok record shows nothing                                                               | no warning for the tier; `tier_health` holds the ok record                                                                                   |
+| A failed build                                         | unchanged: the rows of an earlier pass stay; a first pass that failed leaves `fast` | the watermark where it was; the lag grows                                                                                             | `<branch>: <n> failed passes, <lag> commits behind (indexer failed), first failed <time>. Fix: …` | `tier_health`: state `failing`, kind `harness`, the end of the output as `error`, the `fix`; the problems banner past its thresholds         |
+| No build root built                                    | `fast`                                                                              | the watermark at the head                                                                                                             | `<branch>: no build root built: <roots and reasons>, since <time>. Fix: …`                        | `tier_health`: state `unavailable`, kind `jvm_not_built`                                                                                     |
+
+Limits: the build's output is not removed after a pass; there is no weekly full JVM run;
+Kotlin is not indexed; modules a Maven profile adds and Java no javac compiles get no
+compiler rows; registries on private addresses and credentials for self-registered
+entries are not reachable; the image carries one JDK (21), so a Maven toolchain
+(`toolchains.xml`) and a build for Java 7 or older, or for a release above the tier's JDK,
+fail, and a build that runs `jlink` fails since the image's JDK has no `jmods/`; the
+worker checks out no submodule; sources a build generates are not indexed; a JVM build
+below the repository root is not inferred, so name `jvm` on such an entry.
+
+**Uploads.** With the worker off, for an entry that names `jvm` as its `scip_producer` or in
+`scip_extra_producers`, run `scripts/scip_harness/run_jvm_delta.sh` with a writer token on
+a host or CI job that has `mvn`, a JDK 17 or later and scip-java ([JVM toolchain](#jvm-toolchain)), under
+`loom code entry-lock --org ORG --namespace NS --tier jvm -- <command>` so that no other
+pass runs on the entry at the same time and the run is recorded as the tier's health.
+`code_scip_apply` must be on: it applies the upload and moves `scip_commit_jvm`. Each Maven
+module builds as a repository job in a temporary worktree of the indexed commit, so the
+checkout's working tree (its tracked files, local edits and build output) is neither
+written nor cleaned. The pass does write to the checkout's repository: an upload fetches
+the indexed commit into it, and a pass that builds registers its worktree there (removed
+when the pass ends, left behind if the pass is killed), so a checkout this user cannot
+write fails. Those git commands run no hook, whatever the checkout's `core.hooksPath`
+names: a hook would run outside the sandbox with the pass's credentials. The worktree holds no submodule content, so a build that reads a submodule
+fails. Inside the sandbox Maven reaches public repositories through the job's relay alone
+(Maven Central, unless a pom names another) and never reads the operator's
+`~/.m2/settings.xml`, so a build that resolves through a private mirror or a repository
+that needs credentials fails. A failed build uploads nothing. Scala needs the SemanticDB
+compiler plugin declared in the module's pom; the harness README has the setup and the
+module rules. An upload builds only a module the entry keeps a source of: one whose sources
+all lie outside its `path_prefixes` or are refused by its `exclude` globs, or by the
+built-in denylist when `LOOM_CODE_INGEST_DENYLIST_BUILTIN` is on, is a skip line with no
+scip-java build of its own. The root `mvn install` still builds every module the root pom
+lists, so a refused module that fails there fails the pass when a kept module is
+Scala-only or resolves a sibling the install left out: take such a module out of the root
+pom's `<modules>`. A JVM upload from any other uploader
+(`scip_to_delta.py --producer scip-java` in a CI job) must name `--indexed-at`, the Unix
+second the fast tier reached the commit: `code.repos` gives it as the entry's `indexed_at`,
+the `git_head` row's time (`YYYY-MM-DD HH:MM:SS`, UTC), which dates only the commit
+`git_head` names. The converter refuses to upload without it, and `code_scip_apply` fails
+such a batch before it writes a row or moves `scip_commit_jvm`. The converter also reads
+the source to bound every call edge, under `--source-root`, else the index's
+`project_root`: the directory at the commit that the index's document paths are relative
+to. For one module's scip-java index converted with `--path-prefix`, that is the module
+directory; for an index `semanticdb_to_scip.py --prefix` merged, the repository checkout.
+A document whose source the root does not hold carries no call edges, and the converter
+prints one warning with their count and the root it read.
+
+### JVM toolchain
+
+The image carries the JVM toolchain under `/opt/loom-jvm`, with `/opt/loom-jvm/bin` on
+`PATH`: Eclipse Temurin JDK 21.0.13.1+2 (`java`, `javac`, `jar`), Maven 3.10.3 (`mvn`)
+and scip-java 0.14.2 (`scip-java`, a wrapper that runs the jar on that JDK and passes
+`SCIP_JAVA_OPTS` to `java`). The pins and their checksums are in
+`scripts/code-toolchains/jvm-toolchain.env`. scip-java 0.14 needs a JDK 17 or later.
+
+For a native install on Linux, run the same script the image runs, as a user that can
+create the prefix:
+
+```bash
+bash scripts/install-jvm-toolchain.sh --prefix /opt/loom-jvm
+export PATH="/opt/loom-jvm/bin:$PATH"
+```
+
+It downloads the pinned JDK for the machine's architecture (amd64 or arm64; `--arch`
+overrides the detected one), Maven and the scip-java jar, checks each against its pinned checksum and
+installs them into a staging directory beside the prefix, which then replaces the
+prefix. A download or checksum failure exits 1 and leaves the prefix as it was. The
+prefix must be outside `HOME`, where the repository-job sandbox mounts no toolchain, and
+outside the Loom checkout, and must be empty, absent or an earlier install by this
+script (its `.loom-jvm-toolchain` file); anything else exits 2 and nothing is removed.
+Put the prefix's `bin` first on `PATH` where the JVM harness runs. The script runs on
+Linux only, as the pinned JDK builds are: on macOS, for an upload run, install JDK 21
+and Maven 3.9 or later with the package manager and the scip-java jar by hand.
 
 ### Disk reserve
 
@@ -1728,7 +1872,7 @@ nor `context_text` and needs no column addition.
 
 **After upgrading to a build with a new language lane**, the files of that language
 indexed before it are still text rows. `--languages LANG[,LANG]` (`csharp`, `php`,
-`kotlin`, `swift`) is repair mode over every file of those languages under the entry's
+`kotlin`, `swift`, `scala`) is repair mode over every file of those languages under the entry's
 `path_prefixes` at the tip, listed from the commit, with the edge second pass over them
 (`--no-edges-second-pass` declines it). Every re-read chunk is new, so pass `--embed`:
 without it the chunks are stubs until `--phase embed` runs. Run it once per namespace:
@@ -1761,7 +1905,27 @@ answer shows whether it ran; when unsure, run it again, which is harmless. A bui
 resolves JVM imports owes this step: Java and Kotlin files indexed before it keep their
 earlier include edges. A build that reads Java annotation routes owes this step: until
 then a Java file indexed before the build holds no route, and `cross_repo.keys` is 0 on
-its handlers.
+its handlers. So does a build that reads Spring functional routes. A build that reads Java
+inheritance owes this step for Java inheritance; when the Kotlin files were already
+re-read after the newest build that resolves JVM imports, `grep -E '\.java$'` suffices. A
+Java class that lists its base under `code.symbol`'s `hierarchy.supertypes` does not show
+that the step ran: the worker also writes a class's inheritance when a commit changes its
+file, and may write it when a commit elsewhere adds or removes a definition of a name the
+file's calls use, because the worker then derives the file's edges again. Until the run,
+`code.callers` on a Java override answers `lower_bound` with `dispatch_seeds_missing`;
+that cause also stays after it on an override whose base the index does not find, so it
+does not show whether the run happened either. A build that reads Java HTTP client calls
+owes `--contract-facets` (below), once, whether or not the cross-repository leg names the
+repository: a repository that also holds TypeScript, Python, Go or IDL code is not named.
+That step re-reads every contract file at the watermark, every Java file included. When
+this paragraph's step runs after every replica runs such a build, it already writes the
+Java files' client facts, and `--contract-facets` is then not needed. A build that reads
+Scala owes this step after `--languages scala` in a repository that also holds `.java`,
+`.kt` or `.kts` files: `--languages` derives edges only for the Scala files, so a Java or
+Kotlin call or base that names a Scala definition binds only when its own file is read
+again. The re-read command `code.coverage` and the Health tab give for Scala covers the
+Scala files only. On a build that also owes this step for another reason, one run after
+`--languages scala` covers both.
 
 **Contract facts.** The [contract facts](../architecture/code-index-architecture.md#contract-facets)
 that tie a call in one repository to what another defines or publishes (HTTP client
@@ -1776,7 +1940,7 @@ docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" -
 
 `--contract-facets` is repair mode over every file at the commit that can state a
 contract fact (TypeScript, JavaScript, Vue, Svelte, Astro, Angular template, Python, Go,
-protobuf, Thrift and GraphQL files, `package.json`, `pyproject.toml` and `go.mod`). It
+Java, protobuf, Thrift and GraphQL files, `package.json`, `pyproject.toml` and `go.mod`). It
 then retires the contract facts of the files the index no longer holds, and prints how
 many. Those are rows left at a path that no longer exists by a build that does not
 maintain the table, which deletes or renames a file without them. The step skips a path

@@ -419,6 +419,13 @@ What an agent framework holds between turns:
   (or `since=`, `until=` for the caller's own labels in a window, `dry_run=True` to only
   count) cancels credit already posted. See [Runs](../features/runs.md) and
   [taking back a run's credit](../features/runs.md#taking-back-a-runs-credit).
+- `await bot.briefs.save(brief_key, sections=..., events=...)` revises a
+  [session brief](../features/conversations-and-sessions.md#session-briefs) and
+  `await bot.briefs.get(brief_key)` reads it, with `rendered` the text to load. `save`
+  sends the `run_id` you pass, else the run of the `run_scope` it is called in; outside
+  a scope it sends none. The done items and dead ends the save adds join that run's
+  change summary, unless `run.complete` sent one
+  ([a summary from a session brief](../features/runs.md#change-summary-and-requirements)).
 - `await bot.run.active(states=["waiting_on_person", "stuck"])` lists the active runs
   of the agent's namespace and of the `namespaces` named, each with its `state`,
   `reason` and checks, the caller's own first; `mine`, `repos`, `actors`, `clients`,
@@ -566,6 +573,15 @@ whose body has neither, or one the SDK raised itself:
   field, but a write was already made without it;
 - a `base_url` that is not an http(s) URL with a host is refused when the transport is
   built, with an `input` `LoomError`, not retryable;
+- an `api_key` (the argument, `LOOM_API_KEY`, or the first line of `~/.loom/token`) that
+  holds a character outside printable ASCII once it is stripped, such as a line break
+  inside the argument or a tab inside that first line, is refused the same way when the
+  transport is built, and the message holds no part of it. A key's ends lose what
+  `str.strip` removes, and `~/.loom/token` is read without a byte order mark at its
+  start. The TypeScript client trims with `String.prototype.trim`, whose set differs:
+  U+001C to U+001F and U+0085 at an end are removed here and kept there, and U+FEFF is
+  kept here and removed there, so a key with one of them at an end is sent by one client
+  and refused by the other;
 - an error raised before sending is `dependency` and retryable when a service the SDK
   needed first was down (an identity provider, a secret store; a sign-in answered 429 is
   `capacity`), `auth` when the caller is not signed in, else `input`;

@@ -495,6 +495,14 @@ applies `conflicts.resolve`. Its tabs include **Learnings**
 and **Exceptions** (the allowlist); [the dashboard](../dashboard.md#the-review-queue) says when
 each is shown.
 
+From a terminal, `loom worklist --namespace <ns> --kind conflict` lists the conflicted rows and
+`loom call conflicts.resolve` settles a pair. Two definitions of one name that disagree have
+commands of their own: `loom definitions disputes --namespace <ns>` lists them,
+`loom definitions allow` records that both apply, `loom definitions confirm` that they disagree,
+and `loom definitions withdraw` removes such a record. `allow` and `confirm` print both texts
+with their hashes and record nothing until they are run again with those hashes and `--apply`;
+`withdraw` is a dry run until `--apply`.
+
 The queue summary and `mentor.brief` report **conflicted rows**, grouped by whether a resolver
 judgement is owed, the resolver judged but left the conflict open, or only cosine similarity
 flagged the row. A row count is not a count of distinct pairs: a conflict can be linked in both
@@ -839,6 +847,13 @@ matches wherever it appears, capitals included; a regular expression is RE2 synt
 most 256 characters; and a pattern is matched against the value as stored, its JSON text.
 Each pattern's **Delete matches** runs the sweep. Refusing is not erasing: to remove a
 person's data, use [erasure](./retention-and-erasure.md#erasure).
+
+From a terminal, `loom guardrails never-save list --namespace <ns>` prints every pattern
+that applies to the namespace and
+`loom guardrails never-save add "<pattern>" --namespace <ns> --type substring --reason "<why>"`
+adds one, at once. `loom guardrails never-save remove <pattern_id> --namespace <ns>`
+removes a pattern and `loom guardrails never-save sweep <pattern_id> --namespace <ns>`
+deletes the stored memories that match it; both are dry runs until `--apply`.
 
 ## Settings
 

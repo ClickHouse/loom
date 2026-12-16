@@ -206,10 +206,10 @@ def test_direct_live_call_still_refuses_a_narrow_protected_context(monkeypatch) 
     ids=["near_limit", "unicode", "large", "escaped", "array"],
 )
 def test_live_mcp_bounds_response_id(req_id, invalid) -> None:
-    from server.transport.mcp_op import invalid_private_request_id
+    from server.transport.mcp_op import invalid_request_id
 
     assert (
-        invalid_private_request_id(
+        invalid_request_id(
             {"method": "tools/call", "id": req_id, "params": {"name": "loom_knowledge_source_live"}}
         )
         is invalid
@@ -231,7 +231,7 @@ async def test_live_refuses_unbounded_ignored_argument_names_in_both_transports(
     request = Mock(body=AsyncMock(return_value=json.dumps(arguments).encode()))
     with pytest.raises(HTTPException) as refused:
         parsed = await http._parse_body(knowledge_source_live, request, "r")
-        http._checked_body(knowledge_source_live, "r", parsed, None)
+        http._checked_body(knowledge_source_live, "r", parsed)
     assert refused.value.status_code == 422
     assert len(str(refused.value.detail)) < 512
     response = mcp_call._validated_input(1, knowledge_source_live, arguments, "r")
@@ -329,7 +329,7 @@ async def test_live_refuses_an_escaped_lone_surrogate_argument_name(monkeypatch)
     )
     with pytest.raises(HTTPException) as refusal:
         parsed = await http._parse_body(knowledge_source_live, request, "r")
-        http._checked_body(knowledge_source_live, "r", parsed, None)
+        http._checked_body(knowledge_source_live, "r", parsed)
     assert refusal.value.status_code == 422
     response = mcp_call._validated_input(1, knowledge_source_live, await request.json(), "r")
     assert JSONResponse(response).status_code == 200
@@ -493,10 +493,10 @@ async def test_a_batched_live_read_writes_no_row_and_a_notification_gets_no_answ
 
 
 def test_a_live_notification_has_no_request_id_to_refuse() -> None:
-    from server.transport.mcp_op import invalid_private_request_id
+    from server.transport.mcp_op import invalid_request_id
 
     notification = {k: v for k, v in _live_entry(0, "direct").items() if k != "id"}
-    assert not invalid_private_request_id(notification)
+    assert not invalid_request_id(notification)
 
 
 @pytest.mark.asyncio

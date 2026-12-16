@@ -1,6 +1,7 @@
 // The answers a person gives to the agent's questions in the session, recorded
 // as decisions (lib/asked-decisions.mjs): the body each answer makes, the
-// switches, and the notice a capture waits for while recording is off.
+// switches, the notice a capture waits for while recording is off, and the
+// agent's line where the capture may send.
 import "./temp-home.mjs";
 import fs from "node:fs";
 import os from "node:os";
@@ -11,6 +12,7 @@ import assert from "node:assert/strict";
 import {
   ALTERNATIVE_MAX,
   ALTERNATIVES_MAX,
+  ASKED_DECISIONS_LINE,
   CAPTURE_NOTICE_KEY,
   CHOSEN_WHEN_ASKED,
   OUTCOME_MAX,
@@ -18,6 +20,7 @@ import {
   SCENARIO_MAX,
   askedDecisionBodies,
   askedDecisions,
+  askedDecisionsLine,
   askedDecisionsNotice,
   captureAllowed,
   captureAskedOn,
@@ -137,6 +140,29 @@ test("captureAllowed: recording last read on, or the notice shown in the scope",
   assert.equal(allowed({ ...SCOPE, namespace: "ops" }), false);
 });
 
+test("the agent is told an answered question is recorded only where the capture may send it", (t) => {
+  const { tmp, durable } = dirs(t);
+  const base = {
+    client: "claude-code",
+    memory: true,
+    ledger: true,
+    env: {},
+    serverUrl: SERVER,
+    scope: SCOPE,
+    tmp,
+    durable,
+  };
+  // Recording never read: the capture waits for the notice, so the agent records the choice.
+  assert.equal(askedDecisionsLine(base), "");
+  writeRecording(SERVER, "acme", "dev", true, { tmp, now: NOW });
+  assert.equal(askedDecisionsLine(base), ASKED_DECISIONS_LINE);
+  // The capture, the memory plane or the run ledger off, or a host that asks no question in the session.
+  assert.equal(askedDecisionsLine({ ...base, env: { LOOM_CAPTURE_ASKED_DECISIONS: "off" } }), "");
+  assert.equal(askedDecisionsLine({ ...base, memory: false }), "");
+  assert.equal(askedDecisionsLine({ ...base, ledger: false }), "");
+  assert.equal(askedDecisionsLine({ ...base, client: "codex" }), "");
+});
+
 test("an answered question is a decision: the question, the choice, the other options and why", () => {
   const bodies = askedDecisionBodies(ANSWERED, SCOPE, SID);
   assert.equal(bodies.length, 2);
@@ -193,7 +219,8 @@ test("an answer is matched by its question's text, else by its place, and a type
 });
 
 test("a secret in the question or an option is redacted, and every field keeps its bound", () => {
-  const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+  // Built at run time: a token-shaped literal in a tracked file fails the secrets guard.
+  const secret = "ghp_" + "a1B2".repeat(9);
   const many = Array.from({ length: 14 }, (_, i) => `option ${i} ${"o".repeat(ALTERNATIVE_MAX)}`);
   const qs = [
     {

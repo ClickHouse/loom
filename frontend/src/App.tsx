@@ -29,6 +29,7 @@ import {
   deepLinkNamespace,
   isCollectionName,
   isMemoryNamespace,
+  kindOf,
   landableClaims,
   landingTarget,
   needsMemoryNamespace,
@@ -803,9 +804,15 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
   // that holds no memories. One empty state, one place, says what the namespace is and
   // where its data lives.
   // The Library still mounts: on such a namespace it reads only the collections it lists.
-  if (needsMemoryNamespace(view) && view !== "knowledge" && !isMemoryNamespace(namespace, mine)) {
+  // Memories mounts on a code namespace too: it shows a repository's trunk for its review and
+  // decides itself (`Recent`), so the shell makes no code.repos read.
+  if (
+    needsMemoryNamespace(view) &&
+    view !== "knowledge" &&
+    !isMemoryNamespace(namespace, mine) &&
+    !(view === "memories" && kindOf(namespace, mine) === "code")
+  )
     return <MemoryScopeMissing view={view} />;
-  }
   // A view that reads only the picked namespace, of any kind, has nothing to ask without one:
   // each of its ops requires a namespace, and a blank one is refused.
   if (!namespace && needsNamespace(view)) return <MemoryScopeMissing view={view} />;

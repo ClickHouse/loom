@@ -29,6 +29,11 @@ PROFILE_MAX_HINTS = 8
 LARGE_VALUE_CHARS = 4000
 HUGE_VALUE_CHARS = 20000
 SET_CHURN_PER_SESSION = 5
+# The key names one session's state counts sets of. `set_churn` answers when one key
+# reaches SET_CHURN_PER_SESSION, and a session that churns sets a few keys over and over,
+# so 256 names are far more than the rule needs.
+# not a setting: bounds memory; a key first set past it only goes without `set_churn`
+SET_KEYS_MAX = 256
 # Profile rule thresholds.
 KEY_ONLY_MIN_GETS = 50
 KEY_ONLY_RATIO = 5.0
@@ -887,8 +892,11 @@ def _rule_set_churn(
     key = str(args.get("memory_key") or "")
     if op not in SETS or not key:
         return None
-    n = st["set_keys"].get(key, 0) + 1
-    st["set_keys"][key] = n
+    held = st["set_keys"]
+    if key not in held and len(held) >= SET_KEYS_MAX:
+        return None
+    n = held.get(key, 0) + 1
+    held[key] = n
     if n < SET_CHURN_PER_SESSION:
         return None
     return (

@@ -403,6 +403,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
+    "decision.pr_block": ("sdk_method",),
     "decision.precedents": (
         "sdk_method",
         "dashboard",
@@ -411,6 +412,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
         "plugin_hook",
+    ),
+    "decision.review": (
+        "sdk_method",
+        "dashboard",
     ),
     "entity.decide": (
         "sdk_method",
@@ -1516,6 +1521,8 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "question.ask": ("sdk_method",),
     "run.active": (
         "sdk_method",
+        "sdk_example",
+        "plugin_hook",
         "dashboard",
     ),
     "run.begin": (
@@ -1685,6 +1692,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "task.list": (
         "sdk_method",
+        "plugin_hook",
         "dashboard",
     ),
     "task.progress": ("sdk_method",),

@@ -260,7 +260,7 @@ class CodeRepoAddInput(BaseModel):
     exclude_generated: bool = True
     # The compiler tier's producer; "" infers it from the tree's manifests (go.mod → go,
     # tsconfig / package.json → typescript, a root CMakeLists.txt → clang, pyproject →
-    # python)
+    # python, a root pom.xml → jvm)
     scip_producer: Literal["", "go", "typescript", "clang", "python"] = ""
     # More branches chosen at add time, each its own index sharing the mirror and
     # inheriting rule, token, git proxy identity and paths; per-branch refusals come
@@ -507,6 +507,10 @@ class CodeRepoRemoveOutput(BaseModel):
     # The document sources registered on the namespace (knowledge.source.add), now inactive
     # with their credentials cleared.
     sources_deactivated: list[str] = Field(default_factory=list)
+    # True when a legal hold became active on the namespace during the removal: the
+    # namespace stays with its held documents, everything else is erased; release the hold,
+    # then delete the namespace with namespace.delete.
+    namespace_under_legal_hold: bool = False
 
 
 class CodeRepoRemoveAllInput(BaseModel):

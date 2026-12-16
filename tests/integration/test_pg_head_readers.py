@@ -126,6 +126,10 @@ _READERS: dict[str, Callable[[Any], Awaitable[Any]]] = {
         str(MEMORY_ID), scope=WHOLE_NAMESPACE, org="o", namespace="n"
     ),
     "heads_by_ids": lambda c: pg_memory.heads_by_ids("o", "n", [str(MEMORY_ID), str(OTHER_ID)]),
+    "heads_holding_ids": lambda c: pg_memory.heads_holding_ids("o", [str(MEMORY_ID)]),
+    "heads_holding_ids_in": lambda c: pg_memory.heads_holding_ids_in(
+        [("o", "n", str(MEMORY_ID)), ("o", "n", str(OTHER_ID))]
+    ),
     "active_heads_by_ids": lambda c: pg_memory.active_heads_by_ids(
         "o", ["n"], [str(MEMORY_ID)], scope=WHOLE_NAMESPACE
     ),
@@ -142,6 +146,19 @@ _READERS: dict[str, Callable[[Any], Awaitable[Any]]] = {
 @pytest.mark.parametrize("reader", sorted(_READERS))
 async def test_a_reader_serves_the_same_row_from_a_slim_head(conn: Any, reader: str) -> None:
     await _same_for_slim_heads(conn, lambda: _READERS[reader](conn))
+
+
+async def test_a_code_link_may_name_only_an_id_a_live_head_holds(conn: Any) -> None:
+    """`linkable_ids` keeps an id a live head holds, even when a deleted head in another
+    namespace holds it too, and leaves out one held only by a deleted head, by an `obs:`
+    head, or by no head."""
+    deleted, observed, moved, missing = (uuid.UUID(int=i) for i in range(10, 14))
+    await _head(conn, ("o", "n", "a", "u1", "s1", "gone"), deleted, seq=3, tombstoned_at=UPDATED)
+    await _head(conn, ("o", "n", "a", "u1", "s1", "obs:tool"), observed, seq=4)
+    await _head(conn, ("o", "n", "a", "u1", "s1", "here"), moved, seq=5)
+    await _head(conn, ("o", "n2", "a", "u1", "s1", "here"), moved, seq=6, tombstoned_at=UPDATED)
+    ids = [("o", str(i)) for i in (MEMORY_ID, deleted, observed, moved, missing)]
+    assert await pg_memory.linkable_ids(ids) == {("o", str(MEMORY_ID)), ("o", str(moved))}
 
 
 async def test_a_commit_judges_the_same_locked_head(conn: Any) -> None:

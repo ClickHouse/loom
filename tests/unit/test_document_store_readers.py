@@ -415,6 +415,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_sync_mirror._in_mirror": "retirement and sync",
     "knowledge.app.source_sync_mirror._refresh_lists": "retirement and sync",
     "knowledge.app.source_sync_mirror._write_lists": "retirement and sync",
+    # the sync's own unpublished copies of a stopped Slack channel, handed to removal
+    "knowledge.app.source_sync_slack._owed_stopped": "retirement and sync",
     "knowledge.app.source_sync_worker._vouch": "retirement and sync",
     "knowledge.app.source_worker_turns._keeps_chunks": "worker",
     "knowledge.app.tune.document_drafts": "count",
@@ -461,6 +463,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/erasure/store/predicates.py": "erasure",
     "server/erasure/store/org_deletions.py": "erasure",
     "server/erasure/store/stamped.py": "erasure",
+    "server/erasure/store/steps_held.py": "erasure",
     "server/erasure/store/steps_index_vectors.py": "erasure",
     "server/erasure/store/steps_living_documents.py": "erasure",
     "server/erasure/store/steps_memory.py": "erasure",

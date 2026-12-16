@@ -88,15 +88,15 @@ terms) and tags its queries `worker.<name>` in `log_comment`.
 `LOOM_BACKGROUND_WORKERS` decides whether a process starts the supervisor
 (`server/workers/leader.py`):
 
-| Value            | Behaviour                                                                                                                                                                                         |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `auto` (default) | The process of the deployment that holds the `workers_supervisor` lease (a Keeper key in `loom._migration_lock`) runs the supervisor; the others contend for it and take it over once it expires. |
-| `on`             | Always run the supervisor (a single-process container, or a dedicated workers container); under the Postgres authority, only while the cell gate lets the process serve.                          |
-| `off`            | Never run it (a pure web replica).                                                                                                                                                                |
+| Value            | Behaviour                                                                                                                                                                                                                                              |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `auto` (default) | The process of the deployment that holds the `workers_supervisor` lease (a Keeper key in `loom._migration_lock`, or a `loom.leases` row under the Postgres authority) runs the supervisor; the others contend for it and take it over once it expires. |
+| `on`             | Always run the supervisor (a single-process container, or a dedicated workers container); under the Postgres authority, only while the cell gate lets the process serve.                                                                               |
+| `off`            | Never run it (a pure web replica).                                                                                                                                                                                                                     |
 
-One lease for the whole deployment, so N replicas with `uvicorn --workers N`
-each run one copy of every worker between them, not one per process. A leader
-that dies leaves its key to expire after `LOOM_SUPERVISOR_LEASE_TTL_S`.
+One lease for the whole deployment, so N replicas with `uvicorn --workers N` each run one
+copy of every worker between them, not one per process. A leader that dies leaves its key or
+row to expire after `LOOM_SUPERVISOR_LEASE_TTL_S`.
 
 Under the Postgres authority, a process that serves no traffic, contends for the lease
 (`auto`) and runs its workers in process (a workers pod) also runs the code workers whose
@@ -278,6 +278,7 @@ adding its row.
 | `code_scip_delta` | Per-merge compiler-tier freshness: scip-clang deltas. | `LOOM_CODE_SCIP_DELTA_ENABLED` | True | `LOOM_CODE_SCIP_DELTA_INTERVAL_SECONDS` | 300 |
 | `code_scip_full` | C++ full re-index, one entry per pass. | `LOOM_CODE_SCIP_FULL_ENABLED` | True | `LOOM_CODE_SCIP_FULL_INTERVAL_SECONDS` | 900 |
 | `code_scip_go_delta` | Per-merge compiler-tier freshness for Go. | `LOOM_CODE_SCIP_GO_DELTA_ENABLED` | True | `LOOM_CODE_SCIP_GO_DELTA_INTERVAL_SECONDS` | 900 |
+| `code_scip_jvm_delta` | JVM compiler-tier deltas per merge. | `LOOM_CODE_SCIP_JVM_DELTA_ENABLED` | False | `LOOM_CODE_SCIP_JVM_DELTA_INTERVAL_SECONDS` | 900 |
 | `code_scip_py_delta` | Python compiler-tier deltas per merge. | `LOOM_CODE_SCIP_PY_DELTA_ENABLED` | True | `LOOM_CODE_SCIP_PY_DELTA_INTERVAL_SECONDS` | 600 |
 | `code_scip_ts_delta` | Per-merge compiler-tier freshness for TypeScript. | `LOOM_CODE_SCIP_TS_DELTA_ENABLED` | True | `LOOM_CODE_SCIP_TS_DELTA_INTERVAL_SECONDS` | 600 |
 | `code_summary` | Weekly LLM file/module summary cards for code.map orientation. | `LOOM_CODE_SUMMARY_ENABLED` | False | `LOOM_CODE_SUMMARY_INTERVAL_SECONDS` | 604800 |
@@ -292,7 +293,7 @@ adding its row.
 | `entity_communities` | Entity-communities worker (default-off). | `LOOM_ENTITY_COMMUNITIES_ENABLED` | False | `LOOM_ENTITY_COMMUNITIES_INTERVAL_SECONDS` | 21600 |
 | `entity_extractor` | Entity extraction worker. | `LOOM_ENTITY_EXTRACT_ENABLED` | True | `LOOM_ENTITY_EXTRACT_INTERVAL_SECONDS` | 60 |
 | `entity_redecide` | The one-time identity pass (`server.memory.app.entity_redecide`): keys every stored name, repairs graph rows written under joins the map no longer agrees with, then flattens the map, heals the joins… | always on |  | fixed | 60 |
-| `erasure_reclaim` | Erasure reclaim worker: the bytes of rows an erasure or the retired-version purge deleted leave the disk. | `LOOM_ERASURE_RECLAIM_ENABLED` | True | `LOOM_ERASURE_RECLAIM_INTERVAL_SECONDS` | 3600 |
+| `erasure_reclaim` | Erasure compaction pass: the bytes of rows a lightweight delete masked leave the active parts, and each erasure's receipt records when its rows had gone (`storage_clear_at`). | `LOOM_ERASURE_RECLAIM_ENABLED` | True | fixed | 600 |
 | `erasure_recovery` | Erasure Saga recovery worker. | `LOOM_ERASURE_RECOVERY_ENABLED` | True | `LOOM_ERASURE_RECOVERY_INTERVAL_SECONDS` | 60 |
 | `extraction_queue` | Replays deferred `memory.set_from_messages` requests. | `LOOM_EXTRACTION_QUEUE_ENABLED` | True | `LOOM_EXTRACTION_QUEUE_INTERVAL_SECONDS` | 15 |
 | `graph_relink` | Relink worker: row links for the facts rows hold by their key's link alone, and their row's sort key for the row links stored without one. | always on |  | fixed | 60 |

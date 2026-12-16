@@ -398,9 +398,9 @@ Tree-sitter modules import lazily, so a server with the code workers off boots w
 Python search responses omit a prefixed class docstring when the skeleton already contains its text.
 
 Files without a tree fall back to whole-line windows; lanes without a grammar, Ruby, C#,
-Kotlin, Swift and PHP cut on their symbol spans (`lane_units.span_chunks`: one chunk per
-method for Ruby, C#, Kotlin, Swift and PHP, and one per C#, Kotlin, Swift or PHP type that
-holds no method). A chunk id is `uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`.
+Kotlin, Swift, PHP and Scala cut on their symbol spans (`lane_units.span_chunks`: one chunk
+per method for Ruby, C#, Kotlin, Swift, PHP and Scala, and one per C#, Kotlin, Swift, PHP or
+Scala type that holds no method). A chunk id is `uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`.
 It is content-addressed, so an unchanged chunk keeps its id and hash and the embed step
 skips it without a lookup. Identical chunks in one file get an ordinal suffix.
 
@@ -442,6 +442,15 @@ count leaves out. Constructor calls (`T x(...)`, `new T`, `make_unique<T>`) are 
 `code.callers` and `code.impact` expand a method to its base declarations through
 indexed `overrides` edges or a bounded `inherits` walk from its class. A matching
 method name or signature on an unrelated class does not establish virtual dispatch.
+A Java row spells a member after a `.` (`Type.member`, as in
+`src.main.java.com.acme.Impl::Impl.run`), so for a `.java` path the readers that split a
+method from its class, and the member fold of `code.callers` on a class, split at the
+last `.` after the `::`. The fold takes only the file's types and methods: the tables,
+columns and SQL functions that a Java file's SQL strings create are named under the same
+scope (`Analytics.events`) and are never members of a class. The walk from a JVM class
+reads the class by qualified name in both tiers and follows both tiers' `inherits` edges,
+and reads a base method under both member spellings, because Java and Kotlin classes
+extend each other's.
 Missing relationships leave the graph answer a lower bound, with the missing-dispatch
 cause disclosed when the compiler tier cannot rule it out.
 
@@ -483,11 +492,21 @@ regexes over the source with the import bindings read once per file:
 
 - `http_calls.py`: client calls in TypeScript and JavaScript (`fetch`, axios, a known or
   factory-made client, openapi-fetch's upper-case methods), Python (`requests`, `httpx`
-  and the sessions a file opens) and Go (`net/http`). `contracts.call_names` gives a
-  call's rows: `M /path` (1.0), each placeholder written `{}`, and up to three
-  `~M /tail` suffixes (0.6) that meet a server mounted under a prefix; or `^M /path`
-  (0.8) alone when the URL starts with a variable base. A receiver that is a client
-  only by its name and the file's imports takes 0.9 of each.
+  and the sessions a file opens), Go (`net/http`) and Java (calls on a `RestTemplate`,
+  `RestOperations`, `WebClient` or `RestClient` the file declares, a URL that is only a
+  path read as after an unknown base). `contracts.call_names` gives a call's rows:
+  `M /path` (1.0), each placeholder written `{}`, and up to three `~M /tail` suffixes (0.6)
+  that meet a server mounted under a prefix; or `^M /path` (0.8) alone when the URL starts
+  with a variable base. A receiver that is a client only by its name and the file's imports
+  takes 0.9 of each.
+- `java_clients.py`: the methods of Java declarative client interfaces (OpenFeign,
+  MicroProfile REST Client, Micronaut `@Client`), one `http_call` per method that maps one
+  verb and one path, at its annotation's line, read from the tree with
+  `java_annotations.py` rather than with regexes. A Spring HTTP interface is not read,
+  because a controller can implement one to serve its API. A file whose tree has a syntax
+  error gives none, because the base and prefix rules check that an annotation is absent,
+  which a partly read tree cannot show; `http_calls.py` reads the same file's receiver
+  calls from the text and keeps them.
 - `idl_keys.py`: protobuf, Thrift and GraphQL definitions as `idl_def`
   (`proto:<package>.<Name>`, `thrift:<namespace>.<Name>`, `graphql:<Type>` and
   `graphql:<root>.<field>`), and references to them as `idl_ref`: generated-stub
@@ -616,7 +635,7 @@ delta gives the same live set.
 | `scip-typescript` | TypeScript / JavaScript | `scip_commit_ts`  | `code_scip_ts_delta`                                   | Indexes named projects, or the members of an umbrella root tsconfig (including explicit tsconfig file references), one process per project of their reference closures, each project once; a delta indexes only the projects that contain the window's files unless a shared config or lockfile changed, or a TypeScript file no project contains changed beside one that selects a project; a window whose only changes are TypeScript files outside every project indexes none. A project whose indexer exits with an error leaves the others: its files keep their rows, marked stale. The converter still bounds the output to the TypeScript window. |
 | `scip-go`         | Go                      | `scip_commit_go`  | `code_scip_go_delta`                                   | One build per module (`run_go_monorepo_delta.sh`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `scip-python`     | Python                  | `scip_commit_py`  | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`); a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `scip-jvm`        | Java, Scala             | `scip_commit_jvm` | `code_scip_apply`                                      | Upload only: `run_jvm_delta.sh` builds each Maven module in a worktree of the indexed commit with scip-java (and the SemanticDB compiler plugin for Scala) and uploads one delta; no worker runs it.                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `scip-jvm`        | Java, Scala             | `scip_commit_jvm` | `code_scip_jvm_delta`, `code_scip_apply`               | Per-merge delta (`run_jvm_delta.sh` in job mode): one repository job builds the Maven tree in the tier's own checkout with scip-java (and the SemanticDB compiler plugin for Scala); a first run indexes the tree. The worker is off by default; an upload of the same harness, run elsewhere, moves the watermark too.                                                                                                                                                                                                                                                                                                                                   |
 
 `code/domain/index/compiler_tiers.py` (`TIERS`) is the one table of watermark, label
 and workers per producer; status handlers and the dashboard read it. A delta worker
@@ -625,18 +644,30 @@ mirror, not the network), runs the producer in a subprocess and applies the delt
 through the same path `code.scip_ingest` uses. One pass covers every merge since the
 watermark.
 
-The JVM tier has no worker: an operator or a CI job runs its harness with a writer token,
-and `code_scip_apply` applies the upload. `scip_to_delta.py` writes `delta_version` 3 for
-any JVM producer (`scip-jvm`, `scip-java`, `jvm`), which a build that applies versions 1
-and 2 only refuses instead of applying it as the C++ tier's. A
-delta file that a worker or `loom code scip-full --apply-delta` reads applies as the
-reader's own tier, so it stays at versions 1 and 2. The JVM watermark's time is the second
-the fast tier reached the commit the build indexed (the delta's `indexed_at`), not the
-second the upload applied: a Java or Scala file row is current for the tier when the fast
+The JVM tier's worker, `code_scip_jvm_delta`, is off by default; an operator or a CI job
+can instead run its harness with a writer token, and `code_scip_apply` applies the
+upload. A pass of the worker is one repository job: the whole harness, every Maven build
+in it, runs in the tier's checkout, which the worker first moves to the target with a
+forced checkout and `git clean -ffdxq`, each a job of its own. Because that clean removes
+everything git does not track, the worker takes only a checkout it created, one its
+marker in `.git` names, or one at a path Loom derives for the entry, and refuses any other
+tree before touching it. What a pass writes outside the checkout (the delta, the Maven
+repository, the build's `HOME`) lives in the entry's directory under
+`LOOM_CODE_SCIP_JVM_CACHE`, marked as the tier's, and is removed after the pass.
+`scip_to_delta.py` writes `delta_version` 3 for any JVM producer (`scip-jvm`,
+`scip-java`, `jvm`), which a build that applies versions 1 and 2 only refuses instead of
+applying it as the C++ tier's. The JVM worker reads its own delta file at version 3 only;
+every other delta file that a worker or `loom code scip-full --apply-delta` reads applies
+as the reader's own tier, so it stays at versions 1 and 2. The JVM watermark's time is the
+second the fast tier reached the commit the build indexed, not the second the delta
+applied: an upload names it as `indexed_at`, and the worker reads it from the `git_head`
+row as its pass begins. A Java or Scala file row is current for the tier when the fast
 tier wrote it before that second or at that commit, so a file it rewrote while the build
 ran is stale for compiler reads. A JVM batch without `indexed_at` therefore fails before
 the apply, with no row written and no watermark moved, and the converter refuses to
-upload one.
+upload one. When the harness reports that no build root builds the tree (its
+`>> jvm: no build root builds this tree:` line), the entry's `jvm` record gets a note
+(kind `jvm_not_built`), not a failure, and the watermark moves.
 
 An external producer such as a CI job can upload a delta in parts with
 `code.scip_ingest`; parts are staged in `code_scip_batches` / `code_scip_parts` and
@@ -1732,8 +1763,8 @@ up reach for a changed class or module-level chunk (see Cost).
 - **These files keep the table's order.** SQL, a config file (YAML, JSON, TOML, XML,
   INI), a document (Markdown, reStructuredText, MDX, HTML), a style sheet, a Prisma
   schema, a FlatBuffers schema, an Angular component template, a file of Terraform
-  values (`.tfvars`), a file with no extension, and a language with no parser (Scala,
-  Dart, Elixir, Zig). A unit of such a file has no function of its own file to
+  values (`.tfvars`), a file with no extension, and a language with no parser (Dart,
+  Elixir, Zig, Clojure). A unit of such a file has no function of its own file to
   follow, so it stays where the table scores it, among the functions. A namespace
   whose main language has no parser is therefore ranked as for a shorter question. A
   CMake file is among them as a config file, although its functions and macros are
@@ -1815,6 +1846,36 @@ ranged `next` read. HTTP and MCP preserve that omission. Enclosing-body lookups 
 unavailable text, and verification cannot use an unread body as negative evidence.
 No source text is fetched from a network or fabricated to fill a gap.
 
+### Module facts
+
+A module document is drafted from facts the index already holds, each with the
+`path:line` that proves it (`server/code/app/draft_doc_facts.py`; the pure ranking and
+rendering are in `server/code/domain/draft_doc.py`). The scope is one file or every
+file under a path prefix. Four reads take a range of their table's
+`(org, namespace, path)` key (`src_path` for the test map): `files_in_scope` (at most
+5,000 files, plus one row to detect a cut), `scope_groups` (a tree's module groups,
+leaving out a group with no code file), `facets_in_scope` (entry points, HTTP routes,
+commands) and `test_map_in_scope` (in `test_map_for`'s order). A path the index does
+not hold is answered with the indexed names at its depth most like it, ranked from the
+distinct names under its longest parent that holds any (`live_paths_at_depth`), so a
+misspelt directory finds its sibling however many files sort ahead of it. Public
+symbols and their non-test fan-in reuse the symbol and stats reads. Call edges count at
+confidence 0.8 or above. The callers read (`edges_for_symbols` with `outside`) leaves
+out the call sites inside the scope before it keeps five a symbol, so the scope's own
+calls never crowd out a caller from outside. The callees read (`callee_site_counts`)
+counts the call sites per target in the statement, so its limit drops the least called
+targets, never the calls of the files read last. The repository root has no outside, so
+it reads neither.
+The purpose comes from the scope's `__init__.py` docstring, else the package comment
+of a Go file directly in the directory (a subpackage's describes the subpackage), else
+the first paragraph of the directory's `README.md`, the one README the index splits
+into sections. A failed callers, callees or tests read leaves that section marked
+unread and records a `code_index` degradation; the other sections still render.
+
+`verify_index_citations` is the index leg of `code.verify_citations` without its git
+and line-reference passes, public so a module document's citations resolve the same way
+as a verified answer's.
+
 ## Memory links written during a recheck
 
 A recheck pass follows a repository's links from its checked head to its indexed head
@@ -1828,6 +1889,16 @@ of the batch and moves the queue cursor on. The pending scan, which runs under t
 lease, links the parked memories at its own head. A writer that finds the lease held
 does the same. No link is stored in a state that waits for a pass, and the read side
 trusts a link only when the checked head is the indexed head.
+
+Under the Postgres memory authority the writer reads the heads Postgres holds, so a
+committed write is linked before ClickHouse holds its row, and it links a page of writes
+of every org together. It builds each repository's links first, at most
+`memory_code_links_repository_concurrency` repositories at a time, then takes their
+leases, reads their indexed heads in one sequential read and inserts the whole page in
+one statement before it releases the leases. A repository whose lease is held or whose
+head moved is parked as above. The number of statements a page makes does not grow with
+the orgs in it. The sweep's check that a memory is still linkable reads Postgres too, so
+it keeps the links of a head whose row ClickHouse does not hold yet.
 
 The indexed head and every read a pass makes of the links run under
 `sequential_reads()`, so the pass sees a head another replica indexed and a link another

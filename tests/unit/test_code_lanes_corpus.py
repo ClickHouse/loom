@@ -23,6 +23,18 @@ _NEW_JVM_FIXTURES = (
     "java/src/main/java/com/acme/web/UserController.java",
     "java/src/main/java/com/acme/web/OrderResource.java",
     "java/src/main/java/com/acme/web/BookController.java",
+    "java/src/main/java/com/acme/audit/AuditTagged.java",
+    "java/src/main/java/com/acme/legacy/CrudRepository.java",
+    "java/src/main/java/com/acme/repo/AccountCrud.java",
+    "java/src/main/java/com/acme/repo/AuditedRepository.java",
+    "java/src/main/java/com/acme/repo/UserCrud.java",
+    "java/src/main/java/com/acme/web/UserRoutes.java",
+    "scala/billing/scripts/report.sc",
+    "scala/billing/src/main/java/com/acme/billing/legacy/Daybook.java",
+    "scala/billing/src/main/scala/com/acme/billing/Billing.scala",
+    "scala/billing/src/main/scala/com/acme/billing/Folio.scala",
+    "scala/billing/src/main/scala/com/acme/billing/package.scala",
+    "scala/billing/src/test/scala/com/acme/billing/FolioSpec.scala",
 )
 
 

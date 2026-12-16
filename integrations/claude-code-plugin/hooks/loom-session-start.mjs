@@ -10,7 +10,8 @@
 // checkout's
 // line (its code namespace and memory tag), the task inbox line, the recording
 // line where the toolset lists the conversation tools, the switches line where
-// the client applies them, first-session notices,
+// the client applies them, the line that an answered AskUserQuestion is
+// recorded where that capture runs (lib/asked-decisions.mjs), first-session notices,
 // and last the "needs attention" section with at most one notice for the
 // person (lib/attention.mjs), among them the agents' questions that wait for
 // the person, which the task inbox read counts (lib/task-inbox.mjs), and the
@@ -86,7 +87,7 @@ import { localFirstOn } from "../lib/code-shunt.mjs";
 import { promptHookWired, runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
 import { writeRunFlags } from "../lib/run-flags.mjs";
 import { presenceNotice } from "../lib/run-presence.mjs";
-import { askedDecisionsNotice } from "../lib/asked-decisions.mjs";
+import { askedDecisionsLine, askedDecisionsNotice } from "../lib/asked-decisions.mjs";
 import { codexRunLine } from "../lib/run-progress.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { startStoreWrites } from "../lib/store-writes.mjs";
@@ -139,7 +140,7 @@ import {
 } from "../lib/attention.mjs";
 import { outOfDateItems, outOfDateShown } from "../lib/out-of-date.mjs";
 import { captureReviewItems, captureReviewShown, entryKey, interactive } from "../lib/capture-review.mjs";
-import { teamRulesLine } from "../lib/file-context.mjs";
+import { teamRulesLine, teamRulesNamespace } from "../lib/file-context.mjs";
 import { userCorrectionsAttention, userCorrectionsReply } from "../lib/user-corrections.mjs";
 import {
   applyPluginOptions,
@@ -160,6 +161,7 @@ import {
 import { listBody, listsCollections, renderCollectionsLine } from "../lib/collections-line.mjs";
 import { briefPrimerEnabled, primerLine } from "../lib/session-brief.mjs";
 import { startFlags } from "../lib/command-flags.mjs";
+import { exportRunId } from "../lib/session-env.mjs";
 import { startReport } from "../lib/test-report.mjs";
 import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import {
@@ -226,6 +228,9 @@ async function main() {
   // An invalid endpoint has stopped the hook at saveInstall, so neither this
   // nor loom-record's digest and end runs: nothing is left half set up.
   startReport(payload);
+  // The session's run id in its shell, which the commit trailer hook reads
+  // (lib/session-env.mjs); none for a session that starts off the record.
+  exportRunId(payload, { view });
   // A session is counted for the repository's command conventions only from
   // the state this writes (lib/command-flags.mjs): for a new session whose
   // shell commands are noted, and not for a resumed one, which knows what its
@@ -446,6 +451,8 @@ async function main() {
   }
   // A capture-review gap line is told once per token: marked once printed.
   captureReviewShown(attention.printed, { key: entryKey(serverUrl, scope.org, scope.namespace) });
+  // After compose marked the capture's notice shown, which may let the capture run.
+  const askedLine = askedDecisionsLine({ client, memory, ledger, serverUrl, scope });
   // Codex's MCP connection names no session: the agent is told its run's id.
   const runLine =
     client === "codex" && planeEnabled("ledger") && runLedgerEnabled() && payload.session_id
@@ -460,7 +467,7 @@ async function main() {
     rendered: result && typeof result.rendered === "string" ? result.rendered : "",
     codeBlock: codeIndex?.text || "",
     bundle: codeIndex?.bundle || "",
-    lines: [tasks.line, briefsLine, collectionsText, memory && switches ? SWITCHES_LINE : "", runLine],
+    lines: [tasks.line, briefsLine, collectionsText, memory && switches ? SWITCHES_LINE : "", askedLine, runLine],
     // Without a namespace.get answer, the flusher's last append verdict. A
     // toolset without the conversation tools still hears how to stop
     // recording in an own namespace: no toolset lists the call.
@@ -896,8 +903,8 @@ async function indexedBlock(scope, token, { entry, status, remotes, bound, endpo
     [
       quiet ? "" : matchNoteLine(entry, remotes),
       [quiet ? "" : codeScopeLine(hit, { ownEntry }), ...after].filter(Boolean).join(" "),
-      // Team rules are memory the pre-edit lookup delivers.
-      planeEnabled("memory") ? teamRulesLine(hit) : "",
+      // The agent names the trunk on a team rule or decision it writes, so a bound connection hears it too.
+      planeEnabled("memory") ? teamRulesLine(teamRulesNamespace(entry, scope)) : "",
       // No header or instruction names the groups, so a bound connection hears them too.
       groupsLine(status),
     ]

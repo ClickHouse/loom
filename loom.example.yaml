@@ -1927,6 +1927,40 @@ settings:
   # [restart]
   # code_scip_go_private: ""
 
+  # JVM compiler-tier deltas: the repository's Maven build as one repository job
+  # (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for
+  # Scala), for an entry whose scip_producer is "jvm" (explicit, or inferred from a root
+  # pom.xml). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and
+  # scip-java (scripts/install-jvm-toolchain.sh; in the image). [restart]
+  # code_scip_jvm_delta_enabled: false
+
+  # Seconds between JVM delta passes. [restart]
+  # code_scip_jvm_delta_interval_seconds: 900
+
+  # The scip-java launcher: a name looked up in code_scip_jvm_bin_dir, then on PATH; or
+  # a path. [restart]
+  # code_scip_java_path: "scip-java"
+
+  # Directory holding java, javac, mvn and scip-java, searched before PATH; empty = PATH
+  # only. [restart]
+  # code_scip_jvm_bin_dir: ""
+
+  # Seconds the JVM delta harness may run before it is killed; also the pass deadline.
+  # [restart]
+  # code_scip_jvm_delta_timeout_seconds: 7200
+
+  # Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and
+  # scip-java's. Capped at three quarters of code_sandbox_memory_mb, which bounds each
+  # process's data memory. [restart]
+  # code_scip_jvm_heap_mb: 4096
+
+  # Root of the JVM tier's directories: one per entry beneath it
+  # (<root>/<org>/<namespace>), marked as the tier's and never shared between
+  # repositories. What a pass downloads and writes there is removed after the pass. Give
+  # it its own directory, not one that holds HOME, the Loom install or Loom's data, nor
+  # one that is, holds or sits in code_scip_go_modcache. [restart]
+  # code_scip_jvm_cache: "var/jvmcache"
+
   # --- PR history ---
 
   # Merged-PR history sync (GitHub REST, or the REST API of a Forgejo host;
@@ -2929,7 +2963,8 @@ settings:
   # empty mentor.brief). [live]
   # mentor_ttl_seconds: 3600
 
-  # At most this many hints per session, each code once. [live]
+  # At most this many hints per session, each code once, counted in each namespace the
+  # session calls and for each user it names there. [live]
   # mentor_max_hints_per_session: 6
 
   # ===== Erasure: saga recovery, reclaim, purge and the external backends it cascades to =====
@@ -2943,21 +2978,14 @@ settings:
   # Seconds between passes of the erasure recovery worker. [restart]
   # erasure_recovery_interval_seconds: 60
 
-  # Physically remove purged rows: a purge of a wide table only masks its rows
-  # (lightweight DELETE), and large settled parts rarely merge, so the bytes stay. The
-  # erasure reclaim worker gives the purge table with the most dead bytes one `APPLY
-  # DELETED MASK` per pass. False = the masked rows wait for merges. [restart]
+  # The compaction pass (the erasure_reclaim worker): a lightweight delete only masks
+  # its rows, and their bytes stay in the part until a rewrite. False = the masked rows
+  # wait for merges, and no erasure receipt gets `storage_clear_at`. [restart]
   # erasure_reclaim_enabled: true
 
-  # Seconds between passes of the erasure reclaim worker. [restart]
-  # erasure_reclaim_interval_seconds: 3600
-
-  # A table is reclaimed once this share of its rows on disk are purged rows. [restart]
-  # erasure_reclaim_min_dead_fraction: 0.3
-
-  # Least bytes the deleted rows must hold before the erasure reclaim compacts a table
-  # (default 1 GiB). [restart]
-  # erasure_reclaim_min_dead_bytes: 1073741824
+  # Hours from the start of one compaction pass to the start of the next; each pass
+  # applies the deleted mask of every table with masked parts. [live]
+  # erasure_compaction_interval_hours: 24
 
   # Seconds one erasure step waits for its mutation (submitted with mutations_sync=0,
   # polled in system.mutations); past it the saga fails naming the mutation. [restart]
@@ -4631,6 +4659,10 @@ settings:
   # [restart]
   # memory_code_links_batch: 500
 
+  # Repositories one page of memory writes links at once, and whose leases it takes at
+  # once to insert their links, under the Postgres authority (at least 1). [restart]
+  # memory_code_links_repository_concurrency: 8
+
   # Seconds the memory code-link pass stays behind the newest queued memory write, so
   # inserts running at the same moment are visible before the cursor passes them (at
   # least 10). A write visible later than this is passed and stays unlinked until a
@@ -6175,15 +6207,18 @@ settings:
   # runtime_dir: ""
 
   # Which processes run the WorkerSupervisor: auto = the one process of the deployment
-  # holding the `workers_supervisor` lease in ClickHouse (server/workers/leader.py), and
-  # none outside the deployment (no LOOM_DEPLOYMENT); on = always (under the Postgres
+  # holding the `workers_supervisor` lease (a KeeperMap key under ClickHouse-only, a
+  # loom.leases row under the Postgres authority; server/workers/leader.py), and none
+  # outside the deployment (no LOOM_DEPLOYMENT); on = always (under the Postgres
   # authority, only while the cell gate lets the process serve); off = never (a pure web
   # replica). [restart]
   # background_workers: "auto"
 
   # auto mode: seconds a lease holder that stops renewing keeps the workers before
-  # another process takes them over (failover time). At least 24: below that a renewal
-  # blocked for its 2 s timeout leaves no retry before the holder must give up
+  # another process takes them over (failover time). At least 24: below that a
+  # ClickHouse renewal blocked for its 2 s timeout leaves no retry before the holder
+  # must give up. Under the Postgres authority each call is cut at a twelfth of it, and
+  # a synchronous standby that lags more than that stops the workers
   # (server/workers/leader.py has the timings). [restart]
   # supervisor_lease_ttl_s: 30
 

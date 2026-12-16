@@ -20,6 +20,7 @@ import {
   inCheckout,
   intentBody,
   intentDue,
+  msOf,
   pendingIntent,
   plain,
   readIntentState,
@@ -321,6 +322,42 @@ test("a warning of the person's own run, a run with no branch and one seen just 
   assert.equal(renderOverlaps([{ ...base, kind: "same_module" }], { now: NOW, scope: SCOPE }), "");
 });
 
+test("the pages quote the radius warnings as the plugin words them, shown and hidden", () => {
+  // A Windows clone can hold a page with CRLF line ends.
+  const page = (rel) => fs.readFileSync(path.join(here, "../../../docs", rel), "utf8").replaceAll("\r\n", "\n");
+  const shown = row("radius.calls").overlap;
+  const hidden = row("radius.calls.hidden").overlap;
+  const quoted = {
+    "features/runs.md": [
+      [{ ...shown, symbol: "billing.Invoice.total" }, SCOPE],
+      [{ ...hidden, symbol: "billing.Invoice.total" }, SCOPE],
+    ],
+    "use-cases/parallel-coding-agents.md": [
+      [
+        {
+          ...shown,
+          own: true,
+          client: "codex",
+          symbol: "billing.models.Invoice",
+          last_activity_at: new Date(NOW - 2 * 60_000).toISOString(),
+        },
+        SCOPE,
+      ],
+      [
+        { ...hidden, symbol: "billing.models.Invoice" },
+        { ...SCOPE, repo: { slug: "acme/api" } },
+      ],
+    ],
+  };
+  for (const [rel, overlaps] of Object.entries(quoted)) {
+    const text = page(rel);
+    for (const [overlap, scope] of overlaps) {
+      const line = renderOverlaps([overlap], { now: NOW, scope });
+      assert.ok(text.includes(`\n${line}\n`), `${rel} does not quote: ${line}`);
+    }
+  }
+});
+
 test("at most three warnings, then how many more", () => {
   const rows = OVERLAPS.rows.filter((r) => !r.overlap.hidden).map((r) => r.overlap);
   const text = renderOverlaps(rows, { now: NOW, scope: SCOPE });
@@ -340,6 +377,15 @@ test("agoText reads as a person does", () => {
   assert.equal(agoText(30 * 3600 * s), "1 d ago");
   assert.equal(agoText(2 * 86400 * s), "2 d ago");
   assert.equal(agoText(-5), "just now");
+});
+
+test("msOf reads a server time as UTC unless it names a zone", () => {
+  const at = Date.parse("2026-09-20T11:20:00Z");
+  assert.equal(msOf("2026-09-20 11:20:00"), at);
+  assert.equal(msOf("2026-09-20T11:20:00"), at);
+  assert.equal(msOf("2026-09-20T11:20:00Z"), at);
+  assert.equal(msOf("2026-09-20T13:20:00+02:00"), at);
+  for (const none of ["", "  ", null, undefined, 0]) assert.ok(Number.isNaN(msOf(none)), String(none));
 });
 
 test("plain removes backticks and line breaks and cuts to its bound", () => {

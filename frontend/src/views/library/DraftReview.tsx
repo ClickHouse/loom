@@ -20,6 +20,7 @@ import { toast } from "../../components/Toast";
 import { Alert, Loading } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { ListState } from "../../components/ui/ListState";
+import { Unavailable } from "../../components/ui/Unavailable";
 import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
@@ -204,18 +205,26 @@ function Consequences({ draft, namespace }: { draft: Draft; namespace: string })
  *
  * Every text an agent wrote is shown with the characters that render as nothing written as
  * escapes, and a draft that adds any says how many above Publish.
+ *
+ * `writeReason` is why the caller may not decide here (on a trunk, the maintainer it
+ * needs), null where the server's refusal is the guard; `repository` is the trunk's
+ * `owner/name`, "" off a trunk.
  */
 export function DraftReview({
   org,
   namespace,
   sourceUri,
   draftId,
+  writeReason,
+  repository,
   onDecided,
 }: {
   org: string;
   namespace: string;
   sourceUri: string;
   draftId: string;
+  writeReason: string | null;
+  repository: string;
   onDecided?: (outcome: "published" | "rejected") => void;
 }) {
   const [read, setRead] = useState<DraftRead | null>(null);
@@ -249,7 +258,13 @@ export function DraftReview({
   }
   if (!read) return <Loading label={docsText("ui.review.draft_loading")} className="h-24" />;
   const draft = read.draft;
-  if (!draft) return <p className="m-0 text-sm text-text-muted">{docsText("ui.review.gone")}</p>;
+  if (!draft)
+    return (
+      <p className="m-0 text-sm text-text-muted">
+        {/* The server answers a draft it withholds from a trunk's reader as an unknown one. */}
+        {repository && writeReason ? docsText("ui.review.gone_trunk", { repository }) : docsText("ui.review.gone")}
+      </p>
+    );
 
   const text = draft.content ?? "";
   const added = countAdded(read.published, text);
@@ -282,6 +297,10 @@ export function DraftReview({
     }
   };
   const hold = suiteHold(refusal);
+  // The trunk's reason is the one shown when both hold; only it keeps the buttons focusable
+  // for its tooltip.
+  const decideReason = writeReason ?? personOnly;
+  const notPerson = !writeReason && !!personOnly;
   const live = draft.review?.live_revision ?? read.revision;
   const publishedBy = draft.review?.published_author
     ? authorLabel(draft.review.published_author, draft.review.published_author_kind)
@@ -347,13 +366,13 @@ export function DraftReview({
           {draft.state === "open" && added > 0 && (
             <Alert role="status" state="warning" text={docsCount("ui.review.invisible", added)} />
           )}
-          {personOnly && <p className="m-0 text-sm text-text-muted">{personOnly}</p>}
+          {decideReason && <p className="m-0 text-sm text-text-muted">{decideReason}</p>}
           <TextField
             id={noteId}
             label={docsText(draft.state === "open" ? "ui.review.note_optional" : "ui.review.note_required")}
             value={note}
             maxLength={NOTE_MAX}
-            disabled={!!personOnly}
+            disabled={!!decideReason}
             error={noteMissing && !note.trim() ? docsText("ui.review.note_missing") : undefined}
             onChange={(v: string) => {
               setNote(v);
@@ -361,25 +380,29 @@ export function DraftReview({
             }}
           />
           <div className="flex flex-wrap justify-end gap-2">
-            <BusyButton
-              type="secondary"
-              htmlType="button"
-              busy={busy === "reject"}
-              disabled={busy !== null || !!personOnly}
-              onClick={() => void decide("reject")}
-            >
-              {docsText("ui.review.reject")}
-            </BusyButton>
-            {draft.state === "open" && (
+            <Unavailable reason={writeReason}>
               <BusyButton
-                type="primary"
+                type="secondary"
                 htmlType="button"
-                busy={busy === "publish"}
-                disabled={busy !== null || !!personOnly}
-                onClick={() => void decide("publish")}
+                busy={busy === "reject"}
+                disabled={busy !== null || notPerson}
+                onClick={() => void decide("reject")}
               >
-                {docsText("ui.review.publish")}
+                {docsText("ui.review.reject")}
               </BusyButton>
+            </Unavailable>
+            {draft.state === "open" && (
+              <Unavailable reason={writeReason}>
+                <BusyButton
+                  type="primary"
+                  htmlType="button"
+                  busy={busy === "publish"}
+                  disabled={busy !== null || notPerson}
+                  onClick={() => void decide("publish")}
+                >
+                  {docsText("ui.review.publish")}
+                </BusyButton>
+              </Unavailable>
             )}
           </div>
         </div>

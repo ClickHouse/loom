@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -128,8 +129,20 @@ SOURCE_METADATA_OWNERS = {
     REPO_DOCUMENTS_ACTOR: "the code index, from a repository's Markdown file",
 }
 
-# The sync state of a source lives in loom.code_index_state under this key.
+# The sync state of a source lives in loom.code_index_state under this key, and in
+# Postgres mode in loom.cursors (`server/core/pg_cursors.py`) under this consumer.
 STATE_KEY_PREFIX = "knowledge_source:"
+SYNC_STATE_CONSUMER = "knowledge_source"
+# The record of the copy of the ClickHouse sync rows into loom.cursors, which in Postgres
+# mode every read, write and erasure of the state waits for
+# (`server/knowledge/app/source_states_boot.py`).
+SYNC_STATE_COPY = "knowledge_source_copy"
+# The maps of a sync state keyed by document, which grow with the source: in Postgres mode
+# each entry is a row of loom.cursor_entries, so a write changes only the entries that
+# changed. The other fields stay in the head's `detail`.
+DOCUMENT_MAPS = frozenset(
+    {"mined", "extract_waits", "file_waits", "pictures_checked", "child_pages", "worker_copies"}
+)
 
 
 # `KnowledgeSource.access`: who a source's documents are shown to.
@@ -526,6 +539,12 @@ def _project_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
     return {"type": "project", "id": value}
 
 
+def channel_ids(values: Iterable[str]) -> list[str]:
+    """Slack channel ids as a source's items hold them: stripped, upper-cased, each once,
+    in the order given."""
+    return list(dict.fromkeys(v.strip().upper() for v in values))
+
+
 def _channel_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
     """A Slack channel by its id, upper-cased; a `read_from` sent back as list answers it
     is dropped."""
@@ -896,6 +915,12 @@ SYNC_FIELDS: dict[str, type] = {
     "extract_error": str,
     "checks_held": list,
     "checks_held_total": int,
+    # A Slack source's: when its next request may go out after Slack limited it, and
+    # up to when its follow-the-store legs reflect Slack's changes.
+    "next_due_at": str,
+    "slack_changes_reflected_at": str,
+    "slack_reply_edits_reflected_at": str,
+    "slack_old_reply_edits_reflected_at": str,
 }
 
 
@@ -1009,6 +1034,7 @@ __all__ = [
     "CUT_REASONS",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
+    "DOCUMENT_MAPS",
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_MIME_TYPES",
     "ITEM_FIELDS",
@@ -1043,11 +1069,14 @@ __all__ = [
     "SLACK_SOURCE_MIGRATION",
     "STATE_KEY_PREFIX",
     "SYNC_FIELDS",
+    "SYNC_STATE_CONSUMER",
+    "SYNC_STATE_COPY",
     "SYNC_WORKER_ACTOR",
     "AccessRule",
     "KnowledgeSource",
     "WorkerSourceHistory",
     "access_rule",
+    "channel_ids",
     "check_filters",
     "config_from_items",
     "fits_id_list",

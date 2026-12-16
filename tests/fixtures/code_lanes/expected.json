@@ -39,11 +39,18 @@
   "helm/mychart/templates/deployment.yaml | calls | function": 4,
   "helm/mychart/templates/service.yaml | calls | function": 4,
   "hosts/Jenkinsfile | includes | file": 1,
+  "java/src/main/java/com/acme/repo/AccountCrud.java | includes | file": 1,
+  "java/src/main/java/com/acme/repo/AuditedRepository.java | includes | file": 1,
+  "java/src/main/java/com/acme/repo/AuditedRepository.java | inherits | class": 1,
+  "java/src/main/java/com/acme/repo/AuditedRepository.java | inherits | interface": 1,
   "java/src/main/java/com/acme/repo/CachedRepository.java | calls | function": 1,
+  "java/src/main/java/com/acme/repo/CachedRepository.java | inherits | interface": 1,
+  "java/src/main/java/com/acme/repo/UserCrud.java | includes | file": 1,
   "java/src/main/java/com/acme/repo/UserRepository.java | calls | column": 4,
   "java/src/main/java/com/acme/repo/UserRepository.java | calls | model": 1,
   "java/src/main/java/com/acme/repo/UserRepository.java | calls | table": 1,
   "java/src/main/java/com/acme/repo/UserRepository.java | includes | file": 1,
+  "java/src/main/java/com/acme/web/UserRoutes.java | calls | field": 1,
   "js/constructs/src/cjs.js | calls | function": 1,
   "js/constructs/src/iife.js | calls | function": 1,
   "js/synthetic/lib/reply.js | calls | function": 3,
@@ -151,6 +158,12 @@
   "rust/langfuse/ai-gateway/src/capture/mod.rs | includes | file": 2,
   "rust/langfuse/ai-gateway/src/capture/sse.rs | calls | function": 1,
   "rust/synthetic/src/lib.rs | inherits | trait": 1,
+  "scala/billing/scripts/report.sc | calls | function": 1,
+  "scala/billing/src/main/scala/com/acme/billing/Billing.scala | calls | function": 1,
+  "scala/billing/src/main/scala/com/acme/billing/Folio.scala | calls | class": 2,
+  "scala/billing/src/main/scala/com/acme/billing/Folio.scala | calls | function": 1,
+  "scala/billing/src/main/scala/com/acme/billing/Folio.scala | inherits | interface": 1,
+  "scala/billing/src/test/scala/com/acme/billing/FolioSpec.scala | calls | function": 1,
   "shell/bats-core/test/cat-formatter.bats | includes | file": 1,
   "shell/clickhouse/00092_obfuscator.sh | includes | file": 1,
   "shell/nvm/test/fast/Unit tests/Running 'nvm install --save' works as expected' | calls | function": 1,
@@ -600,12 +613,51 @@
     "target": 4
    }
   },
+  "java/src/main/java/com/acme/audit/AuditTagged.java": {
+   "facets": {},
+   "includes": [],
+   "lang": "java",
+   "symbols": {
+    "function": 1,
+    "interface": 1
+   }
+  },
+  "java/src/main/java/com/acme/legacy/CrudRepository.java": {
+   "facets": {},
+   "includes": [],
+   "lang": "java",
+   "symbols": {
+    "function": 1,
+    "interface": 1
+   }
+  },
   "java/src/main/java/com/acme/model/User.java": {
    "facets": {},
    "includes": [],
    "lang": "java",
    "symbols": {
     "record": 1
+   }
+  },
+  "java/src/main/java/com/acme/repo/AccountCrud.java": {
+   "facets": {},
+   "includes": [
+    "java/src/main/java/com/acme/model/User.java"
+   ],
+   "lang": "java",
+   "symbols": {
+    "interface": 1
+   }
+  },
+  "java/src/main/java/com/acme/repo/AuditedRepository.java": {
+   "facets": {},
+   "includes": [
+    "java/src/main/java/com/acme/audit/AuditTagged.java"
+   ],
+   "lang": "java",
+   "symbols": {
+    "class": 1,
+    "function": 2
    }
   },
   "java/src/main/java/com/acme/repo/CachedRepository.java": {
@@ -623,6 +675,16 @@
    "lang": "java",
    "symbols": {
     "function": 2,
+    "interface": 1
+   }
+  },
+  "java/src/main/java/com/acme/repo/UserCrud.java": {
+   "facets": {},
+   "includes": [
+    "java/src/main/java/com/acme/model/User.java"
+   ],
+   "lang": "java",
+   "symbols": {
     "interface": 1
    }
   },
@@ -679,6 +741,17 @@
    "symbols": {
     "class": 1,
     "function": 4
+   }
+  },
+  "java/src/main/java/com/acme/web/UserRoutes.java": {
+   "facets": {
+    "http_route": 2
+   },
+   "includes": [],
+   "lang": "java",
+   "symbols": {
+    "class": 1,
+    "function": 1
    }
   },
   "js/constructs/src/cjs.js": {
@@ -1732,6 +1805,59 @@
     "trait": 1
    }
   },
+  "scala/billing/scripts/report.sc": {
+   "facets": {},
+   "includes": [],
+   "lang": "scala",
+   "symbols": {}
+  },
+  "scala/billing/src/main/java/com/acme/billing/legacy/Daybook.java": {
+   "facets": {},
+   "includes": [],
+   "lang": "java",
+   "symbols": {
+    "class": 1,
+    "function": 1
+   }
+  },
+  "scala/billing/src/main/scala/com/acme/billing/Billing.scala": {
+   "facets": {},
+   "includes": [],
+   "lang": "scala",
+   "symbols": {
+    "class": 1,
+    "enum": 1,
+    "function": 5,
+    "interface": 1,
+    "type": 1
+   }
+  },
+  "scala/billing/src/main/scala/com/acme/billing/Folio.scala": {
+   "facets": {},
+   "includes": [],
+   "lang": "scala",
+   "symbols": {
+    "class": 3,
+    "function": 4
+   }
+  },
+  "scala/billing/src/main/scala/com/acme/billing/package.scala": {
+   "facets": {},
+   "includes": [],
+   "lang": "scala",
+   "symbols": {
+    "class": 1,
+    "function": 1
+   }
+  },
+  "scala/billing/src/test/scala/com/acme/billing/FolioSpec.scala": {
+   "facets": {},
+   "includes": [],
+   "lang": "scala",
+   "symbols": {
+    "class": 1
+   }
+  },
   "shell/bats-core/test/cat-formatter.bats": {
    "facets": {},
    "includes": [
@@ -2525,6 +2651,7 @@
   "go/sqlc/authors/postgresql/query.sql.go": 4,
   "java/src/main/java/com/acme/repo/CachedRepository.java": 1,
   "java/src/main/java/com/acme/repo/UserRepository.java": 6,
+  "java/src/main/java/com/acme/web/UserRoutes.java": 5,
   "kotlin/inventory/src/main/java/com/acme/inventory/legacy/LegacyLedger.java": 1,
   "python/app/repository.py": 6,
   "python/imports/app/main.py": 4,

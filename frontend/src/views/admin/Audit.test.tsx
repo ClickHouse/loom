@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
 import type { AuditEntry } from "../../api";
 import { useStore } from "../../lib/state";
-import { Audit, eventLabel, summarize } from "./Audit";
+import { Audit, eventLabel, slackAudit, summarize } from "./Audit";
 import { ProblemsBanner } from "../../components/ProblemsBanner";
 import { ApiError } from "../../lib/errors";
 
@@ -198,6 +198,21 @@ describe("Audit rows", () => {
       await screen.findByText('Flagged 1 memory that restates the replaced value of "staging_deploy_day"'),
     ).toBeTruthy();
     expect(screen.getByText('Flagged 3 memories that restate the replaced value of "staging_deploy_day"')).toBeTruthy();
+  });
+
+  it("says what a decision's review did, and when its confirmation was shown anew", async () => {
+    const reviewed = (action: string) => `{"memory_id":"m1","action":"${action}","participant":true}`;
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [
+        row("human:ana", reviewed("confirm"), "decision.review"),
+        row("human:ben", reviewed("withdraw"), "decision.review"),
+        row("human:ben", '{"memory_id":"m1","cause":"withdraw"}', "decision.review.projection"),
+      ],
+    });
+    render(<Audit />);
+    expect(await screen.findByText("Decision confirmed")).toBeTruthy();
+    expect(screen.getByText("Confirmation withdrawn")).toBeTruthy();
+    expect(screen.getByText("Confirmation shown on the decision updated")).toBeTruthy();
   });
 
   it("does not count a retirement the re-read could not confirm as done", async () => {
@@ -1092,5 +1107,21 @@ describe("Audit: the incomplete-log notice", () => {
     fireEvent.mouseDown(screen.getByRole("tab", { name: /Erasures/ }));
     await screen.findByText("No erasures yet");
     expect(screen.queryByText(FIRST)).toBeNull();
+  });
+});
+
+describe("Slack rows", () => {
+  it("words a channel read again with the person's statement", () => {
+    const subject = { name: "eng-slack", added: [], members_notified: true, read_again: ["C0123ABCD"] };
+    expect(slackAudit("knowledge.source.update", subject, "ada")).toEqual({
+      label: "Channel read again",
+      summary: "Read 1 Slack channel again in eng-slack; ada confirmed their members were told",
+    });
+    const two = { ...subject, read_again: ["C0123ABCD", "C0456EFGH"] };
+    expect(summarize("knowledge.source.update", two, "ada")).toBe(
+      "Read 2 Slack channels again in eng-slack; ada confirmed their members were told",
+    );
+    // The check that wrote nothing carries no statement and has no Slack row.
+    expect(slackAudit("knowledge.source.update", { ...subject, members_notified: false }, "ada")).toBeNull();
   });
 });

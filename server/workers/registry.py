@@ -281,11 +281,14 @@ _WORKERS: tuple[_Worker, ...] = (
         None,
         "org_delete_interval_seconds",
     ),
+    # The compaction pass: a look every 600 s; a pass starts once an
+    # `erasure_compaction_interval_hours`.
     _Worker(
         "erasure_reclaim",
         "server.erasure.workers.reclaim",
         "erasure_reclaim_enabled",
-        "erasure_reclaim_interval_seconds",
+        600,
+        max_pass_attr="MAX_PASS_SECONDS",
     ),
     _Worker(
         "retention_reconcile",
@@ -356,9 +359,10 @@ _WORKERS: tuple[_Worker, ...] = (
         idle_interval="pg_delivery_idle_interval_seconds",
         runs_under="postgres",
     ),
-    # Postgres retention: idempotency keys, deletion evidence, settled deliveries and
-    # expired ingestion jobs. Always on under the Postgres authority, whatever
-    # pg_delivery_enabled says: switching delivery off must not stop retention.
+    # Postgres retention: idempotency keys, deletion evidence, settled deliveries,
+    # delete-version check jobs and expired ingestion jobs. Always on under the Postgres
+    # authority, whatever pg_delivery_enabled says: switching delivery off must not stop
+    # retention.
     _Worker(
         "pg_retention_sweep",
         "server.memory.workers.pg_retention_sweep",
@@ -648,8 +652,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_apply_enabled",
         "code_scip_apply_interval_seconds",
     ),
-    # The per-merge compiler tiers: scip-clang, scip-typescript, scip-python
-    # and scip-go. Each pass runs under its harness timeout plus headroom, not
+    # The per-merge compiler tiers: scip-clang, scip-typescript, scip-python,
+    # scip-go and scip-java. Each pass runs under its harness timeout plus headroom, not
     # the four-interval default: a window over a large tree (and a fresh pod's
     # first configure or install) takes far longer than the interval, and an
     # entry's harness timeout must fire before the pass is cancelled mid-apply.
@@ -707,6 +711,18 @@ _WORKERS: tuple[_Worker, ...] = (
         sharded=True,
         # fetch and forced checkout
         max_pass_fetch_budgets=2,
+    ),
+    _Worker(
+        "code_scip_jvm_delta",
+        "server.code.workers.scip_jvm_delta",
+        "code_scip_jvm_delta_enabled",
+        "code_scip_jvm_delta_interval_seconds",
+        max_pass_setting="code_scip_jvm_delta_timeout_seconds",
+        max_pass_headroom=_TIER_HEADROOM_S,
+        behind_interval="code_tier_behind_interval_seconds",
+        sharded=True,
+        # fetch, forced checkout, clean and its one retry
+        max_pass_fetch_budgets=4,
     ),
     # The C++ tier's full re-index (seeds and heals scip_commit) and the
     # SQL <-> C++ crossref.
@@ -1159,7 +1175,6 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "adoption_telemetry": "sends the deployment's adoption counts; writes no org's rows",
     "recalibration": "probes the embedder for one deployment-wide row",
     "audit_verifier": "checks the audit log's hashes; its alarm rows are its own findings",
-    "erasure_reclaim": "rewrites parts without the rows an erasure already deleted",
     "retention_reconcile": "sets table TTLs, which delete by age",
     "retention_recalc": "recalculates the expiry parts record, so TTLs delete by age",
     "retention_backfill": "writes each row's retention stamps, so TTLs delete by age",
@@ -1200,6 +1215,11 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "identity_index_reconcile": _picks(
         "server.identity.workers.identity_index_reconcile.run_pass",
         "server.identity.workers.identity_index_reconcile._round",
+    ),
+    # Its masks are deletions; the receipts it stamps are each org's rows.
+    "erasure_reclaim": _picks(
+        "server.erasure.store.ledger.unstamped_completed",
+        "server.erasure.app.storage_clear.stamp",
     ),
     "embedding_worker": _picks(
         "server.memory.store.sweeps.find_embedding_stubs",
@@ -1330,6 +1350,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "code_scip_ts_delta": _CODE_TIER,
     "code_scip_py_delta": _CODE_TIER,
     "code_scip_go_delta": _CODE_TIER,
+    "code_scip_jvm_delta": _CODE_TIER,
     "code_scip_full": _CODE_TIER,
     "code_crossref": _picks("server.code.workers.crossref.run_pass"),
     "code_pr_history": _picks("server.code.workers.pr_history._run"),

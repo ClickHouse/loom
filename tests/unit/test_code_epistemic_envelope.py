@@ -392,6 +392,29 @@ async def test_dispatch_cap_applies_to_method_seeds_only(
     assert await dispatch._dispatch_missing(None, "o", "n", seeds, [], attempted=True) is capped
 
 
+@pytest.mark.parametrize(
+    ("qualified_name", "path", "capped"),
+    [
+        # a Java or Scala method names its type after its one `::`, so it may override a base
+        ("src.main.java.a.Impl::Impl.run", "src/main/java/a/Impl.java", True),
+        ("src.main.java.a.Outer::Outer.Inner.run", "src/main/java/a/Outer.java", True),
+        ("k.Impl::Impl::run", "k/Impl.kt", True),
+        ("scala.b.Folio::Folio.amountDue", "scala/b/Folio.scala", True),
+        # a Scala 3 top-level definition is a member of its file, outside every type
+        ("scala.b.Billing::hasNoLines", "scala/b/Billing.scala", False),
+    ],
+)
+async def test_dispatch_cap_reads_the_dot_member_spelling(
+    monkeypatch, qualified_name: str, path: str, capped: bool
+) -> None:
+    async def no_overrides(*a, **k):
+        return False
+
+    monkeypatch.setattr(dispatch, "_namespace_has_override_edges", no_overrides)
+    seeds = [{"qualified_name": qualified_name, "kind": "function", "path": path}]
+    assert await dispatch._dispatch_missing(None, "o", "n", seeds, [], attempted=True) is capped
+
+
 DIFF = """\
 diff --git a/src/A.cpp b/src/A.cpp
 --- a/src/A.cpp
