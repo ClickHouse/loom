@@ -38,13 +38,16 @@ class World:
     drafts_fail: bool = False
     asked: list[dict[str, Any]] = field(default_factory=list)
     states_read: list[list[str]] = field(default_factory=list)
+    # Whether each read check of the repository asked to file the call's ledger row.
+    files_row: list[bool] = field(default_factory=list)
 
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> World:
     w = World()
 
-    async def readable(org: str, *, repo: str, namespace: str) -> Any:
+    async def readable(org: str, *, repo: str, namespace: str, files_row: bool = False) -> Any:
+        w.files_row.append(files_row)
         if repo not in ("acme/shop", TRUNK):
             return None
         repository = repo_scope.Repository(RID, "acme/shop", TRUNK)
@@ -199,6 +202,16 @@ async def test_unreadable_repository_is_404(world: World) -> None:
     with pytest.raises(NotFoundError) as missing:
         await _call(repo="acme/secret")
     assert missing.value.message == "No repository acme/secret here, or you can't read it."
+
+
+async def test_the_read_check_on_the_trunk_files_the_calls_ledger_row(world: World) -> None:
+    """Fails when the handler's read check on the repository's trunk does not ask to file
+    the call's ledger row in the trunk it admits the caller on, whether or not it admits
+    the caller: the op reads one trunk, so its row is that namespace's."""
+    await _call()
+    with pytest.raises(NotFoundError):
+        await _call(repo="acme/secret")
+    assert world.files_row == [True, True]
 
 
 @pytest.mark.parametrize("path", [".", "/", "src/../a.py"])

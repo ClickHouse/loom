@@ -288,7 +288,7 @@ def _unplaced(op_name: str) -> bool:
     return _held_namespace(op_name) is None
 
 
-def ledger_error_message(op_name: str) -> bool:
+def ledger_keeps_error_message(op_name: str) -> bool:
     """Whether the ledger row of a failed call of the op named `op_name` holds the
     message of its error beside the error's code and class. Not the row of a call the
     gate admitted that no check placed in a namespace (`_unplaced`): the message of a

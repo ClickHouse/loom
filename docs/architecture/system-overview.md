@@ -188,10 +188,13 @@ row once the handler has admitted the caller on it: `memory.get_by_id`,
 `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by id, `memory.redact`,
 `decision.review`, `blacklist.remove` of a namespace's pattern, and `erasure.status` of the
 erasure of a namespace or of a session, read with a token. `memory.copy_to` and
-`memory.cross_promote` are filed in the namespace they write to. An op that names a
+`memory.cross_promote` are filed in the namespace they write to. `memory.apply_everywhere`
+by key is filed in the namespace it names, which the gate checks, and keeps its key once
+its handler's check has admitted the caller on that namespace. An op that names a
 namespace the gate does not check is admitted under `-`, and its row is filed in that
 namespace once its handler has admitted the caller on it: `memory.verify` by key,
-`audit.list`, and `code.why` and `code.catch_up` in the code namespace they read. A code op
+`audit.list`, and `code.why`, `code.catch_up` and `code.draft_targets` in the code
+namespace they read. A code op
 that skips the gate's namespace check and names no namespace is admitted under `-` too, not
 under the deployment's code namespace. The check names the
 namespace of such a row and never its org, and only in the org the row is filed under. A
@@ -201,8 +204,9 @@ namespace, the row keeps, of the call's arguments, only the measurements, counts
 modes and fixed words (`limit`, `kind`, `role`, `status` and the like, listed in
 `event_args.UNPLACED_ROW_KEYS`). That is the row of an op addressed by a row's id, of an op
 that skips the gate's namespace check and names a namespace in one of its input fields
-(`namespace`, or the `from_namespace` and `to_namespace` of `memory.copy_to` and
-`memory.cross_promote`), and of a code op that skips that check. Such a row holds no
+(`namespace`, the `from_namespace` and `to_namespace` of `memory.copy_to` and
+`memory.cross_promote`, or the `target_namespace` of `namespace.restore`), and of a code op
+that skips that check. Such a row holds no
 text-class argument (the `value` of `memory.update_by_id`, the `reason` of `memory.redact`,
 `decision.review` and `blacklist.remove`, the `rationale` of a copy, the `description` of
 `namespace.register`, the `title` and `description` of `collection.create`, the

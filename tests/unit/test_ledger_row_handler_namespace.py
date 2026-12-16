@@ -7,9 +7,9 @@ namespace holds is filed as that id's call is.
 
 Probe ops with the real ops' input models run behind the real router and MCP dispatch
 (`tests.unit.nesting_transports`), and their handlers call the real `namespace_for_id` and
-`authz.row_in_scope` over stand-in stores; `memory.get_by_id` runs there with its own
-handler. The token reads namespace `n` of org `o`, and `(o, n)` is restricted unless a case
-says otherwise."""
+`authz.row_in_scope` over stand-in stores; `memory.get_by_id` and `memory.apply_everywhere`
+run there with their own handlers. The token reads namespace `n` of org `o`, and `(o, n)`
+is restricted unless a case says otherwise."""
 
 from __future__ import annotations
 
@@ -1148,6 +1148,88 @@ def test_a_verify_by_key_that_finds_no_row_is_filed_in_the_namespace_its_check_a
     assert left == [("o", "n") if admitted else None]
 
 
+_APPLY = OPERATIONS_BY_NAME["memory.apply_everywhere"]
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+def test_an_apply_everywhere_by_key_is_filed_in_the_namespace_it_names_with_its_key(
+    monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when the row of `memory.apply_everywhere` by key, whose namespace the gate
+    checks and whose handler's check admitted the caller on it, is filed outside the
+    namespace the call names or loses its `memory_key` column or argument, whether the
+    call wrote a version or found no row under the key, or loses the message of the
+    refusal of a key live under two writers; or when the row of a call by id that finds
+    no live row names the namespace that holds the id, or holds the id."""
+    rows: list[Any] = []
+    live = {"k": [_MID], "twice": [_MID, _ANOTHER]}
+
+    async def _holders(_org: str, _memory_id: str, **_: Any) -> list[str]:
+        return ["n"]
+
+    async def _live(inp: Any, _ch: Any) -> list[dict[str, Any]]:
+        return [{"memory_id": memory_id} for memory_id in live.get(inp.memory_key, [])]
+
+    async def _head(_memory_id: str, **_: Any) -> MemoryRow | None:
+        return heads.pop(0) if heads else None
+
+    async def _revised(*_a: Any, **_k: Any) -> MemoryUpdateByIdOutput:
+        return MemoryUpdateByIdOutput(updated=True, new_version=8, content_sha256="abc")
+
+    monkeypatch.setattr(memory_repo, "namespaces_of_id", _holders)
+    monkeypatch.setattr(memory_repo, "get_by_id", _head)
+    monkeypatch.setattr(apply_everywhere, "live_rows_for_key", _live)
+    monkeypatch.setattr(apply_everywhere, "get_client", lambda: object())
+    monkeypatch.setattr(apply_everywhere, "revise_fetched_row", _revised)
+    monkeypatch.setattr(mentor, "call_hint", lambda *_a, **_k: None)
+    monkeypatch.setattr(event_args, "directory", lambda: _Directory())
+    _authz_without_a_store(monkeypatch)
+    wired = wire(monkeypatch, [_APPLY], rows)
+    register_exception_handler(wired.app)
+    writer = dataclasses.replace(wired.auth, roles=(Role.WRITER,))
+    wired.auth = writer
+    monkeypatch.setattr(bearer_mod, "authenticate_token", AsyncMock(return_value=writer))
+
+    def sent(body: dict[str, Any], *, refused: bool = False) -> tuple[dict[str, Any], Any]:
+        """The answer to `body` and the one more row the call left."""
+        before = len(rows)
+        if transport == "http":
+            response = wired.post(_APPLY, body)
+            assert response.status_code == (409 if refused else 200)
+            answer = response.json()
+        else:
+            answer = wired.call(_APPLY, body)
+            assert answer["isError"] is refused
+        (row,) = rows[before:]
+        return answer, row
+
+    def by_key(key: str) -> dict[str, Any]:
+        return {"org": "o", "namespace": "n", "memory_key": key}
+
+    def is_in_the_namespace_with_its_key(row: Any, key: str) -> None:
+        assert _tenant(row) == ("o", "n")
+        assert row.args["memory_key"] == key
+        assert row.memory_key == (key if transport == "http" else "")  # MCP writes no column
+
+    heads = [_held_row(**_SCOPED)]
+    answer, written = sent(by_key("k"))
+    assert _body(answer, transport)["applied"] is True
+    is_in_the_namespace_with_its_key(written, "k")
+    answer, absent = sent(by_key("absent"))
+    assert _body(answer, transport)["reason"] == "not_found"
+    is_in_the_namespace_with_its_key(absent, "absent")
+    _, ambiguous = sent(by_key("twice"), refused=True)
+    assert (ambiguous.success, ambiguous.args["error_class"]) == (False, "HTTPException")
+    is_in_the_namespace_with_its_key(ambiguous, "twice")
+    assert ambiguous.args["error"].startswith("409: ")
+    # By id the namespace that holds the id is found and its head is gone: the answer is
+    # the one for an id no namespace holds, and so is the row.
+    answer, missed = sent({"org": "o", "memory_id": _MID})
+    assert _body(answer, transport)["reason"] == "not_found"
+    assert (_tenant(missed), missed.memory_key) == (("o", "-"), "")
+    assert _name_entries(missed) == []
+
+
 @pytest.mark.parametrize("write", ["a correction", "a mark"])
 def test_a_review_whose_decision_is_gone_after_its_write_leaves_no_namespace_noted(
     monkeypatch: pytest.MonkeyPatch, write: str
@@ -1242,7 +1324,7 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
     """Fails when a call site in `server/` that decides the namespace of a ledger row is
     added, moved or removed without this list. `request_work.note_row_namespace` is called
     by the three checks that note the namespace they admitted the caller on, once each.
-    `files_row` is passed by the checks of the nine functions listed, which decide the
+    `files_row` is passed by the checks of the eleven functions listed, which decide the
     namespace of the row their call acts on (`readable_repository` passes on what its
     caller chose), and by no other check of those files. And
     `request_work.drop_row_namespace` is called where a call by id answers that the row
@@ -1258,10 +1340,12 @@ def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
         ("note_row_namespace", "server/auth/authz.py", "row_in_scope"): 1,
         ("note_row_namespace", "server/memory/app/handlers.py", "_history_namespace_of_id"): 1,
         ("note_row_namespace", "server/memory/app/id_namespace.py", "namespace_for_id"): 1,
+        ("files_row", "server/code/app/draft_targets.py", "handle_code_draft_targets"): 1,
         ("files_row", "server/code/app/repo_scope.py", "readable_repository"): 1,
         ("files_row", "server/code/app/repo_scope.py", "requested_repository"): 1,
         ("files_row", "server/erasure/app/handlers.py", "_authorize_status_read"): 3,
         ("files_row", "server/insights/app/audit.py", "handle_audit_list"): 1,
+        ("files_row", "server/memory/app/apply_everywhere.py", "_resolve"): 1,
         ("files_row", "server/memory/app/blacklist.py", "handle_blacklist_remove"): 1,
         ("files_row", "server/memory/app/copy_ops.py", "handle_memory_copy_to"): 1,
         ("files_row", "server/memory/app/copy_ops.py", "handle_memory_cross_promote"): 1,
@@ -1331,6 +1415,7 @@ def test_every_op_by_id_that_takes_text_files_its_row_through_its_handlers_check
 _FILED_BY_THE_HANDLERS_CHECK = (
     "audit.list",
     "code.catch_up",
+    "code.draft_targets",
     "code.why",
     "decision.review",
     "memory.copy_to",
@@ -1363,7 +1448,6 @@ _FILED_UNDER_NO_NAMESPACE = {
     "code.agent_sessions": _SEVERAL_CODE_NAMESPACES,
     "code.agent_use": _SEVERAL_CODE_NAMESPACES,
     "code.draft_doc": "the handler reads the repository's trunk and writes a target it resolves",
-    "code.draft_targets": "the handler's check on the repository's trunk notes no namespace",
     "code.repos": _SEVERAL_CODE_NAMESPACES,
     "code.session_timeline": _SEVERAL_CODE_NAMESPACES,
     "collection.create": _NO_ROLE_NEEDED,

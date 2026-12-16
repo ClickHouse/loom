@@ -6987,7 +6987,8 @@ full stop covers it.
      names a namespace in one of its input fields, or to a code op that skips that check,
      under no namespace until a handler's check has admitted the caller on one, and draws
      no namespace or actor bucket for the call: the early charge bounds it, with the
-     target org's bucket where that charge could not draw one. Until a check has placed
+     target org's bucket where that charge could not draw one: for a token of every org,
+     and for a call with no token that names a namespace. Until a check has placed
      it, that row, and the row of an op addressed by a row's id, keeps of the call's
      arguments the measurements, counts, flags, modes and fixed words alone
      (`event_args.UNPLACED_ROW_KEYS`), with an empty `memory_key` column and, for a call

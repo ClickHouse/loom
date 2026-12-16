@@ -1356,8 +1356,6 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # (a polled question's settled answer, whose label is the decision's alone; the
         # verdict is also named in `degraded`: `identity: question_reads_unverified`)
         ("server/tasks/app/questions.py", "_reads_decisions", cond),
-        # The namespace an apply everywhere names with a key: an unverified verdict marks.
-        ("server/memory/app/apply_everywhere.py", "_resolve", cond),
         ("server/identity/app/registration.py", "refused_as_in_use", cond),
         ("server/identity/app/registration.py", "namespace_claimable", cond),
         # A namespace a sync records in or names as unwritable: an unverified verdict marks.

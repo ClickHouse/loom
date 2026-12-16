@@ -324,10 +324,10 @@ admitted against `-`, or against the deployment's code namespace when it is a co
 namespace the gate checks, and so is every call to an op whose input has no `namespace`
 field. A call to an op that skips the gate's namespace check is recorded under `-` unless
 its handler admitted the caller on the namespace (`memory.verify` by key, `audit.list`,
-`code.why` and `code.catch_up`, and `memory.copy_to` and `memory.cross_promote` on the
-namespace they write to); so is a code op of that kind that names none (`code.repos`,
-`code.repo.add`, the repository-group ops), and a call of such an op answered from a stored
-result. A namespace's counts and cost cap include only the rows recorded under it: the
+`code.why`, `code.catch_up` and `code.draft_targets`, and `memory.copy_to` and
+`memory.cross_promote` on the namespace they write to); so is a code op of that kind that
+names none (`code.repos`, `code.repo.add`, the repository-group ops), and a call of such an
+op answered from a stored result. A namespace's counts and cost cap include only the rows recorded under it: the
 history policy and a namespace's cost cap read no row filed under namespace `-`. A call
 addressed by a row's id
 (`memory.get_by_id`, `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by
@@ -342,8 +342,8 @@ that ended with no answer (`REQUEST_INTERRUPTED`) are recorded where the gate ad
 under `-` for an op whose input has no `namespace` field or that skips the gate's namespace
 check. Until a handler's check has placed it, the row of a call addressed by a row's id, or
 to an op that names a namespace the gate does not check, keeps of the call's arguments only
-its measurements, counts, flags and modes: it holds no `memory_key`, and of an error its
-code and class ([after the handler](../../architecture/system-overview.md#http)). An `org` or a `namespace` in the
+its measurements, counts, flags and modes: it holds no `memory_key`, and of the error of
+a call the gate admitted its code and class ([after the handler](../../architecture/system-overview.md#http)). An `org` or a `namespace` in the
 body of an op whose input has no such field names nothing on the row. A call that names no
 org and is refused before the gate is recorded under the token's org, or with no token under
 the install's own org on a single-user server, so `cost.summary`, the connected-agents view
