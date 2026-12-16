@@ -59,7 +59,10 @@ row". `loom runs --watch` lists them again every 10 seconds. The Runs page's Act
 shows the same runs, beside the runs of other people in the namespaces the developer
 reads, and the sidebar's Runs badge counts the runs that need the developer: a question,
 a permission prompt, a task blocked on a person, or a stuck run
-([on the dashboard](../features/runs.md#on-the-dashboard)).
+([on the dashboard](../features/runs.md#on-the-dashboard)). Inside a session,
+`/clickhouse-loom:loom-runs` in Claude Code, or `$loom-runs` in Codex, prints the
+developer's runs in the session's namespace with the columns of `loom runs`, and the
+questions waiting there; it only counts those of the developer's other namespaces.
 
 ### Two sessions, one type
 

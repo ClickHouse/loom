@@ -165,6 +165,7 @@ OpName = Literal[
     "curator.status",
     "decision.chain",
     "decision.outcome",
+    "decision.pr_block",
     "decision.precedents",
     "decision.record",
     "decision.review",
@@ -696,6 +697,7 @@ OP_NAMES: tuple[str, ...] = (
     "curator.status",
     "decision.chain",
     "decision.outcome",
+    "decision.pr_block",
     "decision.precedents",
     "decision.record",
     "decision.review",
@@ -2559,6 +2561,18 @@ OPS: dict[str, OpSpec] = {
         1500,
         True,
         False,
+    ),
+    "decision.pr_block": OpSpec(
+        "decision.pr_block",
+        "DecisionPrBlockInput",
+        "DecisionPrBlockBody",
+        "DecisionPrBlockOutput",
+        True,
+        "viewer",
+        "experimental",
+        1000,
+        False,
+        True,
     ),
     "decision.precedents": OpSpec(
         "decision.precedents",
@@ -10836,6 +10850,7 @@ class CodeRepoRemoveOutput(TypedDict, total=False):
     erasure_id: NotRequired[str]
     mirror_removed: NotRequired[bool]
     sources_deactivated: NotRequired[list[str]]
+    namespace_under_legal_hold: NotRequired[bool]
 
 
 class CodeRepoRemoveAllInput(TypedDict, total=False):
@@ -14128,6 +14143,96 @@ class DecisionOutcomeOutput(TypedDict, total=False):
     memories_credited: NotRequired[int]
 
 
+class DecisionPrBlockInput(TypedDict, total=False):
+    "Render the Loom decisions block of a pull request's description: the current"
+
+    org: Required[str]
+    namespace: Required[str]
+    repo: NotRequired[str]
+    pr_number: NotRequired[int]
+    run_id: NotRequired[str]
+    branch: NotRequired[str]
+    pr_files: NotRequired[list[str]]
+    pr_files_complete: NotRequired[bool]
+    body: NotRequired[Optional[str]]
+    namespaces: NotRequired[list[str]]
+
+
+class DecisionPrBlockBody(TypedDict, total=False):
+    "Render the Loom decisions block of a pull request's description: the current"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    repo: NotRequired[str]
+    pr_number: NotRequired[int]
+    run_id: NotRequired[str]
+    branch: NotRequired[str]
+    pr_files: NotRequired[list[str]]
+    pr_files_complete: NotRequired[bool]
+    body: NotRequired[Optional[str]]
+    namespaces: NotRequired[list[str]]
+
+
+class DecisionPrBlockOutput(TypedDict, total=False):
+    block: NotRequired[str]
+    hash: NotRequired[str]
+    offer_hash: NotRequired[str]
+    preview: NotRequired[str]
+    body: NotRequired[Optional[str]]
+    changed: NotRequired[bool]
+    body_chars: NotRequired[int]
+    decisions: NotRequired[list["PrBlockDecision"]]
+    added: NotRequired[list["PrBlockDecision"]]
+    removed: NotRequired[list["PrBlockRemoved"]]
+    more: NotRequired[int]
+    elsewhere: NotRequired["PrBlockElsewhere"]
+    withheld: NotRequired["PrBlockWithheld"]
+    not_current: NotRequired["PrBlockNotCurrent"]
+    redacted: NotRequired[int]
+    runs: NotRequired[list[str]]
+    runs_from: NotRequired[list[Literal["linked", "run", "block", "branch"]]]
+    edited: NotRequired[bool]
+    forge: NotRequired[Literal["github", "forgejo", ""]]
+    degraded: NotRequired[list[str]]
+    ignored_args: NotRequired[list[str]]
+
+
+class PrBlockDecision(TypedDict, total=False):
+    key: Required[str]
+    namespace: Required[str]
+    stage: Required[Literal["decided", "proposed"]]
+    line: Required[str]
+
+
+class PrBlockRemoved(TypedDict, total=False):
+    key: Required[str]
+    line: Required[str]
+    why: Required[Literal["superseded", "retired", "expired", "private"]]
+    successor_line: NotRequired[str]
+
+
+class PrBlockElsewhere(TypedDict, total=False):
+    count: NotRequired[int]
+    prs: NotRequired[list[int]]
+
+
+class PrBlockWithheld(TypedDict, total=False):
+    private: NotRequired[int]
+    sensitive: NotRequired[int]
+    private_keys: NotRequired[list["PrBlockKey"]]
+
+
+class PrBlockKey(TypedDict, total=False):
+    key: Required[str]
+    namespace: Required[str]
+
+
+class PrBlockNotCurrent(TypedDict, total=False):
+    superseded: NotRequired[int]
+    retired: NotRequired[int]
+    expired: NotRequired[int]
+
+
 class DecisionPrecedentsInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -14578,6 +14683,16 @@ class ErasureListRow(TypedDict, total=False):
     reversals_count: NotRequired[int]
     residue_count: NotRequired[int]
     verified_at: NotRequired[Optional[str]]
+    held_skipped: NotRequired[Optional[int]]
+    waiting_on_holds: NotRequired[Optional[list["WaitingOnHold"]]]
+    holds_partial: NotRequired[Optional[bool]]
+
+
+class WaitingOnHold(TypedDict, total=False):
+    hold_id: Required[Optional[str]]
+    namespace: Required[str]
+    documents: Required[int]
+    turns: NotRequired[int]
 
 
 class ErasureRequestInput(TypedDict, total=False):
@@ -14650,6 +14765,9 @@ class ErasureStatusOutput(TypedDict, total=False):
     purge: NotRequired[bool]
     sources_without_reader: NotRequired[Optional[list["SourceWithoutReader"]]]
     sources_without_reader_truncated: NotRequired[bool]
+    held_skipped: NotRequired[Optional[int]]
+    waiting_on_holds: NotRequired[Optional[list["WaitingOnHold"]]]
+    holds_partial: NotRequired[Optional[bool]]
 
 
 class SourceWithoutReader(TypedDict, total=False):
@@ -18071,6 +18189,7 @@ class Hold(TypedDict, total=False):
     coverage: Required[list["TargetCoverage"]]
     documents: Required[int]
     deferred_deletions: NotRequired[Optional[dict[str, int]]]
+    waiting_erasures: NotRequired[Optional[list["WaitingErasure"]]]
 
 
 class HoldTargetOut(TypedDict, total=False):
@@ -18085,6 +18204,13 @@ class TargetCoverage(TypedDict, total=False):
     documents: Required[int]
 
 
+class WaitingErasure(TypedDict, total=False):
+    erasure_id: Required[str]
+    reference: NotRequired[str]
+    documents: Required[int]
+    turns: NotRequired[int]
+
+
 class HeldDocument(TypedDict, total=False):
     source_uri: Required[str]
     title: Required[str]
@@ -18092,6 +18218,7 @@ class HeldDocument(TypedDict, total=False):
     target: Required[str]
     deferred_cause: NotRequired[Optional[str]]
     also_held_by: NotRequired[list[str]]
+    waiting_erasure: NotRequired[Optional[str]]
 
 
 class KnowledgeLegalHoldListInput(TypedDict, total=False):
@@ -33845,6 +33972,7 @@ class TrackerSourceRemoveOutput(TypedDict, total=False):
     name: Required[str]
     deactivated: NotRequired[bool]
     namespaces_retired: NotRequired[list[str]]
+    namespaces_under_legal_hold: NotRequired[list[str]]
 
 
 class TrackerSourceRotateInput(TypedDict, total=False):

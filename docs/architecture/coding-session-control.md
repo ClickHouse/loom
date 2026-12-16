@@ -236,7 +236,8 @@ holds only that text, unless an earlier line or a span holds it off; the span an
 line a span accounts for (one that covers it, or starts within two minutes after it) is off
 as far as that span reaches: a bare `on-record` that ended it may leave no row. A
 transcript prompt's switch is read from its text blocks, each without the blocks a client
-writes to open it or in place of a prompt, the ones `loom ingest` strips too, such as an
+writes to open it or in place of a prompt, the ones `loom ingest-transcript` strips too,
+such as an
 IDE's open file, a system reminder or a shell command's output (`promptText`), so neither a
 pasted image nor such a block before the line hides it. The text after them stays as typed,
 so the rest of an `on-record` matches the key its prompt hook stored. A block ends at the

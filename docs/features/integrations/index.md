@@ -131,13 +131,13 @@ out-of-date result has `event`: the PR or issue that merged or closed, when, and
 server with sign-in the writer of a row the caller did not write. Without the flag the
 output is a readable list, each label at the start of its hit's excerpt.
 
-| Flag            | Default                                                                   |
-| --------------- | ------------------------------------------------------------------------- |
-| `--search-mode` | `bm25_hybrid`                                                             |
-| `--top-k`       | `10`                                                                      |
-| `--token`       | `LOOM_API_KEY`, then `~/.loom/config.json`, then `~/.loom/token`          |
-| `--org`         | the token's `org` claim, else `dev`                                       |
-| `--server-url`  | `LOOM_BASE_URL`, then `~/.loom/config.json`, else `http://localhost:7777` |
+| Flag            | Default                                                            |
+| --------------- | ------------------------------------------------------------------ |
+| `--search-mode` | `bm25_hybrid`                                                      |
+| `--top-k`       | `10`                                                               |
+| `--token`       | the [client commands' order](../../reference/cli.md#where-it-runs) |
+| `--org`         | the token's `org` claim, else `dev`                                |
+| `--server-url`  | the same order, else `http://localhost:7777`                       |
 
 All flags: [CLI reference](../../reference/cli.md).
 
