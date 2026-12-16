@@ -524,9 +524,9 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   completion, an edge the recovery pass closes at its first pass ten minutes after the
   request, or after the completion if that is later. An abandoned one is never run
   (`loom erasure-re-verify` owns it). A session erasure runs again after a ClickHouse
-  restore, which holds the session's turns, and has nothing to run after a Postgres
-  restore; `loom erasure-re-verify` counts a failed one by its session, and `--resume`
-  runs it again;
+  restore, which holds the session's turns, and after a Postgres restore runs its
+  thread head step (`pg_threads.delete`) alone; `loom erasure-re-verify` counts a failed
+  one by its session, and `--resume` runs it again;
 - after a ClickHouse restore: first holds, as deliveries that are not yet due, every
   Postgres revision and knowledge head committed after the point (less a writer's lease
   and an insert's bound, the margin a write drawn before the point may still commit
@@ -582,10 +582,11 @@ Postgres, names them. `loom reconcile` names, in its dry run too, each source wi
 catalog row written after the point, to upload and ingest again; that includes a row
 an approval or a metadata edit wrote over rows that survived.
 
-Knowledge ingestion jobs need no step of their own: a job's reads take the newer of
-Postgres's row and ClickHouse's, and a job Postgres holds is projected again when a
-queue offers it. A job that ended after a ClickHouse restore point is not offered again,
-so `knowledge.inspect`, which reads ClickHouse, does not list it until its row expires.
+Knowledge ingestion jobs need no step of their own: a job's status, cancel and run read
+Postgres's row, and an open job's next save projects it into ClickHouse again. The
+projection of a job that ended after the restore point stays behind until the job
+expires: `knowledge.inspect`, which reads ClickHouse, shows it at its restored state or
+not at all, and its `ingestions.projection` line counts it.
 
 A replay that did not finish leaves its ClickHouse row `failed` with "replay after a
 restore pending"; run `loom reconcile` again until it exits 0 before starting the
@@ -704,15 +705,22 @@ brings the scope back until `erasure.request` is sent again with the same scope.
 
 ## The Postgres journal and a ClickHouse restore
 
-Under the Postgres authority, `loom.memory_revisions` holds every revision. After a
-ClickHouse restore, the versions committed since the backup are in the journal and not
-in the restored `memory_versions`; their content survives only while their payload
-(`row`) is still in the journal. With `LOOM_PG_PAYLOAD_CLEAR_ENABLED`, the
-`pg_payload_clear` worker clears the payloads of the versions every usable backup holds
+Under the Postgres authority, the journal (`loom.memory_journal`) holds each revision for
+at least the horizon below after its commit, and every revision that still owes
+ClickHouse a delivery
+([the journal](../architecture/storage-authority.md#the-journal-and-the-vector-stage)).
+After a ClickHouse restore, the versions committed since the backup are in the journal
+and not in the restored `memory_versions`, and `loom reconcile` publishes them again from
+the journal. The journal's partition worker stops with the deployment at step 1 of
+[restoring one store](#restoring-one-store), so choose a backup that started less than the
+horizon minus 60 minutes before that stop. Older history is in ClickHouse alone.
+
+`loom.memory_revisions` holds every revision too, which no restore reads. With
+`LOOM_PG_PAYLOAD_CLEAR_ENABLED`, the `pg_payload_clear` worker clears the payloads of the
+versions every usable backup holds
 ([payload clearing](../architecture/storage-authority.md#payload-clearing)). Leave it off
 when ClickHouse is not backed up, or keeps only its newest backup (ClickHouse Cloud's
-default): when that backup fails, no backup holds the cleared versions. The journal then
-keeps every payload.
+default): when that backup fails, no backup holds the cleared versions.
 
 **The horizon.** Set `LOOM_CH_BACKUP_INTERVAL_MINUTES` to how often a ClickHouse
 backup starts. The pass clears a version only once it was delivered to ClickHouse more
@@ -926,9 +934,10 @@ removed since. The restore ends both before any client reaches it:
    read the org's erasures (`erasure.list`) and its audit since the backup (`audit.list`
    with `since`, every page). Read as the caller that sees the whole org: with sign-in
    off, any caller; with it on, an org admin whose namespace claim is `*`. Another
-   member sees only its own namespaces, and a restricted namespace the admin holds no
-   grant for is not listed: its own admin reads it by name. The audit names the
-   memories and documents an op removed, but it keeps a refusal's pattern and an
+   member sees only its own namespaces. A restricted namespace is listed to an org
+   admin only when the token names it and its subject holds a direct grant there, so a
+   token whose claim is `*` lists none: its own admin reads it by name. The audit names
+   the memories and documents an op removed, but it keeps a refusal's pattern and an
    erasure's scope value only as digests, and its rows are written best effort, so the
    values come from the current state and from the writer's own record of what it
    removed; the audit is a cross-check. When the current directory is lost, the writer's

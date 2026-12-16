@@ -433,6 +433,12 @@ The plugins' `loom-memory` skill, its standalone and served copies and the guide
 `mentor.guide` serves say how to read the proposed receipt; the `loom-mentor` skill and
 the guide name the three calls. The block has no line for either.
 
+## Install the skills only
+
+Agents that load Agent Skills can add ClickHouse Loom's skills without a plugin:
+`npx skills add clickhouse/loom`. The loom-memory skill tells the agent when to save
+a fact, and loom-code routes code questions through the index first.
+
 ## Related
 
 - [MCP clients](mcp-clients.md): connecting each client.

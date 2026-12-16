@@ -407,18 +407,21 @@ async def start_postgres(ch: Any) -> None:
     migrations, check its commit durability (`pg_profile.start`) and add the memory
     journal's partitions ahead (`pg_journal.prepare`). Before the ClickHouse migrations:
     their fence, the provider configuration lock, is a `loom.leases` row, and Postgres's
-    own migrations take no lease."""
+    own migrations take no lease. Then each delivery an older build wrote is pointed at a
+    journal copy of its revision (`pg_memory.point_old_deliveries`), before this process's
+    workers start."""
     from server.core import pg, pg_profile
 
     global SKIPPED_PG_MIGRATIONS
     if pg.enabled():
-        from server.memory.store import pg_journal
+        from server.memory.store import pg_journal, pg_memory
 
         await pg_profile.check_recorded_deployment(ch)
         SKIPPED_PG_MIGRATIONS = tuple(f"pg:{name}" for name in await pg_profile.start())
         # Each commit writes its journal row into its hour's partition: the hours ahead
         # exist before this process's first commit, whether a worker keeps them or not.
         await pg_journal.prepare()
+        await pg_memory.point_old_deliveries()
 
 
 async def require_storage_authority(ch: Any) -> None:
@@ -477,8 +480,15 @@ def _carry_knowledge_uploads(ch: Any, unfinished: Unfinished) -> Step:
     return uploads_boot.mode_step(ch, unfinished)
 
 
-# The one-time steps of the first boot under the Postgres authority, in the order they run:
-# each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
+def _learnings_copied(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import learnings_boot
+
+    # No scope is left out: an erasure deletes the ClickHouse rows first (`learnings_boot`).
+    return learnings_boot.mode_step(ch)
+
+
+# The one-time steps of the first boot under the Postgres authority, in the order a boot runs
+# them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, importing its plane's module itself. The CLI refuses
 # to run a saga until each has passed (`server.cli._ch.check_mode_steps`).
 MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
@@ -486,6 +496,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step]] = {
     # The run-id claims Keeper holds, then the KeeperMap emptied.
     "run_claims_copied": _run_claims_copied,
     "queue_carried:knowledge_uploads": _carry_knowledge_uploads,
+    # The learnings queue, whose ClickHouse rows stay.
+    "learnings_copied": _learnings_copied,
 }
 
 

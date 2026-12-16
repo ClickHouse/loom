@@ -1585,3 +1585,20 @@ def test_rotate_sends_the_name_and_the_credential_read_from_its_file(
     ]
     missing = str(tmp_path / "missing.json")
     assert _run([*argv, "--credential-file", missing]) == 2 and len(sent) == 1
+
+
+def test_the_server_cli_takes_no_rules_and_exclude_keeps_its_flags() -> None:
+    """Exclusion rules are the SDK CLI's (`loom sources rules`); the server CLI's `exclude`
+    keeps its restorable form, with no confirm and no let-back-in flag."""
+    root = argparse.ArgumentParser()
+    cli.register_knowledge_source_cli(root.add_subparsers())
+    source = next(
+        a
+        for a in root._subparsers._group_actions
+        if isinstance(a, argparse._SubParsersAction)  # type: ignore[union-attr]
+    ).choices["source"]
+    commands = next(a for a in source._actions if isinstance(a, argparse._SubParsersAction)).choices
+    assert "rules" not in commands
+    flags = set(commands["exclude"]._option_string_actions)
+    assert {"--name", "--id", "--remove"} <= flags
+    assert not {"--confirm", "--let-back-in"} & flags

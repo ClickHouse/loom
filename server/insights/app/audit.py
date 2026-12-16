@@ -15,6 +15,7 @@ from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.erasure.domain.failure_reason import caller_audit_subject
+from server.identity.app.policy_gate import gate_row
 from server.insights.api.models_audit import AuditListInput, AuditListOutput, AuditListRow
 from server.insights.store import audit as audit_repo
 from server.knowledge.app import sources
@@ -192,8 +193,9 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         from server.auth.context import current_auth
         from server.identity.app.restricted_access import note_restricted_access
 
-        if not await row_in_scope(input.org, input.namespace):
+        if not await row_in_scope(input.org, input.namespace, files_row=True):
             return AuditListOutput(rows=[], next_cursor=None)
+        await gate_row("audit.list")
         await note_restricted_access(
             current_auth(),
             op="audit.list",

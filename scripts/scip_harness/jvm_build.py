@@ -18,7 +18,7 @@ on stderr when it does not. A job that runs past `--timeout` is stopped, and one
 naming the limit is printed in place of its output.
 
     jvm_build.py --cwd DIR --checkout DIR [--readonly DIR] --writable DIR
-        --m2 DIR --timeout SECONDS -- <command> [args...]
+        --m2 DIR --gradle-home DIR --timeout SECONDS -- <command> [args...]
 """
 
 from __future__ import annotations
@@ -47,6 +47,9 @@ _PASSED = (
     "SCIP_JAVA_OPTS",
     "JVM_TMP",
     "JVM_HEAP_MB",
+    # the org.gradle.jvmargs of the root's own gradle.properties, which jvm_env.sh keeps
+    # in the Gradle user home's file
+    "JVM_GRADLE_JVMARGS",
     "LANG",
     "TMPDIR",
     "HTTP_PROXY",
@@ -92,6 +95,11 @@ def main() -> int:
         help="another writable path (the build's own temp dir)",
     )
     ap.add_argument("--m2", required=True, help="the Maven local repository, shared by every build")
+    ap.add_argument(
+        "--gradle-home",
+        required=True,
+        help="the Gradle user home, shared by every build: never an inherited GRADLE_USER_HOME",
+    )
     ap.add_argument("--timeout", type=float, default=7200.0)
     ap.add_argument("command", nargs=argparse.REMAINDER)
     args = ap.parse_args()
@@ -120,6 +128,9 @@ def main() -> int:
     # the harness directory, where the job reads jvm_env.sh
     readonly = [checkout / ".git", *(Path(p) for p in args.readonly), _JVM_ENV.parent]
     env = build_env(os.environ)
+    # Gradle's caches, wrapper distributions and the gradle.properties jvm_env.sh writes
+    env["GRADLE_USER_HOME"] = args.gradle_home
+    writable.append(Path(args.gradle_home))
     if sandboxed:
         # the sandbox's scratch home is the job's own, so jvm_env.sh may write there
         env["JVM_OWN_HOME"] = "1"

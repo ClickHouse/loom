@@ -52,7 +52,9 @@ class ValidationError(LoomServerError):
     than `correct`, `reason` for a `reason` sent with an action other than `reject`, and
     `review_history_full` for a decision past the review record limit.
     `memory.reject` answers it with `reason` `use_decision_review` for a decision the
-    decision extractor mined, which `decision.review` marks wrong."""
+    decision extractor mined, which `decision.review` marks wrong. `decision.record`
+    answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage
+    `proposed`."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -84,6 +86,15 @@ class BadConfigError(ValidationError):
     make; the message, Loom's own, names what to fix."""
 
     code = "BAD_CONFIG"
+    status_code = 422
+
+
+class RuleUncheckableError(ValidationError):
+    """422 — a `participant` exclusion rule on a source whose credential cannot read
+    participants: the message names the missing read scope (`missing_scope`). Add the
+    scope at the store, rotate the credential, then add the rule again."""
+
+    code = "RULE_UNCHECKABLE"
     status_code = 422
 
 
@@ -515,10 +526,14 @@ class PreconditionFailedError(LoomServerError):
 
 class DependsOnNotLinkedError(LoomServerError):
     """500, or the failed write's own server status (503 when ClickHouse did not answer or
-    timed out) — `decision.record` recorded the decision, and the edges to some of its
-    `depends_on` keys were not written. `memory_key` and `record_id` name the recorded
-    decision and `depends_on_failed` the keys: call `decision.record` again with the same
-    fields, which restates the decision and writes them, or add them with `memory.link`."""
+    timed out) — a record op (`decision.record`, `requirement.record`, `hypothesis.record`)
+    recorded its row and record, and the edges to some of its `depends_on` or
+    `derived_from` keys were not written. `memory_key` and `record_id` name what was
+    recorded and `depends_on_failed` the keys: call the op again with the same fields,
+    which restates the record and writes them, or add them with `memory.link`.
+    `resting_documents` and `resting_documents_total` name the documents resting on a
+    decision when the call changed its claims. The same call sent again, which an SDK sends
+    on its own after this 5xx, names none: `memory.backlinks` on the key lists them."""
 
     code = "DEPENDS_ON_NOT_LINKED"
     status_code = 500
@@ -531,12 +546,16 @@ class DependsOnNotLinkedError(LoomServerError):
         memory_key: str = "",
         record_id: str = "",
         depends_on_failed: list[str] | None = None,
+        resting_documents: list[dict[str, str]] | None = None,
+        resting_documents_total: int = 0,
     ) -> None:
         super().__init__(
             message,
             memory_key=memory_key,
             record_id=record_id,
             depends_on_failed=depends_on_failed or [],
+            resting_documents=resting_documents or [],
+            resting_documents_total=resting_documents_total,
         )
         self.status_code = status
 
@@ -1128,11 +1147,14 @@ class OverloadedError(LoomServerError):
     a namespace erasure runs or the erasure ledger cannot be read when an attestation no
     record explains must be recorded first (`retry_after_s` 2; nothing was written);
     `session.brief_save` while another save of the same session brief held its claim past
-    the 10 s wait (`retry_after_s` 2; nothing was written); the fleet gate of a workstream
+    the 10 s wait (`retry_after_s` 2; nothing was written); `code.repo.set_pr_decisions`
+    while another save of the same trunk's switches held its claim past the 5 s wait
+    (`retry_after_s` 1; nothing was written); the fleet gate of a workstream
     brief's close (`session.brief_close`) while a live replica lacks the workstream marks
     table (`retry_after_s` 30); a `memory.move` of a requirement, hypothesis, experiment or
     decision row that holds kind status or set-aside tags while a live replica runs a build
-    that drops them (`retry_after_s` 30; nothing was written).
+    that drops them, and a `hypothesis.record` or `requirement.record` while one does
+    (`retry_after_s` 30; nothing was written).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1221,7 +1243,9 @@ class BackendUnavailableError(LoomServerError):
     another time answers it when each of its three readings of a page met an erasure the
     reading before it lacked: resend once the erasures have landed. `cost.summary` answers
     it when the cost rollup refreshed between its two reads three times running: resend
-    the call.
+    the call. `decision.record` answers it when the store did not answer, or did not
+    confirm a retirement, while it retired the decisions `supersedes` names, once the
+    decision itself was recorded: resend the same call, which supersedes them.
     A read of several memory keys answers it when each of its four fetches lacked the
     version its locate had just named for a key, because the key was written again and
     that version merged away, or the fetch's replica trails the locate's: resend the

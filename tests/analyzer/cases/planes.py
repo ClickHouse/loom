@@ -1099,7 +1099,9 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await R.delete_ask_precedents_by_key(ORG, "k1", ch=ch)
     await R.profile_keys_built_from(ORG, NS, "u1", _UUID, ch=ch)
     key = (ORG, NS, AGENT, "u1", "s1", "k1")
-    await R.redact_versions(key, _UUID, 1, when=_DT, reason_blob="r|admin", head=None, ch=ch)
+    await R.redact_versions(
+        key, _UUID, 1, when=_DT, reason_blob="r|admin", head=None, profiles=[], ch=ch
+    )
     # Postgres's chunk purge (the heads' kept set) and the ClickHouse authority's (none).
     for live, through, kept in ((True, 1, ["c" * 64]), (False, None, None)):
         scrubs = await R.key_derivative_scrubs(
@@ -2009,6 +2011,7 @@ async def _inspect_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 _INSPECT_ID = "00000000-0000-0000-0000-000000000001"
+_CANCELLED_ID = "00000000-0000-4000-8000-000000000001"
 
 
 async def _knowledge_inspect_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2035,12 +2038,13 @@ async def _knowledge_inspect_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.document_retired_versions(ORG, NS, ["docs/a.md"], ch=ch)
     await store.longer_document_uris(ORG, NS, ["docs/a.md"], ch=ch)
     await store.extraction_health(ORG, NS, ch=ch)
-    await store.ingestion_health(ORG, NS, lease_s=120.0, ch=ch)
-    await store.source_jobs(ORG, NS, ["docs/a.md"], lease_s=120.0, ch=ch)
-    await store.sources_without_document(ORG, NS, limit=20, lease_s=120.0, ch=ch)
+    cancels = c["cancels"]
+    await store.ingestion_health(ORG, NS, lease_s=120.0, cancels=cancels, ch=ch)
+    await store.source_jobs(ORG, NS, ["docs/a.md"], lease_s=120.0, cancels=cancels, ch=ch)
+    await store.sources_without_document(ORG, NS, limit=20, lease_s=120.0, cancels=cancels, ch=ch)
     await decisions_by_document(ORG, NS, ["docs/a.md"], scope=scope, ch=ch)
     # The per-format reads namespace.tune's extractor drafts make.
-    await store.format_unavailable_sources(ORG, NS, lease_s=120.0, ch=ch)
+    await store.format_unavailable_sources(ORG, NS, lease_s=120.0, cancels=cancels, ch=ch)
     await store.extraction_by_format(ORG, NS, ch=ch)
 
 
@@ -2590,6 +2594,45 @@ async def _source_controls(ch: RecordingCH, c: dict[str, Any]) -> None:
     await gov.update_state(ORG, NS, "calls", source_id=_UUID, delta=StateDelta(), ch=ch)
     await gov.update_states(ORG, NS, {"calls": (_UUID, StateDelta())}, ch=ch)
     await gov.pass_order(ch=ch)
+
+
+async def _source_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement of a source's exclusion rules: the active rows of some sources,
+    the rules version, the deployment's ruled sources, a namespace's document notes and
+    their rewrite, the next rule number and version, the namespace delete of an erasure;
+    and the governance reads the rules make: a page of stored items (with and without
+    content and parts), stored copies by address (with and without content and parts),
+    turn-map headers, the deferred rule removals of a namespace and the active rule ids
+    across namespaces."""
+    from server.knowledge.store import source_governance as gov
+    from server.knowledge.store import source_rules as store
+
+    tag = "source:calls"
+    await store.read_active(ORG, NS, ["calls", "decks"], ch=ch)
+    await store.active_rule_ids(ORG, [(NS, "calls"), ("n2", "decks")], ch=ch)
+    await store.rules_version(ORG, NS, "calls", ch=ch)
+    await store.ruled_sources(ch=ch)
+    await store.document_notes(ORG, NS, ch=ch)
+    row = {
+        "source_name": "calls",
+        "rule_id": "r_1",
+        "source_id": _UUID,
+        "kind": "document",
+        "value": '{"address":"zoom://rec/1"}',
+    }
+    await store.write_notes(ORG, NS, [(row, "Weekly sync")], ch=ch)
+    await store.next_rule_no(ORG, NS, "calls", ch=ch)
+    await store.rules_next_version(ORG, NS, "calls", ch=ch)
+    await store.delete_namespaces(ORG, [NS, "n2"], ch=ch)
+    await gov.stored_items(ORG, NS, tag, after="", page=2000, ch=ch)
+    await gov.stored_items(ORG, NS, tag, after="zoom://rec/1", page=2000, content_head=4096, ch=ch)
+    parts = {"part_types": ["slack_channel_day"], "part_head": 65_536}
+    await gov.stored_items(ORG, NS, tag, after="", page=2000, content_head=4096, **parts, ch=ch)
+    await gov.stored_copies(ORG, NS, tag, ["zoom://rec/1"], ch=ch)
+    await gov.stored_copies(ORG, NS, tag, ["zoom://rec/1"], content_head=4096, ch=ch)
+    await gov.stored_copies(ORG, NS, tag, ["zoom://rec/1"], content_head=4096, **parts, ch=ch)
+    await gov.turn_headers(ORG, NS, ["zoom://rec/1"], ch=ch)
+    await gov.deferred_rule_removals(ORG, [NS, "n2"], ch=ch)
 
 
 async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3566,6 +3609,15 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "source_rules",
+            "server.knowledge.store.source_rules",
+            _source_rules,
+            {},
+            rows=versioned,
+        )
+    )
+    out.append(
+        Case(
             "namespace_tune",
             "server.identity.store.namespace_tune",
             _tune_reads,
@@ -3613,7 +3665,9 @@ def cases() -> list[Case]:
             "knowledge_inspect",
             "server.knowledge.store.inspect",
             _knowledge_inspect_reads,
-            {"scope": ("namespace", "own_user")},
+            # The job reads under the ClickHouse authority (the cancels table) and under the
+            # Postgres one (the cancelled jobs' ids bound).
+            {"scope": ("namespace", "own_user"), "cancels": (None, [_CANCELLED_ID])},
             # Each read answers one row with every column the reads return.
             rows=lambda sql, params: [{"n": 0, "source_uri": "docs/a.md"}],
         )

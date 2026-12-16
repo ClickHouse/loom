@@ -19,6 +19,7 @@ carries an ETA while indexing and the coverage while embedding.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import glob
 import json
 import logging
@@ -27,6 +28,7 @@ import os
 import shutil
 import stat
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -149,22 +151,51 @@ def restrict_dir(path: str) -> None:
     change."""
     if not path:
         return
-    try:
-        st = os.stat(path)
+    with _chmod_failures(path):
+        st = os.lstat(Path(path))
+        if not stat.S_ISDIR(st.st_mode):
+            return
         mode, want = stat.S_IMODE(st.st_mode), repo_dir_mode(st.st_gid)
         # A private directory only needs fixing when its group or others can use it; a
         # setgid bit or owner bits alone give nobody anything.
         if mode != want and (want != PRIVATE_DIR_MODE or mode & 0o077):
-            os.chmod(path, want)
-            # Taking access away is worth a warning. Adding the group's bits is not, and
-            # an older build sharing the root undoes it every round.
-            log = logger.warning if mode & ~want & 0o077 else logger.debug
-            log(
-                "bootstrap: %s set to mode %04o from %04o (the entry is restricted)",
-                path,
-                want,
-                mode,
-            )
+            applied = set_repo_dir_mode(path)
+            _log_restricted(path, mode, applied)
+
+
+def restrict_entry(cfg: Any) -> None:
+    """`repo_dir_mode` on the entry's bare mirror and on every compiler tier's checkout
+    (`checkout_for` each tier producer); 0700 on its Go module cache entry, which a Go
+    pass made world-readable before it set its entries to 0700. Sync: callers run it in
+    a thread."""
+    from server.code.app.index.tier_caches import entry_dir
+    from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
+    from server.code.domain.index.repos import checkout_for
+
+    restrict_dir(cfg.git_dir)
+    if cfg.scip_checkout_dir or settings.code_scip_checkout_dir:
+        for producer in TIER_PRODUCERS:
+            restrict_dir(checkout_for(cfg, producer))
+    _restrict_cache_entry(entry_dir(settings.code_scip_go_modcache, cfg))
+
+
+def _restrict_cache_entry(entry: Path) -> None:
+    """`tier_caches.make_private` on a compiler tier's cache entry: 0700, the mode the
+    tier sets on every pass, never `repo_dir_mode`, whose 2770 in the shared group the
+    next pass would take back, and never through a link."""
+    from server.code.app.index.tier_caches import make_private
+
+    with _chmod_failures(str(entry)):
+        if (mode := make_private(entry)) is not None:
+            _log_restricted(str(entry), mode, PRIVATE_DIR_MODE)
+
+
+@contextlib.contextmanager
+def _chmod_failures(path: str) -> Iterator[None]:
+    """A mode change of `path` whose failure is logged once per path (the check runs
+    every round) and not raised; a missing path is a host that does not hold it."""
+    try:
+        yield
     except FileNotFoundError:
         return
     except OSError as e:
@@ -173,16 +204,11 @@ def restrict_dir(path: str) -> None:
             logger.warning("bootstrap: could not change the mode of %s: %s", path, e)
 
 
-def restrict_entry(cfg: Any) -> None:
-    """`repo_dir_mode` on the entry's bare mirror and on every compiler tier's checkout
-    (`checkout_for` each tier producer). Sync: callers run it in a thread."""
-    from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
-    from server.code.domain.index.repos import checkout_for
-
-    restrict_dir(cfg.git_dir)
-    if cfg.scip_checkout_dir or settings.code_scip_checkout_dir:
-        for producer in TIER_PRODUCERS:
-            restrict_dir(checkout_for(cfg, producer))
+def _log_restricted(path: str, mode: int, want: int) -> None:
+    # Taking access away is worth a warning. Adding the group's bits is not, and an
+    # older build sharing the root undoes it every round.
+    log = logger.warning if mode & ~want & 0o077 else logger.debug
+    log("bootstrap: %s set to mode %04o from %04o (the entry is restricted)", path, want, mode)
 
 
 async def restrict_if_restricted(cfg: Any) -> None:

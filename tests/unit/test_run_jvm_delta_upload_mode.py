@@ -370,11 +370,18 @@ _REACHED_AT = 1_760_000_000
 _KEEP_ALL = json.dumps({"path_prefixes": [""]})
 
 
-def _ident(wm: object, head: object, bare: object, tier: str = "jvm", keep: str = _KEEP_ALL) -> str:
+def _ident(
+    wm: object,
+    head: object,
+    bare: object,
+    tier: str = "jvm",
+    keep: str = _KEEP_ALL,
+    owner: str = "",
+) -> str:
     """The identity read's fields as the stub `python` takes them: org, namespace,
-    watermark, git_head, bare clone, tier, indexed_at and the keep rules,
+    watermark, git_head, bare clone, tier, owner, indexed_at and the keep rules,
     `|`-separated, an empty field for one the state does not hold."""
-    fields = ("org", "code-x", str(wm), str(head), str(bare), tier, str(_REACHED_AT), keep)
+    fields = ("org", "code-x", str(wm), str(head), str(bare), tier, owner, str(_REACHED_AT), keep)
     return "|".join(fields)
 
 
@@ -499,13 +506,15 @@ def identity(monkeypatch):
     """`identity(entries, state)` gives the identity read `entries` as the configured
     repos and `state` as the store's rows, for `org`/`code-x`; it returns the store."""
 
-    def install(entries, state=None):
+    def install(entries, state=None, *, worker_here=False):
         repo = AsyncMock()
         repo.all_state.return_value = state or {}
         monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
         monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
         monkeypatch.setattr(repo_entries, "configured_repos", lambda: list(entries))
         monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
+        # whether the in-process worker runs the tier on this host (on, on Linux)
+        monkeypatch.setattr(scip_jvm_delta, "runs_here", lambda: worker_here)
         monkeypatch.setenv("ORG_ARG", "org")
         monkeypatch.setenv("NS_ARG", "code-x")
         return repo
@@ -554,7 +563,7 @@ def test_the_identity_read_of_a_namespace_without_an_entry_gives_no_tier(identit
 
     exec(_ident_snippet(), {})
 
-    assert capsys.readouterr().out.split("\0")[5:8] == ["", "0", "{}"]
+    assert capsys.readouterr().out.split("\0")[5:9] == ["", "", "0", "{}"]
 
 
 def test_the_identity_read_gives_when_the_fast_tier_reached_git_head(identity, capsys) -> None:
@@ -574,7 +583,7 @@ def test_the_identity_read_gives_when_the_fast_tier_reached_git_head(identity, c
 
     *fields, end = capsys.readouterr().out.split("\0")
     assert end == ""  # every field ends in a NUL
-    org, ns, wm, head, _bare, tier, indexed_at, _keep = fields
+    org, ns, wm, head, _bare, tier, _owner, indexed_at, _keep = fields
     assert (org, ns, wm, head, tier) == ("org", "code-x", "a" * 40, "b" * 40, "jvm")
     assert int(indexed_at) == 1_796_117_405  # 2026-12-01T09:30:05Z
 
@@ -594,7 +603,7 @@ def test_the_identity_read_gives_the_rules_the_apply_keeps_paths_by(identity, ca
 
     exec(_ident_snippet(), {})
 
-    keep = json.loads(capsys.readouterr().out.split("\0")[7])
+    keep = json.loads(capsys.readouterr().out.split("\0")[8])
     assert keep.pop("path_prefixes") == ["app/", "lib/"]
     rules = Denylist(**{k: tuple(v) if isinstance(v, list) else v for k, v in keep.items()})
     assert rules == denylist_for(cfg)
@@ -616,6 +625,85 @@ def test_the_identity_read_keeps_a_field_holding_a_space_whole(identity, capsys)
 
     fields = capsys.readouterr().out.split("\0")
     assert fields[2:6] == ["", "b" * 40, "/srv/bare clones/x.git", "jvm"]
+
+
+@pytest.mark.parametrize(
+    ("worker_here", "producer", "extras", "owner"),
+    [
+        (True, "jvm", (), "worker"),
+        (True, "python", ("jvm",), "worker"),  # a further tier the entry names
+        (False, "jvm", (), ""),  # switched off, or off Linux: the worker skips every pass
+    ],
+)
+def test_the_identity_read_names_the_worker_that_owns_the_tier(
+    identity, capsys, worker_here, producer, extras, owner
+) -> None:
+    """The seventh field is `worker` when the in-process worker runs here and owns the
+    entry's jvm tier, so the upload yields to it; empty otherwise."""
+    identity(
+        [
+            repo_config(
+                org="org", namespace="code-x", scip_producer=producer, scip_extra_producers=extras
+            )
+        ],
+        worker_here=worker_here,
+    )
+
+    exec(_ident_snippet(), {})
+
+    assert capsys.readouterr().out.split("\0")[5:7] == ["jvm", owner]
+
+
+def test_the_identity_read_of_an_entry_naming_no_jvm_tier_names_no_owner(identity, capsys) -> None:
+    """An entry whose producers name another tier gets neither the jvm tier nor an owner,
+    whether the worker runs here or not."""
+    identity([repo_config(org="org", namespace="code-x", scip_producer="python")], worker_here=True)
+
+    exec(_ident_snippet(), {})
+
+    assert capsys.readouterr().out.split("\0")[5:7] == ["", ""]
+
+
+def test_upload_yields_to_the_worker(repos) -> None:
+    """The identity read names the worker as the tier's owner: the upload exits 0 with
+    the yield line last, fetches nothing and builds nothing."""
+    done = _script(
+        repos,
+        FAKE_IDENT=_ident(repos["c1"], repos["c2"], repos["bare"], owner="worker"),
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[-1] == (
+        ">> code-x: the code_scip_jvm_delta worker owns the jvm tier — skipping"
+    )
+    assert not Path(str(repos["calls"])).exists()
+    checkout = Path(str(repos["checkout"]))
+    seen = subprocess.run(
+        ["git", "-C", str(checkout), "cat-file", "-e", f"{repos['c2']}^{{commit}}"],
+        capture_output=True,
+        check=False,
+    )
+    assert seen.returncode != 0  # git_head was never fetched
+
+
+def test_upload_runs_when_the_worker_does_not_own(repos) -> None:
+    """An empty owner with the jvm tier: the upload fetches git_head and builds it."""
+    out, calls = _run(repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]))
+    assert "owns the jvm tier" not in out
+    assert "scip-java index" in calls
+    assert f"--commit {repos['c2']}" in calls
+
+
+def test_an_upload_that_does_not_yield_keeps_the_entry_s_rules(tmp_path: Path) -> None:
+    """The keep rules are the ninth field, after the owner: an entry indexing `app/`
+    beside the roots `app` and `tools` builds `app` alone."""
+    work, head = _tree(tmp_path, "rules-work", _java_roots("app", "tools"))
+    r = {"checkout": work, "bin": _bins(tmp_path), "calls": "calls"}
+    keep = json.dumps({"path_prefixes": ["app/"]})
+    done = _script(r, FAKE_IDENT=_ident("", head, "", keep=keep))
+    assert done.returncode == 0, done.stderr
+    assert [line for line in done.stdout.splitlines() if line.startswith(">> jvm build:")] == [
+        ">> jvm build: app (maven)"
+    ]
 
 
 def test_an_upload_fetches_from_a_bare_clone_whose_path_holds_a_space(repos, tmp_path) -> None:
@@ -1342,11 +1430,16 @@ def test_the_build_commands_see_only_an_allowlisted_environment(tmp_path: Path) 
 
 # What a build may see: jvm_build.py's allowlist and what bash sets in every process
 # it starts.
-_BUILD_ENV_NAMES = {"PATH", "HOME", "JAVA_HOME", "MAVEN_OPTS", "LANG", "TMPDIR"} | {
-    name
-    for proxy in ("http_proxy", "https_proxy", "no_proxy", "all_proxy")
-    for name in (proxy, proxy.upper())
-}
+# GRADLE_USER_HOME is jvm_build.py's own, the pass's Gradle home, never an inherited one
+_BUILD_ENV_NAMES = (
+    {"PATH", "HOME", "JAVA_HOME", "MAVEN_OPTS", "LANG", "TMPDIR"}
+    | {"GRADLE_USER_HOME"}
+    | {
+        name
+        for proxy in ("http_proxy", "https_proxy", "no_proxy", "all_proxy")
+        for name in (proxy, proxy.upper())
+    }
+)
 _SHELL_NAMES = {"PWD", "OLDPWD", "SHLVL", "_"}
 
 
@@ -2142,9 +2235,9 @@ def _tree(tmp_path: Path, name: str, files: dict[str, str]) -> tuple[Path, str]:
 
 
 def test_a_refused_root_is_in_no_note(tmp_path: Path) -> None:
-    """An entry indexing `app/` only, beside a Gradle root `tools` with a source: the
-    root gets its skip line, as every skipped root does, but the entry keeps none of
-    its sources, so no note line names it and the pass reads as fully built."""
+    """An entry indexing `app/` only, beside a Gradle root `tools` with a source and no
+    wrapper: the root gets its skip line, as every skipped root does, but the entry keeps
+    none of its sources, so no note line names it and the pass reads as fully built."""
     work, head = _tree(
         tmp_path,
         "refused-root",
@@ -2158,7 +2251,10 @@ def test_a_refused_root_is_in_no_note(tmp_path: Path) -> None:
     r = {"checkout": work, "bin": _bins(tmp_path), "calls": "calls"}
     done = _script(r, FAKE_IDENT=_ident("", head, "", keep=json.dumps({"path_prefixes": ["app/"]})))
     assert done.returncode == 0, done.stderr
-    assert ">> jvm root skipped: tools (gradle: not built by this Loom version)\n" in done.stdout
+    assert (
+        ">> jvm root skipped: tools (gradle: no gradlew wrapper; Gradle is not installed for the tier)\n"
+        in done.stdout
+    )
     assert ">> jvm:" not in done.stdout
     calls = (tmp_path / "calls").read_text()
     assert calls.count("scip-java index") == 1
@@ -2167,8 +2263,8 @@ def test_a_refused_root_is_in_no_note(tmp_path: Path) -> None:
 
 def test_roots_known_before_a_tree(tmp_path: Path) -> None:
     """The roots are read from the commit: an upload whose window holds no JVM change
-    prints them (a skipped Gradle root beside a Maven one, and the left-out line naming
-    it) and adds no worktree."""
+    prints them (a Gradle root without its wrapper beside a Maven one, and the left-out
+    line naming it) and adds no worktree."""
     work, base = _tree(
         tmp_path,
         "roots-work",
@@ -2185,8 +2281,8 @@ def test_roots_known_before_a_tree(tmp_path: Path) -> None:
     done = _script(r, FAKE_IDENT=_ident(base, head, ""))
     assert done.returncode == 0, done.stderr
     assert done.stdout.startswith(
-        ">> jvm root skipped: g (gradle: not built by this Loom version)\n"
-        ">> jvm: sources left out of the build: g (gradle: not built by this Loom version)\n"
+        ">> jvm root skipped: g (gradle: no gradlew wrapper; Gradle is not installed for the tier)\n"
+        ">> jvm: sources left out of the build: g (gradle: no gradlew wrapper; Gradle is not installed for the tier)\n"
         ">> no jvm changes in "
     ), done.stdout
     assert _git(work, "worktree", "list", "--porcelain").count("worktree ") == 1
@@ -2286,7 +2382,10 @@ _RECORDING_SCIP_JAVA = _FAKE_SCIP_JAVA.replace(
 )
 # The variables a job-mode run takes from its caller and no other: the test's own
 # environment must not decide what the build sees.
-_JOB_UNSET = ("DELTA_OUT", "MAVEN_OPTS", "JVM_HEAP_MB", "JVM_M2", "JVM_OWN_HOME", "HTTPS_PROXY")
+_JOB_UNSET = (
+    *("DELTA_OUT", "MAVEN_OPTS", "JVM_HEAP_MB", "JVM_M2", "JVM_OWN_HOME", "HTTPS_PROXY"),
+    *("JVM_GRADLE_HOME", "GRADLE_USER_HOME", "GRADLE_OPTS"),
+)
 
 
 def _job_tree(tmp_path: Path, name: str = "A.java", text: str = "class A {}\n") -> tuple[Path, str]:
@@ -2471,7 +2570,7 @@ def _maven_skips() -> list[str]:
     return out.split("\0")[:-1]
 
 
-_GOALS = ["--batch-mode", "--no-transfer-progress", "package", "-DskipTests"]
+_GOALS = ["--batch-mode", "--no-transfer-progress", "-U", "package", "-DskipTests"]
 
 
 def _runs(calls: str, tool: str) -> list[list[str]]:
@@ -3185,3 +3284,191 @@ def test_offline_rerun_gets_the_workers_jvm_options(tmp_path: Path) -> None:
     [(_, maven, scip)] = _opts(tmp_path)
     assert maven[0] == "-Xmx512m" and any(o.startswith("-Dmaven.repo.local=") for o in maven)
     assert scip == []
+
+
+# ---- Gradle roots -------------------------------------------------------------------------
+
+# scip-java over a Gradle build: it logs whether the wrapper can run, the Gradle user home
+# and the gradle.properties there, and indexes every Java and Kotlin source under the
+# root's directory.
+_GRADLE_SCIP_JAVA = """#!/usr/bin/env bash
+echo "scip-java $*" >>"$(dirname "$0")/../calls"
+echo "scip-java in $PWD" >>"$(dirname "$0")/../calls"
+log="$(dirname "$0")/../calls"
+[[ -x gradlew ]] && echo "gradlew runs" >>"$log"
+echo "gradle home|${GRADLE_USER_HOME:-}" >>"$log"
+if [[ -f "${GRADLE_USER_HOME:-/none}/gradle.properties" ]]; then
+  sed 's/^/props|/' "$GRADLE_USER_HOME/gradle.properties" >>"$log"
+fi
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "--output" ]]; then
+    find . \\( -name '*.java' -o -name '*.kt' \\) -not -path '*/build/*' -printf '%P\\0' >"$2"
+  fi
+  shift
+done
+"""
+
+_WRAPPER_PROPERTIES = (
+    "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.3-bin.zip\n"
+)
+
+
+def _gradle_files(d: str = ".") -> dict[str, str]:
+    """A Gradle root at `d` with its wrapper (committed without its executable bit), a
+    Kotlin and a Java source."""
+    top = "" if d == "." else d + "/"
+    return {
+        f"{top}settings.gradle.kts": 'rootProject.name = "g"\ninclude("app")\n',
+        f"{top}app/build.gradle.kts": 'plugins { kotlin("jvm") version "2.1.21"; java }\n',
+        f"{top}app/src/main/kotlin/com/acme/Item.kt": "package com.acme\nclass Item\n",
+        f"{top}app/src/main/java/com/acme/Legacy.java": "package com.acme;\nclass Legacy {}\n",
+        f"{top}gradlew": "#!/bin/sh\n",
+        f"{top}gradle/wrapper/gradle-wrapper.properties": _WRAPPER_PROPERTIES,
+    }
+
+
+def _props(tmp_path: Path) -> list[str]:
+    """The gradle.properties the build saw, line by line."""
+    return [c.removeprefix("props|") for c in _calls(tmp_path) if c.startswith("props|")]
+
+
+def _jtmp(props: list[str]) -> str:
+    [line] = [p for p in props if p.startswith("org.gradle.jvmargs=")]
+    [tmp] = [o for o in line.split() if o.startswith("-Djava.io.tmpdir=")]
+    return tmp.removeprefix("-Djava.io.tmpdir=")
+
+
+def test_a_gradle_root_runs_scip_java_over_its_wrapper(tmp_path: Path) -> None:
+    """A Gradle root beside a Maven one: scip-java runs the root's wrapper, made
+    executable, and its index merges under the root's directory, so the Kotlin and Java
+    sources keep their documents and none retires. Outside the sandbox the build sees
+    the pass's own Gradle user home, and nothing writes gradle.properties into it."""
+    work, head = _tree(tmp_path, "gradle-work", {**_gradle_files("g"), **_java_roots("svc")})
+    _bins(tmp_path, scip_java=_GRADLE_SCIP_JAVA)
+    done = _offline_pass(tmp_path, work, "--full", head)
+    assert done.returncode == 0, done.stderr
+    assert ">> jvm build: g (gradle)" in done.stdout
+    assert ">> jvm:" not in done.stdout
+    calls = (tmp_path / "calls").read_text()
+    [gradle] = [line for line in calls.splitlines() if "--build-tool=Gradle" in line]
+    args = gradle.split()
+    assert args[1:3] == ["index", "--build-tool=Gradle"]
+    tr, out = args[args.index("--targetroot") + 1], args[args.index("--output") + 1]
+    assert Path(tr).name == "tr" and Path(out).name == "idx.scip"
+    assert Path(tr).parent == Path(out).parent
+    assert "gradlew runs" in calls
+    assert "--prefix=g" in calls and "--prefix=svc" in calls
+    # every build of the pass, the Maven root's too, sees the one Gradle user home
+    [home] = {
+        c.removeprefix("gradle home|") for c in _calls(tmp_path) if c.startswith("gradle home|")
+    }
+    assert Path(home).name == "gradle" and Path(home).parent.parent == tmp_path
+    assert _props(tmp_path) == []
+    assert [c for c in _calls(tmp_path) if c.startswith("deleted ")] == []
+    changed = {c.removeprefix("changed ") for c in _calls(tmp_path) if c.startswith("changed ")}
+    assert {
+        "g/app/src/main/kotlin/com/acme/Item.kt",
+        "g/app/src/main/java/com/acme/Legacy.java",
+    } <= changed
+
+
+def test_a_failed_gradle_root_gets_its_fixed_line(tmp_path: Path) -> None:
+    work, head = _tree(tmp_path, "gradle-fail", _gradle_files("g"))
+    toolchain = (
+        "Cannot find a Java installation on your machine (Linux 6.1.0 x86_64) matching: "
+        "{languageVersion=17}. Toolchain download repositories have not been configured."
+    )
+    _bins(tmp_path, scip_java=_failing_in(_GRADLE_SCIP_JAVA, "g", output=toolchain))
+    done = _offline_pass(tmp_path, work, "--full", head)
+    assert done.returncode == 1
+    assert done.stderr.splitlines()[-2:] == [
+        f">> jvm build failed: g (the build asks for a JDK the tier does not have): {toolchain}",
+        _CLOSING,
+    ]
+
+
+def test_gradle_properties_with_the_relay(tmp_path: Path) -> None:
+    """In the job, jvm_env.sh writes the entry's Gradle user home's gradle.properties:
+    no daemon, Kotlin in process, the tier's heap with user.home and the build's
+    temporary directory, and the relay."""
+    work, head = _tree(tmp_path, "gradle-relay", _gradle_files())
+    _bins(tmp_path, scip_java=_GRADLE_SCIP_JAVA)
+    gradle = tmp_path / "entry-gradle"
+    done = _job_pass(
+        tmp_path, work, head, JVM_GRADLE_HOME=str(gradle), HTTPS_PROXY="http://127.0.0.1:3128"
+    )
+    assert done.returncode == 0, done.stderr
+    props = _props(tmp_path)
+    tmp = _jtmp(props)
+    assert tmp.endswith("/jtmp")
+    home = tmp_path / "home"
+    assert props == [
+        "org.gradle.daemon=false",
+        "kotlin.compiler.execution.strategy=in-process",
+        f"org.gradle.jvmargs=-Xmx4096m -Duser.home={home} -Djava.io.tmpdir={tmp}",
+        "systemProp.http.proxyHost=127.0.0.1",
+        "systemProp.http.proxyPort=3128",
+        "systemProp.https.proxyHost=127.0.0.1",
+        "systemProp.https.proxyPort=3128",
+    ]
+    assert f"gradle home|{gradle}" in _calls(tmp_path)
+
+
+def test_gradle_properties_without_a_proxy(tmp_path: Path) -> None:
+    """No relay, no systemProp line: a file an earlier run wrote with the relay and
+    another heap is written again."""
+    work, head = _tree(tmp_path, "gradle-direct", _gradle_files())
+    _bins(tmp_path, scip_java=_GRADLE_SCIP_JAVA)
+    gradle = tmp_path / "entry-gradle"
+    gradle.mkdir()
+    (gradle / "gradle.properties").write_text(
+        "org.gradle.jvmargs=-Xmx64g\nsystemProp.https.proxyHost=127.0.0.1\n"
+    )
+    done = _job_pass(tmp_path, work, head, JVM_GRADLE_HOME=str(gradle), JVM_HEAP_MB="2048")
+    assert done.returncode == 0, done.stderr
+    props = _props(tmp_path)
+    assert props == [
+        "org.gradle.daemon=false",
+        "kotlin.compiler.execution.strategy=in-process",
+        f"org.gradle.jvmargs=-Xmx2048m -Duser.home={tmp_path / 'home'} "
+        f"-Djava.io.tmpdir={_jtmp(props)}",
+    ]
+    assert (gradle / "gradle.properties").read_text().splitlines() == props
+
+
+def test_gradle_jvmargs_keep_the_repositorys_heap(tmp_path: Path) -> None:
+    """The root's own org.gradle.jvmargs, continued over two lines, starts the user
+    home's: its heap holds, and the tier adds none."""
+    files = {
+        **_gradle_files(),
+        "gradle.properties": "org.gradle.caching=true\norg.gradle.jvmargs=-Xmx6g \\\n  -XX:+UseParallelGC\n",
+    }
+    work, head = _tree(tmp_path, "gradle-heap", files)
+    _bins(tmp_path, scip_java=_GRADLE_SCIP_JAVA)
+    done = _job_pass(tmp_path, work, head, JVM_GRADLE_HOME=str(tmp_path / "entry-gradle"))
+    assert done.returncode == 0, done.stderr
+    props = _props(tmp_path)
+    assert props[2] == (
+        f"org.gradle.jvmargs=-Xmx6g -XX:+UseParallelGC -Duser.home={tmp_path / 'home'} "
+        f"-Djava.io.tmpdir={_jtmp(props)}"
+    )
+
+
+@pytest.mark.parametrize("mode", ["upload", "job"])
+def test_gradle_user_home_is_never_inherited(tmp_path: Path, mode: str) -> None:
+    """An operator's GRADLE_USER_HOME in the harness's environment is neither used nor
+    written: the build sees the pass's own."""
+    work, head = _tree(tmp_path, "gradle-home", _gradle_files())
+    _bins(tmp_path, scip_java=_GRADLE_SCIP_JAVA)
+    operator = tmp_path / "operator"
+    if mode == "upload":
+        r = {"checkout": work, "bin": tmp_path / "bin", "calls": tmp_path / "calls"}
+        done = _script(r, FAKE_IDENT=_ident("", head, ""), GRADLE_USER_HOME=str(operator))
+    else:
+        done = _job_pass(tmp_path, work, head, GRADLE_USER_HOME=str(operator))
+    assert done.returncode == 0, done.stderr
+    [home] = [
+        c.removeprefix("gradle home|") for c in _calls(tmp_path) if c.startswith("gradle home|")
+    ]
+    assert Path(home).name == "gradle" and not Path(home).is_relative_to(operator)
+    assert not operator.exists()

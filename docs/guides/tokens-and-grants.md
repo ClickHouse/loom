@@ -645,7 +645,9 @@ classification cannot be read, access is denied.
   names a namespace with no members. Every call runs the listing again, a call repeated
   with one idempotency key included, so each call that names one the caller can read
   writes its audit row. When the restricted set cannot be read it lists no user, and
-  `degraded` names `identity: restricted_unread`.
+  `degraded` names `identity: restricted_unread`. `namespace.list` leaves out each
+  restricted namespace the caller cannot read; when the restricted set cannot be read it
+  lists no namespace, and `degraded` names `identity: restricted_unread`.
   `code.repos` returns readable metadata only when its authorization
   gate admits the repository. It can also return permitted join, access-request or adoption
   metadata with `readable: false`, and one for each repository with an active directory
@@ -676,6 +678,16 @@ classification cannot be read, access is denied.
 - `grants.pending_for_me` never lists a request on a restricted namespace with no admin to
   an org admin, and `namespace.join` refuses a request on a restricted namespace with no admin
   ([let people join](#let-people-join-a-namespace)).
+- A [bot](../operations/sso.md#bots-and-ci) can be registered with a role on a restricted
+  namespace. Its token then names the namespace, and reads or writes there only while the
+  token's own subject (`sa:<name>`, or `sa:<name>:<agent>` for an agent of a trust) holds a
+  live direct grant that reaches the op's role; on a restricted repository a member also
+  writes its own team rows with a viewer grant
+  ([restricted namespaces](../architecture/security.md#restricted-namespaces)). The bot
+  listing (`/v1/admin/bots.list`, `loom bot list`) shows a platform admin, and an operator
+  on the host, every registered role, this one included, and no grant: unlike the
+  memberships `admin.users` leaves out, a registration is the operator's configuration and
+  admits no bot there by itself.
 - `LOOM_RESTRICTED_SERVE=false` refuses every restricted read while ingest continues.
 
 > **Warning:** `loom mint-token` signs locally and is not checked against grants. Whoever
@@ -710,7 +722,11 @@ Enforcement is off unless `LOOM_POLICY_MODE` turns it on. `policy.set`, `policy.
 
 A policy rule restricts what a caller may do based on its own recent history in
 `loom.agent_events`, evaluated at call time after the role check. Rules are per
-`(org, namespace)` and can only take permission away.
+`(org, namespace)` and can only take permission away. They judge a call addressed by a
+row's id, a copy into the namespace, and `code.why`, `code.catch_up` and
+`code.draft_targets` of a repository whose trunk the namespace is, as they judge a call
+that names the namespace: once the handler has found the row and admitted the caller on
+its namespace ([history policies](../features/tasks-and-decisions.md#history-policies)).
 
 - `effect: "forbid"` denies when the condition holds (`count_within 1h memory.set gte 200`
   is a durable, cross-replica per-agent rate limit).

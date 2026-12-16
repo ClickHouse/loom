@@ -425,8 +425,10 @@ A call draws its buckets in two charges:
   server-side wait.
 - **Late, after authorization.** The namespace and actor buckets, drawn before the
   `namespace.restricted_access` audit row and the first-write registration, so a call the
-  namespace tier refuses leaves neither. An op that names no namespace draws nothing late,
-  except the org bucket of a wildcard-org token (below).
+  namespace tier refuses leaves neither. An op that names no namespace, or names one the
+  gate does not check, draws nothing late, except the org bucket where the early charge
+  could not draw it: for a wildcard-org token, and for a call with no token that names a
+  namespace (both below).
 
 A call refused before its handler starts gets its org token back; the subject token stays
 spent, paying for the gate work the call caused. A token that earns only refusals
@@ -438,7 +440,10 @@ issuer rotating user ids shares one bucket. A trusted caller (`LOOM_TRUSTED_CALL
 for its users draws no subject bucket, and its refused calls keep their org token, so its
 org bucket bounds every call it relays, admitted or not. A wildcard-org service account
 draws only its subject bucket early, and its org bucket in the late charge against the
-target org, whether or not the op names a namespace. With auth off there is no subject tier.
+target org, whether or not the op names a namespace. With auth off there is no subject tier,
+and a call with no token draws nothing early: one that names a namespace draws the target
+org's bucket in the late charge, beside the namespace's where the gate checks that
+namespace and alone where it does not, and one that names none draws no bucket.
 
 `knowledge.upload`, `knowledge.download` (as `knowledge.get`), `task.watch` (as
 `task.updates`, once per stream) and the assistant's chat route take the same two charges.
@@ -729,17 +734,17 @@ of its tenant slot, and `-` outside a request.
 
 ### Batch sizes and queues
 
-| Path                              | Bound                                                                                                                         |
-| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| Request body                      | `LOOM_MAX_REQUEST_BYTES` (32 MiB); 413 above it, or above the body pool once parsed ([process admission](#process-admission)) |
-| Validation of one op input        | At most 20,000 errors built, 20 listed ([the envelope](../reference/errors.md#the-error-envelope-over-http))                  |
-| `memory.bulk_set`                 | Up to 1000 entries in one `embed_many`; conflict checks up to `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES` (200)                    |
-| `memory.bulk_get`                 | Up to 1000 keys                                                                                                               |
-| `memory.set_from_messages`        | Up to 400 messages                                                                                                            |
-| Embedding requests                | OpenAI: up to 2,000 inputs and 300,000 tokens a request, counted as UTF-8 bytes without tiktoken; Gemini: up to 100 inputs    |
-| `agent_events` emitter            | Queue of 10,000 rows, flushed every 0.1 s or 500 rows                                                                         |
-| Events stream (budget violations) | Queue of 20,000, flushed every `LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` or `_FLUSH_BATCH` rows                                   |
-| Worker status rows                | Flushed every 15 s or 200 rows                                                                                                |
+| Path                                     | Bound                                                                                                                         |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Request body                             | `LOOM_MAX_REQUEST_BYTES` (32 MiB); 413 above it, or above the body pool once parsed ([process admission](#process-admission)) |
+| Validation of one op input or route body | At most 20,000 errors built, 20 listed ([op inputs and route bodies](../reference/errors.md#the-error-envelope-over-http))    |
+| `memory.bulk_set`                        | Up to 1000 entries in one `embed_many`; conflict checks up to `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES` (200)                    |
+| `memory.bulk_get`                        | Up to 1000 keys                                                                                                               |
+| `memory.set_from_messages`               | Up to 400 messages                                                                                                            |
+| Embedding requests                       | OpenAI: up to 2,000 inputs and 300,000 tokens a request, counted as UTF-8 bytes without tiktoken; Gemini: up to 100 inputs    |
+| `agent_events` emitter                   | Queue of 10,000 rows, flushed every 0.1 s or 500 rows                                                                         |
+| Events stream (budget violations)        | Queue of 20,000, flushed every `LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` or `_FLUSH_BATCH` rows                                   |
+| Worker status rows                       | Flushed every 15 s or 200 rows                                                                                                |
 
 ### Vector cost
 

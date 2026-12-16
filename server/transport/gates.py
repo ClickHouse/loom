@@ -44,7 +44,9 @@ detail, an `isError` tool result); the decisions in between are made here, once:
 - `admitted`: after the namespace rate tier, the restricted-access audit row and the
   first-write registration, so a call the limiter refuses leaves neither.
 - `policy`: the history policy gate on the authorized identity (raises
-  PolicyForbiddenError).
+  PolicyForbiddenError). It keeps the call for the handler that finds the namespace
+  of the row it acts on, which asks the gate for that namespace
+  (`policy_gate.gate_row`).
 - `read_scope`: the read scope (token ceiling and pin, narrowed by the
   request), resolved once and bound for the handler's store reads.
 - `traffic_class` and `rate_limit`: availability controls. Both FAIL OPEN on
@@ -129,12 +131,14 @@ class Target:
     """Where one call is authorized and what it names.
 
     `org` / `namespace`: the authorization target (`namespace` is None for
-    an op that skips the namespace check or names none). `named_namespace`:
-    the namespace the request itself names — the rate limiter's namespace
-    tier keys on it, so a call that names none never draws a plane's shared
-    bucket. `register_namespace`: the namespace the call acts in, named or the
-    plane's default, authorized or not (the reserved-name refusal, the policy
-    gate and the ledger read it; a first write registers `namespace`)."""
+    an op that skips the namespace check or names none), which is the scope the
+    call is admitted under and its ledger row is filed in until a handler's check
+    names another. `named_namespace`: the namespace the request itself names — the
+    rate limiter's namespace tier keys on it where the gate authorized it, so a
+    call that names none never draws a plane's shared bucket. `register_namespace`:
+    the namespace the call acts in, named or the plane's default, authorized or not
+    (the reserved-name refusal and the policy gate read it; a first write registers
+    `namespace`)."""
 
     org: str | None
     namespace: str | None
@@ -521,11 +525,15 @@ async def handler_refusal[E: BaseException](
 
 
 def _note_admitted(target: Target) -> None:
+    """Keep the scope the gate authorized the call in: a namespace only where the gate
+    checked the caller's role on it. For an op that skips that check, a reader of the
+    admitted scope (the ledger row, the mentor) names a namespace only once a handler's
+    check has noted one (`request_work.note_row_namespace`)."""
     from server.core import request_work
 
     bag = request_work.current()
     if bag is not None:
-        bag.admitted = (target.org or "-", target.register_namespace or "-")
+        bag.admitted = (target.org or "-", target.namespace or "-")
 
 
 async def admitted(op: Operation, auth: AuthInfo | None, target: Target, *, transport: str) -> None:
@@ -554,16 +562,32 @@ async def policy(
     the handler reads: the authorized org, the namespace the request names, and the
     validated input's agent / user / session. Raises PolicyForbiddenError when an enforcing
     rule denies; a no-op with `LOOM_POLICY_MODE=off` or no rule. Its reads are a wait the
-    op's budget does not price (`request_work.gate_wait`)."""
-    from server.identity.app.policy_gate import gate
+    op's budget does not price (`request_work.gate_wait`).
+
+    Unless the mode is `off`, the call is kept with the pair asked here and the agent,
+    user and session its ledger row is filed under (`ledger_identity`): a handler that
+    finds the namespace of the row the call acts on asks the gate for that namespace
+    (`policy_gate.gate_row`)."""
+    from server.identity.app import policy_gate
 
     identity = {
         "org": target.org or "-",
         "namespace": target.register_namespace or "-",
         **{k: str(getattr(input_obj, k, None) or "-") for k in ("agent", "user_id", "session_id")},
     }
+    if policy_gate.keeps_calls():
+        from server.transport._common import ledger_identity
+
+        filed = ledger_identity(op.name, raw_args)
+        policy_gate.keep_call(
+            op,
+            {k: filed[k] for k in ("agent", "user_id", "session_id")},
+            raw_args,
+            request_id=request_id,
+            asked=(identity["org"], identity["namespace"]),
+        )
     with request_work.gate_wait():
-        await gate(op, identity, raw_args, request_id=request_id)
+        await policy_gate.gate(op, identity, raw_args, request_id=request_id)
 
 
 def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
@@ -710,17 +734,21 @@ def rate_limit(
 ) -> CheckResult | None:
     """The namespace tier's answer for this call (and the org tier's with the calling
     agent's trust-domain share, when the early charge did not draw them), or None when
-    it does not apply or the limiter itself failed (FAILS OPEN). A call that names no
-    namespace draws only the org tier here, and only for a wildcard-org token, whose
-    early charge cannot draw it."""
+    it does not apply or the limiter itself failed (FAILS OPEN). The namespace and actor
+    buckets are drawn only for a namespace the gate authorized: a call that names no
+    namespace, or names one the gate does not check, draws only the org tier here, and
+    only where the early charge could not draw it: for a wildcard-org token, and for a
+    call with no token that names a namespace."""
     from server.core.ratelimit import caller_org, get_limiter, org_charged
 
     org = _rate_limit_org(auth, target)
     try:
-        if target.named_namespace is None:
+        if target.named_namespace is None or target.namespace is None:
             # `charge_call` drew a named org's bucket; a `*` token's (its org
-            # host's, else the target's) is drawn here.
-            if auth is None or not org or caller_org(auth):
+            # host's, else the target's) is drawn here, and the target's for a call
+            # with no token that names a namespace, which no other bucket bounds.
+            unnamed = auth is None and target.named_namespace is None
+            if not org or caller_org(auth) or unnamed:
                 return None
             return get_limiter().check_caller(org, None, op.name, traffic_class=traffic)
         return get_limiter().check(
@@ -857,7 +885,8 @@ def retry_after_s(rl: CheckResult) -> int:
 
 
 def rate_limited_message(op: Operation, target: Target) -> str:
-    """What a refusal by `rate_limit` says: the namespace it names, else the org."""
-    if target.named_namespace is None:
+    """What a refusal by `rate_limit` says: the namespace whose bucket the call drew,
+    else the org."""
+    if target.named_namespace is None or target.namespace is None:
         return f"org {target.org!r} exceeded {op.name} rate limit"
     return f"namespace {target.named_namespace!r} exceeded {op.name} rate limit"

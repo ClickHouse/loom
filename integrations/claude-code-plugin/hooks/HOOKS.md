@@ -244,10 +244,10 @@ be written ([Cline hooks](../../cline/README.md#off-the-record)).
 - **Saving a sentence.** `loom: save "<sentence>"` posts one memory.set from
   the prompt hook within the action's 12 seconds (`saveVerbatim` in
   `lib/switch-actions.mjs`): the quoted text, up to 2,000 characters, under
-  the key `said_<slug>_<8 hex>`, which the namespace and the text decide, so a
-  resend restates the same row. It is tagged as a capture of the session is
-  (`captureTags`), with `work:<name>` when bound, `source_role:user` and
-  `save:<id>`, and carries the session's id and run id. A text `redactSecrets`
+  the key `said_<slug>_<8 hex>`, which the text determines. A resend under the
+  same identity restates the same row. The request carries the session's id,
+  run id and capture tags (`captureTags`), plus `work:<name>` when bound,
+  `source_role:user` and `save:<id>`. A text `redactSecrets`
   would change is not sent. The answer names the key and the first 60
   characters with how to delete it, says it waits for review when the server
   stored it as a proposal, names the key that already holds a merged text with

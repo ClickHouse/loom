@@ -270,6 +270,14 @@ MCP `tools/call` runs the same sequence, but for the single-user fill, which is 
   included.
 - An idempotent replay is looked up only after authorization and policy admit
   the call, so a stored answer never reaches another principal.
+- The history policy of a call addressed by a row's id, and of a copy into a
+  namespace, runs in its handler for the namespace that holds the row (the one the
+  copy writes to), after the handler's own check of the caller on it. So does that
+  of `code.why`, `code.catch_up` and `code.draft_targets`, for the code namespace
+  the handler reads: the trunk of the repository the call names, or for `code.why`
+  and `code.catch_up` the branch namespace of that repository the call names.
+  `audit.list` of a namespace is judged once, for the namespace it names. The
+  refusal is the same `403 POLICY_FORBIDDEN`.
 - A rate limiter or traffic classifier that fails lets the request through and
   logs the failure: an outage of that machinery degrades fairness, not
   availability.
@@ -544,6 +552,9 @@ Ops the registry marks idempotent (`GET /v1/operations` says which) accept an
 - "The same body" is the op's validated input, so a key sent over HTTP replays
   over MCP (as the `_idempotency_key` argument) and back.
 - The header is ignored on ops that are not idempotent.
+- An op that keeps no replay stores no answer, such as one whose answer depends on what
+  the calling token may read: a call repeated with one key runs again, and a reused key
+  is never a conflict.
 - The cache is best-effort: two identical requests racing on different
   replicas can both execute. That is why only ops that are already safe to
   repeat take a key; the key removes duplicate work, it is not a lock.
@@ -567,8 +578,10 @@ Cursors are opaque; pass them back unchanged. The TypeScript SDK's
 
 ## Rate limits
 
-Every call that names a namespace draws from token buckets keyed by namespace
-and **op class**: `memory`, `memory.read` (exact-key reads such as
+Every call that names a namespace the gate checks draws from token buckets keyed by
+namespace and **op class** (a call to an op whose namespace only its handler checks draws
+its org's bucket: [rate limits](../architecture/failure-and-recovery.md#rate-limits)):
+`memory`, `memory.read` (exact-key reads such as
 `memory.get`), `memory.import`, `knowledge.search`, `knowledge.query`,
 `knowledge.read` (the other `read_only` knowledge ops, `knowledge.inspect`,
 `knowledge.schema_checks.list`, `knowledge.grep` and `knowledge.citations.check` aside,

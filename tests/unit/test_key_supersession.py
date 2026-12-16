@@ -1317,6 +1317,44 @@ async def test_under_postgres_a_same_key_read_sees_another_sessions_unpublished_
     assert live[0]["value"] == "vim"
 
 
+async def test_under_postgres_the_supersede_read_takes_rows_behind_the_new_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """decision.record `supersedes` sent again reads the heads its first call retired
+    behind its decision's row from the authority, and no other superseded head."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.app import key_supersession
+    from server.memory.store import pg_memory
+    from server.settings import settings
+
+    heads = [
+        _head("s1"),
+        _head("s2", status="superseded", superseded_by="new-row"),
+        _head("s3", status="superseded", superseded_by="another-row"),
+        _head("s4", status="superseded", superseded_by=""),
+    ]
+
+    async def _live(org: str, namespace: str, keys: list[str], *, scope: object) -> list:
+        return heads
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(pg_memory, "live_key_heads", _live)
+
+    async def read(superseded_by: str = "") -> list[tuple[str, str]]:
+        rows = await key_supersession.live_rows(
+            "o",
+            "n",
+            ["user/pref/editor"],
+            ch=None,
+            scope=WHOLE_NAMESPACE,
+            superseded_by=superseded_by,
+        )
+        return [(r["session_id"], r["status"]) for r in rows]
+
+    assert await read() == [("s1", "active")]
+    assert await read("new-row") == [("s1", "active"), ("s2", "superseded")]
+
+
 _EDITOR_WRITER = {
     "agent": "a",
     "user_id": "u",

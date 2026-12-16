@@ -1802,11 +1802,23 @@
           "type": "number",
           "description": "Score at or above which a candidate is `related`."
         },
+        "code_pr_decisions_interval_seconds": {
+          "default": 300,
+          "minimum": 30,
+          "type": "integer",
+          "description": "Seconds between passes of the code_pr_decisions worker, which reads the merged PR descriptions the PR history pass queued; it runs while PR history is on."
+        },
+        "code_pr_decisions_max_per_day": {
+          "default": 200,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Merged PRs whose descriptions read-back reads per repository per UTC day; the rest wait for a later day, for at most 7 days after they were queued."
+        },
         "code_pr_decisions_min_chars": {
           "default": 280,
           "minimum": 0,
           "type": "integer",
-          "description": "Characters of a merged PR's title and description, stripped of the Loom block, HTML comments, checkbox lines and CI blocks, below which read-back calls no model."
+          "description": "Characters of a merged PR's title and description, stripped of the Loom block, HTML comments, checkbox lines and CI blocks, below which read-back calls no model, unless it read an earlier text of the PR."
         },
         "code_pr_history_enabled": {
           "default": false,
@@ -2109,7 +2121,7 @@
         "code_scip_go_modcache": {
           "default": "var/gocache",
           "type": "string",
-          "description": "Root of the Go module caches kept across passes: one per entry beneath it (<root>/<org>/<namespace>), never shared between repositories."
+          "description": "Root of the Go module caches kept across passes: one per entry beneath it (<root>/<org>/<namespace>), never shared between repositories, removed with the entry. Give it its own directory, not one that holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in code_scip_jvm_cache."
         },
         "code_scip_go_path": {
           "default": "scip-go",
@@ -2134,12 +2146,12 @@
         "code_scip_jvm_cache": {
           "default": "var/jvmcache",
           "type": "string",
-          "description": "Root of the JVM tier's directories: one per entry beneath it (<root>/<org>/<namespace>), marked as the tier's and never shared between repositories. What a pass downloads and writes there is removed after the pass. Give it its own directory, not one that holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in code_scip_go_modcache."
+          "description": "Root of the JVM build caches kept across passes: one directory per entry beneath it (<root>/<org>/<namespace>), never shared between repositories, removed with the entry. Typically 0.5 to 5 GB per JVM entry; give it its own directory, not one that holds HOME, the Loom install or Loom's data, nor one that is, holds or sits in code_scip_go_modcache."
         },
         "code_scip_jvm_delta_enabled": {
-          "default": false,
+          "default": true,
           "type": "boolean",
-          "description": "JVM compiler-tier deltas: the repository's Maven build as one repository job (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for Scala), for an entry whose scip_producer is \"jvm\" (explicit, or inferred from a root pom.xml). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and scip-java (scripts/install-jvm-toolchain.sh; in the image)."
+          "description": "JVM compiler-tier deltas: the repository's Maven or Gradle build as one repository job (sandboxed for a self-registered entry), indexed by scip-java (and SemanticDB for Scala), for an entry whose scip_producer is \"jvm\" (explicit, or inferred from a root pom.xml, settings.gradle(.kts) or build.gradle(.kts)). Linux only. Needs a JDK 17 or newer (JDK 21 in the image), Maven and scip-java (scripts/install-jvm-toolchain.sh; in the image)."
         },
         "code_scip_jvm_delta_interval_seconds": {
           "default": 900,
@@ -2155,7 +2167,7 @@
           "default": 4096,
           "minimum": 512,
           "type": "integer",
-          "description": "Heap (MiB) of each JVM the build starts: Maven's, the javac it forks and scip-java's. Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets."
+          "description": "Heap (MiB) of each JVM the build starts: Maven's, the javac it forks, scip-java's, and Gradle's build JVM when the repository's org.gradle.jvmargs sets no -Xmx. Capped at three quarters of code_sandbox_memory_mb, which bounds each process's data memory. Maven keeps a -Xmx that the repository's .mvn/jvm.config sets."
         },
         "code_scip_lock_dir": {
           "default": "var/cron/locks",
@@ -7102,7 +7114,7 @@
           "default": 30,
           "minimum": 5,
           "type": "integer",
-          "description": "Seconds the knowledge delivery worker holds a knowledge document's delivery before another may take it; also the lease of each publish job the delivery worker's publish loop claims, and half of it bounds that loop's pass; also how long the conflict resolver sets aside a row whose flagged peer is not yet in ClickHouse."
+          "description": "Seconds the knowledge delivery worker holds a knowledge document's delivery before another may take it; also the lease of each publish job the delivery worker's publish loop claims, and half of it bounds that loop's pass; also the lease of a content send's delivery row (evidence, chunks, user corrections), which an erasure waits out when its sender stopped; also how long the conflict resolver sets aside a row whose flagged peer is not yet in ClickHouse."
         },
         "pg_delivery_max_attempts": {
           "default": 10,
@@ -7141,7 +7153,7 @@
           "default": 1.0,
           "minimum": 0,
           "type": "number",
-          "description": "Seconds before its lease ends that a publisher stops sending, for clock drift and the time a send takes to leave the process; under Postgres, shorter than both leases (`LOOM_PG_REQUEST_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS`)."
+          "description": "Seconds before its lease ends that a publisher stops sending, for clock drift and the time a send takes to leave the process; under Postgres, shorter than both leases (`LOOM_PG_PUBLISH_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS`)."
         },
         "pg_payload_clear_enabled": {
           "default": false,
@@ -7207,19 +7219,13 @@
           "default": 5,
           "minimum": 5,
           "type": "integer",
-          "description": "Seconds a publication lane holds the memory revisions' deliveries it claimed, for each send, before another may take them."
-        },
-        "pg_request_lease_seconds": {
-          "default": 5,
-          "minimum": 1,
-          "type": "integer",
-          "description": "Seconds a request that sends rows to ClickHouse itself holds their delivery, past which it sends nothing more; a memory write also waits this long for the publication lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it answers PUBLICATION_PENDING."
+          "description": "Seconds a publication lane holds the memory revisions' deliveries it claimed, for each send, before another may take them; also how long a memory write waits for the lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it answers PUBLICATION_PENDING, holds the deliveries of a commit it writes ClickHouse rows of its own for, and how long a knowledge write holds its document's delivery and a session digest its delivery rows. At least 5, so a memory write waits at least 5 seconds before it answers PUBLICATION_PENDING."
         },
         "pg_restore_batch_rows": {
           "default": 500,
           "minimum": 1,
           "type": "integer",
-          "description": "Memories one Postgres commit of a `namespace.restore` writes; each batch commits within a request's lease (`pg_request_lease_seconds`)."
+          "description": "Memories one Postgres commit of a `namespace.restore` writes; each batch commits within a writer's lease (`pg_publish_lease_seconds`)."
         },
         "pg_statement_timeout_ms": {
           "default": 5000,

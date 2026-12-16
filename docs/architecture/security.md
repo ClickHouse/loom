@@ -820,6 +820,10 @@ exist:
   also lists it to a caller who holds a grant or a request there, when its directory row
   is active, and `namespace.join` answers such a caller too; to anyone else the join
   answers it as a missing name.
+- `namespace.list` leaves it out for each caller the gate refuses at viewer, a repository
+  whose rule resolves to approval included: no page lists it and no filter matches it.
+  When the restricted set cannot be read it lists no namespace, and `degraded` names
+  `identity: restricted_unread`.
 - `admin.users` leaves the namespace's memberships out of its listing and its counts
   (its grants, its requests and its owner row), and answers a call that names it as a
   call that names a namespace with no members.
@@ -844,6 +848,20 @@ exist:
 A token whose claim covers every name (`*`), or names the namespace, is admitted to a name
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and
 so can the note above.
+
+The bot registry is not a listing of what a namespace holds. `/v1/admin/bots.list`, for a
+token that wields `platform_admin`, and `loom bot list`, for an operator on the host, show
+every bot with each namespace and role it is registered with, in every org the deployment
+holds, a restricted namespace's included. Where `admin.users` leaves a restricted
+namespace's memberships out, the registry is listed whole, because a registration is the
+operator's configuration and not membership: only those two callers register one, and they
+replace or disable a bot from what the listing shows. A registration on a restricted
+namespace admits no bot. A bot's token names the namespace with the registered role; an
+agent's token names it with the higher of that role and the agent's own grant, which
+counts as writer at most. The gate still asks for a live direct grant on the token's own
+subject, which an admin of the namespace gives: `sa:<name>` for a bot, and
+`sa:<name>:<agent>` for an agent of a trust, which a grant on the trust's `sa:<name>` does
+not reach. The listing shows no grant and nothing the namespace holds.
 
 A person's sign-in names, besides their own namespaces, each restricted namespace they hold
 a live direct grant on (`login.widen_with_restricted_grants`), so its maintainers and
@@ -1057,7 +1075,17 @@ tokens.
 `LOOM_POLICY_MODE` (`off` by default, `shadow`, `enforce`) turns on rules written with
 `policy.set` over the event ledger (`server/identity/app/history_policy.py`, `policy_gate.py`). A
 rule can `forbid` or `require` an op given what the same agent, session or user did
-before. The gate runs after authorization and before the handler. In `enforce`:
+before. The gate runs after authorization and before the handler. For a call addressed
+by a row's id, and for a copy into another namespace, the handler admits the caller on
+the namespace that holds the row, or on the one the copy writes to, and then asks the
+gate for that namespace (`policy_gate.gate_row`), before it writes or serves. The handler
+asks for no namespace it does not admit the caller on: a call by id is then answered as
+for a missing row, and a copy is refused 403 `AUTH_INSUFFICIENT`. The handlers of
+`code.why`, `code.catch_up` and `code.draft_targets` ask the same way for the code
+namespace they read, which for a call that names a repository and no branch namespace of
+it is its trunk, and an unreadable repository is answered as an unknown one. The handler
+of `audit.list` asks for the namespace the call names, which the gate asked before it, so
+that call is judged once. In `enforce`:
 
 - a denial is 403 `POLICY_FORBIDDEN`;
 - an evaluation error denies a write-shaped op (`writer` or above) and allows a read.
@@ -2692,7 +2720,9 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   (`sdk/typescript/src/logging.ts`) prepares every logged header value. `toJSON` shows the
   credential only as `apiKeyHint`, and the key lives in a private field that `inspect` does
   not show. These hold for `post` in the
-  [transport property tests](../development/testing.md#sdk-transport-properties).
+  [transport property tests](../development/testing.md#sdk-transport-properties). The headers
+  of `TransportOptions.headers` live in a private field beside the key, and `redactHeaders`
+  is called only for a line that is written.
 
 ## Invariants
 
