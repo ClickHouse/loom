@@ -6513,7 +6513,7 @@ full stop covers it.
      (rule 356), `learnings_copied`, which copies the learnings queue (rule 370),
      `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380), and
      `state_copied:chunk_vector_state`, which copies the document vector index state (rule
-     381). A step may be added only by a release whose upgrade is a full stop: a process of
+     383). A step may be added only by a release whose upgrade is a full stop: a process of
      the build before it would run sagas while the step copies. N is the first release after
      1.4, whose upgrade is a full stop, so no N-1 process runs beside N's first boot.
      Under the ClickHouse authority N runs no step and reads no record. A rollback is the
