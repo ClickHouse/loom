@@ -2629,6 +2629,8 @@ async def _put_back(report: ExtractReport, row: MemoryRow, edge: LineageEdge) ->
             or not deleted_by_principal(edge, lv.memory_id, lv.tombstoned, lv.trace)
         ):
             return
+        # The drop's delete may still be running, but it changes only the parts that
+        # existed when it was submitted: this insert at the same version stays.
         await decision_sources.write_edges([edge], version=edge.version)
     except Exception as e:  # noqa: BLE001 — the race is reported; the run goes on
         log.warning("decisions extract: edge of %s not put back: %s", row.memory_key, e)
