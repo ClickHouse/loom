@@ -571,13 +571,13 @@ def _drop_widths(edge: LineageEdge) -> tuple[int, int]:
 
 async def drop_edges(
     org: str, edges: Sequence[LineageEdge], *, ch: _CHClient | None = None
-) -> None:
+) -> list[LineageEdge]:
     """Delete the given `live` edges (others are left), each at the version read and every
     older one, by its full sort key and no state: an older `kept` version cannot surface
     under FINAL, and a version written since the read (an erasure stamp) stays. A live
     edge read with its erasure stamp is left too: the stamp is the mark the cascade
     purges the key's versions by. Callers pass own edges: an earlier edge is the record
-    of its incarnation."""
+    of its incarnation. Answers the edges deleted."""
     _read_copies(edges)
     live = [e for e in edges if e.state == "live" and e.cause != ERASURE_CAUSE]
     for part in ch_params.chunks_multi(live, widths=_drop_widths):
@@ -585,6 +585,7 @@ async def drop_edges(
             f"{_DELETE_READ} SETTINGS lightweight_deletes_sync = 0",
             {"org": org, "keys": [edge_key(e) for e in part], "vers": [e.version for e in part]},
         )
+    return live
 
 
 def _is_uuid(text: str) -> bool:

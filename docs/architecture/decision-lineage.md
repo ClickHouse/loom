@@ -85,8 +85,11 @@ hundred long addresses never exceed a field.
   it deletes its own row it drops the row's `live` edge, unless an erasure stamped it
   (`drop_edges` keeps the stamp): a tombstone under a `live` edge naming the row reads as
   a person's delete ([pull request descriptions](#pull-request-descriptions)). A drop that
-  fails leaves the row, reported as refused, and one whose tombstone then fails stands
-  without an edge until the next run's backfill gives it one. A failed edge step lists its
+  fails leaves the row, reported as refused. A tombstone that does not land, because the
+  row was deleted or rewritten since the read, puts the dropped edge back at the version
+  read, so a person's delete of the row still reads as one and an edge written since
+  outranks it. A row whose tombstone write fails stands without an edge until the next
+  run's backfill gives it one. A failed edge step lists its
   keys in the run's `edges_unwritten`, as edges that may not be written: the row stays
   written, and the next run (or, for a document, the lineage worker) writes a missing
   edge. A rewrite that found the stored edge
@@ -195,7 +198,9 @@ knowledge document, so `extract_document` loads a document into an `ExtractSourc
   decisions), and the decisions a person deleted (`deleted:<i>`). A candidate it names as
   the same as one of them writes nothing and reports `already_in_block`,
   `already_recorded` or `deleted_by_person`. Those ids never enter the verdicts on stored
-  rows, so the retire step never judges them.
+  rows, so the retire step never judges them. A held candidate does not keep the retire
+  step off the extractor's own row under its key: a row the description no longer states
+  is deleted, or tagged `source-changed`, as any other.
 - **Deleted by a person.** A tombstone carries the deleted row's own actor, so the
   edge and the trace tell who deleted the row: the extractor's own retire drops the
   row's edge before its tombstone, the cascade turns it `retired` or stamps its tombstone

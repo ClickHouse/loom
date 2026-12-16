@@ -484,6 +484,7 @@ class _World:
 
         async def drop_edges(org, edges, *, ch=None):
             world.edge_drops.extend(edges)
+            return [e for e in edges if e.state == "live"]
 
         async def head_facts(org, ns, keys):
             return {
@@ -2696,6 +2697,42 @@ async def test_a_row_deleted_before_its_delete_is_a_race(monkeypatch) -> None:
     report = await _run()
     assert report.races == ["decision:gone: deleted since the run read it"]
     assert report.refused == [] and cli.exit_code(report) == 0
+
+
+@pytest.mark.parametrize("since", ["deleted_before", "moved_on"])
+@pytest.mark.asyncio
+async def test_a_delete_that_lost_a_race_puts_the_edge_back(monkeypatch, since: str) -> None:
+    """Fails when the edge dropped before a tombstone that did not land stays dropped: a
+    person's delete would no longer read as one, so the decision would be written again
+    while the source states it, and a row rewritten since would lose its edge."""
+    world = _World(monkeypatch, [])
+    world.record("decision:gone", {"reasoning": "gone"})
+    getattr(world, since).add("decision:gone")
+    put_back: list[tuple[lineage.LineageEdge, int | None]] = []
+
+    async def write_edges(edges, *, version=None, ch=None):
+        put_back.extend((e, version) for e in edges)
+
+    monkeypatch.setattr(decision_sources, "write_edges", write_edges)
+    report = await _run()
+    (dropped,) = world.edge_drops
+    assert put_back == [(dropped, dropped.version)]
+    assert report.retired == [] and report.refused == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_put_back_is_refused(monkeypatch) -> None:
+    world = _World(monkeypatch, [])
+    world.record("decision:gone", {"reasoning": "gone"})
+    world.deleted_before.add("decision:gone")
+
+    async def write_edges(edges, *, version=None, ch=None):
+        raise TimeoutError("edge write timed out")
+
+    monkeypatch.setattr(decision_sources, "write_edges", write_edges)
+    report = await _run()
+    assert report.races == ["decision:gone: deleted since the run read it"]
+    assert report.refused == ["decision:gone: failed: TimeoutError"]
 
 
 @pytest.mark.asyncio
@@ -6223,6 +6260,24 @@ async def test_block_ids_never_enter_the_retire_verdicts(monkeypatch) -> None:
     assert _key(own) in state.still
     assert not any(k.startswith(dx.BLOCK_ID_PREFIX) for k in _held_ids(state))
     assert '{"id": "block:0", "statement": ' in world.support_prompts[0]
+
+
+@pytest.mark.asyncio
+async def test_a_held_candidate_leaves_its_keys_stale_row_to_the_retire_step(monkeypatch) -> None:
+    """Fails when a held candidate keeps the retire step off its key: the PR's own row
+    under it, which the description no longer states, would stay served."""
+    cand = _pr_candidate()
+    world = _pr_world(monkeypatch, [cand])
+    old = _same_fields(cand) | {"outcome": "retry after a fixed delay", "reasoning": "simple"}
+    world.record(_key(cand), old, source_resource_id=PR_URI)
+    (row,) = world.rows
+    world.edges = [_pr_edge(_key(cand), row.memory_id)]
+    world.gone_keys = {_key(cand)}
+    world.same_as["block:0"] = 0
+    report = await _pr_run(block_claims=("Retry with backoff because a fixed delay.",))
+    assert [(r.memory_key, r.action) for r in report.records] == [(_key(cand), "already_in_block")]
+    assert world.recorded == [] and report.retired == [_key(cand)]
+    assert [d.memory_key for d in world.deletes] == [_key(cand)]
 
 
 def _retries(n: int) -> list[dict[str, Any]]:

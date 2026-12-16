@@ -247,12 +247,12 @@ async def test_drop_edges_deletes_only_live_edges_by_key_and_version() -> None:
         _edge(uri=f"{state}.md", state=state, version=v)
         for v, state in enumerate(("live", "refused", "kept", "retired"), start=5)
     ]
-    await store.drop_edges("o", edges, ch=ch)
+    assert await store.drop_edges("o", edges, ch=ch) == edges[:1]
     (delete,) = ch.statements()
     assert delete.params["keys"] == [store.edge_key(edges[0])] and delete.params["vers"] == [5]
     assert "state" not in delete.sql.split("WHERE", 1)[1]
     ch = RecordingCH()
-    await store.drop_edges("o", edges[1:], ch=ch)
+    assert await store.drop_edges("o", edges[1:], ch=ch) == []
     assert ch.calls == []
 
 
@@ -260,7 +260,7 @@ async def test_a_live_edge_read_with_its_erasure_stamp_is_not_dropped() -> None:
     """Fails when a row's delete drops a live edge an erasure stamped: the stamp is the
     mark the cascade purges the key's versions by."""
     ch = RecordingCH()
-    await store.drop_edges("o", [_edge(cause="erasure", quotes=())], ch=ch)
+    assert await store.drop_edges("o", [_edge(cause="erasure", quotes=())], ch=ch) == []
     assert ch.calls == []
 
 

@@ -841,8 +841,8 @@ async def _write_kept(
             )
             continue
         if held := _held(org, t, source, cand, section, key, state):
+            # It writes nothing: the retire step still judges an own row under its key.
             report.records.append(held)
-            written.add(key)
             continue
         if dropped := _refused_by_review(cand, section, state.reviews):
             # Handled this run: the retire step must not judge the key either.
@@ -2552,17 +2552,20 @@ async def _delete_row(report: ExtractReport, row: MemoryRow, edge: LineageEdge |
     person's delete (`lineage.deleted_by_principal`), which would hold the decision back
     once the source states it again. The store drops only a live edge, and keeps an
     erasure-stamped one, the mark that purges the key's versions. A drop that fails
-    leaves the row, reported as refused; a tombstone that fails after it leaves the row
+    leaves the row, reported as refused. A tombstone that does not land (the row deleted
+    or rewritten since the read, reported as a race) puts the dropped edge back, so a
+    person's delete still reads as one; a tombstone write that fails leaves the row
     without an edge, which the next run's backfill gives back. False when the row was not
-    deleted, a row deleted or rewritten since the read reported as a race."""
+    deleted."""
     from server.memory.api.models_crud import MemoryDeleteVersionInput
     from server.memory.app.handlers import handle_memory_delete_version
 
     if report.dry_run:
         return True
+    dropped: list[LineageEdge] = []
     if edge is not None:
         try:
-            await decision_sources.drop_edges(row.org, [edge])
+            dropped = await decision_sources.drop_edges(row.org, [edge])
         except Exception as e:  # noqa: BLE001 — the row stays, with its edge, for the next run
             log.warning("decisions extract: edge of %s not dropped: %s", row.memory_key, e)
             report.refused.append(f"{row.memory_key}: {_refusal(e)}")
@@ -2577,8 +2580,15 @@ async def _delete_row(report: ExtractReport, row: MemoryRow, edge: LineageEdge |
     out = await handle_memory_delete_version(inp)
     if out.tombstoned:
         await _audit("memory.delete_version", inp)
-    else:
-        # Gone, or rewritten since it was read: the next run judges what is there.
-        moved = "deleted" if not out.found else "rewritten"
-        report.races.append(f"{row.memory_key}: {moved} since the run read it")
-    return bool(out.tombstoned)
+        return True
+    # Gone, or rewritten since it was read: the next run judges what is there.
+    moved = "deleted" if not out.found else "rewritten"
+    report.races.append(f"{row.memory_key}: {moved} since the run read it")
+    if dropped:
+        try:
+            # At the version read: an edge written since (an erasure stamp) outranks it.
+            await decision_sources.write_edges(dropped, version=dropped[0].version)
+        except Exception as e:  # noqa: BLE001 — the race is reported; the run goes on
+            log.warning("decisions extract: edge of %s not put back: %s", row.memory_key, e)
+            report.refused.append(f"{row.memory_key}: {_refusal(e)}")
+    return False
