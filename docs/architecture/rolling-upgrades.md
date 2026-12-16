@@ -6506,15 +6506,16 @@ full stop covers it.
      Postgres migration `055_mode_step_passes.sql`): under the Postgres authority, before
      a process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
-     ([how a table moves](storage-layout.md#how-a-table-moves)). N names five steps:
+     ([how a table moves](storage-layout.md#how-a-table-moves)). N names six steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `queue_carried:knowledge_uploads`, which copies the knowledge uploads
-     (rule 356), `learnings_copied`, which copies the learnings queue (rule 370), and
-     `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380). A step
-     may be added only by a release whose upgrade is a full stop: a process of the build
-     before it would run sagas while the step copies. N is the first release after 1.4,
-     whose upgrade is a full stop, so no N-1 process runs beside N's first boot.
+     (rule 356), `learnings_copied`, which copies the learnings queue (rule 370),
+     `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380), and
+     `state_copied:chunk_vector_state`, which copies the document vector index state (rule
+     383). A step may be added only by a release whose upgrade is a full stop: a process of
+     the build before it would run sagas while the step copies. N is the first release after
+     1.4, whose upgrade is a full stop, so no N-1 process runs beside N's first boot.
      Under the ClickHouse authority N runs no step and reads no record. A rollback is the
      full stop's restore; N-1 ignores the table. `tests/unit/test_mode_steps.py` and
      `tests/integration/test_mode_steps_pg.py` check the steps and the gate; the
@@ -7374,7 +7375,27 @@ full stop covers it.
      its `code.repos` and `code.index_status` serve it. A rollback keeps the value, which
      N-1 reads as above. The mixed-version gate does not check this rule.
 
-383. **The platform-admin listings and diagnostics keep to what the caller may read** (no
+383. **The document vector index state in Postgres** (`loom.chunk_vector_state` in
+     Postgres): under the Postgres authority, N reads and writes the document index's
+     state and its postings' state in Postgres alone, each write one compare-and-set under
+     the row's lock, and never reads the ClickHouse table as a fallback. Before a process
+     of N serves under the Postgres authority, its boot copies once the rows a
+     ClickHouse-only deployment left in the ClickHouse table: those of 1.4 under the
+     Postgres authority, which kept the state in ClickHouse, or of a deployment moved from
+     the ClickHouse authority (the one-time step `state_copied:chunk_vector_state`,
+     `server/knowledge/app/vector_state_boot.py`). One process walks, under the step's
+     lock, and commits each page with its cursor; the others wait for the step to pass.
+     N-1 writes and reads ClickHouse alone, so neither build would serve the other's
+     writes: N is the first release after 1.4, whose upgrade is a full stop, so no N-1
+     process serves beside it, and the copy ends before the first process of N serves.
+     N's namespace erasure deletes the rows of both stores. Under the ClickHouse authority
+     N writes and reads ClickHouse alone, with N-1's statements, and the memory index's
+     state stays in ClickHouse in both modes. A rollback is the full stop's restore: the
+     state written under N is in Postgres alone. `tests/unit/test_vector_state_pg_mode.py`
+     and `tests/unit/test_chunk_vector_state_boot.py` check the reads, writes, copy and
+     erasure; the mixed-version gate does not check this rule.
+
+384. **The platform-admin listings and diagnostics keep to what the caller may read** (no
      migration): N's `/v1/admin/bots.list` lists the bots of the orgs that admit the
      caller, its `revocations` leaves out the rows that name an org that refuses the
      caller, and its `workers.status` lists the repositories of the orgs that admit the
