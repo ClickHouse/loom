@@ -346,12 +346,9 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
     code.index_status (one repo, full detail) and code.repos (every readable repo, summary).
     `state`: the namespace's state when the caller read every namespace's in one statement; the
     shared counts row rides in it."""
-    from server.code.app.index.producer_inference import (
-        judged_primary,
-        judged_producers,
-        published_tree,
-    )
+    from server.code.app.index.producer_inference import judged_primary
     from server.code.domain.index.compiler_tiers import WATERMARK_KEYS
+    from server.code.domain.index.repos import repo_for_namespace
 
     org, ns = cfg.org, cfg.namespace
     repo = CodeRepo()
@@ -397,8 +394,9 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         clone_head, lags = await _clone_lags(cfg, state, lags, val)
     # The entry's own tier is the headline, then each other tier it runs over its tree
     # now. An entry naming no producer defers to whichever of those is set.
-    tree = published_tree(state, cfg)
-    tiers = compiler_tiers(judged_primary(cfg, state), state, lags, judged_producers(cfg, state))
+    listed = repo_for_namespace(org, ns) is not None
+    tree, runs = _judged(cfg, state, listed=listed)
+    tiers = compiler_tiers(judged_primary(cfg, state), state, lags, runs)
     primary = next((t for t in tiers if t["primary"]), None)
     scip_commit = str(primary["commit"]) if primary else ""
     scip_lag = int(primary["lag"]) if primary else -1
@@ -678,12 +676,29 @@ def coverage_fields(counts: dict[str, int]) -> dict[str, Any]:
     }
 
 
+def _judged(
+    cfg: Any, state: IndexState, *, listed: bool
+) -> tuple[list[str] | None, tuple[str, ...]]:
+    """The tree a status reads for `cfg` and the tiers it judges it on (`published_tree`,
+    `judged_producers`). No worker runs a tier or publishes a tree here for the rows a removed
+    entry left (`_adhoc_repo`), so they are judged on the watermarks they carry."""
+    from server.code.app.index.producer_inference import (
+        judged_producers,
+        published_tree,
+        watermarked_producers,
+    )
+
+    if not listed:
+        return None, watermarked_producers(state)
+    return published_tree(state, cfg), judged_producers(cfg, state)
+
+
 def _adhoc_repo(org: str, ns: str) -> Any:
     """A RepoConfig-shaped stand-in for a namespace that has index rows but
     no repo entry (e.g. after LOOM_CODE_REPOS_JSON dropped it). Status still
     renders; lag reads as unknown because there is no clone to compare. It names
     no repository or branch: the scalar entry's (`LOOM_CODE_*`) are not this
-    namespace's."""
+    namespace's. Its tiers are the ones its rows carry a watermark for (`_judged`)."""
     from server.code.domain.index.repos import RepoConfig
 
     return RepoConfig(
@@ -812,14 +827,9 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         # this call's question, not the repository's).
         from server.code.app.index.commit_coverage import commit_coverage
         from server.code.app.index.mirrors import history_dir
-        from server.code.app.index.producer_inference import (
-            judged_primary,
-            judged_producers,
-            published_tree,
-        )
+        from server.code.app.index.producer_inference import judged_primary
 
-        tree = published_tree(state, cfg)
-        runs = judged_producers(cfg, state)
+        tree, runs = _judged(cfg, state, listed=entry is not None)
         _fresh_heads(st, state, judged_primary(cfg, state), runs)  # Never a cached head or tier
         _fresh_selection(st, cfg, state, tree)
 

@@ -154,13 +154,18 @@ def published_tree(state: IndexState, cfg: RepoConfig) -> list[str] | None:
     return [p for p in tiers.split(",") if p in MARKERS]
 
 
+def watermarked_producers(state: IndexState) -> tuple[str, ...]:
+    """The tiers `state` carries a watermark for, in TIERS order."""
+    return tuple(t.producer for t in TIERS if state_value(state, t.watermark_key))
+
+
 def judged_producers(cfg: RepoConfig, state: IndexState) -> tuple[str, ...]:
     """The tiers a status or coverage answer judges the entry on: the ones it runs over the
     tree published with its head. This deployment runs no tier for an entry another Loom
     instance indexes and publishes no tree for it, so that entry is judged on the tiers its
     index carries a watermark for."""
     if externally_indexed(cfg):
-        return tuple(t.producer for t in TIERS if state_value(state, t.watermark_key))
+        return watermarked_producers(state)
     return runnable_producers(cfg, published_tree(state, cfg))
 
 
@@ -299,5 +304,6 @@ __all__ = [
     "tier_rules",
     "tree_producers",
     "tree_scope",
+    "watermarked_producers",
     "worker_owns",
 ]

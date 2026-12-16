@@ -1632,3 +1632,37 @@ def test_a_branch_is_told_it_keeps_the_exclusions_of_its_index() -> None:
     )
     assert config.endswith("removing python from scip_excluded_producers selects it.")
     assert "keeps the scip_excluded_producers of the index it was added from" in row
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("extra", "cards", "waiting"),
+    [({}, [], []), ({"scip_commit_py": {"value": "b" * 40}}, ["python"], ["Python"])],
+    ids=["no-watermark", "python-watermark"],
+)
+async def test_rows_a_removed_entry_left_are_judged_by_the_watermarks_they_carry(
+    monkeypatch: pytest.MonkeyPatch, extra: dict[str, Any], cards: list[str], waiting: list[str]
+) -> None:
+    """code-gone has index rows and no entry: its indexed head, no tree row, and maybe a
+    Python watermark behind the head. No worker here runs a tier for it, so the status
+    shows and waits on only the tiers its rows carry a watermark for."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    head = "a" * 40
+
+    class Left(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            return {"git_head": {"value": head, "detail": "", "updated_at": "x"}, **extra}
+
+    monkeypatch.setattr(index_status, "CodeRepo", Left)
+    index_status.reset_repo_status_cache()
+    status = await index_status.handle_code_index_status(
+        CodeIndexStatusInput(namespace="code-gone")
+    )
+    assert [t.producer for t in status.compiler_tiers] == cards
+    out = await index_status.handle_code_index_status(
+        CodeIndexStatusInput(namespace="code-gone", commit=head)
+    )
+    assert [t.producer for t in out.compiler_tiers] == cards
+    assert out.commit_coverage is not None and out.commit_coverage.waiting_on == waiting
+    assert out.commit_coverage.ready is (not waiting)
