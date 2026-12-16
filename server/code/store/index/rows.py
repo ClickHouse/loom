@@ -507,13 +507,11 @@ def pr_history_row(
     issue_titles: Iterable[str] = (),
     target_branch: str = "",
     head_ref: str = "",
-    repository: str = "",
 ) -> dict[str, Any]:
     """One full `code_pr_history` row (every persisted column) with lexemes
     and linked_issues derived here. `linked` overrides the numbers parsed
-    from the excerpt — the fetch path passes what it saw in the full body;
-    the excerpt's are the issues it closes in `repository` (`owner/name`)."""
-    numbers = list(linked) if linked is not None else linked_issues(body_excerpt, repo=repository)
+    from the excerpt — the fetch path passes what it saw in the full body."""
+    numbers = list(linked) if linked is not None else linked_issues(body_excerpt)
     return build_row(
         "code_pr_history",
         org=org,

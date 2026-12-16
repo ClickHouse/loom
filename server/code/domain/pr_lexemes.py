@@ -21,10 +21,10 @@ What is stored per PR:
   repository: GitHub's closing keyword (close, fix, resolve and their -s
   and -d forms) before `#123`, `owner/name#123` or the
   `https://github.com/owner/name/issues/123` URL, the last two only when
-  `owner/name` is the PR's repository. A reference inside a fenced block or
-  a code span is quoted, not closed. Taken from the FULL body without its
-  Loom decisions block at fetch time (the stored excerpt is capped at
-  BODY_EXCERPT_CHARS).
+  `owner/name` is the PR's repository. A reference inside a fenced block, a
+  code span or an HTML comment closes nothing. Taken from the FULL body
+  without its Loom decisions block at fetch time (the stored excerpt is
+  capped at BODY_EXCERPT_CHARS).
 
 The row builder over these, `pr_history_row` in the store's row builders, is
 the single place the worker and the backfill CLI assemble a `code_pr_history`
@@ -59,9 +59,6 @@ LINKED_ISSUE_RE = re.compile(
     r"(?:https?://github\.com/(?P<url>[\w.-]{1,100}/[\w.-]{1,100})/issues/"
     r"|(?P<slug>[\w.-]{1,100}/[\w.-]{1,100})?#)(?P<number>\d+)"
 )
-# What a fenced block or code span leaves in the text: not a space, which would join a
-# keyword before the code to a number after it.
-_CODE_MARK = "`"
 
 _CI_BLOCK_RE = re.compile(
     r"<!-- CI automatic block start.*?(?:<!-- CI automatic block end[^>]*-->|$)", re.S
@@ -106,10 +103,12 @@ _MAX_ISSUES = 20
 def linked_issues(body: str, *, repo: str = "") -> list[int]:
     """Issue numbers the body closes in `repo` (`owner/name`), first-seen order,
     de-duplicated, at most 20. A reference that names a repository counts when it names
-    `repo`, in any case; with no `repo` only `#123` counts."""
+    `repo`, ignoring case; with no `repo` only `#123` counts. A reference inside code or
+    an HTML comment closes nothing, as on GitHub. Code goes first, so a `<!--` quoted in a
+    code span opens no comment."""
     own = repo.lower()
     out: list[int] = []
-    for m in LINKED_ISSUE_RE.finditer(without_code(body or "", _CODE_MARK)):
+    for m in LINKED_ISSUE_RE.finditer(drop_comments(without_code(body or ""))):
         named = m["url"] or m["slug"]
         if named is not None and named.lower() != own:
             continue

@@ -61,9 +61,9 @@ and from the trailer. Which clients begin a run at all is in the runs page's
 A PR's linked issues are the issues its description closes in the entry's repository: a
 closing keyword (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved),
 then `#123`, or `owner/name#123` or `https://github.com/owner/name/issues/123` when
-`owner/name` is the entry's `repo`, in any case. An entry whose `repo` is
+`owner/name` is the entry's `repo`, ignoring case. An entry whose `repo` is
 `host/owner/name` links `#123` alone. A reference with no keyword before it, or inside a
-fenced block or a code span, links nothing.
+fenced block, a code span or an HTML comment, links nothing.
 
 The worker uses `LOOM_CODE_GITHUB_TOKEN` or the entry's `github_token`, else GitHub's
 anonymous rate limit. A release-branch namespace holds the PRs merged into that branch,

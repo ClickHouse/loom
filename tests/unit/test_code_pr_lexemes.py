@@ -84,15 +84,28 @@ def test_an_issue_link_counts_only_in_the_prs_own_repository() -> None:
         "Example:\n```\nfixes #31\n```\n",
         "Example:\n```text\nfixes #31\n",
         "Example:\r\n  ~~~\r\nfixes #31\r\n  ~~~\r\n",
+        "Example:\n````\n```\nfixes #31\n````\n",
         "see `fixes #31`",
         "fixes `the parser` #31",
+        "<!--\nCloses: https://github.com/acme/widgets/issues/31\n-->\n",
     ],
 )
 def test_a_reference_in_code_links_no_issue(body: str) -> None:
-    """A fenced block, closed or not, and an inline code span quote text: GitHub links
-    nothing inside them, and a code span between a keyword and a number parts them."""
-    assert linked_issues(body) == []
-    assert linked_issues(f"Fixes #32\n{body}") == [32]
+    """A fenced block, closed or not, an inline code span and an HTML comment hide text:
+    GitHub links nothing inside them, and a code span between a keyword and a number
+    parts them."""
+    assert linked_issues(body, repo="acme/widgets") == []
+    assert linked_issues(f"Fixes #32\n{body}", repo="acme/widgets") == [32]
+
+
+def test_what_hides_a_reference_ends_where_markdown_ends_it() -> None:
+    """A backtick fence's info string holds no backtick, so "```a```" is a code span, and
+    a `<!--` inside a code span opens no comment: the text after either is read."""
+    assert linked_issues("```make check``` passes.\nFixes #12") == [12]
+    assert linked_issues("```make check```\nFixes #12\n```") == [12]
+    assert linked_issues("~~~ a`b\nFixes #12\n~~~\nFixes #13") == [13]
+    assert linked_issues("`<!--` opens a comment.\nFixes #12 <!-- note -->") == [12]
+    assert linked_issues("<!-- note -->\nFixes #12 <!-- note -->") == [12]
 
 
 def test_strip_pr_template_keeps_prose_and_drops_boilerplate() -> None:
@@ -159,23 +172,18 @@ def test_pr_history_row_writes_every_persisted_column() -> None:
     assert row["linked_issues"] == [116268]  # the fetch path's full-body parse wins
     assert "foo" in row["lexemes"].split(" ") and "crash" in row["lexemes"].split(" ")
     assert row["version"] > 0 and row["files"] == ["src/Foo.cpp", "src/Foo.h"]
-    # without an explicit list the numbers come from the stored excerpt, a URL's only in
-    # the PR's own repository
-    excerpt = {
-        "org": "o",
-        "namespace": "n",
-        "pr_number": 1,
-        "title": "t",
-        "body_excerpt": _BODY,
-        "author": "a",
-        "files": ["src/a.cpp"],
-        "merged_at": datetime(2026, 9, 1, tzinfo=UTC),
-    }
-    assert pr_history_row(**excerpt, repository="ClickHouse/ClickHouse")["linked_issues"] == [
-        116268,
-        118729,
-    ]
-    assert pr_history_row(**excerpt)["linked_issues"] == [118729]
+    # without an explicit list the numbers come from the stored excerpt, which names no
+    # repository: `#N` only
+    assert pr_history_row(
+        org="o",
+        namespace="n",
+        pr_number=1,
+        title="t",
+        body_excerpt=_BODY,
+        author="a",
+        files=["src/a.cpp"],
+        merged_at=datetime(2026, 9, 1, tzinfo=UTC),
+    )["linked_issues"] == [118729]
 
 
 @pytest.mark.parametrize(

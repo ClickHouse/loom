@@ -680,6 +680,7 @@ WALKS: list[tuple[str, Callable[[str], object], Callable[[int], str]]] = [
     ("pr-body-fix-spaces", _linked_issues, _run("fix", " ", "b")),
     ("pr-body-keyword-name-runs", _linked_issues, _run("", "fix-")),
     ("pr-body-unclosed-fences", _linked_issues, _run("fixes #1\n", "~~~\n```\n`a")),
+    ("pr-body-fence-runs", _linked_issues, _run("", "~")),
     ("markdown-lane-includes", _lane_includes, _numbered("[a](x{}.md)\n")),
     ("python-imports", _wanted("python"), _numbered("m{}\n")),
     ("python-import-statements", _python_parse, _numbered("import m{}\n")),
