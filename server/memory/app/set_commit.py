@@ -772,8 +772,8 @@ async def _set_conflict_verdict(
             write_scope=_write_scope(input),
             **check_kwargs,
         )
-    # An undecided or transcript write disputes nothing: its conflict lands clear, owing no
-    # judgement.
+    # An undecided write, or a distilled event, disputes nothing: its conflict lands clear,
+    # owing no judgement.
     conflict_result = memory_stage.undisputed(
         conflict_result,
         input.memory_type,

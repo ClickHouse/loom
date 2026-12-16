@@ -1196,7 +1196,8 @@ async def _embed_and_check(
     verdict, the replaced value's vector) for a searchable row; empty ones and None for a
     row with no `embedder`. An undecided revision (by its new `tags`, and `attested`: a
     person's attestation binds its new text) disputes nothing: its conflict lands clear,
-    owing no judgement, and it probes no restatement. `probe`: the replaced value of a
+    owing no judgement, and it probes no restatement. A distilled event's revision
+    disputes nothing either. `probe`: the replaced value of a
     decided revision, when live and searchable, is embedded in the same request, for the
     restate probe (`restates`)."""
     if embedder is None:

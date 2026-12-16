@@ -3,8 +3,8 @@
 A coding capture's assistant-only preference reads undecided (`memory_stage`). Written
 close to a decided rule it is no `conflict`: both rows stay `active`. A decided rule
 written close to an idea, by the idea's writer or by another writer of the namespace,
-flags neither row either. A run's step record (a transcript row) disputes nothing: two
-that read alike both stay `active`. Each close write first waits until the earlier row's embedding
+flags neither row either. An event distilled from a run disputes nothing: two that read
+alike both stay `active`. Each close write first waits until the earlier row's embedding
 is searchable, since the conflict check reads `memory_embeddings`.
 """
 
@@ -29,6 +29,7 @@ CODING = "source:claude-code"
 IDEA_TAGS = [CODING, "source_role:assistant"]
 RULE_TAGS = [CODING, "source_role:user"]
 STEP_TAGS = ["event", "from_observation"]
+STEP_TRACE = "observe.extract:event:obs:s:1>obs:s:2"
 
 
 async def _searchable(agent: Any, query: str, key: str, memory_type: str = "preference") -> None:
@@ -126,7 +127,11 @@ async def test_step_records_dispute_nothing(control_plane_url: str, mint_test_to
     ) as a:
         await _register(a)
         await a.memory.set(
-            "step_1", "Always use 2-space indentation", memory_type="semantic", tags=STEP_TAGS
+            "step_1",
+            "Always use 2-space indentation",
+            memory_type="semantic",
+            tags=STEP_TAGS,
+            source_trace=STEP_TRACE,
         )
         await _searchable(a, "2-space indentation", "step_1", memory_type="semantic")
         step = await a.memory.set(
@@ -134,6 +139,7 @@ async def test_step_records_dispute_nothing(control_plane_url: str, mint_test_to
             "Always use 2-space indentation throughout the project",
             memory_type="semantic",
             tags=STEP_TAGS,
+            source_trace=STEP_TRACE,
         )
         assert step["conflict_verdict"] == "clear" and step["peers"] == []
         assert await _status(a, "step_1") == "active"

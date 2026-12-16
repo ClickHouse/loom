@@ -143,17 +143,24 @@ def test_undisputed_clears_the_dispute_of_an_undecided_row(verdict: str) -> None
     assert (proposed.verdict, proposed.review) == ("clear", False)
 
 
-@pytest.mark.parametrize(
-    ("tags", "trace"),
-    [(["event", "from_observation"], "observe.extract:event:a>b"), ([], "observe.record:s1")],
-)
-def test_a_transcript_row_disputes_nothing(tags: list[str], trace: str) -> None:
+def test_a_distilled_event_disputes_nothing() -> None:
     """Two step records of one run read alike; neither contradicts the other."""
+    event = (["event", "from_observation"], "observe.extract:event:a>b")
     result = ConflictResult(verdict="conflict", peers=[PEER], refined_peers=[PEER], review=True)
-    out = memory_stage.undisputed(result, "semantic", tags, source_trace=trace)
+    out = memory_stage.undisputed(result, "semantic", event[0], source_trace=event[1])
     assert (out.verdict, out.peers, out.refined_peers, out.review) == ("clear", [], [], False)
     duplicate = ConflictResult(verdict="duplicate", peers=[PEER])
-    assert memory_stage.undisputed(duplicate, "semantic", tags, source_trace=trace) is duplicate
+    assert memory_stage.undisputed(duplicate, "semantic", event[0], source_trace=event[1]) is (
+        duplicate
+    )
+
+
+@pytest.mark.parametrize("tags", [["event", "from_observation"], ["nature", "observation"]])
+def test_a_claim_tagged_like_a_step_record_still_disputes(tags: list[str]) -> None:
+    """Tags are the writer's (an extracted fact may carry `observation`); only the
+    distiller's source trace marks an event."""
+    result = ConflictResult(verdict="conflict", peers=[PEER])
+    assert memory_stage.undisputed(result, "semantic", tags, source_trace="pipeline") is result
 
 
 def test_undisputed_takes_back_the_judgement_a_clear_owes() -> None:

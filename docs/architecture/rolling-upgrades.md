@@ -6917,10 +6917,11 @@ full stop covers it.
      is the read. Clients read the two reasons through the open `UseGuidanceReasonsItem`
      enum. Rollback: nothing stored. The mixed-version gate does not check this rule.
 
-356. **A transcript row disputes nothing** (no migration): N lands a step record's own
-     `conflict` or `refines` verdict `clear` with no peers (`memory_stage.undisputed`
-     with `transcript_rows.is_transcript_row`), so neither the row nor its peers are
-     marked `conflicted`. N-1 still marks both for the step records it writes: today's
+356. **A distilled event disputes nothing** (no migration): N lands the own `conflict`
+     or `refines` verdict of an event `observe_extract` writes (source trace
+     `observe.extract:event:…`) `clear` with no peers (`memory_stage.undisputed`), so
+     neither the event nor its peers are marked `conflicted`. N-1 still marks both for
+     the events it writes: today's
      behaviour, in existing states, which the conflict resolver judges as before. A
      rollback changes no data. `tests/unit/test_memory_stage.py` and
      `tests/integration/test_conflicts_stage.py` check N's side; the mixed-version gate

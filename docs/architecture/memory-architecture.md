@@ -215,11 +215,14 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     write retires it under `newest_wins` (a templated substitution or the same key) or
     the value-update pass retires it behind a later-dated row. A pinned row is decided.
 
-    A transcript row (`transcript_rows.is_transcript_row`: an `observe.record` slice or an
-    event distilled from one) is a step record of a run, not a claim, and step records of
-    one run read alike: its own `conflict` or `refines` answers `clear` with no peers in
-    the same `memory_stage.undisputed`, so it marks neither itself nor a peer
-    `conflicted`.
+    An event `observe_extract` distils (source trace `observe.extract:event:…`, the
+    only transcript row that reaches a conflict check: an `observe.record` slice has no
+    embedding) is a step record of a run, not a claim, and the events of one run read
+    alike: its own `conflict` or `refines` answers `clear` with no peers in the same
+    `memory_stage.undisputed`, so it marks neither itself nor a peer `conflicted`. The
+    test reads the source trace, not the tags, which writers choose. A decided write
+    still disputes an event peer: unlike an idea, an event is not left out of the peer
+    statements, since a claim close to a step record is rare.
 
     A capture's adoption of an idea its writer floated
     ([adoption](../features/memory/extraction.md#a-users-decision-adopts-a-stored-idea))

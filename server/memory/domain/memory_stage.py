@@ -5,8 +5,8 @@ capture said by the assistant alone that would read as a rule (a preference, a d
 or a constraint) and no person attests its current text. A pin is a person standing
 behind the row, so a pinned row is never undecided. `UNDECIDED_SQL` is the ClickHouse
 twin of `stage_of(...) == "undecided"` (tests/unit/test_memory_stage.py checks both on
-the same rows). An undecided row disputes nothing: `undisputed` clears the conflict
-verdict a write of one would get.
+the same rows). An undecided row, and an event distilled from a run, dispute nothing:
+`undisputed` clears the conflict verdict a write of one would get.
 
 `decisions.stage_of` is another function: it reads a decision record's own stage. Call
 this module's as `memory_stage.stage_of`.
@@ -23,7 +23,7 @@ from server.core.hashing import hash_text
 from server.memory.domain import trust
 from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.decision_schema import CONSTRAINT_TAG, PROPOSED_TAG, SCHEMA_NAME
-from server.memory.domain.transcript_rows import is_transcript_row
+from server.memory.domain.transcript_rows import EVENT_SOURCE_TRACE
 
 SaidBy = Literal["", "user", "assistant", "mixed"]
 MemoryStage = Literal["", "decided", "undecided"]
@@ -185,16 +185,16 @@ def undisputed[Checked: (ConflictResult, None)](
     source_trace: str = "",
 ) -> Checked:
     """A conflict check's result (None when no check ran) for the row it judged. An
-    undecided row, or a transcript row (`is_transcript_row`: a step record of a run, not a
-    claim), disputes nothing: a `conflict` or `refines` verdict lands `clear` with no
-    peers, and no conflict resolver judgement is owed. `merge`, `duplicate` and
+    undecided row, or an event distilled from a run (`source_trace` from
+    `observe.extract:event`: a step record, not a claim), disputes nothing: a `conflict`
+    or `refines` verdict lands `clear` with no peers, and no conflict resolver judgement
+    is owed. `merge`, `duplicate` and
     `rejected` (a pinned peer) stand. Any other row: `result` unchanged.
     `person_attested`: a person's attestation binds the row's new text, as for a revision
     that keeps the attested value; a new row has none."""
     if result is None:
         return result
-    tags = list(tags)
-    if not is_transcript_row(tags, source_trace) and (
+    if not source_trace.startswith(EVENT_SOURCE_TRACE) and (
         stage_of(memory_type, tags, person_attested=person_attested, pinned=pinned) != "undecided"
     ):
         return result

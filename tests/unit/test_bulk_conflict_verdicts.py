@@ -107,6 +107,15 @@ def test_duplicate_stamps_both_rows_and_conflict_records_peers() -> None:
     assert r[1].version == 101  # duplicates are still written
 
 
+def test_a_distilled_event_in_a_bulk_marks_no_conflict() -> None:
+    m, e, ix, r = _rows(2)
+    m[1]["source_trace"] = "observe.extract:event:a>b"
+    peer = ConflictPeer(memory_id="p1", memory_key="k9", similarity=0.9, pinned=False, canonical="")
+    verdicts = {i: ConflictResult(verdict="conflict", peers=[peer]) for i in (0, 1)}
+    plan = apply_bulk_verdicts(m, e, ix, r, verdicts, stale_rows=(), landed_rows=_landing(m))
+    assert plan.conflicted == ["k0"] and plan.conflict_marks == [("id0", ["p1"])]
+
+
 def test_embedding_rows_follow_their_entry_not_their_position() -> None:
     # Entry 1 is not searchable (no embedding row); entries 0 and 2 are.
     m = [{"memory_key": f"k{i}", "memory_id": f"id{i}", "status": "active"} for i in range(3)]

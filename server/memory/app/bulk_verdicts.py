@@ -221,8 +221,9 @@ def _stamp_result(result: Any, v: Any, verdict: str) -> None:
 
 
 def _undisputed(v: Any, row: Mapping[str, Any]) -> Any:
-    """`v` for the row it judged, with what an undecided row would dispute taken back
-    (`memory_stage.undisputed`). A revision carries the live row's attestation."""
+    """`v` for the row it judged, with what an undecided row or a distilled event would
+    dispute taken back (`memory_stage.undisputed`). A revision carries the live row's
+    attestation."""
     return memory_stage.undisputed(
         v,
         str(row.get("memory_type") or ""),
@@ -252,8 +253,8 @@ def apply_bulk_verdicts(
     `stale_rows` are the `id()` of the rows whose verdict is stale
     (`settle_steps`): they land as clear. `landed_rows` are the `id()` of the rows
     that land (`settle_steps`); a peer one of them rewrites is not marked or retired.
-    An undecided or transcript row disputes nothing: its `conflict` or `refines` lands
-    clear and owes no resolver judgement."""
+    An undecided row or a distilled event disputes nothing: its `conflict` or `refines`
+    lands clear and owes no resolver judgement."""
     verdicts = {i: _undisputed(v, memory_rows[i]) for i, v in verdicts.items()}
     plan = BulkVerdictPlan()
     drop: set[int] = set()

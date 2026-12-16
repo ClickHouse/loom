@@ -94,11 +94,11 @@ included. The idea stays `active` and labelled until someone decides it, unless 
 write retires it under `newest_wins` (a templated substitution or the same key) or the
 value-update pass retires it behind a later-dated row. A pinned row is decided.
 
-A run's step record disputes nothing either: an `observe.record` slice, or an event
-distilled from one (tags `event` and `from_observation`). Step records of one run read
-alike, and none is a claim another contradicts, so its `conflict` or `refines` verdict
+An event the observation worker distils from a run (source trace
+`observe.extract:event:…`) disputes nothing either. Events of one run read alike, and
+none is a claim another contradicts, so an event's own `conflict` or `refines` verdict
 answers `clear` with no peers. A merge, a duplicate and a pinned peer's refusal still
-apply.
+apply. A row tagged `event` or `observation` by its writer is judged as any other.
 
 No verdict on the write calls an LLM. The [conflict resolver](#the-conflict-resolver)
 judges flagged and nearby pairs afterwards.
