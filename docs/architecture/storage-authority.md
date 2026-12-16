@@ -2838,7 +2838,7 @@ authority, chosen where the server starts (`control_state()`, `pg.enabled()`):
    Keeper runs everywhere and chDB embeds one (`server/core/chdb.py`). A ClickHouse-authority
    server imports no Postgres backend and opens no Postgres connection.
 2. Postgres authority: `pg_control_state.PgControlState`, a row of the table of the same name
-   (pg migration 062) written by `UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3`, imported only under
+   (pg migration 065) written by `UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3`, imported only under
    `pg.enabled()`.
 
 `tests/integration/test_control_state_live_ch.py` holds every backend to the same promises and

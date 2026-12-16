@@ -12,7 +12,7 @@
 -- authority keeps the same documents in the KeeperMap table of the same name (ClickHouse
 -- migration 259); the table knows no feature.
 --
--- Numbered one above the highest on origin/main (061_knowledge_uploads.sql).
+-- Numbered one above the highest on origin/main (064_chunk_vector_state.sql).
 CREATE TABLE IF NOT EXISTS loom.control_state (
     key text COLLATE "C" PRIMARY KEY,
     rev bigint NOT NULL DEFAULT 1,
