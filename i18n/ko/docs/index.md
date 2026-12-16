@@ -10,7 +10,7 @@ Loom은 AI 에이전트를 위한 메모리, 문서 및 코드 인덱스 서버�
 실시간 메모리와 지식 상태를 위해 [Postgres](https://github.com/ClickHouse/loom/blob/main/docs/architecture/storage-authority.md#why-two-stores)를 선택적으로 사용할 수 있습니다. 에이전트와 사용자는 MCP, HTTP, Python 및
 TypeScript SDK, 그리고 대시보드를 통해 Loom에 접근합니다. 이 페이지는 모든 페이지를 읽는 순서대로 나열합니다.
 
-![라이브러리에서 구절 찾기: 환불 문서의 한 구절. 리비전이 표시됨](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/document-search.webp)
+![대시보드의 라이브러리: 환불 규칙 검색에 대해 인용된 구절로 답변한 화면](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/document-search.webp)
 
 <video src="https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/clip-assistant-answer.webm" controls autoplay loop muted playsinline width="100%" aria-label="Ask AI answering a question about refunds, with its numbered sources checked against Loom"><a href="https://github.com/ClickHouse/loom/blob/main/docs/assets/screenshots/clip-assistant-answer.webm">확인된 출처와 함께 답변하는 Ask AI (클립)</a></video>
 

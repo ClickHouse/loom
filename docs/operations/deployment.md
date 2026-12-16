@@ -1075,8 +1075,6 @@ and what it leaves:
   (`loom_search` over MCP) serve as on any deployment; `search.query` has no code or tracker
   results to add.
 
-<a id="identity-modes"></a>
-
 ## Identity modes
 
 **OSS supports both single-user and multi-user deployments.** The stock Docker installer

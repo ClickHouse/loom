@@ -216,17 +216,14 @@ def loom_op_description(listed: Set[str], *, writes: bool) -> str:
             shown.append(f"{what} ({name})")
     such_as = f" Also: {'; '.join(shown)}." if shown else ""
     kind = "op" if writes else "read op"  # a read-only connection routes reads only
-    # A read-only connection routes reads only, so it does not change state.
-    changes = " Some ops change or delete state." if writes else ""
-    # Compact keeps the WHAT and WHEN lines, cut near 280 characters, so the help
-    # call, the example call and what this connection routes stay on those lines.
+    # compact keeps about the first 280 chars, so the help call, the example call and
+    # what this connection routes come first.
     return (
-        f"WHAT: Run a Loom {kind}: "
-        '{"op": "help", "query": "<words>"} finds ops; then '
+        f"Run a Loom {kind} by its dotted name: "
+        '{"op": "help", "query": "<words>"} finds ops and arguments; then '
         '{"op": "memory.related", "arguments": {"memory_key": "deploy_day"}}.\n'
-        f'WHEN: "(via loom_op)", or help finds it.{such_as}\n'
-        "WHEN NOT: loom_memory_set, loom_search, loom_context_pack; no unasked erasure."
-        f"{changes} An unknown name returns UNKNOWN_OP and runs nothing."
+        f'"(via loom_op)" routes here.{such_as} '
+        "Prefer a fitting listed tool; identity and a memory namespace default as usual."
     )
 
 

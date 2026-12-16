@@ -27,7 +27,7 @@ Loom は、コーディングエージェントのメモリを、そのメモリ
   [ドキュメントソース](https://github.com/ClickHouse/loom/blob/main/docs/features/knowledge.md#document-sources)
 - **レビューリスト。** [`namespace.validate`](https://github.com/ClickHouse/loom/blob/main/docs/reference/operations/namespace.md#namespacevalidate) は、コードが変更された、再発見されなかった、または失われたメモリを一覧表示し、ダッシュボードは各メモリのリンクとその状態を表示します。
 
-![メモリの詳細：billing::fetch_page に結び付いた教訓。その関数が変わったため印が付いている](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/memory-linked-code.webp)
+![ダッシュボードのメモリ詳細：リンクされたコード。1 つの定義は最新で、もう 1 つはあるコミット以降に変更されています](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/memory-linked-code.webp)
 
 <a id="start"></a>
 

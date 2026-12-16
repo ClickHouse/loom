@@ -356,7 +356,7 @@ espelho git bare. A cada commit indexado, o worker acompanha as renomeações e 
 | `unresolved`      | Seu nome sumiu e uma nova definição em seu lugar pode ser ela, mas nenhuma é com certeza. Servida, com um sinal de revisão.    |
 | `missing`         | O código sumiu: nada novo tomou seu lugar. O vínculo mantém seu lugar, de modo que um revert o encontra de novo.               |
 
-![Detalhe de uma memória: a lição vinculada a billing::fetch_page, marcada porque essa função mudou](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/memory-linked-code.webp)
+![Detalhe de uma memória no painel: seu código vinculado, uma definição atual e uma alterada desde um commit](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/memory-linked-code.webp)
 
 O detalhe de uma memória no painel lista esses vínculos com seu estado
 ([clipe](https://github.com/ClickHouse/loom/blob/main/docs/assets/screenshots/clip-memory-linked-code.webm)).

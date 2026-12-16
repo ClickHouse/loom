@@ -179,8 +179,6 @@ dashboard answers once the creation log prints "Loom is running in the codespace
 log ends with an error instead, run `sh .devcontainer/start-loom.sh` in the codespace's
 terminal: it keeps what the first run set up.
 
-<a id="start-in-multi-user-mode"></a>
-
 ### Start in multi-user mode
 
 For a fresh released-image installation with accounts and sign-in from the first boot,
@@ -582,8 +580,6 @@ search from the tool descriptions; there are no trigger words.
 | `/admin/usage`    | Cost per operation and agent.                     |
 
 The rest is in [Dashboard](../features/dashboard.md).
-
-<a id="optional-index-a-repository-on-the-released-stack"></a>
 
 ## Optional: index a repository on the released stack
 

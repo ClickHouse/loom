@@ -96,7 +96,6 @@ from server.transport.mcp_schemas import (
     _strip_org_from_input_schema,
     apply_schema_profile,
     compact_shapes,
-    describe_input_fields,
     loads_on_demand,
     model_schema,
     names_plugin_profile,
@@ -202,7 +201,6 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "use it; if empty, say Loom had nothing and answer from "
                 "this conversation. Re-call on a NEW question, "
                 "never the same one in a turn.\n\n"
-                "**Not for:** start loom_context_pack; key loom_memory_get.\n\n"
                 "**Paging.** When `memory.next_page` is set AND the answer is "
                 "not in hand (a list, a count), call again with "
                 "it as `page`; stop when it is empty or the "
@@ -810,12 +808,9 @@ async def _tools_descriptor(
                 f"{'idempotent' if op.idempotent else 'state-transition'}, "
                 f"min role {op.required_role.name})"
             )
-        input_schema = describe_input_fields(
+        input_schema = _strip_blob_fields_from_knowledge(
             op.name,
-            _strip_blob_fields_from_knowledge(
-                op.name,
-                _strip_org_from_input_schema(_shape_schema(model_schema(op.input_model)), op.name),
-            ),
+            _strip_org_from_input_schema(_shape_schema(model_schema(op.input_model)), op.name),
         )
         if op.name == "code.read":
             for choice in input_schema["properties"]["ranges"]["anyOf"]:

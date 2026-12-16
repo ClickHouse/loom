@@ -151,7 +151,7 @@ Do not pick ClickHouse Loom when the lesson names no code. No code change can fl
   reason it offers none.
   [Bring a lesson's text up to a rename](#bring-a-lessons-text-up-to-a-rename)
 
-![A memory's detail: the lesson linked to billing::fetch_page, flagged because that function changed](../assets/screenshots/memory-linked-code.webp)
+![A memory's detail in the dashboard: its linked code, one definition current and one changed since a commit](../assets/screenshots/memory-linked-code.webp)
 
 ## Start
 

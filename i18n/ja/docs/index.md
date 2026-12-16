@@ -8,7 +8,7 @@
 
 Loom は、AI エージェント向けのメモリ、ドキュメント、コードインデックスのサーバーで、データは ClickHouse に保存されます。ライブのメモリとナレッジの状態には、オプションとして [Postgres](architecture/storage-authority.md#why-two-stores) も使えます。エージェントと人は、MCP、HTTP、Python および TypeScript の SDK、ダッシュボードから Loom を利用できます。このページでは、すべてのページを読む順に一覧にしています。
 
-![ライブラリで箇所を探す：返金ドキュメントの一節。改訂が示される](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/document-search.webp)
+![ダッシュボードのライブラリ：返金ルールの検索に対して、引用付きの該当箇所が返された画面](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/document-search.webp)
 
 <video src="https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/clip-assistant-answer.webm" controls autoplay loop muted playsinline width="100%" aria-label="Ask AI answering a question about refunds, with its numbered sources checked against Loom"><a href="https://github.com/ClickHouse/loom/blob/main/docs/assets/screenshots/clip-assistant-answer.webm">Ask AI が確認済みの出典付きで回答する様子（クリップ）</a></video>
 

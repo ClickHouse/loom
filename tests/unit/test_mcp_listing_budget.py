@@ -687,7 +687,7 @@ def test_roster_sizes_derive_from_the_registry():
 # description adds net on coding: the text that tells a client how to keep a standing fact.
 CODING_CEILING_END = 10_504
 COMPACT_CEILING_END = 4_052
-CODING_CEILING = 10_504
+CODING_CEILING = 10_248
 COMPACT_CEILING = 4_034
 
 
@@ -719,18 +719,17 @@ def test_listing_budget_chars_over_four():
     # the dashboard place an admin marks it in (45 tokens, 46 on the next listing): an
     # agent asked to forget a name must not refuse every write that contains it when an
     # admin can mark it not an entity.
-    # loom_op's WHEN NOT names loom_memory_set, loom_search and loom_context_pack,
-    # loom_search's Not-for line points a task start and one key at those tools,
-    # and memory.pin says the forced pin is the only difference from memory.set.
-    # Parameter descriptions on the core memory tools (set twice, via pin).
-    assert _tok({"tools": _listing("core", True)}) <= 9_243
+    # `loom_search`'s `since` and `until` (71 tokens, 72 on the next listing and the atomic
+    # one), on every listing here: "what did we decide last week" selects decisions by
+    # when they were said, and each names the offset a bare date lacks, which the field
+    # refuses. The coding listing, at its end-state ceiling, leaves them out.
+    assert _tok({"tools": _listing("core", True)}) <= 8_262
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    # Parameter descriptions on the core memory tools.
-    assert _tok({"tools": _listing("core", False)}) <= 5_775
+    assert _tok({"tools": _listing("core", False)}) <= 4_795
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).
@@ -749,9 +748,9 @@ def test_listing_budget_chars_over_four():
     # run.complete's `summary` (53 tokens): the agent that closes a run says what it did and
     # dropped; run.begin's `requirements` and live-state fields are a caller's and stay
     # hidden.
-    # memory.set, memory.get and memory.delete parameter descriptions, plus
-    # memory.set's pinned field on the atomic listing.
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_506
+    # memory.set's `pinned` field description (26 tokens): how a client keeps a standing
+    # fact.
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_250
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.
@@ -1093,8 +1092,7 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # memory.set's `pinned` field description (12 tokens).
     # `loom_decision_record` with its coding text (458 tokens): on coding, it took the
     # place of the duplicate check, which this union lists from `tracker`.
-    # The core memory tools' parameter descriptions add 15 tokens on this union.
-    assert _tok({"tools": union}) <= 13_043
+    assert _tok({"tools": union}) <= 13_028
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 

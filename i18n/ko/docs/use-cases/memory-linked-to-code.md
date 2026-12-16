@@ -26,7 +26,7 @@ Loom은 코딩 에이전트의 메모리를 그 메모리가 언급하는 함수
 - **코드 옆의 문서.** 저장소의 코드 네임스페이스(trunk의 네임스페이스)에 등록된 소스의 문서에는 저장소 태그가 붙으므로, 저장소에 대한 검색이 코드와 함께 문서를 읽습니다(동기화 워커에는 `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED`가 필요합니다). [문서 소스](https://github.com/ClickHouse/loom/blob/main/docs/features/knowledge.md#document-sources)
 - **검토 목록.** [`namespace.validate`](https://github.com/ClickHouse/loom/blob/main/docs/reference/operations/namespace.md#namespacevalidate)는 코드가 바뀌었거나, 다시 찾지 못했거나, 사라진 메모리를 나열하며, 대시보드는 각 메모리의 연결과 그 상태를 보여 줍니다.
 
-![메모리 상세: billing::fetch_page 에 연결된 교훈. 그 함수가 바뀌어 표시됨](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/memory-linked-code.webp)
+![대시보드의 메모리 상세: 연결된 코드, 최신 상태인 정의 하나와 특정 커밋 이후 변경된 정의 하나](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/memory-linked-code.webp)
 
 <a id="start"></a>
 

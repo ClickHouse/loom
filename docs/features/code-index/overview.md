@@ -501,7 +501,7 @@ Clients:
 - A person walks the same graph from the repository's **Explore** tab in the dashboard
   ([clip](../../assets/screenshots/clip-code-callers.webm)):
 
-  ![A repository's Explore tab: billing::fetch_page with its definition and its caller](../../assets/screenshots/code-callers.webp)
+  ![A repository's Explore tab: payments.fx.convert with its definition and callers](../../assets/screenshots/code-callers.webp)
 
   The repository's **Agent use** tab shows how coding agents used the index: what the code
   hook answered, what ran locally and why, and what the agent did after an answer

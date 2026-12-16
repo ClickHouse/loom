@@ -233,7 +233,7 @@ trunk 中尚未定义的限定名称会等待 `memory_code_links_pending_days`�
 | `unresolved` | 它的名称已不存在，原处可能有一个新定义就是它，但无法确定。会照常提供，并附带复查信号。 |
 | `missing`    | 代码已消失：没有新的内容取而代之。关联会保留其位置，因此回滚后可以再次找到它。 |
 
-![记忆详情：关联到 billing::fetch_page 的教训，因为该函数已变化而被标出](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/memory-linked-code.webp)
+![控制台中的记忆详情：其关联的代码，一个定义是当前的，另一个自某次提交以来已变化](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/memory-linked-code.webp)
 
 控制台中的记忆详情会列出这些关联及其状态
 （[视频片段](https://github.com/ClickHouse/loom/blob/main/docs/assets/screenshots/clip-memory-linked-code.webm)）。

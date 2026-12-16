@@ -2,13 +2,13 @@
   "name": "clickhouse-loom",
   "owner": { "name": "ClickHouse" },
   "metadata": {
-    "description": "ClickHouse Loom is the context plane for coding agents: memory, a code index and documents, linked. A lesson is flagged when its code changes. Shared long-term memory and a code index, self-hosted."
+    "description": "ClickHouse Loom: memory for coding agents, linked to your code. Shared long-term memory and a code index, self-hosted."
   },
   "plugins": [
     {
       "name": "clickhouse-loom",
       "source": "./",
-      "description": "ClickHouse Loom is the context plane for coding agents: memory, a code index and documents, linked. A lesson is flagged when its code changes. Shared long-term memory, document search and a code index for Cursor from a self-hosted server, over MCP, with the loom, loom-memory, loom-code and loom-status skills."
+      "description": "ClickHouse Loom: memory for coding agents, linked to your code. Shared long-term memory, document search and a code index for Cursor from a self-hosted server, over MCP, with the loom, loom-memory, loom-code and loom-status skills."
     }
   ]
 }

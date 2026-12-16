@@ -31,7 +31,7 @@ O Loom vincula as memórias dos agentes de programação às funções, classes 
 - **Uma lista de revisão.**
   [`namespace.validate`](https://github.com/ClickHouse/loom/blob/main/docs/reference/operations/namespace.md#namespacevalidate) lista as memórias cujo código mudou, não foi encontrado de novo ou sumiu, e o painel mostra os vínculos de cada memória e o estado deles.
 
-![Detalhe de uma memória: a lição vinculada a billing::fetch_page, marcada porque essa função mudou](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/memory-linked-code.webp)
+![Detalhe de uma memória no painel: o código vinculado a ela, com uma definição atual e outra alterada desde um commit](https://github.com/ClickHouse/loom/raw/main/docs/assets/screenshots/memory-linked-code.webp)
 
 <a id="start"></a>
 

@@ -12,9 +12,9 @@ repositories, and the dashboard, with no Docker and no database to run. A team r
 full server.
 
 `loom lite` starts it, and the `clickhouse-loom-lite` package installs it with
-everything it runs. That package is published once the chdb-core release it pins
-(`server.core.chdb.MIN_CHDB_CORE`) is on PyPI: no install of Lite resolves before then,
-and from a checkout `loom lite` needs that chdb-core installed. `LOOM_STORAGE=chdb` selects
+everything it runs. The engine starts its own single-node Keeper (`embedded_keeper=1`).
+From a checkout, `loom lite` needs the pinned chdb-core release installed
+(`server.core.chdb.MIN_CHDB_CORE`). `LOOM_STORAGE=chdb` selects
 the engine, and `LOOM_CHDB_PATH` (`~/.loom/lite` by default) names the directory that
 holds its data.
 
