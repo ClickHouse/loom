@@ -802,6 +802,38 @@ async def test_the_copy_checks_both_entry_leases(
                 mod.check_held()
 
 
+async def test_a_drain_whose_budget_ran_out_returns_the_remaining_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pass that runs out of time just before the drain is owed the queued paths, not
+    zero work it can publish past: it stops in dependents for the next pass."""
+    import importlib
+
+    repos = importlib.import_module("server.code.domain.index.repos")
+    reconcile = importlib.import_module("server.code.app.index.reconcile")
+    dependents = importlib.import_module("server.code.app.index.dependents")
+    head = "c" * 40
+    _hold(seed.DEPENDENTS, base="code-main", head=head)
+    repo = _Repo()
+    finished: list[str] = []
+
+    async def drain(*_a: Any, **_kw: Any) -> Any:
+        return dependents.DrainResult(remaining=2, files=0)
+
+    async def finish(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        finished.append("finish")
+        return {"done": 0, "total": 0, "stage": "indexing"}
+
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
+    monkeypatch.setattr(reconcile, "drain_dependents_pending", drain)
+    monkeypatch.setattr(seed, "_finish", finish)
+    out = await seed.build_step(_cfg(), repo, head, result=None, stop_after=0.0)
+    assert out is not None and out.get("partial") is True
+    assert finished == [], "the branch is not published past the queued dependents"
+    assert _doc()["phase"] == seed.DEPENDENTS
+    assert await seed._drain_phase(repo, _cfg(), head, "code-main", 0.0) == 2
+
+
 async def test_the_copy_leaves_the_cards_to_the_branch_worker() -> None:
     """`code_summaries` holds a card per file and directory, written by the summary worker
     over the tree it reads: a copied card describes the base's tree and nothing heals it."""

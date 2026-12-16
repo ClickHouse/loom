@@ -1026,6 +1026,10 @@ async def _drain_phase(
         )
         if not drained.remaining:
             return 0
+        if stop_after is not None and time.monotonic() >= stop_after:
+            # The budget ran out before the drain could try a path: the remaining count
+            # is owed, not zero work to publish.
+            return int(drained.remaining)
         if not drained.files:
             logger.warning(
                 "seed: %s: %d queued dependents re-extract nothing; the reconcile keeps them",
@@ -1033,8 +1037,6 @@ async def _drain_phase(
                 drained.remaining,
             )
             return 0
-        if stop_after is not None and time.monotonic() >= stop_after:
-            return int(drained.remaining)
 
 
 async def _progress(
