@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
@@ -72,6 +73,8 @@ def _write(*, kind: str = "episodic", high: bool = False, dry_run: bool = False)
     )
     w.memory_id = "33333333-3333-3333-3333-333333333333"
     w.new_sha = sha256_value(input.value)
+    w.serialized_value = json.dumps(input.value)
+    w.approval_hashes = {w.serialized_value: w.new_sha}
     w.source_class = "external"
     w.writer_actor = "service:writer"
     w.memory_row = {

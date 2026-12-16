@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 from typing import Any
 
 import pytest
@@ -127,6 +128,8 @@ async def _post_insert(
         expires_at=None,
         memory_id="m1",
         new_sha="sha",
+        serialized_value=json.dumps(value),
+        approval_hashes={json.dumps(value): "sha"},
         source_class="asserted",
         writer_actor="u",
         had_existing_row=revised,
@@ -182,6 +185,8 @@ async def test_a_plain_insert_projects_its_edges_as_an_embedded_write_does(
         existing=None,
         expires_at=None,
         new_sha="sha",
+        serialized_value=json.dumps("Alice works with Bob"),
+        approval_hashes={json.dumps("Alice works with Bob"): "sha"},
         memory_row={"version": 2},
         memory_id="m1",
         had_existing_row=revised,
@@ -263,6 +268,8 @@ async def test_under_postgres_a_write_projects_its_graph_after_its_flush(
         existing=None,
         expires_at=None,
         new_sha="sha",
+        serialized_value=json.dumps("Alice works with Bob"),
+        approval_hashes={json.dumps("Alice works with Bob"): "sha"},
         memory_row={"version": 2},
         memory_id="m1",
         had_existing_row=revised,
@@ -321,6 +328,8 @@ async def test_under_postgres_an_embedded_write_projects_its_graph_after_its_flu
         existing=None,
         expires_at=None,
         new_sha="sha",
+        serialized_value=json.dumps("Alice works with Bob"),
+        approval_hashes={json.dumps("Alice works with Bob"): "sha"},
         memory_row={"version": 2},
         memory_id="m1",
         had_existing_row=revised,
@@ -374,6 +383,8 @@ def _revision(*, relations: bool = False, restated: bool = False, memory_type: s
         existing=head,
         expires_at=None,
         new_sha="sha",
+        serialized_value=json.dumps("Alice works with Bob"),
+        approval_hashes={json.dumps("Alice works with Bob"): "sha"},
         memory_row={
             "org": "o",
             "namespace": "n",
