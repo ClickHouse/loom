@@ -524,3 +524,19 @@ def test_plan_runs_a_jsconfig_as_it_is(tmp_path: Path) -> None:
         ("web/jsconfig.json", False),
         ("lib", False),
     ]
+
+
+def test_a_nested_umbrella_config_change_selects_every_member() -> None:
+    """A tsconfig in a member's ancestor directory — a nested umbrella
+    `discover` walked, which adds or removes members — counts as shared: it
+    selects them all. A member's own config still selects only that member."""
+    projects = ["packages/app", "libs/core", "libs/util"]
+    assert select_projects_for_delta(projects, ["libs/tsconfig.json"]) == projects
+    assert select_projects_for_delta(projects, ["libs/tsconfig.base.json"]) == projects
+    assert select_projects_for_delta(projects, ["libs/core/tsconfig.json"]) == ["libs/core"]
+    # a config outside every member's ancestry selects none, as before
+    assert select_projects_for_delta(projects, ["tools/tsconfig.json"]) == []
+    # a config in one member's own directory is that member's, not a walked one
+    assert select_projects_for_delta(
+        ["packages/app/tsconfig.build.json", "libs/core"], ["packages/app/tsconfig.json"]
+    ) == ["packages/app/tsconfig.build.json"]

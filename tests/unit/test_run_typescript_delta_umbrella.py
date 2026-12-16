@@ -1397,3 +1397,88 @@ def test_a_member_directory_holding_a_tab_is_indexed_whole(tmp_path: Path) -> No
     head = _git(repo, "rev-parse", "HEAD")
     log = _run(tmp_path, repo, "--full", head)
     assert _plan_targets(log) == ["packages/app", member]
+
+
+def _nested_repo(tmp_path: Path) -> Path:
+    """An umbrella over an umbrella: the root references `packages`, whose own
+    tsconfig is a second umbrella over `app` and `lib`."""
+    repo = tmp_path / "repo"
+    files = {
+        "tsconfig.json": json.dumps({"files": [], "references": [{"path": "packages"}]}),
+        "packages/tsconfig.json": json.dumps(
+            {"files": [], "references": [{"path": "app"}, {"path": "lib"}]}
+        ),
+        "packages/app/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/app/src/a.ts": "export const a = 1;\n",
+        "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/lib/src/b.ts": "export const b = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    return repo
+
+
+def test_delta_nested_umbrella_config_reindexes_every_member(tmp_path: Path) -> None:
+    """A change to the config `discover` walked (the nested umbrella's
+    `packages/tsconfig.json`) can add or remove members, so it counts as
+    shared: it selects every member and converts the full member indexes."""
+    repo = _nested_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "packages/tsconfig.json").write_text(
+        json.dumps(
+            {
+                "files": [],
+                "compilerOptions": {"strict": True},
+                "references": [{"path": "app"}, {"path": "lib"}],
+            }
+        )
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "drop lib")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
+    assert (tmp_path / "delta.json").is_file()
+    convert_args = _convert_args(log)
+    assert "--full" in convert_args
+    assert "--changed-files" not in convert_args
+    assert "--base" in convert_args
+
+
+def test_delta_root_config_rebuild_is_converted_as_a_full_pass(tmp_path: Path) -> None:
+    """A root tsconfig change that retires a member reindexes and converts every
+    member `discover` still finds, so the pass speaks for the whole tier: the
+    converter marks it full, and the worker retires the retired member's rows."""
+    repo = _repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "tsconfig.json").write_text(
+        json.dumps({"files": [], "references": [{"path": "packages/app"}]})
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "drop lib")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    # `packages/lib` left the root's references, so discovery no longer names
+    # it: the pass converts every member it does find, marked full, and the
+    # worker retires the retired member's rows from the live set.
+    assert _targets(_runs(log)) == ["packages/app"]
+    assert "--full" in _convert_args(log)
+
+
+def test_delta_member_config_rebuild_is_not_a_full_pass(tmp_path: Path) -> None:
+    """One member's config reindexes that member alone: the pass says nothing
+    about the others, so it must not be marked full."""
+    repo = _repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "packages/app/tsconfig.json").write_text(json.dumps({"include": ["src", "extra"]}))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "member config")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/app"]
+    assert "--full" not in _convert_args(log)

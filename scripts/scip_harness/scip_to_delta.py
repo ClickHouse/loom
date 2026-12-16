@@ -1908,6 +1908,13 @@ class DeltaStream:
         # tiers never compute factory edges, so they never claim them.
         self._full_cxx = (changed is None or full) and self._run.is_cxx
         self._claims_ctor_calls = self._full_cxx and self._run.src.available
+        # A TypeScript pass sees the whole tier only when the harness says so
+        # with --full: the backfill, or a config rebuild that reindexed every
+        # member. The worker retires gone documents on such a delta; a window,
+        # or a rebuild of fewer than every member, bounds its claim to itself.
+        # The flag, not `changed is None`: a member-only rebuild also converts
+        # with no --changed-files and must not speak for the other members.
+        self._full_ts = full and self._run.is_ts
         self._delta_version = delta_version
         self.head = {"commit": commit, "base": base}
         if indexed_at:
@@ -1966,7 +1973,7 @@ class DeltaStream:
         # a document, inside the window or not, may miss an overload: neither claims
         claims = self._claims_ctor_calls and self._run.ctors_complete and not skipped
         features = [CTOR_CALLS_FEATURE] if claims else []
-        if self._full_cxx:
+        if self._full_cxx or self._full_ts:
             # speaks for the namespace either way: without the claim, the server withdraws
             # the one an earlier full run recorded
             features.append(FULL_FEATURE)

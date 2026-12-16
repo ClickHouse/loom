@@ -430,6 +430,13 @@ if [[ "$BASE" != "--full" ]]; then
       echo ">> config-only window — reindexing selected members"
     fi
     CONVERT_ARGS+=(--base "$BASE")
+    if [[ ${#PROJECTS[@]} -eq ${#ALL_PROJECTS[@]} ]]; then
+      # Every discovered member was reindexed and converted, so the pass sees
+      # the whole tier: the converter marks the delta full and the worker
+      # retires documents a removed member no longer emits (a failed member's
+      # files are listed as skipped, so its own rows stay).
+      CONVERT_ARGS+=(--full)
+    fi
     if [[ -s "$WORK/deleted.txt" ]]; then
       CONVERT_ARGS+=(--deleted-files "$WORK/deleted.txt")
     fi

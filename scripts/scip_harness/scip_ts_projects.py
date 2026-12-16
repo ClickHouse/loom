@@ -7,7 +7,9 @@ workspace: scip-typescript loads every referenced project at once and can
 exhaust the heap. This helper expands that root to its member project
 directories or explicit tsconfig files, and on a delta pass keeps only the
 members that contain a changed path. A change to a shared config or lockfile
-falls back to the full member set, and so does a TypeScript path that no
+falls back to the full member set — as does a change to a tsconfig in a
+member's ancestor directory, a nested umbrella `discover` walked, since it
+adds or removes members — and so does a TypeScript path that no
 member owns when the window also selects a member or changes a manifest or
 lockfile. A window whose only changes are such paths selects none: the merge
 keeps a document only from a member that owns it.
@@ -32,7 +34,7 @@ import re
 import sys
 import tempfile
 from collections.abc import Iterator
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
 _HERE = Path(__file__).resolve().parent
@@ -517,9 +519,28 @@ def is_index_trigger(relpath: str) -> bool:
     return is_typescript_path(relpath) or is_project_config_change(relpath)
 
 
+def _walked_config_change(projects: list[str], relpath: str) -> bool:
+    """A tsconfig `discover` may have walked: one in a member's ancestor
+    directory (a nested umbrella), whose change adds or removes members, so it
+    counts as shared. A member's own directory's config is not one: it selects
+    only that member."""
+    path = posix_path(relpath)
+    if "/" not in path:
+        return False  # a root config is shared already
+    name = Path(path).name
+    if not (name.startswith("tsconfig") and name.endswith(".json")):
+        return False
+    directory = posix_path(str(PurePosixPath(path).parent))
+    return any(
+        (scope := project_scope(project)) not in ("", ".") and scope.startswith(directory + "/")
+        for project in projects
+    )
+
+
 def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> list[str]:
     """Projects to index for this window. Shared config/lockfile changes keep
-    the full set. A TypeScript path that no named project owns keeps the full
+    the full set, and so does a config a nested umbrella's expansion walked
+    (see `_walked_config_change`). A TypeScript path that no named project owns keeps the full
     set when the window also selects a project or changes a manifest or
     lockfile, and selects none when the window holds nothing else: the merge
     would drop it from every member's index.
@@ -529,7 +550,9 @@ def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> 
     """
     if not projects:
         return []
-    if any(is_shared_change(path) for path in changed_paths):
+    if any(is_shared_change(path) for path in changed_paths) or any(
+        _walked_config_change(projects, path) for path in changed_paths
+    ):
         return list(projects)
     selected = [
         project

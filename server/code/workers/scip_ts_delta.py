@@ -168,12 +168,15 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
             logger.info("code_scip_ts_delta: %s no TypeScript changes in window", cfg.namespace)
             await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
             return
-        from server.code.app.index.scip_delta import apply_delta
+        from server.code.app.index.scip_delta import FEATURE_FULL, apply_delta
 
-        if not scip_commit:
-            # A full run sees the whole tree, so a document with
-            # live compiler rows that the new index does not emit is gone
-            # (moved or deleted since the last full run); retire it
+        if not scip_commit or FEATURE_FULL in delta.features:
+            # A full run — the backfill, or a config rebuild that reindexed
+            # every member (the converter marked that delta full) — sees the
+            # whole tree, so a document with live compiler rows that the new
+            # index does not emit is gone (moved or deleted since the last
+            # full run); retire it. A failed member's files are in
+            # skipped_files, so a failing member never wipes its own rows.
             delta.deleted_files = gone_documents(
                 await repo.live_scip_paths(cfg.org, cfg.namespace),
                 delta,
