@@ -38,7 +38,9 @@ class RequestRow(TypedDict):
 
 class VerifyColumns(TypedDict, total=False):
     """The residue census on a terminal ledger row: `residue` the non-zero counts,
-    `census` every count of a census that counted every store ('' otherwise)."""
+    `census` every count of a census that counted every store ('' otherwise). The
+    `in_progress` checkpoint `saga.complete_session_carried` writes carries `verified_at`
+    alone."""
 
     residue_count: int
     residue: str

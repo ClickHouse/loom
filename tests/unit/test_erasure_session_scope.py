@@ -620,8 +620,8 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
     """The apply checkpoints every step with the census time it carries, and its receipt
     or its completed row does not land. A census of the copy counts the turns written
     since that census. The recovery worker's run from the apply's checkpoint runs no step,
-    no census and no start: while the receipt fails it writes no row, so its next pass
-    runs from the checkpoint again; then the receipt and the completed row, with the
+    no census and no start: while the receipt fails it writes no row and notes the failure
+    on its pass, so its next pass runs from the checkpoint again; then the receipt and the completed row, with the
     checkpoint's census time, so the turns stay, and under the Postgres authority, as
     after `loom authority migrate` of such a copy, the Postgres ledger row recorded and
     completed. A run from another checkpoint runs its steps: the backup's own, one whose
@@ -679,9 +679,11 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
             text = census.isoformat(sep=" ") if census else ""
             return {"status": "in_progress", **held[-1], "verified_at": text}
 
+    noted: list[str] = []
     monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
     monkeypatch.setattr(erasure_ledger, "_default_client", Ledger)
     monkeypatch.setattr(saga.audit, "emit_strict", strict)
+    monkeypatch.setattr(saga.pass_context, "note_failure", lambda e, what: noted.append(what))
     erasure_id = "00000000-0000-0000-0000-000000000003"
     asked = datetime.now(UTC).replace(tzinfo=None)
     applier = f"{erasure_ledger.APPLY_ACTOR_PREFIX}x"
@@ -704,7 +706,7 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
         events.clear()
         await recovery._resume_one(row=applied, cfg=recovery.RecoveryConfig(), result=result)
         assert ran == [] and events == ["erasure.completed"] and len(rows) == 1
-        assert result.completed == 0 and not result.errors
+        assert result.completed == 0 and not result.errors and noted == ["erasure.carried"]
         failing.clear()
     events.clear()
     await recovery._resume_one(row=applied, cfg=recovery.RecoveryConfig(), result=result)

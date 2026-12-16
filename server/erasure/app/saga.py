@@ -75,6 +75,7 @@ from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_mess
 from server.memory.app import webhooks
 from server.memory.app.provenance import writer_actor
 from server.observability import audit
+from server.workers import pass_context
 
 log = logging.getLogger(__name__)
 
@@ -201,7 +202,7 @@ def input_from_ledger_row(row: Mapping[str, Any]) -> ErasureRequestInput:
 # The actor the recovery worker writes as: a process, no principal.
 RECOVERY_WORKER_ACTOR = "erasure-recovery-worker"
 
-# The steps that delete a session's rows, which a run after the apply's receipt runs none of.
+# The steps that delete a session's rows, which a run from the apply's checkpoint runs none of.
 _SESSION_STEP_NAMES = frozenset(name for name, _ in SESSION_STEPS)
 
 # The first schema whose builds write a session saga's audit rows before its ledger rows,
@@ -891,6 +892,7 @@ async def _record_carried(run: _Run, verified_at: datetime) -> ErasureRequestOut
         log.warning(
             "erasure %s: carried completion not written: %s", run.erasure_id, error_summary(e)
         )
+        pass_context.note_failure(e, "erasure.carried")
         return _in_progress(run)
     if pg.enabled():
         await _complete_ledger_row(run.input.org, run.erasure_id, completed_at)

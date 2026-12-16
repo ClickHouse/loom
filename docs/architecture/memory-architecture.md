@@ -2587,7 +2587,9 @@ owns stays cancelled.
 The terminal row carries `residue_count`, `residue` (per table, and the object count),
 `verified_at` and `census` (every count, zeros included, when the census counted every
 store). A resumed saga re-runs the owning step of any table the last census found rows in,
-and always re-runs `verify.residue`. Every step deletes, none tombstones: lightweight
+and always re-runs `verify.residue`, except a session saga run from the checkpoint
+`loom restore-carry apply` writes with the census time it carries, which runs no step.
+Every step deletes, none tombstones: lightweight
 `DELETE FROM` on the tables in `LIGHTWEIGHT_PURGE_TABLES`, `ALTER TABLE … DELETE` on the
 rest, each mutation tagged and polled to completion, and the census counts every row of the
 scope. `tests/unit/test_every_table_is_classified.py` fails on a table in none of the four

@@ -1881,13 +1881,16 @@ def test_the_export_carries_the_census_time_of_a_session_erasure_the_ledger_hold
     ledger = [row("e-s", "1999-12-31 23:00:00"), row("e-u", "1999-12-31 23:59:00")]
     older = receipt | {"id": "e-o", "first_at": "1999-12-31 23:50:00.000", "verified_at": None}
     named = older | {"id": "e-n", "requested_at": "1999-12-31 23:40:00.000000"}
-    ch = _store(ledger=ledger, sessions=[receipt, older, named])
+    # An older build's receipt, then an apply's, which names the apply's time.
+    applied = older | {"id": "e-a", "requested_at": "1999-12-31 23:55:00.000000"}
+    ch = _store(ledger=ledger, sessions=[receipt, older, named, applied])
     assert asyncio.run(restore_carry.export(ch, out, orgs={"o"})) == 0
     lines = [json.loads(line) for line in out.read_text().splitlines()[1:]]
     erasures = {e["id"]: e for e in lines if e["kind"] == "erasure"}
     assert erasures["e-s"]["verified_at"] == "1999-12-31T23:59:58.125000+00:00"
     assert erasures["e-o"]["requested_at"] == "1999-12-31T23:50:00+00:00"
     assert erasures["e-n"]["requested_at"] == "1999-12-31T23:40:00+00:00"
+    assert erasures["e-a"]["requested_at"] == "1999-12-31T23:50:00+00:00"
     assert erasures["e-o"]["at"] == "2000-01-01T00:00:00+00:00"
     assert erasures["e-u"]["verified_at"] == ""
     assert "verified_at" not in erasures["e-1"]

@@ -737,8 +737,9 @@ census. `census` is null when the latest ledger row holds no census that counted
 store: a run in progress, a census that could not run or left a store uncounted, a row
 written by a build that keeps no census, or a session erasure's row that
 [`loom restore-carry apply`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-completed with no step in a restored copy, or a run of its saga after the apply's marked
-receipt, whose `verified_at` is the census its saga ran in the store before the backup. The receipt's fields:
+completed with no step in a restored copy, or a run of its saga from the apply's checkpoint
+that carries the census time, whose `verified_at` is the census its saga ran in the store
+before the backup. The receipt's fields:
 
 - `census`: every substrate the census counted and its count, zeros included. Keys are table
   names, `pg:<table>` for the Postgres authority, `copy:<table>` for a
