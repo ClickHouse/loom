@@ -278,6 +278,27 @@ def test_the_watermark_goes_back_only_to_the_page_the_outage_left(
     assert w._watermark["code_chunks"] == 100 + OUTAGE_STOP - 1
 
 
+def test_a_table_the_provider_being_down_skips_keeps_its_scan_from_zero(
+    monkeypatch: pytest.MonkeyPatch, scans: Any
+) -> None:
+    """A full-scan pass stops on the chunks: the summaries it did not read are read from
+    version 0 by a later pass, so a summary stub below their watermark is not left to the
+    next full scan."""
+    orgs = ["a"] * OUTAGE_STOP + ["b"]  # a reaches the stop, then b is unanswered too
+    chunks = [{**_chunk_stub("team-a", i, 100 * i), "org": o} for i, o in enumerate(orgs, 1)]
+    below = {**_summary_stub("team-a", 1, 40), "org": "a"}
+    _repo, emb = scans(
+        {"code_chunks": chunks, "code_summaries": [below]}, [("a", "team-a"), ("b", "team-a")]
+    )
+    monkeypatch.setattr(w, "_full_scan_at", 0.0)  # this pass scans from version 0
+    result = asyncio.run(w.run_pass())
+    assert result.full_scan and result.provider_down
+    assert w._watermark["code_summaries"] == 0
+    emb.down = False
+    asyncio.run(w.run_pass())  # both orgs sit this pass out
+    assert asyncio.run(w.run_pass()).summaries_embedded == 1
+
+
 def test_a_page_an_unanswered_org_fills_does_not_hold_back_the_others(
     monkeypatch: pytest.MonkeyPatch, scans: Any
 ) -> None:

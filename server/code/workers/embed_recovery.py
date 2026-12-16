@@ -219,8 +219,10 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
         and not await erasing.being_erased(cfg.org, cfg.namespace)
     ]
     for table, text_of in _TABLES:
-        if result.provider_down:
-            break  # no other call this pass
+        if result.provider_down:  # no other call this pass
+            if result.full_scan:
+                _watermark[table] = 0  # the scan from version 0 it owed comes next pass
+            continue
         embedded = await _recover_table(
             table,
             # An org whose calls went unanswered on the last table sends none on this one.
