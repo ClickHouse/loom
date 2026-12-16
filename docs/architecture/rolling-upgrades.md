@@ -7399,7 +7399,7 @@ full stop covers it.
      `261_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
-     steps of each run again, failing that run, and its
+     steps of each run again, failing that run, then that run's `in_progress` row, and its
      `erasure.completed` row before the completed ledger row, recording the saga `failed`
      when that write fails, which the recovery worker runs again. N's receipt names the
      time the saga's census found the session empty, which `loom restore-carry apply`

@@ -841,7 +841,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   unfinished, a request that failed after the row, or a run again of a completed saga that
   stopped before its first checkpoint, as long as the audit log keeps the row. Each run of
   the saga writes a start row before its steps, a resumed one too, and one not written
-  fails the run before any delete, and each start must be closed. The `erasure.completed`
+  fails the run before any delete, and each start must be closed. A resumed run writes its
+  `in_progress` row after its start. The recovery worker resumes a saga 5 minutes after its
+  last checkpoint, and `loom erasure-re-verify --resume` a failed session saga only more
+  than a minute after it, so the census of the run either starts closes the earlier run's
+  start. The `erasure.completed`
   row of the run that wrote it closes it, which names the run, and so does a receipt or
   the completed ledger row of the saga whose census is later than the start by more than
   the erasure ledger's 60-second clock bound and its second: two runs can overlap, and the

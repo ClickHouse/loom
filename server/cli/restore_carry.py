@@ -863,17 +863,18 @@ async def _open_sessions(
     more (`_SESSIONS_OPEN`). A completed row the ledger read holds closes them when its
     census is that much later than the last start, stored to the second: the recovery
     worker can run again a saga it listed before a run completed it, which writes its
-    start, on its own process's clock, and may delete before its first checkpoint, and
-    the run that completed it may have taken its census before that start. Each names
-    its org's `state` when the org is not active."""
+    start and its checkpoints on its own process's clock, and a checkpoint's version is
+    that clock's too, so one that trails sorts below the completed row, which stays the
+    saga's head while the run deletes; the run that completed it may have taken its
+    census before that start. Each names its org's `state` when the org is not active."""
     from server.cli.instance_export import stream_rows
     from server.core import org_names
-    from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
+    from server.erasure.app.ledger_reads import CENSUS_AFTER_START_S
     from server.erasure.domain.ledger_sql import SESSION_RUN_DAYS
 
     # The export refused an unfinished one: each is completed, by its last run's census.
     census = {str(r["id"]): _at(r["census_at"]) for r in held if r["census_at"]}
-    skew = timedelta(seconds=LEDGER_CLOCK_MARGIN_S + 1)
+    skew = timedelta(seconds=CENSUS_AFTER_START_S)
 
     def closed(r: dict[str, Any]) -> bool:
         done = census.get(str(r["id"]))
@@ -886,7 +887,7 @@ async def _open_sessions(
     params = {
         "since": to_naive_utc(since),
         "run_days": SESSION_RUN_DAYS,
-        "skew": LEDGER_CLOCK_MARGIN_S + 1,
+        "skew": CENSUS_AFTER_START_S,
     }
     return [
         {**r, "state": states.get(str(r["org"]))}

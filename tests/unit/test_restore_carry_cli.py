@@ -3484,7 +3484,8 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
     writes it is read the same way."""
     from server.erasure.api.erasure import ErasureRequestInput
     from server.erasure.app import saga
-    from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
+    from server.erasure.app.ledger_reads import CENSUS_AFTER_START_S, LEDGER_CLOCK_MARGIN_S
+    from server.erasure.domain.ledger_sql import SESSION_RUN_DAYS
     from server.erasure.workers.recovery import RecoveryConfig
     from server.observability.audit import audit_row
     from tests.unit import clickhouse_local
@@ -3508,8 +3509,9 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
         row = audit_row(event, org, "n", "human:a", subject, ts=when)
         return _insert("audit_log", json.dumps(row | {"ts": at}, default=str))
 
-    stale = RecoveryConfig().stale_threshold_seconds - 2 * LEDGER_CLOCK_MARGIN_S
-    soonest = datetime(2026, 1, 2) + timedelta(seconds=stale)
+    soonest = datetime(2026, 1, 2) + timedelta(
+        seconds=RecoveryConfig().stale_threshold_seconds - 2 * LEDGER_CLOCK_MARGIN_S
+    )
     setup = [
         clickhouse_local.ddl("audit_log"),
         # Completed, with its receipt.
@@ -3656,7 +3658,8 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
     setup.append(_insert("audit_log", json.dumps(row | {"ts": "2026-01-01 00:07:00"}, default=str)))
     setup.append(audit("erasure.completed", "e-13", "2026-01-08 00:07:00", "s9"))
     # e-11 is older: its receipt may have left.
-    since = {"since": datetime(2025, 12, 2), "run_days": 7, "skew": 61}
+    bounds = {"run_days": SESSION_RUN_DAYS, "skew": CENSUS_AFTER_START_S}
+    since = {"since": datetime(2025, 12, 2), **bounds}
     rows = clickhouse_local.run(setup, restore_carry._SESSIONS_OPEN, since)
     got = [(r["id"], r["org"], r["scope_value"], r["started_at"][:19]) for r in rows]
     assert got == [
@@ -3676,7 +3679,7 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
     older = clickhouse_local.run(
         setup,
         restore_carry._SESSIONS_OPEN,
-        {"since": datetime(1970, 1, 1), "run_days": 7, "skew": 61},
+        {"since": datetime(1970, 1, 1), **bounds},
     )
     assert [r["id"] for r in older][0] == "e-11"
 

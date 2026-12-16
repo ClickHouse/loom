@@ -568,6 +568,53 @@ async def test_a_session_saga_writes_its_receipt_before_its_completed_row(
     ]
 
 
+async def test_a_session_saga_s_run_again_checkpoints_after_its_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run again writes its start, then an `in_progress` checkpoint, before any step:
+    a run stopped in its first step leaves a last checkpoint after its start, which the
+    recovery worker and `loom erasure-re-verify --resume` wait out
+    (`restore_carry._SESSIONS_OPEN`). A checkpoint not written fails the run before any
+    step, and its failed row follows the start."""
+    saga_runner(monkeypatch)
+    events: list[tuple[str, ...]] = []
+    down = [True]
+
+    def record(name: str, fn: Any) -> tuple[str, Any]:
+        async def step(*args: Any) -> int:
+            events.append(("step", name))
+            return await fn(*args)
+
+        return name, step
+
+    async def checkpoint_row(row: Any) -> None:
+        if down[0] and row["status"] == "in_progress":
+            down[0] = False
+            raise BackendUnavailableError("ledger unavailable")
+        reason = str(row["failure_reason"]).split(":")[0]
+        events.append(("checkpoint", str(row["status"]), reason))
+
+    async def emit(event_type: str, **kw: Any) -> str:
+        events.append((event_type, kw["subject"]["run"]))
+        return ""
+
+    monkeypatch.setattr(saga, "SESSION_STEPS", tuple(record(n, f) for n, f in SESSION_STEPS))
+    monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
+    monkeypatch.setattr(saga.audit, "emit_strict", emit)
+    requested = datetime(2026, 1, 2, 3, 4, 5)
+    for _ in range(2):
+        await recovery._resume_one(
+            row=_ledger_row("e-again", requested, steps_completed=[]),
+            cfg=recovery.RecoveryConfig(),
+            result=recovery.RecoveryResult(),
+        )
+    starts = [i for i, e in enumerate(events) if e[0] == "erasure.started"]
+    assert len(starts) == 2 and all(events[i][1] not in ("", "e-again") for i in starts)
+    refused, ran = events[starts[0] : starts[1]], events[starts[1] :]
+    assert refused[1:] == [("checkpoint", "failed", "checkpoint")]
+    assert ran[1] == ("checkpoint", "in_progress", "") and ran[2][0] == "step"
+
+
 async def test_a_carried_session_saga_completes_with_no_step_after_its_receipt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1117,12 +1164,16 @@ async def test_a_stored_scope_spelling_a_lone_surrogate_ends_abandoned(
     result = recovery.RecoveryResult()
     await recovery._resume_one(row=row, cfg=recovery.RecoveryConfig(), result=result)
     assert result.failed_permanently == 1
+    # A session saga's run again checkpoints after its start, before its steps.
+    running = [("in_progress", 5, [])] if scope_type == "session" else []
     assert [(c["status"], c["attempts"], c["steps_completed"]) for c in written] == [
+        *running,
         ("failed", 5, []),
         ("failed", 5, []),
     ]
-    assert "VALIDATION_FAILED" in written[0]["failure_reason"]
-    assert written[1]["failure_reason"].startswith(ABANDONED_REASON_PREFIX)
+    failed, abandoned = written[-2:]
+    assert "VALIDATION_FAILED" in failed["failure_reason"]
+    assert abandoned["failure_reason"].startswith(ABANDONED_REASON_PREFIX)
     assert not may_cover_intake(scope_type, scope_value, *unfenced)
 
 

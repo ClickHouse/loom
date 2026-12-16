@@ -24,6 +24,7 @@ from server.erasure.domain.receipts import receipt_version
 from server.erasure.domain.scopes import census_scope_type
 from server.erasure.store.rows import (
     CheckpointRow,
+    FailedRow,
     LedgerRow,
     RequestStatusRow,
     ResumeRow,
@@ -136,10 +137,10 @@ async def list_failed_requests(
     *,
     org: str | None = None,
     ch: _CHClient | None = None,
-) -> list[LedgerRow]:
+) -> list[FailedRow]:
     """Every saga the ledger holds as `failed`, attempts budget spent or not,
-    with its last reason and verify columns — what `loom erasure-re-verify`
-    reads. The recovery worker stops at `max_attempts`; an
+    with its last reason, verify columns and checkpoint time — what `loom
+    erasure-re-verify` reads. The recovery worker stops at `max_attempts`; an
     operator does not."""
     ch = ch or _default_client()
     where = "status = 'failed' AND " + LIVE_LEDGER
@@ -151,14 +152,14 @@ async def list_failed_requests(
         f"""
         SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked,
                attempts, steps_completed, requested_at, failure_reason,
-               residue_count, residue, verified_at, census
+               residue_count, residue, verified_at, census, last_checkpoint_at
         FROM loom.erasure_requests FINAL
         WHERE {where}
         ORDER BY requested_at
         """,
         params=params,
     )
-    return cast("list[LedgerRow]", rows)
+    return cast("list[FailedRow]", rows)
 
 
 async def list_completed_requests(

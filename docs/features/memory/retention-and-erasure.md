@@ -519,7 +519,8 @@ org admins, less the restricted namespaces they cannot see. It shows for 6 days,
 ledger rows expire after 7: its `erasure.started` and `erasure.completed` audit rows are
 the lasting record. The request writes the first before the saga's `in_progress` row, and
 one not written fails the request before any delete; a run again of the saga writes
-another before its steps, and one not written fails the run. The saga writes the second
+another before its steps, and its `in_progress` row after it, and a start not written fails
+the run. The saga writes the second
 before its completed row, and a write that fails fails the saga, which the recovery worker
 runs again, so a session erasure its saga completed has it. It names the time the saga's
 census found the session empty, which `loom restore-carry` carries. A run again deletes the turns
