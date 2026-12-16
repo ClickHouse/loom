@@ -154,14 +154,17 @@ async def _seed_the_bound(org: str, namespace: str) -> None:
     now: the newest LIVE pending, the next EXPIRED pending past their expiry, the rest
     decided, each a pending version and then its decision, as a live table holds them.
     Every fifth is a `supports` link to a row of no kind, so every page reads the kind
-    suggestions its links need."""
+    suggestions its links need. The live rows sit an hour later and the rest an hour
+    earlier, so no row crosses its expiry while the test runs."""
     rows = await written(org, namespace, 200)
     now = naive_utc_now_ms()
     step = timedelta(days=DAYS) / (DAYS * PER_DAY)
+    margin = timedelta(hours=1)
     pairs = ((a, b) for a in rows for b in rows if a is not b)
     batch: list[dict[str, Any]] = []
     for k, (a, b) in zip(range(DAYS * PER_DAY), pairs, strict=False):
-        row = pending(a, b, at=now - step * k, relation="supports" if k % 5 == 0 else "depends_on")
+        at = now - step * k + (margin if k < LIVE else -margin)
+        row = pending(a, b, at=at, relation="supports" if k % 5 == 0 else "depends_on")
         batch.append(row)
         if k >= LIVE + EXPIRED:
             state = ("accepted", "rejected", "dropped")[k % 3]

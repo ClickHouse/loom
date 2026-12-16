@@ -18,8 +18,9 @@ from server.memory.domain.link_suggestions import Direction, SuggestionSaidBy, S
 
 
 class MemorySuggestionsInput(BaseModel):
-    """The pending link and kind suggestions in the caller's read scope, newest first, with
-    a count of those naming a row the caller cannot read."""
+    """Pending link and kind suggestions in the caller's read scope, newest first.
+
+    Those naming a row the caller cannot read are counted, never listed."""
 
     org: str
     namespace: str
@@ -49,8 +50,8 @@ class MemorySuggestionsInput(BaseModel):
 class Suggestion(BaseModel):
     # The id `memory.suggestion_decide` takes.
     id: str
-    # The hash of what this answer shows of the suggestion; an accept sends it back as the
-    # id's `approved_sha256`.
+    # The hash of the suggestion as stored, the reason and quote this answer may leave out
+    # included; an accept sends it back as the id's `approved_sha256`.
     content_sha256: str
     # `kind`: the row may be of `suggested_kind`; `link`: the row links to `target_key`.
     type: SuggestionType
@@ -77,9 +78,11 @@ class Suggestion(BaseModel):
     target_status: str = ""
     # On a link, why the other end was set aside; "" when it is not set aside.
     target_set_aside: str = ""
-    # Why the model suggested it, in one sentence.
+    # Why the model suggested it, in one sentence; "" when either end is a
+    # high-sensitivity row.
     reason: str
-    # On a link, the words of a new row that state it; "" on a kind.
+    # On a link, the words of a new row that state it; "" on a kind and when either end is
+    # a high-sensitivity row.
     quote: str = ""
     # Who said the rows the suggestion rests on: `user`, `assistant` or `mixed`.
     said_by: SuggestionSaidBy

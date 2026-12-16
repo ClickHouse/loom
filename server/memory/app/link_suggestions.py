@@ -5,9 +5,13 @@ naming some keys (the chain read).
 A suggestion names its ends by row id, at the revisions it was made from
 (`memory_sha256`, `target_sha256`). It is shown only while the caller can read both ends
 at those revisions, each served, or held for review where the caller sees the held row;
-any other is counted in `hidden` and never named. Whether a row is held is read from its
-current status, never from the suggestion's `held` column, so a row kept since shows its
-suggestions at once.
+any other is counted in `hidden` and never named. An end's held state is its current
+status. The list and its count leave out a suggestion whose stored `held` column is set
+unless the caller sees every held row, so any other caller lists a kept row's
+suggestions once that column is cleared.
+
+A suggestion with a `high` end is listed with neither that end's excerpt nor the
+suggestion's reason or quote, which copy or paraphrase its text.
 """
 
 from __future__ import annotations
@@ -147,6 +151,9 @@ def _said_by(r: Mapping[str, Any], me: str | None) -> tuple[str, bool]:
 def _suggestion(s: _Shown, me: str | None, kind_rows: Sequence[Mapping[str, Any]]) -> Suggestion:
     r, memory, target = s.row, s.memory, s.target
     said_by_person, said_by_you = _said_by(r, me)
+    # An end labelled `high` after the suggestion was made keeps its revision, so the
+    # stored quote and reason may hold its words.
+    high = memory.sensitivity == "high" or (target is not None and target.sensitivity == "high")
     state = record_kinds.state_of(target.memory_type, target.tags) if target is not None else None
     return Suggestion(
         id=r["id"],
@@ -165,8 +172,8 @@ def _suggestion(s: _Shown, me: str | None, kind_rows: Sequence[Mapping[str, Any]
         target_kind=state.kind if state else "",
         target_status=state.status if state else "",
         target_set_aside=state.set_aside.reason if state and state.set_aside else "",
-        reason=r["reason"],
-        quote=r["quote"],
+        reason="" if high else r["reason"],
+        quote="" if high else r["quote"],
         said_by=r["said_by"],
         said_by_person=said_by_person,
         said_by_you=said_by_you,
@@ -254,7 +261,7 @@ async def list_page(
         "since": to_naive_utc(input.since),
         "keys": keys,
         "workstream": input.workstream,
-        # A held row's suggestions are counted only for who sees every held row.
+        # A held row's suggestions are read only for who sees every held row.
         "include_held": held_seen is None,
     }
     if input.count_only:
@@ -269,7 +276,7 @@ async def list_page(
     )
     shown, examined = _visible(rows, ends, held_seen, input.limit)
     lacking = sorted({end.memory_key for s in shown for end, _ in _lacking_kinds(s)})
-    kind_rows = await store.pending_for_keys(org, namespace, lacking, now=now)
+    kind_rows = await store.pending_for_keys(org, namespace, lacking, now=now, kinds_only=True)
     more = examined < len(rows) or len(rows) == domain.LIST_SCAN
     last = rows[examined - 1] if more else None
     return MemorySuggestionsOutput(

@@ -3025,7 +3025,7 @@ module ClickHouse
         end
 
         # `memory.suggestions` (viewer, read-only, experimental).
-        # The pending link and kind suggestions in the caller's read scope, newest first, with
+        # Pending link and kind suggestions in the caller's read scope, newest first.
         # Required: org, namespace.
         def suggestions(body = nil, request_options: nil, **fields)
           call_op("memory.suggestions", body, fields, request_options)

@@ -31,6 +31,8 @@ from server.settings import settings
 ORG, NS = "acme", "team"
 AT = datetime(2026, 11, 20, 9, 0, 0)
 ANA, BO = "human:ana@example.test", "human:bo@example.test"
+# The store's bound on the suggestions a key read answers for each key.
+PER_KEY = store._PER_KEY
 
 
 def head(mid: str, key: str, **over: Any) -> MemoryRow:
@@ -127,27 +129,41 @@ class World:
     def add(self, *rows: MemoryRow) -> None:
         self.heads |= {r.memory_id: r for r in rows}
 
+    def _pending(self, include_held: bool) -> list[dict[str, Any]]:
+        return [r for r in self.rows if include_held or not r["held"]]
+
     async def pending_page(self, org: str, namespace: str, **kw: Any) -> list[dict[str, Any]]:
         self.reads.append(("page", kw))
         after = kw["after"]
         rows = [
             r
-            for r in self.rows
+            for r in self._pending(kw["include_held"])
             if after is None or (r["suggested_at"], r["fingerprint"].decode()) < after
         ]
         return rows[: kw["scan"]]
 
     async def pending_count(self, org: str, namespace: str, **kw: Any) -> int:
         self.reads.append(("count", kw))
-        return len(self.rows)
+        return len(self._pending(kw["include_held"]))
 
     async def pending_for_keys(
-        self, org: str, namespace: str, keys: Sequence[str], *, now: datetime
+        self,
+        org: str,
+        namespace: str,
+        keys: Sequence[str],
+        *,
+        now: datetime,
+        kinds_only: bool = False,
     ) -> list[dict[str, Any]]:
+        """As the store answers: every kind suggestion on `keys`, or the newest
+        `PER_KEY` suggestions a key."""
         if not keys:
             return []
-        self.reads.append(("keys", list(keys)))
-        return [r for r in self.rows if r["from_key"] in keys or r["to_key"] in keys]
+        self.reads.append(("kinds" if kinds_only else "keys", list(keys)))
+        rows = [r for r in self.rows if r["from_key"] in keys or r["to_key"] in keys]
+        if kinds_only:
+            return [r for r in rows if r["type"] == "kind"]
+        return rows[: PER_KEY * len(keys)]
 
     async def heads_by_ids(
         self, org: str, namespace: str, ids: Sequence[str], *, strong: bool = False
@@ -274,21 +290,30 @@ async def test_held_row_seen_only_by_who_sees_it(
     b = head("m-2", "auth/tokens")
     world.add(held, b)
     world.rows = [stored(held, b, 0, held=1)]
-    # Ana sees only her own captures held: Bo's held row hides the suggestion.
+    # Ana does not see every held row: neither her page nor her count reads it.
     out = await page()
-    assert (out.suggestions, out.hidden) == ([], 1)
+    assert (out.suggestions, out.total, out.hidden) == ([], 0, 0)
     (filters,) = [kw for name, kw in world.reads if name == "page"]
     assert filters["include_held"] is False
-    held_seen(monkeypatch, BO)
-    out = await page()
-    assert [s.held for s in out.suggestions] == [True]
-    # Whoever sees every held row sees it too; once kept, the row is live to everyone
-    # though the stored column still says held.
+    # Whoever sees every held row sees it, and reads its held state from the row: once
+    # kept, it is live though the stored column still says held.
     held_seen(monkeypatch, None)
     assert [s.held for s in (await page()).suggestions] == [True]
     world.add(head("m-1", "auth/login", actor=BO))
-    held_seen(monkeypatch, ANA)
     assert [s.held for s in (await page()).suggestions] == [False]
+    # Ana lists it once the column is cleared.
+    held_seen(monkeypatch, ANA)
+    assert (await page()).suggestions == []
+    world.rows = [stored(held, b, 0)]
+    assert [s.held for s in (await page()).suggestions] == [False]
+    # The chain read takes held rows too: a held row's suggestion is shown to whoever sees
+    # that row, and to nobody else.
+    world.add(held)
+    world.rows = [stored(held, b, 0, held=1)]
+    assert await link_suggestions.pending_for_keys(ORG, NS, ["auth/login"]) == []
+    held_seen(monkeypatch, BO)
+    shown = await link_suggestions.pending_for_keys(ORG, NS, ["auth/login"])
+    assert [s.held for s in shown] == [True]
 
 
 async def test_high_row_has_no_excerpt(world: World) -> None:
@@ -298,6 +323,20 @@ async def test_high_row_has_no_excerpt(world: World) -> None:
     world.rows = [stored(secret, b, 0)]
     (s,) = (await page()).suggestions
     assert (s.memory_excerpt, s.target_excerpt) == ("", '{"text": "a value that is JSON"}')
+    # The reason and quote may copy a `high` end's words, at either end; the hash an
+    # accept sends back is still the stored suggestion's.
+    assert (s.reason, s.quote) == ("", "")
+    assert s.content_sha256 == domain.content_sha256(world.rows[0])
+    world.rows = [stored(b, secret, 0)]
+    (s,) = (await page()).suggestions
+    assert (s.target_excerpt, s.reason, s.quote) == ("", "", "")
+    (s,) = await link_suggestions.pending_for_keys(ORG, NS, ["ops/keys"])
+    assert (s.target_excerpt, s.reason, s.quote) == ("", "", "")
+    plain = head("m-4", "auth/session")
+    world.add(plain)
+    world.rows = [stored(b, plain, 0)]
+    (s,) = (await page()).suggestions
+    assert (s.reason, s.quote) == ("one rests on the other", "rests on the other")
     long = head("m-3", "notes/long", value="word " * 100)
     world.add(long)
     world.rows = [stored(long)]
@@ -368,7 +407,20 @@ async def test_needs_kind_names_the_pending_kind_ids(world: World) -> None:
         [],
     ]
     # One read of the kind suggestions, for the ends that lack a kind.
-    assert ("keys", ["bench/run-3", "cache/claim"]) in world.reads
+    assert ("kinds", ["bench/run-3", "cache/claim"]) in world.reads
+
+
+async def test_needs_kind_survives_many_newer_links_on_the_key(world: World) -> None:
+    """A busy hypothesis gathers links faster than its kind suggestion is refreshed; the
+    kind read takes kind suggestions alone, so the newer links never push it out."""
+    claim = head("m-1", "cache/claim")
+    runs = [head(f"r-{n}", f"bench/run-{n}") for n in range(PER_KEY + 5)]
+    world.add(claim, *runs)
+    links = [stored(run, claim, n, relation="supports") for n, run in enumerate(runs)]
+    as_hypothesis = stored(claim, None, len(runs), suggested_kind="hypothesis")
+    world.rows = [*links, as_hypothesis]
+    (s,) = (await page(limit=1)).suggestions
+    assert s.needs_kind == [as_hypothesis["id"]]
 
 
 async def test_cursor_advances_past_a_scan_without_a_full_page(

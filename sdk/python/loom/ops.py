@@ -27679,7 +27679,7 @@ class MemoryStatus(TypedDict, total=False):
 
 
 class MemorySuggestionsInput(TypedDict, total=False):
-    "The pending link and kind suggestions in the caller's read scope, newest first, with"
+    "Pending link and kind suggestions in the caller's read scope, newest first."
 
     org: Required[str]
     namespace: Required[str]
@@ -27693,7 +27693,7 @@ class MemorySuggestionsInput(TypedDict, total=False):
 
 
 class MemorySuggestionsBody(TypedDict, total=False):
-    "The pending link and kind suggestions in the caller's read scope, newest first, with"
+    "Pending link and kind suggestions in the caller's read scope, newest first."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

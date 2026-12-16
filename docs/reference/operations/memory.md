@@ -2781,7 +2781,7 @@ The current status of some memories, by id: which automatic retirements still st
 
 ## `memory.suggestions`
 
-The pending link and kind suggestions in the caller's read scope, newest first, with a count of those naming a row the caller cannot read.
+Pending link and kind suggestions in the caller's read scope, newest first.
 
 `POST /v1/memory.suggestions` · MCP `loom_memory_suggestions` · role `viewer` · read · not listed under the MCP `all` toolset
 

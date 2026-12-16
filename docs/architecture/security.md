@@ -2217,7 +2217,8 @@ no search leg returns it. The other reads that could serve its value follow thre
   expansion.
 - Listed without the value: `memory.list` (no value or hash, `value_truncated: true`, and
   `contains` does not search it), `conflicts.list`, `memory.proposals`, `memory.suggestions`
-  (an empty excerpt for a `high` end), and the preview of a `memory.move` dry run.
+  (an empty excerpt for a `high` end, and an empty reason and quote when either end is
+  `high`), and the preview of a `memory.move` dry run.
 - Read by key and audited: `memory.get`, `memory.get_by_id`, `memory.bulk_get`,
   `memory.history` (one row per version it serves of a row with any `high` version, since
   the version before a sweep labelled the row holds the same value unlabelled; a redacted
