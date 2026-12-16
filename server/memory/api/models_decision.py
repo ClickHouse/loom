@@ -8,8 +8,10 @@ depends_on edges upstream (what led here or what it rests on) and downstream (wh
 this led to or what rests on it).
 `decision.outcome` records what actually happened and credits the memories
 the deciding run relied on. `decision.review` is a person's confirmation, correction or
-mark of a decision, or its withdrawal. Handlers: server/memory/app/decision.py, and
-server/memory/app/decision_review.py for decision.review.
+mark of a decision, or its withdrawal; `decision.review_queue` lists the meeting and chat
+decisions that wait for one, and the decisions marked wrong. Handlers:
+server/memory/app/decision.py, server/memory/app/decision_review.py for decision.review
+and server/memory/app/review_queue.py for decision.review_queue.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from server.core.naming import SENTINEL
+from server.knowledge.api.models_discussion import LowConfidenceSpan
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_common import FileRefs, IdentityName
 from server.memory.api.models_trust import Confirmation, DecisionTrustOut, QuoteOut
@@ -330,3 +333,121 @@ class DecisionReviewOutput(BaseModel):
     reopened: bool = False
     # True when a namespace admin's withdraw undid another person's mark.
     as_admin: bool = False
+
+
+class DecisionReviewQueueInput(BaseModel):
+    org: str
+    namespace: str
+    # meeting or chat; unset lists both (with marked_wrong, every origin).
+    origin: Literal["meeting", "chat"] | None = None
+    # Only decisions mined from this source's documents (its name); '' lists every source.
+    source: str = Field(default="", max_length=200)
+    # true: only decisions with check flags not yet checked; false: only those with none.
+    has_check_flags: bool | None = None
+    # true: only decisions a steward asked evidence for; false: only those without.
+    needs_evidence: bool | None = None
+    # Only decisions from meetings and Slack conversations whose recorded emails of the
+    # people in them include one of your verified emails.
+    participant_mine: bool = False
+    # Days back from now by the meeting's or conversation's time (0 lists every one;
+    # default 30).
+    window_days: int = Field(default=30, ge=0, le=3650)
+    # Only decisions mined from the document at this address (a meeting's or a Slack
+    # conversation's source_uri); '' lists every one.
+    source_uri: str = Field(default="", max_length=2048)
+    # Only the decision under this memory_key (its one row; send window_days 0 to find it
+    # at any date); '' lists every one.
+    memory_key: str = Field(default="", max_length=512)
+    # true: the decisions marked wrong whose mark stands, newest mark first, from every
+    # origin (meetings, Slack, documents, recorded decisions), instead of those waiting for
+    # review; only `origin`, `memory_key`, `include_quotes`, `limit` and `cursor` apply,
+    # and no date window.
+    marked_wrong: bool = False
+    # Also answer up to 5 other supporting quotes of each decision.
+    include_quotes: bool = False
+    # Decisions per page (1-100, default 20).
+    limit: int = Field(default=20, ge=1, le=100)
+    # The `next_cursor` of the page before; '' reads the first page.
+    cursor: str = Field(default="", max_length=512)
+
+
+class QueueItem(BaseModel):
+    # The meeting's or conversation's title; '' when its document cannot be read.
+    title: str
+    # The meeting's topic as its store names it; '' when unknown.
+    topic: str = ""
+    # When the meeting started or the conversation was held, UTC; null when unknown.
+    item_time: datetime | None = None
+    # The document's address; '' for a recorded decision.
+    source_uri: str
+    # The name of the source the document came from; '' when unknown.
+    source_name: str = ""
+    # The recording's share link, else the document's own link; '' when none is known.
+    link: str = ""
+
+
+class QueueQuote(QuoteOut):
+    # Check-flag spans inside `text` ([start, end) character offsets).
+    check_spans: list[tuple[int, int]] = Field(default_factory=list)
+    # Low-confidence spans inside `text`, with the vendor's score and the offset from the
+    # start of the quote's recording file (recording_file; -1 when unknown).
+    low_confidence_spans: list[LowConfidenceSpan] = Field(default_factory=list)
+    # The turn before and after the quote's turn, "<speaker>: <text>" cut to 300
+    # characters; '' when unknown.
+    turn_before: str = ""
+    turn_after: str = ""
+
+
+class QueueRow(DecisionTrustOut):
+    # The decision row's id, content hash and version: what decision.review takes.
+    memory_id: str
+    namespace: str
+    memory_key: str
+    # '' for a decision whose sensitivity is high: read it by id to review it.
+    content_sha256: str
+    version: int
+    # What was decided; '' for a decision whose sensitivity is high.
+    outcome: str
+    category: str
+    scenario: str
+    # The meeting or conversation the decision was mined from.
+    item: QueueItem
+    # The outcome quote with its turn, check-flag spans and the turns around it; null for
+    # a recorded decision.
+    quote: QueueQuote | None = None
+    # How many other supporting quotes the decision has (0-5), served with or without
+    # include_quotes; more_quotes lists them with include_quotes.
+    more_quotes_count: int = 0
+    more_quotes: list[QuoteOut] = Field(default_factory=list)
+    # The review actions you may take on the decision (decision.review), in order.
+    review_actions: list[str] = Field(default_factory=list)
+    # For each action shown refused: why (writer_required, not_participant, ...).
+    review_refusals: dict[str, str] = Field(default_factory=dict)
+    # For each action in review_refusals: the sentence to show beside it, written for you
+    # and for where the decision came from. Names your own verified email when the refusal
+    # is that you are not on the attendee list; never anyone else's.
+    review_refusal_text: dict[str, str] = Field(default_factory=dict)
+    # True when one of your verified emails is among the recorded emails of the meeting's
+    # attendees or of the people in the Slack conversation.
+    caller_participant: bool = False
+    # Your own standing review of this decision: confirm, correct (your edit, which you
+    # confirmed) or reject (your mark); '' when none of yours stands.
+    caller_review: Literal["", "confirm", "correct", "reject"] = ""
+
+
+class DecisionReviewQueueOutput(BaseModel):
+    # Newest meeting or conversation first; with marked_wrong, newest mark first.
+    rows: list[QueueRow]
+    # About how many decisions the filters select, all pages: an upper bound, since a
+    # page drops the rows it finds confirmed or changed since the count was read.
+    total: int
+    # Of `total`, those from meetings and Slack conversations you took part in (matched by
+    # your verified emails); 0 with marked_wrong.
+    participant_items: int
+    # When a window is set and the first page holds nothing: about how many decisions the
+    # same filters select outside the window (window_days 0 lists them); 0 otherwise.
+    older_total: int = 0
+    # Pass as `cursor` for the next page; '' on the last.
+    next_cursor: str = ""
+    # Reads that failed and what they left out, as "<plane>: <effect>" notes.
+    degraded: list[str] = Field(default_factory=list)

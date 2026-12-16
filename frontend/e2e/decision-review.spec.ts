@@ -1,11 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { violations } from "./axe";
-import { decisionReviewed, installApi, meetingDecision, posted } from "./fixtures";
+import { decisionReviewed, installApi, meetingDecision, posted, queuePage, queueRow } from "./fixtures";
 
-// A person reviews a decision mined from a meeting in the memory drawer, against a mocked
-// API. A participant confirms it: Confirm takes Verify's place, sends the hash of the text the
-// drawer shows, and the toast's Undo withdraws the confirmation. A writer edits and confirms
-// it, or marks it wrong and undoes the mark.
+// A person reviews a decision mined from a meeting, against a mocked API. In the memory
+// drawer a participant confirms it: Confirm takes Verify's place, sends the hash of the text
+// the drawer shows, and the toast's Undo withdraws the confirmation. A writer edits and
+// confirms it, or marks it wrong and undoes the mark. On the review queue's Meetings and
+// chat tab a confirmed decision leaves the list.
 
 const KEY = "decision:redis";
 const OPEN = `/memories?memory=${encodeURIComponent(KEY)}`;
@@ -159,4 +160,44 @@ test("a writer marks a meeting decision wrong, and Undo reopens it", async ({ pa
   ).toBeVisible();
   expect(reviews[1]).toMatchObject({ action: "withdraw" });
   await expect(drawer.getByRole("button", { name: "Mark as wrong…" })).toBeVisible();
+});
+
+test("the Meetings and chat tab lists a waiting decision with its marks, and Confirm takes it off", async ({
+  page,
+}) => {
+  await installApi(page);
+  const reads: Record<string, unknown>[] = [];
+  const reviews: Record<string, unknown>[] = [];
+  const row = queueRow("decision-rollout");
+  await page.route("**/v1/decision.review_queue", (r) => {
+    reads.push(posted(r));
+    return r.fulfill({ json: queuePage(reviews.length ? [] : [row]) });
+  });
+  await page.route("**/v1/decision.review", (r) => {
+    const call = posted(r);
+    reviews.push(call);
+    return r.fulfill({ json: decisionReviewed(row, call) });
+  });
+  await page.goto("/admin/review_queue?tab=meetings_chat");
+  const tab = page.getByRole("tab", { name: /Meetings and chat/ });
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  await expect(tab).toContainText("1");
+  const item = page.getByRole("listitem").filter({ hasText: "Roll out payments in Rusk at 18%" });
+  await expect(item.locator("#flag-m-decision-rollout-0")).toHaveText(/18%/);
+  await expect(item.getByText("Ana Ruiz: Where do we start?")).toBeVisible();
+  await expect(item.getByText("Cy: Agreed.")).toBeVisible();
+  // The caller took part in the waiting decision's meeting, so the list opens on their own
+  // conversations, in the server's default window.
+  expect(reads.at(-1)).toMatchObject({ namespace: "bench", participant_mine: true });
+  expect(reads.at(-1)).not.toHaveProperty("window_days");
+  expect(await violations(page)).toEqual([]);
+
+  await item.getByRole("button", { name: "Confirm" }).click();
+  await expect(page.locator("[data-toast-viewport] [data-toast-kind]").filter({ hasText: "Confirmed." })).toBeVisible();
+  expect(reviews[0]).toMatchObject({
+    memory_id: "m-decision-rollout",
+    action: "confirm",
+    if_match_sha256: row.content_sha256,
+  });
+  await expect(page.getByText("Nothing from conversations you were in.")).toBeVisible();
 });

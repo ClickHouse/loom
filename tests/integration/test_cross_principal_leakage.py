@@ -3054,6 +3054,83 @@ async def test_a_meetings_attendee_who_reads_only_the_decision_confirms_it_learn
     assert not [v for v in args.values() if "@" in str(v)], args
 
 
+async def test_the_review_queue_serves_another_namespaces_meeting_only_to_its_readers(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """decision.review_queue of a decision in Y mined from a meeting in X. A viewer of Y
+    alone gets the row with Y's own copy of the quote (words, speaker, time said) and
+    nothing of X: no title, topic, link, turn around the quote or attendee email; a
+    viewer of X and Y gets X's title, link and turns. A viewer of another namespace is
+    refused Y's queue, waiting or marked wrong, with AUTH_INSUFFICIENT."""
+    from dataclasses import replace
+
+    from server.core.ch import get_client
+    from server.knowledge.domain.discussion import Participant
+    from server.knowledge.store import documents
+    from tests.integration import _lineage as lineage
+
+    await get_client().connect()
+    org = unique_org("leak-queue")
+    ns_x, ns_y, ns_z = (f"{p}-{uuid.uuid4().hex[:6]}" for p in ("x", "y", "z"))
+    ana, dan = "ana@acme.com", "dan@acme.com"
+    topic = "Export launch, board only"
+    attendees = [Participant("Ana Ruiz", ana, "zoom-1"), Participant("Dan", dan, "zoom-2")]
+    uri = await lineage.add_meeting(org, ns_x, attendees, topic=topic)
+    (doc,) = await documents.get_many_by_uris(org, ns_x, [uri])
+    at = doc.content.index(lineage.MEETING_OUTCOME)
+    quote = replace(
+        lineage.MEETING_QUOTE, char_start=at, char_end=at + len(lineage.MEETING_OUTCOME)
+    )
+    section = "12:34–12:43: We ship the export on Friday."
+    key = await lineage.record_as_extractor(
+        org, ns_y, f"knowledge:{ns_x}/{uri}#{section}", "export ship date", lineage.MEETING_OUTCOME
+    )
+    transcript = {"ingested_format": "transcript"}
+    await lineage.record_mined(org, ns_y, key, ns_x, uri, section, quote, transcript)
+    of_x = (lineage.MEETING_TITLE, topic, lineage.RECORDING_LINK, "customer demo", dan)
+
+    def person(namespaces: list[str], who: str = ana) -> str:
+        return mint_test_token(
+            org=org, namespaces=namespaces, roles=["viewer"], subject=who, is_service_account=False
+        )
+
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+
+        async def queue(token: str, **body: Any) -> httpx.Response:
+            return await c.post(
+                "/v1/decision.review_queue",
+                json={"org": org, "namespace": ns_y, **body},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+
+        alone = await queue(person([ns_y]))
+        assert alone.status_code == 200, alone.text
+        leaked = [fact for fact in of_x if fact in alone.text]
+        assert not leaked and ana not in alone.text, (leaked, alone.text[:500])
+        (row,) = alone.json()["rows"]
+        assert (row["origin"], row["memory_key"]) == ("meeting", key), row
+        assert (row["item"]["title"], row["item"]["topic"], row["item"]["link"]) == ("", "", "")
+        served = row["quote"]
+        assert (served["text"], served["speaker"]) == (lineage.MEETING_OUTCOME, "Ben"), served
+        assert served["said_at"] and served["link"] == ""
+        assert (served["turn_before"], served["turn_after"]) == ("", ""), served
+        assert served["low_confidence_spans"] == []
+        assert row["caller_participant"] is True and row["review_actions"] == ["confirm"], row
+
+        both = await queue(person([ns_x, ns_y]))
+        assert both.status_code == 200, both.text
+        (row,) = both.json()["rows"]
+        assert row["item"]["title"] == lineage.MEETING_TITLE, row["item"]
+        assert row["item"]["link"] == lineage.RECORDING_LINK, row["item"]
+        assert row["quote"]["turn_after"] == "Ana Ruiz: The customer demo is on Monday."
+
+        for body in ({}, {"marked_wrong": True}):
+            refused = await queue(person([ns_z], "cy@acme.com"), **body)
+            assert refused.status_code == 403, (body, refused.text)
+            assert refused.json()["detail"]["code"] == "AUTH_INSUFFICIENT", refused.text
+            assert key not in refused.text and lineage.MEETING_OUTCOME not in refused.text
+
+
 def test_a_session_delete_without_reach_answers_as_for_an_unknown_session(
     control_plane_url, seed, tokens
 ) -> None:

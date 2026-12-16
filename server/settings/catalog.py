@@ -7587,6 +7587,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # meetings), measured p50 287 ms and p99 330 ms; her 200 withdraws p50 297 ms and p99
     # 363 ms; 200 repeat confirms, which write nothing, p50 139 ms and p99 176 ms.
     "decision.review": 2000,
+    # The fleet-version check (cached), the caller's spellings, one key-page statement
+    # over the namespace's edges, heads and turn participants, one round of six keyed
+    # reads side by side (the edges, the heads, the decision records, the review records,
+    # the cited documents' facts, the write grant), and the turn maps and texts of the
+    # quoted revisions. Not measured.
+    "decision.review_queue": 2000,
     # A strict identity read of the names (150 ms), the preview counts in the 150 ms
     # left; a commit adds the audit row, the identity key and the decision's rows.
     "entity.decide": 300,

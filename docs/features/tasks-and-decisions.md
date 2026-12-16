@@ -585,6 +585,50 @@ A correction changes the decision's text, so the reject after it names the `cont
 The [op's page](./memory/history-and-provenance.md#reviewing-a-decision-decisionreview) has the rules and every
 surface.
 
+### Decisions that wait for review
+
+`decision.review_queue` lists the meeting and Slack decisions of a namespace that no person
+has confirmed, newest meeting or conversation first. Each row holds the quote the decision
+was mined from, the turns before and after it, its check flags, its confirmation and the
+review actions the caller may take. A viewer reads it. `total` counts every page and
+`participant_items` the decisions from conversations the caller took part in, matched by
+their verified emails as for a confirm. `participant_mine`, `origin` (`meeting` or `chat`),
+`source`, `has_check_flags` and `needs_evidence` narrow the list, and `include_quotes` adds
+up to five other quotes of each decision.
+
+- **The window.** The list holds the last 30 days by the meeting's or conversation's time
+  (`window_days`). When the first page is empty, `older_total` counts the older decisions
+  that wait, and `window_days: 0` lists every date.
+- **One decision or one meeting.** `memory_key` reads one decision, and `source_uri` the
+  decisions of one meeting or Slack conversation. Send `window_days: 0` with either to
+  find it at any date.
+- **Marked wrong.** `marked_wrong: true` lists the decisions whose mark stands, newest mark
+  first, from every origin: meetings, Slack, documents and recorded decisions. The person
+  who marked one, or a namespace admin, is offered `withdraw`, which reopens it. Only
+  `origin`, `memory_key`, `include_quotes`, `limit` and `cursor` apply there, and another
+  filter answers 422 `reason=filters`.
+
+A decision leaves the list once a person confirms it or marks it wrong, and once an erasure
+or a removal of its meeting reaches it. A row from a meeting in a namespace the caller
+cannot read keeps the quote's text, speaker and time, and leaves out the meeting's title,
+its link and the turns around the quote. A read that could not decide the actions offers
+none and names `decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
+
+In the dashboard the Review queue's **Meetings and chat** tab holds the list, with its
+count ([the Review queue](./dashboard.md#the-review-queue)). **Waiting** and **Marked
+wrong** switch the view, **All**, **Meetings** and **Slack** the origin, and the chips the
+filters; **Include older than 30 days** lifts the window. The memory drawer's
+**Unconfirmed** label opens the tab on that decision
+(`/admin/review_queue?tab=meetings_chat&key=<memory_key>`), and `source_uri` in the address
+opens the decisions of one meeting. From the command line
+([without the dashboard](../guides/without-the-dashboard.md#list-the-decisions-that-wait-for-review)):
+
+```bash
+loom review list --namespace eng --mine
+loom review list --namespace eng --key decision:redis --all-dates
+loom review list --namespace eng --marked-wrong
+```
+
 ### Decisions that rest on assumptions
 
 A decision made under an assumption names it in `depends_on`; what led to the decision goes

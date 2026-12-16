@@ -17,7 +17,8 @@ import { useStore } from "../../lib/state";
 import { invalidateShared } from "../../lib/sharedReads";
 import { axeViolations } from "../../test/axe";
 import { must } from "../../test/must";
-import { ReviewQueue } from "./ReviewQueue";
+import { listReviewQueue, type ReviewQueuePage } from "../../api/reviewQueue";
+import { MEETINGS_UNAVAILABLE, ReviewQueue } from "./ReviewQueue";
 import { useFactResolves } from "./CuratorDraftReview";
 import { ApiError } from "../../lib/errors";
 import { SENSITIVE_READ_BY_KEY } from "../../lib/format";
@@ -58,6 +59,12 @@ vi.mock("../../api", async (importOriginal) => {
     listSkillDrafts: vi.fn(async () => ({ skills: [], total: 0, next_cursor: "" })),
   };
 });
+// The Meetings and chat tab's count and list: nothing waits unless a test says so.
+const EMPTY_QUEUE: ReviewQueuePage = { rows: [], total: 0, participant_items: 0, older_total: 0, next_cursor: "" };
+vi.mock("../../api/reviewQueue", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/reviewQueue")>()),
+  listReviewQueue: vi.fn(async () => EMPTY_QUEUE),
+}));
 // The page's yes/no probe is shared with the sidebar and lives in api/audit.
 vi.mock("../../api/audit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/audit")>()),
@@ -763,6 +770,67 @@ describe("ReviewQueue", () => {
     await user.click(tab(/Conflicts/));
     await waitFor(() => expect(countReview).toHaveBeenCalledTimes(2), WAIT);
     expect(tab(/Conflicts/)).toHaveAttribute("aria-selected", "true");
+  });
+
+  // Fails when the tab is not second, its count is not the caller's own items first and then
+  // every one, its tooltip promises an exact count, or the first count of a quiet queue does
+  // not open it on decisions from the caller's own meetings.
+  it("Meetings and chat is second, counted, and opens when the caller's own decisions wait", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
+    vi.mocked(listReviewQueue).mockResolvedValue({ ...EMPTY_QUEUE, total: 14, participant_items: 3 });
+    onTestFinished(() => {
+      vi.mocked(listReviewQueue).mockImplementation(async () => EMPTY_QUEUE);
+    });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    const tab = () => screen.getByRole("tab", { name: /Meetings and chat/ });
+    await waitFor(() => expect(tab()).toHaveAttribute("aria-selected", "true"), WAIT);
+    const names = screen.getAllByRole("tab").map((t) => t.textContent);
+    expect(names.slice(0, 2)).toEqual(["Conflicts", "Meetings and chat3"]);
+    // The page's own move writes no tab; the probe asked for one row of the default list.
+    expect(address()).toBe(QUEUE);
+    expect(vi.mocked(listReviewQueue).mock.calls[0][1]).toEqual({ limit: 1 });
+    await userEvent.hover(tab());
+    expect(
+      await screen.findByText("About 14 decisions wait for review, 3 from conversations you were in.", {}, WAIT),
+    ).toBeInTheDocument();
+  });
+
+  it("counts every waiting decision when none is from the caller's conversations, and stays on Conflicts", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listReviewQueue).mockResolvedValue({ ...EMPTY_QUEUE, total: 5 });
+    onTestFinished(() => {
+      vi.mocked(listReviewQueue).mockImplementation(async () => EMPTY_QUEUE);
+    });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(
+      () => expect(screen.getByRole("tab", { name: /Meetings and chat/ }).textContent).toBe("Meetings and chat5"),
+      WAIT,
+    );
+    await waitFor(() => expect(countReview).toHaveBeenCalled(), WAIT);
+    selected(/Conflicts/);
+  });
+
+  // Fails when a fleet mid-upgrade shows a count, opens the tab, or does not say why.
+  it("a 503 from the count shows the tab unavailable, with its reason and no count", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listReviewQueue).mockRejectedValue(
+      new ApiError({ status: 503, code: "OVERLOADED", message: "not every replica reads decision reviews yet" }),
+    );
+    onTestFinished(() => {
+      vi.mocked(listReviewQueue).mockImplementation(async () => EMPTY_QUEUE);
+    });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    const tab = () => screen.getByRole("tab", { name: /Meetings and chat/ });
+    await waitFor(() => expect(tab()).toHaveAttribute("aria-disabled", "true"), WAIT);
+    expect(tab().textContent).toBe("Meetings and chat");
+    await userEvent.hover(tab());
+    expect(await screen.findByText(MEETINGS_UNAVAILABLE, {}, WAIT)).toBeInTheDocument();
+    await userEvent.click(tab());
+    selected(/Conflicts/);
   });
 
   it("keeps Conflicts when a resolve overtakes the first count", async () => {
@@ -3264,9 +3332,11 @@ describe("ReviewQueue", () => {
     );
     await screen.findByText("value of k/two", {}, WAIT);
 
-    // Arrow keys move between the sub-tabs.
+    // Arrow keys move between the sub-tabs: Meetings and chat is second.
     const conflictsTab = screen.getByRole("tab", { name: /Conflicts/ });
     conflictsTab.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(document.activeElement).toBe(screen.getByRole("tab", { name: /Meetings and chat/ }));
     await user.keyboard("{ArrowRight}");
     const learningsTab = screen.getByRole("tab", { name: /Learnings/ });
     expect(document.activeElement).toBe(learningsTab);

@@ -1,10 +1,12 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type MouseEvent, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { getMemoryById } from "../api";
 import type { DecisionConfirmation, DecisionConfirmer, DecisionOrigin, DecisionQuote, DecisionReview } from "../api";
 import { goToText } from "../lib/discussion";
+import { isModifiedClick } from "../lib/graphLink";
+import { navigationHref, useStore } from "../lib/state";
 import { ORIGIN_WORDS, REOPENED_WORDS, REVIEW_ACTION_WORDS, TEXT_NOT_KEPT } from "../lib/decisionWords";
 import { parseChTime } from "../lib/chTime";
 import { listTimeTitle, utcDate } from "../lib/format";
@@ -176,23 +178,50 @@ export function reviewNotice(degraded: readonly string[] | undefined): { line: s
 
 /** A meeting or chat decision's confirmation, beside its origin; none on a rejected row,
  *  whose lifecycle badge says it, and none from a server a release behind. A read whose
- *  review records went unread says so instead of "Unconfirmed". */
+ *  review records went unread says so instead of "Unconfirmed". With `queueKey` (the
+ *  decision's memory_key), an unconfirmed label links to the decision in the Review queue's
+ *  Meetings and chat tab. */
 export function ConfirmationLabel({
   origin,
   confirmation,
   status,
   degraded,
+  queueKey,
 }: {
   origin: DecisionOrigin;
   confirmation: DecisionConfirmation | undefined;
   status?: string | null;
   degraded?: readonly string[];
+  queueKey?: string;
 }) {
   if (!confirmation || status === "rejected" || (origin !== "meeting" && origin !== "chat")) return null;
   if (reviewsUnread(degraded)) return <Badge size="sm" state="warning" text="Reviews could not be read" />;
   const stands = confirmation.state !== "unconfirmed" && !confirmation.marked_wrong;
   const state = confirmation.marked_wrong ? "warning" : stands ? "success" : "neutral";
-  return <Badge size="sm" state={state} text={confirmationText(origin, confirmation)} />;
+  const badge = <Badge size="sm" state={state} text={confirmationText(origin, confirmation)} />;
+  if (!queueKey || stands || confirmation.marked_wrong) return badge;
+  return <QueueLink memoryKey={queueKey}>{badge}</QueueLink>;
+}
+
+/** The decision `memoryKey` in the Review queue's Meetings and chat tab, at every date: a
+ *  plain click opens it here, a modified one is the browser's. */
+function QueueLink({ memoryKey, children }: { memoryKey: string; children: ReactNode }) {
+  const navigate = useStore((s) => s.navigate);
+  const query = { tab: "meetings_chat", key: memoryKey };
+  return (
+    <a
+      href={navigationHref("admin:review_queue", query)}
+      aria-label="Unconfirmed: review it in the Review queue"
+      className="rounded no-underline"
+      onClick={(e: MouseEvent) => {
+        if (isModifiedClick(e)) return;
+        e.preventDefault();
+        navigate("admin:review_queue", { query });
+      }}
+    >
+      {children}
+    </a>
+  );
 }
 
 function reviewWords(r: DecisionReview, actions: Map<string, string>): string {

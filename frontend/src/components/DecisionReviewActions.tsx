@@ -61,7 +61,9 @@ export function decisionLink(namespace: string, memoryKey: string): string {
 
 /** The review actions of one decision, from a read that serves them; nothing from a server
  *  a release behind. A read that could not decide them says so in their place. `onReviewed`
- *  reads the decision again after a review, sent or refused. */
+ *  reads the decision again after a review, sent or refused. `compact` (a list's row): the
+ *  actions the caller may take as buttons, and why the others are closed as one line of the
+ *  server's sentences, never a disabled button per action. */
 export function DecisionReviewActions({
   org,
   namespace,
@@ -72,6 +74,7 @@ export function DecisionReviewActions({
   contentSha256,
   fields,
   onReviewed,
+  compact = false,
 }: {
   org: string;
   namespace: string;
@@ -82,6 +85,7 @@ export function DecisionReviewActions({
   contentSha256: string;
   fields: ReviewFields;
   onReviewed: () => void;
+  compact?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [marking, setMarking] = useState(false);
@@ -150,27 +154,19 @@ export function DecisionReviewActions({
     else void send(action);
   };
 
-  return (
-    <div className="mt-2 flex flex-wrap items-center gap-2">
-      {shown.map((action) => (
-        // A refused action's tooltip is the served sentence alone: what a confirm means is
-        // for someone who can make one.
-        <Unavailable
-          key={action}
-          reason={offered.has(action) ? null : fields.review_refusal_text?.[action]}
-          tip={action === "confirm" && offered.has(action) ? ORIGIN_WORDS[origin].confirmTip : undefined}
-        >
-          <Button
-            type={action === "confirm" ? "primary" : action === "reject" ? "danger" : "secondary"}
-            htmlType="button"
-            iconLeft={ICONS[action]}
-            disabled={busy}
-            onClick={() => open(action)}
-          >
-            {label(action)}
-          </Button>
-        </Unavailable>
-      ))}
+  const button = (action: ReviewAction) => (
+    <Button
+      type={action === "confirm" ? "primary" : action === "reject" ? "danger" : "secondary"}
+      htmlType="button"
+      iconLeft={ICONS[action]}
+      disabled={busy}
+      onClick={() => open(action)}
+    >
+      {label(action)}
+    </Button>
+  );
+  const after = (
+    <>
       {copyLink && <CopyButton text={() => decisionLink(namespace, memoryKey)} label={COPY_LINK} />}
       {marking && (
         <MarkWrongDialog
@@ -194,6 +190,44 @@ export function DecisionReviewActions({
           }}
         />
       )}
+    </>
+  );
+
+  if (compact) {
+    const refused = [...new Set(shown.filter((a) => !offered.has(a)).map((a) => fields.review_refusal_text?.[a]))];
+    return (
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        {shown
+          .filter((a) => offered.has(a))
+          .map((action) =>
+            action === "confirm" ? (
+              <Unavailable key={action} tip={ORIGIN_WORDS[origin].confirmTip}>
+                {button(action)}
+              </Unavailable>
+            ) : (
+              <span key={action}>{button(action)}</span>
+            ),
+          )}
+        {refused.length > 0 && <p className="m-0 text-xs text-text-muted">{refused.join(" ")}</p>}
+        {after}
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      {shown.map((action) => (
+        // A refused action's tooltip is the served sentence alone: what a confirm means is
+        // for someone who can make one.
+        <Unavailable
+          key={action}
+          reason={offered.has(action) ? null : fields.review_refusal_text?.[action]}
+          tip={action === "confirm" && offered.has(action) ? ORIGIN_WORDS[origin].confirmTip : undefined}
+        >
+          {button(action)}
+        </Unavailable>
+      ))}
+      {after}
     </div>
   );
 }

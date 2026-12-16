@@ -247,6 +247,8 @@ const BUDGET: Record<
       "/v1/memory.health": 1,
       // The Runs rail badge: the viewer's runs that need them, in every namespace they read.
       "/v1/run.active": 1,
+      // The Meetings and chat tab's count: one probe of the queue (`limit: 1`).
+      "/v1/decision.review_queue": 1,
     },
   },
   "Sidebar + Header (every page)": {

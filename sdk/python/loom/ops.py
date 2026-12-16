@@ -169,6 +169,7 @@ OpName = Literal[
     "decision.precedents",
     "decision.record",
     "decision.review",
+    "decision.review_queue",
     "entity.decide",
     "entity.history",
     "erasure.export",
@@ -703,6 +704,7 @@ OP_NAMES: tuple[str, ...] = (
     "decision.precedents",
     "decision.record",
     "decision.review",
+    "decision.review_queue",
     "entity.decide",
     "entity.history",
     "erasure.export",
@@ -2613,6 +2615,18 @@ OPS: dict[str, OpSpec] = {
         2000,
         True,
         False,
+    ),
+    "decision.review_queue": OpSpec(
+        "decision.review_queue",
+        "DecisionReviewQueueInput",
+        "DecisionReviewQueueBody",
+        "DecisionReviewQueueOutput",
+        True,
+        "viewer",
+        "experimental",
+        2000,
+        False,
+        True,
     ),
     "entity.decide": OpSpec(
         "entity.decide",
@@ -14463,6 +14477,102 @@ class DecisionReviewOutput(TypedDict, total=False):
     participant: NotRequired[bool]
     reopened: NotRequired[bool]
     as_admin: NotRequired[bool]
+
+
+class DecisionReviewQueueInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    origin: NotRequired[Optional[Literal["meeting", "chat"]]]
+    source: NotRequired[str]
+    has_check_flags: NotRequired[Optional[bool]]
+    needs_evidence: NotRequired[Optional[bool]]
+    participant_mine: NotRequired[bool]
+    window_days: NotRequired[int]
+    source_uri: NotRequired[str]
+    memory_key: NotRequired[str]
+    marked_wrong: NotRequired[bool]
+    include_quotes: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class DecisionReviewQueueBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    origin: NotRequired[Optional[Literal["meeting", "chat"]]]
+    source: NotRequired[str]
+    has_check_flags: NotRequired[Optional[bool]]
+    needs_evidence: NotRequired[Optional[bool]]
+    participant_mine: NotRequired[bool]
+    window_days: NotRequired[int]
+    source_uri: NotRequired[str]
+    memory_key: NotRequired[str]
+    marked_wrong: NotRequired[bool]
+    include_quotes: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class DecisionReviewQueueOutput(TypedDict, total=False):
+    rows: Required[list["QueueRow"]]
+    total: Required[int]
+    participant_items: Required[int]
+    older_total: NotRequired[int]
+    next_cursor: NotRequired[str]
+    degraded: NotRequired[list[str]]
+
+
+class QueueRow(TypedDict, total=False):
+    origin: NotRequired[Literal["meeting", "chat", "document", "recorded"]]
+    confirmation: NotRequired["Confirmation"]
+    check_flags: NotRequired[list["CheckFlagOut"]]
+    memory_id: Required[str]
+    namespace: Required[str]
+    memory_key: Required[str]
+    content_sha256: Required[str]
+    version: Required[int]
+    outcome: Required[str]
+    category: Required[str]
+    scenario: Required[str]
+    item: Required["QueueItem"]
+    quote: NotRequired[Optional["QueueQuote"]]
+    more_quotes_count: NotRequired[int]
+    more_quotes: NotRequired[list["QuoteOut"]]
+    review_actions: NotRequired[list[str]]
+    review_refusals: NotRequired[dict[str, str]]
+    review_refusal_text: NotRequired[dict[str, str]]
+    caller_participant: NotRequired[bool]
+    caller_review: NotRequired[Literal["", "confirm", "correct", "reject"]]
+
+
+class QueueItem(TypedDict, total=False):
+    title: Required[str]
+    topic: NotRequired[str]
+    item_time: NotRequired[Optional[str]]
+    source_uri: Required[str]
+    source_name: NotRequired[str]
+    link: NotRequired[str]
+
+
+class QueueQuote(TypedDict, total=False):
+    text: Required[str]
+    turn_id: NotRequired[Optional[int]]
+    speaker: NotRequired[str]
+    offset_start_ms: NotRequired[Optional[int]]
+    offset_end_ms: NotRequired[Optional[int]]
+    said_at: NotRequired[Optional[str]]
+    permalink: NotRequired[str]
+    recording_file: NotRequired[int]
+    recording_files: NotRequired[int]
+    offset_text: NotRequired[str]
+    link: NotRequired[str]
+    link_kind: NotRequired[Literal["recording", "transcript", "chat", ""]]
+    time_precision: NotRequired[Literal["turn", "marker", "section"]]
+    section_window: NotRequired[str]
+    check_spans: NotRequired[list[tuple[int, int]]]
+    low_confidence_spans: NotRequired[list["LowConfidenceSpan"]]
+    turn_before: NotRequired[str]
+    turn_after: NotRequired[str]
 
 
 class EntityDecideInput(TypedDict, total=False):
