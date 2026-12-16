@@ -1,14 +1,14 @@
 ---
 seo:
-  description: "ClickHouse Loom keeps a coding agent's memory from going stale when the code changes. One person runs Loom Lite. A team runs the server."
-  title: "ClickHouse Loom: memory for coding agents, linked to the code"
+  description: "The context plane for coding agents: memory, code and docs linked on one self-hosted server. Lessons follow your code and get flagged when it changes."
+  title: "ClickHouse Loom: the context plane for coding agents"
 mode: center
 pagination: false
 ---
 
-# ClickHouse Loom: memory for coding agents, linked to the code
+# ClickHouse Loom: the context plane for coding agents
 
-ClickHouse Loom saves a lesson next to the function it is about and flags that lesson when the function changes. One person on a laptop runs [Loom Lite](use-cases/loom-lite.md) (`clickhouse-loom-lite`) with no Docker. A team runs the server and connects its agents.
+ClickHouse Loom is the context plane for coding agents: memory, code and docs linked on one server you run. A lesson tied to a function is rechecked when that code is indexed and flagged when it changes. One person on a laptop runs [Loom Lite](use-cases/loom-lite.md) (`clickhouse-loom-lite`) with no Docker. A team runs the server.
 
 [Install Loom](getting-started/quickstart.md)
 [Try the playground](https://loom.clickhouse.com/playground/source-change)

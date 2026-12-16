@@ -1,6 +1,8 @@
-<h1 align="center">ClickHouse Loom</h1>
+<h1 align="center">ClickHouse Loom: the context plane for coding agents</h1>
 
-<p align="center"><b>Shared memory for coding agents that knows when your code changed.</b></p>
+<p align="center"><b>Memory, code and docs for Claude Code, Codex and Cursor, linked on one server you run. When code changes, the lessons about it get flagged.</b></p>
+
+A context plane is the shared layer between your coding agents and everything they need to know: what the team learned, the code and the docs, linked to each other and kept true as the code changes.
 
 <p align="center">
   <a href="https://pypi.org/project/clickhouse-loom-lite/"><img alt="Loom Lite on PyPI" src="https://img.shields.io/pypi/v/clickhouse-loom-lite?label=loom%20lite"></a>
@@ -14,18 +16,21 @@
   <!-- /languages -->
 </p>
 
-<p align="center"><a href="#install">Install</a> · <a href="#connect-your-agent">Connect</a> · <a href="#what-happens-when-the-code-changes">When code changes</a> · <a href="#measured-results">Results</a></p>
+<p align="center"><a href="#install">Install</a> · <a href="#lessons-linked-to-code">Code link</a> · <a href="#measured-results">Results</a> · <a href="#connect-your-agent">Connect</a></p>
 
-Coding agents start each session knowing nothing about your codebase. Notes go stale when the code is refactored, and nothing tells the agent. ClickHouse Loom links a lesson to the function or file it is about, shares it across Claude Code, Codex and Cursor, and flags it when that code changes.
+Every session starts from zero. `CLAUDE.md` and `AGENTS.md` go stale after a refactor, and nobody notices. Each agent and each teammate learns the same lesson again.
 
-In our tests on the ClickHouse codebase, Claude Code with Loom found the right file more often (96.4% vs 91.4%) at 21% lower model cost. [Measured results](#measured-results)
+On Loom's own runs, Claude Code found the right file more often (96.4% vs 91.4%) at 21% lower session model cost. [Methods and caveats](./docs/benchmarks/results.md#with-and-without-loom)
+
+<a id="install"></a>
 
 ## Install
 
-**Just you.** Loom Lite, from PyPI. No Docker, no database to run:
+**Just you, on your machine.** Loom Lite, from PyPI. No Docker, no database to run:
 
 ```bash
 uvx --python 3.13 clickhouse-loom-lite
+claude mcp add --transport http loom http://127.0.0.1:7777/mcp -s user
 ```
 
 **Your team.** The server in Docker, with accounts and shared namespaces ([multi-user mode](./docs/getting-started/quickstart.md#start-in-multi-user-mode)):
@@ -35,33 +40,45 @@ curl -fsSL https://github.com/ClickHouse/loom/releases/latest/download/install.s
 ```
 
 <p align="center">
-  <img src="./docs/assets/readme/before-edit.gif" width="100%" alt="Before an edit of billing.py, Loom prints the lesson and marks it changed since a commit">
+  <img src="./docs/assets/readme/before-edit.gif" width="100%" alt="Before an edit of billing.py, ClickHouse Loom prints the lesson and marks it changed since a commit">
 </p>
 
-Both answer on http://localhost:7777. On that machine the plugins need no token, and the stock setup runs with no API key.
+A read whose text still names the old function carries where that code is now:
+``(code moved: `reader::fetch_rows` is now `reader::load_rows` at src/reader.py:12-40)``.
 
-## What happens when the code changes
+<p align="center">Apache-2.0 · runs on your machine or your servers · Claude Code, Codex, Cursor, Gemini CLI</p>
 
-Before: the note still says `fetch_page()` returns the invoice URL unchanged.
+<a id="lessons-linked-to-code"></a>
 
-After: the next Claude Code or Codex edit of `billing.py` is shown that lesson, marked changed since the commit. A changed lesson usually ranks below the next three results.
+## Lessons linked to code
 
-<details>
-<summary>The line the agent sees</summary>
-`billing/fetch-page-retries (its code changed since it was written, commit 2fb873d4db85: check before relying on it): fetch_page() returns the invoice URL unchanged.`
-</details>
+A lesson is tied to a function. ClickHouse Loom rechecks that link on each indexed commit and flags the lesson when the code changes. [Memory linked to code](./docs/use-cases/memory-linked-to-code.md)
 
-A rename is followed, and a read that still uses the old name says where the code is now. [Memory linked to code](./docs/use-cases/memory-linked-to-code.md)
+<a id="one-memory-for-every-agent"></a>
 
-## What you get
+## One memory for every agent
 
-- The Claude Code and Codex plugins load a short primer at session start and write a session brief at compaction and at session end. [Trace and resume](./docs/guides/trace-and-resume.md)
-- Loom indexes definitions, callers and impact in Python, TypeScript, Go, C and C++, Java, Rust, C#, Kotlin, Swift, PHP, Ruby and more. [Code index](./docs/use-cases/code-intelligence.md)
-- Rules a person stated become proposed lines for `AGENTS.md` or `CLAUDE.md`, and Loom stops serving that memory once the default branch holds one. [Repository instruction files](./docs/features/memory/repo-instructions.md)
-- Claude Code, Codex, Cursor, Gemini CLI and VS Code share that memory, and Cursor reads lessons through the tools because it has no hooks. [Connect a coding agent](./docs/getting-started/connect-a-coding-agent.md)
-- Before an edit, the plugins say when another run is changing the same file or a symbol it calls. [Parallel coding agents](./docs/use-cases/parallel-coding-agents.md)
-- `loom: off-record` keeps the rest of the session out of Loom, and `loom: no-recall` answers one prompt with no recall and no file context. [Off the record](./docs/features/integrations/claude-code.md#off-the-record)
-- With capture review on, memories learned from sessions wait until you keep them. [Capture review](./docs/features/integrations/claude-code.md#capture-review)
+Claude Code, Codex, Cursor, Gemini CLI and VS Code share that memory. Namespaces and tokens decide who can read it, and Cursor reads lessons through the tools because it has no hooks. [Connect a coding agent](./docs/getting-started/connect-a-coding-agent.md)
+
+<a id="docs-on-the-same-server"></a>
+
+## Docs on the same server
+
+Documents are searched and cited beside the code they describe. [Document search](./docs/use-cases/document-search.md)
+
+<a id="code-intelligence"></a>
+
+## Code intelligence
+
+ClickHouse Loom indexes definitions, callers and impact in Python, TypeScript, Go, C and C++, Java, Rust, C#, Kotlin, Swift, PHP and Ruby. [Code index](./docs/use-cases/code-intelligence.md)
+
+<a id="you-run-it"></a>
+
+## You run it
+
+ClickHouse Loom is Apache-2.0. You run it on your machine or your servers, and there is no paid tier. [Self-hosted on ClickHouse](./docs/use-cases/self-hosted-clickhouse.md)
+
+<a id="how-it-compares"></a>
 
 ## How it compares
 
@@ -76,12 +93,16 @@ A rename is followed, and a read that still uses the old name says where the cod
 
 [How the named tools compare](./docs/guides/compare-coding-agent-memory.md)
 
-## When Loom is not the right pick
+<a id="when-clickhouse-loom-is-not-the-right-pick"></a>
+
+## When ClickHouse Loom is not the right pick
 
 - A short rules file already covers one person and one repository. Keep it.
-- You want a library inside one process, or a hosted service you do not run: Loom is a server you run.
+- You want a library inside one process, or a hosted service you do not run.
 - A lesson is flagged after a commit is indexed, not while the edit is still unsaved.
-- Loom Lite is one person and one process. A team runs the Docker server. [When Loom does not fit](./docs/getting-started/overview.md#when-it-does-not-fit)
+- Loom Lite is one person and one process. A team runs the server. [When it does not fit](./docs/getting-started/overview.md#when-it-does-not-fit)
+
+<a id="measured-results"></a>
 
 ## Measured results
 
@@ -91,15 +112,17 @@ A rename is followed, and a read that still uses the old name says where the cod
 | Coding-agent file localization | **96.4%** | 91.4%        | **21% lower** model cost           | 36 questions × 10 paired runs      |
 | Memory vs full-history answers | **94%**   | 90%          | **91% fewer** reader prompt tokens | 100 paired LongMemEval-S questions |
 
-Both coding setups use Claude Code (`claude-sonnet-5`) on the ClickHouse codebase; cost is the whole session's model bill, excluding Loom's server-side model calls, hosting and indexing. Answer quality measures coverage of a verified answer's key points, with a contradiction penalty. File localization counts whether the right file is among the up to three files the agent is asked to name. On 24 multi-hop questions the saving was 6%.
+Both coding setups use Claude Code (`claude-sonnet-5`) on the ClickHouse codebase; cost is the whole session's model bill, excluding ClickHouse Loom's server-side model calls, hosting and indexing. Answer quality measures coverage of a verified answer's key points, with a contradiction penalty. File localization counts whether the right file is among the up to three files the agent is asked to name. On 24 multi-hop questions the saving was 6%.
 
 The memory row uses the same `gpt-5` reader. Token savings exclude memory construction; the 94% vs 90% gap is descriptive, not statistically established.
 
 SWE-bench measures file localization, not issue resolution. Issues with a changed file in the first 10: **82%** for code search, **57%** for BM25, and **76.5%** in the first 5. [Results ledger](./docs/benchmarks/results.md)
 
+<a id="connect-your-agent"></a>
+
 ## Connect your agent
 
-On the machine running Loom, the plugins need no token. Skip this if the installer already connected your agent.
+On the machine running ClickHouse Loom, the plugins need no token. Skip this if the installer already connected your agent.
 
 ```bash
 # Claude Code
@@ -121,6 +144,8 @@ VS Code, for the editor profile ([VS Code](./docs/features/integrations/vscode.m
 [![Add Loom to VS Code Insiders](https://img.shields.io/badge/VS_Code_Insiders-Add_Loom-24bfa5?logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect?url=vscode-insiders%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522loom%2522%252C%2522type%2522%253A%2522http%2522%252C%2522url%2522%253A%2522http%253A%252F%252Flocalhost%253A7777%252Fmcp%2522%257D)
 
 A team server takes `--config "server_url=https://<loom>/mcp?toolset=coding&schema_profile=plugin" --config token=…` on Claude Code. [Connect a coding agent](./docs/getting-started/connect-a-coding-agent.md)
+
+<a id="models-and-keys"></a>
 
 ## Models and keys
 

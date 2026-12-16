@@ -1,7 +1,7 @@
 [project]
 name = "clickhouse-loom-server"
 version = "1.4.1"
-description = "ClickHouse Loom: memory for coding agents, linked to your code. The server keeps shared long-term memory, a code index and documents in ClickHouse. A team runs the image (ghcr.io/clickhouse/loom); one developer runs Loom Lite (clickhouse-loom-lite) with no Docker."
+description = "The context plane for coding agents: memory, code and docs linked on one self-hosted server. Lessons follow your code and get flagged when it changes."
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES"]

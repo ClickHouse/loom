@@ -1,6 +1,6 @@
 # ClickHouse Loom
 
-> ClickHouse Loom is an open-source (Apache-2.0), self-hosted MCP server that Claude Code, Codex, Cursor and Gemini CLI share, from one laptop (Loom Lite, no Docker) to a whole team.
+> ClickHouse Loom is the context plane for coding agents: memory, code and docs for Claude Code, Codex and Cursor, linked on one server you run. When code changes, the lessons about it get flagged. It is Apache-2.0 and self-hosted, from one laptop (Loom Lite, no Docker) to a whole team.
 
 A lesson that names a function or file is linked to that code and comes back flagged `changed`, `moved` or `missing` when the code changes. The same server holds the code index, cited documents, decision records and run history. ClickHouse makes ClickHouse Loom.
 
