@@ -317,8 +317,9 @@ async function write(args, ask, answer, head) {
     const folder = path.dirname(offerStateFile());
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     const file = path.join(folder, `.pr-body-${process.pid}-${randomBytes(6).toString("hex")}`);
-    writeFileSync(file, String(answer.body), { mode: 0o600, flag: "wx" });
     try {
+      // Inside the try: a write that fails after the open leaves no partial description.
+      writeFileSync(file, String(answer.body), { mode: 0o600, flag: "wx" });
       const edit = ["pr", "edit", String(ask.pr.number), "--repo", ask.repo, "--body-file", file];
       done = await ask.gh(edit, { timeoutMs: GH_TIMEOUT_S * 1000 });
     } finally {
@@ -462,8 +463,13 @@ export async function run(
   const repoName = repo.slice(repo.indexOf("/") + 1);
   const ask = { repo, repoName, pr, namespace: scope.namespace, server: withoutUserInfo(serverUrl), gh, platform };
   const done = await outcome(args, ask, res.body);
-  // After the lines, as the CLI notes them: an answer to a request the server cut.
-  const ignored = list(res.body.ignored_args).map(String);
+  // After the lines, as the CLI notes them: an answer to a request the server cut, each
+  // name with the field the server guessed for it.
+  const guesses = res.body.did_you_mean;
+  const ignored = list(res.body.ignored_args).map((name) => {
+    const guess = guesses?.[name];
+    return typeof guess === "string" && guess ? `${name} (did you mean ${guess}?)` : String(name);
+  });
   if (ignored.length) done.err.push(fill(L.not_applied, { names: ignored.join(", ") }));
   return done;
 }

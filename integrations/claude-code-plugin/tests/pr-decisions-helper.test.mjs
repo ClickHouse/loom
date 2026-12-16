@@ -478,10 +478,12 @@ test("row 12: the dry run lists the decisions, the preview, what applying change
 });
 
 test("the request fields the server did not apply are noted after the lines, as the CLI notes them", async (t) => {
+  // tests/unit/test_pr_lines.py checks the CLI's note of the same answer is this line.
   const { dir } = checkout(t);
-  const cut = added({ ignored_args: ["branch", "pr_files_complete"] });
+  const cut = added({ ignored_args: ["branch", "pr_files_complete"], did_you_mean: { pr_files_complete: "pr_files" } });
   const [code, , err] = await helper(dir, ["42"], { post: stubPost(cut) });
-  assert.deepEqual([code, err], [0, [L.dry_run, "not applied by the server: branch, pr_files_complete"]]);
+  const note = "not applied by the server: branch, pr_files_complete (did you mean pr_files?)";
+  assert.deepEqual([code, err], [0, [L.dry_run, note]]);
   const failed = await helper(dir, ["42"], {
     post: stubPost(answer({ runs: [], runs_from: [], ignored_args: ["branch"] })),
   });

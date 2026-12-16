@@ -386,11 +386,12 @@ test("the offer's calls carry the token it checked", async (t) => {
   );
 });
 
-test("gh's install directories follow PATH, as bin/loom-node searches them for node; none on Windows", () => {
-  assert.equal(
-    ghEnv({ PATH: "/usr/bin:/bin", HOME: "/home/me" }, "linux").PATH,
-    "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:/home/me/.linuxbrew/bin:/usr/bin:/bin:/snap/bin:/opt/local/bin",
-  );
+test("gh's install directories follow PATH and are those bin/loom-node searches for node; none on Windows", () => {
+  // The default of LOOM_NODE_SYSTEM_DIRS in bin/loom-node, for this HOME.
+  const loomNode = fs.readFileSync(new URL("../bin/loom-node", import.meta.url), "utf8");
+  const nodeDirs = /\$\{LOOM_NODE_SYSTEM_DIRS-([^}]+)\}/.exec(loomNode)[1].replaceAll("$HOME", "/home/me");
+  assert.ok(nodeDirs.includes("/home/me/.linuxbrew/bin:"), nodeDirs);
+  assert.equal(ghEnv({ PATH: "/usr/bin:/bin", HOME: "/home/me" }, "linux").PATH, `/usr/bin:/bin:${nodeDirs}`);
   const windows = { Path: "C:\\bin" };
   assert.equal(ghEnv(windows, "win32"), windows);
 });

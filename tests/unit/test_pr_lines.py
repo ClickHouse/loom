@@ -280,8 +280,14 @@ def test_the_all_private_line_is_its_two_parts() -> None:
 
 
 def test_the_helper_notes_fields_not_applied_as_the_cli_does() -> None:
-    answer = {"ignored_args": ["branch", "pr_files"]}
-    assert PR_LINES["not_applied"].format(names="branch, pr_files") == ignored_line(answer)
+    # The answer and the note of the helper's own test, in
+    # integrations/claude-code-plugin/tests/pr-decisions-helper.test.mjs.
+    answer = {
+        "ignored_args": ["branch", "pr_files_complete"],
+        "did_you_mean": {"pr_files_complete": "pr_files"},
+    }
+    names = "branch, pr_files_complete (did you mean pr_files?)"
+    assert PR_LINES["not_applied"].format(names=names) == ignored_line(answer)
 
 
 def test_plugin_copy_is_current() -> None:
