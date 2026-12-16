@@ -1938,9 +1938,10 @@ session ([read scope](../concepts/identities-and-namespaces.md#read-scope-inside
 fired by its own arguments and result, and its session's earlier calls for the same user, and gets no `mentor` section
 in `context.pack`; a token narrowed to one user or session gets no mentor line at the MCP handshake and is refused
 `mentor.brief`.
-Of the hints its own arguments and result fire, a narrowed call is not told one that points at an operation refused
-to a token narrowed to one user or session: `set_stack_trace`, `set_issue_reference` and `set_duplicate`, which
-point at `context.offload`, the record operations and `memory.link`. The next hint that applies takes its place.
+Of the hints its own arguments and result fire, a narrowed call is not told one that points at an operation the read
+scope list refuses to a token narrowed to one user or session (`AUTH_INSUFFICIENT`): `set_stack_trace`,
+`set_issue_reference` and `set_duplicate`, which point at `context.offload`, at `memory_schema.register` and
+`memory.record.write`, and at `memory.link`. The next hint that applies takes its place.
 `loom mentor --org … --namespace … --agent …` prints the whole brief. See the
 [mentor ops](../reference/operations/mentor.md).
 

@@ -356,8 +356,9 @@ than `namespace`:
   whose profile counts every user's calls under the agent, and the namespace health
   section, whose checks count every user's rows and calls in the namespace, answer
   nothing. A response's mentor hint comes from the call's own arguments and result, and
-  its session's earlier calls for the same user; a hint that points at an operation
-  refused to a token narrowed to one user or session is not sent.
+  its session's earlier calls for the same user; a hint that points at an operation the
+  read scope list refuses to a token narrowed to one user or session
+  (`AUTH_INSUFFICIENT`) is not sent.
 - `context.pack` keeps its memories, decisions and procedures sections to the request's
   `session_id` under `own_session` only. Under `own_user`, as under `namespace`, the
   session names the reader (its working memory and the pack's ledger rows), and those

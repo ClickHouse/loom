@@ -257,8 +257,10 @@ _WHOLE_AT_THE_GATE = {
 
 @pytest.fixture(scope="module")
 def _served() -> Iterator[contract._Env]:
+    """One router and MCP dispatch for the module. Its `memory.set` stub answers every
+    write as a duplicate of another row."""
     with pytest.MonkeyPatch.context() as mp:
-        served = contract._patched_app(mp)
+        served = contract._patched_app(mp, answers={"memory.set": _FIRES["set_duplicate"][2]})
         app_env = next(served)
         for token, auth in _GATE_TOKENS.items():
             mp.setitem(contract._TOKENS, token, auth)
@@ -494,6 +496,18 @@ _FIRES: dict[str, tuple[str, dict[str, Any], dict[str, Any], int]] = {
         1,
     ),
 }
+# The per-call codes no narrowed call fires. A code is fired in `_FIRES`, whose case
+# checks the operations its sentence names, or is named here with its reason.
+_NOT_FIRED_BY_A_NARROWED_CALL = {
+    # their rules fire on a profile fact (the indexed repositories, the documents), and a
+    # narrowed call is handed none
+    "search_abstain_code",
+    "search_abstain_knowledge",
+    "search_identifier_query",
+    # its rule fires on `run.get`, which the read scope list refuses to a token narrowed
+    # to one user or session
+    "run_over_budget",
+}
 # The hints that point at an operation refused to a narrowed token, and one such
 # operation each sentence names with no profile fact.
 _POINTS_AT_A_REFUSED_OP = {
@@ -511,7 +525,6 @@ _NARROWED_WRITERS: dict[str, tuple[str, dict[str, str]]] = {
         {"user_id": "user-a", "session_id": "s1"},
     ),
 }
-_SERVED_WRITES = ("set_issue_reference", "set_stack_trace")
 
 
 def _ops_named(text: str) -> set[str]:
@@ -526,7 +539,7 @@ def _fired(code: str) -> tuple[str, str] | None:
 
 
 @_transports
-@pytest.mark.parametrize("code", _SERVED_WRITES)
+@_refused
 @pytest.mark.parametrize("case", sorted(_NARROWED_WRITERS))
 def test_a_served_write_narrowed_to_one_user_or_session_is_sent_no_hint_at_a_refused_operation(
     _served: contract._Env, transport: str, case: str, code: str
@@ -537,7 +550,7 @@ def test_a_served_write_narrowed_to_one_user_or_session_is_sent_no_hint_at_a_ref
 
 
 @_transports
-@pytest.mark.parametrize("code", _SERVED_WRITES)
+@_refused
 def test_a_served_write_that_reads_the_whole_namespace_is_sent_the_hint(
     _served: contract._Env, transport: str, code: str
 ) -> None:
@@ -631,6 +644,15 @@ def test_the_per_call_hints_that_point_at_an_operation_refused_to_a_narrowed_tok
         if not all(honours_read_scope(op) for op in ops)
     }
     assert refused == set(_POINTS_AT_A_REFUSED_OP)
+
+
+def test_every_per_call_code_is_fired_here_or_named_as_one_no_narrowed_call_fires() -> None:
+    """A code added to the table of followed operations joins `_FIRES`, where the
+    operations its sentence names are checked against the read scope list, or the codes
+    no narrowed call fires, with its reason."""
+    checked = sorted([*_FIRES, *_NOT_FIRED_BY_A_NARROWED_CALL])
+    assert checked == sorted(mentor_rules.CALL_HINT_OPS)
+    assert not honours_read_scope("run.get")
 
 
 @_transports

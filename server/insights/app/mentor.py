@@ -28,8 +28,9 @@ A profile counts the calls every user made under the agent, and its hints quote
 counts from them. So it reaches only a call that reads the
 whole namespace. A call narrowed to one user or session gets no `mentor` section
 and only the hints fired by its own arguments and result, and its session's
-earlier calls for the same user. A token narrowed to one user or session gets no
-mentor line at the MCP handshake and is refused `mentor.brief`.
+earlier calls for the same user, and none of those that points at an op the read
+scope list refuses to a token narrowed to one user or session. Such a token gets
+no mentor line at the MCP handshake and is refused `mentor.brief`.
 
 Nothing here writes, refuses or rewrites a call. The rules are the checks a
 reviewer would run; when a rule is wrong it is edited, not re-prompted.

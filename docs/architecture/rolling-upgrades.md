@@ -7349,6 +7349,16 @@ full stop covers it.
      `tests/unit/test_schema_checks_pg.py` and `tests/integration/test_schema_checks_pg.py`
      check the paths; the mixed-version gate does not check this rule.
 
+381. **A narrowed pack has no namespace health section, and a narrowed call is told no
+     hint that points at an operation the read scope list refuses** (no migration, no
+     stored form): on N a `context.pack` for a request narrowed to one user or session
+     has no `namespace_health` section, and a call narrowed to one user or session is
+     told no per-call mentor hint that points at an operation the read scope list
+     refuses to a token narrowed to one user or session. A process answers by its own
+     build, so this holds for every such pack and call once every process runs N.
+     `tests/unit/test_namespace_health.py` and `tests/unit/test_mentor_narrowed_caller.py`
+     check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

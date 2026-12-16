@@ -6,17 +6,21 @@ The service runs only the four cheap, decisive audit checks over the two
 summary reads they need, caches per (org, namespace) by TTL, returns None on
 a failure and never raises; the pack renders a capped block for an unhealthy
 namespace, nothing for a healthy one, and survives the service failing. A pack
-narrowed to one user or session has no block and starts no audit.
+narrowed to one user or session has no block and starts no audit, from the handler
+and as each transport serves it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
 import tests.unit.test_mentor_narrowed_caller as callers
+import tests.unit.test_op_transport_contract as contract
 from server.core import ttl_cache
 from server.identity.app import namespace_audit as na
 from server.identity.domain.read_scope import read_filters_bound, resolve_read_filters
@@ -24,6 +28,7 @@ from server.memory.api.models_context import ContextPackInput
 from server.memory.app import context_pack
 from server.memory.app import namespace_health as nh
 from server.observability import degradations
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
 from tests.unit.principals import acting_as, principal
@@ -404,11 +409,9 @@ def test_render_is_capped_and_names_the_op_and_the_skill() -> None:
 # --- the pack section ---------------------------------------------------------
 
 
-def _pack(monkeypatch: pytest.MonkeyPatch, **kw: Any) -> Any:
-    from server.memory.api.models_context import ContextPackInput
-    from server.memory.app.context_pack import handle_context_pack
+def _other_sections_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every other section is empty: the pack is the health block or nothing."""
 
-    # Every other section is empty: the pack is the health block or nothing.
     async def _none(*a: Any, **k: Any) -> Any:
         raise RuntimeError("section off in this test")
 
@@ -419,8 +422,12 @@ def _pack(monkeypatch: pytest.MonkeyPatch, **kw: Any) -> Any:
         "server.memory.store.list_by_namespace",
     ):
         monkeypatch.setattr(target, _none)
+
+
+def _pack(monkeypatch: pytest.MonkeyPatch, **kw: Any) -> Any:
+    _other_sections_off(monkeypatch)
     inp = ContextPackInput(org="o", namespace="ns", agent="a", mode="startup", **kw)
-    return asyncio.run(handle_context_pack(inp))
+    return asyncio.run(context_pack.handle_context_pack(inp))
 
 
 def test_pack_renders_the_section_for_a_critical_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -608,3 +615,71 @@ def test_a_failed_audit_is_noted_only_on_a_pack_that_reads_the_whole_namespace(
     degradations.begin()
     assert _health_section(caller) == {}
     assert ("context.pack: namespace_health_dropped" in str(degradations.current())) is noted
+
+
+# --- the pack as each transport serves it ------------------------------------------
+#
+# The real router, MCP dispatch, role gate and read-scope gate
+# (`tests.unit.test_op_transport_contract`) run the real pack handler over the fake audit
+# client.
+
+_PACK = OPERATIONS_BY_NAME["context.pack"]
+_WHOLE_PACK = "namespace_wide_token_naming_a_user"
+_SERVED_PACKS = {**_NARROWED_PACKS, _WHOLE_PACK: ({}, {"user_id": "user-a"})}
+_PACK_TOKENS = {
+    f"tok-{case}": principal("viewer", org="o", namespaces=("ns",), **claims)
+    for case, (claims, _body) in _SERVED_PACKS.items()
+}
+
+
+@pytest.fixture(scope="module")
+def _served() -> Iterator[contract._Env]:
+    """One router and MCP dispatch for the module, in which context.pack keeps its
+    handler."""
+    with pytest.MonkeyPatch.context() as mp:
+        served = contract._patched_app(mp, real={_PACK.name})
+        app_env = next(served)
+        for token, auth in _PACK_TOKENS.items():
+            mp.setitem(contract._TOKENS, token, auth)
+        yield app_env
+        served.close()
+
+
+def _sent(
+    app_env: contract._Env, monkeypatch: pytest.MonkeyPatch, transport: str, case: str
+) -> str:
+    """Everything `transport` sends the caller of `case` for a session-start pack: the
+    HTTP headers and body, or the MCP result."""
+    _other_sections_off(monkeypatch)
+    token = f"tok-{case}"
+    start = {"org": "o", "namespace": "ns", "agent": "a", "mode": "startup"}
+    body = {**start, **_SERVED_PACKS[case][1]}
+    if transport == "http":
+        answer = contract._post(app_env, _PACK, body, f"Bearer {token}")
+        assert answer.status_code == 200, answer.text
+        return json.dumps(dict(answer.headers)) + answer.text
+    out = contract._mcp(_PACK, body, _PACK_TOKENS[token])
+    assert out["result"]["isError"] is False, out
+    return json.dumps(out)
+
+
+@callers._transports
+@pytest.mark.parametrize("case", sorted(_NARROWED_PACKS))
+def test_a_served_pack_narrowed_to_one_user_or_session_has_no_health_section(
+    _served: contract._Env, monkeypatch: pytest.MonkeyPatch, transport: str, case: str
+) -> None:
+    ch = _wire(monkeypatch, _SICK)
+    sent = _sent(_served, monkeypatch, transport, case)
+    for absent in ("namespace_health", "exact_key_store", "namespace.audit"):
+        assert absent not in sent, sent
+    assert ch.sqls == []
+
+
+@callers._transports
+def test_a_served_pack_that_reads_the_whole_namespace_has_the_health_section(
+    _served: contract._Env, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    ch = _wire(monkeypatch, _SICK)
+    sent = _sent(_served, monkeypatch, transport, _WHOLE_PACK)
+    assert "namespace_health" in sent and "Namespace ns: 2 critical, 2 warning" in sent, sent
+    assert len(ch.sqls) == 6
