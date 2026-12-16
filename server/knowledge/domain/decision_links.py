@@ -19,7 +19,7 @@ FM_KEY: Final = "decisions"  # the frontmatter key, and the `fm_links` pair kind
 # The migration that lets every table hold the decision cause and the rests_on kind: no
 # build writes either until every replica runs it. Tied to its file by
 # tests/unit/test_decision_links_migration_constant.py.
-DECISION_LINKS_MIGRATION: Final = 253
+DECISION_LINKS_MIGRATION: Final = 254
 MEMORY_PREFIX: Final = "memory:"
 
 

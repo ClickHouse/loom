@@ -6497,7 +6497,7 @@ full stop covers it.
      mixed-version gate does not check this rule.
 
 334. **Decision marks and `rests_on` links are read before they are written** (migration
-     `253_decision_mark_cause.sql`): the migration appends `decision` to the mark `cause`
+     `254_decision_mark_cause.sql`): the migration appends `decision` to the mark `cause`
      enums of `document_open_marks`, `document_marks` and `document_mark_events`, and
      `rests_on` to the link `kind` enums of `document_links` and `document_link_targets`.
      N reads both values on every path (marks, `knowledge.list` `cause` and `rests_on`,
