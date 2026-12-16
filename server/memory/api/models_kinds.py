@@ -105,7 +105,7 @@ class StatusSet(BaseModel):
     agent: str
     user_id: str
     session_id: str
-    # Its status now: open, supported or refuted.
+    # The status this call wrote: open, supported or refuted.
     status: str
     # What set it: an experiment's key, `writer`, or '' when no assessment is left.
     status_by: str = ""
@@ -203,7 +203,9 @@ class KindRecordOutput(BaseModel):
     notes_settled: list[SettledNote] = Field(default_factory=list)
     # The written row's kind and state, read back.
     kind_state: KindState
-    # The hypothesis rows whose status this call changed; [] when none changed.
+    # The hypothesis rows whose status this call changed, each with the status it wrote,
+    # which a concurrent write may have changed since (kind_state reads the row back); []
+    # when none changed.
     status_set: list[StatusSet] = Field(default_factory=list)
     # Request fields not applied.
     ignored_args: list[str] = Field(default_factory=list)

@@ -1,10 +1,11 @@
 """`kind_status.recompute` over stubbed reads and a stubbed version write that re-reads its
 heads and runs `skip` and `update` on them: a row already holding its status is not
 written; a pass that read older evidence never overwrites a newer status; a pass that wrote
-is checked by the next; a status that keeps moving answers 503; an experiment a reader of
-the hypothesis cannot read assesses nothing; the reads take the whole namespace, the
-calling writer's row first; and the records read hold the newest of every hypothesis row's
-writer, however many write a key."""
+is checked by the next, and one whose rows are gone by its write ends the call; the answer
+names each status the call wrote; a status that keeps moving answers 503; an experiment a
+reader of the hypothesis cannot read assesses nothing; the reads take the whole namespace,
+the calling writer's row first; and the records read hold the newest of every hypothesis
+row's writer, however many write a key."""
 
 from __future__ import annotations
 
@@ -99,8 +100,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             w.contended -= 1
             raise pg_memory.AdmissionContendedError("moved")
         rows = []
-        for mid in ids:
-            h = w.heads[mid]
+        # A row gone by the re-read is left out, as the store's write leaves it.
+        for mid, h in ((mid, w.heads[mid]) for mid in ids if mid in w.heads):
             row = SimpleNamespace(**dataclasses.asdict(h))
             row.tags = list(h.tags)
             if not skip(row):
@@ -109,7 +110,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             w.heads[mid] = dataclasses.replace(
                 h, tags=tuple(overrides["tags"]), version=h.version + 1
             )
-        w.writes.append({mid: tuple(o["tags"]) for mid, _h, o in rows})
+        if rows:
+            w.writes.append({mid: tuple(o["tags"]) for mid, _h, o in rows})
         return len(rows)
 
     monkeypatch.setattr(operator_edges, "evidence_into", evidence_into)
@@ -264,6 +266,36 @@ def test_a_pass_that_wrote_is_verified_by_reading_again(world: _World) -> None:
     assert world.passes == 3
     assert world.writes == [{"h1": ("perf", *REFUTED)}, {"h1": ("perf",)}]
     assert [(s.memory_id, s.status, s.status_by) for s in out] == [("h1", "open", "")]
+
+
+def test_a_pass_whose_rows_are_gone_by_its_write_ends_the_call(world: _World) -> None:
+    world.heads["exp:a"] = _exp("exp:a")
+    world.edges = [_edge("exp:a", "refutes")]
+
+    def deleted() -> None:
+        # The hypothesis row is deleted between the pass's read and its write.
+        world.heads.pop("h1", None)
+
+    world.at_write = deleted
+    assert _recompute() == []
+    assert world.passes == 1 and world.writes == []
+
+
+def test_the_answer_names_the_status_this_call_wrote(world: _World) -> None:
+    world.heads |= {"exp:a": _exp("exp:a"), "exp:b": _exp("exp:b")}
+    world.edges = [_edge("exp:a", "refutes")]
+
+    def newer(n: int) -> None:
+        # After this call writes refuted, exp:b's link lands and its own recompute writes
+        # supported, which the checking pass reads and leaves.
+        if n == 2:
+            world.edges.append(_edge("exp:b", "supports", T0 + timedelta(days=1)))
+            world.put(("perf", *SUPPORTED))
+
+    world.at_read = newer
+    out = _recompute()
+    assert [(s.status, s.status_by) for s in out] == [("refuted", "exp:a")]
+    assert world.passes == 2 and world.hypothesis().tags == ("perf", *SUPPORTED)
 
 
 def test_three_passes_that_all_write_answer_503(world: _World) -> None:

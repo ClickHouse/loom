@@ -12,10 +12,11 @@ cannot read.
 
 One pass reads, derives and writes, over the heads it read: a head that moved before the
 write starts the pass again, so an older pass never overwrites a newer status, and a pass
-that wrote is checked by the next. The call ends at the first pass that writes nothing; a
-status that keeps moving answers 503, retryable, and what was written stands. A status
-version carries the head's `source_class`, since the claim is unchanged, and the caller's
-`actor`.
+that wrote is checked by the next. The call ends at the first pass that writes nothing,
+whether every row holds its status or the rows it would write are gone, and answers each
+status it wrote, though a concurrent write may have set another since. A status that keeps
+moving answers 503, retryable, and what was written stands. A status version carries the
+head's `source_class`, since the claim is unchanged, and the caller's `actor`.
 """
 
 from __future__ import annotations
@@ -66,7 +67,8 @@ async def recompute(
     writer: tuple[str, str, str] | None = None,
 ) -> list[StatusSet]:
     """Write each live hypothesis row at `keys` the status its assessments give, pass by
-    pass until one writes nothing; the rows whose status changed. A key's rows past its
+    pass until one writes nothing; each row written, with the last status this call wrote
+    there, which a concurrent write may have changed since. A key's rows past its
     first `KIND_HEADS_PER_KEY` by identity keep their tags, but the row of `writer`
     (agent, user_id, session_id), the caller's own, is always read. At most
     `operator_edges.EDGE_KEYS` keys (ValueError beyond)."""
@@ -90,8 +92,8 @@ async def _pass(
     org: str, namespace: str, keys: list[str], *, actor: str, writer: tuple[str, str, str] | None
 ) -> dict[str, StatusSet] | None:
     """One pass: read, derive, and write over the heads read. The rows written, by memory
-    id; None when every row already holds its status. Raises `_HeadMoved` before any write
-    when a head was written since the read."""
+    id; None when it wrote nothing, every row holding its status or gone by the write.
+    Raises `_HeadMoved` before any write when a head was written since the read."""
     at = set(keys)
     with sequential_reads():
         edges = await operator_edges.evidence_into(org, namespace, keys)
@@ -145,7 +147,8 @@ async def _pass(
         strong=True,
         carry=("tags", "memory_type"),
     )
-    return batch
+    # A pass that wrote nothing leaves nothing for a next pass to check.
+    return batch or None
 
 
 def _winners(

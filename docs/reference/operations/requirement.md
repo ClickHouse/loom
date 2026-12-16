@@ -46,7 +46,7 @@ Record a standing requirement with its reasons, source and exception.
 | `watches_upstream` | `bool` | A depends_on or derived_from edge written raises a note when its upstream changes. |
 | `notes_settled` | `list[SettledNote]` | Each upstream change this call cleared, with every row it cleared it on: an edge written again clears its note on every row at the key, and new text clears every note on the writer's own row. |
 | `kind_state` | `KindState` | The written row's kind and state, read back. |
-| `status_set` | `list[StatusSet]` | The hypothesis rows whose status this call changed; [] when none changed. |
+| `status_set` | `list[StatusSet]` | The hypothesis rows whose status this call changed, each with the status it wrote, which a concurrent write may have changed since (kind_state reads the row back); [] when none changed. |
 | `ignored_args` | `list[str]` | Request fields not applied. |
 | `next` | `str` | Plain-text hint naming the follow-up operations. |
 

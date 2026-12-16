@@ -886,11 +886,13 @@ recomputes the status: any writer's first record of the key, a record over a row
 has assessed yet, or a record with `status`. Each recompute sets every hypothesis row at
 the key, so another writer's record can change this writer's status. It reads at most 100
 rows a key, by agent, user and session: the recording writer's own row is always among
-them, and a row past them keeps the status it holds. Once a result supports or refutes the
-hypothesis, record it again with `status`. A record without `status` over an assessed row
-recomputes nothing, and the record keeps the writer's stated status through it and through
-a `memory.record.write` under the `hypothesis` schema, which refuses `stated_status`,
-`stated_at` and `stated_by`.
+them, and a row past them keeps the status it holds. A record's `status_set` names each
+status its recompute wrote; a concurrent write at the key can set another before the
+record answers, and `kind_state` reads the writer's row as it is then. Once a result
+supports or refutes the hypothesis, record it again with `status`. A record without
+`status` over an assessed row recomputes nothing, and the record keeps the writer's stated
+status through it and through a `memory.record.write` under the `hypothesis` schema, which
+refuses `stated_status`, `stated_at` and `stated_by`.
 
 ### Extract decisions from a document
 
