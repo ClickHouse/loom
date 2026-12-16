@@ -390,9 +390,12 @@ def _take(sessions: ModuleType, profile: str, stored: str, base: str) -> str:
     session that cannot give one, or gives one that is not printable ASCII, ends the
     command with the SDK's reason and exit 1, before a request is built."""
     global _session
+    # Looked up before the token is read: an SDK that lacks it ends the command with no
+    # token read, no refresh asked and nothing sent.
+    header_token = sessions.header_token
     try:
         read = str(sessions.access_token(profile, server=stored))
-        token = str(sessions.header_token(profile, read))
+        token = str(header_token(profile, read))
     except _session_errors() as e:
         print(e, file=sys.stderr)
         raise SystemExit(1) from e
