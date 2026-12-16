@@ -621,7 +621,10 @@ does not name yet is added after the last entry of its `decisions:` list, in the
 indentation and line endings, and a frontmatter is added to text that has none; every
 other byte of the text, comments included, is kept. The stored text then names the keys,
 so the argument only adds: to remove a key, edit the list. `decisions` with empty
-`content` answers 422 `decisions_need_text`.
+`content` answers 422 `decisions_need_text`. The coding plugins' `loom-memory` skill, and
+its standalone and served copies, tell an agent that writes a spec, plan or runbook to
+pass the keys it rests on in `decisions`, each with its scenario as a comment, and to
+tell the user which documents an answer says will be marked.
 
 A write links a decision its writer can read. A key Loom cannot find and a key in a
 namespace the writer cannot read get the same warning. A repository's document and a
@@ -1716,11 +1719,12 @@ not apply a field they send.
 ### Documents drafted from code
 
 `code.draft_doc` and `loom docs from-code` draft a module's document from the code index
-([draft a document from code](code-index/operations.md#draft-a-document-from-code)). Each
-write is a draft by Loom's code drafter at the caller's request, whatever the namespace's
-review policy, the first version included, and counts against the caller's drafts caps.
-Its metadata carries `loom_code_doc`: the digest of the inputs it was drafted from, the
-commit, the hash of the drafted text and the scope it covers.
+([draft a document from code](code-index/operations.md#draft-a-document-from-code)), and
+the `loom-code` and `loom-mentor` skills point an agent at them when the user asks for a
+module's document. Each write is a draft by Loom's code drafter at the caller's request,
+whatever the namespace's review policy, the first version included, and counts against
+the caller's drafts caps. Its metadata carries `loom_code_doc`: the digest of the inputs
+it was drafted from, the commit, the hash of the drafted text and the scope it covers.
 
 A redraft compares the new digest before it asks a model or writes anything:
 

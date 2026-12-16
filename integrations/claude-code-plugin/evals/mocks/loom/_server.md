@@ -686,7 +686,8 @@ Stores `content` as the document at `source_uri`, with the call's `title` and
   "duplicate_of_uri": "",
   "duplicate_chunk_count": 0,
   "namespace": "team-notes",
-  "source_uri": "loom://team-notes/runbooks/node-drain"
+  "source_uri": "loom://team-notes/runbooks/node-drain",
+  "decision_warnings": []
 }
 ```
 
@@ -698,7 +699,8 @@ every 1,000 characters of `content`, rounded up. `chunks_superseded` is the
 `chunks_created` of the last earlier `knowledge.upsert` or `knowledge.add` of
 this `source_uri`, and 0 when there is none. `embedding_model` is always `fake`, `embedding_dim` always 8,
 `duplicate_of_uri` always `""` and `duplicate_chunk_count` always 0.
-`namespace` and `source_uri` are the call's.
+`namespace` and `source_uri` are the call's. A `decisions` list is accepted:
+every key in it links, so `decision_warnings` is always `[]`.
 
 ### `knowledge.add`
 
@@ -716,7 +718,8 @@ Stores `content` as the document at `source_uri`, with the call's `title` and
   "embedding_model": "fake",
   "embedding_dim": 8,
   "namespace": "team-notes",
-  "source_uri": "loom://team-notes/runbooks/node-drain"
+  "source_uri": "loom://team-notes/runbooks/node-drain",
+  "decision_warnings": []
 }
 ```
 

@@ -37,12 +37,13 @@ test("the loom-code skill stays short and names the MCP tools; the tables live i
   // Codex loads a skill by reading SKILL.md whole (`sed -n 1,240p`): a
   // definition question pays for the whole file before the one
   // loom_code_symbol call, and Claude Code pays it on invocation too. The file
-  // is about 5,530 chars and 88 lines (about 1,385 tokens), of which the section
+  // is about 5,700 chars and 89 lines (about 1,425 tokens), of which the section
   // on other runs is about 1,130 chars, the rows for code.why, review briefs
-  // and catch-up about 490, and the row that sends a person's own runs and
-  // questions to the dashboard or their terminal about 190. Keep the short form short.
-  assert.ok(skill.length <= 5550, `SKILL.md is ${skill.length} chars`);
-  assert.ok(skill.split("\n").length <= 89, "SKILL.md is over 89 lines");
+  // and catch-up about 490, the row that sends a person's own runs and
+  // questions to the dashboard or their terminal about 190, and the row for a
+  // module's drafted document about 160. Keep the short form short.
+  assert.ok(skill.length <= 5700, `SKILL.md is ${skill.length} chars`);
+  assert.ok(skill.split("\n").length <= 90, "SKILL.md is over 90 lines");
   for (const tool of [
     "loom_code_symbol",
     "loom_code_callers",
@@ -101,9 +102,9 @@ test("every plugin skill's SKILL.md stays under the size a host reads whole; lon
   // Codex loads a skill by reading SKILL.md in full: a long loom-mentor skill
   // costs ~4,000 tokens on a single duplicate-check question.
   const caps = {
-    "loom-code": 5550,
+    "loom-code": 5700,
     "loom-mentor": 4800,
-    "loom-memory": 6650,
+    "loom-memory": 6850,
     "loom-status": 4400,
     "improve-loom-for-my-repo": 4200,
     "loom-optimize": 9000,

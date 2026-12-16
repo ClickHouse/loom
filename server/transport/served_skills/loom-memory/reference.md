@@ -130,6 +130,32 @@ Loom marks it when one changes:
    Rebuild: synthesize again and upsert over the page's `revision`, naming
    each source's new revision; that clears the mark.
 
+## Documents that rest on decisions
+
+A spec, plan or runbook that follows team decisions names them, so Loom marks it
+possibly stale when one is superseded, revised, withdrawn, expires or gets an outcome:
+
+1. Pass the keys in `decisions` on `knowledge.upsert` (at most 20): `decision:<16 hex>`
+   in the document's namespace, `<namespace>/decision:<16 hex>` elsewhere. End each item
+   with two spaces, `#` and the decision's scenario, for the person reading the text:
+
+       "decisions": ["decision:3f9a0c2e7b1d4a55  # Retry delay for failed upload parts"]
+
+   Loom reads the key before the `#` and merges each item into the frontmatter's
+   `decisions:` list as written, where the scenario stays a YAML comment:
+
+       decisions:
+         - decision:3f9a0c2e7b1d4a55  # Retry delay for failed upload parts
+
+   When you write the frontmatter yourself, put the comment on the item's line the same
+   way: a `#` with no space before it is read as part of the key, which then links nothing.
+
+2. Read `decision_warnings`: a key that did not link says why and what to write instead.
+3. `decisions` only adds keys; to drop one, edit the frontmatter text.
+4. When `decision.record` or `decision.outcome` answers `resting_documents`, tell the user
+   which documents will be marked (its `next` names them), and update the ones you wrote.
+5. A marked document's note says what to edit; follow it.
+
 ## Superseding or renaming a document
 
 To supersede a document, write the new page with `knowledge.upsert` and
