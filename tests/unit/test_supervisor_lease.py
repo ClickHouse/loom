@@ -1035,6 +1035,55 @@ def test_a_lease_read_older_than_a_live_instance_row_answers_nothing(
     assert leader.holder_live() is None
 
 
+async def test_a_loop_that_stalls_past_the_deadline_does_not_stop_the_workers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Live on image 13.1 a step of some worker held the workers' event loop for 25 s with
+    the lease healthy in Keeper: no step of the lease loop ran to renew it, `lose_after`
+    (15 s) passed, and the deadline stopped all 54 workers with the pass in flight. The
+    renewals run on a thread of their own, so a stalled loop is not an unrenewed lease."""
+    monkeypatch.setattr(leader.asyncio, "sleep", _fast_sleep)
+    lock = _Lock([True], cfg=LeaseConfig(ttl_s=30, renew_after_s=0.05, lose_after_s=0.3))
+    lease = _auto(lock)
+    lease.step()
+    events: list[str] = []
+
+    async def lost() -> None:
+        events.append("stop")
+
+    task = asyncio.create_task(keep_lease(lease, lambda: events.append("start"), lost))
+    await _real_sleep(0.05)
+    time.sleep(1.0)  # noqa: ASYNC251 — the loop is held three times longer than the lease may go unrenewed
+    await _real_sleep(0.1)  # the loop's own turn: the overdue check runs now
+    assert "stop" not in events
+    assert lease.fresh()
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_a_renewal_that_fails_still_stops_the_workers_at_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(leader.asyncio, "sleep", _fast_sleep)
+    lock = _Lock([True], cfg=LeaseConfig(ttl_s=30, renew_after_s=0.05, lose_after_s=0.3))
+    lease = _auto(lock)
+    lease.step()
+
+    def broken() -> None:
+        raise OSError("ClickHouse unreachable")
+
+    lock.renew_if_due = broken  # type: ignore[method-assign]
+    events: list[str] = []
+
+    async def lost() -> None:
+        events.append("stop")
+
+    task = asyncio.create_task(keep_lease(lease, lambda: events.append("start"), lost))
+    await _until(lambda: "stop" in events)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
 # -- under the Postgres authority: the election is a loom.leases row --------------------
 
 TTL = 30

@@ -81,7 +81,7 @@ from typing import Any, Protocol
 from server.core import cell, deployment_config, election_fence, instances, pg, readiness
 from server.core.election_fence import Term
 from server.core.errors import error_kind
-from server.core.leases import RowLease, default_holder, has_live_holder
+from server.core.leases import RowLease, default_holder, has_live_holder, renew_on_thread
 from server.core.schema.migrate_lease import (
     KeeperLock,
     LeaseConfig,
@@ -251,6 +251,23 @@ class SupervisorLease:
             log.warning("supervisor lease: %s; stopping the workers", self.reason)
             return
         lock.release()
+
+    def renew(self) -> None:
+        """Renew a held lease when it is due. Blocking, and never the event loop's turn:
+        `keep_lease` calls it from a thread of its own, so that a loop that stalls (a long
+        step of some worker) is not read as a lease that went unrenewed. The state the
+        steps keep (`held`, `reason`) stays theirs."""
+        if self.mode != "auto":
+            return
+        with self._mutex:
+            lock = self._lock
+            if lock is not None and lock.held:
+                lock.renew_if_due()
+
+    def renew_period_s(self) -> float:
+        """How often `renew` looks: twice per renewal interval."""
+        lock = self._lock
+        return max(0.05, lock.cfg.renew_after / 2) if lock is not None else 1.0
 
     def advertised(self) -> str:
         """The lease this process's instance row names: '' unless it contends."""
@@ -589,7 +606,28 @@ async def keep_lease(
     supervisor when that changes. While the workers run, every wait (the
     sleep, a blocked renewal) is cut at the lease's deadline, and the workers
     stop then. `auto` mode, and `on` mode under the Postgres authority, whose cell
-    gate is its only lease; cancelled on shutdown."""
+    gate is its only lease; cancelled on shutdown. A thread renews a held lease beside
+    the loop's own steps: a renewal that waits for the event loop is overdue whenever a
+    step of some worker holds the loop for `lose_after` (T/2), and the deadline would then
+    stop every worker with the pass in flight. A renewal that fails still lets the
+    deadline stop them."""
+    stop = renew_on_thread(
+        lease.renew,
+        lease.renew_period_s,
+        name="supervisor-lease-renew",
+        on_error=lambda e: log.warning("supervisor lease: renewal: %s", describe_error(e)),
+    )
+    try:
+        await _keep_lease(lease, on_acquired, on_lost)
+    finally:
+        stop.set()
+
+
+async def _keep_lease(
+    lease: SupervisorLease,
+    on_acquired: Callable[[], None],
+    on_lost: Callable[[], Awaitable[None]],
+) -> None:
     running = lease.held  # the lifespan started the supervisor when held at boot
     while True:
         running = await _until_done(asyncio.sleep(_period_s(lease.held)), lease, running, on_lost)

@@ -4,6 +4,9 @@ table: the key, the wait, renewal and loss."""
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
@@ -644,3 +647,112 @@ async def test_held_answers_lease_unavailable_when_the_store_does_not() -> None:
 
     with pytest.raises(leases.LeaseUnavailable):
         await leases._held(leases._Keys(Down()), ["a"])
+
+
+class _BlockingKeeper:
+    """The synchronous client the renewal thread sends from, over the same table."""
+
+    def __init__(self, table: FakeLockTable) -> None:
+        self.table = table
+        self.refuse = False
+        self.renewals = 0
+
+    def command(self, sql: str, parameters: dict[str, Any]) -> None:
+        assert sql == leases.LOCK_RENEW
+        if self.refuse:
+            raise RuntimeError("Code: 999. Coordination error: connection loss (KEEPER_EXCEPTION)")
+        key = self.table.keys.get(parameters["name"])
+        if key and key["holder"] == parameters["me"]:
+            key["renewed"] = self.table.now()
+            self.renewals += 1
+
+    def query(self, sql: str, parameters: dict[str, Any]) -> Any:
+        key = self.table.keys.get(parameters["name"])
+        row = [] if key is None else [(key["holder"], None, key["ttl"], self.table._stale(key))]
+        return SimpleNamespace(result_rows=row)
+
+    def close(self) -> None:
+        pass
+
+
+@pytest.fixture
+def keeper(monkeypatch: Any) -> Iterator[_BlockingKeeper]:
+    """The default client is the fake table; the renewal thread's is `_BlockingKeeper`."""
+    table = FakeLockTable()
+    blocking = _BlockingKeeper(table)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: table)
+    monkeypatch.setattr("server.core.schema.migrate.client", lambda **kw: blocking)
+    leases._thread_renewals._client = None  # the thread builds its client again
+    yield blocking
+    leases._thread_renewals._client = None
+
+
+async def test_an_event_loop_stalled_past_half_the_ttl_does_not_cancel_the_holder(
+    keeper: _BlockingKeeper,
+) -> None:
+    """A process stall holds every renewal the loop would send past half the TTL while
+    Keeper accepts them: the renewals sent from a thread of their own keep the lease,
+    so the holder is not cancelled."""
+    async with leases.cluster_lease("job", ttl_s=0.6) as lease:
+        await asyncio.sleep(0.05)
+        time.sleep(0.5)  # noqa: ASYNC251 — the loop is held past half the TTL
+        await asyncio.sleep(0.1)
+        assert lease.held and not lease.lost
+    assert keeper.renewals >= 2
+    assert keeper.table.keys == {}
+
+
+async def test_leases_held_together_survive_a_stalled_event_loop(
+    keeper: _BlockingKeeper,
+) -> None:
+    async with leases.cluster_leases(["a", "b"], ttl_s=0.6) as held:
+        await asyncio.sleep(0.05)
+        time.sleep(0.5)  # noqa: ASYNC251 — the loop is held past half the TTL
+        await asyncio.sleep(0.1)
+        assert all(lease.held for lease in held)
+    assert keeper.table.keys == {}
+
+
+async def test_a_stalled_loop_with_renewals_refused_still_loses_the_lease(
+    keeper: _BlockingKeeper,
+) -> None:
+    """Keeper refusing the renewals is a lost lease whatever sends them."""
+    keeper.refuse = True
+    keeper.table.down = False
+    with pytest.raises(leases.LeaseLost):
+        async with leases.cluster_lease("job", ttl_s=0.6):
+            await asyncio.sleep(0.05)
+            keeper.table.down = True
+            time.sleep(0.5)  # noqa: ASYNC251 — the loop is held past half the TTL
+            await asyncio.sleep(1)
+
+
+async def test_a_renewal_that_loses_the_keeper_race_is_not_held_against_the_holder(
+    keeper: _BlockingKeeper, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The renewal thread is the lease's only sender while it runs, so no second write
+    contends for the key's version: the event loop's own renewal would lose that
+    compare-and-set and be logged as a failure of the holder."""
+    execute = keeper.table.execute
+
+    async def execute_losing_the_race(sql: str, params: Any = None, **kw: Any) -> None:
+        if sql == leases.LOCK_RENEW:
+            raise RuntimeError("Code: 999. Transaction failed (Bad version). (KEEPER_EXCEPTION)")
+        await execute(sql, params, **kw)
+
+    keeper.table.execute = execute_losing_the_race  # type: ignore[method-assign]
+    with caplog.at_level(logging.WARNING):
+        async with leases.cluster_lease("job", ttl_s=0.6) as lease:
+            await asyncio.sleep(0.9)  # past half the TTL: only the thread's renewals hold it
+            assert lease.held and not lease.lost
+    assert keeper.renewals >= 3
+    assert not [r for r in caplog.records if "renewal failed" in r.getMessage()]
+
+
+async def test_a_key_taken_by_another_holder_loses_the_lease_at_the_deadline(
+    keeper: _BlockingKeeper,
+) -> None:
+    with pytest.raises(leases.LeaseLost):
+        async with leases.cluster_lease("job", ttl_s=0.6):
+            keeper.table.keys["job"]["holder"] = "other"
+            await asyncio.sleep(2)

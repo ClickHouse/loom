@@ -17,8 +17,11 @@ arbitration without one.
 Expiry is judged on the ClickHouse server's clock. A holder renews every sixth of
 the TTL (a twelfth after a failed renewal), gives each attempt at most a twelfth of
 the TTL, and counts the lease lost half the TTL after the last renewal it saw land,
-before another process can take it over. A key has no fencing token: a statement
-already sent still lands.
+before another process can take it over. A renewal that waits for the event loop is
+overdue whenever a step holds the loop for half the TTL, so the deployment's own
+client renews from a thread (`renew_on_thread`) and the loop only judges the deadline
+from the renewals that landed; a client without a blocking twin is renewed by the
+loop. A key has no fencing token: a statement already sent still lands.
 
 `cluster_lease` holds a name for a block and cancels the block once the lease is
 lost, `cluster_leases` several names; `take` returns a `Lease` to release yourself.
@@ -39,6 +42,7 @@ import math
 import os
 import random
 import socket
+import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
@@ -240,12 +244,102 @@ def _pause(seconds: float, jitter: bool) -> float:
     return seconds * random.uniform(0.5, 1.0) if jitter else seconds
 
 
+def _has_blocking_twin(ch: Any) -> bool:
+    if ch is None:
+        return True
+    from server.core.ch import CHClient
+
+    return isinstance(ch, CHClient)
+
+
 def _client(ch: Any) -> Any:
     if ch is not None:
         return ch
     from server.core.ch import get_client
 
     return get_client()
+
+
+def renew_on_thread(
+    renew: Callable[[], None],
+    period_s: Callable[[], float],
+    *,
+    name: str,
+    on_error: Callable[[Exception], None],
+    wake: threading.Event | None = None,
+) -> threading.Event:
+    """Call `renew` every `period_s()` seconds on a daemon thread until the returned
+    event is set; setting `wake` ends the wait early, for a caller whose period just
+    got shorter. A renewal that fails goes to `on_error` and is tried again: the
+    holder's deadline, not this thread, decides that the lease is lost."""
+    stop = threading.Event()
+
+    def run() -> None:
+        while True:
+            (wake or stop).wait(period_s())
+            if wake is not None:
+                wake.clear()
+            if stop.is_set():
+                return
+            try:
+                renew()
+            except Exception as e:  # noqa: BLE001 — a lease that stays unrenewed is lost at its deadline
+                on_error(e)
+
+    threading.Thread(target=run, name=name, daemon=True).start()
+    return stop
+
+
+class _ThreadRenewals:
+    """The renewals of every lease this process keeps renewed, sent from one thread on
+    one blocking client: the thread starts with the first lease and idles when none is
+    held."""
+
+    def __init__(self) -> None:
+        self._mutex = threading.Lock()
+        self._held: set[Lease] = set()
+        self._started = False
+        self._wake = threading.Event()
+        self._client: Any = None
+
+    def add(self, lease: Lease) -> None:
+        with self._mutex:
+            self._held.add(lease)
+            if not self._started:
+                self._started = True
+                renew_on_thread(
+                    self._renew_due,
+                    self._period_s,
+                    name="lease-renewals",
+                    on_error=lambda e: log.warning("lease renewals: %s", log_value(e)),
+                    wake=self._wake,
+                )
+        self._wake.set()  # the new lease's period may be shorter than the one being waited
+
+    def discard(self, lease: Lease) -> None:
+        with self._mutex:
+            self._held.discard(lease)
+
+    def _period_s(self) -> float:
+        with self._mutex:
+            return min((lease.ttl_s / 12 for lease in self._held), default=1.0)
+
+    def _renew_due(self) -> None:
+        with self._mutex:
+            due = [lease for lease in self._held if lease.renewal_due()]
+        if due and self._client is None:
+            from server.core.schema.migrate import client
+
+            # one statement gets a twelfth of the TTL, as the loop's own attempt does
+            short = max(1, int(min(lease.ttl_s for lease in due) / 12))
+            self._client = client(
+                receive_timeout_s=short, connect_timeout_s=short, retries=False, session=False
+            )
+        for lease in due:
+            lease.renew_blocking(self._client)
+
+
+_thread_renewals = _ThreadRenewals()
 
 
 class Lease:
@@ -267,6 +361,8 @@ class Lease:
         self.name = name
         self.ttl_s = ttl_s
         self._ch = ch
+        # Only the deployment's own client has a blocking twin to renew from a thread.
+        self._on_thread = _has_blocking_twin(ch)
         self.holder = holder or default_holder()
         self.may_take_over = may_take_over
         self.expect_free = expect_free
@@ -314,13 +410,40 @@ class Lease:
         sent = time.monotonic()
         ours = await self._try_renew()
         if ours:
-            self._renewed = sent
+            self._renewed = max(self._renewed, sent)
         return ours
+
+    def renewal_due(self) -> bool:
+        """Whether the thread's renewal of this lease is due: not lost, a sixth of the
+        TTL since the last one that landed."""
+        return not self.lost and time.monotonic() - self._renewed >= self.ttl_s / 6
+
+    def renew_blocking(self, ch: Any) -> None:
+        """`renew` on a blocking client, from the renewal thread. Only a renewal that
+        landed moves the deadline: a refusal or an error leaves it where it was."""
+        sent = time.monotonic()
+        try:
+            ch.command(LOCK_RENEW, parameters=self._params())
+            rows = ch.query(LOCK_HOLDER, parameters={"name": self.name}).result_rows
+        except Exception as e:  # noqa: BLE001 — retried until the deadline
+            log.warning(
+                "lease %s: renewal failed: %s: %s",
+                log_value(self.name),
+                type(e).__name__,
+                log_value(e),
+            )
+            return
+        if rows and rows[0][0] == self.holder and not rows[0][3]:
+            self._renewed = max(self._renewed, sent)
+
+    def _stop_renewing(self) -> None:
+        if self._renewer is not None:
+            self._renewer.cancel()
+        _thread_renewals.discard(self)
 
     async def release(self) -> None:
         """Give the lease up; never raises (an unreleased lease expires by its TTL)."""
-        if self._renewer is not None:
-            self._renewer.cancel()
+        self._stop_renewing()
         if self.wave is not None:
             await release_wave(self.wave)  # the first of the wave releases it all
             return
@@ -341,13 +464,15 @@ class Lease:
         server's clock: `release` then deletes nothing. For a holder that cannot
         tell whether its last write will still land, so no other process may
         start on what the lease guards until that write has landed or stopped."""
-        if self._renewer is not None:
-            self._renewer.cancel()
+        self._stop_renewing()
         self._sent = False
 
     def keep_renewed(self, on_lost: Callable[[], Any] | None = None) -> None:
-        """Renew from a task until `release`; call `on_lost` once the lease is lost."""
+        """Renew until `release` (from the renewal thread when the client has a blocking
+        twin, else from a task); call `on_lost` once the lease is lost."""
         self._renewer = asyncio.create_task(self._renew_loop(on_lost), name=f"lease {self.name}")
+        if self._on_thread:
+            _thread_renewals.add(self)
 
     @asynccontextmanager
     async def renewed(self) -> AsyncIterator[Lease]:
@@ -364,8 +489,7 @@ class Lease:
             raise
         finally:
             # stopped here, not in the release's task: no loss cancels a block that ended
-            if self._renewer is not None:
-                self._renewer.cancel()
+            self._stop_renewing()
             # a deadline that lands on the release would hold the name until its TTL
             await release_shielded(self)
 
@@ -374,9 +498,15 @@ class Lease:
         while True:
             deadline = self._renewed + self.ttl_s / 2
             await asyncio.sleep(max(0.0, min(pause, deadline - time.monotonic())))
+            # a renewal the thread landed while this task waited for the loop moves it
+            deadline = self._renewed + self.ttl_s / 2
             left = deadline - time.monotonic()
             if left <= 0:
                 break
+            if self._on_thread:
+                # The thread is the only sender: a second write would race it for the
+                # key's version, and the loser's refusal says nothing about the holder.
+                continue
             try:
                 # one attempt gets a twelfth of the TTL, so a call that hangs leaves room
                 # for retries before half the TTL has passed
@@ -392,6 +522,7 @@ class Lease:
                 )
                 pause = self.ttl_s / 12
         self.lost = True
+        _thread_renewals.discard(self)
         log.error("lease %s lost: another process may hold it now", log_value(self.name))
         if on_lost is not None:
             on_lost()
@@ -602,6 +733,8 @@ class RowLease(Lease):
     ) -> None:
         _storable([name])
         super().__init__(name, ttl_s=ttl_s, holder=holder, may_take_over=may_take_over)
+        # A row has no KeeperMap key: its renewals stay on the event loop, unchanged.
+        self._on_thread = False
         self.nonce = nonce or uuid.uuid4()
         # A take of a row renewed within this many seconds keeps its `acquired_at`.
         self.keeps_within_s = keeps_within_s
@@ -827,6 +960,7 @@ class _Keys:
     `keeper_holding` addresses."""
 
     def __init__(self, ch: Any) -> None:
+        self._raw_ch = ch
         self.ch = _client(ch)
 
     def lease(
@@ -838,7 +972,7 @@ class _Keys:
         may_take_over: Callable[[str], Awaitable[bool]] | None = None,
         expect_free: bool = False,
     ) -> Lease:
-        return Lease(
+        lease = Lease(
             name,
             ttl_s=ttl_s,
             ch=self.ch,
@@ -846,6 +980,9 @@ class _Keys:
             may_take_over=may_take_over,
             expect_free=expect_free,
         )
+        # Only a client with a blocking twin has its KeeperMap key renewed from the thread.
+        lease._on_thread = _has_blocking_twin(self._raw_ch)
+        return lease
 
     async def any_held(self, names: list[str]) -> Any:
         """A held name of `names` with its `stale`, a live one first; None when none is."""
