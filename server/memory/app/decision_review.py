@@ -55,7 +55,6 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.core.hashing import served_content_sha256
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import ERASED, may_cover
 from server.knowledge.app import discussion_reads
@@ -479,9 +478,9 @@ async def on_stewardship(row: MemoryRow, *, result: str, actor: str) -> bool:
     reviewed, refuses (409) before anything is written. True for the steward's repeat of
     a confirmation (`via`'s `repeat`)."""
     async with review_lease(row.org, str(row.memory_id)):
-        sha = trust.row_content_sha256(row)
+        sha = trust.row_content_hash(row)
         head = await _head(row.org, row.namespace, str(row.memory_id))
-        live = trust.row_content_sha256(head) if head is not None else ""
+        live = trust.row_content_hash(head) if head is not None else ""
         if head is None or live != sha:
             raise PreconditionFailedError(
                 _CHANGED,
@@ -667,7 +666,7 @@ async def _reviewed_row(org: str, memory_id: str) -> MemoryRow:
 def _changed(row: MemoryRow | None) -> PreconditionFailedError:
     """The 409 of a review of other content than the decision holds. A refusal leaves no
     audit row, so it carries no hash of a `high` row."""
-    sha = "" if row is None or row.sensitivity == "high" else served_content_sha256(row.value)
+    sha = "" if row is None or row.sensitivity == "high" else trust.row_content_hash(row)
     return PreconditionFailedError(CHANGED, current_sha256=sha)
 
 
@@ -676,7 +675,7 @@ def _check_hash(row: MemoryRow, if_match: str) -> str:
     for one of another content."""
     if not _SHA256.fullmatch(if_match):
         raise ValidationError(ERROR_COPY[HASH], reason=HASH, field="if_match_sha256")
-    sha = served_content_sha256(row.value)
+    sha = trust.row_content_hash(row)
     if sha != if_match:
         raise _changed(row)
     return sha
@@ -715,7 +714,7 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
         sha = _check_hash(head, input.if_match_sha256)
         _check_lock(head, action)
     else:
-        sha = served_content_sha256(head.value)
+        sha = trust.row_content_hash(head)
     facts = row_facts(head, current_sha256=sha)
     stored = _decision_records(reads.records, str(head.memory_id))
     stored = await _store_adopted(head, facts, stored)
@@ -984,7 +983,7 @@ async def _correct(
         via_op=_REVIEW,
         actor=actor,
         sha=sha,
-        sha_after=served_content_sha256(new.value),
+        sha_after=trust.row_content_hash(new),
         fields=tuple(f for f in CORRECTABLE_FIELDS if f in changed),
         participant=participant,
         note=input.note,
@@ -1014,7 +1013,7 @@ async def _write_reject(
             head.user_id,
             head.memory_key,
             reject_reason_text(record.review_id),
-            skip=lambda h: str(h.memory_id) != mid or served_content_sha256(h.value) != sha,
+            skip=lambda h: str(h.memory_id) != mid or trust.row_content_hash(h) != sha,
         )
     except HTTPException as e:
         if undo and e.status_code == 423:
@@ -1135,7 +1134,7 @@ async def _write_status(row: MemoryRow, standing: ReviewRecord | None) -> Memory
     if standing is None:
         return await _reopen(row)
     mid = str(row.memory_id)
-    sha = served_content_sha256(row.value)
+    sha = trust.row_content_hash(row)
     await reject_by_identity(
         row.org,
         row.namespace,
@@ -1144,9 +1143,7 @@ async def _write_status(row: MemoryRow, standing: ReviewRecord | None) -> Memory
         row.memory_key,
         reject_reason_text(standing.review_id),
         skip=lambda h: (
-            str(h.memory_id) != mid
-            or served_content_sha256(h.value) != sha
-            or h.status == "rejected"
+            str(h.memory_id) != mid or trust.row_content_hash(h) != sha or h.status == "rejected"
         ),
     )
     return await _head(row.org, row.namespace, mid)
@@ -1233,7 +1230,7 @@ async def _answer(
     except store.RecordsTooMany:
         fresh, read = None, list(records)
     now = fresh or head
-    now_sha = served_content_sha256(now.value)
+    now_sha = trust.row_content_hash(now)
     facts = row_facts(now, current_sha256=now_sha)
     confirmation: Confirmation = derive_confirmation(
         adopted(read, facts), current_sha256=now_sha, head_actor=facts.head_actor

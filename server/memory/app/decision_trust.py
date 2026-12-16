@@ -382,6 +382,8 @@ def row_facts(row: Row, *, current_sha256: str | None = None) -> RowFacts:
             trust.selected_row_sha256(row)
             if isinstance(row, Mapping)
             else trust.row_content_sha256(row)
+            if row.value_truncated
+            else trust.row_content_hash(row)
         )
     verified_at = _field(row, "verified_at")
     updated_at = _field(row, "updated_at")

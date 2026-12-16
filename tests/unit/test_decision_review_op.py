@@ -308,6 +308,24 @@ async def test_a_writer_confirms_and_the_confirmation_is_projected(op: _Op) -> N
     assert name == "decision.review.projection" and kw["actor"] == BEN
 
 
+@pytest.mark.parametrize("mode", ["projection", "complete"])
+async def test_an_object_decision_accepts_the_read_hash(
+    op: _Op, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", mode)
+    value = {"decision": "Use the existing store", "omitted": None}
+    op.world.heads[MID] = _decision(value=value, content_sha256=_sha(value))
+    digest = trust.row_content_hash(op.head)
+    out = await _review(BEN, sha=digest)
+    assert out.confirmation.state == "confirmed" and out.content_sha256 == digest
+    assert op.head.verified_by == BEN and op.head.verified_sha256 == digest
+    assert op.world.records[0].sha256_before == digest
+    repeated = await _review(BEN, sha=digest)
+    assert not repeated.changed and repeated.content_sha256 == digest
+
+
 async def test_a_meetings_participant_confirms_with_read_access(op: _Op) -> None:
     op.writers.clear()
     op.edge = _edge(flags=2)

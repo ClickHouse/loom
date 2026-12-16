@@ -1099,6 +1099,20 @@ jobs:
           echo "control plane never became healthy"
           tail -100 server.log
           exit 1
+      - name: Full-object approval in complete mode
+        if: matrix.part == '1'
+        run: |
+          LOOM_MEMORY_CONTENT_HASH_MODE=complete python -m uvicorn server.main:app \
+            --host 127.0.0.1 --port 7778 > server-complete.log 2>&1 &
+          complete_pid=$!
+          trap 'kill "$complete_pid" 2>/dev/null || true; wait "$complete_pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 60); do
+            curl -fsS http://127.0.0.1:7778/v1/health >/dev/null && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:7778/v1/health >/dev/null || { tail -100 server-complete.log; exit 1; }
+          LOOM_MEMORY_CONTENT_HASH_MODE=complete LOOM_BASE_URL=http://127.0.0.1:7778 \
+            pytest tests/integration/test_full_object_value.py -q
       - name: Mastra native memory against the control plane
         if: matrix.part == '1'
         run: |

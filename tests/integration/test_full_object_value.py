@@ -224,3 +224,53 @@ async def test_proposal_approval_uses_the_read_hash_for_the_configured_mode(
         assert (await call(reviewer, "memory.proposal_decide", decision))["decided"] == 1
         accepted = (await call(reviewer, "memory.history", history_body))["rows"][0]
         assert accepted["status"] == "active" and accepted["value"] == replacement
+
+
+async def test_object_decision_confirmation_uses_the_read_hash(
+    control_plane_url, mint_test_token, ch_client, projection_mode
+):
+    from server.core.datetimes import naive_utc_now
+    from server.memory.store import MemoryRow, build_memory_version_row
+
+    ns = f"decision-{uuid.uuid4().hex[:8]}"
+    value = {"decision": "Use the existing store", "omitted": None}
+    row = MemoryRow(
+        memory_id=str(uuid.uuid4()),
+        org=ORG,
+        namespace=ns,
+        agent="writer",
+        memory_key="decision",
+        memory_type="decision",
+        value=value,
+        confidence=0.9,
+        version=1,
+        pinned=False,
+        created_at=naive_utc_now(),
+        expires_at=None,
+        content_sha256=sha256_value(value),
+        actor="human:author",
+        source_class="imported",
+    )
+    persisted = build_memory_version_row(row)
+    ch_client.insert("loom.memory", [list(persisted.values())], column_names=list(persisted))
+    token = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"], is_service_account=False)
+    async with httpx.AsyncClient(
+        base_url=control_plane_url, headers={"Authorization": f"Bearer {token}"}, timeout=60
+    ) as client:
+        body = {"org": ORG, "namespace": ns, "memory_id": row.memory_id}
+        read = await client.post("/v1/memory.get_by_id", json=body)
+        assert read.status_code == 200, read.text
+        digest = read.json()["content_sha256"]
+        expected = {"decision": value["decision"]} if projection_mode else value
+        assert digest == sha256_value(expected)
+        for changed in (True, False):
+            result = await client.post(
+                "/v1/decision.review", json={**body, "action": "confirm", "if_match_sha256": digest}
+            )
+            assert result.status_code == 200, result.text
+            assert result.json()["changed"] is changed
+            assert result.json()["content_sha256"] == digest
+            assert result.json()["confirmation"]["state"] == "confirmed"
+        after = await client.post("/v1/memory.get_by_id", json=body)
+        assert after.status_code == 200, after.text
+        assert after.json()["verification"] == "human" and after.json()["value"] == value
