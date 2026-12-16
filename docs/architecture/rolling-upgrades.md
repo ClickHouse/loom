@@ -6390,9 +6390,15 @@ full stop covers it.
      until an N pod owns the shard, while N pods run the JVM passes of theirs; elsewhere
      no JVM pass runs while N-1 leads the workers. N-1's checkout sweep may remove a
      `.jvm` checkout of an entry that names no producer; N's worker clones it again. N-1
-     shows the `jvm_not_built` note with an unknown kind. N-1 neither reads nor writes
-     the checkout marker in `.git`, and runs no JVM worker that would clean the
-     checkout. A jvm entry whose `scip_checkout_dir` names an existing tree Loom did not
+     shows the `jvm_not_built` note with an unknown kind. A build before the JVM failure
+     kinds shows N's `jvm_build`, `jvm_dependency` and `jvm_partly_built` records with an
+     unknown kind, counted as `unknown` (shared) in its fleet gauges; a build failure it
+     records reads kind `harness`, with no cause in its fixed line; and a pass of it that
+     finds the tier current writes ok over a `jvm_partly_built` note, which N's next pass
+     that builds writes again. Its `code.index_status` and `code.repos` carry no
+     `error_line`, and the dashboard renders such a row without one. N-1 neither reads
+     nor writes the checkout marker in `.git`, and runs no JVM worker that would clean
+     the checkout. A jvm entry whose `scip_checkout_dir` names an existing tree Loom did not
      create is refused by N's worker with kind `permission`, where N-1's upload harness
      read it through a worktree. A rollback to a build without the worker leaves
      `code_scip_jvm_cache` on disk; the operator removes it. The mixed-version gate does

@@ -3736,6 +3736,7 @@ type CodeTierHealth struct {
 	Kind         *string `json:"kind,omitempty"`
 	Error        *string `json:"error,omitempty"`
 	Fix          *string `json:"fix,omitempty"`
+	ErrorLine    *string `json:"error_line,omitempty"`
 	FailingSince *string `json:"failing_since,omitempty"`
 	LastFailedAt *string `json:"last_failed_at,omitempty"`
 	FailedPasses *int64  `json:"failed_passes,omitempty"`

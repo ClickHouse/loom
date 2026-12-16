@@ -1963,6 +1963,7 @@ export interface CodeTierHealth {
   kind?: string;
   error?: string;
   fix?: string;
+  error_line?: string;
   failing_since?: string;
   last_failed_at?: string;
   failed_passes?: number;

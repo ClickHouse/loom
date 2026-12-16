@@ -1,8 +1,8 @@
 """jvm_build.py: a repository job shares one Maven local repository, mounts
 the whole checkout (a module build reads its parent pom), sees only an
 allowlist of the harness's environment, reaches the network inside the sandbox
-through the job's relay, and reports the merged compiler output when a build
-fails."""
+through the job's relay, and reports the whole merged output of a build, a failed
+one's with nothing after it."""
 
 from __future__ import annotations
 
@@ -94,6 +94,40 @@ def test_a_failed_build_reports_its_diagnostic(tmp_path: Path) -> None:
     )
     assert done.returncode != 0
     assert "cannot resolve sibling artifact" in done.stderr
+
+
+def test_a_failed_build_reports_its_whole_output_last(tmp_path: Path) -> None:
+    """A failed build's log is its whole output, with no line of the helper's after it,
+    where the harness reads the cause."""
+    done = _run(
+        tmp_path,
+        sys.executable,
+        "-c",
+        "import sys\nfor n in range(3000): print(f'line {n}')\nprint('the cause'); sys.exit(1)",
+    )
+    assert done.returncode == 1
+    lines = done.stderr.splitlines()
+    assert lines[lines.index("line 0") :] == [*(f"line {n}" for n in range(3000)), "the cause"]
+
+
+def test_a_passed_build_prints_its_output(tmp_path: Path) -> None:
+    done = _run(tmp_path, sys.executable, "-c", "print('compiled')")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == ["compiled"]
+
+
+def test_build_env_passes_the_jvm_options() -> None:
+    """The heap and temporary directory the harness gives every JVM reach the build."""
+    environ = {
+        "SCIP_JAVA_OPTS": "-Xmx2048m -Djava.io.tmpdir=/w/rw/jtmp",
+        "JVM_TMP": "/w/rw/jtmp",
+        "JVM_HEAP_MB": "2048",
+        "LOOM_API_KEY": "secret",
+    }
+    assert _jvm_build.build_env(environ) == {
+        name: environ[name] for name in ("SCIP_JAVA_OPTS", "JVM_TMP", "JVM_HEAP_MB")
+    }
+    assert _jvm_build.build_env({"JVM_TMP": ""}) == {}
 
 
 def _module_args(

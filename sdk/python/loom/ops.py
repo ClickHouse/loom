@@ -10329,6 +10329,7 @@ class CodeTierHealth(TypedDict, total=False):
     kind: NotRequired[str]
     error: NotRequired[str]
     fix: NotRequired[str]
+    error_line: NotRequired[str]
     failing_since: NotRequired[str]
     last_failed_at: NotRequired[str]
     failed_passes: NotRequired[int]

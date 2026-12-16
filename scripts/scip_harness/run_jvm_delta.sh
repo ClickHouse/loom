@@ -50,7 +50,12 @@
 #      see this script's environment, so these reach them too: MAVEN_USER_HOME
 #      (the Maven wrapper's distributions), JVM_HEAP_MB (the heap of every JVM
 #      the build starts, default 4096), JVM_OWN_HOME (HOME belongs to this
-#      pass, so jvm_env.sh may write the relay settings there).
+#      pass, so jvm_env.sh may write the relay settings there). JVM_HEAP_MB in an
+#      upload or offline run gives every JVM that heap and a temporary directory in
+#      its build's own directory, as job mode does, replacing an inherited
+#      MAVEN_OPTS: a run by hand builds within the worker's limits. JVM_LOG_DIR
+#      (upload and offline modes): each root's whole build log is copied there as
+#      build-<n>-<root, / as _>.log when the run ends.
 set -euo pipefail
 
 # shellcheck source=lib.sh
@@ -206,15 +211,16 @@ M2="${JVM_M2:-$WORK/m2}"
 mkdir -p "$M2"
 
 # jvm_opts <tmp>: every JVM of the next build gets a heap and <tmp> as its temporary
-# directory: JVMs read neither TMPDIR nor the job's memory; maxmem reaches the javac
-# Maven forks. It replaces an inherited MAVEN_OPTS, and jvm_env.sh adds user.home and
-# the relay after it. The tier's -Xmx is MAVEN_OPTS's first word, which a root whose
+# directory (JVM_TMP): JVMs read neither TMPDIR nor the job's memory; maxmem reaches the
+# javac Maven forks. It replaces an inherited MAVEN_OPTS, and jvm_env.sh adds user.home
+# and the relay after it. The tier's -Xmx is MAVEN_OPTS's first word, which a root whose
 # nearest .mvn/jvm.config sets its own heap drops.
 jvm_opts() {
-  local tmp=$1 heap=${JVM_HEAP_MB:-4096}
-  mkdir -p "$tmp"
-  export MAVEN_OPTS="-Xmx${heap}m -Djava.io.tmpdir=$tmp -Dmaven.repo.local=$M2 -Dmaven.compiler.maxmem=${heap}m"
-  export SCIP_JAVA_OPTS="-Xmx${heap}m -Djava.io.tmpdir=$tmp"
+  local heap=${JVM_HEAP_MB:-4096}
+  export JVM_TMP=$1
+  mkdir -p "$JVM_TMP"
+  export MAVEN_OPTS="-Xmx${heap}m -Djava.io.tmpdir=$JVM_TMP -Dmaven.repo.local=$M2 -Dmaven.compiler.maxmem=${heap}m"
+  export SCIP_JAVA_OPTS="-Xmx${heap}m -Djava.io.tmpdir=$JVM_TMP"
 }
 
 # run_build <cwd> <work> <command...>: one repository-controlled build step
@@ -420,23 +426,28 @@ record_failure() {
   FAILED_DIRS+=("$1") FAILED_RCS+=("$2") FAILED_LOGS+=("$3") FAILED_WHY+=("${4:-}")
 }
 
-# print_failures: for each failed root in build order, the end of its log, then its one
-# fixed line, which names the root as its build line does. Only the closing line follows
-# the last of them, so it stays inside the output tail the worker classifies, however
-# many roots and modules built.
+# print_failures: for each failed root, the end of its log, then its one fixed line, which
+# `jvm_roots.py failure` writes from the root's exit, its recorded why or its whole log:
+# a download that failed or a build that did, the root, why, and the log's line that says
+# it, with the tree's path dropped. The roots whose build failed come first and those that
+# could not download after them, each in build order, so the last fixed line has the kind
+# the worker reads from the tail. Only the closing line follows it, and a fixed line is at
+# most 450 characters, so the last one stays inside the end of the output a record keeps,
+# however many roots and modules built.
 print_failures() {
-  local i line shown
-  printf '%s\0' "${FAILED_DIRS[@]}" >"$WORK/failed.bin"
-  shown_lines "$WORK/failed.bin" shown
+  local i marker
+  local -a lines=()
   for i in "${!FAILED_DIRS[@]}"; do
-    line=${shown[i]}
-    case ${FAILED_RCS[i]} in
-      152) line+=" (exit 152: a process used its CPU time limit, LOOM_CODE_SANDBOX_CPU_SECONDS)" ;;
-      137) line+=" (exit 137: killed, often out of memory; LOOM_CODE_SCIP_JVM_HEAP_MB, LOOM_CODE_SANDBOX_MEMORY_MB)" ;;
-      *) line+=${FAILED_WHY[i]:+ (${FAILED_WHY[i]})} ;;
-    esac
-    tail -n 40 "${FAILED_LOGS[i]}" >&2
-    echo ">> jvm build failed: $line" >&2
+    lines[i]=$(jvm_roots failure --log "${FAILED_LOGS[i]}" --dir="${FAILED_DIRS[i]}" \
+      --tree "$TREE" --rc "${FAILED_RCS[i]}" --why="${FAILED_WHY[i]}")
+  done
+  for marker in ">> jvm build failed: " ">> jvm dependencies unavailable: "; do
+    for i in "${!lines[@]}"; do
+      if [[ "${lines[i]}" == "$marker"* ]]; then
+        tail -n 40 "${FAILED_LOGS[i]}" >&2
+        echo "${lines[i]}" >&2
+      fi
+    done
   done
 }
 
@@ -457,7 +468,9 @@ build_root_maven() {
   # stays set once the function returns, where `rw` is unset: it clears itself.
   rw=$(mktemp -d)
   trap 'rm -rf "$rw"; trap - RETURN' RETURN
-  if [[ -n "$JVM_JOB" ]]; then jvm_opts "$rw/jtmp"; fi
+  # the worker's heap and a temporary directory in this build's own directory: in job
+  # mode, and in any mode that names a heap, so an offline rerun builds as the worker does
+  if [[ -n "$JVM_JOB" || -n "${JVM_HEAP_MB:-}" ]]; then jvm_opts "$rw/jtmp"; fi
   opts=${MAVEN_OPTS:-}
   # The repository's own heap holds: the mvn launcher reads jvm.config in the nearest
   # .mvn/ at or above the directory it builds in and puts it before MAVEN_OPTS, so the
@@ -515,6 +528,20 @@ build_root_maven() {
   --list "$CHANGE_LIST" --out "$WORK/built.bin"
 mapfile -d '' -t BUILT <"$WORK/built.bin"
 for ((i = 1; i < ${#BUILT[@]}; i += 2)); do printf '%s\0' "${BUILT[i]}"; done >"$WORK/built_dirs.bin"
+# keep_logs: each root's whole log into JVM_LOG_DIR as build-<n>-<root, / as _>.log, when
+# the run ends and before WORK goes: how an operator reads a failed build's log, by
+# rerunning the pass by hand. Upload and offline modes only; the worker never sets it.
+keep_logs() {
+  local i n
+  mkdir -p "$JVM_LOG_DIR"
+  for ((i = 1; i < ${#BUILT[@]}; i += 2)); do
+    n=$((i / 2 + 1))
+    if [[ -f "$WORK/build-$n.log" ]]; then
+      cp -- "$WORK/build-$n.log" "$JVM_LOG_DIR/build-$n-${BUILT[i]//\//_}.log"
+    fi
+  done
+}
+if [[ -n "${JVM_LOG_DIR:-}" && -z "$JVM_JOB" ]]; then on_exit keep_logs; fi
 shown_lines "$WORK/built_dirs.bin" BUILT_SHOWN
 for ((i = 0; i < ${#BUILT[@]}; i += 2)); do
   echo ">> jvm build: ${BUILT_SHOWN[i / 2]} (${BUILT[i]})"

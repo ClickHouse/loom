@@ -438,8 +438,9 @@ mode (below). In upload and `DELTA_OUT` modes every build goes through `jvm_buil
 Loom root so the deployment's settings (its `.env`, `LOOM_SETTINGS_FILE`) apply
 wherever the harness was started, and an operator's
 `LOOM_CODE_SANDBOX_REQUIRED` is honoured. The build sees only an allowlist of the
-harness's environment (`PATH`, `HOME`, `JAVA_HOME`, `MAVEN_OPTS`, `LANG`,
-`TMPDIR` and the proxy variables). Inside the sandbox it may write only the
+harness's environment (`PATH`, `HOME`, `JAVA_HOME`, `MAVEN_OPTS`, `SCIP_JAVA_OPTS`,
+`JVM_TMP`, `JVM_HEAP_MB`, `LANG`, `TMPDIR` and the proxy variables), and its whole
+output is the root's log. Inside the sandbox it may write only the
 worktree, its own temporary directory and the Maven cache, never the pass's
 lists or index, and its one route out is the job's relay, which the command
 reaches behind `jvm_env.sh`. Maven reads no proxy variable, so `jvm_env.sh`
@@ -459,7 +460,12 @@ host without the sandbox, where `LOOM_CODE_SANDBOX_REQUIRED` is not set, runs
 the build as a plain child process of the harness's user, which sees only that
 allowlist. `JVM_BUILD_TIMEOUT` is the seconds each Maven or scip-java
 job may run (default 7200). Every build resolves its dependencies into `JVM_M2` when
-it is set (default: a directory under the pass's temporary directory).
+it is set (default: a directory under the pass's temporary directory). With
+`JVM_HEAP_MB` set, an upload or `DELTA_OUT` run gives every JVM that heap and a
+temporary directory inside its root build's own directory, as job mode does (below),
+so a rerun by hand builds within the worker's limits. `JVM_LOG_DIR` keeps each root's
+whole log there as `build-<n>-<root, with / as _>.log` when the run ends; job mode
+ignores it.
 
 Job mode (`JVM_JOB=1`, which needs `DELTA_OUT`; without it the harness exits 2)
 is the worker's: it runs the whole harness as one repository job, and every build
@@ -509,16 +515,27 @@ A root whose build fails (scip-java or Maven nonzero, or no index) does not stop
 next root, so a pass names every failed root; the pass then fails BEFORE any payload
 conversion, merge or upload — nothing advances, the next pass retries the whole
 window, and a payload a failed build left is converted by no one. The output ends
-with each failed root's last 40 log lines and its fixed line, in build order:
-`>> jvm build failed: <dir>`, with
-`(exit 152: a process used its CPU time limit, LOOM_CODE_SANDBOX_CPU_SECONDS)`,
-`(exit 137: killed, often out of memory; LOOM_CODE_SCIP_JVM_HEAP_MB, LOOM_CODE_SANDBOX_MEMORY_MB)`
-or `(scip-java wrote no index)` where one applies. Only the closing line,
+with each failed root's last 40 log lines and its fixed line, which
+`jvm_roots.py failure` writes from the root's exit, its recorded why or its whole
+log: `>> jvm build failed: <dir>[ (<why>)][: <cause>]`, or
+`>> jvm dependencies unavailable: <dir>: <cause>` for a root that could not download
+a dependency or plugin. The why is
+`exit 152: a process used its CPU time limit, LOOM_CODE_SANDBOX_CPU_SECONDS`,
+`exit 137: killed, often out of memory; LOOM_CODE_SCIP_JVM_HEAP_MB, LOOM_CODE_SANDBOX_MEMORY_MB`,
+`scip-java wrote no index`, or the words a log line gives (a thread, the heap, a JVM's
+reserve, a JDK the tier does not have, a killed JVM, semanticdb-scalac with no release,
+an artifact a tracked pom of the commit declares); the cause is the log line that says
+why, by each tool's rule (Maven's summary through `Compilation failure` to the
+compiler's first error, Gradle's first compiler error or the line under
+`What went wrong`, sbt's last error run, else the last line), with the tree's path
+dropped, cut from its start so the line is at most 450 characters. The build lines
+come first and the dependency lines after them, each in build order, so the last line
+has the kind the worker records. Only the closing line,
 `jvm harness: a build failed — nothing written, the window retries`, follows the
-last of them, so it stays inside the output tail the worker classifies however many
-roots and modules built. A merge failure fails the pass too. A module without
-semanticdb payloads after a successful build simply indexes Java-only (the plugin is
-not declared). A window of deletions only emits the tombstones without a rebuild; a
+last of them, so it stays inside the output tail the worker classifies, and inside
+the 600 characters its record keeps, however many roots and modules built. A merge
+failure fails the pass too. A module without semanticdb payloads after a successful
+build simply indexes Java-only (the plugin is not declared). A window of deletions only emits the tombstones without a rebuild; a
 window with no JVM change at all uploads one empty delta so the watermark still
 advances. A window that changes or deletes a build file carries every source of its
 root, and a pom every source of every Maven root that builds (_Build roots_ below).
@@ -618,6 +635,9 @@ other sources are left out. The entries are each skipped root that owns a source
 `<dir> (<tool>: <reason>)` in directory order (the first five, then
 `and <N> more roots`), then the sources under no root as one entry:
 `<N> sources in no build root (no pom.xml, Gradle or sbt build file above them; first: <path>)`.
+Each directory and path keeps its last 60 characters behind `…`, and fewer roots are
+named when the entries would pass 550 characters, so the worker's record, which keeps
+600, holds the whole line.
 Those sources are retired. A directory or path on the roots step's lines, a root's
 directory on its build and failure lines, and a module's directory on its skip and
 fail lines print each character that is not printable as its escape (`\n`), so no
@@ -627,7 +647,7 @@ modes a tree no root builds converts its retirements and exits 0, and the worker
 records the nothing-built line as the entry's `jvm_not_built` note. An upload exits
 1 on that line before reading the window, so nothing uploads and the watermark
 holds: an upload has no note to record, and its health record would read ok. The
-worker logs the left-out line at info, and the entry's record reads ok.
+worker records the left-out line as the entry's `jvm_partly_built` note.
 
 A 431-file Scala module converts its 293,714 occurrences in about 3 s. The
 pass needs `mvn`, a JDK 17+ (scip-java 0.14's class files), and the protobuf
