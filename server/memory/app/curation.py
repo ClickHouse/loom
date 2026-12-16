@@ -1007,7 +1007,7 @@ async def redact_version_with_copies(
     return out, tuple(copies)
 
 
-def _record_schemas(target: HistoryTarget) -> tuple[str, ...]:
+def record_schemas(target: HistoryTarget) -> tuple[str, ...]:
     """The record schemas a version of `target` may have a copy in: its kind's; a
     decision's for a row tagged one; every kind's for a journal revision whose payload was
     cleared, which names no type; none for any other memory."""
@@ -1029,7 +1029,7 @@ async def _purge_kind_records(
     with a record left."""
     import server.memory.store as memory_repo
 
-    schemas = _record_schemas(target)
+    schemas = record_schemas(target)
     if not schemas:
         return 0
     key = (

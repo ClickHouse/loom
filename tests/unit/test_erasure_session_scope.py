@@ -507,10 +507,14 @@ async def test_a_session_saga_writes_its_receipt_before_its_completed_row(
     """The ledger drops a session saga's rows 7 days after its request, and then its
     receipt is its only record: written before the completed row, and one not written
     fails the run, which the recovery worker runs again. It names the time the census
-    found the session empty, as the completed row does: a turn written after it stays."""
+    found the session empty, as the completed row does: a turn written after it stays.
+    Each run's start and receipt name that run: the request's id for the run after
+    `begin_erasure`, a fresh one for the recovery worker's run again, so the first run's
+    receipt does not close the later run's start (`restore_carry._SESSIONS_OPEN`)."""
     saga_runner(monkeypatch)
     written: list[str] = []
     receipts: list[dict[str, Any]] = []
+    runs: list[tuple[str, str]] = []  # each start's and receipt's run, failed ones too
     completed: list[Any] = []
     down = [True]
 
@@ -520,6 +524,7 @@ async def test_a_session_saga_writes_its_receipt_before_its_completed_row(
             completed.append(row)
 
     async def receipt(event_type: str, **kw: Any) -> str:
+        runs.append((event_type, kw["subject"]["run"]))
         if down[0] and event_type == "erasure.completed":
             raise BackendUnavailableError("audit log unavailable")
         written.append(event_type)
@@ -550,6 +555,10 @@ async def test_a_session_saga_writes_its_receipt_before_its_completed_row(
         result=result,
     )
     assert result.completed == 1 and written[-2:] == ["erasure.completed", "completed"]
+    (first, failed, again, done_run) = runs
+    assert first == ("erasure.started", erasure_id) and failed == ("erasure.completed", erasure_id)
+    assert again[0] == "erasure.started" and again[1] not in ("", erasure_id)
+    assert done_run == ("erasure.completed", again[1])
     # It names the request's time, which the ledger's rows take with them.
     assert [r["requested_at"] for r in receipts] == [now.replace(tzinfo=UTC).isoformat()]
     (done,) = completed
@@ -606,6 +615,7 @@ async def test_a_carried_session_saga_completes_with_no_step_after_its_receipt(
     assert running["actor"] == f"{erasure_ledger.APPLY_ACTOR_PREFIX}x"
     assert receipt["verified_at"] == "2026-01-02T03:04:05.678000+00:00"
     assert receipt["requested_at"] == "2026-01-09T12:00:00+00:00" and receipt["steps"] == []
+    assert receipt["run"] == ""  # it ran no step and wrote no start
     names = [*STEP_NAMES, "verify.residue"]
     assert done["steps_completed"] == sorted(names) and done["current_step"] == 99
     assert done["verified_at"] == verified and done["residue_count"] == 0

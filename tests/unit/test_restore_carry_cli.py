@@ -2256,7 +2256,7 @@ def test_the_export_carries_a_head_an_earlier_apply_kept_with_what_it_cleared(
     ch = _store(kept=[kept], records=records)
     assert asyncio.run(restore_carry.export(ch, out)) == 0
     entries = [json.loads(line) for line in out.read_text().splitlines()[1:-1]]
-    (_, carried) = [e for e in entries if e["kind"] == "redaction"]
+    (stored, carried) = [e for e in entries if e["kind"] == "redaction"]
     assert carried == {
         "kind": "redaction",
         "at": "2000-01-02T00:00:00+00:00",
@@ -2275,11 +2275,12 @@ def test_the_export_carries_a_head_an_earlier_apply_kept_with_what_it_cleared(
     }
     (read,) = ch.statements("GROUP BY namespace, mid, v")
     assert read.params == {"org": "o", "reason": restore_carry.KEPT_REASON}
-    # The store's version and the kept head each serve their value: both keys are read.
-    for asked in ch.statements("FROM loom.memory_record_versions"):
-        assert (asked.params["ns"], asked.params["key"], asked.params["agent"]) == ("n", "k", "a")
-        assert asked.params["schemas"] == ["decision", "experiment", "hypothesis", "requirement"]
-    assert len(ch.statements("FROM loom.memory_record_versions")) == 2
+    # The store's redacted version and the kept head serve their value on one key: it is
+    # read once, and each entry names its records.
+    (asked,) = ch.statements("FROM loom.memory_record_versions")
+    assert (asked.params["ns"], asked.params["key"], asked.params["agent"]) == ("n", "k", "a")
+    assert asked.params["schemas"] == ["decision", "experiment", "hypothesis", "requirement"]
+    assert stored["head_records"] == carried["head_records"]
 
 
 @pytest.mark.skipif(
@@ -2372,8 +2373,9 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
     assert asyncio.run(restore_carry.export(ch, out, orgs={"o"})) == 2
     err = capsys.readouterr().err
     assert (
-        "session erasures have no erasure.completed audit row or completed ledger row after "
-        "their last start" in err
+        "session erasures have a start that neither the erasure.completed audit row of its own "
+        "run nor a receipt or completed ledger row of the saga whose census is more than a "
+        "minute after it closes" in err
     )
     started = (
         "started 2000-01-01T00:00:05+00:00, closed by a receipt from 2000-01-08T00:00:05+00:00"
@@ -4049,7 +4051,9 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
     """On clickhouse-local, a page a row: agent a deleted k1, whose row holds no hash, and
     k2 expired. Agent b's k3 expired with the text a deleted: b holds a point refusal of
     another value, and a's refusal is not its identity's. A redaction of a's deleted k5
-    replaced the value its refusal's hash names and kept the empty hash."""
+    replaced the value its refusal's hash names and kept the empty hash, and so did one of
+    a's deleted duplicate k7; a's k6 was moved, and its redacted tombstone names the row
+    that serves the value."""
     from server.memory.domain.redaction_lineage import REDACTED_VALUE
     from server.memory.store.sql import SERVED_VALUE
     from tests.unit import clickhouse_local
@@ -4070,6 +4074,8 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
         version("b", "k3", "deleted"),
         version("a", "k4", "deleted", sha="d" * 64),
         version("a", "k5", marker, "", **scrubbed),
+        version("a", "k6", marker, "", **scrubbed, duplicate_of=str(uuid.uuid4())),
+        version("a", "k7", marker, "", **scrubbed, duplicate_of="d", status="duplicate"),
     ]
     setup = [clickhouse_local.ddl(t) for t in ("memory_versions", "memory_refusals")]
     setup += [_insert("memory_versions", r) for r in rows]
@@ -4091,7 +4097,7 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
         return [r async for r in restore_carry._unhashed(clickhouse_local.LocalCH(*setup), "o")]
 
     read_back = [(r["agent"], r["memory_key"]) for r in asyncio.run(read())]
-    assert read_back == [("a", "k1"), ("a", "k5")]
+    assert read_back == [("a", "k1"), ("a", "k5"), ("a", "k7")]
 
 
 def test_a_refusal_of_another_identity_of_the_value_does_not_stand_for_one(

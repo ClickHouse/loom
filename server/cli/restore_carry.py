@@ -10,10 +10,11 @@ its time. It holds no memory value, but unsalted SHA-256 digests of deleted and 
 values, of the value the head of a redacted version's key serves when the version's row
 or the head has no hash, and of the evidence, rejection reason and terms that head holds
 when it may serve the version's value, which give away a short or guessable one to
-enumeration, and in clear the keys, user ids, erasure scopes, blacklist patterns, grant
-subjects, the actors and requesters of the removals and the reasons given for
-redactions and patterns, because issuing them again needs them: it is written
-owner-only.
+enumeration, and in clear the keys, the ids of the typed records the store holds of a
+redacted version's key whose head may serve its value, user ids, erasure scopes,
+blacklist patterns, grant subjects, the actors and requesters of the removals and the
+reasons given for redactions and patterns, because issuing them again needs them: it is
+written owner-only.
 
 `apply`, run with every server and worker stopped, issues again in the restored copy each
 entry the copy lacks, after reading what it holds, and each erasure completed from the
@@ -46,6 +47,8 @@ from server.core.datetimes import (
 )
 
 if TYPE_CHECKING:
+    from server.memory.store.history import HistoryTarget
+    from server.memory.store.rows import IdentityKey
     from server.storage import audit_retention
 
 FORMAT = "loom-restore-carry"
@@ -96,11 +99,14 @@ _DELETES = (
 # or restored from a snapshot entry without one) in a scope with a point refusal: the
 # delete's refusal holds the hash of the value, matched in `_unhashed`. A redaction of
 # one replaces the value the refusal's hash names, and keeps the empty hash: it is read
-# as a delete whatever its value. An apply's tombstone is read by `_DELETES`.
+# as a delete whatever its value, unless `memory.move` wrote it, which names the row it
+# moved the value to (`duplicate_of`, on a row that is no duplicate): that row still
+# serves it. An apply's tombstone is read by `_DELETES`.
 _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "'' AS swept, tombstoned_at, source_trace, {served} AS served, "
-    "isNotNull(redacted_at) AS scrubbed FROM loom.memory_versions "
+    "isNotNull(redacted_at) AND (duplicate_of = '' OR status = 'duplicate') AS scrubbed "
+    "FROM loom.memory_versions "
     "WHERE org = {{org:String}} AND tombstoned_at IS NOT NULL AND content_sha256 IN ('', '0') "
     "AND NOT startsWith(source_trace, {{carried:String}}) "
     "AND (namespace, agent, user_id, session_id) IN (SELECT scope_value, agent, user_id, "
@@ -444,7 +450,8 @@ def _add_restore_carry_parser(sub: Any) -> None:
         "of the value the head of a redacted version's key serves when the version's row "
         "or the head has no hash, and of the evidence, rejection reason and terms that head "
         "holds when it may serve the version's value, which give away a short or guessable "
-        "one to enumeration, and in clear the keys, user ids, "
+        "one to enumeration, and in clear the keys, the ids of the typed records the store "
+        "holds of such a key, user ids, "
         "erasure scopes, blacklist patterns, grant subjects, the actors and requesters of "
         "the removals and the reasons given for redactions and patterns. Stop every server "
         "and worker first. Reads only.",
@@ -650,8 +657,13 @@ async def _entries(
         async for r in stream_rows(ch, heads, {"org": org, "reason": KEPT_REASON}):
             key = _record_key(r)
             serving.append((_kept_head_entry(org, r), key))
+        # A version and its copies on the key are entries of their own: one read a key.
+        records: dict[tuple[str, ...], list[str]] = {}
         for entry, key in serving:
-            yield entry | {"head_records": await _head_records(ch, org, entry["namespace"], key)}
+            at = (entry["namespace"], *key)
+            if at not in records:
+                records[at] = await _head_records(ch, org, entry["namespace"], key)
+            yield entry | {"head_records": records[at]}
     async for r in stream_rows(ch, _BLACKLIST, {}):
         if kept(r["org"]):
             yield {"kind": "blacklist", "at": _when(r.pop("created_at")), **r}
@@ -750,8 +762,8 @@ def _head_keeps(
 
 async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
     """The tombstones `_UNHASHED` reads whose value a point refusal of its own identity
-    holds, or whose value a redaction replaced, a page at a time, each page's refusals
-    read once the page is read."""
+    holds, or whose value a redaction replaced on a tombstone no move wrote, a page at a
+    time, each page's refusals read once the page is read."""
     from server.core.repo_base import query_all_sliced
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
     from server.memory.store.sql import SERVED_VALUE
@@ -997,8 +1009,10 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
         if open_ := await _open_sessions(ch, erasures, kept, await _starts_from(ch, record)):
             listed = ", ".join(_start_line(r) for r in open_)
             print(
-                "loom restore-carry: refused: session erasures have no erasure.completed "
-                f"audit row or completed ledger row after their last start: {listed}. "
+                "loom restore-carry: refused: session erasures have a start that neither "
+                "the erasure.completed audit row of its own run nor a receipt or completed "
+                "ledger row of the saga whose census is more than a minute after it "
+                f"closes: {listed}. "
                 "Start the deployment, resume a suspended org, send `erasure.request` for "
                 "each session again until it completes from the time named on, when the "
                 "started saga deletes no more (for one that completed, it also removes the "
@@ -1838,9 +1852,12 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     if held["head"] and keeps:
         quotes = held["holds_quotes"] and held["quotes"] != e["head_quotes"]
         terms = held["holds_terms"] and held["terms"] != e["head_terms"]
-        records = await _records_dropped(run, e)
+        head = await memory_repo.find_history_target(org, memory_id, version, ch=run.ch)
+        if head is None:
+            return "skipped: the copy does not hold the version"
+        records = await _records_dropped(run, e, head)
         if quotes or terms or records:
-            return await _scrub_beside(run, e, quotes=quotes, terms=terms, records=records)
+            return await _scrub_beside(run, e, head, quotes=quotes, terms=terms, records=records)
         return "skipped: the copy's head, whose text the store's head still serves"
     if not run.apply:
         run.redactions.add(_call(e))
@@ -1875,7 +1892,13 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
 
 
 async def _scrub_beside(
-    run: _Apply, e: dict[str, Any], *, quotes: bool, terms: bool, records: list[str]
+    run: _Apply,
+    e: dict[str, Any],
+    target: HistoryTarget,
+    *,
+    quotes: bool,
+    terms: bool,
+    records: list[str],
 ) -> str:
     """The copy's head, a version the store redacted while its own head serves the same
     value: the value stays, and of what the redaction cleared beside it, its quotes
@@ -1887,28 +1910,18 @@ async def _scrub_beside(
     harmless, a missing one is not."""
     import server.memory.store as memory_repo
     from server.core import namespace_write_marks
-    from server.memory.app.curation import _record_schemas
+    from server.memory.app.curation import record_schemas
 
     if not run.apply:
         return f"{WOULD}, {_VALUE_KEPT}"
     org, memory_id, version = str(e["org"]), str(e["memory_id"]), int(e["version"])
-    target = await memory_repo.find_history_target(org, memory_id, version, ch=run.ch)
-    if target is None:
-        return "skipped: the copy does not hold the version"
-    key = (
-        org,
-        target.namespace,
-        target.agent,
-        target.user_id,
-        target.session_id,
-        target.memory_key,
-    )
+    key = _target_key(org, target)
     await memory_repo.delete_llm_response_cache_by_key(org, target.memory_key, ch=run.ch)
     await memory_repo.delete_code_answers_by_key(org, target.memory_key, ch=run.ch)
     await memory_repo.delete_ask_precedents_by_key(org, target.memory_key, ch=run.ch)
     await _redacted(e)
     if records:
-        schemas = _record_schemas(target)
+        schemas = record_schemas(target)
         await memory_repo.purge_kind_records(
             org, target.namespace, target.memory_key, records, schemas, ch=run.ch
         )
@@ -1920,20 +1933,8 @@ async def _scrub_beside(
     return f"{ISSUED}, {_VALUE_KEPT}"
 
 
-async def _records_dropped(run: _Apply, e: dict[str, Any]) -> list[str]:
-    """The typed records the copy holds of the entry's version, written with it or stating
-    its text (`records_of_versions`, the version taken for a redacted one, not the live
-    head), that the store holds none of (`head_records`): its redaction deleted them. One
-    a pin copied forward with the store's head is the head's, which the store keeps."""
-    import server.memory.store as memory_repo
-    from server.memory.app.curation import _record_schemas
-    from server.memory.domain.redaction_lineage import records_of_versions
-
-    org, memory_id, version = str(e["org"]), str(e["memory_id"]), int(e["version"])
-    target = await memory_repo.find_history_target(org, memory_id, version, ch=run.ch)
-    if target is None or not (schemas := _record_schemas(target)):
-        return []
-    key = (
+def _target_key(org: str, target: HistoryTarget) -> IdentityKey:
+    return (
         org,
         target.namespace,
         target.agent,
@@ -1941,6 +1942,22 @@ async def _records_dropped(run: _Apply, e: dict[str, Any]) -> list[str]:
         target.session_id,
         target.memory_key,
     )
+
+
+async def _records_dropped(run: _Apply, e: dict[str, Any], target: HistoryTarget) -> list[str]:
+    """The typed records the copy holds of the entry's version, `target`, written with it
+    or stating its text (`records_of_versions`, the version taken for a redacted one, not
+    the live head), that the store holds none of (`head_records`): its redaction deleted
+    them. One a pin copied forward with the store's head is the head's, which the store
+    keeps."""
+    import server.memory.store as memory_repo
+    from server.memory.app.curation import record_schemas
+    from server.memory.domain.redaction_lineage import records_of_versions
+
+    memory_id, version = str(e["memory_id"]), int(e["version"])
+    if not (schemas := record_schemas(target)):
+        return []
+    key = _target_key(str(e["org"]), target)
     records = await memory_repo.kind_records(key, schemas, ch=run.ch)
     if not records:
         return []
