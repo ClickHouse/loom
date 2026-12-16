@@ -1641,6 +1641,63 @@ async def test_a_repeated_pass_starts_no_second_copy_of_a_stalled_page_read(
         await asyncio.sleep(0.05)  # let the abandoned fetch finish on the released gate
 
 
+async def test_a_replaced_registry_cancels_the_abandoned_page_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replaced registry starts the sweep over (the round-3 rule, now with page reads):
+    an abandoned fetch belongs to the old registry's prefixes, so the new sweep cancels
+    it and drops it from the tracked set rather than inherit it, and a later pass starts
+    no copy of the old prefix again."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    monkeypatch.setattr(cs, "_sweep_deletes", {})
+    monkeypatch.setattr(cs, "_sweep_retry", {})
+    fetches_map: dict[str, asyncio.Task[list[cs.Versioned]]] = {}
+    # the shared dict, as in the outstanding-delete test: the sweep and the registry
+    # adoption both see it, so the test can watch what the adoption cancels and drops.
+    monkeypatch.setattr(cs, "_sweep_fetches", fetches_map)
+    release = asyncio.Event()
+    fetches: list[str] = []
+    swallowed: list[str] = []
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            fetches.append(prefix)
+            while not release.is_set():
+                try:
+                    await asyncio.shield(release.wait())
+                except asyncio.CancelledError:
+                    swallowed.append(prefix)  # a wedged driver await swallows the cancel
+            return []
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+    try:
+        cs.register_dead("f:", lambda doc: _true())
+        assert await asyncio.wait_for(cs.sweep_dead(budget_s=0.05), timeout=2.0) == 0
+        stalled = fetches_map["f:"]
+        # let the abandoned read resume on its swallowed cancel and re-arm its await:
+        # a cancel that lands before it re-arms is a no-op (the waiter is already
+        # cancelled), and passes are seconds apart, so the re-armed read is the norm.
+        await asyncio.sleep(0.05)
+        # a replaced registry: the abandoned read is the new sweep's to cancel, not inherit
+        monkeypatch.setattr(cs, "_DEAD", {})
+        cs.register_dead("g:", lambda doc: _true())
+        assert await asyncio.wait_for(cs.sweep_dead(budget_s=0.05), timeout=2.0) == 0
+        assert fetches == ["f:", "g:"], "the replaced registry re-fetched the old prefix"
+        assert "f:" not in fetches_map, "a replaced registry inherited the old page read"
+        # the fetch saw two cancels: the pass abandoning it, and the new sweep adopting
+        # the replaced registry — it swallowed both and stayed live in between.
+        assert swallowed.count("f:") == 2, f"the abandoned read saw {swallowed}"
+        assert not stalled.done(), "a cancel-swallowing read died on a cancel it swallowed"
+        assert "g:" in fetches_map, "the new registry's abandoned read is untracked"
+        await asyncio.sleep(0.05)  # the pass's abandon-cancel reaches the coroutine
+        assert swallowed.count("g:") == 1, "the new sweep's own abandoned read was not cancelled"
+    finally:
+        release.set()
+        await asyncio.sleep(0.05)  # let the abandoned reads finish on the released gate
+
+
 async def test_a_saved_page_position_survives_a_pass_that_never_reaches_its_prefix(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
