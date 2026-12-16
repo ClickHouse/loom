@@ -448,7 +448,7 @@ async def _simple_lane_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) 
     if pf.lang == "tla":
         from server.code.domain.extract.lang_tla import tla_external_edges, tla_local_edges
 
-        local, external = await asyncio.to_thread(tla_local_edges, pf)
+        local, external = await off_loop(tla_local_edges, pf)
         if not external:
             return local
         table = await repo.name_candidates(org, ns, sorted({n for _f, n, _l in external})[:400])
@@ -515,7 +515,7 @@ async def _go_external_registrations(
 
     if not has_identifier_registration(pf):
         return
-    targets = callee_targets(pf, name_table, lane_context)
+    targets = await off_loop(callee_targets, pf, name_table, lane_context)
     returns: dict[str, str] = {}
     if targets:
         types = await repo.return_types_for_qualified(org, ns, sorted(set(targets.values())))
@@ -634,7 +634,8 @@ async def _go_lane_context(
     if type_names:
         from server.code.domain.extract.name_scope import gate_name_table
 
-        lane_context["go_type_rows"] = gate_name_table(
+        lane_context["go_type_rows"] = await off_loop(
+            gate_name_table,
             await repo.name_candidates(org, ns, type_names[:400]),
             "go",
         )
@@ -691,7 +692,7 @@ async def _ts_callee_returns(
     from server.code.domain.extract.edges_treesitter import callee_targets
 
     # it may parse a module the file imports
-    targets = await asyncio.to_thread(callee_targets, pf, name_table, lane_context)
+    targets = await off_loop(callee_targets, pf, name_table, lane_context)
     if not targets:
         return {}
     types = await repo.return_types_for_qualified(org, ns, sorted(set(targets.values())))
@@ -700,7 +701,7 @@ async def _ts_callee_returns(
         # One more round for the callees a now-typed receiver resolves (`batch, _ :=
         # conn.PrepareBatch()` → `batch.Append`), one extra keyed read only when the
         # round finds new targets
-        found = await asyncio.to_thread(callee_targets, pf, name_table, lane_context, out)
+        found = await off_loop(callee_targets, pf, name_table, lane_context, out)
         more = {c: qn for c, qn in found.items() if c not in out}
         wanted = sorted({qn for qn in more.values() if qn not in types})
         if wanted:
@@ -872,7 +873,7 @@ async def _ts_reference_edges(
         | {m for _l, _o, m in msites}
         | {n for _l, n in vsites}
     )
-    table = gate_name_table(await repo.name_candidates(org, ns, names), pf.lang)
+    table = await off_loop(gate_name_table, await repo.name_candidates(org, ns, names), pf.lang)
     edges = reference_edges(pf, sites, table, bindings, chains) if sites else []
     if msites:
         edges.extend(member_read_edges(pf, msites, table, bindings, chains))
@@ -910,7 +911,11 @@ async def _lane_site_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) ->
     rules = lane.SITE_RULES
     # a site that binds only inside its file needs no repository-wide candidates
     names = sorted({s[1] for s in sites if s[2] in rules and rules[s[2]].allow_repo_wide})
-    table = gate_name_table(await repo.name_candidates(org, ns, names), pf.lang) if names else {}
+    table = (
+        await off_loop(gate_name_table, await repo.name_candidates(org, ns, names), pf.lang)
+        if names
+        else {}
+    )
     present: Collection[str] = frozenset()
     if hasattr(lane, "type_origins"):
         live = await _live_paths(repo, org, ns, pf)
@@ -936,7 +941,7 @@ async def _java_heritage_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile
         names = sorted({s.base for s in heritage.sites if not s.holder})
         if not names:
             return heritage_edges(pf, heritage, {}, set())
-        table = gate_name_table(await repo.name_candidates(org, ns, names), pf.lang)
+        table = await off_loop(gate_name_table, await repo.name_candidates(org, ns, names), pf.lang)
         live = await _live_paths(repo, org, ns, pf)
         # a fake without the live set: fewer edges, never a wrong one
         present = live if live is not None else set(pf.includes)
@@ -957,7 +962,7 @@ async def _ts_island_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) ->
         return []
     names = reference_names(statements)
     table = await repo.name_candidates(org, ns, sorted(names)) if names else {}
-    gated = gate_name_table(table, SQL_LANG)
+    gated = await off_loop(gate_name_table, table, SQL_LANG)
     symbol_dialects = await _symbol_dialects_for(repo, org, ns, gated)
     return island_edges(
         pf,
@@ -1022,7 +1027,7 @@ async def _sql_object_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -
     col = _ColumnAsk.for_statements(statements)
     names |= col.names
     table = await repo.name_candidates(org, ns, sorted(names)) if names else {}
-    gated = gate_name_table(table, SQL_LANG)
+    gated = await off_loop(gate_name_table, table, SQL_LANG)
     mod = module_scope(pf.path)
     edges = sql_edges(pf.path, mod, statements, pf.symbols, gated, rw_kinds=True)
     if ju.dbt:
@@ -1095,7 +1100,7 @@ async def _py_island_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) ->
     col = _ColumnAsk.for_statements(statements)
     names = reference_names(statements) | col.names
     table = await repo.name_candidates(org, ns, sorted(names)) if names else {}
-    gated = gate_name_table(table, SQL_LANG)
+    gated = await off_loop(gate_name_table, table, SQL_LANG)
     edges = sql_edges(pf.path, mod, statements, pf.symbols, gated, rw_kinds=True)
     edges.extend(col.edges(pf, mod, statements, gated))
     return edges

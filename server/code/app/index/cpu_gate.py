@@ -8,13 +8,16 @@ threads do not make the walks faster (a hundred files of this tree's own edge st
 61, 75 and 81 s at 1, 4 and 32 at once), but each runnable thread is a turn in the queue for
 the GIL that the loop's own steps join, so the loop's lag grows with the number of walks at
 once (p99 0.09 s, 0.28 s and 1.8 s; one 2.6 s step at 32). `off_loop` runs `fn` in a thread
-and lets at most `code_ingest_cpu_threads` of them run at once in the process, however many
-lanes, dependents batches and rounds ask.
+and lets at most `code_ingest_cpu_threads` of them run at once on the running event loop
+(one gate per loop), however many lanes, dependents batches and rounds ask. A cancelled
+caller keeps its slot until the thread actually finishes, so the bound still holds when
+an ingest pass, round budget or timeout cancels waiting work.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import weakref
 from collections.abc import Callable
 from typing import Any
@@ -40,6 +43,26 @@ def _gate() -> asyncio.Semaphore:
 
 
 async def off_loop[T](fn: Callable[..., T], /, *args: Any) -> T:
-    """`fn(*args)` in a worker thread, among at most `code_ingest_cpu_threads` such calls."""
-    async with _gate():
-        return await asyncio.to_thread(fn, *args)
+    """`fn(*args)` in a worker thread, among at most `code_ingest_cpu_threads` such calls
+    on this loop. The slot is held until the thread finishes, not until the awaiting task
+    stops waiting, so cancellation cannot start more walks than the bound allows."""
+    gate = _gate()
+    loop = asyncio.get_running_loop()
+    ctx = contextvars.copy_context()
+
+    def call() -> T:
+        try:
+            return ctx.run(fn, *args)
+        finally:
+            try:
+                loop.call_soon_threadsafe(gate.release)
+            except RuntimeError:
+                pass  # the loop closed while the walk ran; its gate went with it
+
+    await gate.acquire()
+    try:
+        work = loop.run_in_executor(None, call)
+    except BaseException:
+        gate.release()
+        raise
+    return await asyncio.shield(work)
