@@ -19,6 +19,16 @@ row was never written. A failed re-read serves the old entry while it is
 younger than `jwt_revocation_max_stale_seconds`, the bound a token check
 already lives with, and refuses (503) past it; an entry a watermark move has
 since superseded is never served so, whoever that write was for.
+
+Under the Postgres authority the watermark is `loom.cache_generations`: a change
+bumps its org's generation of its kind and the org's policy in one transaction
+and announces it once that commits (`server/core/pg_generations.py`), and each
+web process hears it on its listen session (`server/core/pg_listen.py`) instead
+of polling `loom.acl_versions`, which no write touches there. A write whose rows
+are Postgres heads records its changes with `changing` in its own transaction
+(`writing`); one whose rows are in ClickHouse calls `changed` after its write.
+Either way this process drops the change's entries only once the commit has
+returned, so a read in between cannot store the rows from before it.
 """
 
 from __future__ import annotations
@@ -47,6 +57,11 @@ log = logging.getLogger(__name__)
 
 # The kinds of change the watermark counts apart: what each one drops.
 GRANTS, GROUPS, COLLECTIONS = "grants", "groups", "collections"
+# The registry's kind (Postgres only): its notices name a namespace, which goes to the
+# registry caches' hooks (`on_namespace`) instead of moving the org's mark.
+NAMESPACES = "namespaces"
+# The kinds whose change also moves the org's policy, as `changed` does on every call.
+_POLICY_KINDS = frozenset({GRANTS, GROUPS, COLLECTIONS})
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,6 +242,11 @@ async def changed(org: str, subjects: Iterable[str] | None = None, *, kind: str 
     drop it here at once, and move the org's watermark of `kind` so every other
     process drops it at its next poll. A watermark row that is never written
     leaves the change to the TTL."""
+    from server.core import pg
+
+    if pg.enabled():
+        await _changed_in_postgres(org, subjects, kind)
+        return
     invalidate(org, subjects, kind=kind)
     from server.core.ch import get_client
 
@@ -245,6 +265,107 @@ async def changed(org: str, subjects: Iterable[str] | None = None, *, kind: str 
 
     # Who may read which peer changed: a write admitted before it starts over.
     await pg.bump_policy(org)
+
+
+async def _changed_in_postgres(org: str, subjects: Iterable[str] | None, kind: str) -> None:
+    """`changed` under Postgres, after a write to ClickHouse: one transaction bumps the
+    org's generation of `kind` and its policy, then this process drops the change whether
+    that transaction committed or not (the write it follows may have landed), and only
+    after a commit are the notices sent."""
+    from server.core import pg, pg_generations
+
+    try:
+        async with pg.transaction() as conn:
+            notices = await pg_generations.bump(conn, org, [kind])
+            await pg.bump_policy_in(conn, org)
+    finally:
+        invalidate(org, subjects, kind=kind)
+    await pg_generations.notify(notices)
+
+
+@dataclass(frozen=True, slots=True)
+class _Change:
+    org: str
+    subjects: frozenset[str] | None
+    kind: str
+    namespace: str
+
+
+# The changes each open `writing` transaction recorded, by its connection.
+_recording: dict[int, list[_Change]] = {}
+
+
+@asynccontextmanager
+async def writing() -> AsyncIterator[Any]:
+    """A Postgres transaction that writes rows these caches read (Postgres mode): its
+    block writes the head rows and records each change with `changing`. Its tail bumps
+    the changes' generations, then the policy of each org with a grant, group or tree
+    change, so every such transaction takes its locks in one order: head rows, then
+    generation rows sorted by kind, then the policy lock, which the org's memory commits
+    wait on and which is held only for the tail and the commit. Once the commit returns,
+    this process drops the changes and the notices are sent. A commit whose outcome is
+    unknown still drops them here and sends nothing: the change may have landed, and the
+    TTL bounds it elsewhere."""
+    from server.core import pg, pg_generations
+
+    changes: list[_Change] = []
+    notices: list[str] = []
+    try:
+        async with pg.transaction() as conn:
+            _recording[id(conn)] = changes
+            try:
+                yield conn
+            finally:
+                del _recording[id(conn)]
+            notices = await _bump(conn, changes)
+    except BaseException as e:
+        if pg.may_have_committed(e):
+            _drop(changes)
+        raise
+    _drop(changes)
+    await pg_generations.notify(notices)
+
+
+def changing(
+    conn: Any,
+    org: str,
+    subjects: Iterable[str] | None = None,
+    *,
+    kind: str = GRANTS,
+    namespace: str = "",
+) -> None:
+    """Record, in the `writing` transaction on `conn`, a change of `kind` in `org`: for
+    GRANTS the spellings it wrote (every one with None), for NAMESPACES the namespace it
+    wrote ('' for a change that names none)."""
+    _recording[id(conn)].append(
+        _Change(org, None if subjects is None else frozenset(subjects), kind, namespace)
+    )
+
+
+async def _bump(conn: Any, changes: list[_Change]) -> list[str]:
+    from server.core import pg, pg_generations
+
+    notices = []
+    orgs = sorted({c.org for c in changes})
+    for org in orgs:
+        mine = [c for c in changes if c.org == org]
+        # A notice names one namespace; a change of several names none, which drops the
+        # org's registry snapshots whole in every process.
+        names = {c.namespace for c in mine if c.kind == NAMESPACES}
+        namespace = names.pop() if len(names) == 1 else ""
+        notices += await pg_generations.bump(conn, org, {c.kind for c in mine}, namespace)
+    for org in orgs:
+        if any(c.org == org and c.kind in _POLICY_KINDS for c in changes):
+            await pg.bump_policy_in(conn, org)
+    return notices
+
+
+def _drop(changes: list[_Change]) -> None:
+    for c in changes:
+        if c.kind == NAMESPACES:
+            _namespace_changed(c.org, c.namespace or None)
+        else:
+            invalidate(c.org, c.subjects, kind=c.kind)
 
 
 def watermark_row(org: str, kind: str = GRANTS) -> dict[str, Any]:
@@ -330,6 +451,72 @@ async def poll() -> None:
         return
     _warned.discard("poll")
     _polled_at = time.monotonic()
+
+
+# Under Postgres the listener (`server/core/pg_listen.py`) keeps the marks, and `_seen`
+# holds each (org, kind)'s generation.
+_namespace_hooks: list[Callable[[str, str | None], None]] = []
+
+
+def on_namespace(hook: Callable[[str, str | None], None]) -> None:
+    """Call `hook(org, namespace)` when a change of that registry row is heard, and
+    `hook(org, None)` when the org's registry moved in a way that names no row (a whole
+    read found its generation moved, or a notice was missed): a cache of the org's rows
+    drops that row, or the whole org."""
+    _namespace_hooks.append(hook)
+
+
+def _namespace_changed(org: str, namespace: str | None) -> None:
+    for hook in _namespace_hooks:
+        try:
+            hook(org, namespace)
+        except Exception as e:  # noqa: BLE001 — one cache's hook must not stop the others
+            log.warning("grant cache: a registry hook failed: %s", log_value(e))
+
+
+def watch() -> None:
+    """Keep marks from now on (`_writes`), before the first read has landed."""
+    global _watching
+    _watching = True
+
+
+def heard() -> None:
+    """The listener heard from Postgres: a notice, a ping's answer or a whole read."""
+    global _polled_at
+    watch()
+    _polled_at = time.monotonic()
+
+
+def generations_read(rows: Iterable[tuple[str, str, int]]) -> None:
+    """Every generation, read at once: move the mark of each (org, kind) whose
+    generation is not the one last seen."""
+    for org, kind, generation in rows:
+        if _seen.get((org, kind)) != generation:
+            _move((org, kind), generation)
+
+
+def generation_heard(org: str, kind: str, generation: int, namespace: str = "") -> None:
+    """A notice: a generation above the one last seen moves the mark, and a late one
+    moves nothing. A registry notice that names a namespace goes to the hooks instead
+    and only raises the generation seen, unless it skips one (a notice missed, or two
+    out of order), which moves the mark. Generation 0 names a row and counts nothing."""
+    mark = (org, kind)
+    seen = _seen.get(mark, 0)
+    if kind == NAMESPACES and namespace:
+        if generation > seen + 1:
+            _move(mark, generation)
+        elif generation > seen:
+            _seen[mark] = generation
+        _namespace_changed(org, namespace)
+    elif generation > seen:
+        _move(mark, generation)
+
+
+def _move(mark: tuple[str, str], generation: int) -> None:
+    _seen[mark] = generation
+    _marks[mark] = _marks.get(mark, 0) + 1
+    if mark[1] == NAMESPACES:
+        _namespace_changed(mark[0], None)
 
 
 def readiness_check() -> readiness.CheckResult:

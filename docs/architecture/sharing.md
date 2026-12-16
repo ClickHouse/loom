@@ -383,6 +383,13 @@ entry read at the last watermark it saw. The 10 s grant-cache TTL stays as a bac
 for a watermark row that was never written, and for grant changes made by a build that
 predates the table during a rolling upgrade.
 
+Under the Postgres authority the counts are generations in `loom.cache_generations`, one
+row per org and kind: a change bumps its row and the org's policy in one transaction and,
+once that commits, sends a notice, which each web process hears on a session of its own
+(`server/core/pg_listen.py`) instead of polling. A process whose session is not verified
+by its own probe, or is down, reads every generation every
+`LOOM_ACL_WATERMARK_POLL_SECONDS`, and the stale bound is the same.
+
 A collection's name, not a lookup, decides that it is one, so a namespace that already
 used the `col-` prefix admits only a platform admin after the upgrade; the server logs the
 active ones at boot.
