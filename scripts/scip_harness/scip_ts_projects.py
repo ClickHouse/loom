@@ -302,7 +302,10 @@ def _glob_to_regex(pattern: str) -> re.Pattern[str]:
     """A tsconfig `include` or `exclude` entry as a regex over a `/`-separated
     checkout-relative path, matched as TypeScript matches it: `*` and `?` stop
     at a directory, `**/` spans any number of them (zero included), and an
-    entry that ends in `/` or holds no glob character names a whole subtree."""
+    entry that ends in `/` or holds no glob character names a whole subtree.
+    A leading `./` names the config's own directory, as TypeScript reads it,
+    and member paths are normalized without it."""
+    pattern = posix_path(pattern)
     fixed, star, _ = pattern.partition("*")
     if not star:
         stem = pattern if pattern.endswith("/") else pattern.rstrip("/") + "/"
@@ -343,8 +346,14 @@ def _matchers(data: dict[str, Any], key: str) -> list[re.Pattern[str]]:
 def _reached(matchers: list[re.Pattern[str]], rel: str) -> bool:
     """Whether a pattern reaches the directory `rel`: it names the directory
     itself, or a file under it (`include: ["src/**/*"]` reaches the member
-    `src` through the files under it)."""
-    return any(matcher.match(rel) or matcher.match(f"{rel}/x") for matcher in matchers)
+    `src` through the files under it). A pattern that names an extension
+    (`**/*.ts`) matches no directory name, so a source file of each known
+    extension under the member is a further probe — TypeScript reaches a
+    directory through the files it holds, whichever extension they carry."""
+    return any(
+        matcher.match(rel) or any(matcher.match(f"{rel}/x{s}") for s in TS_SUFFIXES)
+        for matcher in matchers
+    )
 
 
 def _declares_files(data: dict[str, Any]) -> bool:
@@ -382,20 +391,38 @@ def discover_umbrella_projects(checkout: Path, tsconfig: Path | None = None) -> 
 
 
 def _discover(
-    checkout: Path, root: Path, data: dict[str, Any], tracked: list[str] | None = None
+    checkout: Path,
+    root: Path,
+    data: dict[str, Any],
+    tracked: list[str] | None = None,
+    seen: set[Path] | None = None,
 ) -> list[str]:
     if tracked is None:
         tracked = _tracked_paths(checkout)
+    # a nested umbrella expands once: a circular `references` chain ends at
+    # the config already on the stack, as the expander this replaced did.
+    if seen is None:
+        seen = set()
+    if root.resolve() in seen:
+        return []
+    seen.add(root.resolve())
     out: list[str] = []
 
     def add(project: str) -> None:
         # A member owns its directory: an explicit config and that directory
         # are the same project, and a second member over one scope would
-        # index it twice.
-        if project in ("", "."):
+        # index it twice. Two explicit configs in one directory are separate
+        # projects — merge treats sibling tsconfigs as separate projects,
+        # each keeping the documents it emits — so only a sibling config is
+        # kept, and a member is still added once however often it arrives.
+        if project in ("", ".") or project in out:
             return
         scope = project_scope(project)
-        if any(project_scope(member) == scope for member in out):
+        for member in out:
+            if project_scope(member) != scope:
+                continue
+            if project.endswith(".json") and member.endswith(".json"):
+                continue
             return
         out.append(project)
 
@@ -404,7 +431,7 @@ def _discover(
         if not rel:
             _reject("reference names no path", entry)
             continue
-        for member in _reference_members(checkout, root, rel, tracked):
+        for member in _reference_members(checkout, root, rel, tracked, seen):
             add(member)
     reached = _member_dirs(data)
     excluded = _matchers(data, "exclude")
@@ -427,7 +454,11 @@ def _discover(
 
 
 def _reference_members(
-    checkout: Path, tsconfig: Path, rel: str, tracked: list[str] | None
+    checkout: Path,
+    tsconfig: Path,
+    rel: str,
+    tracked: list[str] | None,
+    seen: set[Path] | None = None,
 ) -> list[str]:
     """The members a reference names: a nested umbrella expands to its own
     members, a regular project is its directory or its explicit config file."""
@@ -449,7 +480,11 @@ def _reference_members(
             _reject("member tsconfig is not readable", f"{member_tsconfig} ({err})")
             member = {}
         if _is_solution_config(member):
-            return _discover(checkout, member_tsconfig, member, tracked)
+            stack = set() if seen is None else seen
+            try:
+                return _discover(checkout, member_tsconfig, member, tracked, stack)
+            finally:
+                stack.discard(member_tsconfig.resolve())
     try:
         if explicit is not None and explicit.is_file():
             return [posix_path(str(explicit.relative_to(checkout)))]
@@ -685,16 +720,42 @@ def _write_without_references(config: Path) -> Path:
     return _write_generated(config, NO_REFERENCES_PREFIX, {"extends": f"./{config.name}"})
 
 
+def _effective_exclude(config: Path, seen: set[Path] | None = None) -> list[str]:
+    """The `exclude` a run over `config` gets: TypeScript overwrites `exclude`
+    through `extends` rather than merging it, so the nearest config in the
+    chain that names one wins, and a chain that names none gets TypeScript's
+    own default — a generated config that sets `exclude` replaces that default
+    too, so it must carry it when the chain names none of its own."""
+    seen = set() if seen is None else seen
+    if config in seen:
+        return []
+    seen.add(config)
+    try:
+        data = load_tsconfig(config)
+    except (OSError, ValueError):
+        return list(DEFAULT_EXCLUDE)
+    exclude = [e for e in (data.get("exclude") or []) if isinstance(e, str)]
+    if exclude:
+        return exclude
+    extends = data.get("extends") or []
+    for spec in [extends] if isinstance(extends, str) else extends:
+        base = _extended_config(config, spec) if isinstance(spec, str) else None
+        if base is not None:
+            inherited = _effective_exclude(base, seen)
+            if inherited:
+                return inherited
+    return list(DEFAULT_EXCLUDE)
+
+
 def _write_root_member(config: Path, members: list[str]) -> Path:
     """Create the root's own member beside `config`: it extends the root, so
     the run reads the root's files with the root's options and no references
     (`extends` does not inherit them), and its `exclude` adds the member
     directories to the root's own — the run indexes only files no member owns,
-    and reads as empty when the members cover the root's `include`."""
-    try:
-        exclude = [e for e in (load_tsconfig(config).get("exclude") or []) if isinstance(e, str)]
-    except (OSError, ValueError):
-        exclude = []
+    and reads as empty when the members cover the root's `include`. The
+    generated `exclude` replaces TypeScript's default, so it starts from the
+    exclude the root actually runs with, default included."""
+    exclude = _effective_exclude(config)
     for member in members:
         scope = project_scope(member)
         if scope not in (".", ""):

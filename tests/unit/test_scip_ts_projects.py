@@ -711,3 +711,108 @@ def test_plan_runs_a_jsconfig_as_it_is(tmp_path: Path) -> None:
         ("web/jsconfig.json", False),
         ("lib", False),
     ]
+
+
+def test_two_explicit_configs_in_one_directory_are_both_members(tmp_path: Path) -> None:
+    """An umbrella naming both `tsconfig.build.json` and `tsconfig.spec.json`
+    indexes both: merge treats sibling tsconfigs as separate projects, each
+    keeping the documents it emits, so discovery keeps each referenced path."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps(
+            {
+                "files": [],
+                "references": [
+                    {"path": "packages/app/tsconfig.build.json"},
+                    {"path": "packages/app/tsconfig.spec.json"},
+                ],
+            }
+        ),
+    )
+    _write(tmp_path, "packages/app/tsconfig.build.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "packages/app/tsconfig.spec.json", json.dumps({"include": ["test"]}))
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == [
+        "packages/app/tsconfig.build.json",
+        "packages/app/tsconfig.spec.json",
+    ]
+
+
+def test_the_root_member_keeps_typescripts_default_exclude(tmp_path: Path) -> None:
+    """A generated root config always sets `exclude`, which TypeScript
+    overwrites rather than merges: when the root's chain names none, the
+    generated one carries TypeScript's default, or the run indexes
+    dependencies."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["packages/**/*"]}))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    records = write_plan(tmp_path, ["packages/app", "."], ["packages/app", "."])
+    configs = [Path(r[1]) for r in records if r[0] == "config"]
+    assert len(configs) == 1
+    assert json.loads(configs[0].read_text())["exclude"] == [
+        "node_modules",
+        "bower_components",
+        "jspm_packages",
+        "./packages/app",
+    ]
+
+
+def test_an_extends_inherited_exclude_survives_the_generated_root(
+    tmp_path: Path,
+) -> None:
+    """A root that inherits its `exclude` through `extends` runs with it; the
+    generated root member adds the members to that list, not to an empty
+    one."""
+    _write(tmp_path, "tsconfig.base.json", json.dumps({"exclude": ["generated"]}))
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"extends": "./tsconfig.base.json", "include": ["packages/**/*"]}),
+    )
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    records = write_plan(tmp_path, ["packages/app", "."], ["packages/app", "."])
+    configs = [Path(r[1]) for r in records if r[0] == "config"]
+    assert json.loads(configs[0].read_text())["exclude"] == ["generated", "./packages/app"]
+
+
+def test_an_extension_include_glob_reaches_members(tmp_path: Path) -> None:
+    """`include: ["**/*.ts"]` reaches a member directory through the files
+    under it: the pattern matches no directory name, so a source file under
+    the member is what TypeScript (and this match) tests."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["**/*.ts", "**/*.tsx"]}))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["packages/app", "."]
+
+
+def test_a_dot_slash_include_prefix_reaches_members(tmp_path: Path) -> None:
+    """TypeScript reads `./src` as `src`, and member paths are normalized
+    without the prefix: a root writing `include: ["./packages"]` reaches
+    those directories."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["./packages/**/*"]}))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["packages/app", "."]
+
+
+def test_a_circular_reference_chain_expands_once(tmp_path: Path) -> None:
+    """A solution-style member whose references lead back to an umbrella
+    already on the stack is skipped, as the expander this replaced did: the
+    expansion terminates."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "packages/app"}]}),
+    )
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "../lib"}]}),
+    )
+    _write(
+        tmp_path,
+        "packages/lib/tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "../app"}]}),
+    )
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == []
