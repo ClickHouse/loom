@@ -80,6 +80,10 @@ _UNINDEXABLE = "unindexable"
 # The reconcile detail's paths whose copied payload a spent try already retired: a retired
 # path reads as missing on every pass, and the tombstone runs once.
 _RETIRED = "retired"
+# path -> whether the ingest that wrote its error row left no usable payload: the heal's
+# per-file verdict, persisted when it decides, so a restart with mixed chunk versions
+# retires by that verdict and not by re-deriving from chunk versions.
+_PAYLOAD_EMPTY = "payload_empty"
 # The base is between a commit's slices and its `git_head` write (`pass_stream.SLICE_KEY`):
 # a copy taken now would take one commit's rows under another's head.
 MID_COMMIT = "it is mid-commit"
@@ -880,15 +884,25 @@ async def _retire_error_payloads(repo: Any, cfg: Any, owed: dict[str, Any]) -> N
     error, and a call that stopped there wrote the row and not the retire. The resume
     heals nothing (the error row names the head, so the reconcile reads the file as
     current), so a full build would leave the base's chunks and symbols publishing under
-    the branch's head. The rows themselves say which payload is owed, so the phase settles
-    it before its first batch, and the callers named in the symbols that go re-resolve.
+    the branch's head. The rows themselves say which paths carry such a row; the
+    document's persisted verdicts say whether the ingest that wrote each one actually
+    produced no usable payload, so a restart with mixed chunk versions retires only the
+    file the ingest left empty and keeps the payload of one that kept a copied chunk,
+    wrote a new one and then degraded on a later stage. The phase settles it before its
+    first batch, and the callers named in the symbols that go re-resolve.
     """
     from server.code.app.index import reconcile
 
-    mark = int((await seed_state.body(cfg.org, cfg.namespace)).get("copy_mark") or 0)
+    body = await seed_state.body(cfg.org, cfg.namespace)
+    mark = int(body.get("copy_mark") or 0)
     if mark <= 0:
         raise seed_state.SeedMoved(f"{cfg.namespace}: the copy mark is gone")
     paths = await repo.seed_error_payloads(cfg.org, cfg.namespace, mark)
+    # A path the batch decided before it stopped has its verdict recorded; one whose
+    # call died between the error row and the record is the crash this resume exists
+    # for, and goes as before.
+    verdicts = body.get(_PAYLOAD_EMPTY) or {}
+    paths = [p for p in paths if verdicts.get(p, 1)]
     if not paths:
         return
     await reconcile.owe_dependents(repo, cfg, owed, paths)
@@ -952,7 +966,8 @@ async def _heal_batch(
         repo, cfg, head, missing, limit=left, embedder=embedder, stop_after=stop_after
     )
     took = healed.attempted + (backfilled.attempted if backfilled else 0)
-    degraded, empty = [], []
+    degraded: list[str] = []
+    empty: list[str] = []
     for s in [*healed.file_stats, *((backfilled.file_stats) if backfilled else [])]:
         if not getattr(s, "error", ""):
             continue
@@ -974,6 +989,16 @@ async def _heal_batch(
             cfg.label,
             len(degraded),
         )
+    if degraded or empty:
+        # The batch's per-file verdict is persisted before it retires anything: the
+        # resume of a call that stopped between the error row and the tombstone decides
+        # from what THIS ingest produced, not from chunk versions a later pass cannot
+        # tell apart after a restart with mixed chunk versions.
+        doc = await seed_state.body(cfg.org, cfg.namespace)
+        verdicts = dict(doc.get(_PAYLOAD_EMPTY) or {})
+        verdicts.update(dict.fromkeys(degraded, 0))
+        verdicts.update(dict.fromkeys(empty, 1))
+        await seed_state.note(cfg.org, cfg.namespace, **{_PAYLOAD_EMPTY: verdicts})
     if empty:
         # The ingest wrote the target's blob, the target's commit and the error over a row
         # whose chunks failed: the reconcile reads that file as current, so the base's

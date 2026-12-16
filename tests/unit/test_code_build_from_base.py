@@ -541,6 +541,132 @@ async def test_a_rewind_paused_at_its_clear_keeps_a_finished_builds_head(
     id_seed.reset()
 
 
+async def test_a_restart_with_mixed_chunk_versions_retires_only_the_empty_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An edit retains one copied chunk, writes a new chunk, and degrades on edge
+    extraction; a second file's ingest wrote nothing. The batch records both verdicts and
+    retires only the empty file. On resuming HEAL, `seed_error_payloads` selects the whole
+    path because one chunk predates the copy mark — the restart must consult the recorded
+    verdicts: the degraded file keeps its payload and its current manifest row, and only
+    the no-payload file's callers are owed."""
+    import importlib
+
+    reconcile = importlib.import_module("server.code.app.index.reconcile")
+    ingest = importlib.import_module("server.code.app.index.ingest")
+    embedder = importlib.import_module("server.embedding.embedder")
+
+    retired: list[tuple[str, bool]] = []
+    owed: list[list[str]] = []
+
+    async def owe(repo_: Any, cfg: Any, owed_: Any, paths: Any) -> None:
+        owed.append(list(paths))
+
+    async def heal(repo_: Any, cfg: Any, head: str, paths: list[str], **_kw: Any) -> Any:
+        stats = [
+            type(
+                "S",
+                (),
+                {
+                    "path": "src/mixed.rb",
+                    "error": "edges: boom",
+                    "chunks_new": 1,
+                    "chunks_kept": 1,
+                    "chunks_moved": 0,
+                    "symbols_new": 0,
+                    "symbols_moved": 0,
+                },
+            )(),
+            type(
+                "S",
+                (),
+                {
+                    "path": "src/empty.rb",
+                    "error": "chunk: boom",
+                    "chunks_new": 0,
+                    "chunks_kept": 0,
+                    "chunks_moved": 0,
+                    "symbols_new": 0,
+                    "symbols_moved": 0,
+                },
+            )(),
+        ]
+        return reconcile.HealResult(attempted=len(paths), file_stats=stats)
+
+    async def tombstone_file(
+        repo_: Any, org: str, ns: str, *, path: str, keep_row: bool = False, **_kw: Any
+    ) -> None:
+        retired.append((path, keep_row))
+
+    async def resolved(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(reconcile, "owe_dependents", owe)
+    monkeypatch.setattr(reconcile, "heal", heal)
+    monkeypatch.setattr(reconcile, "resolve_owed_dependents", resolved)
+    monkeypatch.setattr(ingest, "tombstone_file", tombstone_file)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
+
+    _hold(seed.HEAL, base="code-main", copy_mark=100)
+    await seed._heal_batch(
+        _HealRepo(["src/mixed.rb", "src/empty.rb"]),
+        _cfg(),
+        "c" * 40,
+        (["src/mixed.rb", "src/empty.rb"], {}, []),
+        {},
+        None,
+        None,
+    )
+    assert retired == [("src/empty.rb", True)], "only the no-payload file is retired"
+
+    # the restart: the mixed file's copied chunk still sits at or below the mark, so the
+    # store names both paths; the recorded verdicts retire only the empty one
+    retired.clear()
+    owed.clear()
+
+    class _RestartRepo(_Repo):
+        async def seed_error_payloads(self, org: str, ns: str, mark: int) -> list[str]:
+            return ["src/empty.rb", "src/mixed.rb"]
+
+    await seed._retire_error_payloads(_RestartRepo({}), _cfg(), {})
+    assert retired == [("src/empty.rb", True)], "the degraded payload of the mixed file stands"
+    assert owed == [["src/empty.rb"]], "the kept file's callers are not re-resolved"
+    assert _doc()["phase"] == seed.HEAL, "the manifest stays current for the kept file"
+    assert _doc()[seed._PAYLOAD_EMPTY] == {"src/mixed.rb": 0, "src/empty.rb": 1}
+
+
+async def test_a_restart_without_a_recorded_verdict_still_retires_the_crashed_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call that died between the error row and the record left no verdict: the resume
+    retires the path as before — the crash this cleanup exists for still closes."""
+    import importlib
+
+    ingest = importlib.import_module("server.code.app.index.ingest")
+    reconcile = importlib.import_module("server.code.app.index.reconcile")
+
+    async def owe(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(reconcile, "owe_dependents", owe)
+
+    class _CrashedRepo(_Repo):
+        async def seed_error_payloads(self, org: str, ns: str, mark: int) -> list[str]:
+            return ["src/empty.rb"]
+
+    retired: list[tuple[str, bool]] = []
+
+    async def tombstone_file(
+        repo_: Any, org: str, ns: str, *, path: str, keep_row: bool = False, **_kw: Any
+    ) -> None:
+        retired.append((path, keep_row))
+
+    monkeypatch.setattr(ingest, "tombstone_file", tombstone_file)
+    _hold(seed.HEAL, base="code-main", copy_mark=100)
+    await seed._retire_error_payloads(_CrashedRepo({}), _cfg(), {})
+    assert retired == [("src/empty.rb", True)]
+
+
 async def test_a_resumed_step_binds_the_seed_another_process_chose(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -13,6 +13,8 @@ document (`server/core/control_state.py`), key `seed/<org>:<namespace>`, version
     copy_mark     the row version the copy landed at
     head, tries, unindexable, retired, through
                   where the heal and the edge pass stopped, for the head they reconciled
+    payload_empty path -> whether the ingest that wrote its error row left no usable
+                  payload: the heal's per-file verdict, kept across the build's phases
     full          why the branch takes the full build
     discard       whether a give-up discards copied rows and resets the file cursor
     at            when the document was last written
@@ -57,8 +59,19 @@ DONE = "done"
 UNPUBLISHED = (COPY, HEAL, EDGES, DEPENDENTS, FINISH, GIVING_UP)
 # The phases a step of the build runs in: only these may be advanced.
 RUNNING = (COPY, HEAL, EDGES, DEPENDENTS, FINISH)
-# What a change of phase keeps: the facts fixed when the base was chosen or copied.
-_STABLE = ("epoch", "base", "differing", "chunk_id_seed", "carried_from", "copy_mark")
+# What a change of phase keeps: the facts fixed when the base was chosen or copied, and
+# the heal's per-file payload verdicts — an error row's file is owed the same retirement
+# under every head the branch moves to, so the verdict outlives the head it was decided
+# at; a settle drops it with the copy's mark, the rows it named gone with the build.
+_STABLE = (
+    "epoch",
+    "base",
+    "differing",
+    "chunk_id_seed",
+    "carried_from",
+    "copy_mark",
+    "payload_empty",
+)
 # A `done` document of a namespace with no `git_head` is swept after this long.
 _GRACE_S = 3600
 # How many namespaces' heads one sweep may read from ClickHouse before it stops checking
