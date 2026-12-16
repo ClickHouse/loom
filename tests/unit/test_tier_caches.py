@@ -153,6 +153,57 @@ def test_ensure_entry_refuses_another_tiers_entry(tmp_path: Path) -> None:
     assert (entry / MARKER).read_text() == "tier=go\n"
 
 
+def test_ensure_entry_adopt(tmp_path: Path, outside: Path) -> None:
+    """With `adopt`, an entry with nothing at its marker's path (one the tier made there
+    before it marked its entries) is marked and kept, its contents with it."""
+    entry = tmp_path / "o" / "ns"
+    (entry / "mod").mkdir(parents=True)
+    (entry / "mod" / "x.zip").write_text("zip")
+    entry.chmod(0o755)
+    assert tier_caches.ensure_entry(str(tmp_path), CFG, "go", adopt=True) == entry
+    assert tier_caches.marker_tier(entry) == "go"
+    assert (entry / "mod" / "x.zip").read_text() == "zip"
+    assert _mode(entry) == 0o700
+
+
+@pytest.mark.parametrize("planted", ["link", "directory", "other-tier"])
+def test_ensure_entry_adopt_refuses_what_sits_at_the_marker(
+    tmp_path: Path, outside: Path, planted: str
+) -> None:
+    """Adoption takes an entry without a marker only: a link or a directory at the
+    marker's path, or another tier's marker, is still refused."""
+    entry = tmp_path / "o" / "ns"
+    entry.mkdir(parents=True)
+    (entry / "mod").mkdir()
+    marker = entry / MARKER
+    if planted == "link":
+        marker.symlink_to(outside / "file")
+    elif planted == "directory":
+        marker.mkdir()
+    else:
+        marker.write_text("tier=jvm\n")
+    with pytest.raises(ToolOutputError) as error:
+        tier_caches.ensure_entry(str(tmp_path), CFG, "go", adopt=True)
+    _refused(error, entry)
+    assert os.path.lexists(marker)
+    if planted == "other-tier":
+        assert marker.read_text() == "tier=jvm\n"
+
+
+@not_root
+def test_ensure_entry_adopt_refuses_an_entry_it_cannot_search(tmp_path: Path) -> None:
+    """An entry of mode 0000 cannot be looked into, so it is not known to be unmarked:
+    refused, its mode as it was."""
+    entry = tmp_path / "o" / "ns"
+    (entry / "mod").mkdir(parents=True)
+    entry.chmod(0o000)
+    with pytest.raises(ToolOutputError) as error:
+        tier_caches.ensure_entry(str(tmp_path), CFG, "go", adopt=True)
+    _refused(error, entry)
+    assert _mode(entry) == 0o000
+    entry.chmod(0o700)
+
+
 def test_ensure_entry_refuses_a_link(tmp_path: Path, outside: Path) -> None:
     root = tmp_path / "root"
     root.mkdir()

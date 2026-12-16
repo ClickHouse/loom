@@ -433,8 +433,16 @@ An upload applies only when the `code_scip_apply` worker runs — enable it
 (`code_scip_apply_enabled`, off by default), or the harness uploads its
 batches, waits out the status poll and exits nonzero with nothing applied.
 
-The `code_scip_jvm_delta` worker, off by default, runs the JVM harness in job
-mode (below). In upload and `DELTA_OUT` modes every build goes through `jvm_build.py` as a repository job, which the harness runs from the
+The `code_scip_jvm_delta` worker, on by default, runs the JVM harness in job
+mode (below). An upload yields to it: when the worker of the install whose
+settings the harness reads owns the entry (switched on, on Linux, and the entry
+names `jvm`), the harness prints
+`>> <namespace>: the code_scip_jvm_delta worker owns the jvm tier — skipping` as
+its last line and exits 0 before it fetches or builds anything, and
+`loom code entry-lock --tier jvm` records nothing for that run, so the worker's
+record stands; it does the same for `run_python_delta.sh`'s line. To upload for a
+deployment whose worker is off, run the harness from an install whose settings say
+so (`LOOM_CODE_SCIP_JVM_DELTA_ENABLED=false`). In upload and `DELTA_OUT` modes every build goes through `jvm_build.py` as a repository job, which the harness runs from the
 Loom root so the deployment's settings (its `.env`, `LOOM_SETTINGS_FILE`) apply
 wherever the harness was started, and an operator's
 `LOOM_CODE_SANDBOX_REQUIRED` is honoured. The build sees only an allowlist of the
@@ -461,7 +469,8 @@ the build as a plain child process of the harness's user, which sees only that
 allowlist. `JVM_BUILD_TIMEOUT` is the seconds each Maven or scip-java
 job may run (default 7200); a job past it is stopped, and its root's log is one line
 that names the limit. Every build resolves its dependencies into `JVM_M2` when
-it is set (default: a directory under the pass's temporary directory). With
+it is set (default: a directory under the pass's temporary directory); the worker sets
+it to the entry's `m2/`, which it keeps across passes. With
 `JVM_HEAP_MB` set, an upload or `DELTA_OUT` run gives every JVM that heap and a
 temporary directory inside its root build's own directory, as job mode does (below),
 so a rerun by hand builds within the worker's limits. In these modes each root's log

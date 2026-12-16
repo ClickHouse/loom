@@ -304,6 +304,23 @@ def test_restricted_entry_jvm_checkout_is_private(
     assert _mode(str(jvm)) == 0o700
 
 
+def test_restricted_entry_go_cache_is_private(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Go pass before entries were marked left its module cache entry world-readable:
+    restrict_entry takes the entry's cache directory back to 0700 too."""
+    from server.code.app.index import bootstrap
+
+    monkeypatch.setattr("server.settings.settings.code_repos_shared_gid", None)
+    monkeypatch.setattr("server.settings.settings.code_scip_go_modcache", str(tmp_path / "gomod"))
+    cfg = repo_config(git_dir=_mirror(tmp_path), scip_producer="go", classification="restricted")
+    entry = tmp_path / "gomod" / cfg.org / cfg.namespace
+    (entry / "mod").mkdir(parents=True)
+    os.chmod(entry, 0o755)
+    bootstrap.restrict_entry(cfg)
+    assert _mode(str(entry)) == 0o700
+
+
 @pytest.mark.asyncio
 async def test_a_restriction_joins_the_snapshot_and_a_widening_drops_it(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch

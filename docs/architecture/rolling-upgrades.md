@@ -6383,13 +6383,27 @@ full stop covers it.
      keys unread: Slack edits, deletions and stopped channels are followed again once N
      serves. The mixed-version gate does not check this rule.
 
-329. **The JVM worker** (`code_scip_jvm_delta`, off by default; no migration). The JVM
+329. **The JVM worker** (`code_scip_jvm_delta`, on by default, off under Loom Lite; no
+     migration). The JVM
      worker writes `scip_commit_jvm` and `tier_health:jvm`, as JVM uploads do, and
      `scip_commit_jvm_refused`, which only N's worker reads (`refusal_held`). Its delta
      files stay in the entry's work directory, which N-1 never reads. N-1 runs no JVM
-     worker, and its upload harness does not yield to N's worker: the worker is off by
-     default, and an operator stops host runs of the upload harness before turning it
-     on. Under the Postgres authority an N-1 workers pod runs its own shard's entries
+     worker, and its upload harness does not yield to N's worker, which is on by default,
+     so an operator stops host runs of the upload harness before the upgrade. N's
+     harness yields where N's worker runs the entry, and N's `loom code entry-lock
+--tier` records nothing for a yielding run; N-1's records it as ok. N's worker
+     keeps the entry's dependency caches in `code_scip_jvm_cache` and its note's inputs
+     in `scip_commit_jvm_note`, which N-1 neither reads, writes nor clears. A build
+     rebuilds every root of an entry only for a key written under lower root rules, or
+     without a build tool it finds, whatever record stands, and a note standing without
+     a key gets one full pass, so a roll that moves an entry between builds (its shard
+     between pods, or the workers lease) rebuilds it only when the older build wrote the
+     key and the newer one builds more. N's mirror round sweeps the compiler tiers'
+     cache roots and removes only directories whose marker names the root's tier; N-1
+     sweeps none, so a removed repository's caches stay on a host that runs N-1 until N
+     runs there. N's Go worker marks its module cache entries `tier=go`, adopting one an
+     earlier build left unmarked, and N-1's Go worker uses a marked entry as before.
+     Under the Postgres authority an N-1 workers pod runs its own shard's entries
      and never hands them over (rule 6), so an entry in that shard gets no JVM pass
      until an N pod owns the shard, while N pods run the JVM passes of theirs; elsewhere
      no JVM pass runs while N-1 leads the workers. N-1's checkout sweep may remove a

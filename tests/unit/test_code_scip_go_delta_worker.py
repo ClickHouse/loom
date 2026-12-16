@@ -6,6 +6,8 @@ harness over those only, an unbuildable module is named, not fatal."""
 from __future__ import annotations
 
 import json
+import os
+import stat
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -342,6 +344,54 @@ def test_each_entry_gets_its_own_module_cache(monkeypatch, tmp_path):
     ]
     assert Path(mine["GOMODCACHE"]).is_dir()
     assert Path(mine["GOMODCACHE"]).is_relative_to(tmp_path / "modcache")
+
+
+def test_cache_entry_is_private_and_marked(monkeypatch, tmp_path):
+    """The entry and its org directory are 0700, and the marker names the go tier, so
+    the cache sweep removes the entry once no entry names it."""
+    from server.code.app.index import tier_caches
+
+    monkeypatch.setattr(w.settings, "code_scip_go_modcache", str(tmp_path / "modcache"))
+    (tmp_path / "modcache").mkdir()
+    (tmp_path / "modcache").chmod(0o755)
+    w._make_cache_dirs(_Cfg())
+    entry = tmp_path / "modcache" / "org" / "code-go"
+    assert stat.S_IMODE(os.stat(entry).st_mode) == 0o700
+    assert stat.S_IMODE(os.stat(entry.parent).st_mode) == 0o700
+    assert tier_caches.marker_tier(entry) == "go"
+    assert stat.S_IMODE(os.stat(tmp_path / "modcache").st_mode) == 0o755  # the root's own
+
+
+def test_unmarked_go_entry_adopted(monkeypatch, tmp_path):
+    """An entry a Go pass made before entries were marked holds mod/ and no marker: it
+    is marked and kept, its downloads with it."""
+    from server.code.app.index import tier_caches
+
+    monkeypatch.setattr(w.settings, "code_scip_go_modcache", str(tmp_path / "modcache"))
+    entry = tmp_path / "modcache" / "org" / "code-go"
+    (entry / "mod" / "cache").mkdir(parents=True)
+    (entry / "mod" / "cache" / "x.zip").write_text("zip")
+    w._make_cache_dirs(_Cfg())
+    assert tier_caches.marker_tier(entry) == "go"
+    assert (entry / "mod" / "cache" / "x.zip").read_text() == "zip"
+
+
+def test_jvm_marked_go_entry_refused(monkeypatch, tmp_path):
+    """An entry another tier marked is not the Go tier's: refused with kind permission,
+    and nothing is written into it."""
+    from server.code.app.index import tier_caches
+    from server.code.app.index.tier_health import ToolOutputError
+
+    monkeypatch.setattr(w.settings, "code_scip_go_modcache", str(tmp_path / "modcache"))
+    entry = tmp_path / "modcache" / "org" / "code-go"
+    entry.mkdir(parents=True)
+    tier_caches.write_marker(entry, tier_caches.MARKER, "jvm", "another tier's cache")
+    (entry / "m2").mkdir()
+    with pytest.raises(ToolOutputError) as refused:
+        w._make_cache_dirs(_Cfg())
+    assert refused.value.kind == "permission"
+    assert sorted(os.listdir(entry)) == [tier_caches.MARKER, "m2"]
+    assert tier_caches.marker_tier(entry) == "jvm"
 
 
 def test_registry_gives_the_go_worker_its_own_deadline(monkeypatch):

@@ -386,7 +386,9 @@ A web pod keeps its mirrors in its cache at `/app/var`, with the Go module cache
 them with the pod. The default `emptyDir` (`cache.sizeLimit`, 20 GiB) counts against the
 node's storage, and the kubelet evicts a pod that outgrows it. `cache.volume: ephemeral`
 gives each web pod its own volume from a StorageClass instead (`cache.ephemeral`). Size it
-for full clones of every indexed repository plus the module cache. The pod that runs an
+for full clones of every indexed repository plus the module cache. A web pod runs no
+compiler tier unless you turn one on there; one that turns the JVM tier on also keeps that
+tier's dependency caches here, 0.5 to 5 GB per JVM entry. The pod that runs an
 [instance transfer](./consolidation.md) holds its bundle twice under
 `/app/var/transfer-work` (`LOOM_INSTANCE_TRANSFER_WORK_DIR`) while it runs.
 
@@ -459,7 +461,15 @@ tier: about 30 GB beside the mirror for a ClickHouse-sized C++ entry with its bu
 about 17 GB with `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS` (less the 13 GB copy of the
 repository, not measured). A checkout shares the mirror's packs by hard link, which needs
 both on the claim. The C++ tier writes its index under `/app/var/scip-work`, and an instance
-transfer its bundle under `/app/var/transfer-work`, both on the claim.
+transfer its bundle under `/app/var/transfer-work`, both on the claim. The JVM tier keeps
+each entry's dependency caches under `/app/var/jvmcache`, typically 0.5 to 5 GB per JVM
+entry, and its checkout keeps the last build's output, roughly the size of the
+repository's build tree, until the next pass. Under the Postgres memory authority
+each pod's claim holds the caches and tier checkouts of its own shard's entries only, so
+size it for its share. To keep the JVM caches on a volume of their own, mount it with
+`extraVolumes` and `extraVolumeMounts` and point `LOOM_CODE_SCIP_JVM_CACHE` at it in `env`.
+The mirror round removes the caches of an entry that is gone
+([tier cache directories](code-index-operations.md#tier-cache-directories)).
 
 A scale-down deletes the claims of the ordinals it removes, and deleting the StatefulSet
 (`workers.enabled: false`, `helm uninstall`) deletes all of them. The disks go with them
@@ -547,9 +557,7 @@ To run a tier on the web pods anyway, set its switch in `env`, `extraEnv` or
 turn one back on for the web pods: the chart's `false` overrides them. The chart refuses
 the switches in `secrets.extra`, so a values file that sets one there is refused on
 upgrade. Move it to `env`, which reaches the web pods too, or drop it: the workers pods
-run every tier by default but the JVM tier, whose worker is off by default; set
-`LOOM_CODE_SCIP_JVM_DELTA_ENABLED: "true"` in `env` to run it
-([JVM tier](code-index-operations.md#jvm-tier)).
+run every tier by default ([JVM tier](code-index-operations.md#jvm-tier)).
 
 The image carries every indexer; scip-clang is in the amd64 image only, because
 upstream builds no arm64 Linux binary, so the chart schedules on `kubernetes.io/arch:
@@ -564,7 +572,9 @@ limit) is sized for that. The index and its delta are written under
 several GB for a full run of a large tree.
 
 Every tier at once needs more: the Python tier up to 16 GiB, TypeScript 8, Go and C++ jobs a
-few GiB each, the workers process about 6.5 GB, and a CPU per process. `values-eks.yaml`
+few GiB each, the JVM tier about three heaps plus each JVM's metaspace (14 GiB at the
+default 4 GiB `LOOM_CODE_SCIP_JVM_HEAP_MB`, less with a lower heap), the workers process
+about 6.5 GB, and a CPU per process. `values-eks.yaml`
 runs two workers pods with requests equal to limits, 13 CPUs and 64Gi, so they are
 Guaranteed: the server runs at OOM score -997 and a repository job at 1000, so the kernel
 kills a job first

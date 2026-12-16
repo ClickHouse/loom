@@ -359,46 +359,26 @@ class _MavenTree(_FakeRepo):
         return []
 
 
-_JVM_OFF = (
-    "scip-java's worker is off by default in this release (LOOM_CODE_SCIP_JVM_DELTA_ENABLED): "
-    "turned on, it runs the repository's Maven build on every merge and downloads every "
-    "dependency on each pass."
+_JVM_NOT_RUN = (
+    "scip-java is available for this tree but has not run (code_scip_jvm_delta, code_scip_apply)."
 )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("enabled", "apply", "warning"),
-    [
-        (False, False, _JVM_OFF),
-        (
-            False,
-            True,
-            f"{_JVM_OFF} An index uploaded through code.scip_ingest still applies "
-            "(code.scip_status shows a batch already sent).",
-        ),
-        (
-            True,
-            True,
-            "scip-java is available for this tree but has not run "
-            "(code_scip_jvm_delta, code_scip_apply).",
-        ),
-    ],
-    ids=["off", "off-uploads", "on"],
-)
+@pytest.mark.parametrize("enabled", [False, True], ids=["off", "on"])
 async def test_the_jvm_card_names_both_workers_that_move_its_watermark(
-    monkeypatch: pytest.MonkeyPatch, enabled: bool, apply: bool, warning: str
+    monkeypatch: pytest.MonkeyPatch, enabled: bool
 ) -> None:
     """An entry naming jvm gets the jvm card: the worker's per-merge delta and the
-    uploads code_scip_apply applies both move scip_commit_jvm. A server reads its own
-    switches, which the chart gives its web and workers pods alike: with the worker off,
-    the warning says it is off on purpose; with it on, that it has not run yet."""
+    uploads code_scip_apply applies both move scip_commit_jvm. A web pod cannot tell
+    whether a workers pod runs the tier, so with no watermark the warning says it has
+    not run, whatever this pod's switch says."""
     from server.code.api.models_status import CodeIndexStatusInput
 
     monkeypatch.setattr(index_status, "CodeRepo", _MavenTree)
     monkeypatch.setattr(settings, "storage", "clickhouse")
     monkeypatch.setattr(settings, "code_scip_jvm_delta_enabled", enabled)
-    monkeypatch.setattr(settings, "code_scip_apply_enabled", apply)
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", True)
     monkeypatch.setattr(
         settings, "code_repos_json", '[{"namespace": "code-clickhouse", "scip_producer": "jvm"}]'
     )
@@ -412,16 +392,33 @@ async def test_the_jvm_card_names_both_workers_that_move_its_watermark(
         "Per-merge delta in the tier's working tree, one build per Maven root the window "
         "touches; a first run indexes the tree. Uploads through code.scip_ingest move it too."
     )
-    assert [w for w in out.quality_warnings if w.startswith("scip-java")] == [warning]
+    assert [w for w in out.quality_warnings if w.startswith("scip-java")] == [_JVM_NOT_RUN]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("apply", [False, True], ids=["lite", "lite-uploads"])
-async def test_lite_says_the_jvm_worker_is_off_by_default_and_asks_for_no_switch(
-    monkeypatch: pytest.MonkeyPatch, apply: bool
+@pytest.mark.parametrize(
+    ("apply", "note"),
+    [
+        (
+            False,
+            "scip-java is switched off here (LOOM_CODE_SCIP_JVM_DELTA_ENABLED); "
+            "set it to true where scip-java is installed.",
+        ),
+        (
+            True,
+            "scip-java is switched off here (LOOM_CODE_SCIP_JVM_DELTA_ENABLED) and no "
+            "scip-java index uploaded through code.scip_ingest has been applied yet; "
+            "upload one (code.scip_status shows a batch already sent) or set the switch "
+            "to true where scip-java is installed.",
+        ),
+    ],
+    ids=["lite", "lite-uploads"],
+)
+async def test_lite_names_the_switch_of_a_jvm_tier_it_does_not_run(
+    monkeypatch: pytest.MonkeyPatch, apply: bool, note: str
 ) -> None:
-    """A root pom.xml calls for the jvm tier. Its worker is off on purpose, so the note
-    says why instead of asking for the switch, and names the upload path only where
+    """A root pom.xml calls for the jvm tier, whose worker Lite keeps off: the note
+    names its switch as every other tier's does, and the upload path where
     code_scip_apply runs."""
     from server.code.api.models_status import CodeIndexStatusInput
 
@@ -434,14 +431,47 @@ async def test_lite_says_the_jvm_worker_is_off_by_default_and_asks_for_no_switch
     out = await index_status.handle_code_index_status(CodeIndexStatusInput())
 
     assert out.compiler_candidates == ["jvm"]
-    [note] = [w for w in out.quality_warnings if w.startswith("scip-java")]
-    assert note.startswith(
-        "scip-java's worker is off by default in this release "
-        "(LOOM_CODE_SCIP_JVM_DELTA_ENABLED): turned on, it runs the repository's Maven build "
-        "on every merge"
+    assert [w for w in out.quality_warnings if w.startswith("scip-java")] == [note]
+
+
+@pytest.mark.asyncio
+async def test_jvm_status_during_a_rebuild(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker cleared the watermark to rebuild every root after the root rules rose:
+    until that pass ends the entry reads as before its first pass, the watermark's
+    detail says why, and the note it rebuilds for still stands."""
+    from datetime import UTC, datetime
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.domain.index import tier_health
+
+    note = tier_health.unavailable(
+        None,
+        "jvm",
+        "sources left out of the build: g (gradle: not built by this Loom version)",
+        datetime(2026, 9, 8, 9, tzinfo=UTC),
+        kind="jvm_not_built",
     )
-    assert "set it to true" not in note
-    assert ("An index uploaded through code.scip_ingest still applies" in note) is apply
+    monkeypatch.setitem(
+        _STATE, "tier_health:jvm", {"value": note.to_json(), "detail": "", "updated_at": "x"}
+    )
+    monkeypatch.setitem(
+        _STATE,
+        "scip_commit_jvm",
+        {"value": "", "detail": "note inputs changed", "updated_at": "2026-09-08 09:00:00"},
+    )
+    monkeypatch.setattr(index_status, "CodeRepo", _MavenTree)
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", True)
+    monkeypatch.setattr(
+        settings, "code_repos_json", '[{"namespace": "code-clickhouse", "scip_producer": "jvm"}]'
+    )
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+
+    assert _JVM_NOT_RUN in out.quality_warnings
+    assert out.state["scip_commit_jvm"]["detail"] == "note inputs changed"
+    [held] = [t for t in out.tier_health if t.tier == "jvm"]
+    assert (held.state, held.kind) == ("unavailable", "jvm_not_built")
 
 
 def test_lite_names_both_switches_of_the_cpp_tier(monkeypatch: pytest.MonkeyPatch) -> None:

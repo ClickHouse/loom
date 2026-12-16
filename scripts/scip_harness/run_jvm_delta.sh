@@ -26,6 +26,11 @@
 #                 builds run directly in <checkout>, which the worker moved to
 #                 <head> and cleaned; no worktree, no build-job helper.
 #
+# An upload yields to the in-process worker: where the code_scip_jvm_delta worker
+# of the install it reads the settings of owns the entry (switched on, on Linux),
+# it prints `>> <namespace>: the code_scip_jvm_delta worker owns the jvm tier —
+# skipping` and exits 0 before it fetches anything.
+#
 # The build commands (mvn, scip-java) run the repository's own build code:
 # they never see LOOM_API_KEY — the writer credential stays with the
 # uploader. A window with no JVM change uploads one empty delta (the
@@ -112,8 +117,9 @@ else
   # them; the transport then checks GLOBAL roles), the fast tier's git_head
   # (the commit this pass indexes — the checkout's own HEAD says nothing
   # about it), the entry's bare clone, whether the entry names `jvm` as its
-  # producer or an extra one (an entry that does not gets no pass), and when
-  # the fast tier reached git_head, on the clock of
+  # producer or an extra one (an entry that does not gets no pass), whether the
+  # in-process worker owns the entry (it then runs the tier, and this script
+  # yields), and when the fast tier reached git_head, on the clock of
   # the server process that wrote the fast tier's rows (the one that also
   # stamps code_files.created_at). That time is the delta's indexed_at, which
   # the apply writes as the watermark's time: a file the fast tier rewrites
@@ -138,7 +144,9 @@ async def m():
         externally_indexed,
     )
     from server.code.app.index.denylist import denylist_for
+    from server.code.app.index.producer_inference import worker_owns
     from server.code.app.index.repo_registry import read_registry_or_exit
+    from server.code.workers.scip_jvm_delta import runs_here
     await read_registry_or_exit("run_jvm_delta")
     repo = CodeRepo()
     org = os.environ.get("ORG_ARG") or settings.code_org
@@ -163,7 +171,10 @@ async def m():
     keep = {}
     if cfg:
         keep = {"path_prefixes": list(cfg.path_prefixes), **dataclasses.asdict(denylist_for(cfg))}
-    fields = (org, ns, wm or "", head or "", bare, tier, indexed_at, json.dumps(keep))
+    # the in-process code_scip_jvm_delta worker runs this tier for the entry: this script
+    # yields. Off Linux the worker skips every pass, so an upload there never yields.
+    owner = "worker" if cfg and runs_here() and await worker_owns(repo, cfg, "jvm") else ""
+    fields = (org, ns, wm or "", head or "", bare, tier, owner, indexed_at, json.dumps(keep))
     print(*fields, sep="\0", end="\0")
     await c.disconnect()
 asyncio.run(m())
@@ -171,7 +182,11 @@ PYEOF
   ) >"$WORK/identity"
   mapfile -d '' -t IDENT <"$WORK/identity"
   ORG=${IDENT[0]} NS=${IDENT[1]} BASE=${IDENT[2]} HEAD_SHA=${IDENT[3]}
-  BARE=${IDENT[4]} TIER=${IDENT[5]} INDEXED_AT=${IDENT[6]} KEEP=${IDENT[7]}
+  BARE=${IDENT[4]} TIER=${IDENT[5]} OWNER=${IDENT[6]} INDEXED_AT=${IDENT[7]} KEEP=${IDENT[8]}
+  if [[ "$OWNER" == "worker" ]]; then
+    echo ">> $NS: the code_scip_jvm_delta worker owns the jvm tier — skipping"
+    exit 0
+  fi
   if [[ "$TIER" != "jvm" ]]; then
     echo ">> $NS: the entry names no jvm producer — no jvm tier"
     exit 0

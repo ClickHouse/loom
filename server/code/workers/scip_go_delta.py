@@ -55,6 +55,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from server.code.app.index import tier_caches
 from server.code.app.index.compiler_tier import (
     BaseUnknown,
     TierDegraded,
@@ -507,15 +508,20 @@ def _cache_dirs(cfg: RepoConfig) -> tuple[Path, Path]:
     """(GOMODCACHE, GOPATH) of this entry alone. A shared cache would let one
     repository's job plant module sources another's reuses: go does not re-check
     the sums of what is already in its cache."""
-    entry = Path(settings.code_scip_go_modcache).absolute() / cfg.org / cfg.namespace
+    entry = tier_caches.entry_dir(settings.code_scip_go_modcache, cfg)
     return entry / "mod", entry / "gopath"
 
 
 def _make_cache_dirs(cfg: RepoConfig) -> list[Path]:
-    """The cache directories, created so the sandbox can mount them writable."""
+    """The cache directories, created so the sandbox can mount them writable, in the
+    entry directory, 0700 and marked tier=go, which the cache sweep removes once no
+    entry names it. An unmarked entry is adopted: this worker made it at that exact
+    path before it marked its entries. One another tier marked is refused (kind
+    permission)."""
+    tier_caches.ensure_entry(settings.code_scip_go_modcache, cfg, "go", adopt=True)
     dirs = list(_cache_dirs(cfg))
     for d in dirs:
-        d.mkdir(parents=True, exist_ok=True)
+        d.mkdir(exist_ok=True)
     return dirs
 
 
