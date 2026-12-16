@@ -152,6 +152,9 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Any:
         monkeypatch.setattr(pg_ledger, "uncompleted_scopes", scopes)
         monkeypatch.setattr(delete_checks_boot, "_PAGE", 2)
         monkeypatch.setattr(settings, "ch_read_your_writes", False)
+        # The boot runs this step alone: the other steps read ClickHouse in tests of their own.
+        step = delete_checks_boot.STEP
+        monkeypatch.setattr(boot, "MODE_STEPS", {step: boot.MODE_STEPS[step]})
         return ch, db
 
     return make

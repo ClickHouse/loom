@@ -308,7 +308,7 @@ The kind is read first: a built-in answers a source too, its folder's path at th
 How each text changes:
 
 - A built-in skill changes with the server's version. It is read-only.
-- A repository-backed skill is saved from a folder: `loom skill save` with `--source-repo`, `--source-path` and `--source-commit`, or `source` on `skill.save`. Loom records the three values as declared and fetches nothing, so the text changes only when someone saves it. `loom skill diff <namespace>/<name> <dir>` shows how a folder differs from a revision the server holds, and [`loom skill status <dir>`](#compare-pulled-folders-with-the-server) shows the pulled folders that are behind the published revision.
+- A repository-backed skill is saved from a folder: `loom skill save` with `--source-repo`, `--source-path` and `--source-commit`, or `source` on `skill.save`. Loom records the three values as declared and fetches nothing, so the text changes only when someone saves it; `loom skill save` sends a URL with a scheme given with `--source-repo` without its user info (`user@` or `user:password@`); a `user@host:path` value is sent as given. `loom skill diff <namespace>/<name> <dir>` shows how a folder differs from a revision the server holds, and [`loom skill status <dir>`](#compare-pulled-folders-with-the-server) shows the pulled folders that are behind the published revision.
 - A Loom-managed skill changes only by a save in Loom: the dashboard's editor, an imported folder, or `loom skill save` without the source flags.
 
 Two edits made from one revision do not overwrite each other. The second [save](#save-a-draft) names an `expected_revision` the skill has moved past, so it is answered `conflict=true` with the current revision and stores nothing.

@@ -1,15 +1,18 @@
-"""`loom sources`: one source's retention, read, previewed, confirmed and cancelled.
+"""`loom sources`: one source's retention, read, previewed, confirmed and cancelled, and a
+Zoom source's recording links turned on or off.
 
   loom sources show --namespace legal --name board-calls
   loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run
   loom sources retention --namespace legal --name board-calls --cancel-pending pc_31
+  loom sources links --namespace legal --name board-calls --on
 
 Signs in with the `loom login` session (pip install clickhouse-loom). `show` prints what the
 caller may read of the source; every other command needs a namespace admin. A change that
 deletes stored documents is previewed first and confirmed with the source's name and the
-preview's hash. Adding a source, its items or channels, and letting an excluded document
-back in are the server CLI's `loom knowledge source` (in the server package and image; it
-reaches a remote server with --server-url and a minted token).
+preview's hash; turning recording links on is confirmed with the source's name. Adding a
+source, its items or channels, and letting an excluded document back in are the server
+CLI's `loom knowledge source` (in the server package and image; it reaches a remote server
+with --server-url and a minted token).
 """
 
 from __future__ import annotations
@@ -19,19 +22,20 @@ import asyncio
 import contextlib
 import json
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any, Final, TextIO
 
 from loom import cli_output
 from loom.cli_curator import _line, _session_options
-from loom.cli_docs import CLI_TEXT, docs_session
+from loom.cli_docs import CLI_TEXT, docs_session, on_terminal
 from loom.cli_holds import cause_words
 from loom.errors import LoomError, NotAppliedError, NotFound
 
 SET_RETENTION: Final = "knowledge.source.set_retention"
 INSPECT: Final = "knowledge.source.inspect"
+UPDATE: Final = "knowledge.source.update"
 # A kind's noun, as the header of `show` prints it.
 KIND_NOUNS: Final[Mapping[str, str]] = MappingProxyType(
     {
@@ -83,13 +87,37 @@ _SHOW_HELP: Final = (
     "(knowledge.source.inspect). Exit 0 when printed; 1 when the server refused the read or "
     "did not answer."
 )
+_LINKS_HELP: Final = (
+    "Turn a Zoom source's recording links on or off: whether citations of its transcripts "
+    "carry the meeting's Zoom share link with no passcode, which agents may paste. Turning "
+    "them on asks for the source's name; turning them off needs nothing. A new source sets "
+    "them with the server CLI's `loom knowledge source add --recording-links`."
+)
+_LINKS_OFF: Final = (
+    "Recording links are off for {name}. Citations stop carrying them now, and the next sync "
+    "pass removes them from storage."
+)
+_LINKS_ON: Final = (
+    "Recording links are on for {name}. Citations gain each meeting's Zoom share link, "
+    "without its passcode, over the next sync passes."
+)
+_LINKS_LEAD: Final = (
+    "Turn on recording links for {name}? Citations of {transcripts} transcripts will carry a "
+    "Zoom link that agents may paste."
+)
+_LINKS_UNSUPPORTED: Final = (
+    "Not changed: the server that answered does not support recording links yet. Try again."
+)
+_CONFIRM_WITH_OFF: Final = (
+    "loom sources links: --confirm goes with --on: turning links off needs no confirm"
+)
 EXIT_OK, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2
 
 
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "sources",
-        help="one source's retention, previewed and confirmed",
+        help="one source's retention, previewed and confirmed, and a Zoom source's links",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -136,6 +164,17 @@ def add_parser(sub: Any) -> None:
 
     show = cmds.add_parser("show", help="print one source's retention", description=_SHOW_HELP)
     _common(show)
+
+    links = cmds.add_parser(
+        "links", help="turn a Zoom source's recording links on or off", description=_LINKS_HELP
+    )
+    _common(links)
+    switch = links.add_mutually_exclusive_group(required=True)
+    switch.add_argument("--on", action="store_true", help="turn the source's recording links on")
+    switch.add_argument("--off", action="store_true", help="turn the source's recording links off")
+    links.add_argument(
+        "--confirm", metavar="NAME", default="", help="the source's name, to turn links on"
+    )
 
 
 def _common(p: argparse.ArgumentParser) -> None:
@@ -451,6 +490,8 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
         )
         if change.get("confirmed_by") is not None:  # an admin's view
             lines += [f"  {line}" for line in _stop_line(namespace, name, args, change)]
+    if kind == "recording" and "recording_links" in answer:
+        lines.append(f"Recording links: {'on' if answer.get('recording_links') else 'off'}.")
     if holds := [str(h) for h in answer.get("hold_ids") or []]:
         lines.append(f"On legal holds: {', '.join(_line(h) for h in holds)}.")
     deferred = answer.get("deferred_deletions")
@@ -479,10 +520,128 @@ async def _show(args: argparse.Namespace, base_url: str | None) -> int:
     return EXIT_OK
 
 
+# ---------------------------------------------------------------- links
+
+
+def links_command(name: str, args: argparse.Namespace) -> str:
+    """The `loom sources links --on` command that applies the change, as printed: the
+    `--namespace`, `--org`, `--server` and `--profile` the run was given, and the source's
+    name as `--confirm`. No hash: turning links on deletes nothing."""
+    words = ["loom", "sources", "links"]
+    if args.namespace:
+        words += ["--namespace", args.namespace]
+    words += ["--name", name, "--on"]
+    return cli_output.printed_command(words, cli_output.session_words(args), ["--confirm", name])
+
+
+async def _confirm_by_name(
+    send: Callable[[str], Awaitable[Mapping[str, Any]]],
+    *,
+    name: str,
+    confirm: str,
+    lead: Callable[[Mapping[str, Any]], str],
+    apply: str,
+) -> Mapping[str, Any] | int:
+    """A change confirmed with the source's name: `send` once with `confirm` ('' for
+    none). When the server answers CONFIRM_REQUIRED to a call without a confirm, the line
+    `lead` makes of its detail; then at a terminal the name asked for and sent again, and
+    off one `apply`, the command that confirms it, and exit 1. A name the server refuses,
+    given or typed, prints the name to type and, off a terminal, `apply`; it is not asked
+    for again. Answers the server's answer, or the exit code once a refusal is printed."""
+    try:
+        return await send(confirm)
+    except LoomError as e:
+        if e.code != "CONFIRM_REQUIRED":
+            raise
+        detail = e.detail if isinstance(e.detail, Mapping) else {}
+    if confirm:
+        return _wrong_name(name, apply)
+    print(lead(detail), file=sys.stderr)
+    if not on_terminal():
+        print(apply, file=sys.stderr)
+        return EXIT_REFUSED
+    try:
+        with contextlib.redirect_stdout(sys.stderr):  # input() prompts there
+            typed = (await asyncio.to_thread(input, f"Type {_line(name)} to confirm: ")).strip()
+    except EOFError:
+        typed = ""
+    if not typed:
+        print("Not changed.", file=sys.stderr)
+        return EXIT_REFUSED
+    try:
+        return await send(typed)
+    except LoomError as e:
+        if e.code != "CONFIRM_REQUIRED":
+            raise
+    return _wrong_name(name, apply)
+
+
+def _wrong_name(name: str, apply: str) -> int:
+    """A confirm the server refused: the name to type, then off a terminal the command
+    that applies the change; exit 1."""
+    print(f"Not changed: the name to type is {_line(name)}.", file=sys.stderr)
+    if not on_terminal():
+        print(apply, file=sys.stderr)
+    return EXIT_REFUSED
+
+
+def _transcripts(detail: Mapping[str, Any]) -> str:
+    n = detail.get("transcripts")
+    return f"{n:,}" if isinstance(n, int) else "its"
+
+
+async def _links(args: argparse.Namespace, base_url: str | None) -> int:
+    out = sys.stderr if args.json else sys.stdout  # --json keeps stdout for the answer
+    async with docs_session(args, base_url) as agent:
+
+        async def send(confirm: str) -> Mapping[str, Any]:
+            body: dict[str, Any] = {"name": args.name, "recording_links": bool(args.on)}
+            if confirm:
+                body["confirm"] = confirm
+            return await agent.call(UPDATE, body)
+
+        try:
+            if args.off:
+                answer: Mapping[str, Any] | int = await send("")
+            else:
+                answer = await _confirm_by_name(
+                    send,
+                    name=args.name,
+                    confirm=args.confirm,
+                    lead=lambda d: _LINKS_LEAD.format(
+                        name=_line(args.name), transcripts=_transcripts(d)
+                    ),
+                    apply=links_command(args.name, args),
+                )
+        except NotAppliedError:
+            print(_LINKS_UNSUPPORTED, file=sys.stderr)
+            return EXIT_USAGE
+        except LoomError as e:
+            if e.code == "BAD_KIND":  # a replica a release behind refuses the update
+                print(_LINKS_UNSUPPORTED, file=sys.stderr)
+                return EXIT_USAGE
+            message = e.detail.get("message") if isinstance(e.detail, Mapping) else None
+            print(f"loom sources: {e.code}: {_line(message or e)}", file=sys.stderr)
+            return EXIT_REFUSED
+    if isinstance(answer, int):
+        return answer
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+    name = _line(answer.get("name") or args.name)
+    _say(out, [(_LINKS_ON if args.on else _LINKS_OFF).format(name=name)])
+    cli_output.print_notes(answer)
+    return EXIT_OK
+
+
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom sources`."""
     if args.sources_cmd == "show":
         return asyncio.run(_show(args, base_url))
+    if args.sources_cmd == "links":
+        if args.off and args.confirm:
+            print(_CONFIRM_WITH_OFF, file=sys.stderr)
+            return EXIT_USAGE
+        return asyncio.run(_links(args, base_url))
     if args.cancel_pending and (
         args.retention_days is not None
         or args.no_retention

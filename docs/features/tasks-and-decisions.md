@@ -931,8 +931,8 @@ after a blank line, and `changed`; the client writes that to the forge. Without 
   the emptied block's last line counts the entries it does not show, as a footer does. When only the sent entries are
   left, or the one new entry left does not fit and the sent block has nothing to remove, and the description is still
   too long, `degraded` holds `body_too_long` and `body` is the sent description. Markers that do not make one block,
-  and an end comment that does not close before another comment's `<!--`, answer `block_markers_broken` with the
-  description unchanged.
+  and an end comment that does not close or closes only after another comment's `<!--`, answer
+  `block_markers_broken` with the description unchanged.
 - **Empty state.** With no decision to show and none left out for length, a description that holds a block keeps its
   markers around the line `No current decisions to show here.` and the runs it names; a description without one gets
   none. `not_current` counts how the runs' decisions left (`superseded`, `retired`, `expired`).
@@ -955,6 +955,16 @@ run is the one approval, an update that empties the block included. An answer th
 block or a description with no room is refused in the dry run as with `--apply`. A block edited by hand is replaced
 only with `--overwrite`. With no open PR for the branch, or on Forgejo or another host, the command prints the block to
 paste into the description.
+
+In a coding session the Claude Code and Codex plugins offer the block after a `gh pr create` or `gh pr edit` of a pull
+request in the session's repository on github.com, once per change of its decisions: the hook calls `decision.pr_block`
+with the PR's changed paths and, when the session's run holds the PR, the run, with no description or branch, and offers
+the block when its `offer_hash` differs from the one stored for the PR in `~/.loom/pr-decisions.json`, the file
+`loom pr decisions --apply` also writes. With no hash stored, an answer with nothing to show is not offered; over a
+stored one, it is offered as the update that empties the block. The offer names the plugin's helper, which applies the
+block as `loom pr decisions` does: with `--apply` on a private repository, and on a public repository, or one whose
+visibility gh does not report, as the dry run whose preview the user approves before the agent runs the apply command
+it prints ([the offer](integrations/claude-code.md#decisions-blocks-in-pull-requests)).
 
 ## Questions
 

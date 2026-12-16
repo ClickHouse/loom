@@ -160,3 +160,69 @@ test("a post with no answer in time keeps the moved cursor, and the flusher rele
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a report job outlives five bounds plus 5 s and writes what a deferred save kept", {
+  skip: !posix,
+}, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-flushhook-"));
+  const jobPath = path.join(dir, "loom-flush-1700000000000-1.json");
+  const answers = {
+    "/v1/memory.set_from_messages": { deferred: true, queue_id: "q1", written: [] },
+    "/v1/memory.extraction_status_mine": { batches: [{ queue_id: "q1", status: "done" }] },
+    "/v1/memory.list": { entries: [{ memory_key: "k1", value: "One header a line", status: "active" }] },
+  };
+  const calls = [];
+  const srv = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      calls.push({ url: req.url, at: Date.now(), hook: req.headers["x-loom-hook-name"], job: fs.existsSync(jobPath) });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(answers[req.url]));
+    });
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  try {
+    const identity = { org: "o", namespace: "n", agent: "claude-code", session_id: "s" };
+    const notices = path.join(dir, "loom-notices-0123456789ab.jsonl");
+    const job = {
+      posts: [{ op: "memory.set_from_messages", body: identity, headers: { "x-loom-hook-name": "loom-save" } }],
+      notice: { path: notices, id: "abcabcabcabc" },
+      report: { id: "abcabcabcabc", ...identity },
+    };
+    const started = Date.now();
+    await flush(dir, `http://127.0.0.1:${srv.address().port}`, job, { LOOM_HOOK_TIMEOUT_MS: "300" });
+    assert.deepEqual(
+      calls.map((c) => [c.url, c.hook]),
+      Object.keys(answers).map((url) => [url, "loom-save"]),
+    );
+    // The status poll comes 15 s in, past every other job's exit (5 bounds plus 5 s),
+    // and after the job file, which holds the session's turns, is gone.
+    assert.ok(calls[1].at - started >= 15_000);
+    assert.deepEqual(
+      calls.map((c) => c.job),
+      [true, false, false],
+    );
+    const events = fs
+      .readFileSync(notices, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    assert.deepEqual(
+      events.map(({ at, ...e }) => e),
+      [
+        { e: "queued", id: "abcabcabcabc", queue_id: "q1" },
+        {
+          e: "done",
+          id: "abcabcabcabc",
+          n: 1,
+          proposed: 0,
+          titles: [{ t: "One header a line", scope: "" }],
+          keys: ["k1"],
+        },
+      ],
+    );
+  } finally {
+    srv.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -50,3 +50,12 @@ replaces both files after reading the reply. Prettier skips the directory, which
 Postgres head row's text and a reader of the columns its caller names, and an app module calling each without saying
 how its text is served. The scan must find both readers and report both calls, so a pattern it stops seeing fails the
 test. Edit it only with the scan.
+
+## The link suggestion validator cases
+
+`link_suggestions/validator/` holds one case per file for `test_link_suggestions_prompt.py`: the new and stored rows of
+one suggestion prompt (`new_rows`, `candidates`; a new row's `tags` give who said it), a hand-written model `reply`, and
+the suggestions the validator keeps (`expect.kept`, in order) and leaves out, counted by reason (`expect.drops`). Every
+reply and expectation is written by hand from the relation table and the bounds in
+`server/memory/domain/link_suggestions.py`, with no generator and no model call. Add a case for a new rule; change an
+expectation only with the rule it pins.

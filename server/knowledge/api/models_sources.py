@@ -244,6 +244,16 @@ class KnowledgeSourceChannel(BaseModel):
 
 
 _PARTICIPANTS = Literal["", "available", "unavailable"]
+_SOURCE_PARTICIPANTS = (
+    "Recording source: whether the credential reads meeting participants, as its last sync "
+    "pass found; `unavailable` names the missing scope; '' for other kinds and before the "
+    "first sync pass."
+)
+_MISSING_SCOPE = "With participants `unavailable`: the scope the credential lacks; '' otherwise."
+_RECORDING_LINKS = (
+    "Recording source only: whether citations of its transcripts carry the meeting's Zoom "
+    "share link with no passcode; false for other kinds."
+)
 
 
 class KnowledgeSourceProbe(BaseModel):
@@ -269,9 +279,11 @@ class KnowledgeSourceProbe(BaseModel):
     # `read_from` ''.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # Slack: `available` when the token holds users:read and users:read.email (members'
-    # names and emails), else `unavailable`; '' for other kinds.
+    # names and emails); recording: `available` when it reads past meetings'
+    # participants; else `unavailable`; '' for other kinds.
     participants: _PARTICIPANTS = ""
-    # With `participants` `unavailable`: the first of the two scopes the token lacks.
+    # With `participants` `unavailable`: the scope the token lacks (Slack: the first of
+    # the two).
     missing_scope: str = ""
 
 
@@ -700,6 +712,9 @@ class KnowledgeSourceEntry(BaseModel):
         "has passed; previous, next and confirmed_by for namespace admins only.",
     )
     retention_unreadable: bool = Field(False, description=_RETENTION_UNREADABLE)
+    recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
+    participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
+    missing_scope: str = Field(default="", description=_MISSING_SCOPE)
     cascade: CascadeCounts | None = Field(
         None,
         description="Decisions mined from this source's documents that were retired, deleted "
@@ -929,6 +944,12 @@ class KnowledgeSourceAddInput(BaseModel):
         description="Shared credential only: retention in force before the source's first "
         "sync pass; default none.",
     )
+    recording_links: bool = Field(
+        default=False,
+        description="Recording source only: whether citations of its transcripts carry the "
+        "meeting's Zoom share link with no passcode; default false. The dashboard's form "
+        "sends true.",
+    )
     dry_run: bool = Field(False, description="Probe and write nothing.")
 
 
@@ -967,12 +988,14 @@ class KnowledgeSourceAddOutput(BaseModel):
         "sent: what Loom reads, who can see it, how long it is kept and how to exclude a "
         "thread. '' for other kinds, and when it could not be built.",
     )
+    recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
 
 
 class KnowledgeSourceUpdateInput(BaseModel):
     """Add items to a registered document source or remove them, change a gdrive
-    source's file kinds, or turn a shared source's decision mining on or off
-    (`mine_decisions`). A namespace admin may for a shared source, and its owner, with
+    source's file kinds, turn a shared source's decision mining on or off
+    (`mine_decisions`), or a recording source's recording links (`recording_links`,
+    turned on with `confirm`). A namespace admin may for a shared source, and its owner, with
     writer, for a connected one. The added items are probed with the source's credential
     or its owner's connection (every one, or the 20 given last) before anything is
     stored, and a changed `include` probes the file items the source keeps; a probe that
@@ -1065,6 +1088,19 @@ class KnowledgeSourceUpdateInput(BaseModel):
         "now, each with its backfill_days before; after a channel turned private, was shared, "
         "deleted, archived or the app was removed. Needs members_notified.",
     )
+    recording_links: bool | None = Field(
+        default=None,
+        description="Recording source only: whether citations of its transcripts carry the "
+        "recording's Zoom share link with no passcode; default unchanged. Turning it on needs "
+        "confirm equal to the source's name and adds links over the next sync passes; "
+        "turning it off stops serving them at once.",
+    )
+    confirm: str = Field(
+        default="",
+        max_length=200,
+        description="The source's name, to confirm a change that exposes or lets content "
+        "back in (turning recording links on).",
+    )
 
 
 class KnowledgeSourceUpdateOutput(BaseModel):
@@ -1104,6 +1140,12 @@ class KnowledgeSourceUpdateOutput(BaseModel):
     # Slack only: the notice to post in each channel as it reads after the update, so a
     # client can tell when it changed; '' for other kinds, and when it could not be built.
     notice: str = ""
+    recording_links: bool = Field(
+        default=False,
+        description="Recording source only: whether citations of its transcripts carry the "
+        "meeting's Zoom share link with no passcode, as in force after the call; false for "
+        "other kinds.",
+    )
 
 
 class KnowledgeSourceParseLinksInput(BaseModel):
@@ -1313,6 +1355,9 @@ class KnowledgeSourceInspectOutput(BaseModel):
         "has passed; previous, next and confirmed_by for namespace admins only.",
     )
     retention_unreadable: bool = Field(False, description=_RETENTION_UNREADABLE)
+    recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
+    participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
+    missing_scope: str = Field(default="", description=_MISSING_SCOPE)
     # Decisions mined from this source's documents that the cascade retired, deleted for
     # good or kept after their document was removed.
     cascade: CascadeCounts = Field(default_factory=CascadeCounts)
@@ -1367,9 +1412,11 @@ class KnowledgeSourceCheckOutput(BaseModel):
     # `read_from` ''. A channel's state never makes a slack source unreachable.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # Slack: `available` when the token holds users:read and users:read.email (members'
-    # names and emails), else `unavailable`; '' for other kinds.
+    # names and emails); recording: `available` when it reads past meetings'
+    # participants; else `unavailable`; '' for other kinds.
     participants: _PARTICIPANTS = ""
-    # With `participants` `unavailable`: the first of the two scopes the token lacks.
+    # With `participants` `unavailable`: the scope the token lacks (Slack: the first of
+    # the two).
     missing_scope: str = ""
 
 

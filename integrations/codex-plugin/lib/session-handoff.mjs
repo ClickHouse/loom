@@ -18,6 +18,10 @@
 // never reached, so those turns join the next window. A post whose outcome is
 // unknown (a timeout, a reset, a 5xx that may have kept it) keeps the moved
 // cursor and is not resent: resending could extract the window twice.
+//
+// Every memory window dispatched before the session ends is recorded in the
+// session's notices file (lib/save-report.mjs), where its flusher adds the
+// queue id of a deferred reply and, for a save, what the save kept.
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -25,9 +29,10 @@ import fs from "node:fs";
 import { envNumber, git, planeEnabled, resolveScope, resolveServerUrl, resolveToken, tokenId } from "./loom-client.mjs";
 import { captureFields, entryKey, readEntry } from "./capture-review.mjs";
 import { LEASE_SLACK_MS, releaseLease, waitLease } from "./cursor-lease.mjs";
-import { dispatchFlush } from "./flush-job.mjs";
+import { dispatchFlush, reportFor } from "./flush-job.mjs";
 import { readRecording } from "./recording.mjs";
 import { readRecalledStash, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
+import { appendNotice, noticesPath, reportExitMs } from "./save-report.mjs";
 import {
   briefBody,
   briefBranch,
@@ -249,10 +254,10 @@ async function handOffLease(kind, sid, trigger, opts, timeoutMs) {
 }
 
 /** Move the cursor past the window and hand `post` to the flusher, which
- *  settles the cursor by the post's outcome and then releases `held`. When no
- *  flusher starts, the cursor goes back before the caller releases the lease.
- *  True when one started. */
-function dispatchWindow(post, { cursorFile, from, next, held, dispatch, timeoutMs }) {
+ *  settles the cursor by the post's outcome and then releases `held`; `extra`
+ *  adds fields to the job. When no flusher starts, the cursor goes back before
+ *  the caller releases the lease. True when one started. */
+function dispatchWindow(post, { cursorFile, from, next, held, dispatch, timeoutMs, extra }) {
   writeCursor(cursorFile, next);
   const job = {
     posts: [post],
@@ -260,6 +265,7 @@ function dispatchWindow(post, { cursorFile, from, next, held, dispatch, timeoutM
     advanceTo: next,
     rollbackTo: from,
     ...(held && { lease: held }),
+    ...extra,
   };
   if (dispatch(job, { timeoutMs })) return true;
   writeCursor(cursorFile, from);
@@ -318,7 +324,9 @@ async function memoryBody(trigger, payload, window, lastAt, view) {
 /**
  * Hand the turns after the memory cursor to memory.set_from_messages through
  * the flusher. SessionEnd removes the cursor and sends `extraPosts` with the
- * window, or alone when no window goes.
+ * window, or alone when no window goes. Any other window, once dispatched, is
+ * a `sent` event of the notices file; a save's flusher also reports there what
+ * the save kept.
  * @param {HandOffTrigger} trigger
  * @param {object} payload  the hook payload (session_id, transcript_path, cwd)
  * @param {{view: object, extraTags?: string[], defer?: boolean, timeoutMs?: number,
@@ -355,9 +363,28 @@ export async function memoryHandOff(trigger, payload, opts) {
     if (opts.defer === false) body.defer = false;
     const post = { op: "memory.set_from_messages", body, ...(opts.headers && { headers: opts.headers }) };
     const sent = { turns: body.messages.length, offLeftOut: window.offLeftOut(noted), id: opts.id ?? newId() };
-    dispatched = ends
-      ? dispatch({ posts: [post, ...(opts.extraPosts ?? [])] }, { timeoutMs })
-      : dispatchWindow(post, { cursorFile, from, next: window.next, held: lease.held, dispatch, timeoutMs });
+    if (ends) {
+      // The notices file goes with the session.
+      dispatched = dispatch({ posts: [post, ...(opts.extraPosts ?? [])] }, { timeoutMs });
+      return handOffResult(dispatched ? "sent" : "failed", lastAt, sent);
+    }
+    const save = trigger === "save";
+    const notice = { path: noticesPath(sid), id: sent.id };
+    const extra = { notice, ...(save && { report: reportFor(sent.id, body) }) };
+    dispatched = dispatchWindow(post, {
+      cursorFile,
+      from,
+      next: window.next,
+      held: lease.held,
+      dispatch,
+      timeoutMs,
+      extra,
+    });
+    if (dispatched) {
+      const at = Date.now();
+      const exit = save && { exit_at: at + reportExitMs(timeoutMs) };
+      appendNotice(notice.path, { e: "sent", id: sent.id, trigger, n: sent.turns, at, ...exit });
+    }
     return handOffResult(dispatched ? "sent" : "failed", lastAt, sent);
   } finally {
     if (lease.held && !dispatched) releaseLease(lease.held.path, lease.held.id);

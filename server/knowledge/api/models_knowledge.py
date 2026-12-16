@@ -468,6 +468,9 @@ class _SearchHit(BaseModel):
     # neither, None before its row is read). Not served: they place `discussion`.
     _char_start: int = PrivateAttr(default=-1)
     _discussion_kind: Kind | Literal[""] | None = PrivateAttr(default=None)
+    # The recording source whose switch gates the hit's recording link
+    # (`discussion.link_source_of`); None for any other document. Not served.
+    _link_source: tuple[str, str] | None = PrivateAttr(default=None)
     # The document's date a search ordered by date sorted this hit by; not served.
     _dated_at: datetime | None = PrivateAttr(default=None)
     # The document version of the chunk the hit serves: with the date and the address,
@@ -1520,6 +1523,8 @@ class _KnowledgeListEntry(ProjectedRow):
     namespace: str
     source_uri: str
     title: str
+    # The meeting's topic for a transcript whose store names one; '' otherwise.
+    topic: str = ""
     description: str = ""
     tags: list[str]
     ingested_at: datetime

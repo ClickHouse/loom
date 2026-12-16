@@ -15,6 +15,9 @@ export interface KnowledgeEntry {
   namespace?: string;
   source_uri: string;
   title: string;
+  /** The meeting's topic for a transcript whose store names one; absent otherwise and from
+   *  an older server. */
+  topic?: string;
   /** User-supplied summary. Rendered as a 2-line excerpt in the Library
    *  list, and stored in each chunk's context (embedded and lexically scored). */
   description?: string;

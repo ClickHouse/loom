@@ -35,6 +35,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import legal_holds, source_retirements
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_prefix
@@ -191,8 +192,9 @@ async def handle_knowledge_source_exclude(
 
 
 def exclude_audit_subject(input: KnowledgeSourceExcludeInput, response: Any) -> dict[str, Any]:
-    """Which source's list was changed and by how much: counts, never an address, an
-    upstream id or a title."""
+    """Which source's list was changed and by how much: counts, and the sha256 of each
+    address excluded or let back in (what a document check matches), never an address,
+    an upstream id or a title."""
     return {
         "org": input.org,
         "namespace": input.namespace,
@@ -201,6 +203,8 @@ def exclude_audit_subject(input: KnowledgeSourceExcludeInput, response: Any) -> 
         "remove": len(set(input.remove)),
         "excluded": response["excluded"],
         "retired": len(response["retired"]),
+        "address_sha256s": sorted(map(address_sha256, set(input.add))),
+        "released_sha256s": sorted(map(address_sha256, set(input.remove))),
     }
 
 

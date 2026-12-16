@@ -1,7 +1,7 @@
 {
   "description": "Reviewed exceptions to automatic content classification. Module and body-builder hashes require a provenance review when an exemption changes. This is a conservative source-change detector, not general dataflow analysis. Session content no agent chose (a prompt, transcript, files or a figure derived from them) goes only to an op marked session_content (server/operations/base.py), or is not sent; each entry's reason says why its send carries none or, for a delivery entry, which scanned sends build what it forwards.",
   "sites": {
-    "integrations/claude-code-plugin/hooks/loom-flush.mjs:<dynamic>:37b09af514736a8b1c1d:1": {
+    "integrations/claude-code-plugin/hooks/loom-flush.mjs:<dynamic>:e5bf0c87796747ee177e:1": {
       "category": "delivery",
       "reason": "Forwards a supplied operation or callable; its producers in this client are scanned separately."
     },
@@ -69,6 +69,14 @@
       "category": "delivery",
       "reason": "Forwards the conversation.append bodies appendInOrder sends, which hooks/loom-conversation.mjs builds and the census scans there; it reads each reply's body."
     },
+    "integrations/claude-code-plugin/lib/flush-job.mjs:memory.extraction_status_mine:cd75ba8560a778d4a5cf:1": {
+      "category": "scope",
+      "reason": "Sends the organization, namespace and the queue ids of this session's own hand-offs; no prompt, transcript or changed-file payload."
+    },
+    "integrations/claude-code-plugin/lib/flush-job.mjs:memory.list:6d9a6e74ac70699a5c65:1": {
+      "category": "scope",
+      "reason": "Sends the organization, namespace, agent, session id and any user id of the save's own window, a fixed save tag and fixed listing limits; no prompt, transcript or changed-file payload."
+    },
     "integrations/claude-code-plugin/lib/instructions.mjs:memory.instructions_sync:1829a4c02369ad367f8a:1": {
       "category": "scope",
       "reason": "Sends the repository id and name, one default-branch commit and its time, the Loom markers (12 and 8 hex digits) found in its instruction files with each file's repository-relative path and the clients that load it, declined, kept or undeclined markers, and the namespaces to record in; no file text, prompt or transcript."
@@ -88,6 +96,10 @@
     "integrations/claude-code-plugin/lib/loom-client.mjs:<dynamic>:b5bbd1f046e85f2b3dad:1": {
       "category": "delivery",
       "reason": "Forwards the operation and body supplied by separately scanned hook call sites."
+    },
+    "integrations/claude-code-plugin/lib/pr-offer.mjs:decision.pr_block:fb956d71d4dac2aaafcb:1": {
+      "category": "scope",
+      "reason": "Sends the repository, the PR number, the session's run id when it reported the PR, and the PR's changed paths as gh lists them, with whether the list is whole (paths, never file content); no prompt or transcript."
     },
     "integrations/claude-code-plugin/lib/repo-row.mjs:memory.get:733c215076d9da7c126b:1": {
       "category": "reference",
@@ -113,7 +125,7 @@
       "category": "scope",
       "reason": "Sends the organization, namespace and fixed offers-only flag."
     },
-    "integrations/codex-plugin/hooks/loom-flush.mjs:<dynamic>:37b09af514736a8b1c1d:1": {
+    "integrations/codex-plugin/hooks/loom-flush.mjs:<dynamic>:e5bf0c87796747ee177e:1": {
       "category": "delivery",
       "reason": "Forwards a supplied operation or callable; its producers in this client are scanned separately."
     },
@@ -181,6 +193,14 @@
       "category": "delivery",
       "reason": "Forwards the conversation.append bodies appendInOrder sends, which hooks/loom-conversation.mjs builds and the census scans there; it reads each reply's body."
     },
+    "integrations/codex-plugin/lib/flush-job.mjs:memory.extraction_status_mine:cd75ba8560a778d4a5cf:1": {
+      "category": "scope",
+      "reason": "Sends the organization, namespace and the queue ids of this session's own hand-offs; no prompt, transcript or changed-file payload."
+    },
+    "integrations/codex-plugin/lib/flush-job.mjs:memory.list:6d9a6e74ac70699a5c65:1": {
+      "category": "scope",
+      "reason": "Sends the organization, namespace, agent, session id and any user id of the save's own window, a fixed save tag and fixed listing limits; no prompt, transcript or changed-file payload."
+    },
     "integrations/codex-plugin/lib/instructions.mjs:memory.instructions_sync:1829a4c02369ad367f8a:1": {
       "category": "scope",
       "reason": "Sends the repository id and name, one default-branch commit and its time, the Loom markers (12 and 8 hex digits) found in its instruction files with each file's repository-relative path and the clients that load it, declined, kept or undeclined markers, and the namespaces to record in; no file text, prompt or transcript."
@@ -200,6 +220,10 @@
     "integrations/codex-plugin/lib/loom-client.mjs:<dynamic>:b5bbd1f046e85f2b3dad:1": {
       "category": "delivery",
       "reason": "Forwards the operation and body supplied by separately scanned hook call sites."
+    },
+    "integrations/codex-plugin/lib/pr-offer.mjs:decision.pr_block:fb956d71d4dac2aaafcb:1": {
+      "category": "scope",
+      "reason": "Sends the repository, the PR number, the session's run id when it reported the PR, and the PR's changed paths as gh lists them, with whether the list is whole (paths, never file content); no prompt or transcript."
     },
     "integrations/codex-plugin/lib/repo-row.mjs:memory.get:733c215076d9da7c126b:1": {
       "category": "reference",
@@ -479,7 +503,7 @@
     }
   },
   "reviewed_source_sha256": {
-    "integrations/claude-code-plugin/hooks/loom-flush.mjs": "f7fac05f4100ecaf22959bc6d5653482e370ee8875663307cd7e705b9a225472",
+    "integrations/claude-code-plugin/hooks/loom-flush.mjs": "27f95a24de0f3cbda1e37cfc940148e6045aa02d60473f3d8e7dbfe457980093",
     "integrations/claude-code-plugin/hooks/loom-namespace-health.mjs": "90985b953c612679ca3f9837466c6c0fc356210634119b1966e02a8fee350d1e",
     "integrations/claude-code-plugin/hooks/loom-prompt-pack.mjs": "f30d1caa27c37744177a9c3599be5690212e2438b663a9a39a9134be95378531",
     "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "d3d3ae49116df1ed65ac9c92aa6a54007e486735bc052420e9587ef20f51afb0",
@@ -489,10 +513,11 @@
     "integrations/claude-code-plugin/lib/command-cost.mjs": "a04b9b673c566170a71e6ff8a73fe798d151a25f49e9d37a4b457cd26a459b36",
     "integrations/claude-code-plugin/lib/command-flags.mjs": "2e2f456eefbefe4799009812e425b02e3ce9f78f9ff0d2e32df267efeeae9cce",
     "integrations/claude-code-plugin/lib/first-session.mjs": "29b22aecfede13c3d003235614dc3bfb02ac0d2046c8dc1bb4db675ee890e64c",
-    "integrations/claude-code-plugin/lib/flush-job.mjs": "17a3c3d3d70879073b831b139d5d83b69f57195cc79bc969c39e02abc43b2b8e",
+    "integrations/claude-code-plugin/lib/flush-job.mjs": "e1b5547914838391372a89eee9f426f6585c896cba8e196c7529ebc704d8ab14",
     "integrations/claude-code-plugin/lib/instructions.mjs": "814e685ed68b0f584352a19cd0801c27159f35b6031e7f08a0ae69fa127e5196",
     "integrations/claude-code-plugin/lib/loom-client.mjs": "13f62268cdd994c5829d6152af20de5044917f65c87e1071ee6cab2dc19b47b6",
     "integrations/claude-code-plugin/lib/namespace-health.mjs": "c8a9aab01f1e996c97643aee7b8f367bf6447f7a6c74dec01a70dc50a0caa182",
+    "integrations/claude-code-plugin/lib/pr-offer.mjs": "27ad905e71c036d5b3ddf084a3c4e60062669e5cc479ca56975fc2a418c92cef",
     "integrations/claude-code-plugin/lib/prompt-pack.mjs": "834d3e5269b151177fb9c9f53697e9d0d9835b04ae99d3b960dc9cfdaeba9b69",
     "integrations/claude-code-plugin/lib/repo-row.mjs": "18a7332f82d8589e5ba3d3ca2601815aaf7c297cadecadb6e5238a7a7abb5605",
     "integrations/claude-code-plugin/lib/repo-scope.mjs": "ac0abc255cf09bfc86459747dc0b03c67809786d77e3df0b7165b046180ed0a9",
@@ -502,7 +527,7 @@
     "integrations/claude-code-plugin/lib/test-cost.mjs": "89e05d997d1b53a785b066662b81a63dd21615d577241b4860f790bfc36ca139",
     "integrations/claude-code-plugin/lib/tracker-shunt.mjs": "3f78e1c71805c5a009d01684e26821d4cb6cb107cc9a5cb7050fce7fcf70875a",
     "integrations/claude-code-plugin/lib/user-corrections.mjs": "925bcd8fd0e146450dab8a1f688ea270627b7d4ca127493880d326d4ad352f05",
-    "integrations/codex-plugin/hooks/loom-flush.mjs": "f7fac05f4100ecaf22959bc6d5653482e370ee8875663307cd7e705b9a225472",
+    "integrations/codex-plugin/hooks/loom-flush.mjs": "27f95a24de0f3cbda1e37cfc940148e6045aa02d60473f3d8e7dbfe457980093",
     "integrations/codex-plugin/hooks/loom-namespace-health.mjs": "90985b953c612679ca3f9837466c6c0fc356210634119b1966e02a8fee350d1e",
     "integrations/codex-plugin/hooks/loom-prompt-pack.mjs": "f30d1caa27c37744177a9c3599be5690212e2438b663a9a39a9134be95378531",
     "integrations/codex-plugin/hooks/loom-session-start.mjs": "d3d3ae49116df1ed65ac9c92aa6a54007e486735bc052420e9587ef20f51afb0",
@@ -512,10 +537,11 @@
     "integrations/codex-plugin/lib/command-cost.mjs": "a04b9b673c566170a71e6ff8a73fe798d151a25f49e9d37a4b457cd26a459b36",
     "integrations/codex-plugin/lib/command-flags.mjs": "2e2f456eefbefe4799009812e425b02e3ce9f78f9ff0d2e32df267efeeae9cce",
     "integrations/codex-plugin/lib/first-session.mjs": "29b22aecfede13c3d003235614dc3bfb02ac0d2046c8dc1bb4db675ee890e64c",
-    "integrations/codex-plugin/lib/flush-job.mjs": "17a3c3d3d70879073b831b139d5d83b69f57195cc79bc969c39e02abc43b2b8e",
+    "integrations/codex-plugin/lib/flush-job.mjs": "e1b5547914838391372a89eee9f426f6585c896cba8e196c7529ebc704d8ab14",
     "integrations/codex-plugin/lib/instructions.mjs": "814e685ed68b0f584352a19cd0801c27159f35b6031e7f08a0ae69fa127e5196",
     "integrations/codex-plugin/lib/loom-client.mjs": "13f62268cdd994c5829d6152af20de5044917f65c87e1071ee6cab2dc19b47b6",
     "integrations/codex-plugin/lib/namespace-health.mjs": "c8a9aab01f1e996c97643aee7b8f367bf6447f7a6c74dec01a70dc50a0caa182",
+    "integrations/codex-plugin/lib/pr-offer.mjs": "27ad905e71c036d5b3ddf084a3c4e60062669e5cc479ca56975fc2a418c92cef",
     "integrations/codex-plugin/lib/prompt-pack.mjs": "834d3e5269b151177fb9c9f53697e9d0d9835b04ae99d3b960dc9cfdaeba9b69",
     "integrations/codex-plugin/lib/repo-row.mjs": "18a7332f82d8589e5ba3d3ca2601815aaf7c297cadecadb6e5238a7a7abb5605",
     "integrations/codex-plugin/lib/repo-scope.mjs": "ac0abc255cf09bfc86459747dc0b03c67809786d77e3df0b7165b046180ed0a9",
