@@ -155,11 +155,17 @@ CONFIGURATION_STATUS: frozenset[int] = frozenset({401, 403, 404})
 
 def permanent_refusal(exc: httpx.HTTPStatusError) -> bool:
     """Whether every later call gets `exc` too until an operator acts: a 403, a 404, or a
-    401 for a key the deployment holds. Not the bearer mode's 401, which makes the next
-    call read the workload token file again (`refused_credentials`): the platform rotated
-    the file, and the same call then succeeds."""
+    401 for a key the deployment holds. Not a 401 for the bearer mode's workload token,
+    which makes the next call read the token file again: the platform rotated the file,
+    and the same call then succeeds. The request's own credential decides, not the mode:
+    a client that sends a key of its own in the bearer mode gets that key's 401 on every
+    call."""
+    from server.llm import gateway
+
     status = exc.response.status_code
-    return status in CONFIGURATION_STATUS and (status != 401 or bool(refused_credentials(exc)))
+    if status == 401:
+        return not gateway.presented_workload_token(exc.request)
+    return status in CONFIGURATION_STATUS
 
 
 class ConfigurationRefused(httpx.HTTPStatusError):

@@ -212,6 +212,48 @@ def test_a_static_keys_401_is_a_configuration_refusal(wire, monkeypatch) -> None
     assert wire.bearers == ["Bearer sk-static"] * 2
 
 
+def test_a_clients_own_keys_401_in_the_bearer_mode_is_a_configuration_refusal(
+    token_file, wire
+) -> None:
+    """The embedder sends its own key, not the workload token: no read of the token file
+    changes what the next call presents, so the 401 is permanent."""
+    from server.clients._http_errors import ConfigurationRefused
+    from server.embedding.compatible import CompatibleEmbedder
+
+    keyed = CompatibleEmbedder(
+        model="m", dim=8, base_url="https://gateway.example/v1", api_key="static-key"
+    )
+    wire.refused.add("Bearer static-key")
+    with customer.for_org("gateway-bearer-test"):
+        for _ in range(2):
+            with pytest.raises(ConfigurationRefused, match="401"):
+                asyncio.run(keyed.embed_many(["text"]))
+    assert wire.bearers == ["Bearer static-key"] * 2
+
+
+def test_a_401_for_the_token_a_rotation_replaced_is_not_a_configuration_refusal(
+    token_file,
+) -> None:
+    """A call sent before the rotation is answered after another call read the new file:
+    its 401 is still the workload token's."""
+    from server.clients._http_errors import permanent_refusal
+
+    def refused(bearer: str) -> httpx.HTTPStatusError:
+        request = httpx.Request(
+            "POST", "https://gateway.example/v1/x", headers={"Authorization": bearer}
+        )
+        response = httpx.Response(401, request=request)
+        return httpx.HTTPStatusError("401", request=request, response=response)
+
+    assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "sa-token-1"
+    token_file.write_text("sa-token-2")
+    asyncio.run(gateway.answered(refused("Bearer sa-token-1").response))
+    assert asyncio.run(gateway.bearer("", "https://gateway.example/v1")) == "sa-token-2"
+    assert not permanent_refusal(refused("Bearer sa-token-1"))
+    assert not permanent_refusal(refused("Bearer sa-token-2"))
+    assert permanent_refusal(refused("Bearer static-key"))
+
+
 def test_an_unreadable_file_serves_the_token_in_hand_and_with_none_is_an_outage(
     token_file, clock
 ) -> None:
