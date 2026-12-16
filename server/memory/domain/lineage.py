@@ -266,18 +266,19 @@ def frozen_reason(
     verified_sha256: str | None,
     current_sha256: str | None,
     tags: Collection[str],
-    content_author: str,
+    content_author: str | None,
     edge_kept_by: str,
 ) -> str:
     """Why a person or a process stands behind the row, so a removal of its document keeps
     it: the first of pinned, attested at its current content, edited (its current content
     was first written outside `EXTRACTOR_ACTORS`), outcome recorded, restored by a person;
-    '' when none. Never called for an author that was not read."""
+    '' when none. `content_author` None (not found) is never "edited": a caller that must
+    not judge without the author skips the row."""
     if pinned:
         return "pinned"
     if trust.attests(verified_by, verified_sha256, current_sha256):
         return "attested"
-    if content_author not in EXTRACTOR_ACTORS:
+    if content_author is not None and content_author not in EXTRACTOR_ACTORS:
         return "edited"
     if OUTCOME_KNOWN_TAG in tags:
         return "outcome"

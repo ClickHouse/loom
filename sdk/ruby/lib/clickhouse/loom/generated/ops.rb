@@ -73,6 +73,7 @@ module ClickHouse
         "code.repo.remove_all" => OpSpec.new("code.repo.remove_all", "code", "repo_remove_all", true, false, "admin", "experimental", %w[org namespace confirm namespaces].freeze, %w[org namespace namespaces].freeze),
         "code.repo.set_access" => OpSpec.new("code.repo.set_access", "code", "repo_set_access", true, false, "admin", "experimental", %w[org namespace classification join_policy confirm].freeze, %w[org namespace classification join_policy].freeze),
         "code.repo.set_documents" => OpSpec.new("code.repo.set_documents", "code", "repo_set_documents", true, false, "admin", "experimental", %w[org namespace enabled paths link_template auto_anchors auto_anchor_exclude body_marks].freeze, %w[org namespace enabled].freeze),
+        "code.repo.set_pr_decisions" => OpSpec.new("code.repo.set_pr_decisions", "code", "repo_set_pr_decisions", true, false, "admin", "experimental", %w[org namespace offers].freeze, %w[org namespace].freeze),
         "code.repo.set_source" => OpSpec.new("code.repo.set_source", "code", "repo_set_source", true, false, "admin", "experimental", %w[org namespace tracker_namespaces].freeze, %w[org namespace tracker_namespaces].freeze),
         "code.repo_group.delete" => OpSpec.new("code.repo_group.delete", "code", "repo_group_delete", true, false, "viewer", "experimental", %w[org repo_group].freeze, %w[repo_group].freeze),
         "code.repo_group.list" => OpSpec.new("code.repo_group.list", "code", "repo_group_list", true, true, "viewer", "experimental", %w[org member].freeze, [].freeze),
@@ -146,6 +147,7 @@ module ClickHouse
         "erasure.export" => OpSpec.new("erasure.export", "erasure", "export", true, false, "admin", "stable", %w[org scope_type scope_value requester include_tombstoned section_limit].freeze, %w[org scope_type scope_value requester].freeze),
         "erasure.list" => OpSpec.new("erasure.list", "erasure", "list", true, true, "viewer", "experimental", %w[org limit status cursor].freeze, %w[org].freeze),
         "erasure.request" => OpSpec.new("erasure.request", "erasure", "request", true, false, "writer", "stable", %w[org scope_type scope_value requester urgency purge external].freeze, %w[org scope_type scope_value requester].freeze),
+        "erasure.speaker_preview" => OpSpec.new("erasure.speaker_preview", "erasure", "speaker_preview", true, false, "writer", "experimental", %w[org namespaces identifiers selection earlier earlier_revisions].freeze, %w[org namespaces identifiers].freeze),
         "erasure.status" => OpSpec.new("erasure.status", "erasure", "status", true, true, "viewer", "experimental", %w[erasure_id].freeze, %w[erasure_id].freeze),
         "extraction_policy.clear" => OpSpec.new("extraction_policy.clear", "extraction_policy", "clear", true, false, "org_admin", "experimental", %w[org scope namespace].freeze, %w[org scope].freeze),
         "extraction_policy.get" => OpSpec.new("extraction_policy.get", "extraction_policy", "get", true, true, "viewer", "experimental", %w[org scope namespace].freeze, %w[org scope].freeze),
@@ -1003,6 +1005,13 @@ module ClickHouse
           call_op("code.repo.set_documents", body, fields, request_options)
         end
 
+        # `code.repo.set_pr_decisions` (admin, Idempotency-Key, experimental).
+        # A maintainer turns decision offers on or off for one repository. `namespace` is the
+        # Required: org, namespace.
+        def repo_set_pr_decisions(body = nil, request_options: nil, **fields)
+          call_op("code.repo.set_pr_decisions", body, fields, request_options)
+        end
+
         # `code.repo.set_source` (admin, Idempotency-Key, experimental).
         # A maintainer sets the trackers this repository reads (records of issues, PRs,
         # Required: org, namespace, tracker_namespaces.
@@ -1512,6 +1521,13 @@ module ClickHouse
         # Required: org, scope_type, scope_value, requester.
         def request(body = nil, request_options: nil, **fields)
           call_op("erasure.request", body, fields, request_options)
+        end
+
+        # `erasure.speaker_preview` (writer, Idempotency-Key, experimental).
+        # Preview one person's words in the meetings and chats of one or more namespaces:
+        # Required: org, namespaces, identifiers.
+        def speaker_preview(body = nil, request_options: nil, **fields)
+          call_op("erasure.speaker_preview", body, fields, request_options)
         end
 
         # `erasure.status` (viewer, read-only, experimental).

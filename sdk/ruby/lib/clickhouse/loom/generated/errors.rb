@@ -700,6 +700,11 @@ module ClickHouse
       CODE = "NAMESPACE_TAKEN"
     end
 
+    # `NOTHING_TO_SET`: Server code
+    class NothingToSet < Error
+      CODE = "NOTHING_TO_SET"
+    end
+
     # `NOT_A_QUESTION_INBOX`: HTTP 422. 422 — `question.ask`'s `to` names an inbox (`inbox`) whose name does not start with `questions-`.
     class NotAQuestionInbox < Error
       CODE = "NOT_A_QUESTION_INBOX"
@@ -1481,6 +1486,7 @@ module ClickHouse
       "NAMESPACE_NOT_ACCESSIBLE" => NamespaceNotAccessible,
       "NAMESPACE_NOT_FOUND" => NamespaceNotFound,
       "NAMESPACE_TAKEN" => NamespaceTaken,
+      "NOTHING_TO_SET" => NothingToSet,
       "NOT_A_QUESTION_INBOX" => NotAQuestionInbox,
       "NOT_A_REPO" => NotARepo,
       "NOT_A_SOURCE" => NotASource,

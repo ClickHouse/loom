@@ -174,6 +174,7 @@ CODE_INDEX_TABLES: tuple[str, ...] = (
     "loom.code_files",
     "loom.code_gh_items",
     "loom.code_index_state",
+    "loom.code_pr_decision_reads",
     "loom.code_pr_history",
     "loom.code_pr_reviews",
     "loom.code_repair_done",

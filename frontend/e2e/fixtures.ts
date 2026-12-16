@@ -661,7 +661,7 @@ export const CODE_REPO = "ClickHouse/ClickHouse";
 
 // The keys `code.repos` sends on every row whatever `fields` names: the server's
 // `CODE_REPOS_ALWAYS` (`server/code/app/repos.py`), held equal by a unit test.
-const CODE_REPOS_ALWAYS = ["namespace", "tier_health", "groups", "default_branch", "documents"];
+const CODE_REPOS_ALWAYS = ["namespace", "tier_health", "groups", "default_branch", "documents", "pr_decisions"];
 
 export function codeReposFixture(now = Date.now()): CodeRepoFixture[] {
   const indexed = new Date(now - 2 * 3600 * 1000).toISOString().slice(0, 19).replace("T", " ");

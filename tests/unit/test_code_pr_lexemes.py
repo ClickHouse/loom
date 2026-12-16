@@ -235,3 +235,4 @@ def test_strip_for_read_back() -> None:
     )
     assert strip_for_read_back("Title only", _decisions_block("x")) == "Title only"
     assert strip_for_read_back("", "Body only") == "Body only"
+    assert strip_for_read_back("T\ud800", "Pool \udfff size.") == "T?\n\nPool ? size."

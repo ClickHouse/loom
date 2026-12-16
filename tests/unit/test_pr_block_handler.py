@@ -13,7 +13,8 @@ from typing import Any
 
 import pytest
 
-from server.code.app import history, run_links
+from server.code.app import history, pr_decisions_state, run_links
+from server.code.domain import pr_decisions as pd
 from server.core.errors import NotFoundError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_decision import DecisionRow
@@ -58,6 +59,7 @@ class World:
     facts: dict[str, list[KeyRowFacts]] = field(default_factory=dict)  # ns -> rows
     failing: set[str] = field(default_factory=set)  # namespaces whose read raises
     readable_nss: set[str] | None = None  # None: every namespace is readable
+    switch: pd.PrDecisionsState | None = pd.DEFAULT  # the trunk's switches; None: unread
     calls: dict[str, list[Any]] = field(default_factory=dict)
 
     def note(self, name: str, value: Any) -> None:
@@ -162,6 +164,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def key_states(org: str, ns: str, keys: Any, **_: Any) -> dict[str, Any]:
         return {}
 
+    async def read_state(org: str, trunk: str) -> pd.PrDecisionsState:
+        w.note("read_state", trunk)
+        if w.switch is None:
+            raise RuntimeError("timeout")
+        return w.switch
+
     monkeypatch.setattr(repo_ref, "resolve", resolve)
     monkeypatch.setattr(app, "readable_repository", readable_repository)
     monkeypatch.setattr(app, "registry_unread", lambda: False)
@@ -176,6 +184,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(history, "merged_prs_files", merged_prs_files)
     monkeypatch.setattr(records, "run_decision_keys", run_decision_keys)
     monkeypatch.setattr(records, "key_row_facts", key_row_facts)
+    monkeypatch.setattr(pr_decisions_state, "read_state", read_state)
     return w
 
 
@@ -204,6 +213,42 @@ def test_unreadable_repo_is_served_as_unindexed(world: World) -> None:
     assert "merged_prs_files" not in world.calls
     assert out.runs == ["r1"] and out.runs_from == ["linked"]
     assert [d.key for d in out.decisions] == [_key(1)] and out.forge == "github"
+
+
+def test_offers_off_answers_no_block(world: World) -> None:
+    """Fails when a repository whose maintainers turned offers off is offered a block, or
+    the answer reads a decision before it says so."""
+    world.readable = SimpleNamespace(namespace="code-acme", cfg=SimpleNamespace(pr_source="github"))
+    world.switch = pd.PrDecisionsState(offers=False)
+    world.links = [{"pr_number": 7, "namespace": NS, "run_id": "r1", "link_source": "explicit"}]
+    world.linked = [(NS, "r1")]
+    world.decide(1)
+    out = _call(pr_number=7)
+    assert out.inactive_because == ["offers_off"]
+    assert out.block == "" and out.decisions == [] and out.degraded == []
+    assert out.forge == "github"
+    assert world.calls["read_state"] == ["code-acme"]
+    for read in ("link_tiers", "prs_of_runs", "key_row_facts", "decisions_at_keys"):
+        assert read not in world.calls, read
+
+
+def test_switch_unread_degrades(world: World) -> None:
+    """Fails when a switch read that failed passes as on without saying so, or stops the
+    answer."""
+    world.readable = SimpleNamespace(namespace="code-acme", cfg=SimpleNamespace(pr_source=""))
+    world.switch = None
+    out = _call(run_id="r1")
+    assert "switch_unread" in out.degraded
+    assert out.inactive_because == []
+
+
+def test_unreadable_repo_reads_no_switch(world: World) -> None:
+    """Fails when the switch of a repository the caller cannot read is read: the answer
+    would say what its maintainers chose."""
+    world.switch = pd.PrDecisionsState(offers=False)
+    out = _call(run_id="r1")
+    assert "read_state" not in world.calls
+    assert out.inactive_because == []
 
 
 def test_a_readable_trunk_reads_every_link_of_the_runs(world: World) -> None:
