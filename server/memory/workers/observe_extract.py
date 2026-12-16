@@ -18,9 +18,9 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import Any, NamedTuple
+from typing import Any
 
-from server.core import ch_params, org_registry
+from server.core import org_registry
 from server.core.error_summary import error_summary
 from server.llm import customer
 from server.memory.app.observe_replay import _extract_replay, replay_messages
@@ -37,42 +37,6 @@ from server.settings import settings
 from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
-
-# A session whose distillation raised, or that loaded nothing, waits before it is taken
-# again, twice as long each time: its rank does not move, so it would otherwise take its
-# slot every pass. Kept per process, like structured_profile's backoff: a restart retries
-# at once. An entry goes when its session is distilled, or a cap past its wait.
-_BACKOFF_FIRST_S = 300.0
-_BACKOFF_CAP_S = 86_400.0
-
-
-class _Wait(NamedTuple):
-    until: float
-    wait: float
-
-
-_backoff: dict[tuple[str, ...], _Wait] = {}
-
-
-def _session_key(session: dict[str, Any]) -> tuple[str, ...]:
-    return tuple(
-        str(session.get(k) or "") for k in ("org", "namespace", "agent", "user_id", "session_id")
-    )
-
-
-def _back_off(session: dict[str, Any]) -> None:
-    key = _session_key(session)
-    last = _backoff.get(key)
-    wait = min(_BACKOFF_CAP_S, last.wait * 2) if last else _BACKOFF_FIRST_S
-    _backoff[key] = _Wait(time.monotonic() + wait, wait)
-
-
-def _waiting() -> list[tuple[str, ...]]:
-    """The sessions still waiting out their backoff; entries a cap past theirs are dropped."""
-    now = time.monotonic()
-    for key in [k for k, w in _backoff.items() if w.until + _BACKOFF_CAP_S < now]:
-        del _backoff[key]
-    return sorted(k for k, w in _backoff.items() if w.until > now)
 
 
 @dataclass(frozen=True)
@@ -129,9 +93,7 @@ async def find_ready_sessions(
     extraction batch. The slots alternate between the sessions with the fewest
     pending observations and those whose oldest pending one is oldest: a short
     session is finished in one slot, and a session that writes faster than a pass
-    distils still moves, since a pass distils its oldest observations first. A
-    session waiting out its backoff is left out before the ranking, so its slot
-    goes to the next session in the same list.
+    distils still moves, since a pass distils its oldest observations first.
 
     FINAL collapses the RMT so the tag state read is the latest version.
     """
@@ -155,12 +117,6 @@ async def find_ready_sessions(
     # and takes no slot.
     off = sorted(await customer.switched_off_orgs() | set(refused))
     scope += org_registry.ch_refused_sql("org", off, params, "off")
-    for i, some in enumerate(ch_params.chunks(_waiting())):
-        params[f"waiting{i}"] = some
-        scope += (
-            " AND (org, namespace, agent, user_id, session_id) NOT IN "
-            f"{{waiting{i}:Array(Tuple(String, String, String, String, String))}}"
-        )
     rows = await ch.query_all(
         f"""
         SELECT org, namespace, agent, user_id, session_id,
@@ -197,7 +153,7 @@ async def find_ready_sessions(
         else settings.observe_extract_buffer_min_observations
     )
     if buf_chars and buf_chars > 0 and len(out) < cfg.max_sessions_per_pass:
-        seen = {_session_key(r) for r in out}
+        seen = {(r["org"], r["namespace"], r["agent"], r["user_id"], r["session_id"]) for r in out}
         params2 = {**params, "buf_chars": int(buf_chars), "buf_min": int(max(1, buf_min))}
         params2.pop("ready_tag", None)
         more = await ch.query_all(
@@ -219,7 +175,7 @@ async def find_ready_sessions(
             params=params2,
         )
         for r in more:
-            key = _session_key(r)
+            key = (r["org"], r["namespace"], r["agent"], r["user_id"], r["session_id"])
             if key in seen or len(out) >= cfg.max_sessions_per_pass:
                 continue
             seen.add(key)
@@ -520,7 +476,6 @@ async def run_pass(
             try:
                 observations = await _load_session_observations(session, cfg, ch)
                 if not observations:
-                    _back_off(session)  # listed but nothing loads (a DONE mark not delivered)
                     continue
                 with customer.for_org(
                     str(session["org"]),
@@ -529,7 +484,6 @@ async def run_pass(
                     user_id=str(session.get("user_id") or ""),
                 ):
                     distilled = await _distill_session(session, observations)
-                _backoff.pop(_session_key(session), None)
                 result.distilled_sessions.append(distilled)
                 result.written_memories += distilled.written
                 result.observations_consumed += distilled.observations
@@ -543,7 +497,6 @@ async def run_pass(
                     session.get("session_id"),
                 )
                 result.failures.append(f"{type(e).__name__}: {e}")
-                _back_off(session)
                 # Keep going — one bad session shouldn't stop the pass.
         rec.outcome = {
             "distilled_sessions": result.distilled_count,
