@@ -50,9 +50,9 @@ _MISSING = ("404", "NoSuchKey", "NotFound")
 _SHA = re.compile(r"[0-9a-f]{64}")
 # Bytes per read of a streamed download.
 _STREAM_CHUNK = 1024 * 1024
-# The longest key written: the bucket sweep keeps the last key it read as its
-# cursor, and a worker's cursor holds at most this many characters.
-MAX_KEY = 512  # not a setting: the worker cursor's limit
+# The longest key written, in ASCII (the names are percent-quoted): the bucket sweep keeps
+# the last key it read as its cursor, of at most `pass_context.MAX_CURSOR` characters.
+MAX_KEY = 512  # not a setting: under that and S3's 1,024 bytes
 # Keys per DeleteObjects request.
 _DELETE_BATCH = 1000  # not a setting: the S3 API's limit
 

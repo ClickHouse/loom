@@ -44,7 +44,7 @@ FLUSH_INTERVAL_S = 15.0
 FLUSH_ROWS = 200
 _DETAIL_LIMIT = 2000
 _ERROR_LIMIT = 1000
-_CURSOR_LIMIT = 512
+_CURSOR_LIMIT = 4096  # `pass_context.MAX_CURSOR`
 _NAMESPACE_LIMIT = 256
 
 # Registry outcome keys, by what they count. Workers report their own
