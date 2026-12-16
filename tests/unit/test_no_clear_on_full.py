@@ -120,6 +120,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/org_quota.py::_limits": "per-org: an org's own limits, rebuilt from each override snapshot",
     "server/core/org_quota.py::_unusable": _CODE_KEYED,
     "server/core/pg_cursors.py::_done": "code-keyed: one entry per copy record the code names, never dropped",
+    "server/core/pg_listen.py::_warned": _CODE_KEYED,
     "server/core/readiness.py::_CHECKS": _CODE_KEYED,
     "server/core/rmt_carry.py::_TABLES": _CODE_KEYED,
     "server/core/rmt_carry.py::_WARNED": _CODE_KEYED,

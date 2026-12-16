@@ -138,6 +138,16 @@ session primer (`initialize` instructions, `server/discover`, the `loom` prompt,
 toolset lists it, else the op name marked "(via loom_op)", and leaves out an op
 `loom_op` does not route there.
 
+The profile sections of the session primer are read under the token's
+[read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace),
+as `profile.render` reads them for that token, on each of those five surfaces. A
+token that reads the whole namespace gets every section of its default namespace.
+A token pinned to one user (`read_user_id`, with no `own_session` claim) gets that
+user's sections and the ones written for the namespace under no user. A token whose
+read scope needs a user or a session the handshake cannot name (`own_user` with no
+pin, or `own_session`) gets no profile section, and reads its profile with
+`profile.render` or `context.pack` on a call that names them.
+
 Coding connections describe implicit code and memory scopes as defaults in
 `initialize` and `server/discover`. The routing text can be reused across
 sessions with different default bindings. When a call needs a namespace
