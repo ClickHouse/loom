@@ -153,12 +153,36 @@ def _note_unpriced(model: str) -> None:
     )
 
 
+# Long-context tiers: (input-token threshold, input multiplier, output multiplier). A
+# request whose input, cached tokens included, passes the threshold bills every token at
+# the tier's rates: input, cache reads and writes at the input multiple. Anthropic lists
+# Haiku 5.5 past 100,000 tokens at 5x. OpenAI lists GPT-5.4, 5.5 and GPT-6 past 272K at
+# 2x input and cached input and 1.5x output (developers.openai.com/api/docs/pricing),
+# and no long-context rate for 5.4-mini. A model not listed bills its base rate.
+_LONG_CONTEXT: dict[str, tuple[int, float, float]] = {
+    "claude-haiku-5-5": (100_000, 5.0, 5.0),
+    "gpt-5.4": (272_000, 2.0, 1.5),
+    "gpt-5.5": (272_000, 2.0, 1.5),
+    "gpt-6-luna": (272_000, 2.0, 1.5),
+    "gpt-6-sol": (272_000, 2.0, 1.5),
+    "gpt-6.1-sol": (272_000, 2.0, 1.5),
+    "gpt-6-astra": (272_000, 2.0, 1.5),
+}
+
+
+def _long_context_mults(model: str, input_tokens: int) -> tuple[float, float]:
+    """The input and output multipliers on `model`'s base rates for a request of
+    `input_tokens`: its long-context tier's past the threshold, else 1."""
+    tier = _LONG_CONTEXT.get(model)
+    if tier is None or input_tokens <= tier[0]:
+        return 1.0, 1.0
+    return tier[1], tier[2]
+
+
 def _llm_rates(model: str, input_tokens: int) -> tuple[float, float]:
     incoming, outgoing = PRICE_PER_1K_TOKENS.get(model, (0.0, 0.0))
-    # Haiku's long-context rate applies to the whole request, including cached input.
-    if model == "claude-haiku-5-5" and input_tokens > 100000:
-        return incoming * 5, outgoing * 5
-    return incoming, outgoing
+    in_mult, out_mult = _long_context_mults(model, input_tokens)
+    return incoming * in_mult, outgoing * out_mult
 
 
 def llm_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
@@ -229,11 +253,12 @@ def is_openai_model(model: str) -> bool:
 
 def cache_read_price_per_1k(model: str, *, input_tokens: int = 0) -> float:
     """USD per 1k cached prompt tokens read: the flat override, else the
-    provider's multiplier on the input rate."""
+    provider's multiplier on the input rate. Either one takes the input multiple
+    of the long-context tier that `input_tokens` reaches."""
     model = _price_key(model)
     override = CACHE_READ_PER_1K_OVERRIDE.get(model)
     if override is not None:
-        return override
+        return override * _long_context_mults(model, input_tokens)[0]
     in_price, _ = _llm_rates(model, input_tokens)
     mult = OPENAI_CACHE_READ_MULT if is_openai_model(model) else CACHE_READ_MULT
     return in_price * mult
