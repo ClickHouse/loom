@@ -1,8 +1,8 @@
 """A call narrowed to one user or session is told only the mentor hints its own arguments
 and result fire. A profile counts the calls every user made under the agent, and its
-hints quote a memory key, a key prefix, a repository name and counts from them, so a
-profile reaches only a call that reads the whole namespace: as a response's hint, as the
-`mentor` section of `context.pack` and as the mentor line of the MCP handshake.
+hints quote a repository name and counts from them, so a profile reaches only a call
+that reads the whole namespace: as a response's hint, as the `mentor` section of
+`context.pack` and as the mentor line of the MCP handshake.
 
 Narrowed is the request's read scope: a token pinned with `read_user_id`, a token whose
 `read_scope` claim is `own_user` or `own_session`, a request that narrows itself with
@@ -72,19 +72,19 @@ class _Told:
 
 _KEY = _Told(
     "coordination_loop",
-    "user-b/visa/lease",
+    "one key was written 12",
     {"memory.set": 12},
     1,
-    {"max_sets_one_key": 12, "hot_set_key": "user-b/visa/lease"},
+    {"max_sets_one_key": 12},
 )
 _VALUES = {
-    "key": _KEY,
-    "key_prefix": _Told(
+    "one_key": _KEY,
+    "one_prefix": _Told(
         "records_for_identities",
-        "user-b-claim",
+        "30 of them under one prefix",
         {"memory.set": 30},
         1,
-        {"id_keyed_sets": 30, "top_prefix_sets": 30, "top_prefix": "user-b-claim"},
+        {"id_keyed_sets": 30, "top_prefix_sets": 30},
     ),
     "count": _Told("writes_never_read", "43 writes", {"memory.set": 43}, 3, {}),
     "repository": _Told(
@@ -310,9 +310,9 @@ def test_a_served_call_that_reads_the_whole_namespace_is_sent_the_profiles_hint(
 def test_a_narrowed_call_is_told_no_profile_hint_and_marks_none_said(
     transport: str, caller: str, value: str
 ) -> None:
-    """Whatever the hint quotes (a memory key, a key prefix, a count, a repository name),
-    the call is told nothing, its ledger row names no hint code and the hint stays
-    unsaid for the agent."""
+    """Whatever the hint quotes (the writes of one key, the writes under one prefix,
+    another count, a repository name), the call is told nothing, its ledger row names
+    no hint code and the hint stays unsaid for the agent."""
     _cache(_profile(_VALUES[value]))
     with _caller(caller):
         told = _told(transport, "memory.list", _HERE, {"items": []})

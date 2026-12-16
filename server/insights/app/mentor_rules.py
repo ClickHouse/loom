@@ -658,17 +658,15 @@ def _rules_shapes(c: _Ctx) -> None:
         and int(c.usage.get("memory.record.write", 0)) == 0
     ):
         counts = "" if int(c.usage.get("memory.aggregate", 0)) else "; memory.aggregate counts them"
-        top = c.facts.get("top_prefix")
-        prefix = _quoted(top) if top else "one prefix"
         c.add(
             "records_for_identities",
             "info",
             f"{idk} writes keyed by a number, {c.fact('top_prefix_sets')} of them "
-            f"under {prefix}: facts with identity — "
+            "under one prefix: facts with identity — "
             f"memory_schema.register once, then memory.record.write{counts}.",
             ("memory_schema.register", "memory.record.write", "memory.aggregate"),
             id_keyed_sets=idk,
-            top_prefix=c.facts.get("top_prefix", ""),
+            top_prefix_sets=c.fact("top_prefix_sets"),
         )
     dup, sets = c.fact("dup_sets"), c.sets
     if dup >= DUP_MIN and sets > 0 and dup >= DUP_SHARE * sets:
@@ -696,25 +694,29 @@ def _rules_shapes(c: _Ctx) -> None:
         )
 
 
-def _coordination_sentence(c: _Ctx, hot_set: bool, hot_get: bool) -> tuple[str, str]:
-    """What the hot-key facts say, naming each key with ITS OWN count: the
-    hottest written key and the hottest read key are different rows in
-    different sessions more often than not. Returns (sentence, key)."""
+def _coordination_sentence(c: _Ctx, hot_set: bool, hot_get: bool) -> str:
+    """What the hot-key counts say, each side with ITS OWN count: the hottest
+    written key and the hottest read key are different rows in different
+    sessions more often than not. No key is named."""
     ms, mg = c.fact("max_sets_one_key"), c.fact("max_gets_one_key")
-    set_key = str(c.facts.get("hot_set_key") or "")
-    get_key = str(c.facts.get("hot_get_key") or "")
-    if hot_set and hot_get and set_key == get_key:
-        return (
-            f"key {_quoted(set_key)} was written {ms}× and read {mg}× in one session",
-            set_key,
-        )
-    parts: list[str] = []
-    each = ECHO_CHARS // (2 if hot_set and hot_get else 1)  # the two keys share the budget
+    if hot_set and hot_get:
+        other = "" if c.facts.get("hot_keys_same") else "another was "
+        return f"one key was written {ms}× and {other}read {mg}× in one session"
     if hot_set:
-        parts.append(f"key {_quoted(set_key, each)} was written {ms}×")
-    if hot_get:
-        parts.append(f"key {_quoted(get_key, each)} was read {mg}×")
-    return " and ".join(parts) + " in one session", set_key if hot_set else get_key
+        return f"one key was written {ms}× in one session"
+    return f"one key was read {mg}× in one session"
+
+
+def coordination_key(evidence: dict[str, Any], hot: dict[str, Any]) -> str:
+    """The key a brief names for a `coordination_loop` hint: of the side the hint fired
+    on, from the read made for this brief, while that side is still at its count there."""
+    if int(evidence.get("max_sets_one_key") or 0) >= HOT_SET_PER_SESSION:
+        side, least = "set", HOT_SET_PER_SESSION
+    else:
+        side, least = "get", HOT_GET_PER_SESSION
+    if int(hot.get(f"max_{side}s_one_key") or 0) < least:
+        return ""
+    return str(hot.get(f"hot_{side}_key") or "")
 
 
 def _rules_coordination(c: _Ctx) -> None:
@@ -728,7 +730,7 @@ def _rules_coordination(c: _Ctx) -> None:
     hot_get = mg >= HOT_GET_PER_SESSION and (chars == 0 or chars < COORDINATION_VALUE_CHARS)
     if not (hot_set or hot_get):
         return
-    what, key = _coordination_sentence(c, hot_set, hot_get)
+    what = _coordination_sentence(c, hot_set, hot_get)
     c.add(
         "coordination_loop",
         "warning",
@@ -738,7 +740,6 @@ def _rules_coordination(c: _Ctx) -> None:
         max_sets_one_key=ms,
         max_gets_one_key=mg,
         hot_get_key_chars=chars,
-        key=key,
     )
 
 

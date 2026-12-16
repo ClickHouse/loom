@@ -1875,9 +1875,9 @@ def test_a_pinned_tokens_pack_holds_nothing_of_the_mentors_profile_of_an_agent(
     control_plane_url: str, seed: _Seed, tokens: dict[str, str], ch_client: Any
 ) -> None:
     """The mentor's profile of an agent counts the calls every user made under it, and a
-    hint of it quotes the key one session set most. `context.pack` under a token pinned
-    to U has no `mentor` section; the same pack under a namespace-wide token has the
-    section."""
+    hint of it says how often one session set one key. `context.pack` under a token
+    pinned to U has no `mentor` section; the same pack under a namespace-wide token has
+    the section, which gives the count and names no key."""
     from datetime import UTC, timedelta
 
     agent = f"mentored-{uuid.uuid4().hex[:8]}"
@@ -1901,11 +1901,13 @@ def test_a_pinned_tokens_pack_holds_nothing_of_the_mentors_profile_of_an_agent(
         column_names=["ts", "request_id", *call],
     )
     pack = {**where, "only_sections": ["mentor"]}
-    # Control: the profile quotes V's key to a caller that reads the whole namespace.
+    # Control: a caller that reads the whole namespace is told the count of V's sets.
     whole = _write(control_plane_url, tokens["namespace"], "context.pack", pack)
-    assert key in whole["sections"].get("mentor", ""), whole
+    section = whole["sections"].get("mentor", "")
+    assert "coordination_loop: one key was written 12" in section, whole
+    assert seed.nonce_v not in section, whole
     r = _post(control_plane_url, tokens["pinned_u"], "context.pack", pack)
     assert r.status_code == 200, r.text
     out = r.json()
     assert "mentor" not in out["sections"] and "mentor" not in out["section_meta"], out
-    assert seed.nonce_v not in r.text
+    assert "coordination_loop" not in r.text and seed.nonce_v not in r.text

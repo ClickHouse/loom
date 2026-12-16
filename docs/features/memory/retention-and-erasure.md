@@ -632,6 +632,13 @@ flowchart TD
   misses. The census counts `loom.idempotency` org-wide but not `loom.embedding_cache`,
   which any search in the org refills; each replica's process cache of vectors expires
   within `LOOM_EMBEDDING_CACHE_TTL_S`.
+- **Mentor profiles.** Each server process keeps an agent's
+  [mentor](../namespaces-and-sharing.md#the-mentor) profile for `LOOM_MENTOR_TTL_SECONDS`.
+  A profile holds counts, hint codes and names from the server's configuration, never a
+  memory key or a value, so no step clears it, and its counts stay until it is read again.
+  `mentor.brief` names a key or a key prefix only from the request ledger, read at each
+  brief; a user erasure scrubs the user's rows there to `<erased>`, and the mentor neither
+  names nor counts a scrubbed key.
 - **Usage labels.** `loom.memory_usage_events` holds counts by memory id and, on an
   agent's label, the run id and the principal that posted it, as long as its
   [retention](#the-usage-ledger) keeps them. A namespace erasure deletes the namespace's

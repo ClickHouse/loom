@@ -12,6 +12,7 @@ from typing import Any
 
 from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client
+from server.erasure.domain.scopes import ERASED
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.namespace_shapes import HOOK_READ_KEYS, STRUCTURED_TYPES
 from server.memory.domain.temporal_sql import served_status_sql
@@ -265,7 +266,8 @@ class ProfileReads:
         return {k: int(m.get(k) or 0) for k in ("keys_asked", "keys_missed")}
 
     async def hot_keys(self) -> dict[str, Any]:
-        """The key set and the key read most often within one named session."""
+        """The key set and the key read most often within one named session. A key a user
+        erasure scrubbed is no key: its rows are left out."""
         r = await self._one(
             f"""
             SELECT maxIf(n, op_class = 'set') AS max_sets_one_key,
@@ -276,11 +278,12 @@ class ProfileReads:
                 SELECT session_id, memory_key,
                        if(operation IN {_in(self.sets)}, 'set', 'get') AS op_class,
                        count() AS n
-                {_LEDGER_AGENT} AND memory_key != '' AND {_REAL_SESSION}
+                {_LEDGER_AGENT} AND memory_key NOT IN ('', {{erased:String}}) AND {_REAL_SESSION}
                   AND operation IN {_in(self.sets + self.gets)}
                 GROUP BY session_id, memory_key, op_class
             )
-            """
+            """,
+            erased=ERASED,
         )
         return {
             "max_sets_one_key": int(r.get("max_sets_one_key") or 0),

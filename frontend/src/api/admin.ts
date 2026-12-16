@@ -163,7 +163,9 @@ export interface MentorHint {
   severity: MentorSeverity;
   text: string;
   ops: string[];
-  // The counts the rule fired on — checkable, never a value.
+  // The counts the rule fired on — checkable, never a value. For a hint about one key or
+  // one key prefix, also the name `mentor.brief` read from the request ledger for this
+  // brief.
   evidence: Record<string, unknown>;
   // The plane of the first of the hint's ops that has one (a `planes` name); null or absent
   // (a server a release behind) when none does.

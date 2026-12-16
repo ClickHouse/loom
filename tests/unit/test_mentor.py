@@ -310,10 +310,11 @@ def test_an_object_store_agent_is_told_to_recall_by_meaning_and_move_the_lease(
     assert {"recall_by_key_only", "coordination_loop"} <= codes
     assert p is not None
     loop = p.hint("coordination_loop")
-    assert loop is not None and "sre/lease" in loop.text and "working_memory" in loop.text
-    # The sentence names the READ key with its read count and says nothing
-    # about writes (the hottest written key is another row).
-    assert "key 'sre/lease' was read 116×" in loop.text and "written" not in loop.text
+    assert loop is not None and "working_memory" in loop.text
+    # The sentence gives the read count, names no key and says nothing about
+    # writes (the hottest written key is another row).
+    assert loop.text.startswith("one key was read 116× in one session: ")
+    assert "sre/lease" not in loop.text and "written" not in loop.text
     key_only = p.hint("recall_by_key_only")
     assert key_only is not None and key_only.evidence == {"gets": 6606, "recalls": 52}
     # search.query is listed as loom_search; the note names the op that is not
@@ -2398,20 +2399,16 @@ def test_the_initialize_instructions_mark_each_op_once_with_a_mentor_line(
     )
 
 
-def test_two_long_hot_keys_leave_the_coordination_advice_whole() -> None:
+def test_the_coordination_sentence_is_counts_and_quotes_nothing() -> None:
     c = mentor_rules._Ctx(
         usage={},
         sessions=2,
-        facts={
-            "max_sets_one_key": 12,
-            "max_gets_one_key": 40,
-            "hot_set_key": "w" * 70,
-            "hot_get_key": "r" * 70,
-        },
+        facts={"max_sets_one_key": 12, "max_gets_one_key": 40},
         agent="a",
     )
-    sentence, _ = mentor_rules._coordination_sentence(c, True, True)
-    assert sentence.count("'") == 4 and len(sentence) <= mentor_rules.ECHO_CHARS + 80
+    sentence = mentor_rules._coordination_sentence(c, True, True)
+    assert sentence == "one key was written 12× and another was read 40× in one session"
+    assert "'" not in sentence
 
 
 def test_an_echoed_value_that_spells_a_note_is_not_taken_for_one() -> None:
@@ -2631,9 +2628,8 @@ def test_coordination_sentence_gives_each_key_its_own_count(
     assert p is not None
     loop = p.hint("coordination_loop")
     assert loop is not None
-    assert "key 'a/lease' was written 12×" in loop.text
-    assert "key 'b/pointer' was read 40×" in loop.text
-    assert loop.evidence["key"] == "a/lease" and loop.evidence["hot_get_key_chars"] == 20
+    assert loop.text.startswith("one key was written 12× and another was read 40× in one session: ")
+    assert "key" not in loop.evidence and loop.evidence["hot_get_key_chars"] == 20
     m.reset_cache()
     _wire(
         monkeypatch,
@@ -2649,7 +2645,8 @@ def test_coordination_sentence_gives_each_key_its_own_count(
     p = _profile()
     assert p is not None
     loop = p.hint("coordination_loop")
-    assert loop is not None and "key 'a/lease' was written 12× and read 40×" in loop.text
+    assert loop is not None
+    assert loop.text.startswith("one key was written 12× and read 40× in one session: ")
 
 
 def _tiers(*specs: tuple[str, str, str]) -> list[SimpleNamespace]:
@@ -2807,7 +2804,8 @@ def test_records_hint_states_the_prefix_share_and_skips_aggregate_when_used(
     assert p is not None
     hint = p.hint("records_for_identities")
     assert hint is not None
-    assert "801 writes keyed by a number, 60 of them under 'finding_phase_d_pr'" in hint.text
+    assert "801 writes keyed by a number, 60 of them under one prefix: " in hint.text
+    assert hint.evidence == {"id_keyed_sets": 801, "top_prefix_sets": 60}
     assert "memory.aggregate" not in hint.text
     m.reset_cache()
     _wire(
@@ -2991,9 +2989,6 @@ def test_a_call_rule_names_in_its_text_each_op_its_note_may_name() -> None:
             assert op in text, (name, op, text)
 
 
-_KEYED = {"memory.get": 6606, "memory.search": 52, "memory.set": 1687}
-
-
 def _profile_hint(code: str, usage: dict[str, int], sessions: int, facts: dict[str, Any]) -> str:
     hints = mentor_rules.evaluate_rules(usage, sessions, facts, max_hints=32)
     hint = next((h for h in hints if h.code == code), None)
@@ -3015,15 +3010,6 @@ def _call_rule_hint(
     return mentor_rules.clip_keeping_note(out[1])
 
 
-def _hot(set_key: str, get_key: str) -> dict[str, Any]:
-    return {
-        "max_sets_one_key": 40,
-        "max_gets_one_key": 116,
-        "hot_set_key": set_key,
-        "hot_get_key": get_key,
-    }
-
-
 # Each rule that echoes a caller value, as a hint for that value.
 _ECHOES: dict[str, Callable[[str], str]] = {
     "code_index_unused": lambda v: _profile_hint(
@@ -3032,23 +3018,11 @@ _ECHOES: dict[str, Callable[[str], str]] = {
         1,
         {"repos": 16, "repo_names": [v, v + "-go", v + "-js"]},
     ),
-    "coordination_loop, two keys": lambda v: _profile_hint(
-        "coordination_loop", _KEYED, 30, _hot(v, v + "/next")
-    ),
-    "coordination_loop, one key": lambda v: _profile_hint(
-        "coordination_loop", _KEYED, 30, _hot(v, v)
-    ),
     "tracker_unused": lambda v: _profile_hint(
         "tracker_unused",
         {"memory.set": 40},
         5,
         {"tracker_tagged_sets": 12, "tracker_sources": [v, v + "-ci", v + "-qa"]},
-    ),
-    "records_for_identities": lambda v: _profile_hint(
-        "records_for_identities",
-        {"memory.set": 40},
-        5,
-        {"id_keyed_sets": 40, "top_prefix_sets": 30, "top_prefix": v},
     ),
     "set_churn": lambda v: _call_rule_hint(
         mentor_rules._rule_set_churn, "memory.set", {"memory_key": v}, st={"set_keys": {v: 9}}
@@ -3104,8 +3078,6 @@ def test_every_rule_that_echoes_a_caller_value_is_in_the_echo_table() -> None:
     }
     assert {n: k for n, k in calls.items() if k} == {
         "_rules_planes": 2,
-        "_coordination_sentence": 3,
-        "_rules_shapes": 1,
         "_rules_identity": 1,  # agent_unnamed echoes only '-' or '*'
         "_rule_set_churn": 1,
         "_rule_search_identifier": 1,
@@ -3113,8 +3085,6 @@ def test_every_rule_that_echoes_a_caller_value_is_in_the_echo_table() -> None:
     assert {key.split(",")[0] for key in _ECHOES} == {
         "code_index_unused",
         "tracker_unused",
-        "coordination_loop",
-        "records_for_identities",
         "set_churn",
         "search_identifier_query",
     }

@@ -25,11 +25,11 @@ the ledger as `out_hint_code` through `hint_context`, so whether hints are
 followed is a query.
 
 A profile counts the calls every user made under the agent, and its hints quote
-a memory key, a key prefix, a repository name and counts from them. So it reaches
-only a call that reads the whole namespace. A call narrowed to one user or session
-gets no `mentor` section and only the hints fired by its own arguments and result,
-and its session's earlier calls for the same user. A token narrowed to one user or
-session gets no mentor line at the MCP handshake and is refused `mentor.brief`.
+a repository name and counts from them. So it reaches only a call that reads the
+whole namespace. A call narrowed to one user or session gets no `mentor` section
+and only the hints fired by its own arguments and result, and its session's
+earlier calls for the same user. A token narrowed to one user or session gets no
+mentor line at the MCP handshake and is refused `mentor.brief`.
 
 Nothing here writes, refuses or rewrites a call. The rules are the checks a
 reviewer would run; when a rule is wrong it is edited, not re-prompted.
@@ -55,10 +55,12 @@ from server.insights.app.mentor_rules import (
     HUGE_VALUE_CHARS,
     LARGE_VALUE_CHARS,
     PACKS,
+    RECORDS_MIN_SAME_PREFIX,
     SEARCHES,
     SETS,
     MentorProfile,
     clip_keeping_note,
+    coordination_key,
     evaluate_rules,
     without_listing_note,
 )
@@ -96,7 +98,8 @@ class _Kept:
     shown: set[str]
 
 
-# (org, namespace, agent, window seconds) -> the profile read for it.
+# (org, namespace, agent, window seconds) -> the profile read for it: counts, flags, hint
+# codes and names from the server's configuration, never a memory key or a part of one.
 _cache: TtlCache[tuple[str, str, str, int], _Kept] = TtlCache(
     lambda: settings.mentor_ttl_seconds, name="insights.mentor_profiles", maxsize=4096
 )
@@ -257,17 +260,22 @@ class _Read:
         self.facts.update(await self.store.key_reads())
 
     async def hot_keys(self) -> None:
-        self.facts.update(await self.store.hot_keys())
+        """The counts of the hottest written and read key; neither key is kept."""
+        hot = await self.store.hot_keys()
+        self.facts["max_sets_one_key"] = hot["max_sets_one_key"]
+        self.facts["max_gets_one_key"] = hot["max_gets_one_key"]
+        self.facts["hot_keys_same"] = bool(hot["hot_set_key"]) and (
+            hot["hot_set_key"] == hot["hot_get_key"]
+        )
         # The hot read key's live value. A lease or a pointer is short; a long
         # row read in a loop is a memory recalled by key (a 1.8 KB finding
         # read 75× during a curation pass is not coordination state).
-        if self.facts["hot_get_key"]:
-            self.facts["hot_get_key_chars"] = await self.store.live_value_chars(
-                self.facts["hot_get_key"]
-            )
+        if hot["hot_get_key"]:
+            self.facts["hot_get_key_chars"] = await self.store.live_value_chars(hot["hot_get_key"])
 
     async def id_prefixes(self) -> None:
-        self.facts.update(await self.store.top_id_prefix())
+        """How many numbered writes share the most common prefix; the prefix is not kept."""
+        self.facts["top_prefix_sets"] = (await self.store.top_id_prefix())["top_prefix_sets"]
 
     # -- the namespace --------------------------------------------------------
 
@@ -474,6 +482,21 @@ def warm_profile(org: str, namespace: str, agent: str) -> None:
     _inflight[key] = create_deferred_task(_run())
 
 
+async def named_keys(profile: MentorProfile) -> dict[str, dict[str, str]]:
+    """What `mentor.brief` adds to the evidence of the two hints that are about one key
+    or one key prefix, by hint code: read from the ledger for this brief, never kept."""
+    reads = _Read(profile.org, profile.namespace, profile.agent, profile.window_seconds).store
+    named: dict[str, dict[str, str]] = {}
+    loop = profile.hint("coordination_loop")
+    if loop is not None and (key := coordination_key(loop.evidence, await reads.hot_keys())):
+        named["coordination_loop"] = {"key": key}
+    if profile.hint("records_for_identities") is not None:
+        top = await reads.top_id_prefix()
+        if top["top_prefix"] and top["top_prefix_sets"] >= RECORDS_MIN_SAME_PREFIX:
+            named["records_for_identities"] = {"top_prefix": top["top_prefix"]}
+    return named
+
+
 # ---------------------------------------------------------------------------
 # The rules
 # ---------------------------------------------------------------------------
@@ -634,6 +657,7 @@ __all__ = [
     "mentor_profile",
     "hint_namer",
     "named_for_caller",
+    "named_keys",
     "render_pack_section",
     "reset_cache",
     "session_key_for",

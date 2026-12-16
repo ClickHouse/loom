@@ -1930,8 +1930,8 @@ its handler admitted the caller on: an op that skips the gate's namespace check,
 `code.repos`, carries none.
 A session's hints are counted per namespace and user, so a session that works in two namespaces, or for two users of
 one, can be told a code once in each and the cap applies in each.
-A hint from the agent's profile can quote a memory key, a key prefix, a repository name and counts from the calls every
-user made under the agent, so it reaches only a call that reads the whole namespace. A call narrowed to one user or
+A hint from the agent's profile can quote a repository name and counts from the calls every user made under the agent,
+so it reaches only a call that reads the whole namespace. A call narrowed to one user or
 session ([read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)) is told only the hints
 fired by its own arguments and result, and its session's earlier calls for the same user, and gets no `mentor` section
 in `context.pack`; a token narrowed to one user or session gets no mentor line at the MCP handshake and is refused
@@ -1955,6 +1955,15 @@ process runs at most an eighth of `LOOM_CH_POOL_MAXSIZE` of these background rea
 burst of new namespaces do not queue ahead of requests. A call that finds that many in
 flight starts none; a later call of the same agent starts it, and its profile hints arrive
 later.
+
+A hint on a response, in a pack or at the MCP handshake gives counts and names no memory
+key. `coordination_loop` says how often one key was written or read in one session, and
+`records_for_identities` how many numbered writes share one prefix. `mentor.brief` names
+that key (`evidence.key`) and that prefix (`evidence.top_prefix`): it reads them from the
+request ledger at each brief, so it names what the ledger holds at that moment. The entry
+is absent when no key or prefix in the ledger reaches the rule's threshold at that moment,
+or when the read fails (`mentor.brief: keys_unread` in `degraded`). A server process keeps
+a profile's counts for the profile's lifetime, never a key.
 
 A brief's `usage_evidence` lists what the agent's use of Loom shows, one rung each, with
 who recorded it (`server`: Loom saw it; `client`: a caller reported it, unverified). The
