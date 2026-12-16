@@ -599,15 +599,17 @@ own retries (no connection, a timeout, a 429 or a 5xx) charges no row either. It
 sent per text like any failed batch, since one text can draw a 5xx or a timeout every time,
 and a text it does not answer alone is left as it is while its neighbours embed. Once three
 texts sent alone go unanswered in a row with no answer between, the org's calls count as
-unanswered: the pass records a failed leg and sends none of its other calls. A page that
-held only such orgs' stubs is followed by one more page read without them, so their stubs
-cannot hold back the other orgs'. A second org's call unanswered after that means the
-provider is down, and the pass sends no other call; a table the pass then skips, or skips
-because every org was set aside, is scanned from version 0 at the next pass when this pass
-scanned from version 0. When the provider answered nothing after the last text it left, the
-table's watermark goes back to the floor of the scan that read the first page, so a later
-pass reads those stubs again without waiting for a scan from version 0; a text left while
-later texts were answered waits for that scan. `loom code backfill --phase embed` stops and exits 1
+unanswered: the pass records a failed leg and sends none of its other calls. The next org's
+calls count for themselves, so a text the provider never answers in its batch cannot stand
+for the provider; when they reach three too, with no answer between, the provider is down
+and the pass sends no other call. A table the pass then skips, or skips because every org
+was set aside, is scanned from version 0 at the next pass when this pass scanned from
+version 0. When the provider answered nothing after the last text a page left, the pass
+reads one more page without the orgs set aside, so neither their stubs nor a text that is
+never answered holds back the stubs after them. If nothing answered after that either, and
+the provider is down or the backlog ended, the table's watermark goes back to the floor of
+the scan that read the first page, so a later pass reads those stubs again without waiting
+for a scan from version 0; a text left while later texts were answered waits for that scan. `loom code backfill --phase embed` stops and exits 1
 once its org's calls count as unanswered.
 Until `LOOM_CODE_READY_EMBED_COVERAGE` of a namespace's chunks have vectors,
 `code.search` answers from its lexical legs and says so.

@@ -9,7 +9,8 @@ one poison text can't fail its neighbours; rows that exhaust
 the lexical leg. A call the provider did not answer after the client's own
 retries fails no row (`Outage`): a text it does not answer alone is left as it
 is, an org whose calls it leaves unanswered sends no other call that pass, and
-a second such org in a row means the provider is down and ends the pass's calls.
+a second such org with no answer between means the provider is down and ends the
+pass's calls.
 
 The pass polls the work, not the tables. One key scan per
 table per pass covers every configured repo, keyed above a version
@@ -134,8 +135,8 @@ class CodeEmbedRecoveryResult:
     # The orgs whose calls went unanswered `OUTAGE_STOP` times in a row this pass: none of
     # their other calls is sent in it.
     unanswered: set[str] = field(default_factory=set)
-    # A second org's call went unanswered with no answer between: the provider is down,
-    # and the pass sends no other call.
+    # A second org's calls went unanswered `OUTAGE_STOP` times with no answer since the
+    # first's: the provider is down, and the pass sends no other call.
     provider_down: bool = False
     # The orgs whose calls the provider refused this pass, with the refusal's status and
     # error code: not asked again in it, and left out of the next scans (`_key_refused_since`).
@@ -327,18 +328,21 @@ async def _recover_table(
     scan chains above its watermark, up to `_MAX_SCANS_PER_TABLE` a pass,
     until a page yields live stubs or the backlog ends.
 
-    When the provider leaves an org's calls unanswered (`Outage`) and the page held
-    only such orgs' stubs, the table reads one more page without them, so the other
-    orgs' stubs are not kept behind theirs and their answer tells an org's outage
-    from the provider's. When the provider answered no call after the last text it
-    left, which a page of a few stubs cannot tell from an outage either, the
-    watermark goes back to the floor of the scan that read the first page, so the
-    next pass reads it again, not only the next full scan."""
+    When the provider answered no call after the last text the page left (`Outage`),
+    the page cannot tell an outage from texts it never answers, nor an org's outage
+    from the provider's, and the table reads one more page, without the orgs set
+    aside: their stubs do not keep the other orgs' behind them, nor does a text that
+    is never answered. When the provider still answered nothing after the last text
+    left, and it is down or the backlog ended there, the watermark goes back to the
+    floor of the scan that read the first page, so the next pass reads it again, not
+    only the next full scan; a chain of superseded stub versions that cut the read
+    short is not read again."""
     floor = 0 if from_zero else int(_watermark.get(table, 0))
     left_at: int | None = None
     embedded = 0
-    for _ in range(2):  # the page, and once more past the orgs it found unanswered
-        rows, page_floor = await _live_page(
+    ended = False
+    for _ in range(2):  # the page, and once more when no answer came after a text it left
+        rows, page_floor, ended = await _live_page(
             table, repos, repo, embedder, max_attempts, result, floor=floor
         )
         if not rows:
@@ -354,19 +358,13 @@ async def _recover_table(
             result=result,
             refused=refused,
         )
-        # A page whose stubs are all of orgs the provider left unanswered cannot tell
-        # their outage from the provider's: the next page, read without them, can.
-        if (
-            not result.outage.down
-            or result.provider_down
-            or not {str(r["org"]) for r in rows} <= result.unanswered
-        ):
+        if not result.outage.run or result.provider_down or ended:
             break
         repos = [(org, ns) for org, ns in repos if org not in result.unanswered]
         if not repos:
             break
         floor = int(_watermark[table])
-    if left_at is not None and result.outage.run:
+    if left_at is not None and result.outage.run and (ended or result.outage.down):
         _watermark[table] = left_at
     return embedded
 
@@ -380,11 +378,12 @@ async def _live_page(
     result: CodeEmbedRecoveryResult,
     *,
     floor: int,
-) -> tuple[list[dict[str, Any]], int]:
+) -> tuple[list[dict[str, Any]], int, bool]:
     """The live stubs of the first page above `floor` that holds any, chaining past pages
-    of superseded stub versions, and the floor of the scan that read them; the table's
-    watermark ends at the newest version read."""
+    of superseded stub versions, the floor of the scan that read them, and whether the
+    backlog ended there; the table's watermark ends at the newest version read."""
     page_floor = floor
+    ended = False
     limit = _batch() * max(1, len(repos))
     rows: list[dict[str, Any]] = []
     chain_started = time.monotonic()
@@ -405,6 +404,7 @@ async def _live_page(
         )
         result.scans += 1
         if not keys:
+            ended = True
             break
         result.keys_seen += len(keys)
         # Every stub version at or below the newest returned has now been
@@ -429,9 +429,10 @@ async def _live_page(
                     table, embedder.model_name, live[i : i + _KEYS_PER_READ], max_attempts
                 )
             )
-        if rows or len(keys) < limit:
+        ended = len(keys) < limit
+        if rows or ended:
             break  # live work found, or the backlog is exhausted
-    return rows, page_floor
+    return rows, page_floor, ended
 
 
 # The failure recorded for a row with no text: providers reject an empty
@@ -455,8 +456,7 @@ async def _vectors_for(
     Nor is a call the provider did not answer after its retries
     (`ProviderUnavailableError`): a text it did not answer alone is in neither map, and
     its stub is left as it is. A batch it did not answer is sent per text like any
-    failed batch, unless the provider is already down (`outage`), and no text is sent
-    once it is."""
+    failed batch, and no text is sent once `outage` says the provider is down."""
     failures: dict[int, str] = {i: EMPTY_TEXT for i, t in enumerate(texts) if not t.strip()}
     todo = [i for i in range(len(texts)) if i not in failures]
     if not todo:
@@ -471,9 +471,7 @@ async def _vectors_for(
         except customer.HOLDS:
             raise
         except ProviderUnavailableError as e:
-            # A text sent alone counts toward the stop; once the provider is down, a batch
-            # tells no more, and none of its texts is sent alone.
-            if len(todo) == 1 or outage.down:
+            if len(todo) == 1:  # a text sent alone counts toward the stop
                 outage.unanswered(e)
                 return {}, failures
             logger.warning("code_embed_recovery: batch not answered (%s), per-text", e)
@@ -629,6 +627,11 @@ async def _group_vectors(
         result.provider_unavailable += len(todo)
         return _only_reused(group, reused)
     was_down = result.outage.down
+    if was_down:
+        # Another org's calls went unanswered: this org's count for themselves, so a text
+        # the provider never answers, in a batch it then sends per text, does not stand
+        # for the provider being down.
+        result.outage.restart()
     try:
         with customer.for_org(org, namespace=ns):
             if not customer.names_one():
@@ -654,7 +657,7 @@ async def _group_vectors(
     result.provider_unavailable += len(left)
     if (unanswered := result.outage.error) is not None and result.outage.down:
         # The provider, not the rows: it left this org's calls unanswered `OUTAGE_STOP`
-        # times in a row, or once more after another org's, and then it is down.
+        # times in a row, and when it answered none since another org's, it is down.
         logger.warning(
             "code_embed_recovery: the provider did not answer for %s/%s (%s)", org, ns, unanswered
         )

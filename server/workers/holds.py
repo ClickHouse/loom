@@ -85,15 +85,22 @@ class Outage:
 
     def __init__(self) -> None:
         self.run = 0
+        # The run when the calls that count toward the stop began (`restart`).
+        self.since = 0
         # The failure the last unanswered call ended on, for the pass's failed leg.
         self.error: ProviderUnavailableError | None = None
 
     @property
     def down(self) -> bool:
-        return self.run >= OUTAGE_STOP
+        return self.run - self.since >= OUTAGE_STOP
 
     def answered(self) -> None:
-        self.run = 0
+        self.run = self.since = 0
+
+    def restart(self) -> None:
+        """Counts toward the stop from here, keeping the run: the calls that follow, of
+        another org, say for themselves whether they go unanswered too."""
+        self.since = self.run
 
     def unanswered(self, e: ProviderUnavailableError) -> bool:
         """Counts a call of one text that `e` ended; True once the provider is down."""
