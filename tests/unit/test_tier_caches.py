@@ -533,8 +533,10 @@ def test_unsafe_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for root in ("/", home, home.parent, REPO_ROOT, repos, checkout, env_dir, link):
         assert tier_caches.unsafe_root(str(root)), root
     # inside a checkout, which a tier job can write, or inside the repositories' root
+    jvm_checkout = Path(f"{checkout}.jvm")
     for root, name, path in (
         (checkout / "x", "code_scip_checkout_dir", checkout),
+        (jvm_checkout / "x", "code_scip_checkout_dir's jvm checkout", jvm_checkout),
         (repos / "checkout-ns" / "x", "code_repos_root", repos),
     ):
         assert tier_caches.unsafe_root(str(root)) == f"{root} is, holds or sits in {name} ({path})"

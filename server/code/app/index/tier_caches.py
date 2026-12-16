@@ -21,6 +21,8 @@ from typing import Any, NamedTuple
 from server.code.app.index.sandbox import _spellings
 from server.code.app.index.tier_health import ToolOutputError
 from server.code.app.index.untrusted_files import open_regular
+from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
+from server.code.domain.index.repos import sibling_checkout
 from server.core.env_file import env_file_path
 from server.core.paths import REPO_ROOT
 from server.settings import settings
@@ -51,11 +53,12 @@ def entry_dir(root: str, cfg: Any) -> Path:
 def unsafe_root(root: str, setting: str = "") -> str:
     """'' when `root` may hold entry directories; otherwise why not: it is `/`; it is or
     holds HOME, the Loom install (REPO_ROOT) or the env file; or it is, holds or sits in
-    code_repos_root, code_scip_checkout_dir or the root of a CACHE_ROOTS row other than
-    `setting`'s. A root inside either of the first two is refused because a tier job can
-    write its checkout, and from there every other entry's cache; a path derived from
-    them, such as the scalar entry's `<code_scip_checkout_dir>.jvm`, is not compared. Each
-    path is compared in every spelling, as the sandbox's toolchain check compares them."""
+    code_repos_root, code_scip_checkout_dir, one of that checkout's tier siblings
+    (`<code_scip_checkout_dir>.<producer>`, repos.checkout_for) or the root of a
+    CACHE_ROOTS row other than `setting`'s. A root inside a checkout or the repositories'
+    root is refused because a tier job can write its checkout, and from there every other
+    entry's cache. Each path is compared in every spelling, as the sandbox's toolchain
+    check compares them."""
     forms = _spellings(Path(root))
     if any(p == p.parent for p in forms):
         return f"{root} is the filesystem root"
@@ -70,6 +73,13 @@ def unsafe_root(root: str, setting: str = "") -> str:
     overlapping = (
         ("code_repos_root", settings.code_repos_root),
         ("code_scip_checkout_dir", settings.code_scip_checkout_dir),
+        *(
+            (
+                f"code_scip_checkout_dir's {p} checkout",
+                sibling_checkout(settings.code_scip_checkout_dir, p),
+            )
+            for p in TIER_PRODUCERS
+        ),
         *(
             (cache.setting, str(getattr(settings, cache.setting) or ""))
             for cache in CACHE_ROOTS
