@@ -427,6 +427,7 @@ def test_namespaces_skipped_names_the_cap_a_knowledge_search_stops_at(
     from scripts.codegen.docs_reference import _class_comments
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
     from server.knowledge.app import knowledge_search
+    from server.memory.api.models_loom_search import SearchOutput
     from server.settings import settings
 
     passed: list[tuple[int | None, str | None]] = []
@@ -448,6 +449,10 @@ def test_namespaces_skipped_names_the_cap_a_knowledge_search_stops_at(
     # The reference page renders this comment as the field's description.
     described = _class_comments(KnowledgeSearchOutput)["namespaces_skipped"]
     assert "`knowledge_search_max_namespaces`" in described
+    # loom_search lists what its memory fan-out cut; its knowledge leg is this search.
+    unified = _class_comments(SearchOutput)["namespaces_skipped"]
+    assert "`memory_search_fanout_max_namespaces`" in unified
+    assert "`knowledge_search_max_namespaces`" in unified
 
 
 # ── personal collections, scoped and delegated tokens ─────────────────────

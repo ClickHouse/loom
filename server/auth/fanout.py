@@ -3,7 +3,8 @@
 The namespace the call addressed, first, and up to a cap more of the caller's
 own namespaces (`resolve_my_namespaces`, narrowed to the kinds a fan-out
 sweeps). The cap and kinds default to `memory_search_fanout_max_namespaces`
-and `memory_search_fanout_kinds`; knowledge.search passes its own. The
+and `memory_search_fanout_kinds`; a caller may pass its own, as knowledge.search
+does with `knowledge_search_max_namespaces` and `knowledge_search_fanout_kinds`. The
 transport authorized the addressed namespace, and a fan-out only widens a
 search, so that namespace is read first and no earlier tier can end the search
 before it. Code and QA indexes are readable namespaces too, but they are

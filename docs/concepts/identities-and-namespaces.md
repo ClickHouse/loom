@@ -89,15 +89,18 @@ created for an indexed repository. Its directory row in `loom.namespaces` carrie
 configuration: description, kind, visibility, join policy, conflict and proposal policy,
 cost cap, retention and retrieval defaults.
 
-| Namespace kind | Holds                                             | Read by                                                                      |
-| -------------- | ------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `memory`       | Facts, documents, conversations: the default kind | memory, knowledge and conversation operations, and fan-outs                  |
-| `code`         | One indexed repository and branch                 | the `code.*` operations, addressed by name; `loom_search` under a code scope |
-| `bench`        | A benchmark corpus                                | benchmarks; its traffic is classed `bench`                                   |
+| Namespace kind | Holds                                                       | Read by                                                                      |
+| -------------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `memory`       | Facts, documents, conversations: the default kind           | memory, knowledge and conversation operations, and fan-outs                  |
+| `collection`   | Documents shared by grant ([collections](#collections))     | knowledge operations, and knowledge search's fan-out                         |
+| `personal`     | One end user's own documents and chat memories (`col-me-…`) | that user's calls, and their knowledge search's fan-out                      |
+| `code`         | One indexed repository and branch                           | the `code.*` operations, addressed by name; `loom_search` under a code scope |
+| `bench`        | A benchmark corpus                                          | benchmarks; its traffic is classed `bench`                                   |
 
-A search that fans out over all of a caller's namespaces spans the `memory` kind only
-(`LOOM_MEMORY_SEARCH_FANOUT_KINDS`): sweeping every code index for a personal fact costs
-a statement per index and finds nothing.
+A read that fans out over a caller's namespaces spans the `memory` kind only
+(`LOOM_MEMORY_SEARCH_FANOUT_KINDS`); knowledge search, `loom_search`'s knowledge leg
+included, also spans their collections (`LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS`). Sweeping
+every code index for a personal fact costs a statement per index and finds nothing.
 
 **Why namespaces, not per-agent stores.** The common case is several agents and people
 that should see the same facts: a team's deploy window, a customer's history. Making the
