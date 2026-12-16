@@ -24,9 +24,6 @@ class TierSpec(NamedTuple):
     watermark_key: str
     workers: tuple[str, ...]
     note: str
-    # What code.index_status says of the tier while its worker is switched off, in place
-    # of the text that asks for the switch: for a worker off by default on purpose.
-    off_note: str = ""
 
 
 # Order is the order the cards are shown in when several tiers are live.
@@ -66,14 +63,12 @@ TIERS: tuple[TierSpec, ...] = (
     TierSpec(
         "jvm",
         "scip-java",
-        "Java / Scala",
+        "Java / Kotlin / Scala",
         "scip_commit_jvm",
         ("code_scip_jvm_delta", "code_scip_apply"),
-        "Per-merge delta in the tier's working tree, one build per Maven root the window "
-        "touches; a first run indexes the tree. Uploads through code.scip_ingest move it too.",
-        "scip-java's worker is off by default in this release "
-        "(LOOM_CODE_SCIP_JVM_DELTA_ENABLED): turned on, it runs the repository's Maven build "
-        "on every merge and downloads every dependency on each pass.",
+        "Per-merge delta in the tier's working tree, one build per Maven or Gradle root the "
+        "window touches; a first run indexes the tree. Uploads through code.scip_ingest move "
+        "it too.",
     ),
 )
 WATERMARK_KEYS: tuple[str, ...] = tuple(t.watermark_key for t in TIERS)
@@ -103,7 +98,7 @@ SUFFIXES: dict[str, tuple[str, ...]] = {
     "typescript": (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"),
     "go": (".go",),
     "python": (".py", ".pyi"),
-    "jvm": (".java", ".scala"),
+    "jvm": (".java", ".kt", ".scala"),
 }
 
 

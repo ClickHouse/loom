@@ -389,6 +389,28 @@ WITH locked AS (
 )
 SELECT left_s FROM locked
 """
+# The jobs of kind $2 naming thread $4 of namespace $3 whose runs may still send, by one
+# probe of `jobs_by_thread` however many jobs of the kind wait, each with its lease left
+# read before the cancel and whether this fence cancels it (`live`): the ready and running
+# ones, locked in id order and cancelled, and those that ended with a send in flight (one
+# another erasure cancelled, or one that failed after a send that may still land) while
+# that run's lease, and the insert bound ($5) past it, last.
+_FENCE_THREAD = f"""
+WITH locked AS (
+    SELECT j.id, j.state IN ('ready', 'running') AS live, {_LEFT_S} AS left_s
+    FROM loom.jobs j
+    WHERE j.org = $1 AND j.kind = $2 AND j.namespace = $3
+      AND (j.payload->>'thread_id') COLLATE "C" = $4
+      AND (j.state IN ('ready', 'running')
+           OR (j.state IN ('cancelled', 'failed')
+               AND j.lease_until > now() - make_interval(secs => $5)))
+    ORDER BY j.id FOR UPDATE OF j
+), cancelled AS (
+    UPDATE loom.jobs j SET {_CANCEL_SET} FROM locked
+    WHERE j.org = $1 AND j.id = locked.id AND j.state IN ('ready', 'running')
+)
+SELECT id, live, left_s FROM locked
+"""
 _DELETE_IDS = (
     "WITH gone AS (DELETE FROM loom.jobs WHERE org = $1 AND kind = $2 "
     "AND id = ANY($3::uuid[]) RETURNING 1) SELECT count(*) FROM gone"
@@ -919,6 +941,22 @@ async def fence_ids(org: str, kind: str, ids: Sequence[UUID]) -> list[float]:
     async with pg.transaction() as conn:
         rows = await conn.fetch(_FENCE_IDS, org, kind, list(ids))
     return [float(r["left_s"]) for r in rows if r["left_s"] is not None]
+
+
+async def fence_thread(conn: Any, org: str, kind: str, namespace: str, thread_id: str) -> Fenced:
+    """A thread's erasure fence over the jobs of `kind` naming it, in `conn`'s transaction:
+    each ready or running one cancelled, its token raised, so no run starts on it and a run
+    in flight writes nothing more (`dropped`, which the erasure deletes once their leases
+    passed, `delete_ids`). The leases are theirs and those of the jobs that ended with a
+    send in flight, cancelled by another erasure or failed, whose send may still land
+    until then; this fence leaves those jobs as they are. A done job is left too: its send
+    landed before it ended."""
+    rows = await conn.fetch(_FENCE_THREAD, org, kind, namespace, thread_id, pg.insert_bound_s())
+    return Fenced(
+        dropped=[r["id"] for r in rows if r["live"]],
+        kept=[],
+        leases=[float(r["left_s"]) for r in rows if r["left_s"] is not None],
+    )
 
 
 async def delete_ids(org: str, kind: str, ids: Sequence[UUID]) -> int:

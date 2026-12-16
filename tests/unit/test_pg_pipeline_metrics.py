@@ -51,7 +51,7 @@ def _fake_completion(
 
     class _Conn:
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-            assert "clock_timestamp() - r.committed_at" in sql
+            assert "clock_timestamp() - d.committed_at" in sql
             return locked
 
         async def execute(self, sql: str, *args: Any) -> str:
@@ -67,7 +67,7 @@ def _fake_completion(
     monkeypatch.setattr(pg, "transaction", transaction)
     locked = [{"org": "o", "namespace": "n", **r} for r in locked]
     try:
-        asyncio.run(pg_memory.complete([("o", "n", 1)], pg_memory.SEARCH_DOC))
+        asyncio.run(pg_memory.complete([("o", "n", 1)], pg_memory.SEARCH_DOC, tokens=[2]))
     except pg.PostgresUnavailableError:
         assert not commits
     return lag.points

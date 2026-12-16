@@ -208,7 +208,7 @@ _SESSION_STEP_NAMES = frozenset(name for name, _ in SESSION_STEPS)
 # The first schema whose builds write a session saga's audit rows before its ledger rows,
 # failing the request, or the saga, when one is not written (`begin_erasure`,
 # `audit.receipt`).
-SESSION_RECEIPTS_MIGRATION = 259  # tests/unit/test_erasure_session_scope.py ties it to the file
+SESSION_RECEIPTS_MIGRATION = 261  # tests/unit/test_erasure_session_scope.py ties it to the file
 
 
 def audit_actor(row: Mapping[str, Any]) -> str:
@@ -1249,8 +1249,9 @@ async def _saga_session(
     row: RequestRow,
     verify: dict[str, Any],
 ) -> list[_ErasureStepResult]:
-    """One session's raw turns: its steps, then the census. No external backend holds a
-    session's turns, and none is an authority's own step (`SESSION_STEPS`)."""
+    """One session's raw turns and thread: its steps, the Postgres authority's own only
+    under that authority, then the census. No external backend holds a session's turns
+    (`SESSION_STEPS`)."""
     session = parse_session_scope(scope_value)
     results: list[_ErasureStepResult] = []
 
@@ -1259,7 +1260,7 @@ async def _saga_session(
             await _do_step(step_name=name, step_fn=lambda: fn(*args), completed=completed, row=row)
         )
 
-    for name, fn in SESSION_STEPS:
+    for name, fn in authority_steps(SESSION_STEPS):
         await _step(name, fn, org, session.namespace, session.session_id)
     await _step("verify.residue", _step_verify_residue, org, "session", scope_value, verify)
     return results

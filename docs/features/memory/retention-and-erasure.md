@@ -528,7 +528,7 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 258 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 260 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 holds session erasures from the last time such a build ran, or an older build ran after
 migration 205: a later build writes the start row of a session saga such a build
@@ -665,6 +665,13 @@ flowchart TD
   misses. The census counts `loom.idempotency` org-wide but not `loom.embedding_cache`,
   which any search in the org refills; each replica's process cache of vectors expires
   within `LOOM_EMBEDDING_CACHE_TTL_S`.
+- **Mentor profiles.** Each server process keeps an agent's
+  [mentor](../namespaces-and-sharing.md#the-mentor) profile for `LOOM_MENTOR_TTL_SECONDS`.
+  A profile holds counts, hint codes and names from the server's configuration, never a
+  memory key or a value, so no step clears it, and its counts stay until it is read again.
+  `mentor.brief` names a key or a key prefix only from the request ledger, read at each
+  brief; a user erasure scrubs the user's rows there to `<erased>`, and the mentor names no
+  scrubbed key and does not count scrubbed keys as one key.
 - **Usage labels.** `loom.memory_usage_events` holds counts by memory id and, on an
   agent's label, the run id and the principal that posted it, as long as its
   [retention](#the-usage-ledger) keeps them. A namespace erasure deletes the namespace's
@@ -1013,12 +1020,13 @@ reaches, so the extra cancellation stays.
 
 ### Operations
 
-| Op                | Role                         | Does                                                                                                                                                                                                                                                                                                                                                        |
-| ----------------- | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `erasure.request` | writer (admin on the target) | Run the saga for one scope. `urgency` `normal` or `urgent`; `external`. A `purge` field is accepted, unused and named in `ignored_args`.                                                                                                                                                                                                                    |
-| `erasure.status`  | viewer                       | One request's state, current step, failure reason and census. A user's erasure answers only an org admin or platform admin of its org, and names the org's [sources left without a reader](#sources-left-without-a-reader). Not listed in the MCP toolsets.                                                                                                 |
-| `erasure.list`    | viewer                       | Recent requests (filter by `status`), with `steps_completed_count`, `reversals_count`, `residue_count`.                                                                                                                                                                                                                                                     |
-| `erasure.export`  | admin                        | A subject's data as JSON: `memory`, `knowledge`, `conversations` (transcript turns and saved messages), `conversation_threads`, `agent_events`, `audit_log`, each capped by `section_limit` (default 10,000; `truncated` when over), and `conversations` also by `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` of text. Includes tombstoned rows by default. |
+| Op                        | Role                             | Does                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `erasure.request`         | writer (admin on the target)     | Run the saga for one scope. `urgency` `normal` or `urgent`; `external`. A `purge` field is accepted, unused and named in `ignored_args`.                                                                                                                                                                                                                    |
+| `erasure.status`          | viewer                           | One request's state, current step, failure reason and census. A user's erasure answers only an org admin or platform admin of its org, and names the org's [sources left without a reader](#sources-left-without-a-reader). Not listed in the MCP toolsets.                                                                                                 |
+| `erasure.list`            | viewer                           | Recent requests (filter by `status`), with `steps_completed_count`, `reversals_count`, `residue_count`.                                                                                                                                                                                                                                                     |
+| `erasure.export`          | admin                            | A subject's data as JSON: `memory`, `knowledge`, `conversations` (transcript turns and saved messages), `conversation_threads`, `agent_events`, `audit_log`, each capped by `section_limit` (default 10,000; `truncated` when over), and `conversations` also by `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` of text. Includes tombstoned rows by default. |
+| `erasure.speaker_preview` | writer (admin on each namespace) | Where one person's words are in meetings and chats, and what could not be checked ([above](#a-persons-words-in-meetings-and-chats)). Changes nothing.                                                                                                                                                                                                       |
 
 `erasure.status` and `erasure.list` read a ledger row for 89 days, a session erasure's for
 6; the table's TTL drops it at 90, a session erasure's at 7. `erasure.export` reads a user
@@ -1054,6 +1062,49 @@ A new table that can hold memory content needs a saga step and a census entry (o
 `STEP_ONLY_TABLES` with its reason; a unit test fails otherwise. The saga is
 `server/erasure/app/saga.py` (`run_saga`), the backends `server/erasure/app/backends.py`,
 the worker `server/erasure/workers/recovery.py`.
+
+### A person's words in meetings and chats
+
+A user or namespace erasure removes whole rows; it never removes one person's turns from
+a transcript or a Slack thread other people also spoke in. `erasure.speaker_preview`
+lists where one person's words are: an admin names the person by email (the most
+precise), Slack member id or the name transcripts show, and Loom answers, per namespace:
+
+- the documents with the person's turns, each with its match basis (`email`, `slack_id`,
+  or `name_only`, which can be another person of the same name), the names matched, the
+  turns, and whether it is deleted (still restorable) or on legal hold (`H-7`);
+- what could not be checked, per source, and why: transcripts without attendee emails or
+  participant lists, Meet exports that carry names only, a Slack workspace whose app may
+  not read emails or did not answer, and a Google Drive source shared per file, whose
+  copies the preview does not search;
+- names the person may appear under, with a count and a sample turn;
+- titles that name the person, and the decisions that quote them, or name them without
+  quoting them, and how many mentions by other speakers there are.
+
+The preview changes nothing; its only write is an audit row that keeps the identifiers
+hashed. An admin of one namespace previews it; several namespaces, or every namespace
+with meetings or chats (`namespaces: ["*"]`, the first 500 by name), need an org admin.
+A `selection` from an earlier answer leaves documents or names out (`[]` leaves a
+document out); a document it does not name keeps every name matched in it, so a name
+added since is selected wherever it matches. `earlier` and `earlier_revisions` make the
+answer say what changed in the sources since. How matching, the bounds and the access rules work:
+[speaker erasure](../../architecture/speaker-erasure.md).
+
+**Every action on every surface.**
+
+| Surface    | Preview a person's words                                                                     |
+| ---------- | -------------------------------------------------------------------------------------------- |
+| API        | `POST /v1/erasure.speaker_preview`                                                           |
+| MCP        | `loom_op`                                                                                    |
+| Python     | `agent.erasure.speaker_preview(namespaces=[...], emails=[...])`                              |
+| TypeScript | `client.call("erasure.speaker_preview", ...)`                                                |
+| CLI        | `loom erasure speaker preview --namespace eng --email ana@acme.com --save ana.json`          |
+| Dashboard  | Audit log, Erasures, **Erase data**, then **Preview a person's words in meetings and chats** |
+
+The CLI prints what could not be checked first, then one line per document ending with
+its `NS/ADDRESS`, name-only matches first; `--skip-document NS/ADDRESS` leaves that
+document out of the next preview, and `--save` writes the request and answer to a file
+only its owner can read, which `--from-preview` reads back.
 
 ## Checking whether a document was deleted
 

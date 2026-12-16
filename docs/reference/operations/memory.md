@@ -393,6 +393,8 @@ What points at one memory: its version chain, the digests whose lineage names it
 | `dependents_total` | `int` | The `depends_on` and `derived_from` links into this key, a run's reflection links aside, whose source key holds a live memory the reader can see: one per resting key and relation, however many rows that key holds. |
 | `evidence_count` | `int` | Distinct live evidence items (belief sources) that support this key. |
 | `related` | `list[_BacklinkRelated]` | Other memories sharing an entity with this key, most shared first (up to four shared entities listed per memory). |
+| `resting_documents` | `list[RestingDocumentOut]` | For a decision key: the documents you can read that rest on it, at most `limit`. |
+| `resting_documents_total` | `int` | How many you can read of the first 1000 documents resting on it, in (namespace, source_uri) order. |
 
 ## `memory.brief`
 
@@ -1226,6 +1228,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `review_refusal_text` | `dict[str, str] \| None` | For each action in review_refusals: the sentence to show beside it, written for you and for where the decision came from. |
 | `caller_participant` | `bool \| None` | True when one of your verified emails is among the recorded emails of the meeting's attendees or of the people in the Slack conversation the decision was mined from. |
 | `caller_review` | `Literal['', 'confirm', 'correct', 'reject'] \| None` | Your own standing review of this decision: confirm, correct (your edit, which you confirmed) or reject (your mark); '' when none of yours stands. |
+| `use_guidance` | `UseGuidance \| None` | For a decision row, how to use it: follow, validate as a lead or recheck its source, with the reasons. |
 | `superseded_by` | `str` | For a `status='superseded'` row, the memory_id of the row that replaced it ('' otherwise) — the bundle turns it into a `supersedes` edge on the newer row. |
 | `duplicate_of` | `str` | The row this one duplicates (status='duplicate'), and the verdict the row shows on read, derived from `status` (active → clear, conflicted → conflict, duplicate, superseded). |
 | `conflict_verdict` | `str` | clear \| conflict \| duplicate \| superseded, as described above. |
@@ -1329,6 +1332,7 @@ Fetch a memory by its UUID (not memory_key).
 | `review_refusal_text` | `dict[str, str] \| None` | For each action in review_refusals: the sentence to show beside it, written for you and for where the decision came from. |
 | `caller_participant` | `bool \| None` | True when one of your verified emails is among the recorded emails of the meeting's attendees or of the people in the Slack conversation the decision was mined from. |
 | `caller_review` | `Literal['', 'confirm', 'correct', 'reject'] \| None` | Your own standing review of this decision: confirm, correct (your edit, which you confirmed) or reject (your mark); '' when none of yours stands. |
+| `use_guidance` | `UseGuidance \| None` | For a decision row, how to use it: follow, validate as a lead or recheck its source, with the reasons. |
 
 ## `memory.health`
 
@@ -2180,7 +2184,7 @@ Write one typed record (schema name + fields, optional validity window); a newer
 | `agent` | `str` | `''` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
-| `fields` | `dict[str, RecordFieldInput]` | required | Field name → value and state; names outside the schema or missing required ones are 400. |
+| `fields` | `dict[str, RecordFieldInput]` | required | Field name → value and state; names outside the schema or missing required ones are 400, and a hypothesis record's stated_status, stated_at and stated_by 422: hypothesis.record sets them, and the record keeps its writer's. |
 | `valid_at` | `datetime \| None` | `None` | When the fact became true in the world; closes the superseded record's `valid_to`. |
 | `valid_to` | `datetime \| None` | `None` | When the fact stops being true; None = open-ended. |
 
@@ -2778,6 +2782,31 @@ The current status of some memories, by id: which automatic retirements still st
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[MemoryStatus]` | One entry per id the namespace holds inside the read scope. |
+
+## `memory.suggestions`
+
+Pending link and kind suggestions in the caller's read scope, newest first.
+
+`POST /v1/memory.suggestions` · MCP `loom_memory_suggestions` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `mine` | `bool` | `False` | Only suggestions from captures of the caller's own sessions (the person behind the credential is among the suggestion's owners); default false lists every suggestion. |
+| `since` | `datetime \| None` | `None` | Only suggestions made or refreshed after this instant (UTC); None (the default) sets no bound. |
+| `memory_keys` | `list[str]` | *(computed)* | Only suggestions naming one of these keys at either end; empty (the default) filters no key. |
+| `workstream` | `str` | `''` | Only suggestions from captures on this workstream (the value of their `work:` tag); "" (the default) lists every workstream. |
+| `count_only` | `bool` | `False` | Answer `total` alone, with no suggestion read; default false. |
+| `limit` | `int` | `20` | At most this many suggestions returned; default 20. |
+| `cursor` | `str` | `''` | The `next_cursor` of the answer before, sent with the same filters, to read the page after it; "" (the default) reads the first page. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `suggestions` | `list[Suggestion]` | The page, newest first. |
+| `total` | `int` | The pending suggestions the filters match, whether or not the caller can read their rows, so `since` or `workstream` tells a token narrowed to one user whether other users' captures made such suggestions. |
+| `next_cursor` | `str` | Send it as `cursor` to read the next page; "" when the list ended. |
+| `hidden` | `int` | The suggestions this page read past that name a row the caller cannot read, or one whose text changed since the suggestion was made; they are never named. |
 
 ## `memory.sweep_expired`
 

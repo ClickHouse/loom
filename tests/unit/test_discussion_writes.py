@@ -78,6 +78,8 @@ async def test_write_item_hands_the_item_and_its_map_to_write_document(
     assert call["extra_metadata"] is None
     assert call["permissions"] == access_list.UNREAD
     assert call["ingested_format"] == "transcript"
+    # The write-time rule recheck judges what the item said of itself.
+    assert call["item_meta"] == _item().meta
 
 
 async def test_write_item_without_an_item_time_keeps_the_listing_date(

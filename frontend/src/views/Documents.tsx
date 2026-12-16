@@ -68,7 +68,7 @@ import { committedAnyway, errorLine, refusedSearchControl, toastCommitted } from
 import { isPublicationPending } from "../lib/errors";
 import { EXCLUDE_FROM_SOURCE, excludeConfirm, RECORDING_LINKS_OFF, sourceOfTags } from "../lib/knowledgeSources";
 import { useRecordingSources } from "../lib/recordingSources";
-import { sendExclusion } from "../lib/sourceExclusion";
+import { probeDocumentRule, sendExclusion, type DocumentRuleProbe } from "../lib/sourceExclusion";
 import {
   bulkDeleteMessage,
   bulkDeleteTitle,
@@ -196,6 +196,7 @@ const ProtectDialog = lazy(() =>
 const PlaceLegalHoldDialog = lazy(() =>
   import("../flows/PlaceLegalHoldDialog").then((m) => ({ default: m.PlaceLegalHoldDialog })),
 );
+const ExcludeDialog = lazy(() => import("../flows/ExcludeDialog").then((m) => ({ default: m.ExcludeDialog })));
 const StewardshipDialog = lazy(() =>
   import("../flows/StewardshipDialog").then((m) => ({ default: m.StewardshipDialog })),
 );
@@ -738,6 +739,15 @@ export function Documents() {
   const [stewardOf, setStewardOf] = useState<KnowledgeEntry | null>(null);
   // The document a namespace admin places a legal hold on from its menu.
   const [holding, setHolding] = useState<KnowledgeEntry | null>(null);
+  // The copy Exclude from its source… asks about, with the document rule's dry run.
+  const [excluding, setExcluding] = useState<
+    | (DocumentRuleProbe & {
+        place: { org: string; namespace: string };
+        source: string;
+        doc: { source_uri: string; title: string };
+      })
+    | null
+  >(null);
 
   // `nextCursor` is the server's continuation, null once the namespace is fully loaded.
   // `scopeRef` stamps each first-page load so a "Load more" that resolves after the scope
@@ -1250,15 +1260,35 @@ export function Documents() {
     focusSearchOnRead.current = true;
     reloadAfterWrite();
   };
+  // Whether the caller may add a row's source's exclusion rules (a namespace admin): an
+  // admin claim reaches no collection, so only the collection's own role decides.
+  const addsRules = (r: KnowledgeEntry): boolean => {
+    const ns = placeOf(r).namespace;
+    const c = byName.get(ns);
+    if (c) return c.role === "admin";
+    return canCall("knowledge.source.set_rules", ns === picked.namespace ? roleRead.role : null, whoami);
+  };
   // Excludes a source's copy from its source: the copy is retired and later syncs skip
-  // the document, where a delete would see it imported again. The row does not say who
-  // manages its source, so the server's refusal is worded for a caller who does not.
+  // the document, where a delete would see it imported again. For an admin the document
+  // rule's dry run comes first: on a source that takes rules the dialog also offers
+  // deleting it for good, and a Zoom transcript's meeting series. Elsewhere, and for a
+  // writer, the restorable exclusion is all there is. The row does not say who manages
+  // its source, so the server's refusal is worded for a caller who does not.
   const onExclude = async (r: KnowledgeEntry) => {
     const source = sourceOfTags(r.tags);
-    const title = r.title || r.original_filename || r.source_uri;
-    if (!source || !(await confirmAction(excludeConfirm(source, title)))) return;
-    if (!(await sendExclusion(placeOf(r), source, { source_uri: r.source_uri, title }, "exclude"))) return;
-    // The row and its menu leave with the next read: focus then goes to the search.
+    if (!source) return;
+    const place = placeOf(r);
+    const doc = { source_uri: r.source_uri, title: r.title || r.original_filename || r.source_uri };
+    const probed = addsRules(r) ? await probeDocumentRule(place, source, doc) : null;
+    if (probed) {
+      setExcluding({ ...probed, place, source, doc });
+      return;
+    }
+    if (!(await confirmAction(excludeConfirm(source, doc.title)))) return;
+    if (await sendExclusion(place, source, doc, "exclude")) excluded();
+  };
+  // The row and its menu leave with the next read: focus then goes to the search.
+  const excluded = () => {
     focusSearchOnRead.current = true;
     reloadAfterWrite();
   };
@@ -1681,7 +1711,8 @@ export function Documents() {
     !!moving ||
     !!stewardOf ||
     !!deleteConflict ||
-    !!protecting;
+    !!protecting ||
+    !!excluding;
   const selection = useRowSelection(rowKeys, { enabled: !dialogOpen && rowKeys.length > 0 });
   const { selected } = selection;
   const clearSelection = selection.clear;
@@ -2863,6 +2894,11 @@ export function Documents() {
           />
         </Suspense>
       )}
+      {excluding && (
+        <Suspense fallback={null}>
+          <ExcludeDialog {...excluding} onDone={excluded} onClose={() => setExcluding(null)} />
+        </Suspense>
+      )}
       {stewardOf && (
         <Suspense fallback={null}>
           <StewardshipDialog
@@ -3335,6 +3371,7 @@ export function Documents() {
               onReviewDraft={setDraft}
               onConfirmed={reopenPreview}
               onReload={reopenPreview}
+              onRetry={rereadPreview}
             />
           )}
           {showText && previewDoc && !previewDoc.found && (
@@ -3406,6 +3443,13 @@ export function Documents() {
                 derivedFrom={previewDoc.derived_from}
                 properties={previewDoc.properties}
                 onOpen={openPassage}
+                restsOn={previewDoc.rests_on}
+                owner={previewDoc.text_owner}
+                onShowDecisionMark={() => {
+                  const m = previewMarks.find((x) => x.cause === "decision");
+                  if (m) jumpToCallout(m, () => setShowText(true));
+                }}
+                onReread={rereadPreview}
               />
             </Suspense>
           )}

@@ -101,10 +101,12 @@ async def add_meeting(
     *,
     start: datetime = MEETING_START,
     title: str = MEETING_TITLE,
+    said: Sequence[tuple[str, str]] = (),
 ) -> str:
     """Write the meeting's transcript as a recording source's sync pass writes it, with
     its turn map, recording link, `topic` and the `participants` its store listed, held
-    at `start` under `title`; its address."""
+    at `start` under `title`; its address. `said`: (speaker, words) of each turn from
+    12:34 on, four seconds each; Ben's outcome and Ana's reply when empty."""
     from server.knowledge.app import discussion_writes
     from server.knowledge.app.source_sync_recording import listing_meta
     from server.knowledge.domain.discussion import DiscussionItem
@@ -120,9 +122,13 @@ async def add_meeting(
         "uri": f"https://api.zoom.us/v2/meetings/{meeting}/recordings",
         "meeting_id": meeting,
     }
+    turns = said or (
+        ("Ben", MEETING_OUTCOME.removeprefix("Ben: ")),
+        ("Ana Ruiz", "The customer demo is on Monday."),
+    )
     entries = [
-        Entry(754.0, 758.0, "Ben", MEETING_OUTCOME.removeprefix("Ben: ")),
-        Entry(759.0, 763.0, "Ana Ruiz", "The customer demo is on Monday."),
+        Entry(754.0 + 5 * n, 758.0 + 5 * n, speaker, words)
+        for n, (speaker, words) in enumerate(turns)
     ]
     text, tm = recording_turn_map(
         entries,

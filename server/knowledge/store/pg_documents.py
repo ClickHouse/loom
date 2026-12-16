@@ -11,7 +11,6 @@ documents", describes the tables and the order.
 
 from __future__ import annotations
 
-import base64
 import time
 from collections.abc import Mapping, Sequence, Set
 from datetime import datetime
@@ -71,9 +70,6 @@ class Delivery(NamedTuple):
 # The columns the heads and deliveries also keep as Postgres text (the keys a lock, an
 # erasure and the census read): one holding text Postgres cannot store is refused.
 _KEY_COLUMNS = ("org", "namespace", "source_uri", "user_id")
-# A value the jsonb row holds in place of text Postgres cannot store (a NUL character, a
-# lone surrogate): the text's UTF-8 bytes, surrogates kept, in base64.
-_ENCODED = "$loom_base64"
 
 
 def refuse_unstorable_keys(row: Mapping[str, Any]) -> None:
@@ -83,7 +79,7 @@ def refuse_unstorable_keys(row: Mapping[str, Any]) -> None:
 
 def encode_row(row: Mapping[str, Any]) -> dict[str, Any]:
     """A loom.documents row as JSON values (the pool's jsonb codec encodes them), every
-    value kept exactly: text Postgres cannot store goes in base64 (`_ENCODED`), so any row
+    value kept exactly: text Postgres cannot store goes in base64 (`pg.ENCODED`), so any row
     ClickHouse holds can be written again. A key column holding such text is refused."""
     refuse_unstorable_keys(row)
     out: dict[str, Any] = {}
@@ -91,36 +87,18 @@ def encode_row(row: Mapping[str, Any]) -> dict[str, Any]:
         # Whole seconds, as ClickHouse's DateTime keeps them: the head serves what a read
         # of the published row would.
         out[col] = (
-            to_naive_utc_second(val).isoformat() if isinstance(val, datetime) else keep_text(val)
+            to_naive_utc_second(val).isoformat() if isinstance(val, datetime) else pg.keep_text(val)
         )
     return out
 
 
 def decode_row(stored: Mapping[str, Any]) -> dict[str, Any]:
     """The insertable loom.documents row back from its JSON."""
-    out = {col: restore_text(val) for col, val in stored.items()}
+    out = {col: pg.restore_text(val) for col, val in stored.items()}
     for col in _DATETIME_COLS:
         if isinstance(out.get(col), str):
             out[col] = datetime.fromisoformat(out[col])
     return out
-
-
-def keep_text(val: Any) -> Any:
-    """`val` as JSON Postgres can store: text it cannot goes in base64 (`_ENCODED`)."""
-    if isinstance(val, str) and pg.unstorable(val):
-        return {_ENCODED: base64.b64encode(val.encode("utf-8", "surrogatepass")).decode()}
-    if isinstance(val, list):
-        return [keep_text(v) for v in val]
-    return val
-
-
-def restore_text(val: Any) -> Any:
-    """`keep_text`'s value back."""
-    if isinstance(val, dict) and set(val) == {_ENCODED}:
-        return base64.b64decode(val[_ENCODED]).decode("utf-8", "surrogatepass")
-    if isinstance(val, list):
-        return [restore_text(v) for v in val]
-    return val
 
 
 _LOCK_HEADS = (
@@ -170,7 +148,7 @@ async def commit(
     """Commit `rows` (loom.documents rows of one namespace) as their sources' heads, each
     only over the version `over[source_uri]` its writer read (0: none), and record what
     each owes ClickHouse (`targets[source_uri]`, bits of DOCUMENT_ROW and RETIRE_OLDER) under
-    COMMIT_TOKEN for LOOM_PG_REQUEST_LEASE_SECONDS. HeadMoved when a head moved. For the
+    COMMIT_TOKEN for LOOM_PG_PUBLISH_LEASE_SECONDS. HeadMoved when a head moved. For the
     sources in `chunked`, whose write inserted chunks at the row's version, the head
     serves those chunks from now on (`serves`); another commit keeps the ones it serves.
 
@@ -190,7 +168,7 @@ async def commit(
         raise ValueError("one commit holds one row per source")
     uris = sorted(by_uri)
     encoded = [(by_uri[u], encode_row(by_uri[u])) for u in uris]  # refused before any lock
-    lease_s = float(settings.pg_request_lease_seconds)
+    lease_s = float(settings.pg_publish_lease_seconds)
     started = time.monotonic()  # before the commit: the lease runs from its start
     async with pg.transaction() as conn:
         await pg.bound_lock_waits(conn)
@@ -356,7 +334,7 @@ async def head_lists(org: str, namespace: str, uris: Sequence[str]) -> dict[str,
         namespace,
         sorted(set(uris)),
     )
-    return {str(r["source_uri"]): str(restore_text(r["access_json"]) or "") for r in got}
+    return {str(r["source_uri"]): str(pg.restore_text(r["access_json"]) or "") for r in got}
 
 
 class HeadRevision(NamedTuple):
@@ -375,7 +353,7 @@ async def head_revisions(
     read without the rest of the row. `held` gives the version ClickHouse holds of each
     source (0 for none): the text is measured, in UTF-8 bytes as Postgres stores it,
     only for a head newer than that, and is 0 otherwise. Text kept in base64
-    (`keep_text`) is measured in that form, so larger than it is."""
+    (`pg.keep_text`) is measured in that form, so larger than it is."""
     uris = sorted(u for u in held if not pg.unstorable(u))
     if not uris or pg.unstorable([org, namespace]):
         return {}
@@ -702,6 +680,25 @@ async def owed_heads(
         limit,
     )
     return [str(r["source_uri"]) for r in rows]
+
+
+async def owed_heads_in(org: str, namespace: str, *, limit: int) -> list[tuple[str, int, bool]]:
+    """(address, revision, deleted) of the namespace's heads, live and tombstone, any
+    writer, whose own delivery is owed or parked, in address order and at most `limit`:
+    the deliveries in primary-key order, and for each the head at its address."""
+    if pg.unstorable([org, namespace]):
+        return []
+    rows = await pg.fetch(
+        "SELECT d.source_uri, h.revision, h.deleted FROM loom.knowledge_deliveries d "
+        "CROSS JOIN LATERAL (SELECT h.revision, h.deleted FROM loom.knowledge_heads h "
+        "WHERE NOT d.settled AND h.org = d.org AND h.namespace = d.namespace "
+        "AND h.source_uri = d.source_uri AND h.version = d.version LIMIT 1) h "
+        "WHERE d.org = (SELECT $1::text) AND d.namespace = $2 ORDER BY d.source_uri LIMIT $3",
+        org,
+        namespace,
+        limit,
+    )
+    return [(str(r["source_uri"]), int(r["revision"]), bool(r["deleted"])) for r in rows]
 
 
 async def owed_heads_at(org: str, namespace: str, uris: list[str], actor: str) -> list[str]:

@@ -626,17 +626,19 @@ First step: the `pg_journal_partitions` worker's status and passes in
 
 ## LoomJournalPastHorizon
 
-The oldest memory journal partition's hour has ended more than 2 hours past the horizon
-(`LOOM_PG_PAYLOAD_RESTORE_HORIZON_MINUTES`, by default twice
-`LOOM_CH_BACKUP_INTERVAL_MINUTES` plus 60 minutes) for 5 minutes: the partition worker has
-not dropped it. The journal keeps growing and every statement that does not name
-`committed_at` plans one more partition.
+The oldest memory journal partition's hour has ended more than 2 hours past the journal's
+horizon (`LOOM_PG_PAYLOAD_RESTORE_HORIZON_MINUTES`, by default twice
+`LOOM_CH_BACKUP_INTERVAL_MINUTES` plus 60 minutes, and at least 24 hours) for 5 minutes: the
+partition worker has not dropped it. The journal keeps growing and every statement that does
+not name `committed_at` plans one more partition.
 
-First step: the `pg_journal_partitions` worker's status, then whether the partition still
-holds rows (`SELECT count(*) FROM loom.<partition>`), which keep it. One that holds none
-waits on its detach, which waits for every snapshot older than it: the oldest snapshot's
-holder (LoomSnapshotHeld, the oldest `xact_start` in `pg_stat_activity`), or a lock on the
-journal as for LoomJournalPartitionRefused.
+First step: the `pg_journal_partitions` worker's status, then its `a delivery or a marker
+still needs it; kept` warning: a delivery still pointing into the partition's hour once its
+rows were carried forward, or an unconfirmed marker whose revision only the partition holds,
+keeps it ([the journal](../architecture/storage-authority.md#the-journal-and-the-vector-stage)).
+One that nothing keeps waits on its detach, which waits for every snapshot older than it:
+the oldest snapshot's holder (LoomSnapshotHeld, the oldest `xact_start` in
+`pg_stat_activity`), or a lock on the journal as for LoomJournalPartitionRefused.
 
 ## LoomSearchWaitDeadline
 
@@ -655,10 +657,10 @@ sum by (loom_operation) (increase(
 ## LoomDeliveryBehind
 
 The oldest pending memory delivery has been older than `deliveryOldestPendingSeconds` (2 s)
-for a minute: writes are not reaching ClickHouse. A write's own flush lands within
-`LOOM_PG_PUBLISH_INTERVAL_MS` and its insert, and the publication lanes take what a stopped
-writer left once its lease ends, so a backlog this old for a minute means ClickHouse
-refuses, hangs or does not answer the inserts, or no lane runs. Searches in namespaces that
+for a minute: writes are not reaching ClickHouse. A publication lane sends a write within
+about one `LOOM_PG_PUBLISH_INTERVAL_MS` and its insert, and takes what a stopped writer held
+once its lease ends, so a backlog this old for a minute means ClickHouse refuses, hangs or
+does not answer the inserts, or no lane runs. Searches in namespaces that
 owe rows answer 503 `PROJECTION_BEHIND` after `LOOM_PG_PROJECTION_WAIT_MS`; writes keep
 committing.
 

@@ -110,6 +110,22 @@ describe("PlaceLegalHoldDialog", () => {
     }
   });
 
+  // Fails when the dry run's count of documents an exclusion rule matched is not said
+  // beside the retention count before the hold is placed.
+  it("warns of the documents an exclusion rule matched the hold would keep", async () => {
+    vi.mocked(placeLegalHold).mockResolvedValueOnce({
+      hold: { ...DRAFT, conflicts: { past_retention: 3, rule_matched: 1 } },
+      placed: false,
+    });
+    const { user, dialog } = await fillIn();
+    await user.click(within(dialog).getByRole("button", { name: "Check coverage" }));
+    expect(
+      await within(dialog).findByText(
+        "3 of these documents are past their source's retention and 1 matches an exclusion rule. The hold keeps them until it is released; then they are deleted.",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it.each([
     [refusal(409, "PRECONDITION_FAILED", { reason: "holds_not_in_release" }), NOT_IN_RELEASE],
     [refusal(503, "OVERLOADED", { reason: "holds_not_ready", retry_after_s: 30 }), NOT_READY],

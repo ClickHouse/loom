@@ -88,6 +88,7 @@ import {
   type SyncTone,
 } from "../lib/knowledgeSources";
 import { isOpAbsent } from "../lib/opAbsent";
+import { RULE_WORDS } from "../lib/sourceRules";
 import { hasPlatformAdminClaim } from "../lib/role";
 import { workerAccountWords, workerStatusWords } from "../lib/workerStatusWords";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
@@ -205,8 +206,8 @@ type State =
 // `edit` edits a native source's items; `edit-selection` a registered worker source's
 // selection; `edit-assignment` an assigned source's documents and document limit;
 // `accept-absent` accepts the loss of the copies an assigned source's held retirement keeps;
-// `stop-deletion` stops a pending retention change and `privacy` opens Privacy and
-// retention…, which also saves retention settings Loom couldn't read again.
+// `stop-deletion` stops a pending change and `privacy` opens Privacy and retention…, which
+// also saves retention settings or exclusion rules Loom couldn't read again.
 type Verb =
   | "check"
   | "sync"
@@ -234,6 +235,7 @@ function SourceRow({
   onMenu,
   onStopDeletion,
   onSaveRetention,
+  onSaveRules,
   onCheckAgain,
 }: {
   s: KnowledgeSource;
@@ -251,6 +253,8 @@ function SourceRow({
   onMenu?: () => void;
   onStopDeletion: (change: PendingChange) => void;
   onSaveRetention: () => void;
+  /** Opens Privacy and retention… at its exclusion rules. */
+  onSaveRules: () => void;
   onCheckAgain: () => void;
 }) {
   // The server shows a connected source's sync state only to its verified owner, a
@@ -413,8 +417,7 @@ function SourceRow({
               <span key={c.id}>
                 {retention || i > 0 ? " · " : ""}
                 {typedCounts(c.by_type, c.documents)} will be deleted {momentAhead(c.deletes_at)}
-                {/* An exclusion rule's change is stopped where the rule is removed. */}
-                {admin && !c.cause.startsWith("rule") && (
+                {admin && (
                   <>
                     {" · "}
                     <Link
@@ -442,7 +445,7 @@ function SourceRow({
         {stopped && (
           <div className="text-xs text-text-muted break-words">
             {BLOCKED_LINE[reason]}
-            {admin && stopped !== "rules" && (
+            {admin && (
               <>
                 {" "}
                 <Link
@@ -450,9 +453,13 @@ function SourceRow({
                   type="button"
                   size="sm"
                   disabled={!idle}
-                  onClick={stopped === "retention" ? onSaveRetention : onCheckAgain}
+                  onClick={stopped === "retention" ? onSaveRetention : stopped === "rules" ? onSaveRules : onCheckAgain}
                 >
-                  {stopped === "retention" ? "Save the retention settings again" : "Check again"}
+                  {stopped === "retention"
+                    ? "Save the retention settings again"
+                    : stopped === "rules"
+                      ? RULE_WORDS.saveAgain
+                      : "Check again"}
                 </Link>
               </>
             )}
@@ -578,8 +585,14 @@ function ScopedSourcesList({
   // never opens on items the server may no longer hold.
   const [itemsStale, setItemsStale] = useState(false);
   const [adding, setAdding] = useState(false);
-  // `change` is the pending change a `stop-deletion` stops.
-  const [acting, setActing] = useState<{ verb: Verb; source: KnowledgeSource; change?: PendingChange } | null>(null);
+  // `change` is the pending change a `stop-deletion` stops; `rules` opens `privacy` at the
+  // source's exclusion rules.
+  const [acting, setActing] = useState<{
+    verb: Verb;
+    source: KnowledgeSource;
+    change?: PendingChange;
+    rules?: boolean;
+  } | null>(null);
   // A review found that this server knows no assignment preview: Edit assignment is not
   // offered again while the section stays mounted. No call says it before the first review.
   const [previewUnserved, setPreviewUnserved] = useState(false);
@@ -962,6 +975,7 @@ function ScopedSourcesList({
               onMenu={askPlacement}
               onStopDeletion={(change) => setActing({ verb: "stop-deletion", source: s, change })}
               onSaveRetention={() => setActing({ verb: "privacy", source: s })}
+              onSaveRules={() => setActing({ verb: "privacy", source: s, rules: true })}
               onCheckAgain={() => checkAgain(s.name)}
             />
           ))}
@@ -1131,6 +1145,7 @@ function ScopedSourcesList({
               org={org}
               namespace={namespace}
               source={acting.source}
+              openAt={acting.rules ? { rule: "" } : undefined}
               onChanged={reload}
               onClose={() => setActing(null)}
             />

@@ -718,3 +718,149 @@ def test_rebuilt_guidance_keeps_the_event() -> None:
     # an event never makes the guidance uncertain: it is no evidence the read lacks
     unread = guidance_for_row(_head(), code_state="fresh", event_state="unknown")
     assert unread.freshness.event == "not_applicable"
+
+
+# ------------------------------------------------------------------ discussion facts
+
+
+def _facts(**over: bool) -> Any:
+    from server.memory.domain.use_guidance import DiscussionFacts
+
+    base = {"unconfirmed": False, "flags_open": False, "source_gone": False}
+    return DiscussionFacts(**(base | over))
+
+
+_MINED = {"source_class": "extracted", "verified_by": "", "verified_sha256": ""}
+
+
+def test_an_unconfirmed_meeting_decision_is_a_lead() -> None:
+    """AC-T9: fails when a decision no person confirmed reads as one to follow, or when its
+    reason comes before the rule's."""
+    from server.memory.domain.use_guidance import guidance_for_row
+
+    g = guidance_for_row(
+        _head(**_MINED), code_state="fresh", discussion=_facts(unconfirmed=True, flags_open=True)
+    )
+    assert g.next_step == "validate_lead" and g.review == "none"
+    named = [
+        r
+        for r in g.reasons
+        if r in ("no_attestation", "discussion_unconfirmed", "check_flags_open")
+    ]
+    assert named == ["no_attestation", "discussion_unconfirmed", "check_flags_open"]
+
+
+def test_a_kept_decision_whose_document_left_rechecks_no_source() -> None:
+    """AC-T21: fails when a decision whose document the cascade removed asks for a source
+    recheck it can never do, or when its reason is not named after the rule's."""
+    from server.memory.domain.use_guidance import guidance_for_row
+
+    confirmed = guidance_for_row(
+        _head(), code_state="fresh", source_state="missing", discussion=_facts(source_gone=True)
+    )
+    assert confirmed.next_step == "follow_if_applicable"
+    assert confirmed.reasons[:2] == ["human_review_current", "source_removed"]
+    frozen = guidance_for_row(
+        _head(**_MINED),
+        code_state="fresh",
+        source_state="missing",
+        discussion=_facts(source_gone=True, unconfirmed=True),
+    )
+    assert frozen.next_step == "validate_lead"
+    assert frozen.reasons[:3] == ["no_attestation", "discussion_unconfirmed", "source_removed"]
+    for g in (confirmed, frozen):
+        assert "source_recheck_needed" not in g.reasons and g.next_step != "recheck_source"
+    # a missing source the cascade recorded no removal for is still rechecked
+    missing = guidance_for_row(
+        _head(), code_state="fresh", source_state="missing", discussion=_facts()
+    )
+    assert missing.next_step == "recheck_source" and "source_removed" not in missing.reasons
+
+
+def test_a_kept_decision_whose_code_changed_still_asks_for_a_recheck() -> None:
+    """Fails when a gone document hides a later caution: the decision's linked code
+    changed, or a PR it names merged, after a person confirmed it."""
+    from server.memory.domain.use_guidance import guidance_for_row
+
+    gone = _facts(source_gone=True)
+    changed = guidance_for_row(
+        _head(), code_state="changed", source_state="missing", discussion=gone
+    )
+    assert changed.next_step == "recheck_source"
+    assert changed.reasons[0] == "code_recheck_needed" and "source_removed" in changed.reasons
+    closed = guidance_for_row(
+        _head(), code_state="fresh", source_state="missing", event_state="closed", discussion=gone
+    )
+    assert (closed.next_step, closed.reasons[0]) == ("recheck_source", "event_recheck_needed")
+
+
+def test_rebuilt_guidance_keeps_the_discussion_reasons() -> None:
+    """Fails when a guidance decided again, from the model or from its dump, drops the
+    decision's facts: each is read back from the reason it names."""
+    from server.memory.domain.use_guidance import (
+        UseGuidance,
+        at_code_state,
+        guidance_for_row,
+        with_dispute,
+    )
+
+    facts = _facts(unconfirmed=True, flags_open=True, source_gone=True)
+    base = guidance_for_row(
+        _head(**_MINED), code_state="fresh", source_state="missing", discussion=facts
+    )
+    named = ["discussion_unconfirmed", "check_flags_open", "source_removed"]
+    for again in (base, UseGuidance.model_validate(base.model_dump())):
+        moved = at_code_state(again, "changed")
+        assert moved.next_step == "recheck_source"
+        assert [r for r in moved.reasons if r in named] == named
+        assert "source_recheck_needed" not in moved.reasons
+        disputed = with_dispute(again, "none", None)
+        assert disputed.next_step == "validate_lead"
+        assert [r for r in disputed.reasons if r in named] == named
+    # a row that is no decision carries none of them
+    plain = guidance_for_row(_head(**_MINED), code_state="fresh")
+    assert not {"discussion_unconfirmed", "check_flags_open", "source_removed"} & set(plain.reasons)
+
+
+def test_facts_of_reads_the_trust_fields() -> None:
+    from server.memory.app.decision_trust import TrustFields, facts_of
+    from server.memory.domain.review_state import Confirmation
+
+    flag: Any = SimpleNamespace(reviewed=False)
+    assert facts_of(None) is None
+    lead = facts_of(TrustFields(origin="meeting", check_flags=[flag]))
+    assert lead is not None and (lead.unconfirmed, lead.flags_open) == (True, True)
+    assert lead.source_gone is False
+    kept = facts_of(
+        TrustFields(
+            origin="chat",
+            check_flags=[flag],
+            source_gone=True,
+            confirmation=Confirmation(state="corrected"),
+        )
+    )
+    assert kept is not None
+    assert (kept.unconfirmed, kept.flags_open, kept.source_gone) == (False, False, True)
+    recorded = facts_of(TrustFields(origin="recorded"))
+    assert recorded is not None and not recorded.unconfirmed
+
+
+@pytest.mark.asyncio
+async def test_a_meeting_decision_hit_is_guided_as_a_lead(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a search hit's guidance is decided without its decision's trust facts."""
+    from server.memory.app.decision_trust import TrustFields
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {_KEY: _head(**_MINED)}
+
+    async def trust(org: str, rows: list[dict[str, Any]], **_: Any) -> dict[str, TrustFields]:
+        return {str(r["memory_id"]): TrustFields(origin="meeting") for r in rows}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "trust_fields", trust)
+    hit = _hit()
+    hit.memory_type = "decision"
+    await guidance.attach_search_guidance(_INPUT, [hit])
+    assert hit.origin == "meeting" and hit.use_guidance is not None
+    assert hit.use_guidance.next_step == "validate_lead"
+    assert "discussion_unconfirmed" in hit.use_guidance.reasons

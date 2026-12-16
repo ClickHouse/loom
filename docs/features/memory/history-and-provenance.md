@@ -36,7 +36,11 @@ and `dispute` for the underlying facts. The first applicable rule selects the st
 A memory nobody decided (`stage=undecided`, see
 [stage and speaker](extraction.md#stage-and-speaker)) adds `stage_undecided` after the
 rules' reasons. It changes no step: the label a printed line carries says the memory is
-no rule, and the reader asks the user before acting on it.
+no rule, and the reader asks the user before acting on it. A meeting or Slack decision
+no person confirmed adds `discussion_unconfirmed` after it, and one with a check flag
+nobody reviewed `check_flags_open`; a decision whose document was removed while a person
+kept it reads `source_removed` instead of a source recheck
+([unconfirmed decisions are leads](../tasks-and-decisions.md#unconfirmed-decisions-are-leads)).
 
 A person or process attests to a content hash. A missing hash gives `unknown`;
 a successful read showing no verifier gives `none`. Freshness measures the source
@@ -569,7 +573,12 @@ service account check. `verified_at` is the newest standing record of that kind.
 person's confirmation leaves `verified_by` on the first and moves `verified_at`; a
 withdraw moves `verified_by` to the next person who stands. The writer comes last
 because every reader of `verified_by` (`reviewed_only`, a copy rule's `verified`
-condition) asks whether another person stands behind the row. Actors are compared and
+condition) asks whether another person stands behind the row. A correction writes the
+reviewer's version under their name, so they are its writer and its `verified_by` alike:
+`reviewed_only` serves such a decision, when the extractor mined it from a document,
+while its `correct` record's result is the current content. A decision a person recorded
+passes only once another person confirms it
+([reviewed rows only](./search-and-ask.md#reviewed-rows-only)). Actors are compared and
 stored case-folded.
 
 An attestation made before review records were kept, by a server build that writes

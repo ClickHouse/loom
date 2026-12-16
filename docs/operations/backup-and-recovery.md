@@ -530,9 +530,9 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   completion, an edge the recovery pass closes at its first pass ten minutes after the
   request, or after the completion if that is later. An abandoned one is never run
   (`loom erasure-re-verify` owns it). A session erasure runs again after a ClickHouse
-  restore, which holds the session's turns, and has nothing to run after a Postgres
-  restore; `loom erasure-re-verify` counts a failed one by its session, and `--resume`
-  runs it again;
+  restore, which holds the session's turns, and after a Postgres restore runs its
+  thread head step (`pg_threads.delete`) alone; `loom erasure-re-verify` counts a failed
+  one by its session, and `--resume` runs it again;
 - after a ClickHouse restore: first holds, as deliveries that are not yet due, every
   Postgres revision and knowledge head committed after the point (less a writer's lease
   and an insert's bound, the margin a write drawn before the point may still commit
@@ -776,7 +776,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   or after the export: the apply refuses every point unless
   `--past-erasure-window` is passed. A deleted org's are
   left out: its deletion erased the sessions, and an org a restore brings back is deleted
-  again (the table above). A build from migration `205_session_erasure.sql` to 258 wrote
+  again (the table above). A build from migration `205_session_erasure.sql` to 260 wrote
   both audit rows after the ledger's and passed a failed write, so a session it erased may
   have neither once the ledger drops the saga: the file holds session erasures from the
   last beat of such a build's process in `loom.instances`, which keeps it for good, plus
@@ -929,15 +929,22 @@ an earlier restore, apply the earlier restore's file first, then the later one.
 
 ## The Postgres journal and a ClickHouse restore
 
-Under the Postgres authority, `loom.memory_revisions` holds every revision. After a
-ClickHouse restore, the versions committed since the backup are in the journal and not
-in the restored `memory_versions`; their content survives only while their payload
-(`row`) is still in the journal. With `LOOM_PG_PAYLOAD_CLEAR_ENABLED`, the
-`pg_payload_clear` worker clears the payloads of the versions every usable backup holds
+Under the Postgres authority, the journal (`loom.memory_journal`) holds each revision for
+at least the horizon below after its commit, and every revision that still owes
+ClickHouse a delivery
+([the journal](../architecture/storage-authority.md#the-journal-and-the-vector-stage)).
+After a ClickHouse restore, the versions committed since the backup are in the journal
+and not in the restored `memory_versions`, and `loom reconcile` publishes them again from
+the journal. The journal's partition worker stops with the deployment at step 1 of
+[restoring one store](#restoring-one-store), so choose a backup that started less than the
+horizon minus 60 minutes before that stop. Older history is in ClickHouse alone.
+
+`loom.memory_revisions` holds every revision too, which no restore reads. With
+`LOOM_PG_PAYLOAD_CLEAR_ENABLED`, the `pg_payload_clear` worker clears the payloads of the
+versions every usable backup holds
 ([payload clearing](../architecture/storage-authority.md#payload-clearing)). Leave it off
 when ClickHouse is not backed up, or keeps only its newest backup (ClickHouse Cloud's
-default): when that backup fails, no backup holds the cleared versions. The journal then
-keeps every payload.
+default): when that backup fails, no backup holds the cleared versions.
 
 **The horizon.** Set `LOOM_CH_BACKUP_INTERVAL_MINUTES` to how often a ClickHouse
 backup starts. The pass clears a version only once it was delivered to ClickHouse more

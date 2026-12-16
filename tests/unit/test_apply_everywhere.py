@@ -285,8 +285,7 @@ async def test_other_namespace_not_found(
     async def no_reach(org: str, namespace: str, role: Any = None) -> bool:
         return False
 
-    monkeypatch.setattr(authz, "row_reach", no_reach)
-    monkeypatch.setattr(ae, "row_reach", no_reach)
+    monkeypatch.setattr(authz, "row_reach", no_reach)  # both forms ask through it
     written = len(store.versions)
     assert (await _apply(memory_id)).reason == "not_found"
     assert (await _apply(namespace=NS, memory_key=KEY)).reason == "not_found"

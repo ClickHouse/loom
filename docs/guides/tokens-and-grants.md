@@ -105,7 +105,10 @@ profile's session. A hint for a run given neither option names the server of
 the session stored without `--profile` when `LOOM_BASE_URL` is unset; when it
 is set, `loom login` signs in there, as the run did, and the hint names no
 server. A sign-in hint never repeats `--org`, which at `loom login` picks the
-org's cell.
+org's cell. A message of the Python or TypeScript SDK that tells you to sign in
+names the whole command, such as
+`loom login --server https://loom.example.com --profile work`: the server the
+session was at or the client was built for, and the profile the client holds.
 
 **CI and services** have no one to approve a code. Give them a token that reads
 only the namespaces they need instead, made under **Settings → Tokens** (_Only what you
@@ -637,7 +640,15 @@ covers it gets the generic "cannot access" message
 classification cannot be read, access is denied.
 
 - Search fan-out, context packs and org-wide rollups skip the restricted namespaces the
-  caller cannot read. `code.repos` returns readable metadata only when its authorization
+  caller cannot read. `admin.users` lists no grant, request or owner of a restricted
+  namespace the caller cannot read, and answers a call that names one as a call that
+  names a namespace with no members. Every call runs the listing again, a call repeated
+  with one idempotency key included, so each call that names one the caller can read
+  writes its audit row. When the restricted set cannot be read it lists no user, and
+  `degraded` names `identity: restricted_unread`. `namespace.list` leaves out each
+  restricted namespace the caller cannot read; when the restricted set cannot be read it
+  lists no namespace, and `degraded` names `identity: restricted_unread`.
+  `code.repos` returns readable metadata only when its authorization
   gate admits the repository. It can also return permitted join, access-request or adoption
   metadata with `readable: false`, and one for each repository with an active directory
   row where the caller holds a grant or request; those rows omit populated index counts
@@ -667,6 +678,16 @@ classification cannot be read, access is denied.
 - `grants.pending_for_me` never lists a request on a restricted namespace with no admin to
   an org admin, and `namespace.join` refuses a request on a restricted namespace with no admin
   ([let people join](#let-people-join-a-namespace)).
+- A [bot](../operations/sso.md#bots-and-ci) can be registered with a role on a restricted
+  namespace. Its token then names the namespace, and reads or writes there only while the
+  token's own subject (`sa:<name>`, or `sa:<name>:<agent>` for an agent of a trust) holds a
+  live direct grant that reaches the op's role; on a restricted repository a member also
+  writes its own team rows with a viewer grant
+  ([restricted namespaces](../architecture/security.md#restricted-namespaces)). The bot
+  listing (`/v1/admin/bots.list`, `loom bot list`) shows a platform admin, and an operator
+  on the host, every registered role, this one included, and no grant: unlike the
+  memberships `admin.users` leaves out, a registration is the operator's configuration and
+  admits no bot there by itself.
 - `LOOM_RESTRICTED_SERVE=false` refuses every restricted read while ingest continues.
 
 > **Warning:** `loom mint-token` signs locally and is not checked against grants. Whoever

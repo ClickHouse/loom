@@ -50,6 +50,34 @@ export const DOCS_TEXT = {
   "ui.callout.commit": "Commit {c}",
   "ui.callout.commits": "Commits {first} to {c}",
   "ui.callout.by": "by {author}",
+  // A decision mark's parts (DecisionPartList), in the callout and the card's decision group.
+  "ui.callout.open_decision": "Open decision: {scenario}",
+  "ui.callout.show_all": "Show all",
+  "ui.callout.decisions_unread": "Couldn't read the decisions this mark names; try again.",
+  "ui.callout.retry": "Retry",
+  "ui.callout.unreadable_parts_one": "1 decision you can't read changed.",
+  "ui.callout.unreadable_parts": "{n} decisions you can't read changed.",
+  "ui.callout.decision_updating":
+    "Loom is still updating this mark to the decision's latest version; try again in a minute.",
+  // How a readable decision part changed, as its part line ends (lib/decisionParts.ts).
+  "ui.decision.kind.superseded": "· superseded by {successor}",
+  "ui.decision.kind.superseded_none": "· superseded",
+  "ui.decision.kind.revised": "· revised",
+  "ui.decision.kind.outcome_worked": "· outcome recorded: it worked",
+  "ui.decision.kind.outcome_failed": "· outcome recorded: it did not work",
+  "ui.decision.kind.outcome_recorded": "· outcome recorded",
+  "ui.decision.kind.retired": "· withdrawn",
+  "ui.decision.kind.expired": "· expired",
+  // The document view's Rests on panel.
+  "ui.rests_on.title": "Rests on",
+  "ui.rests_on.empty": "Rests on no decision.",
+  "ui.rests_on.unread": "Couldn't read the decisions this document rests on; try again.",
+  "ui.rests_on.retry": "Retry",
+  "ui.rests_on.see_stale": "see Possibly stale",
+  "ui.rests_on.set_by": "Set by decisions: in this document's frontmatter.",
+  // The Memories drawer's documents resting on a decision.
+  "ui.memory.resting_title": "Documents resting on this ({n})",
+  "ui.memory.resting_more": "and {n} more",
   "ui.ignore.text": "Loom stops marking this section for these anchors until their declaration changes:",
   "ui.still_accurate.parts": "This confirms every open part of the mark:",
   "ui.still_accurate.text": "Records that this section still holds after the change. It records no stewardship review.",
@@ -60,8 +88,29 @@ export const DOCS_TEXT = {
   "ui.still_accurate.sections": "These sections:",
   "ui.still_accurate.done_many": "Documents confirmed: {n}.",
   "ui.still_accurate.failed_some": "Documents not confirmed: {n}. {reason}",
+  "ui.still_accurate.note_required_document": "Write why the document still holds.",
+  // A decision mark's Still accurate.
+  "ui.still_accurate.decision_body":
+    "Records that this document still holds after these decision changes. It records no stewardship review.",
+  "ui.still_accurate.decision_parts_some": "This confirms these parts of the mark:",
+  "ui.still_accurate.decision_keeps_superseded":
+    'The document keeps resting on "{scenario}" ({key}), which was superseded. A later change to "{successor}" will not mark it.',
+  "ui.still_accurate.decision_keeps_superseded_none":
+    'The document keeps resting on "{scenario}" ({key}), which was superseded.',
+  "ui.still_accurate.decision_keeps_withdrawn":
+    'The document keeps resting on "{scenario}" ({key}), which was withdrawn; nothing marks it for that decision again.',
+  "ui.still_accurate.decision_unreadable_parts_one": "1 decision you cannot read stays open.",
+  "ui.still_accurate.decision_unreadable_parts": "{n} decisions you cannot read stay open.",
+  "ui.still_accurate.decision_unread_parts_one":
+    "1 decision could not be read just now and stays open; try again to check it.",
+  "ui.still_accurate.decision_unread_parts":
+    "{n} decisions could not be read just now and stay open; try again to check them.",
   // After a text write, the anchor warnings the server answered, each as served.
   "ui.write.anchor_warnings": "Stored with anchor warnings: {warnings}.",
+  // Upload a file, for one Markdown file whose frontmatter names decisions.
+  "ui.write.upload_decisions":
+    "This file's frontmatter names decisions. An upload stores frontmatter as text and links no decision; paste the file's text to link them.",
+  "ui.write.paste_instead": "Paste its text instead",
   // An anchor's or a part's state, and a part's change kind.
   "ui.state.fresh": "Current",
   "ui.state.moved": "Moved",
@@ -97,13 +146,20 @@ export const DOCS_TEXT = {
   "ui.repo.ask_admin": "Ask an admin of {repo} to turn on repository documents.",
   "ui.repo.documents": "Documents",
   "ui.repo.anchor_warnings": "Anchor warnings: {n}",
+  "ui.repo.decision_warnings": "Decision warnings: {n}",
   "ui.repo.no_documents": "No Markdown file of this repository is a document yet.",
-  "ui.repo.stale_title": "Possibly stale, by commit",
+  "ui.repo.stale_title": "Possibly stale",
   "ui.repo.source_group": "Built from a source",
+  "ui.repo.decision_group": "A decision it rests on changed",
   "ui.repo.no_commit_group": "Commit not shown",
   "ui.repo.none_stale": "No section that describes this repository is marked.",
   "ui.repo.left_out": "Left out: {names}. {reason}",
   "ui.repo.none_writable": "None of these documents is one you can write.",
+  // The Review line of the card's Decisions and pull requests group, before its Review link.
+  "ui.repo.pr_undecided": "{n} undecided decisions from merged PRs — ",
+  "ui.repo.pr_undecided_one": "1 undecided decision from merged PRs — ",
+  "ui.repo.pr_undecided_unread": "Couldn't count the undecided decisions from merged PRs — ",
+  "ui.repo.review": "Review",
   // The worklist's kind of sections with an open mark, and Stewardship's count of them.
   "ui.worklist.stale_section": "Possibly stale sections",
   "ui.worklist.open_section": "Open {section} of {uri} in the Library",

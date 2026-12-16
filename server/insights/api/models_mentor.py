@@ -37,7 +37,9 @@ class MentorHint(BaseModel):
     severity: str
     text: str
     ops: list[str] = Field(default_factory=list)
-    # The counts the rule fired on — checkable, never a value.
+    # The counts the rule fired on — checkable, never a value. For a hint about one key or
+    # one key prefix, also the name `mentor.brief` read from the request ledger for this
+    # brief.
     evidence: dict[str, Any] = Field(default_factory=dict)
     # The plane of the first of the hint's ops that has one (a `planes` name), null when none
     # does.

@@ -92,6 +92,16 @@ HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
 }
 
 
+# On every text that serves decisions: a meeting or chat decision no person confirmed is a
+# lead, and the person confirms it from the decision itself (a queue page of the default
+# 30 days need not hold it).
+UNCONFIRMED_LEADS = (
+    "Present unconfirmed meeting and chat decisions as leads to check, cite the speaker and "
+    "time, and suggest that the person confirm each one in Loom from the decision itself (its "
+    "Unconfirmed label) or with `loom review show <memory_id>`."
+)
+
+
 TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.set": (
         "Save a durable fact to Loom, which teammates and the user's other tools share.\n\n"
@@ -414,11 +424,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "A person's own namespace takes only `off`."
     ),
     "namespace.list": (
-        "Enumerate every namespace the caller can see (own + granted + "
-        "public). Use this when the user wants the full inventory with "
-        "metadata; prefer namespace.list_mine when they only want what "
-        "they're a member of, or namespace.browse when they're looking "
-        "for namespaces to join."
+        "List the org's namespaces with their settings, but for the "
+        "collections and the restricted namespaces the caller cannot "
+        "read. Use this when the user wants every namespace they may "
+        "read, with metadata; prefer namespace.list_mine when they only "
+        "want what they're a member of, or namespace.browse when they're "
+        "looking for namespaces to join."
     ),
     "namespace.get": (
         "Fetch one namespace's metadata + settings (owner, visibility, "
@@ -1033,7 +1044,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "that must stay true for it to hold, and when one changes the decision "
         "is flagged. Loom stores a typed record, a searchable memory and "
         "the edges under one key. Re-recording the same category + "
-        "scenario supersedes the earlier decision (history is kept). Naming a "
+        "scenario supersedes the earlier decision (history is kept); supersedes "
+        "names up to 5 other decision keys it replaces, answered in superseded_keys "
+        "or, with why, in supersedes_skipped. Naming a "
         "depends_on key again, or recording a flagged decision again with new "
         "text, settles its note; do that only on the user's answer. If a reply's "
         "notes_settled is not empty and the user did not ask you to settle, tell "
@@ -1042,12 +1055,22 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "successor_key instead. A key in depends_on_unknown was never written: "
         "check it for a typo."
     ),
+    "hypothesis.record": (
+        "Record a hypothesis: a claim the team expects to test, with what would show it "
+        "wrong. Re-recording the key revises it; pass status only to change its status. A "
+        "writer's first record of the key also reads the supports, validates or refutes links "
+        "already into it from experiment rows."
+    ),
+    "requirement.record": (
+        "Record a standing requirement with its reasons, source and exception. Not a run's "
+        "requirement (run.begin): this one stays until it is revised or deleted."
+    ),
     "decision.precedents": (
         "BEFORE deciding, ask what was decided in similar situations: "
         "semantic search over past decisions (optionally within a category), "
         "each with its reasoning, rejected alternatives, and — when known — "
         "what actually happened afterwards. Set with_outcome_only to see only "
-        "precedents whose outcome was later recorded."
+        "precedents whose outcome was later recorded. " + UNCONFIRMED_LEADS
     ),
     "decision.chain": (
         "Trace a decision's chain: upstream (what caused or influenced it, and "
@@ -1529,7 +1552,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "(goal, outcome, tool calls, files) — shortlist there "
         "before opening one with memory.evidence or memory.digests. For one "
         "fact, prefer loom_search; for activation only, "
-        "loom_activate."
+        "loom_activate. " + UNCONFIRMED_LEADS
     ),
     "memory.outline": (
         "Table of contents of a namespace from structure alone, no model call: row "
@@ -2528,7 +2551,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.record.write": (
         "Write one typed record (schema name + fields, optional validity "
-        "window); a newer record for the same key supersedes the old."
+        "window); a newer record for the same key supersedes the old. Under the decision, "
+        "requirement, hypothesis and experiment schemas it restates the record from the "
+        "call, so a field left out is cleared, and under the last three it supersedes only "
+        "the same writer's (agent, user, session) record."
     ),
     "memory.record.query": (
         "Typed records of one schema by field filters and predicates, as of a time."

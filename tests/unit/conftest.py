@@ -130,6 +130,23 @@ def _no_usage_meter_state() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _decision_links_closed() -> Iterator[None]:
+    """The decision links gate reads closed, with no fleet read and nothing cached
+    between tests; a test that links decisions opens it with
+    `monkeypatch.setattr(decision_gate, "links_open", ...)`. (Not `monkeypatch`, as
+    `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import decision_gate
+
+    async def closed() -> bool:
+        return False
+
+    real = decision_gate.links_open
+    decision_gate.links_open = closed  # type: ignore[assignment]
+    yield
+    decision_gate.links_open = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_vector_index_state() -> Iterator[None]:
     """A knowledge write asks which namespaces have a vector index, and the answer is
     kept per org for a cache period: without this a test would be served the state
@@ -315,16 +332,17 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
-    """A sync turn reads its source's retention and its acting changes, and a source's
-    add, list, inspect and removal read or write its controls, changes and governance
-    row (`server.knowledge.store.source_controls`, `source_governance`), and list and
-    inspect read the namespace's documents retention beside it. The unit fakes hold none
-    of them: each read finds no row and no namespace retention and each write is dropped,
-    unless a test is marked `source_controls` or patches the statement it runs. No
-    `monkeypatch`, as above."""
+    """A sync turn reads its source's retention, its acting changes and its exclusion
+    rules, and a source's add, list, inspect and removal read or write its controls,
+    changes, rules and governance row (`server.knowledge.store.source_controls`,
+    `source_rules`, `source_governance`), and list and inspect read the namespace's
+    documents retention beside it. The unit fakes hold none of them: each read finds no
+    row and no namespace retention and each write is dropped, unless a test is marked
+    `source_controls` or patches the statement it runs. No `monkeypatch`, as above."""
     from server.knowledge.app import source_controls as controls_app
     from server.knowledge.store import source_controls as controls
     from server.knowledge.store import source_governance as governance
+    from server.knowledge.store import source_rules as rules
 
     async def _none(*_args: Any, **_kwargs: Any) -> None:
         return None
@@ -376,6 +394,22 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
             "retention_page": _no_rows,
             "counts": _nothing_counted,
             "pass_order": _no_map,
+            "stored_items": _no_rows,
+            "stored_copies": _no_map,
+            "turn_headers": _no_map,
+            "deferred_rule_removals": _no_map,
+        },
+        rules: {
+            "read_active": _no_rows,
+            "active_rule_ids": _no_keys,
+            "rules_version": _zero,
+            "ruled_sources": _no_keys,
+            "document_notes": _no_rows,
+            "write_notes": _none,
+            "next_rule_no": _first,
+            "rules_next_version": _first,
+            "insert": _none,
+            "delete_namespaces": _none,
         },
         controls_app: {"namespace_retention": _no_namespace_retention},
     }

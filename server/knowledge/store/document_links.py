@@ -281,6 +281,33 @@ def resting_term(org: str, namespace: str, key: str) -> Callable[[dict[str, Any]
     return term
 
 
+async def resting_pages(
+    org: str, namespace: str, keys: Sequence[str], *, limit: int, ch: _CHClient | None = None
+) -> list[tuple[str, str]]:
+    """(namespace, source_uri) of the documents with a live rests_on edge to any of the
+    decisions `keys` of `namespace`, in that order, at most `limit`: a prefix read of the
+    reverse table, decided on its newest versions, as `resting_term` reads one key."""
+    if not keys:
+        return []
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT DISTINCT namespace, source_uri FROM {TARGETS_TABLE} FINAL
+        WHERE org = {{org:String}} AND target_namespace = {{ns:String}}
+          AND target_key IN {{tk:Array(UInt64)}} AND kind = 'rests_on'
+          AND tombstoned_at IS NULL
+        ORDER BY namespace, source_uri
+        LIMIT {{lim:UInt32}}
+        """,
+        {
+            "org": org,
+            "ns": namespace,
+            "tk": sorted({rules.target_key(org, namespace, k) for k in keys}),
+            "lim": limit,
+        },
+    )
+    return [(str(r["namespace"]), str(r["source_uri"])) for r in rows]
+
+
 async def indexed_keys(
     org: str, page: Sequence[LinkRow], *, ch: _CHClient | None = None
 ) -> set[EdgeKey]:

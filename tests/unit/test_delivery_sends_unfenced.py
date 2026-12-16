@@ -1,12 +1,12 @@
-"""Under Postgres a delivery's ClickHouse sends (a flush's memory rows, search documents
-and old vectors' retirement, and the publication lanes') take no fence: each runs under
-its delivery lease, takes the refusal locks and checks the refusals in its Postgres
-transaction, and sends its insert inside it. Every other sender, and every sender under
-ClickHouse alone, keeps its fence. docs/architecture/rolling-upgrades.md, rule 317."""
+"""Under Postgres a delivery's ClickHouse sends (the publication lanes' memory rows,
+search documents and old vectors' retirement) take no fence: each runs under its delivery
+lease, takes the refusal locks and checks the refusals in its Postgres transaction, and
+sends its insert inside it. A content send commits a content delivery row instead
+(`content_deliveries`). Every other sender, and every sender under ClickHouse alone,
+keeps its fence. docs/architecture/rolling-upgrades.md, rule 317."""
 
 from __future__ import annotations
 
-import asyncio
 import contextvars
 import json
 import time
@@ -17,13 +17,12 @@ from typing import Any
 
 import pytest
 
-from server.core import lease_writes, pg, pg_lease
+from server.core import content_deliveries, lease_writes, pg, pg_lease
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.hashing import served_row_value, sha256_value
 from server.memory.store import (
     embeddings,
     inserts,
-    pg_batch,
     pg_memory,
     pg_publish,
     refusals,
@@ -110,7 +109,8 @@ class _Connection:
         self.stores, self.n = stores, n
 
     async def execute(self, sql: str, *args: Any) -> None:
-        return None
+        if sql == content_deliveries._DELETE:
+            self.stores.events.append(("close", self.n))
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         return not self.stores.locked if "pg_try_advisory" in sql else None
@@ -191,39 +191,6 @@ def _keeps_its_fence(stores: _Stores) -> None:
         assert any("_migration_lock" in sql for sql in stores.keeper.sql)
 
 
-async def test_a_flush_sends_its_memory_row_and_document_without_a_fence(
-    stores: _Stores, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A one-revision flush sends no `loom.leases` statement: its memory row and its
-    search document each take the refusal locks and checks first."""
-    landed: list[Any] = []
-
-    async def owing(keys: Any, **_: Any) -> dict[IdentityKey, tuple[dict[str, Any], int]]:
-        return {k: (stores.heads[k], 0) for k in keys if k in stores.heads}
-
-    async def complete_each(done: Any) -> None:
-        landed.extend(done)
-
-    async def nothing(*_: Any, **__: Any) -> None:
-        return None
-
-    monkeypatch.setattr(pg_memory, "heads_owing", owing)
-    monkeypatch.setattr(pg_memory, "complete_each", complete_each)
-    monkeypatch.setattr(pg_memory, "hand_over", nothing)
-    monkeypatch.setattr(pg_publish, "insert_audit_rows", nothing)
-    monkeypatch.setitem(pg_batch._batches, asyncio.get_running_loop(), pg_batch._Batch())
-    row = _head(stores)
-    full = MEMORY_ROW | AUDIT_ROW | SEARCH_DOC
-    committed = pg_memory.Committed(
-        rows=[row], audits=[], seqs=[_SEQ], targets=[full], deadline=time.monotonic() + 30
-    )
-    await pg_batch.submit(committed, documents=[_document(row)], ch=stores)
-    assert [(c.seq, c.done) for c in landed] == [(_SEQ, full)]
-    stores.checked_before("loom.memory")
-    stores.checked_before("loom.memory_embeddings")
-    assert stores.unfenced()
-
-
 async def test_the_publication_lanes_memory_rows_go_without_a_fence(
     stores: _Stores, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -291,6 +258,7 @@ async def test_the_publication_lanes_search_documents_go_without_a_fence(
         row=row,
         audit={},
         deadline=time.monotonic() + 60,
+        staged=pg_memory.Staged("m", [1.0, 0.0], []),
     )
     cleared: list[Any] = []
 
@@ -303,7 +271,7 @@ async def test_the_publication_lanes_search_documents_go_without_a_fence(
     async def heads(owed: Any, deadline: float) -> Any:
         return owed
 
-    async def documents(built: Any, **_: Any) -> list[dict[str, Any]]:
+    def documents(built: Any, **_: Any) -> list[dict[str, Any]]:
         return [_document(c.row) for c in built]
 
     async def complete_each(clears: list[pg_memory.Clear]) -> None:
@@ -416,11 +384,26 @@ async def test_a_reject_with_no_hash_keeps_its_fence(stores: _Stores) -> None:
     _keeps_its_fence(stores)
 
 
-async def test_raw_content_keeps_its_fence(stores: _Stores) -> None:
+async def test_raw_content_commits_a_content_row_and_takes_no_fence(
+    stores: _Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A content send opens its delivery row before the checked transaction and closes it
+    in that transaction after the insert (`content_deliveries`)."""
+    opened: list[str] = []
+
+    async def execute(sql: str, *args: Any) -> str:
+        opened.append(sql)
+        return "OK"
+
+    monkeypatch.setattr(pg, "execute", execute)
     chunk = {**_head(stores), "content": _VALUE, "caption": "", "chunk_index": 0}
     await refusals.insert_content_rows(stores, "loom.memory_chunks", [chunk])
     assert stores.inserted["loom.memory_chunks"]
-    _keeps_its_fence(stores)
+    assert opened == [content_deliveries._OPEN]
+    stores.checked_before("loom.memory_chunks")
+    (insert,) = [e for e in stores.events if e[0] == "insert"]
+    assert stores.events[stores.events.index(insert) + 1] == ("close", insert[2])
+    assert stores.unfenced()
 
 
 async def test_an_extraction_payload_keeps_its_fence(stores: _Stores) -> None:
