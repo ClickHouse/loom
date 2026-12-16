@@ -2281,8 +2281,9 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of the review record store (`server.memory.store.decision_reviews`):
     a decision's records, the upgrade backfill's candidates and namespaces, the keyset
-    pages of the reconcile leg and of its reject sweep and its stored state, the deletes of a purge and of an upgrade
-    record an erasure reached; then the versions a correction's texts are read from."""
+    pages of the reconcile leg and of its reject sweep and its stored state, the deletes
+    of a purge and of an upgrade record an erasure reached; then the versions a
+    correction's texts are read from."""
     from server.memory.store import decision_reviews as store
     from server.memory.store import history
     from server.memory.store.rows import Identity

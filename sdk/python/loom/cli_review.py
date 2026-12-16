@@ -7,10 +7,10 @@ mark.
   loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --from d.json --apply
   loom review confirm 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng
   loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply
-  loom review correct m_77a1 --namespace eng --outcome "Keep the in-process cache at 80 MB" \
-      --sha256 <content_sha256> --apply
-  loom review reject m_77a1 --namespace eng --reason "Not decided in this meeting" \
-      --sha256 <content_sha256> --apply
+  loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\
+      --outcome "Keep the in-process cache at 80 MB" --sha256 <content_sha256> --apply
+  loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\
+      --reason "Not decided in this meeting" --sha256 <content_sha256> --apply
 
 `show` reads the decision with memory.get_by_id and prints it, its origin, the quote with
 its speaker, offset and UTC time, its check flags, its confirmation and the full

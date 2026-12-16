@@ -76,10 +76,7 @@ REFUSAL_COPY: Final[dict[tuple[str, str], str]] = {
         "Only a person edits a decision; a service account's confirm is recorded as checked "
         "by a process."
     ),
-    ("reject", PERSON_REQUIRED): (
-        "Only a person marks a decision wrong; a service account's confirm is recorded as "
-        "checked by a process."
-    ),
+    ("reject", PERSON_REQUIRED): "Only a person marks a decision wrong.",
     ("reject", ADMIN_REQUIRED): (
         "Another person confirmed, edited or pinned this decision, so marking it wrong needs "
         "a namespace admin."
@@ -119,8 +116,8 @@ ERROR_COPY: Final[dict[str, str]] = {
     REASON: "reason is taken only with action reject.",
     USE_DECISION_REVIEW: (
         "A decision mined from a meeting, chat or document is marked wrong with "
-        "decision.review (the review queue, or loom review reject), which records who "
-        "marked it and keeps it from being mined again."
+        "decision.review (Mark as wrong… on the decision in the dashboard, or loom review "
+        "reject), which records who marked it and keeps it from being mined again."
     ),
     REVIEW_HISTORY_FULL: (
         "This decision holds more review records than Loom reads for one decision, so it "

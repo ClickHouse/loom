@@ -57,10 +57,7 @@ EVERY_ORIGIN = {
         "Only a person edits a decision; a service account's confirm is recorded as checked "
         "by a process."
     ),
-    ("reject", PERSON_REQUIRED): (
-        "Only a person marks a decision wrong; a service account's confirm is recorded as "
-        "checked by a process."
-    ),
+    ("reject", PERSON_REQUIRED): "Only a person marks a decision wrong.",
     ("reject", ADMIN_REQUIRED): (
         "Another person confirmed, edited or pinned this decision, so marking it wrong needs "
         "a namespace admin."
@@ -84,8 +81,8 @@ def test_each_sentence_is_written_for_the_decisions_origin(origin: str) -> None:
 
 def test_only_the_person_required_sentences_name_a_service_account() -> None:
     for (action, reason), sentence in REFUSAL_COPY.items():
-        names_one = "service account" in sentence
-        assert names_one == (reason == PERSON_REQUIRED), (action, reason)
+        if "service account" in sentence:
+            assert reason == PERSON_REQUIRED, (action, reason)
 
 
 @pytest.mark.parametrize(

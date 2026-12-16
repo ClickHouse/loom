@@ -85,6 +85,7 @@ from server.memory.domain.lineage import LineageEdge, MemoryKey, parse_citation
 from server.memory.domain.lock import assert_unlocked
 from server.memory.domain.review_copy import CHANGED, ERROR_COPY, refusal_text
 from server.memory.domain.review_state import (
+    ADMIN_REQUIRED,
     AS_ADMIN,
     CORRECTABLE_FIELDS,
     DECISION_REVIEW_MIGRATION,
@@ -688,6 +689,20 @@ def _check_lock(row: MemoryRow, action: str) -> None:
         assert_unlocked(row, "delete", op=_REVIEW)
 
 
+def _note_unread_grant(action: str, why: str, reads: _ReviewReads) -> None:
+    """Count the refusal `why` of `action` as the server's when a grant that could not be
+    read decided it: the write grant decides a confirm's refusal and a writer_required,
+    the admin grant an admin_required and the reopen of a mark another person made."""
+    if why == ADMIN_REQUIRED or (why == MARKED_WRONG and action == "withdraw"):
+        unread = reads.may_admin is None
+    elif why == MARKED_WRONG:
+        unread = False  # only a withdraw reopens a decision marked wrong
+    else:
+        unread = (action == "confirm" or why == WRITER_REQUIRED) and reads.may_write is None
+    if unread:
+        note_answered_unverified()
+
+
 async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> DecisionReviewOutput:
     """The review under the lease: decide on the head and records read now, record the
     action (none for a repeat), converge the status, edges and attestation, and answer."""
@@ -727,14 +742,14 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
             after = await _reject_again(head, record, sha, may_write=reads.may_write, origin=origin)
     else:
         if reason:  # after the repeats: a retry is not refused by what changed since
-            if action == "confirm" and reads.may_write is None:
-                note_answered_unverified()  # the write grant decides a confirm's refusal
+            _note_unread_grant(action, reason, reads)
             raise AuthInsufficientError(
                 refusal_text(action, reason, origin=origin, participant=offer.participant),
                 reason=reason,
             )
         if action not in offer.actions:
             why = MARKED_WRONG if head.status == "rejected" else NOTHING_TO_WITHDRAW
+            _note_unread_grant(action, why, reads)
             raise ValidationError(ERROR_COPY[why], reason=why)
         record, after = await _dispatch(input, head, records, actor, sha, offer.participant)
         stored = [*stored, record]
@@ -754,7 +769,7 @@ async def _review_reads(row: MemoryRow) -> _ReviewReads:
     namespace, side by side, each read where the decision's last write went. A document in
     a namespace the caller cannot read is read for its participant emails only. A grant
     that could not be read is no grant, and marks only a refusal it decided as the
-    server's (`_review`)."""
+    server's (`_note_unread_grant`)."""
     org, ns, mid = row.org, row.namespace, str(row.memory_id)
     key = _key_of(row)
     mined = is_mined(row)
@@ -1091,9 +1106,10 @@ async def converge(
     (`caller` RECONCILE_ACTOR) each leave a `decision.review.reconcile` audit row."""
     facts = row_facts(row)
     folded = adopted(records, facts)
+    standing = standing_reject(folded)
     status = _status_move(folded, facts)
     if status:
-        head = await _write_status(row, folded, status)
+        head = await _write_status(row, standing)
         if head is None:
             return Converged()
         if head.status == status:
@@ -1102,7 +1118,6 @@ async def converge(
         else:
             status = ""  # the write's guard left a head that moved since the read
         row, facts = head, row_facts(head)
-    standing = standing_reject(folded)
     moved, behind = await _move_edges(row, facts, standing, edges)
     if moved:
         state = "refused" if standing is not None else "live"
@@ -1113,22 +1128,21 @@ async def converge(
     return Converged(status, moved, written)
 
 
-async def _write_status(
-    row: MemoryRow, records: Sequence[ReviewRecord], status: str
-) -> MemoryRow | None:
-    """Reject the decision at the content `row` holds, or reopen it; its head read again."""
-    if status == "active":
+async def _write_status(row: MemoryRow, standing: ReviewRecord | None) -> MemoryRow | None:
+    """Reject the decision at the content `row` holds for the standing reject, or reopen it
+    when none stands (`expected_status` asks `rejected` only with one, `active` only
+    without); its head read again."""
+    if standing is None:
         return await _reopen(row)
     mid = str(row.memory_id)
     sha = served_content_sha256(row.value)
-    standing = standing_reject(records)
     await reject_by_identity(
         row.org,
         row.namespace,
         row.agent,
         row.user_id,
         row.memory_key,
-        reject_reason_text(standing.review_id if standing is not None else ""),
+        reject_reason_text(standing.review_id),
         skip=lambda h: (
             str(h.memory_id) != mid
             or served_content_sha256(h.value) != sha

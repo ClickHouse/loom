@@ -93,7 +93,7 @@ import {
   absoluteTime,
   relativeTime,
   formatValue,
-  utcDate,
+  listTimeTitle,
   PROPOSED_TAG,
   SENTINEL_AGENTS,
   tagLabel,
@@ -3616,9 +3616,10 @@ type RejectedDecision = {
   degraded?: string[] | null;
 };
 
-/** What a rejected decision's badge says: "Marked wrong" with who marked it and when, for
- *  one a review marked; "Rejected" without a reviewer otherwise. A read whose review records
- *  went unread says so, never that no reviewer is recorded. */
+/** What a rejected decision's badge says: "Marked wrong" with who marked it and when, the
+ *  UTC day with its time (a tooltip carries no title of its own), for one a review marked;
+ *  "Rejected" without a reviewer otherwise. A read whose review records went unread says
+ *  so, never that no reviewer is recorded. */
 export function rejectedDecision(d: RejectedDecision): { state: BadgeState; text: string; about: string } {
   const notice = reviewNotice(d.degraded ?? undefined);
   if (notice && !notice.labelKept) return { state: "danger", text: "Rejected", about: notice.line };
@@ -3636,7 +3637,7 @@ export function rejectedDecision(d: RejectedDecision): { state: BadgeState; text
   return {
     state: "danger",
     text: "Marked wrong",
-    about: `${who} marked this decision wrong on ${utcDate(mark.at)}. It is out of search${mined}. The person who marked it, or a namespace admin, can reopen it.`,
+    about: `${who} marked this decision wrong on ${listTimeTitle(mark.at)}. It is out of search${mined}. The person who marked it, or a namespace admin, can reopen it.`,
   };
 }
 

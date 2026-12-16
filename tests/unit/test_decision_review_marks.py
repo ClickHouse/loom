@@ -15,6 +15,8 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from server.auth import fail_closed
+from server.core import request_work
 from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
 from server.core.hashing import served_content_sha256
 from server.knowledge.domain.removals import PRIVACY_CAUSES
@@ -48,6 +50,7 @@ class _Marks:
     def __init__(self, op: _Op, monkeypatch: pytest.MonkeyPatch) -> None:
         self.op = op
         self.admins: set[str] = {CARL}
+        self.unread: set[Role] = set()  # the grants whose read fails
         self.edges: list[LineageEdge] = [_edge()]
         self.edge_writes: list[tuple[str, list[str]]] = []
         self.status_writes: list[str] = []
@@ -58,6 +61,8 @@ class _Marks:
 
         async def row_reach(org: str, ns: str, role: Any) -> bool | None:
             actor = dr.trust.fold_principal(dr.deciding_actor())
+            if role in marks.unread:
+                return None
             if role is Role.ADMIN:
                 return actor in marks.admins
             return actor in op.writers
@@ -315,6 +320,42 @@ async def test_an_admin_reopens_a_rejection_no_record_explains(m: _Marks) -> Non
         True,
         True,
     )
+
+
+# A grant that could not be read
+
+_CALLS = {
+    "confirm": lambda actor: _review(actor),
+    "correct": lambda actor: _correct(actor, outcome="Keep both"),
+    "reject": lambda actor: _mark(actor),
+    "withdraw": lambda actor: _review(actor, "withdraw"),
+}
+
+
+@pytest.mark.parametrize(
+    ("before", "unread", "actor", "action", "reason", "marked"),
+    [
+        ("", Role.WRITER, BEN, "correct", "writer_required", True),
+        ("", Role.WRITER, BEN, "reject", "writer_required", True),
+        ("confirm", Role.ADMIN, BEN, "reject", "admin_required", True),
+        ("reject", Role.ADMIN, ANA, "withdraw", "marked_wrong", True),
+        # Only a withdraw reopens a decision marked wrong: no grant decided this one.
+        ("reject", Role.WRITER, CARL, "confirm", "marked_wrong", False),
+    ],
+)
+async def test_a_refusal_an_unread_grant_decided_is_the_servers(
+    m: _Marks, before: str, unread: Role, actor: str, action: str, reason: str, marked: bool
+) -> None:
+    """Fails when a review refused because a grant could not be read counts as the
+    caller's error, or when a refusal no grant decided counts as the server's."""
+    if before:
+        await _CALLS[before](CARL if before == "confirm" else BEN)
+    m.unread.add(unread)
+    request_work.begin()
+    with pytest.raises((AuthInsufficientError, ValidationError)) as e:
+        await _CALLS[action](actor)
+    assert e.value.to_detail()["reason"] == reason
+    assert fail_closed.answered_unverified() is marked
 
 
 # A write that fails once is finished by a retry or the leg

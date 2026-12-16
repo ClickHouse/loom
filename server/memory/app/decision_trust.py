@@ -603,9 +603,9 @@ async def _roles(
     async def reach(role: Role) -> list[bool | None]:
         return await asyncio.gather(*(row_reach(org, ns, role) for ns in namespaces))
 
-    none: list[bool | None] = [False] * len(namespaces)
+    not_admin: list[bool | None] = [False] * len(namespaces)
     writes, admins = await asyncio.gather(
-        reach(Role.WRITER), reach(Role.ADMIN) if admin else skipped(none)
+        reach(Role.WRITER), reach(Role.ADMIN) if admin else skipped(not_admin)
     )
     unread = None in writes or None in admins
     if unread:

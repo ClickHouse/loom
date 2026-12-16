@@ -550,7 +550,7 @@ describe("MemoryInspector lifecycle actions", () => {
       const about = screen.getByRole("button", { name: "About marked wrong" });
       await userEvent.hover(about);
       const tip = await screen.findByRole("tooltip");
-      expect(tip).toHaveTextContent("marked this decision wrong on Nov 4, 2026");
+      expect(tip).toHaveTextContent("marked this decision wrong on Nov 4, 2026, 10:00 UTC.");
       expect(tip).toHaveTextContent("won't be mined again from this quote");
       cleanup();
       await open(
