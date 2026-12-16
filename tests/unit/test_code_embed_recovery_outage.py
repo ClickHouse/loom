@@ -3,9 +3,10 @@ code embedding recovery leaves the stub as it is, with no attempt spent, and sen
 When the provider answers the probe, a text it did not answer alone waits while its
 neighbours embed. When it does not, the org sends no other call that pass, and the table
 reads past its stubs; a second org's probe unanswered after that means the provider is
-down, and the pass sends no other call. Charging each stub an attempt would mark every one
-failed by the attempt cap, and recovery never fills a failed row once the provider is back.
-A text the provider refuses is still charged to its row."""
+down, and the pass sends no other call, unless that org was set aside on the last pass
+too. Charging each stub an attempt would mark every one failed by the attempt cap, and
+recovery never fills a failed row once the provider is back. A text the provider refuses
+is still charged to its row."""
 
 from __future__ import annotations
 
@@ -17,9 +18,9 @@ import pytest
 
 from server.code.workers import embed_recovery as w
 from server.core.errors import ProviderUnavailableError
+from server.embedding.outage import Outage
 from server.llm import customer
 from server.settings import settings
-from server.workers.holds import Outage
 from tests.unit.test_code_embed_recovery_reuse import _Repo
 from tests.unit.test_workers_poll_the_work import _chunk_stub, _FakeCodeRepo, _summary_stub
 
@@ -164,6 +165,17 @@ def test_the_vectors_bought_before_the_provider_went_down_are_written() -> None:
     assert result.provider_unavailable == 3 and result.set_aside == {"acme"}
 
 
+def test_texts_not_answered_after_an_answered_probe_send_no_probe_of_their_own() -> None:
+    """The batch's probe was answered and no text since: a provider that answers the probe
+    but no real text draws one call per text, not two."""
+    emb = _Down(unanswered=("def f0()", "def f1()"))
+    emb.down = False
+    texts = ["def f0()", "def f1()", "def f2()"]
+    vectors, failures = asyncio.run(w._vectors_for(emb, texts, Outage()))
+    assert set(vectors) == {2} and failures == {}
+    assert emb.calls == {"": 5}  # the batch, the probe, then each text alone
+
+
 @pytest.mark.parametrize("down", [True, False], ids=["provider-down", "text-never-answered"])
 def test_a_call_of_one_text_not_answered_is_not_sent_again(down: bool) -> None:
     outage, emb = Outage(), _Down(unanswered=("def f0()",))
@@ -226,6 +238,7 @@ def scans(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(w, "_full_scan_at", time.monotonic())
     monkeypatch.setattr(w, "_unpublished", set())
     monkeypatch.setattr(w, "_key_refused_since", {})
+    monkeypatch.setattr(w, "_last_set_aside", set())
     return setup
 
 
@@ -405,6 +418,51 @@ def test_a_page_an_unanswered_org_fills_does_not_hold_back_the_others(
     assert len(written) == 4 and all(r["embedding_dim"] == 8 for r in written)
 
 
+@pytest.mark.parametrize("batch", [3, 2], ids=["same-page", "next-page"])
+def test_two_orgs_whose_calls_go_unanswered_do_not_hold_back_a_third(
+    monkeypatch: pytest.MonkeyPatch, scans: Any, batch: int
+) -> None:
+    """Two orgs' calls go unanswered (a gateway's retryable status for their identities
+    alone) and their stubs are the oldest: the first pass cannot tell that from the provider
+    being down. At the next pass their probes do not say so, since the pass before set them
+    aside too, so the third org's chunks and summaries embed, on the page with their stubs
+    or on the one read past them."""
+    monkeypatch.setattr(settings, "code_embed_recovery_batch", batch)
+    chunks = [
+        {**_chunk_stub("team-a", i, 100 * i), "org": o}
+        for i, o in enumerate(["a"] * 3 + ["b"] * 3 + ["c"] * 2, 1)
+    ]
+    summary = {**_summary_stub("team-a", 1, 900), "org": "c"}
+    _repo, emb = scans(
+        {"code_chunks": chunks, "code_summaries": [summary]},
+        [(o, "team-a") for o in ("a", "b", "c")],
+    )
+    emb.down, emb.down_for = False, {"a", "b"}
+    result = asyncio.run(w.run_pass())
+    assert result.provider_down and result.rows_written == 0
+    result = asyncio.run(w.run_pass())
+    assert not result.provider_down and result.set_aside == {"a", "b"}
+    assert (result.chunks_embedded, result.summaries_embedded) == (2, 1)
+    assert emb.calls == {"a": 4, "b": 4, "c": 2}
+
+
+def test_a_provider_down_is_found_with_the_orgs_the_last_pass_set_aside(scans: Any) -> None:
+    """The provider is down: the orgs the last pass set aside do not say so alone, but the
+    next org's probe does, and the pass after calls the first two orgs again. A pass sends
+    a few calls, never one per org."""
+    chunks = [{**_chunk_stub("team-a", i, 100 * i), "org": o} for i, o in enumerate("abcde", 1)]
+    _repo, emb = scans({"code_chunks": chunks}, [(o, "team-a") for o in "abcde"])
+    calls: list[dict[str, int]] = []
+    for _ in range(4):
+        before = dict(emb.calls)
+        result = asyncio.run(w.run_pass())
+        assert result.provider_down and result.rows_written == 0
+        calls.append(
+            {o: n - before.get(o, 0) for o, n in emb.calls.items() if n > before.get(o, 0)}
+        )
+    assert calls == [{"a": 2, "b": 2}, {"a": 2, "b": 2, "c": 2}] * 2
+
+
 @pytest.fixture
 def backfill(monkeypatch: pytest.MonkeyPatch) -> Any:
     """`_backfill_embed` over a repo whose pages are the first three stubs not yet embedded,
@@ -480,7 +538,6 @@ def test_the_embed_phase_sends_a_text_never_answered_once(
     )
     assert rc == 1 and "stalling on texts" in capsys.readouterr().err
     assert pages[-1] == bad
-    # The first page's batch, the probe, then each of its texts alone with a probe after
-    # each one not answered; then one call a page.
-    assert emb.calls == {"acme": 2 + 3 + never + len(pages) - 2}
+    # The first page's batch, the probe, then each of its texts alone; then one call a page.
+    assert emb.calls == {"acme": 2 + 3 + len(pages) - 2}
     assert row["counters"]["embedded"] == 5 and row["counters"]["failed"] == 0

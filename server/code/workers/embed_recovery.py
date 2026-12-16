@@ -7,11 +7,16 @@ invisible until this loop fills them. Per-text fallback on batch failure so
 one poison text can't fail its neighbours; rows that exhaust
 `code_embed_max_attempts` are poisoned (`embed_failed_at` set) and left to
 the lexical leg. A call the provider did not answer after the client's own
-retries fails no row. A probe follows it (`provider_answers`): when the provider
+retries fails no row. A probe follows it (`Outage.probe`): when the provider
 answers the probe, a text it did not answer alone is left as it is while its
-neighbours embed; when it does not, the org sends no other call that pass, and a
-second such org with no answer between means the provider is down and ends the
-pass's calls.
+neighbours embed; when it does not, the org is set aside and sends no other call
+that pass. A second unanswered probe with no answer between means the provider is
+down and ends the pass's calls, unless it is the probe of an org the last pass set
+aside (`_last_set_aside`): an outage of its own may be why, and its stubs, oldest
+first in every page, would otherwise end every pass before the other orgs' calls.
+The memory plane's embedding worker ends its pass at the first unanswered probe
+instead: it holds the writers of the rows it leaves, so its next selections take
+other writers first, where this worker's scan reads the same stubs first each pass.
 
 The pass polls the work, not the tables. One key scan per
 table per pass covers every configured repo, keyed above a version
@@ -44,10 +49,10 @@ from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ProviderUnavailableError, caller_text
+from server.embedding.outage import Outage
 from server.llm import customer
 from server.settings import settings
 from server.workers import pass_context
-from server.workers.holds import Outage, provider_answers
 from server.workers.status import record_pass, set_worker_identity
 
 logger = logging.getLogger("loom.workers.code_embed_recovery")
@@ -80,6 +85,12 @@ _unpublished: set[tuple[str, str]] = set()
 # their stubs, which stay where the version-ordered scan reads first, do not fill the
 # page of every pass meanwhile.
 _key_refused_since: dict[str, float] = {}
+# The orgs the last pass set aside because their probe went unanswered: an outage of their
+# own may be why, so their probe alone does not say the provider is down. After a pass that
+# found the provider down, only those the pass before had not set aside: a provider that is
+# down sets aside every org it is asked for, and the set would grow by an org a pass, each
+# one called at every pass.
+_last_set_aside: set[str] = set()
 
 
 def _key_refused_wait_s() -> int:
@@ -131,13 +142,14 @@ class CodeEmbedRecoveryResult:
     credentials_refused: int = 0
     # Stubs left as they are: the provider did not answer their call after its retries.
     provider_unavailable: int = 0
-    # The probes of the pass the provider did not answer (`provider_answers`).
+    # The probes of the pass the provider did not answer (`Outage.probe`).
     outage: Outage = field(default_factory=Outage)
     # The orgs whose probe went unanswered this pass: none of their other calls is sent in
     # it.
     set_aside: set[str] = field(default_factory=set)
-    # A second org's probe went unanswered with no answer since the first's: the provider
-    # is down, and the pass sends no other call.
+    # A second org's probe went unanswered with no answer since the first's, and that org
+    # was not set aside on the last pass: the provider is down, and the pass sends no other
+    # call.
     provider_down: bool = False
     # The orgs whose calls the provider refused this pass, with the refusal's status and
     # error code: not asked again in it, and left out of the next scans (`_key_refused_since`).
@@ -238,6 +250,9 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
         else:
             result.summaries_embedded += embedded
     _key_refused_since.update(dict.fromkeys(result.key_refused, time.monotonic()))
+    remembered = result.set_aside - _last_set_aside if result.provider_down else result.set_aside
+    _last_set_aside.clear()
+    _last_set_aside.update(remembered)
     if result.full_scan:
         await _note_behind(repo, set(repos) - _unpublished, result)
     await _republish(repo, set(repos), embedder, max_attempts, result, refused)
@@ -341,12 +356,13 @@ async def _recover_table(
     floor = 0 if from_zero else int(_watermark.get(table, 0))
     first: int | None = None
     embedded = 0
-    held = False
+    held = put_back = False
     for _ in range(2):  # the page, and once more when its orgs' outage may be the provider's
         rows, page_floor, ended = await _live_page(
             table, repos, repo, embedder, max_attempts, result, floor=floor
         )
         if not rows:
+            put_back = held and ended
             break
         first = page_floor if first is None else first
         call = await _embed_rows(
@@ -364,10 +380,12 @@ async def _recover_table(
         # a probe went unanswered: the outage of the orgs set aside, at least.
         held = (held or bool(call.unanswered)) and result.outage.down
         repos = [(org, ns) for org, ns in repos if org not in result.set_aside]
-        if not held or result.provider_down or ended or not repos:
+        # No other page can answer for the held stubs.
+        put_back = held and (result.provider_down or ended or not repos)
+        if put_back or not held:
             break
         floor = int(_watermark[table])
-    if first is not None and held and (result.provider_down or ended or not repos):
+    if put_back and first is not None:
         _watermark[table] = first
     return embedded
 
@@ -457,15 +475,20 @@ async def _vectors_for(
     good; it is stored as its status and code, never the provider's message.
 
     Nor is a call the provider did not answer after its retries
-    (`ProviderUnavailableError`). A probe follows it (`provider_answers`): when the
+    (`ProviderUnavailableError`). A probe follows it (`Outage.probe`): when the
     provider answers the probe, a batch is sent per text like any failed batch, and a
-    text sent alone is in neither map, its stub left as it is. When it does not, the
+    text sent alone is in neither map, its stub left as it is. A text sent alone after an
+    answered probe, with no text answered since, is left with no probe of its own: nothing
+    says the provider went down since, and a provider that answers the probe but no real
+    text would otherwise draw two calls per text. When the probe goes unanswered, the
     provider is down for the org (`outage`): no other text is sent, and the texts not
     answered are in neither map."""
     failures: dict[int, str] = {i: EMPTY_TEXT for i, t in enumerate(texts) if not t.strip()}
     todo = [i for i in range(len(texts)) if i not in failures]
     if not todo:
         return {}, failures
+    # A probe was answered, and no text since: the next text not answered needs no probe.
+    probed = False
     embed_many = getattr(embedder, "embed_many", None)
     if embed_many is not None:
         try:
@@ -476,8 +499,9 @@ async def _vectors_for(
         except customer.HOLDS:
             raise
         except ProviderUnavailableError as e:
-            if not await provider_answers(embedder, outage) or len(todo) == 1:
+            if not await outage.probe(embedder) or len(todo) == 1:
                 return {}, failures  # the provider is down, or the one text is the cause
+            probed = True
             logger.warning("code_embed_recovery: batch not answered (%s), per-text", e)
         except Exception as e:  # noqa: BLE001 — a text's failure: fall back per-text
             if refused := refused_key(e):
@@ -490,11 +514,13 @@ async def _vectors_for(
         try:
             vectors[i] = await embed_shrinking(embedder, texts[i])
             outage.answered()
+            probed = False
         except customer.HOLDS:
             raise
         except ProviderUnavailableError:
-            if not await provider_answers(embedder, outage):
+            if not probed and not await outage.probe(embedder):
                 break  # the provider is down: the texts not sent are left too
+            probed = True
         except Exception as e:  # noqa: BLE001 — one failing chunk must not fail its group
             if refused := refused_key(e):
                 raise CredentialsRefused(refused) from None
@@ -668,12 +694,13 @@ async def _group_vectors(
     left = [i for i in todo if i not in vectors and i not in failures]
     if left and (error := result.outage.error) is not None and result.outage.down:
         # The org's calls, not its texts: the probe after them went unanswered too. When
-        # another org's did before, with no answer between, the provider is down.
+        # another org's did before, with no answer between, the provider is down, unless
+        # this org was set aside on the last pass too (`_last_set_aside`).
         logger.warning(
             "code_embed_recovery: the provider did not answer for %s/%s (%s)", org, ns, error
         )
         result.set_aside.add(org)
-        result.provider_down = result.outage.probes_unanswered > 1
+        result.provider_down = result.outage.probes_unanswered > 1 and org not in _last_set_aside
         pass_context.note_failure(error, f"embed:{org}")
     return _rows_at(group, vectors, failures, [i for i in range(len(group)) if i not in left], left)
 

@@ -17,11 +17,18 @@ stall the batch. A key the provider refuses (401, Gemini's 400 for a bad key)
 is not a row's failure: the identity's rows wait
 `inference_refusal_cooldown_seconds` with no attempt spent. Nor is a call the
 provider did not answer after the client's own retries (`ProviderUnavailableError`:
-no connection, a timeout, a 429 or a 5xx). A probe follows it (`provider_answers`):
+no connection, a timeout, a 429 or a 5xx). A probe follows it (`Outage.probe`):
 when the provider answers the probe, the call's texts were the cause, so its batch is
 isolated like any failed batch and a text it does not answer alone waits 30 s on its
 own, no attempt spent. When it does not, the provider is down: the call's rows not
 answered wait 30 s, and the pass starts no other call.
+
+One unanswered probe ends the pass's calls even when the outage is the org's own (a
+gateway's retryable status for its identity alone). That costs the other writers this
+pass only: the hold puts a retry time on the rows and leaves their writers out of the
+next selections (`_HELD_WHO`), so the next passes take the other writers' rows first.
+Code embedding recovery has no such retry time, since it reads its stubs in version
+order, so it sets an org aside and calls the others instead.
 """
 
 from __future__ import annotations
@@ -42,6 +49,7 @@ from server.core.errors import ProviderUnavailableError
 from server.core.hashing import hash_text
 from server.core.repo_base import query_all_sliced
 from server.embedding import get_embedder
+from server.embedding.outage import Outage
 from server.llm import customer, identity
 from server.memory.app.model_attribution import attribution_for, memory_writers
 from server.memory.domain.embed_text import embedding_texts
@@ -51,7 +59,7 @@ from server.memory.store import refusals
 from server.memory.workers import repair_walk
 from server.settings import settings
 from server.workers import pass_context
-from server.workers.holds import UNREAD_HOLD_S, Held, Outage, hold_seconds, provider_answers
+from server.workers.holds import UNREAD_HOLD_S, Held, hold_seconds
 from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
@@ -412,7 +420,7 @@ async def _embed_part(
         _hold(group, writers, settings.inference_refusal_cooldown_seconds)
     except ProviderUnavailableError as e:
         # The provider, not a row: it answered neither a call nor the probe after it
-        # (`provider_answers`). An attempt spent per row would poison every row an outage
+        # (`Outage.probe`). An attempt spent per row would poison every row an outage
         # of a few passes reached; the rows not answered wait, no attempt spent.
         log.warning("embedding worker: the provider did not answer for org %s (%s)", who.org, e)
         pass_context.note_failure(e, f"embed:{who.org}")
@@ -472,9 +480,12 @@ async def _embed_batch(
     text); `embed` is the query path and normalises whitespace.
 
     A call the provider did not answer after the client's retries is followed by a probe
-    (`provider_answers`), since one text can draw a 5xx or a timeout every time. When the
+    (`Outage.probe`), since one text can draw a 5xx or a timeout every time. When the
     provider answers it, a batch is isolated the same way and a text sent alone gets HELD,
-    its attempts unspent. When it does not, the provider is down (`outage`), and
+    its attempts unspent. A text sent alone after an answered probe, with no text answered
+    since, gets HELD with no probe of its own: nothing says the provider went down since,
+    and a provider that answers the probe but no real text would otherwise draw two calls
+    per text. When the probe goes unanswered, the provider is down (`outage`), and
     `ProviderUnavailableError` propagates, as it does with no probe from any call the
     provider leaves unanswered after that.
 
@@ -484,6 +495,9 @@ async def _embed_batch(
     """
     if not texts:
         return
+    # A probe was answered, and none of these texts since: the next one not answered needs
+    # no probe of its own.
+    probed = False
     if len(texts) > 1:
         try:
             vecs = await embedder.embed_many(texts)
@@ -500,8 +514,9 @@ async def _embed_batch(
         except customer.HOLDS:
             raise  # the org is switched off, or may be: no row's attempt is spent
         except ProviderUnavailableError as e:
-            if outage.down or not await provider_answers(embedder, outage):
+            if outage.down or not await outage.probe(embedder):
                 raise  # every part would wait out the same retries
+            probed = True
             log.info("embedding worker: batch of %d not answered (%s); isolating it", len(texts), e)
         except Exception as e:  # noqa: BLE001 — a failed batch is split down to its rows
             if refused := refused_key(e):
@@ -522,14 +537,16 @@ async def _embed_batch(
         try:
             one = await embedder.embed_many([t])
             outage.answered()
+            probed = False
             if len(one) != 1:
                 raise RuntimeError(f"embed_many returned {len(one)} vectors for 1 input")
             out.append((one[0], ""))
         except customer.HOLDS:
             raise
         except ProviderUnavailableError:
-            if outage.down or not await provider_answers(embedder, outage):
+            if outage.down or (not probed and not await outage.probe(embedder)):
                 raise
+            probed = True
             out.append((None, HELD))  # this text alone: it waits, its attempts unspent
         except Exception as e:  # noqa: BLE001 — per-row isolation is the point
             if refused := refused_key(e):

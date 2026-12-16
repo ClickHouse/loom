@@ -20,13 +20,13 @@ from typing import Any
 import pytest
 
 from server.core.errors import ProviderUnavailableError
+from server.embedding.outage import PROBE_TEXT, Outage
 from server.llm import customer
 from server.memory.workers import embedding as w
 from server.memory.workers.embedding import EmbeddingWorkerConfig
 from server.observability import genai
 from server.settings import settings
 from server.workers import registry
-from server.workers.holds import PROBE_TEXT, Outage, provider_answers
 from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.test_embedding_worker_fence import _stub, worker_env  # noqa: F401
 
@@ -511,15 +511,25 @@ async def test_a_text_the_provider_does_not_answer_alone_waits_and_its_neighbour
 
 @pytest.mark.asyncio
 async def test_texts_never_answered_in_a_row_do_not_stand_for_the_provider() -> None:
-    """However many of them lead the call, the probe after each is answered: they wait, and
-    the texts behind them embed."""
+    """However many of them lead the call, the provider answered the probe after the batch:
+    they wait, with no probe of their own, and the texts behind them embed. A probe after
+    each would make a provider that answers the probe but no real text draw two calls per
+    text."""
     bad = [f"x{i}" for i in range(4)]
     e = _FailsOn(*bad)
     out = await _embed_batch(e, [*bad, "a", "b"])
     assert [err for _, err in out] == [w.HELD] * 4 + ["", ""]
+    assert e.calls == [[*bad, "a", "b"], [PROBE_TEXT], *([x] for x in bad), ["a"], ["b"]]
+
+
+@pytest.mark.asyncio
+async def test_a_text_not_answered_after_an_answered_one_is_probed_again() -> None:
+    """The provider answered a text since the last probe, so it may have gone down since."""
+    e = _FailsOn("x0", "x1")
+    out = await _embed_batch(e, ["x0", "a", "x1"])
+    assert [err for _, err in out] == [w.HELD, "", w.HELD]
     probe = [PROBE_TEXT]
-    alone = [call for x in bad for call in ([x], probe)]
-    assert e.calls == [[*bad, "a", "b"], probe, *alone, ["a"], ["b"]]
+    assert e.calls == [["x0", "a", "x1"], probe, ["x0"], ["a"], ["x1"], probe]
 
 
 @pytest.mark.asyncio
@@ -559,7 +569,7 @@ async def test_only_a_probe_left_unanswered_says_the_provider_is_down(
             raise answer
 
     outage = Outage()
-    assert await provider_answers(_Probe(), outage) is up
+    assert await outage.probe(_Probe()) is up
     assert outage.down is not up
 
 

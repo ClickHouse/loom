@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from server.code.workers import embed_recovery as w
-from server.workers.holds import Outage
+from server.embedding.outage import Outage
 
 
 class _Embedder:

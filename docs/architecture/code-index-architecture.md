@@ -601,11 +601,21 @@ timeout, a 429 or a 5xx) charges no row either. One text can draw a 5xx or a tim
 time, so the pass then sends a probe, the one word `loom`, under the same org. When the
 provider answers the probe, the call's texts were the cause: a batch is sent per text like
 any failed batch, and a text it does not answer alone is left as it is while its
-neighbours embed. When it does not, the org is set aside: the pass records a failed leg and
-sends none of the org's other calls. When the probe of a second org goes unanswered too,
-with no answer between, the provider is down and the pass sends no other call. A table the
-pass then skips, or skips because every org was set aside, is scanned from version 0 at the
-next pass when this pass scanned from version 0.
+neighbours embed. Until one of those texts is answered, the next one not answered is left
+with no probe of its own. When the provider does not answer the probe, the org is set
+aside: the pass records a failed leg and sends none of the org's other calls. When the
+probe of a second org goes unanswered too, with no answer between, the provider is down and
+the pass sends no other call, unless that org was set aside on the last pass too: an outage
+of its own may be why, and its stubs, oldest first in every page, would otherwise end every
+pass before the other orgs' calls. After a pass that found the provider down, the next one
+makes that exception only for the orgs it set aside that the pass before had not, so a
+provider that is down still costs each pass a few calls. A table the pass then skips, or
+skips because every org was set aside, is scanned from version 0 at the next pass when this
+pass scanned from version 0.
+
+The memory plane's `embedding_worker` ends its pass at the first unanswered probe instead:
+it holds the writers of the rows it leaves, so its next selections take other writers
+first, where this worker's scan reads the same stubs first at every pass.
 
 The scan's watermark would pass over the stubs an outage left, leaving them to the next
 scan from version 0. When a page leaves stubs and the provider answered no call since a

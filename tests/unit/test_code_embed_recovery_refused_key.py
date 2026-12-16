@@ -12,9 +12,9 @@ from typing import Any
 import pytest
 
 from server.code.workers import embed_recovery as w
+from server.embedding.outage import Outage
 from server.llm import customer
 from server.settings import settings
-from server.workers.holds import Outage
 from tests.unit.test_code_embed_credentials import _gemini_compatible_bad_key, _status
 from tests.unit.test_code_embed_recovery_reuse import _Repo
 
