@@ -2424,7 +2424,7 @@ export interface CodeRepoAddInput {
   path_prefixes?: string[];
   exclude?: string[];
   exclude_generated?: boolean;
-  scip_producer?: "" | "go" | "typescript" | "clang" | "python";
+  scip_producer?: "" | "go" | "typescript" | "clang" | "python" | "jvm";
   branches?: string[];
 }
 

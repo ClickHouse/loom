@@ -1282,13 +1282,14 @@ const LABEL = "block text-xs font-medium text-text-muted mb-1";
 /** The Select value standing for "detect the producer from the tree" (an empty producer). */
 const DETECT = "detect";
 
-type Producer = "" | "go" | "typescript" | "clang" | "python";
+type Producer = "" | "go" | "typescript" | "clang" | "python" | "jvm";
 const PRODUCERS: ReadonlyArray<{ value: Producer; label: string }> = [
   { value: "", label: "Detect from the tree" },
   { value: "go", label: "Go (scip-go)" },
   { value: "typescript", label: "TypeScript / JavaScript (scip-typescript)" },
   { value: "clang", label: "C / C++ (scip-clang)" },
   { value: "python", label: "Python (scip-python)" },
+  { value: "jvm", label: "Java / Kotlin / Scala (scip-java)" },
 ];
 
 /** Two questions a person keeps apart: whether the Git host lets the indexer fetch the source
@@ -1753,8 +1754,8 @@ export function AddRepositoryDialog({
                 </Select>
                 <div className="text-xs text-text-muted mt-1">
                   A parser indexes the repository's files; a compiler tier adds exact cross-file calls on top. Left to
-                  the tree, the tier is detected from go.mod, tsconfig, CMakeLists, pyproject, pom.xml or a Gradle build
-                  file.
+                  the tree, the tier is detected from go.mod, tsconfig, CMakeLists, pyproject, pom.xml, a Gradle build
+                  file or build.sbt.
                 </div>
               </div>
             </div>

@@ -7229,13 +7229,15 @@ full stop covers it.
 
 375. **A content send takes no refusal fence** (Postgres authority; migration
      `068_content_deliveries.sql` in `schemas/pg_migrations/`, no setting and no gate): an
-     evidence, chunk or user-correction send commits a `loom.content_deliveries` row before
-     its checked transaction instead of taking `memory_refusal/` stripes, and deletes it
-     once its send answered. The `memory.refusals` step's drain therefore no longer waits
-     for these sends and the step reads neither `loom.memory_evidence` nor
-     `loom.memory_chunks`: `pg_memory.delete` waits until the rows of its scope are gone,
-     and `memory.refusals.delivered` (rule 153) captures both tables after it. A 1.4 process
-     fences these sends and reads both tables in its first capture, before any wait, so its
+     evidence, chunk or user-correction send, and a search document or vector retirement no
+     delivery owes (`inserts.insert_embedding_rows` without `delivered`), commits a
+     `loom.content_deliveries` row before its checked transaction instead of taking
+     `memory_refusal/` stripes, and deletes it once its send answered. The `memory.refusals`
+     step's drain therefore no longer waits for these sends and the step reads neither
+     `loom.memory_evidence` nor `loom.memory_chunks`: `pg_memory.delete` waits until the
+     rows of its scope are gone, and `memory.refusals.delivered` (rule 153) captures both
+     tables, with the search documents, after it. A 1.4 process fences these sends and reads
+     both tables and the search documents in its first capture, before any wait, so its
      saga would miss what N's unfenced send lands after its refusal step. N is the first
      release after 1.4, whose upgrade is a full stop, so no N-1 process serves beside it,
      and a saga a 1.4 process started and N resumes runs the wait and the capture in N's
@@ -7246,6 +7248,7 @@ full stop covers it.
      tables. A rollback is the full stop's restore, which leaves the table empty: N-1 reads
      nothing of it and fences these sends again. `tests/unit/test_content_deliveries.py`
      checks the send, its row and its fence under ClickHouse alone,
+     `tests/unit/test_refusal_fence_census.py` the senders that keep their stripes,
      `tests/unit/test_memory_refusals.py` the capture split,
      `tests/unit/test_decision_purge.py` the purge's wait, and
      `tests/integration/test_content_deliveries.py` the statements on a real Postgres; the
@@ -7349,7 +7352,29 @@ full stop covers it.
      `tests/unit/test_schema_checks_pg.py` and `tests/integration/test_schema_checks_pg.py`
      check the paths; the mixed-version gate does not check this rule.
 
-381. **A repository reference is read without the user info of its URL** (no migration):
+381. **The restricted-access audit row of a call addressed by a row's id** (no migration,
+     no stored form, no statement): on N a call addressed by a row's id that
+     [tokens and grants](../guides/tokens-and-grants.md#restricted-namespaces-classificationrestricted)
+     lists writes the `namespace.restricted_access` audit row of the namespace that holds
+     the row, once its handler has admitted the caller there, and the calls it lists whose
+     namespace only their handler checks write it for that namespace. A call is answered
+     by the build of the replica it reaches, so this holds for every call once every
+     replica runs N. The audit rows are ordinary ones: a rollback needs no step.
+     `tests/unit/test_restricted_access_row_by_id.py` checks N's side, and the
+     mixed-version gate does not check this rule.
+
+382. **`scip_producer: "jvm"` on `code.repo.add`** (no migration): N takes `jvm` as a
+     self-service repository's compiler tier, which N's dashboard offers in the add
+     dialog as **Java / Kotlin / Scala (scip-java)**. N-1's input model does not list
+     the value: it refuses the call with 422 `VALIDATION_FAILED`, its error naming the
+     values N-1 takes, and writes nothing, so the same call succeeds once it reaches an
+     N replica. N-1's dashboard offers no such option. Both builds read the stored
+     `scip_producer` as a string, so N-1's JVM worker runs the tier for an entry N added
+     with `jvm`, its `code.repo.add_branch` copies the value to the branch it adds, and
+     its `code.repos` and `code.index_status` serve it. A rollback keeps the value, which
+     N-1 reads as above. The mixed-version gate does not check this rule.
+
+383. **A repository reference is read without the user info of its URL** (no migration):
      N reads the `repo`, `repos`, `repo_name`, `document_repo` and `source.repo` an op
      takes, and `--repo` of `loom decisions extract`, without the user info of a URL
      with a scheme and without characters that render as nothing (`without_user_info`),

@@ -456,6 +456,65 @@ def test_touched(tmp_path: Path) -> None:
     assert tree.touched([]) == []
 
 
+def test_an_sbt_root_builds_only_for_its_scala(tmp_path: Path) -> None:
+    """sbt's SemanticDB covers Scala alone and the meta-build is not converted: a window
+    that changes only an sbt root's Java retires it without a build, and an sbt root
+    whose only source is Java is skipped with its reason, which the note names, so a
+    full run builds nothing there. A Maven root builds for its Java as before."""
+    tree = _Tree(
+        tmp_path,
+        {
+            **_sbt(None, "svc/"),
+            "svc/src/main/java/J.java": "class J {}\n",
+            "svc/project/Deps.scala": "object Deps\n",
+            "lib/build.sbt": 'scalaVersion := "2.13.16"\n',
+            "lib/src/main/java/L.java": "class L {}\n",
+            "app/pom.xml": _pom("app"),
+            "app/src/main/java/A.java": "class A {}\n",
+        },
+    )
+    assert [(root.dir, root.skip) for root in tree.roots] == [
+        ("app", ""),
+        ("lib", _SBT_NO_SCALA),
+        ("svc", ""),
+    ]
+    assert tree.lines() == [
+        f">> jvm root skipped: lib (sbt: {_SBT_NO_SCALA})",
+        f">> jvm: sources left out of the build: lib (sbt: {_SBT_NO_SCALA})",
+    ]
+    java = {"svc/src/main/java/J.java": "class J { }\n", "app/src/main/java/A.java": "class A{}\n"}
+    changed, deleted = tree.window(java)
+    assert (changed, deleted) == (["app/src/main/java/A.java"], ["svc/src/main/java/J.java"])
+    assert tree.touched(changed) == ["maven", "app"]
+    # a full run: every source, and the Java-only sbt root `lib` builds nothing
+    assert tree.touched(tree.listed("sources")) == ["maven", "app", "sbt", "svc"]
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"src/main/java/J.java": "class J {}\n"},
+        {"project/Deps.scala": "object Deps\n", "src/main/java/J.java": "class J {}\n"},
+        {"src/main/resources/Gen.scala": "object Gen\n"},
+    ],
+    ids=["java", "meta-build", "resource"],
+)
+def test_an_sbt_root_without_scala_outside_project_is_skipped(
+    tmp_path: Path, files: dict[str, str | bytes]
+) -> None:
+    """An sbt root that owns a source but no Scala outside its project/ and resources (a
+    Java project built with sbt, Scala only in the meta-build) is skipped with a reason,
+    so the nothing-built note names it instead of the entry recording ok with no compiler
+    row; its sources retire. One that owns no source at all builds nothing and is not
+    skipped."""
+    tree = _Tree(tmp_path, {"build.sbt": "\n", **files})
+    assert tree.roots == [jvm_roots.Root("sbt", ".", _SBT_NO_SCALA)]
+    assert tree.lines()[-1] == f"{jvm_roots.NOTHING_BUILT}./ (sbt: {_SBT_NO_SCALA})"
+    assert tree.window({path: "// edited\n" for path in files}) == ([], sorted(files))
+    (tmp_path / "empty").mkdir()
+    assert _Tree(tmp_path / "empty", {"build.sbt": "\n"}).roots == [jvm_roots.Root("sbt", ".", "")]
+
+
 def test_modules_only(tmp_path: Path) -> None:
     """`modules --only` lists the modules of the roots a pass built alone; a list that is
     not `touched`'s is a usage error."""
@@ -940,6 +999,126 @@ def test_gradle_jvmargs_reads_the_commit(tmp_path: Path) -> None:
         )
         assert done.returncode == 0, done.stderr
         assert done.stdout == expected, d
+
+
+_MISSING = "sbt is not installed for the tier; LOOM_CODE_SCIP_JVM_BIN_DIR"
+_OLD_SBT = "sbt 1.8.3 is older than 1.9.0, the first sbt that runs on JDK 21"
+_SBT_NO_SCALA = "no Scala source outside project/; Java under sbt is not indexed"
+
+
+def _sbt(version: str | None, d: str = "") -> dict[str, str | bytes]:
+    """An sbt root at `d` with one Scala source, pinning `version` in its
+    project/build.properties (none without one)."""
+    files: dict[str, str | bytes] = {
+        f"{d}build.sbt": 'scalaVersion := "2.13.16"\n',
+        f"{d}src/main/scala/A.scala": "object A\n",
+    }
+    if version is not None:
+        files[f"{d}project/build.properties"] = f"sbt.version={version}\n"
+    return files
+
+
+@pytest.mark.parametrize(
+    ("version", "skip"),
+    [
+        ("1.8.3", _OLD_SBT),
+        # a pre-release comes before its release
+        ("1.9.0-RC1", "sbt 1.9.0-RC1 is older than 1.9.0, the first sbt that runs on JDK 21"),
+        ("1.9.0", ""),
+        ("1.9.1-RC1", ""),
+        ("1.13.2", ""),
+        ("2.0.0-M3", "sbt 2 is not supported"),
+        ("banana", "unreadable sbt.version 'banana'"),
+        ("1.10.11 and a long tail", "unreadable sbt.version '1.10.11 and a long t'"),
+        (None, ""),
+    ],
+)
+def test_sbt_version_decides(tmp_path: Path, version: str | None, skip: str) -> None:
+    """An sbt root builds on sbt 1.9.0 to 1.x, or on the tier's launcher when its
+    build.properties pins none; another pin skips it, a pre-release of 1.9.0 among them,
+    and an unreadable one is cut to its bound."""
+    tree = _Tree(tmp_path, _sbt(version, "svc/"))
+    assert tree.roots == [jvm_roots.Root("sbt", "svc", skip)]
+    want = "build" if not skip else f"skip:{skip}"
+    tree.lines()
+    assert _names(tmp_path / "roots.bin") == ["sbt", "svc", want]
+
+
+@pytest.mark.parametrize(
+    ("text", "version"),
+    [
+        ("sbt.version=1.9.0\n", "1.9.0"),
+        ("  sbt.version = 1.9.0  \r\n", "1.9.0"),
+        ("sbt.version:1.8.3\n", "1.8.3"),
+        ("# sbt.version=0.13.18\nsbt.version=1.9.0\n", "1.9.0"),
+        ("sbt.version=1.8.0\nsbt.version=1.10.0\n", "1.10.0"),
+        # a lone CR ends a line, as Java properties read it
+        ("sbt.version=1.9.0\rother=1\r", "1.9.0"),
+        ("other=1\rsbt.version=1.8.3\r", "1.8.3"),
+        # a line ending in a backslash goes on in the next
+        ("sbt.version=1.9.\\\n    0\n", "1.9.0"),
+        ("sbt.versions=1.0.0\n", None),
+        ("other=1\n", None),
+    ],
+)
+def test_sbt_version_reads_as_properties(text: str, version: str | None) -> None:
+    """The last `sbt.version` pin, its separator `=`, `:` or blank, a comment ignored, its
+    lines ended and continued as Java properties end and continue them."""
+    assert jvm_roots.sbt_version(text) == version
+
+
+def test_missing_sbt_skips_every_sbt_root(tmp_path: Path) -> None:
+    """`--missing sbt` skips each sbt root that would build, naming the operator's remedy;
+    a root its own check skips keeps that reason, and a Maven root beside them builds."""
+    tree = _Tree(
+        tmp_path,
+        {
+            "app/pom.xml": _pom("app"),
+            "app/src/main/java/A.java": "class A {}\n",
+            **_sbt(None, "svc/"),
+            **_sbt("1.8.3", "old/"),
+        },
+    )
+    done = tree.cli("roots", "--missing", "sbt")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == [
+        f">> jvm root skipped: old (sbt: {_OLD_SBT})",
+        f">> jvm root skipped: svc (sbt: {_MISSING})",
+        f">> jvm: sources left out of the build: old (sbt: {_OLD_SBT}); svc (sbt: {_MISSING})",
+    ]
+    assert _names(tmp_path / "roots.bin") == [
+        *("maven", "app", "build"),
+        *("sbt", "old", f"skip:{_OLD_SBT}"),
+        *("sbt", "svc", f"skip:{_MISSING}"),
+    ]
+    assert tree.lines() == [
+        f">> jvm root skipped: old (sbt: {_OLD_SBT})",
+        f">> jvm: sources left out of the build: old (sbt: {_OLD_SBT})",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("changed", "expands"),
+    [
+        ("svc/build.sbt", True),
+        ("svc/core/build.sbt", True),
+        ("svc/project/plugins.sbt", True),
+        ("svc/project/build.properties", True),
+        ("svc/project/Deps.scala", True),
+        ("svc/README.md", False),
+        ("svc/project/target/x.txt", False),
+    ],
+)
+def test_an_sbt_build_file_change_re_reads_the_root(
+    tmp_path: Path, changed: str, expands: bool
+) -> None:
+    """An `.sbt` file anywhere under the root, or a file right under its project/ (the
+    meta-build), can change what sbt compiles: the root's sources are re-read."""
+    tree = _Tree(tmp_path, {**_sbt(None, "svc/"), "app/pom.xml": _pom("app")})
+    got = tree.window({changed: "x\n"})
+    sources = ["svc/src/main/scala/A.scala"] if expands else []
+    # meta-build code is a source its root's build does not index: it retires
+    assert got == (sources, [changed] if changed.endswith(".scala") else [])
 
 
 _A_ROOT = {
@@ -1720,6 +1899,20 @@ def test_failure_sbt_resolution(tmp_path: Path) -> None:
 _SEMANTICDB = "(semanticdb-scalac has no release for this Scala version)"
 
 
+def test_failure_sbt_semanticdb_scalac_unresolved(tmp_path: Path) -> None:
+    """sbt's Ivy-style unresolved line for the plugin the tier asks for is the build's
+    to change (ThisBuild / semanticdbVersion), not a download to retry."""
+    log = (
+        "[error] sbt.librarymanagement.ResolveException: unresolved dependency: "
+        "org.scalameta#semanticdb-scalac_2.13.99;4.15.2: not found\n"
+        "[error] Total time: 3 s, completed 1 Jan 2026, 10:00:00\n"
+    )
+    assert _failure(tmp_path, log, files={"build.sbt": "x\n"}) == (
+        f">> jvm build failed: ./ {_SEMANTICDB}: [error] sbt.librarymanagement.ResolveException: "
+        "unresolved dependency: org.scalameta#semanticdb-scalac_2.13.99;4.15.2: not found"
+    )
+
+
 def test_failure_semanticdb_scalac(tmp_path: Path) -> None:
     """A semanticdb-scalac no registry publishes is the build's to change; the same
     artifact whose transfer failed is a download."""
@@ -2041,7 +2234,7 @@ _END = "# root rules: end\n"
 # ROOT_RULES and the digest of the block it counts. An edit to the block fails
 # test_root_rules_pinned until the new digest is recorded here; raise ROOT_RULES with it
 # when a root an earlier release skipped can now build, or a skip reason changed.
-PINNED = (2, "c00d2411301ba64f3fffa6f040a186e43165077529ce6bcb09ff08c0b9e044fa")
+PINNED = (3, "4b89e243413a5c529e8a3e2af9bd393dd22142698654d61dd84d8fc75e62ad7b")
 
 
 def _rules_digest(text: str) -> str:

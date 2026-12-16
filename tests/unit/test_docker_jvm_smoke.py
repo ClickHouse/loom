@@ -248,6 +248,59 @@ def test_the_four_roots_fixture_builds_each_root_and_the_window_one(
         assert (found[1], found[2], found[7]) == ("two-roots", stage, roots)
 
 
+@pytest.mark.parametrize("name", ["sbt2", "sbt3"])
+def test_each_sbt_fixture_builds_its_root_once_a_pass(
+    fakes: _Fakes, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    rc, lines = _run(capsys, "--only", name)
+    assert rc == 0, lines
+    full, _, window = lines
+    for line, stage, documents in (
+        (full, "full", str(len(smoke.FIXTURES[name].full))),
+        (window, "window", "1"),
+    ):
+        found = _LINE.fullmatch(line)
+        assert found, line
+        assert (found[1], found[2], found[6], found[7]) == (name, stage, documents, "./")
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "edited"),
+    [
+        (
+            "Util.scala",
+            "package example\n\ndef helper: Int = 1\n",
+            'package example\n\ndef helper: Int = 1\ndef extra: String = "extra"\n',
+        ),
+        (
+            "User.scala",
+            "class User {\n  def greet = 1\n}\n",
+            'class User {\n  def greet = 1\n  def extra: String = "extra"\n}\n',
+        ),
+        (
+            "A.java",
+            "class A {\n}\n",
+            'class A {\n    public String extra() {\n        return "extra";\n    }\n}\n',
+        ),
+    ],
+    ids=["scala3-top-level", "scala-class", "java"],
+)
+def test_the_window_s_edit_is_written_in_the_file_s_language(
+    tmp_path: Path, path: str, text: str, edited: str
+) -> None:
+    """The method the window adds is the file's language: before a class's closing
+    brace, or at the end of a Scala file of top-level definitions."""
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    (upstream / path).write_text(text)
+    smoke._git(upstream, "init", "-q", "-b", "main")
+    smoke._git(upstream, "add", "-A")
+    smoke._git(upstream, "commit", "-q", "-m", "one")
+    head = smoke._edit(upstream, path)
+    assert (upstream / path).read_text() == edited
+    assert smoke._git(upstream, "rev-parse", "HEAD") == head
+
+
 @pytest.mark.parametrize("stage", ["full", "window"])
 def test_other_roots_built_fail_the_pass(
     fakes: _Fakes, capsys: pytest.CaptureFixture[str], stage: str

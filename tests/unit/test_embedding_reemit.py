@@ -428,6 +428,8 @@ def _native_admission(monkeypatch, ch):
         return await heads(keys)
 
     monkeypatch.setattr(pg, "transaction", transaction)
+    # A vector send's content delivery row opens and goes on statements of its own.
+    monkeypatch.setattr(pg, "execute", execute)
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
     monkeypatch.setattr(pg_memory, "heads_on_connection", on_connection)
 

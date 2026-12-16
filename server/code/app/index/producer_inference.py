@@ -12,7 +12,7 @@ counts:
                                               reads JavaScript through a tsconfig)
   CMakeLists.txt at the root                → clang
   pyproject.toml / setup.py / requirements.txt → python
-  pom.xml / settings.gradle(.kts) / build.gradle(.kts) at the root → jvm
+  pom.xml / settings.gradle(.kts) / build.gradle(.kts) / build.sbt at the root → jvm
 
 A tree with several manifests calls for several tiers, and each worker
 answers only for its own; an explicit `scip_producer` on the entry wins
@@ -38,6 +38,7 @@ MARKERS: dict[str, tuple[str, ...]] = {
         "settings.gradle.kts",
         "build.gradle",
         "build.gradle.kts",
+        "build.sbt",
     ),
 }
 PRODUCERS: tuple[str, ...] = tuple(MARKERS)
