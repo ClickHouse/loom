@@ -222,8 +222,9 @@ _OTHER_HINT = "Checkout notes\n- Run tests with the 3.10 pytest."
 def _keep_one_hint(hits):
     from server.memory.app.search.evidence import keep_one_hint
 
-    kept, extra = keep_one_hint(hits)
-    return kept, len(extra)
+    work: dict = {}
+    kept = keep_one_hint(hits, work)
+    return kept, work.get("quality_dropped", {}).get("hint", 0)
 
 
 def test_the_hint_kept_is_the_closest():
@@ -470,6 +471,16 @@ def test_chunks_behind_a_home_fact_are_capped():
         {"memory_key": "chunk:1", "source": "chunk"}, {"memory_key": "chunk:2", "source": "chunk"}
     )
     assert af.cap_chunks_behind_fact(only_chunks, "z") == 0
+
+
+def test_chunks_behind_a_hint_note_alone_are_not_capped():
+    # a session's hint holds several claims: it is not the one answer a chunk repeats
+    p = _payload(
+        {"memory_key": "hint:aa", "namespace": "z", "source": "fact"},
+        {"memory_key": "chunk:1", "namespace": "z", "source": "chunk"},
+        {"memory_key": "chunk:2", "namespace": "z", "source": "chunk"},
+    )
+    assert af.cap_chunks_behind_fact(p, "z") == 0 and len(p["memory"]["results"]) == 3
 
 
 def test_chunks_behind_a_fact_the_search_ranked_down_are_not_capped():

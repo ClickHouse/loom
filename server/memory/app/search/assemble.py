@@ -118,9 +118,7 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     if getattr(ctx.input, "quality_filter", False):
         from server.memory.app.search.evidence import keep_one_hint
 
-        ctx.all_hits, extra_hints = keep_one_hint(ctx.all_hits)
-        if extra_hints:
-            ctx.actual_work.setdefault("quality_dropped", {})["hint"] = len(extra_hints)
+        ctx.all_hits = keep_one_hint(ctx.all_hits, ctx.actual_work)
 
 
 def _ledger_key_axis(ctx: Any, input: Any, settings_obj: Any) -> None:

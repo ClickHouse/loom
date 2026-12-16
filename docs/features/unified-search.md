@@ -478,7 +478,7 @@ working memory, profile, pins or a guide change.
   printed for a link that is not `fresh` ([memories linked to code](../concepts/memory.md#memories-linked-to-code)).
   The key is on the line once, in the citation; a key the label escapes also follows the text as `(#<key>)`.
 - A session's hint note (`hint:<session>`) is a line of the `memories` section like a fact; of the hints the vector
-  search finds, one is served ([fact quality on the read side](./memory/extraction.md#fact-quality-on-the-read-side)).
+  search finds, at most one is kept ([fact quality on the read side](./memory/extraction.md#fact-quality-on-the-read-side)).
   A hint line that does not fit is left out and the list goes on.
 - A definition of the `memories` section whose dispute object lists other definitions
   ([reading the memory section](#reading-the-memory-section)) is followed by each of them as a line of its own,

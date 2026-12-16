@@ -257,10 +257,10 @@ def _floor_exempt(h: Any) -> bool:
     return bool(comps.get("compound_match")) or float(comps.get("identifier_match") or 0.0) >= 1.0
 
 
-def keep_one_hint(hits: list[Any]) -> tuple[list[Any], list[Any]]:
-    """The hits without the vector legs' session hint notes (`hint:<session>`) but one, and
-    the hints dropped. Sessions in one place write hints that restate each other in other
-    words.
+def keep_one_hint(hits: list[Any], actual_work: dict[str, Any]) -> list[Any]:
+    """The hits without the vector legs' session hint notes (`hint:<session>`) but one; the
+    hints dropped are counted in `actual_work["quality_dropped"]["hint"]`. Sessions in one
+    place write hints that restate each other in other words.
     The kept one is a hint the noise floor does not judge (`_floor_exempt`), else the
     closest: the floor reads similarity, while rank score carries the entity boost a hint
     gets from its paths. A hint with `source="anchor"` (the anchor and key-match pools) is
@@ -273,7 +273,7 @@ def keep_one_hint(hits: list[Any]) -> tuple[list[Any], list[Any]]:
         and is_hint_key(getattr(h, "memory_key", ""))
     ]
     if len(hints) < 2:
-        return hits, []
+        return hits
     best = max(
         hints,
         key=lambda h: (
@@ -282,9 +282,10 @@ def keep_one_hint(hits: list[Any]) -> tuple[list[Any], list[Any]]:
             float(getattr(h, "rank_score", 0.0) or 0.0),
         ),
     )
-    extra = [h for h in hints if h is not best]
-    gone = {id(h) for h in extra}
-    return [h for h in hits if id(h) not in gone], extra
+    dropped = actual_work.setdefault("quality_dropped", {})
+    dropped["hint"] = dropped.get("hint", 0) + len(hints) - 1
+    gone = {id(h) for h in hints if h is not best}
+    return [h for h in hits if id(h) not in gone]
 
 
 def _apply_min_similarity_floor(

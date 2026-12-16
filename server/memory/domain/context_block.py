@@ -560,7 +560,7 @@ def assemble_context_block(
             continue
         # A hint note (`hint:<session>`) holds several claims: no word rule reads it, and it
         # takes neither words nor room from the rows after it, so a later stage that leaves
-        # it out has dropped nothing for it.
+        # it out has dropped nothing for it. A later row of its exact text still collapses.
         if is_hint_key(getattr(h, "memory_key", "")):
             kept.append(h)
             seen_exact.add(exact)
