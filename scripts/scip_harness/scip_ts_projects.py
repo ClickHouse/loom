@@ -304,14 +304,15 @@ def _glob_to_regex(pattern: str) -> re.Pattern[str]:
     at a directory, `**/` spans any number of them (zero included), and an
     entry that ends in `/` or holds no glob character names a whole subtree.
     A leading `./` names the config's own directory, as TypeScript reads it,
-    and member paths are normalized without it."""
+    and member paths are normalized without it. A lone `*` or `?` never
+    crosses a directory, so `src/*.ts` keeps its depth and its suffix —
+    completing the entry to `**/*` would let one star span directories and
+    drop the extension."""
     pattern = posix_path(pattern)
-    fixed, star, _ = pattern.partition("*")
-    if not star:
-        stem = pattern if pattern.endswith("/") else pattern.rstrip("/") + "/"
-        return re.compile(re.escape(stem) + "(?:.*)?$")
-    if fixed.endswith("/"):
-        pattern = f"{fixed}**/*"
+    _, star, _ = pattern.partition("*")
+    if not star and "?" not in pattern:
+        tail = "(?:.*)?$" if pattern.endswith("/") else "(?:/.*)?$"
+        return re.compile(re.escape(pattern) + tail)
     out: list[str] = []
     i, n = 0, len(pattern)
     while i < n:
@@ -343,17 +344,44 @@ def _matchers(data: dict[str, Any], key: str) -> list[re.Pattern[str]]:
     return [_glob_to_regex(entry) for entry in (patterns or []) if isinstance(entry, str) and entry]
 
 
-def _reached(matchers: list[re.Pattern[str]], rel: str) -> bool:
+def _reaches(matchers: list[re.Pattern[str]], rel: str, files: list[str]) -> bool:
     """Whether a pattern reaches the directory `rel`: it names the directory
-    itself, or a file under it (`include: ["src/**/*"]` reaches the member
-    `src` through the files under it). A pattern that names an extension
-    (`**/*.ts`) matches no directory name, so a source file of each known
-    extension under the member is a further probe — TypeScript reaches a
-    directory through the files it holds, whichever extension they carry."""
+    itself, or it matches a tracked file under it. TypeScript reaches a
+    directory through the files it holds, so `include: ["src/index.ts"]`
+    or `include: ["src/index*.ts"]` reaches the member `src` only through a
+    file that is actually there, and `exclude: ["**/*.js"]` drops a member
+    only when a `.js` file is actually there — on a tree of TypeScript
+    sources it matches no file and excludes no member."""
     return any(
-        matcher.match(rel) or any(matcher.match(f"{rel}/x{s}") for s in TS_SUFFIXES)
-        for matcher in matchers
+        matcher.match(rel) or any(matcher.match(name) for name in files) for matcher in matchers
     )
+
+
+def _tracked_files(tracked: list[str]) -> dict[str, list[str]]:
+    """Tracked files grouped under every directory that holds them, the
+    files a pattern can reach a candidate directory through: TypeScript
+    reaches a directory through any file under it, however deep. Every
+    tracked file is a probe: a pattern like `legacy/**/*` reaches a
+    directory through its `tsconfig.json` too."""
+    out: dict[str, list[str]] = {}
+    for name in tracked:
+        parts = posix_path(name).split("/")
+        for depth in range(1, len(parts)):
+            out.setdefault("/".join(parts[:depth]), []).append(name)
+    return out
+
+
+def _tree_files(root: Path, directory: str) -> list[str]:
+    """The same grouping outside a repository, where the working tree stands
+    in for the commit: the files under one candidate directory, as
+    checkout-relative paths the patterns are built to match."""
+    base = root / directory
+    try:
+        return [
+            posix_path(str(path.relative_to(root))) for path in base.rglob("*") if path.is_file()
+        ]
+    except OSError:
+        return []
 
 
 def _declares_files(data: dict[str, Any]) -> bool:
@@ -399,6 +427,7 @@ def _discover(
 ) -> list[str]:
     if tracked is None:
         tracked = _tracked_paths(checkout)
+    files = _tracked_files(tracked) if tracked is not None else None
     # a nested umbrella expands once: a circular `references` chain ends at
     # the config already on the stack, as the expander this replaced did.
     if seen is None:
@@ -440,7 +469,12 @@ def _discover(
             continue
         # `include` and `exclude` resolve from the config's own directory.
         rel = posix_path(os.path.relpath(checkout / directory, root.parent))
-        if rel.startswith("..") or _reached(excluded, rel) or not _reached(reached, rel):
+        under = files.get(directory, []) if files is not None else _tree_files(checkout, directory)
+        if (
+            rel.startswith("..")
+            or _reaches(excluded, rel, under)
+            or not _reaches(reached, rel, under)
+        ):
             continue
         add(directory)
     for directory in _workspace_package_dirs(checkout):

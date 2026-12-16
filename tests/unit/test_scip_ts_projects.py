@@ -15,6 +15,7 @@ _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "sc
 _SPEC = importlib.util.spec_from_file_location("scip_ts_projects", _SCRIPT)
 _MOD = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_MOD)
+_glob_to_regex = _MOD._glob_to_regex
 discover_umbrella_projects = _MOD.discover_umbrella_projects
 load_tsconfig = _MOD.load_tsconfig
 plan_project_runs = _MOD.plan_project_runs
@@ -777,10 +778,11 @@ def test_an_extends_inherited_exclude_survives_the_generated_root(
 
 def test_an_extension_include_glob_reaches_members(tmp_path: Path) -> None:
     """`include: ["**/*.ts"]` reaches a member directory through the files
-    under it: the pattern matches no directory name, so a source file under
-    the member is what TypeScript (and this match) tests."""
+    under it: the pattern matches no directory name, so a tracked source
+    file under the member is what TypeScript (and this match) tests."""
     _write(tmp_path, "tsconfig.json", json.dumps({"include": ["**/*.ts", "**/*.tsx"]}))
     _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "packages/app/src/index.ts", "export const a = 1;\n")
     _commit(tmp_path)
     assert discover_umbrella_projects(tmp_path) == ["packages/app", "."]
 
@@ -816,3 +818,102 @@ def test_a_circular_reference_chain_expands_once(tmp_path: Path) -> None:
     )
     _commit(tmp_path)
     assert discover_umbrella_projects(tmp_path) == []
+
+
+def test_a_single_star_include_keeps_its_depth(tmp_path: Path) -> None:
+    """`src/*.ts` names the files of one directory, not the tree below it:
+    TypeScript's `*` never crosses a `/`, so only `src` is a member —
+    completing the entry to `**/*` would let one star span directories."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["src/*.ts"]}))
+    _write(tmp_path, "src/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "src/deeper/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "src/index.ts", "export const a = 1;\n")
+    _write(tmp_path, "src/deeper/index.ts", "export const b = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["src", "."]
+
+
+def test_a_literal_file_include_reaches_its_directory(tmp_path: Path) -> None:
+    """`include: ["src/index.ts"]` names one file, and TypeScript reaches
+    the directory `src` through the file it holds: the match is against the
+    tracked paths, not a synthetic name the pattern cannot see."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["src/index.ts"]}))
+    _write(tmp_path, "src/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "src/index.ts", "export const a = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["src", "."]
+
+
+def test_a_filename_prefix_include_reaches_its_directory(tmp_path: Path) -> None:
+    """`include: ["src/index*.ts"]` constrains the filename and the
+    extension; the member is still reached through the file that matches."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["src/index*.ts"]}))
+    _write(tmp_path, "src/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "src/index.ts", "export const a = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["src", "."]
+
+
+def test_a_js_exclude_on_a_typescript_only_tree_drops_no_members(
+    tmp_path: Path,
+) -> None:
+    """`exclude: ["**/*.js"]` on a tree of TypeScript sources matches no
+    file, so it excludes no member: the probe is the tracked files, and a
+    synthetic probe file would drop every member on such a tree."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"include": ["**/*.ts"], "exclude": ["**/*.js"]}),
+    )
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "app/src/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "lib/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "lib/src/b.ts", "export const b = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["app", "lib", "."]
+
+
+def test_an_extension_exclude_drops_only_directories_holding_that_extension(
+    tmp_path: Path,
+) -> None:
+    """`exclude: ["**/*.js"]` does drop a member that actually holds a
+    `.js` file — TypeScript excludes the directory through its files — and
+    leaves a TypeScript-only member in the list."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"include": ["**/*.ts"], "exclude": ["**/*.js"]}),
+    )
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "app/src/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "legacy/tsconfig.json", json.dumps({"include": ["index.js"]}))
+    _write(tmp_path, "legacy/index.js", "export const a = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["app", "."]
+
+
+def test_a_double_star_without_a_slash_spans_directories(tmp_path: Path) -> None:
+    """A trailing `**` (no slash) spans any number of directories, so
+    `src**` reaches `src` and every tsconfig directory below it."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["src**"]}))
+    _write(tmp_path, "src/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "src/deep/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "src/deep/a.ts", "export const a = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["src", "src/deep", "."]
+
+
+def test_glob_matching_stays_within_one_directory() -> None:
+    """The TypeScript glob semantics the matchers must keep: `*` and `?`
+    stop at a `/`, `**/` spans zero or more directories, a bare directory
+    entry names a whole subtree, and a suffix constraint survives."""
+    assert _glob_to_regex("src/*.ts").match("src/index.ts")
+    assert not _glob_to_regex("src/*.ts").match("src/deeper/index.ts")
+    assert not _glob_to_regex("src/*.ts").match("src/index.tsx")
+    assert _glob_to_regex("src/?.ts").match("src/a.ts")
+    assert not _glob_to_regex("src/?.ts").match("src/ab.ts")
+    assert _glob_to_regex("packages/").match("packages/app/tsconfig.json")
+    assert _glob_to_regex("**/*.ts").match("index.ts")
+    assert _glob_to_regex("src/**/*.ts").match("src/index.ts")
+    assert _glob_to_regex("src/**/*.ts").match("src/deep/index.ts")
+    assert _glob_to_regex("./src/*.ts").match("src/index.ts")
