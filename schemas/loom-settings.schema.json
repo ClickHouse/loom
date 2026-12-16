@@ -1508,7 +1508,7 @@
           "maximum": 32,
           "minimum": 1,
           "type": "integer",
-          "description": "CPU-bound extraction jobs (call names, edge resolution, call guards, chunking) running in threads at once in one process. More threads do not make a file faster, they only queue the event loop's own steps behind more of them for the interpreter lock."
+          "description": "CPU-bound extraction jobs (call names, edge resolution, call guards, chunking) running in threads at once on one running event loop (one gate per loop; workers multiply that number across processes). More threads do not make a file faster, they only queue the event loop's own steps behind more of them for the interpreter lock."
         },
         "code_ingest_denylist_builtin": {
           "default": false,
