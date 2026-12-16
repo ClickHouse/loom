@@ -7155,9 +7155,10 @@ full stop covers it.
      module holds once the window removed the `go.mod` above it (in a full run, of each
      such file with rows), and N's harness applies the files a removed module hands to
      the module above it, which N runs in full when it retries that module from a base
-     before the window and the base's run would not apply them (N-1 runs it from that
-     base, so a module added and removed since leaves its rows of such a file reading as
-     current on both builds until N's next run of the module that applies the file). N-1
+     before the window and the base's run would not apply them, or retire those the
+     window deleted with the removed module (N-1 runs it from that base, so a module
+     added and removed since leaves its rows of such a file reading as current on both
+     builds until N's next run of the module that applies or retires the file). N-1
      reads such a mark as in force and empties it when it applies the file. A window N-1
      runs writes none of these: it leaves those rows unmarked,
      reading as current on both builds, as they do on N-1 alone, until N's next full run

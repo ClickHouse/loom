@@ -1697,6 +1697,35 @@ async def test_a_retry_runs_in_full_for_a_file_a_removed_module_hands_back_since
     assert state["scip_commit_go_retry"] == ""
 
 
+@pytest.mark.asyncio
+async def test_a_retry_runs_in_full_for_a_file_a_removed_module_deleted_since_its_base(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """As above, but the `b..c` window deletes `svc/y.go` with `svc/go.mod`: no module hands
+    it on, the root holds its path at `c`, and the root's run from `a`, where it did not
+    exist, lists no deletion of it, so the rows `svc` built would stay. The root's full run
+    retires them, the file gone at the target."""
+    a, b, c = "a" * 40, "b" * 40, "c" * 40
+    state = {"git_head": c, "scip_commit_go": b, "scip_commit_go_retry": json.dumps({".": a})}
+    rows = {"main.go", "svc/y.go"}
+    _, applies, calls = await _retiring_pass(
+        monkeypatch,
+        tmp_path,
+        state,
+        dirs=[""],
+        changed=["svc/go.mod", "svc/y.go"],
+        changed_from={a: []},
+        tracked=["go.mod", "main.go"],
+        rows=rows,
+        outputs={(a, "."): "skip", ("--full", "."): {"files": ["main.go"]}},
+        gone_at_target=frozenset({"svc/y.go"}),
+    )
+    assert calls == [("--full", ["."])]
+    assert applies == [(c, ["main.go"], ["svc/y.go"], [])]
+    assert rows == {"main.go"}
+    assert state["scip_commit_go"] == c
+
+
 _GROUPED_PATHS = [
     "main.go",
     "svc/main.go",

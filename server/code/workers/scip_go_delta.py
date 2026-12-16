@@ -817,8 +817,8 @@ async def _runs(
     changed, and each a module it removed handed on (`_handed_on`) with no module above
     that one: no build at the target compiles them, and their rows describe a module that
     is gone. A module still to retry runs from the base it failed at, which covers any
-    later window that touched it, but in full when the window handed it a file that
-    base's run does not answer for (`_rebuilt_whole`)."""
+    later window that touched it, but in full when a module the window removed leaves it
+    a file that base's run does not answer for (`_rebuilt_whole`)."""
     scip_commit, target = window
     if not scip_commit:
         return {"": []}, set(), {}  # first run: the runner walks every go.mod
@@ -830,7 +830,7 @@ async def _runs(
             changed = await _changed_paths(Path(cfg.git_dir), scip_commit, target)
             handed = await _handed_on(checkout, changed, dirs)
             answers[scip_commit] = reached = {*changed, *handed}
-            retry = await _rebuilt_whole(repo, cfg, checkout, dirs, window, retry, handed, answers)
+            retry = await _rebuilt_whole(repo, cfg, checkout, dirs, window, retry, answers)
         touched = [m for m in modules_for_window(changed, dirs) if m not in retry]
         unowned = (await asyncio.to_thread(_by_module, reached, dirs)).get(None, set())
     runs: dict[str, list[str]] = {}
@@ -848,17 +848,24 @@ async def _rebuilt_whole(
     dirs: list[str],
     window: tuple[str, str],
     retry: dict[str, str],
-    handed: list[str],
     answers: dict[str, set[str]],
 ) -> dict[str, str]:
     """`retry` with each module that runs again from a base before the `window`'s, and that
-    the window's removed modules `handed` a file its run from that base does not answer for
-    (`_answers_of`), retried from a full run's base "" instead. A module added after that
-    base and removed again holds no `go.mod` in that base's diff, so the run would not
-    hand the file on, and its rows, the removed module's build, would read as current;
-    the module's full run applies it."""
+    holds a Go file of a module the window removed that its run from that base does not
+    answer for (`_answers_of`), retried from a full run's base "" instead. The window's
+    paths are `answers` under its base: those it changed, the removed modules' it deleted
+    among them, and those the modules handed on. A module added after that base and
+    removed again holds no `go.mod` in the base's diff, so that run would neither hand
+    its files on nor delete the ones the window deleted with it, and their rows, the
+    removed module's build, would read as current; the module's full run applies or
+    retires each."""
     scip_commit, target = window
-    held = await asyncio.to_thread(_by_module, handed, dirs)
+    reached = answers[scip_commit]
+    if not (gone := removed_modules(reached, dirs)):
+        return retry
+    either = [*dirs, *("" if d == "." else d for d in gone)]
+    theirs = await asyncio.to_thread(module_files, reached, either, gone)
+    held = await asyncio.to_thread(_by_module, theirs, dirs)
     out = dict(retry)
     for module, base in retry.items():
         if base in ("", scip_commit) or not (files := held.get(module)):
