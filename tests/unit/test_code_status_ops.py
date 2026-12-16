@@ -768,8 +768,12 @@ async def test_a_head_with_no_published_tree_keeps_every_tier_the_entry_may_run(
         "jvm",
     ]
     assert out.commit_coverage is not None
-    # the JVM worker is off by default, so nothing here gives that tier a first run
-    assert out.commit_coverage.waiting_on == ["TypeScript / JavaScript", "Go", "Python"]
+    assert out.commit_coverage.waiting_on == [
+        "TypeScript / JavaScript",
+        "Go",
+        "Python",
+        "Java / Scala",
+    ]
 
 
 @pytest.mark.asyncio
@@ -1636,8 +1640,7 @@ async def test_a_commit_question_gets_the_compact_answer_by_default(
         ("chdb", {"code_scip_py_delta_enabled": True}, "pyproject.toml", ["Python"]),
         ("chdb", {"code_scip_apply_enabled": True}, "pyproject.toml", ["Python"]),
         ("clickhouse", {"code_scip_py_delta_enabled": False}, "pyproject.toml", ["Python"]),
-        ("clickhouse", {}, "pom.xml", []),
-        ("clickhouse", {"code_scip_jvm_delta_enabled": True}, "pom.xml", ["Java / Scala"]),
+        ("clickhouse", {}, "pom.xml", ["Java / Scala"]),
         ("chdb", {"code_scip_delta_enabled": True}, "CMakeLists.txt", []),
         ("chdb", {"code_scip_full_enabled": True}, "CMakeLists.txt", ["C++"]),
         ("chdb", {"code_scip_go_delta_enabled": True}, "go.mod", ["Go"]),
@@ -1647,8 +1650,7 @@ async def test_a_commit_question_gets_the_compact_answer_by_default(
         "lite-worker",
         "lite-uploads",
         "server",
-        "server-jvm-off",
-        "server-jvm-on",
+        "server-jvm",
         "lite-clang-delta-only",
         "lite-clang-full",
         "lite-go-worker",
@@ -1662,9 +1664,8 @@ async def test_a_tier_before_its_first_run_holds_back_a_commit_only_while_it_can
     waiting: list[str],
 ) -> None:
     """The fast tier is at the asked head and the tree's one build file calls for a tier with
-    no watermark. Loom Lite switches every compiler worker off, code_scip_apply is off by
-    default and the JVM worker is off by default everywhere: then nothing here gives the
-    tier a first run and the head is ready. A worker of the tier or code_scip_apply on keeps
+    no watermark. Loom Lite switches every compiler worker off and code_scip_apply is off by
+    default: then nothing here gives the tier a first run and the head is ready. A worker of the tier or code_scip_apply on keeps
     the wait, and so does a server's Python worker, which a workers pod may run. The clang
     delta worker only moves a watermark code_scip_full set, so alone it keeps no wait."""
     from server.code.api.models_status import CodeIndexStatusInput
