@@ -907,6 +907,17 @@ def test_entry_container_normalizes_only_the_directory_and_keeps_the_glob_compon
         "../shared/helper.ts",
         str(shared / "helper.ts"),
     )
+    assert _MOD._entry_container("../shared/..*.ts", app) == ("../shared/", str(shared))
+    assert _MOD._entry_container("../shared/../.*.ts", app) == ("../shared/../", str(tmp_path))
+    assert _MOD._entry_container("./.eslintrc.json", app) == (
+        "./.eslintrc.json",
+        str(app / ".eslintrc.json"),
+    )
+    backslash = chr(92)
+    assert _MOD._entry_container(f"..{backslash}shared{backslash}*.ts", app) == (
+        "../shared/",
+        str(shared),
+    )
 
 
 def test_plan_skips_a_reference_whose_hidden_glob_stays_in_a_sibling_member(
@@ -930,3 +941,22 @@ def test_plan_skips_a_reference_whose_hidden_glob_stays_in_a_sibling_member(
     runs, merge = plan_project_runs(tmp_path, ["tsconfig.repo.json"], known)
     assert [run.target for run in runs] == ["tsconfig.repo.json"]
     assert merge == [(0, "tsconfig.repo.json")]
+
+
+def test_delta_glob_wildcard_does_not_match_a_leading_dot_component(tmp_path: Path) -> None:
+    """TypeScript's `*` and `**` wildcards do not match a dot-leading file or
+    directory unless the pattern spells the dot: a visible outside glob leaves
+    hidden files and directories alone, while an explicit dot glob keeps them."""
+    projects = ["packages/app", "packages/other"]
+    _write(
+        tmp_path,
+        "packages/app/tsconfig.json",
+        json.dumps({"include": ["src", "../../shared/*.ts", "../../shared/**/*.ts"]}),
+    )
+    _write(tmp_path, "packages/other/tsconfig.json", json.dumps({"include": ["src"]}))
+    assert select_projects_for_delta(projects, ["shared/util.ts"], checkout=tmp_path) == [
+        "packages/app"
+    ]
+    assert select_projects_for_delta(projects, ["shared/.helper.ts"], checkout=tmp_path) == []
+    assert select_projects_for_delta(projects, ["shared/a/.helper.ts"], checkout=tmp_path) == []
+    assert select_projects_for_delta(projects, ["shared/.hidden/util.ts"], checkout=tmp_path) == []

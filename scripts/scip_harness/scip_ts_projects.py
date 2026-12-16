@@ -67,20 +67,23 @@ _GLOB_RE: dict[str, re.Pattern[str]] = {}
 
 def _glob_regex(pattern: str) -> re.Pattern[str]:
     """A TypeScript `include` glob as a regex over a `/`-separated path: `*` and
-    `?` stay inside one path component and `**/` spans zero or more components."""
+    `?` stay inside one path component and `**/` spans zero or more components.
+    A `*` or `**` wildcard does not match a dot-leading component unless the
+    pattern spells the dot literally, as TypeScript's file include matcher does."""
     regex = _GLOB_RE.get(pattern)
     if regex is None:
         parts: list[str] = []
         i, n = 0, len(pattern)
         while i < n:
+            at_component_start = i == 0 or pattern[i - 1] == "/"
             if pattern.startswith("**/", i):
-                parts.append("(?:[^/]+/)*")
+                parts.append("(?:[^./][^/]*/)*")
                 i += 3
             elif pattern.startswith("**", i):
-                parts.append(".*")
+                parts.append("(?:[^./][^/]*/)*[^./][^/]*")
                 i += 2
             elif pattern[i] == "*":
-                parts.append("[^/]*")
+                parts.append("(?:[^./][^/]*)?" if at_component_start else "[^/]*")
                 i += 1
             elif pattern[i] == "?":
                 parts.append("[^/]")
@@ -317,10 +320,11 @@ def _entry_container(entry: str, config_parent: Path) -> tuple[str, str]:
     fixed part's own normalized path: `../app*.ts` from member `app` names the
     sibling `app-extra.ts`, `../shared/.*.ts` keeps its dot in `shared`, and
     `.*` names hidden files in the config's own directory, not its parent."""
-    glob = _GLOB_CHARS.search(entry)
+    normalized = entry.replace(chr(92), "/")
+    glob = _GLOB_CHARS.search(normalized)
     if glob is None:
-        return entry, os.path.normpath(os.path.join(config_parent, entry))
-    fixed = entry[: glob.start()]
+        return normalized, os.path.normpath(os.path.join(config_parent, normalized))
+    fixed = normalized[: glob.start()]
     slash = max(fixed.rfind("/"), fixed.rfind(os.sep))
     directory = fixed[: slash + 1] if slash >= 0 else ""
     path = os.path.normpath(os.path.join(config_parent, directory or "."))
@@ -361,6 +365,7 @@ def _entry_matches(path: str, entry: str) -> bool:
     include glob does (`*`/`?` stay inside one path component, `**` spans
     components); a fixed entry is a directory or an exact file."""
     p = posix_path(path)
+    entry = posix_path(entry)
     if _GLOB_CHARS.search(entry):
         return _glob_regex(entry).match(p) is not None
     if entry in ("", "."):
@@ -414,7 +419,11 @@ def _outside_entries(
             pattern = pattern.replace("//", "/")
         if pattern in ("", "."):
             pattern = ""
-        if _GLOB_CHARS.search(entry) and entry.endswith(("/", os.sep)) and pattern not in ("", "."):
+        if (
+            _GLOB_CHARS.search(entry)
+            and entry.endswith(("/", os.sep, chr(92)))
+            and pattern not in ("", ".")
+        ):
             # a glob entry ending in a separator names directories: the files
             # under every directory it matches are included, at any depth
             pattern = f"{pattern.rstrip('/')}/**/*"
