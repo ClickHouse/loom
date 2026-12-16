@@ -624,8 +624,9 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
     """The apply checkpoints every step with the census time it carries, and its receipt
     or its completed row does not land. A census of the copy counts the turns written
     since that census. The recovery worker's run from the apply's checkpoint runs no step,
-    no census and no start: while the write still fails it writes no row and notes the
-    failure on its pass, so its next pass runs from the checkpoint again; then the
+    no census and no start, nor does a resume that passes such a census: while the write
+    still fails it writes no row and notes the failure on its pass, so its next pass runs
+    from the checkpoint again; then the
     receipt and the completed row, with the checkpoint's census time, so the turns stay,
     and under the Postgres authority, as after `loom authority migrate` of such a copy,
     the Postgres ledger row recorded and completed. A run listed with the checkpoint
@@ -712,6 +713,19 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
     await recovery._resume_one(row=applied, cfg=recovery.RecoveryConfig(), result=result)
     assert ran == [] and events == ["erasure.completed"] and len(rows) == 1
     assert result.completed == 0 and not result.errors and noted == ["erasure.carried"]
+    # `loom erasure-re-verify --resume` passes a fresh census, which counts the turns the
+    # apply kept: no step either, no start.
+    events.clear()
+    resumed = await saga.run_saga(
+        input=input,
+        row={**row, "attempts": 2},
+        erasure_id=erasure_id,
+        requested_at=asked,
+        previously_completed=set(STEP_NAMES),
+        residue={"loom.memory_evidence": 2},
+    )
+    assert ran == [] and events == ["erasure.completed"] and len(rows) == 1
+    assert resumed.status == "in_progress"
     failing.clear()
     # The next pass, which listed the backup's own checkpoint before the apply wrote its
     # own: the apply's receipt and completed row, at the apply's request time.
@@ -734,7 +748,7 @@ async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_
     assert ran == [] and events == [] and len(rows) == 2 and result.completed == 1
     if authority == "postgres":
         record, complete = ("record", erasure_id), ("complete", erasure_id)
-        assert pg_rows == [record, record, complete, record]
+        assert pg_rows == [record, record, record, complete, record]
         return
     found = json.dumps({"loom.memory_evidence": 1})
     other = "00000000-0000-0000-0000-000000000004"

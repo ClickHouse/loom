@@ -599,13 +599,13 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
         await erasure_pg_ledger.record(row)
     # What the census tail counts if a step fails before `verify.residue`.
     census_scope = census_scope_type(input.scope_type)
-    held = run.completed - erasure_census.steps_to_reopen(residue, census_scope)
-    if input.scope_type == "session" and not run.started and _SESSION_STEP_NAMES <= held:
+    if input.scope_type == "session" and not run.started and _SESSION_STEP_NAMES <= run.completed:
         # `complete_session_carried` checkpointed this saga as every step done, under the
         # apply's actor and with the census time it carries, and its receipt or completed
         # row did not land: the copy holds the saga's deletes and the turns written to the
-        # session since that census, which a step would delete, and so would the census
-        # here, reopening the steps. The checkpoint stands while it is the saga's latest
+        # session since that census, which a step would delete. A census counts those
+        # turns, so the residue a run passes reopens no step here: `erasure-re-verify
+        # --resume` passes a fresh one. The checkpoint stands while it is the saga's latest
         # row: a restore of another backup replaces it, and a run of the saga writes over
         # it. So does a completed row under the apply's actor, a run's from it or the
         # apply's own run's: the saga is done, and a run listed before that row writes

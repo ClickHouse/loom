@@ -828,7 +828,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   run it again before starting the deployment. The apply writes a checkpoint of every step
   that carries the census time before the receipt, so a run of the saga from that
   checkpoint while it is the saga's latest row, as the recovery worker's once the
-  deployment starts, writes the receipt and the completed row and runs no step, and one
+  deployment starts or `loom erasure-re-verify --resume`, whose fresh census counts the
+  turns the copy kept, writes the receipt and the completed row and runs no step, and one
   that reads a completed row of the apply writes nothing; while the
   receipt cannot be written, the worker writes nothing, notes the failure on its pass and
   tries again on its next, for the 6 days it reads a session saga's rows. A saga still
