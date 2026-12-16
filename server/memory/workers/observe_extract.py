@@ -22,6 +22,7 @@ from typing import Any, NamedTuple
 
 from server.core import ch_params, org_registry
 from server.core.error_summary import error_summary
+from server.core.errors import BackendUnavailableError, OverloadedError
 from server.llm import customer
 from server.memory.app.observe_replay import _extract_replay, replay_messages
 from server.memory.domain.observation_tags import (
@@ -49,6 +50,11 @@ class _Wait(NamedTuple):
 # takes it again: its rank does not move, so it would take its slot every pass. Kept per
 # process, like structured_profile's backoff: a restart retries at once.
 _backoff: dict[tuple[str, ...], _Wait] = {}
+
+
+# Loom's own stores busy or unread, or a stale switch or policy copy (`SwitchUnread`): none
+# is the session's doing, and each holds every session alike, so none waits.
+_NOT_THE_SESSIONS = (OverloadedError, BackendUnavailableError, AdmissionContendedError)
 
 
 def _session_key(session: dict[str, Any]) -> tuple[str, ...]:
@@ -555,7 +561,7 @@ async def run_pass(
                 result.failures.append(f"{type(e).__name__}: {e}")
                 if isinstance(e, customer.GROUP_HOLDS):
                     _note_hold(session, e)
-                elif not isinstance(e, customer.SwitchUnread):  # the next scan ends the pass
+                elif not isinstance(e, _NOT_THE_SESSIONS):
                     _note_failure(session)
                 # Keep going — one bad session shouldn't stop the pass.
         rec.outcome = {

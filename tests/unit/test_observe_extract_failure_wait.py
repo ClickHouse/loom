@@ -10,8 +10,9 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import ModelCallRefused
+from server.core.errors import ModelCallRefused, OverloadedError
 from server.llm import customer
+from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.workers import observe_extract
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -130,12 +131,26 @@ async def test_a_held_call_waits_its_hold_and_keeps_the_failure_wait(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_an_unread_switch_leaves_the_session_to_the_next_scan(monkeypatch) -> None:
-    """The next scan reads the switch again, and ends the pass while it stays unread."""
+@pytest.mark.parametrize(
+    "error",
+    [
+        OverloadedError("pool busy"),
+        AdmissionContendedError("marks contended"),
+        customer.SwitchUnread("switch too old"),
+    ],
+)
+async def test_a_store_or_switch_fault_is_not_the_sessions(monkeypatch, error) -> None:
+    """Busy stores and stale copies hold every session alike: the next scan takes the
+    session again, and its next failure waits as if the fault never happened."""
     world = _World(monkeypatch)
-    world.outcome = customer.SwitchUnread("switch too old")
+    await world.a_pass()
+    await world.back_after(BASE)
+    world.outcome = error
     await world.a_pass()
     assert await world.taken() == "bad"
+    world.outcome = RuntimeError("the model refused")
+    await world.a_pass()
+    await world.back_after(2 * BASE)
 
 
 @pytest.mark.asyncio
