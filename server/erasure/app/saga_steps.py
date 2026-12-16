@@ -33,6 +33,7 @@ from server.core.vectors.index.domain import (
 )
 from server.erasure.store import census as erasure_census
 from server.erasure.store import refusals as refusal_steps
+from server.erasure.store import speaker_suppressions
 from server.erasure.store import steps_discussion_turns as discussion_turn_steps
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_held as held_steps
@@ -867,6 +868,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("search_misses.delete", ledger_steps.delete_search_misses_by_namespace),
     ("knowledge_gaps.delete", ledger_steps.delete_knowledge_gaps_by_namespace),
     ("knowledge_reports.delete", ledger_steps.delete_knowledge_reports_by_namespace),
+    ("speaker_suppressions.delete", speaker_suppressions.delete_entries_by_namespace),
     ("corrections.delete", ledger_steps.delete_corrections_by_namespace),
     ("events.delete", ledger_steps.delete_events_by_namespace),
     ("memory_drops.delete", ledger_steps.delete_memory_drops_by_namespace),
@@ -1190,10 +1192,16 @@ SESSION_STEPS: tuple[SessionStep, ...] = (
 
 
 def steps_for(scope_type: str) -> tuple[tuple[str, Any], ...]:
-    """The Loom steps of a scope's saga, in saga order: a user's, a session's, and a
-    namespace's for every namespace scope (one name or a list)."""
+    """The Loom steps of a scope's saga, in saga order: a user's, a session's, a speaker's
+    (each takes the run, `speaker_saga.SpeakerRun`), and a namespace's for every namespace
+    scope (one name or a list)."""
     if scope_type == "user_id":
         return USER_STEPS
     if scope_type == "session":
         return SESSION_STEPS
+    if scope_type == "speaker":
+        # It reaches the knowledge plane's writers, some of which import this module.
+        from server.erasure.app import speaker_saga
+
+        return speaker_saga.SPEAKER_STEPS
     return NAMESPACE_STEPS

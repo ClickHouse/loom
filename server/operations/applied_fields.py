@@ -27,6 +27,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind writes the decision without its depends_on edges, and
     # supersedes none of the decisions `supersedes` names.
     "decision.record": {"depends_on": "", "supersedes": ""},
+    # A server a release behind answers every erasure the caller may see, as though each
+    # were the person's, and names `person_email` in `ignored_args`.
+    "erasure.list": {"person_email": ""},
     # A namespace's rules, the protected prefixes among them; a server that stores them
     # answers them in `document_rules`. A server that does not keep the `link_suggestions`
     # switch names it in `ignored_args`; nothing else in the answer tells.

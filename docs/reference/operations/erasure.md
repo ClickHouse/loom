@@ -50,10 +50,11 @@ Audit-shaped roll-up of the org's erasures the caller may see: the org-wide view
 | `limit` | `int` | `50` | Sagas per page, newest first; 1 to 500. |
 | `status` | `Literal['in_progress', 'completed', 'failed'] \| None` | `None` | filter to one status if needed |
 | `cursor` | `str \| None` | `None` | Resume after the previous page with the same status; unset for the first page. |
+| `person_email` | `str` | `''` | Find speaker erasures of the person with this email (admins; Loom matches the email's hash and stores no email). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rows` | `list[ErasureListRow]` | Recent sagas, newest first: org-wide for an org admin, otherwise only `namespace` sagas on namespaces the caller belongs to and the caller's own `session` sagas there. |
+| `rows` | `list[ErasureListRow]` | Recent sagas, newest first: org-wide for an org admin, otherwise only `namespace` sagas on namespaces the caller belongs to and the caller's own `session` sagas there, and the `speaker` sagas of namespaces it administers. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
 | `truncated` | `bool` | True when more sagas follow this page (`next_cursor` is set). |
 
@@ -66,12 +67,14 @@ Erase the rows about a user or namespace (the audit trail is kept).
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `scope_type` | `Literal['user_id', 'namespace', 'namespace_list', 'session']` | required | What `scope_value` names: `user_id` (one user across the org's namespaces, org admin only), `namespace` (one namespace, admin on it), `namespace_list` (several, org admin only) or `session` (one session's raw turns and its queued… |
+| `scope_type` | `Literal['user_id', 'namespace', 'namespace_list', 'session', 'speaker']` | required | What `scope_value` names: `user_id` (one user across the org's namespaces, org admin only), `namespace` (one namespace, admin on it), `namespace_list` (several, org admin only) or `session` (one session's raw turns and its queued… |
 | `scope_value` | `str` | required | The user id, namespace, (for `namespace_list`) a JSON array of 1–500 names or {"namespaces": [...], "external": bool}, or (for `session`) {"namespace": ..., "session_id": ...}, whose session id is never "-"; only a platform admin with auth… |
 | `requester` | `str` | required | email or service account that requested the erasure |
 | `urgency` | `Literal['normal', 'urgent']` | `'normal'` | `normal` or `urgent`; recorded on the saga's ledger row, the saga runs the same either way. |
 | `purge` | `bool` | `False` | Removed, as every erasure deletes its scope's rows and none tombstones them: accepted, unused and named in `ignored_args`, as is a `purge` key of a namespace list's object. |
 | `external` | `bool` | `True` | External backends (Langfuse traces by tag, ClickStack OTel rows, …) run for every namespace of the scope and fail the saga closed. |
+| `preview_sha256` | `str` | `''` | For scope_type speaker: the preview_sha256 erasure.speaker_preview answered for this selection; required there, refused for every other scope. |
+| `reference` | `str` | `''` | The request's ticket id, shown in erasure.list and erasure.status; never a name or an email. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -128,8 +131,8 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `found` | `bool` | False for an unknown id and for a saga the caller may not read (the two look alike). |
 | `erasure_id` | `str` | The saga id asked about. |
 | `org` | `str \| None` | The tenant (first element of the identity tuple). |
-| `scope_type` | `str \| None` | The saga's scope kind (`user_id`, `namespace`, `namespace_list` or `session`); `None` when not found. |
-| `scope_value` | `str \| None` | The saga's scope (user id, namespace, the JSON list, or the session's JSON object); a list leaves out any mirror's or code store's name but for a platform admin. |
+| `scope_type` | `str \| None` | The saga's scope kind (`user_id`, `namespace`, `namespace_list`, `session` or `speaker`); `None` when not found. |
+| `scope_value` | `str \| None` | The saga's scope (user id, namespace, the JSON list, the session's JSON object, or a speaker scope's namespaces and identifier counts, never its hashes); a list leaves out any mirror's or code store's name but for a platform admin. |
 | `requester` | `str \| None` | Who asked for the erasure, as given in the request. |
 | `status` | `Literal['in_progress', 'completed', 'failed'] \| None` | `in_progress`, `completed` or `failed`; `None` when not found. |
 | `current_step` | `int \| None` | How many steps have finished; 99 once completed, zero for a withheld mirror receipt. |
@@ -147,5 +150,15 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `held_skipped` | `int \| None` | Documents the erasure skipped because a legal hold covered them; namespace admins of their namespaces and org admins, less the restricted namespaces and collections an org admin may not read. |
 | `waiting_on_holds` | `list[WaitingOnHold] \| None` | Those not erased yet, by the hold that keeps them; the same readers. |
 | `holds_partial` | `bool \| None` | True when the erasure's scope reaches namespaces whose legal holds you may not read, so the two fields above may leave some out; the same readers. |
+| `reference` | `str` | The request's ticket id; '' when none was given. |
+| `documents_rewritten` | `int \| None` | The counts of a `speaker` erasure, None for other scopes: documents rewritten, turns removed, titles rewritten and kept, decisions deleted, decisions that quote the person in namespaces the erasure could not reach (left in place)… |
+| `turns_removed` | `int \| None` |  |
+| `titles_rewritten` | `int \| None` |  |
+| `titles_kept` | `int \| None` |  |
+| `decisions_purged` | `int \| None` |  |
+| `decisions_outside_scope` | `int \| None` |  |
+| `found_after_preview` | `int \| None` |  |
+| `name_only_not_erased` | `int \| None` |  |
+| `deleted_documents_purged` | `int \| None` |  |
 
 <!-- prettier-ignore-end -->

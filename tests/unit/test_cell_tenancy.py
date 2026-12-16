@@ -915,6 +915,13 @@ _EVERY_ORG_READS: dict[str, tuple[str, Any]] = {
 }
 # The reads above that read the orgs of their window before their own statements.
 _ORGS_READ_FIRST = sorted(set(_EVERY_ORG_READS) - {"admin_audit_summary"})
+# The listings that read every org and take no input model: the case of
+# `test_admin_listings_keep_to_admitted_orgs.py` that lists each with an org refusing the
+# admin.
+_EVERY_ORG_LISTINGS = {
+    "bots_list": "test_the_bot_listing_keeps_to_the_orgs_that_admit_the_caller",
+    "revocations": "test_the_revocations_leave_out_the_rows_that_name_a_refusing_org",
+}
 
 
 class _Counted:
@@ -1122,6 +1129,68 @@ def test_an_unreadable_check_ends_the_other_checks_of_the_read(
     asyncio.run(_read())
 
 
+def test_the_restricted_sets_of_an_org_less_read_are_read_side_by_side_under_a_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each org's restricted set is a statement on a cold snapshot: one diagnostic reads
+    those of `_ORG_CHECKS_AT_ONCE` orgs at a time, not one after another."""
+    from server.identity.app import namespace_classification
+    from server.insights.app import admin_routes
+
+    running = peak = 0
+
+    async def _restricted(org: str) -> frozenset[str]:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)
+        running -= 1
+        return frozenset()
+
+    monkeypatch.setattr(namespace_classification, "restricted_set", _restricted)
+    orgs = [f"org-{i:02}" for i in range(3 * admin_routes._ORG_CHECKS_AT_ONCE)]
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    assert asyncio.run(admin_routes.hidden_namespaces(admin, orgs)) == []
+    assert peak == admin_routes._ORG_CHECKS_AT_ONCE
+
+
+def test_an_unreadable_restricted_set_ends_the_other_reads_of_the_diagnostic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first restricted set that cannot be read fails the diagnostic with its 503 and
+    cancels the reads still running, which would otherwise go on for an answer nobody
+    gets."""
+    from server.auth.directory import ClassificationUnavailable
+    from server.identity.app import namespace_classification
+    from server.insights.app import admin_routes
+
+    waiting: list[str] = []
+    cancelled: list[str] = []
+
+    async def _restricted(org: str) -> frozenset[str]:
+        if org == "a-unreadable":
+            raise ClassificationUnavailable("the directory cannot be read")
+        waiting.append(org)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(org)
+            raise
+        return frozenset()
+
+    monkeypatch.setattr(namespace_classification, "restricted_set", _restricted)
+    orgs = ["a-unreadable", *(f"b-{i}" for i in range(4))]
+
+    async def _read() -> None:
+        with pytest.raises(errors.BackendUnavailableError):
+            await admin_routes.hidden_namespaces(_auth("ops", Role.PLATFORM_ADMIN), orgs)
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert waiting and cancelled == waiting
+
+    asyncio.run(_read())
+
+
 def test_the_org_checks_of_one_read_share_one_scim_read_of_the_subject(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1300,7 +1369,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/audit.summary POST": "named",
     "/v1/admin/bots.create POST": "named",
     "/v1/admin/bots.disable POST": "named",
-    "/v1/admin/bots.list POST": "lists this cell's bots",
+    "/v1/admin/bots.list POST": "every org",
     "/v1/admin/bots.provision_agent POST": "named",
     "/v1/admin/budget.set POST": "a per-cell budget setting row, not tenant data",
     "/v1/admin/budget.violations POST": "named",
@@ -1330,7 +1399,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/namespace.adopt POST": "named",
     "/v1/admin/prompts.evaluate POST": "evaluates prompts: no org's data",
     "/v1/admin/ratelimit.set POST": "named",
-    "/v1/admin/revocations GET": "lists this cell's revocations",
+    "/v1/admin/revocations GET": "every org",
     "/v1/admin/revoke_subject POST": "named",
     "/v1/admin/schema.status GET": "the cell's schema",
     "/v1/admin/settings.history POST": "the cell's settings",
@@ -1343,7 +1412,8 @@ ROUTES: dict[str, str] = {
     "/v1/admin/sso.password_link POST": "named",
     "/v1/admin/sso.unlink POST": "named",
     "/v1/admin/token.mint POST": "named",
-    "/v1/admin/workers.status GET": "the cell's workers",
+    "/v1/admin/workers.status GET": "the cell's workers; its repositories keep to the orgs "
+    "the caller may read",
     "/v1/api/openapi.json GET": "the API description",
     "/v1/assistant/chat/completions POST": "token",
     "/v1/auth/agent-signup POST": "named",
@@ -1531,8 +1601,16 @@ def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
     unchecked = [key for key in every if not _checks(endpoints[key], {"admitted_orgs"})]
     assert not unchecked, f"these routes read every org but keep to none: {unchecked}"
     # The tests that read every org with an org refusing the admin drive each such route.
-    undriven = {endpoints[key].__name__ for key in every} - set(_EVERY_ORG_READS)
-    assert not undriven, f"add these routes to _EVERY_ORG_READS: {sorted(undriven)}"
+    from tests.unit import test_admin_listings_keep_to_admitted_orgs as listings
+
+    driven = set(_EVERY_ORG_READS) | {
+        route for route, case in _EVERY_ORG_LISTINGS.items() if hasattr(listings, case)
+    }
+    undriven = {endpoints[key].__name__ for key in every} - driven
+    assert not undriven, (
+        f"add these routes to _EVERY_ORG_READS, or to _EVERY_ORG_LISTINGS with the case "
+        f"that lists each: {sorted(undriven)}"
+    )
     # The cell check, called beside a gate check, could run before the subject check.
     bare = [key for key in gated if _checks(endpoints[key], _CELL_CHECKS)]
     assert not bare, (

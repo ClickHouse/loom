@@ -2985,6 +2985,29 @@ async def heads_by_keys(
     return {identity_key(r): _counted(r) for r in rows}
 
 
+async def key_rows_left(keys: Sequence[IdentityKey]) -> dict[str, int]:
+    """The rows of exact keys still in `memory_current` (a deleted head too) and
+    `memory_revisions`, by table; a table with none is absent. A revision is found by the
+    key its metadata names (`_meta`), within its namespace's rows."""
+    keys = [k for k in keys if not pg.unstorable(k)]
+    if not keys:
+        return {}
+    revisions = (
+        "SELECT count(*) FROM loom.memory_revisions r JOIN unnest($1::text[], $2::text[], "
+        "$3::text[], $4::text[], $5::text[], $6::text[]) "
+        "AS k(org, namespace, agent, user_id, session_id, memory_key) "
+        "ON (r.org, r.namespace, r.user_id) = (k.org, k.namespace, k.user_id) "
+        f"AND {_meta('agent', 'r')} = k.agent AND {_meta('session_id', 'r')} = k.session_id "
+        f"AND {_meta('memory_key', 'r')} = k.memory_key"
+    )
+    args = _key_arrays(keys)
+    counts = {
+        "memory_current": await pg.fetchval("SELECT count(*) " + _EXACT_KEYS, *args),
+        "memory_revisions": await pg.fetchval(revisions, *args),
+    }
+    return {table: int(n) for table, n in counts.items() if n}
+
+
 # Only a head holding one of the two texts can answer, so no other head's row is read.
 _PAIR_HELD = (
     "SELECT 1 FROM loom.memory_current "

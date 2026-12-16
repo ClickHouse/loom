@@ -577,15 +577,14 @@ def _jvm_scope(rel: str, path_prefix: str = "") -> str:
 def _kotlin_facade(rel: str) -> str:
     """The facade class kotlinc names for a Kotlin file's top-level members: the file name
     without its extension, each character but a letter or an ASCII digit as `_`, the first
-    upper-cased when it is an ASCII letter, or `_` put before a digit, then `Kt`
-    (`main.kt` → `MainKt`, `build-utils.kt` → `Build_utilsKt`, `über.kt` → `überKt`). A
-    facade renamed by `@file:JvmName` is not derivable from the path."""
+    upper-cased, or `_` put before a digit, then `Kt` (`main.kt` → `MainKt`,
+    `build-utils.kt` → `Build_utilsKt`, `über.kt` → `ÜberKt`). A facade renamed by
+    `@file:JvmName` is not derivable from the path."""
     stem = rel.rsplit("/", 1)[-1].rsplit(".", 1)[0]
     name = "".join(ch if ch.isalpha() or ch in "0123456789" else "_" for ch in stem)
     if not name or name[0].isdigit():
         return f"_{name}Kt"
-    head = name[0].upper() if "a" <= name[0] <= "z" else name[0]
-    return f"{head}{name[1:]}Kt"
+    return f"{name[0].upper()}{name[1:]}Kt"
 
 
 def _parse_jvm_chain(

@@ -17,6 +17,8 @@ from typing import Protocol
 
 from server.core.hashing import sha256_value
 from server.erasure.domain.person_hash import (
+    HashedNeedles,
+    Needles,
     local_part_tokens,
     name_tokens,
     normalize_identifier,
@@ -24,6 +26,7 @@ from server.erasure.domain.person_hash import (
     person_hash,
     text_names_person,
 )
+from server.erasure.domain.scopes import SpeakerScope
 from server.knowledge.domain.discussion import Turn, TurnMap, speaker_key
 from server.memory.domain import refusals
 
@@ -102,12 +105,43 @@ class ClearPerson:
 
 @dataclass(frozen=True, slots=True)
 class HashedPerson:
-    """A person's identifiers as stored: `person_hash` of each."""
+    """A person's identifiers as stored: `person_hash` of each, and the hashes of the
+    token sequences a title or a decision is searched for (`title_token_hashes`)."""
 
     org: str
     emails: frozenset[str]
     slack_ids: frozenset[str]
     names: frozenset[str]
+    title_tokens: frozenset[str] = frozenset()
+
+    @classmethod
+    def of_scope(cls, org: str, scope: SpeakerScope) -> HashedPerson:
+        """The person a stored speaker scope names."""
+        if not scope.hashed:
+            raise ValueError("a speaker scope is hashed before it names a stored person")
+        return cls(
+            org,
+            frozenset(scope.emails),
+            frozenset(scope.slack_user_ids),
+            frozenset(scope.speaker_names),
+            frozenset(scope.title_tokens),
+        )
+
+    @classmethod
+    def of_entry(cls, org: str, row: Mapping[str, object]) -> HashedPerson:
+        """The person a `loom.speaker_suppressions` row names."""
+        return cls(
+            org,
+            _hash_set(row.get("email_sha256")),
+            _hash_set(row.get("slack_id_sha256")),
+            _hash_set(row.get("name_sha256")),
+            _hash_set(row.get("title_token_sha256")),
+        )
+
+    @property
+    def needles(self) -> HashedNeedles:
+        """What a text is searched with for the person's names."""
+        return HashedNeedles(self.org, self.title_tokens)
 
     def has_email(self, email: str) -> bool:
         return _hashed(self.org, "email", email) in self.emails
@@ -120,6 +154,12 @@ class HashedPerson:
 
     def selection_key(self, label: str) -> str:
         return _hashed(self.org, "name", label)
+
+
+def _hash_set(value: object) -> frozenset[str]:
+    if not isinstance(value, (list, tuple)) or not all(isinstance(h, str) for h in value):
+        raise ValueError("a stored hash column is a list of strings")
+    return frozenset(value)
 
 
 def _hashed(org: str, kind: str, value: str) -> str:
@@ -309,7 +349,7 @@ def quotes_person(texts: Sequence[str], runs: Collection[tuple[str, ...]]) -> bo
     return any(w in runs for t in texts for w in _windows(refusals.tokens(t)))
 
 
-def names_person(texts: Sequence[str], needles: frozenset[tuple[str, ...]]) -> bool:
+def names_person(texts: Sequence[str], needles: Needles) -> bool:
     """Whether a text names the person (`text_names_person`)."""
     return any(text_names_person(t, needles) is not None for t in texts)
 
@@ -318,7 +358,7 @@ def mention_count(
     turn_map: TurnMap,
     text: str,
     matched: Collection[int],
-    needles: frozenset[tuple[str, ...]],
+    needles: Needles,
 ) -> int:
     """How many turns of other speakers name the person: what an erasure keeps."""
     return sum(
@@ -326,6 +366,62 @@ def mention_count(
         for t in turn_map.turns
         if t.turn_id not in matched and text_names_person(turn_body(text, t), needles) is not None
     )
+
+
+def leaked_windows(texts: Sequence[str], removed: Sequence[str], kept: Sequence[str]) -> int:
+    """How many runs of QUOTE_RUN words of `texts` (a rewrite's text, title and topic)
+    are runs of a `removed` turn's body and of no `kept` body: another speaker's mention
+    or quote stays. 0 when no 8-word run of a removed turn survives."""
+    runs = quote_runs(removed) - quote_runs(kept)
+    if not runs:
+        return 0
+    return sum(1 for t in texts for w in _windows(refusals.tokens(t)) if w in runs)
+
+
+REMOVED_KEY_CHARS = 16  # not a setting: 64 bits bound the items; a false match reopens a step
+
+
+def removed_turn_keys(turn_map: TurnMap, text: str, turn_ids: Collection[int]) -> tuple[str, ...]:
+    """The prefix of each removed turn's `turn_sha256`, sorted and distinct: what a
+    census looks for in a later head, never the words."""
+    wanted = set(turn_ids)
+    return tuple(
+        sorted(
+            {
+                turn_sha256(t.speaker, turn_body(text, t))[:REMOVED_KEY_CHARS]
+                for t in turn_map.turns
+                if t.turn_id in wanted
+            }
+        )
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class SuppressionEntry:
+    """One `loom.speaker_suppressions` row, read back."""
+
+    entry_id: str
+    erasure_id: str
+    reference: str
+    person: HashedPerson
+    retitle_later: bool
+    retitled: frozenset[str]  # address_sha256 of the documents the erasure retitled
+    selected: Mapping[str, frozenset[str]]  # address_sha256 -> name hashes: narrowed ones
+    kept_titles: frozenset[str]  # address_sha256 of the titles kept
+    decision_reach: tuple[str, ...] | None  # ("*",): every namespace; None: not read
+    include_naming_decisions: bool | None  # None as decision_reach
+    state: str  # active | removed
+
+    def reaches(self, namespace: str) -> bool:
+        """Whether the erasure purges the decisions of `namespace`."""
+        if self.decision_reach is None:
+            raise ValueError("an entry read without its decision reach")
+        return "*" in self.decision_reach or namespace in self.decision_reach
+
+    def selected_for(self, address_hash: str) -> frozenset[str] | None:
+        """The name hashes the admin kept selected in a narrowed document; None when the
+        document was not narrowed (every matched turn goes)."""
+        return self.selected.get(address_hash)
 
 
 def resembles(label: str, given: Sequence[tuple[str, ...]]) -> bool:
@@ -476,15 +572,18 @@ __all__ = [
     "GoneDoc",
     "HashedPerson",
     "PersonKeys",
+    "SuppressionEntry",
     "change_lines",
     "given_tokens",
     "key_basis",
+    "leaked_windows",
     "match_turn_map",
     "mention_count",
     "names_person",
     "preview_sha256",
     "quote_runs",
     "quotes_person",
+    "removed_turn_keys",
     "resembles",
     "turn_body",
     "turn_sha256",

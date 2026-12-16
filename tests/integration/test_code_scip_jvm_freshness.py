@@ -5,10 +5,12 @@ git_head), and a row the fast tier wrote at that commit is current whatever its
 second: a file it rewrote for a later commit while the build ran reads as stale once
 the build's delta applies, through the apply worker, on the read the callers use. The
 rebuild a higher root-rules release starts keeps that time, so the same file still reads
-as stale until the rebuild applies."""
+as stale until the rebuild applies; the full pass for a watermark beside no key that
+reads dates it so that every JVM file reads as stale."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -113,20 +115,25 @@ async def test_a_file_the_fast_tier_rewrote_while_the_jvm_build_ran_reads_stale(
 
 
 @pytest.mark.asyncio
-async def test_a_rebuild_keeps_the_watermark_time(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("keyed", [True, False], ids=["key", "no-key"])
+async def test_a_rebuild_dates_the_cleared_watermark(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, keyed: bool
 ) -> None:
-    """The rebuild a higher root-rules release starts clears the watermark's commit and
-    keeps its time: a file the fast tier rewrote after the noted pass's commit still
-    reads as stale until the rebuild's own delta applies."""
+    """The rebuild clears the watermark's commit. Beside a key that reads, written by the
+    noted pass whose rules a release raised, the row keeps its time: a file the fast tier
+    rewrote after that pass's commit still reads as stale, and one it did not rewrite
+    reads as current. Beside none, an upload moved the watermark, maybe past a file it
+    did not build: the row is dated so that every JVM file reads as stale, the unchanged
+    one too, until the rebuild's own delta applies."""
     org, ns = unique_org("scip-jvm-rebuild"), "code-jvm-rebuild"
     cfg = repo_config(org=org, namespace=ns)
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda o, n: cfg)
     await get_client().connect()
     repo = CodeRepo()
     path = "core/src/main/java/A.java"
+    kept = "core/src/main/kotlin/Kept.kt"  # read by the fast tier at A, not built
     reached_a = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(minutes=10)
-    _files(ch_client, org, ns, [(path, reached_a - timedelta(minutes=1), A)])
+    _files(ch_client, org, ns, [(p, reached_a - timedelta(minutes=1), A) for p in (path, kept)])
     await repo.set_state(org, ns, "git_head", A, at=reached_a)
     indexed_at = written_at((await repo.all_state(org, ns))["git_head"])
     delta = ScipDelta(
@@ -137,11 +144,17 @@ async def test_a_rebuild_keeps_the_watermark_time(
     )
     assert (await _upload_and_apply(org, ns, delta)).batches_applied == 1
     assert (await repo.all_state(org, ns))["scip_commit_jvm"]["updated_at"] == reached_a
-    # the fast tier reads the file's next version after the noted pass
+    if keyed:
+        key = {"rules": 1, "tools": ["mvn"], "at": A, "left_out": True}
+        await repo.set_state(org, ns, w.NOTE_INPUTS, json.dumps(key))
+    # the fast tier reads the file's next version after the pass at A
     _files(ch_client, org, ns, [(path, reached_a + timedelta(minutes=5), B)])
-    assert await repo.scip_stale_paths(org, ns, [path]) == {path}
+    assert await repo.scip_stale_paths(org, ns, [path, kept]) == {path}
 
-    await w._rebuild_every_root(repo, cfg, await repo.all_state(org, ns))
+    state = await repo.all_state(org, ns)
+    await w._rebuild_every_root(repo, cfg, state, w._stored_inputs(state))
     mark = (await repo.all_state(org, ns))["scip_commit_jvm"]
-    assert (mark["value"], mark["updated_at"]) == ("", reached_a)
-    assert await repo.scip_stale_paths(org, ns, [path]) == {path}
+    at = reached_a if keyed else datetime(1970, 1, 1, 0, 0, 1)
+    assert (mark["value"], mark["updated_at"]) == ("", at)
+    stale = {path} if keyed else {path, kept}
+    assert await repo.scip_stale_paths(org, ns, [path, kept]) == stale
