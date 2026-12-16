@@ -1288,6 +1288,10 @@
               "body",
               "options"
             ],
+            "source_set_retention": [
+              "body",
+              "options"
+            ],
             "source_sync_now": [
               "body",
               "options"
