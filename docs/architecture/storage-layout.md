@@ -873,9 +873,10 @@ stays in that ClickHouse beside the table, in the same backup, so a ClickHouse r
 rewinds both, each ledger set by [the ledger rule](#each-fact-has-one-owner): the code
 index's build state (`code_index_state`), the code-link worker's cursor into
 `memory_revisions` (kept in `code_index_state`, one per `(org, namespace)` since `seq` is
-numbered per namespace, holding seqs, never a memory id, and the time `at` that bounds its
-journal read), the worker resume cursors in `worker_status` (the retention sweeps'
-included), the tracker's rollup ledger (`qa_rollup_days`) and the usage fold's credits
+numbered per namespace, holding seqs, never a memory id, and `at`, the commit-time bound
+the worker's behind report gives, which will bound its read once that read moves to the
+journal), the worker resume cursors in `worker_status` (the retention sweeps' included),
+the tracker's rollup ledger (`qa_rollup_days`) and the usage fold's credits
 (`usage_acted_credits`). A restored journal hands out its `seq` values again, so
 `loom reconcile --restored postgres --apply` deletes each code-link cursor above its
 restored generation and writes its namespace's rescan entry ([the code-link worker's

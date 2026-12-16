@@ -1719,8 +1719,10 @@ reads the queue `memory_code_link_queue`. The worker's keys are rows of `code_in
 
 - `seq/<org>/<namespace>`, the namespace's cursor: the last `seq` read, the parked
   memory-row seqs at or below it still to read, and `at`, a time no unread revision was
-  committed more than an hour before, which bounds a read of the hourly-partitioned journal.
-  It holds seqs and never a memory id.
+  committed more than an hour before. The worker's behind report gives the oldest `at` of
+  the namespaces it left behind as `unread_since`; once the worker reads the
+  hourly-partitioned journal, `at` will bound that read too. It holds seqs and never a
+  memory id.
 - `rescan/<org>/<namespace>` or `rescan/<org>/`, a range of `loom.memory` to read again,
   with the identity its rescan has reached; an entry written again starts from the range's
   start.
