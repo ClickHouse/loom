@@ -473,6 +473,8 @@ def run(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 1
+        if _WINDOWS:
+            (data / "lite.stop").unlink(missing_ok=True)
         env = _server_env(settings, data, args.port)
         if not _fetch_model(settings, env):
             print(
@@ -504,6 +506,11 @@ def _server_pid(server: subprocess.Popen[bytes], data: Path) -> int:
     return server.pid
 
 
+def _check_stop(data: Path) -> None:
+    if _WINDOWS and (data / "lite.stop").is_file():
+        raise KeyboardInterrupt  # Same shutdown path as a foreground Ctrl-C.
+
+
 def _wait_until_serving(
     server: subprocess.Popen[bytes], url: str, data: Path
 ) -> dict[str, Any] | None:
@@ -512,6 +519,7 @@ def _wait_until_serving(
     started = said = time.monotonic()
     failing: list[str] = []
     while server.poll() is None:
+        _check_stop(data)
         body = _running(url)
         if body is not None and _is_process(body, _server_pid(server, data)):
             ready, failing = _readiness(url)
@@ -545,7 +553,6 @@ def _supervise(
             extractor.start()
         if _WINDOWS:
             (data / "lite.pid").unlink(missing_ok=True)
-            (data / "lite.stop").unlink(missing_ok=True)
         server = _child("server.cli", serve, env)
         body = _wait_until_serving(server, url, data)
         if body is None:
@@ -564,8 +571,7 @@ def _supervise(
 
             webbrowser.open(f"{url}/")
         while server.poll() is None:
-            if _WINDOWS and (data / "lite.stop").is_file():
-                return 0
+            _check_stop(data)
             if extractor is not None:
                 extractor.keep_up()
             time.sleep(1.0)

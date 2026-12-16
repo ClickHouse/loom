@@ -69,7 +69,10 @@ partial copy and starts again.
   statements by the tag in their HTTP `User-Agent`, which chDB has none of. On Lite,
   every statement in `system.processes` but the engine's refreshes of refreshable
   materialized views is the serving process's, and another participant has none
-  (`server.insights.store.provider_participants`).
+  (`server.insights.store.provider_participants`). Only the process holding the data
+  directory can write to this engine. A model change waits for that process to
+  acknowledge the exact transition. Registrations from another boot or a restored
+  copy cannot block it, even on Windows where the host supplies no retirement proof.
 
 Each connection takes a server's `mutations_sync = 0`, where chDB's default of 1 would
 hold every `ALTER … UPDATE` or `DELETE` until its mutation ends. `/v1/admin/schema.status` does not expect the
@@ -136,7 +139,8 @@ when it receives Ctrl-C.
   extracted and leaves it stopped.
 - On Windows the server writes its process ID to `lite.pid`. A virtual environment
   can start an intermediary whose process ID differs from the one in the health response.
-  Creating `lite.stop` beside `lite.json` requests a clean stop without a console.
+  Creating `lite.stop` in the data directory requests a clean stop without a console,
+  including while the supervisor waits for the server to become ready.
   The supervisor closes a pipe to each child. Each handles the closure as Ctrl-C.
 - On Unix the supervisor sends SIGTERM to both children. On all platforms it waits
   up to 30 seconds for both children to exit, then kills any that remain. A second Ctrl-C while it stops leaves no child running, and `lite.json` is

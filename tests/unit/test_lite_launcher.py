@@ -822,6 +822,38 @@ def test_a_windows_start_waits_for_the_interpreter_and_drains_by_pipe(
     server.kill.assert_not_called()
 
 
+def test_windows_stops_both_children_while_readiness_still_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = tmp_path / "store"
+
+    class Child(_Proc):
+        def __init__(self, argv: list[str], env: dict[str, str], polls: int):
+            super().__init__(argv, env, polls)
+            self.stdin = self
+            self.closed = False
+            if "server.cli" in argv:
+                (data / "lite.pid").write_text(str(self.pid))
+
+        def close(self) -> None:
+            self.closed = True
+            self.polls = 0
+
+    def stop_after_readiness(body: dict[str, Any], pid: int) -> bool:
+        (data / "lite.stop").touch()
+        return True
+
+    monkeypatch.setattr(lite, "_WINDOWS", True)
+    monkeypatch.setattr(lite, "_is_process", stop_after_readiness)
+    children, shown, code = _lite(
+        monkeypatch, data, health=[None, _UP], ready=[(False, ["sandbox"])], proc=Child
+    )
+    assert code == 0 and not shown
+    assert len(children) == 2
+    assert all(isinstance(p, Child) and p.closed and not p.killed for p in children)
+    assert not any((data / f"lite.{suffix}").exists() for suffix in ("pid", "json", "stop"))
+
+
 def test_windows_serving_and_restore_share_utf8_migrations(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
