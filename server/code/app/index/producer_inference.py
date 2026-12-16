@@ -16,10 +16,13 @@ its own. `scip_producer` names the primary tier and its checkout, `scip_extra_pr
 adds a tier the tree does not call for, and `scip_excluded_producers` drops a tier the
 tree calls for. A tier the entry names runs even when it also excludes it.
 
-The ingest pass publishes the tiers each indexed head's own tree calls for with that head
-and the entry's scope (`publish_tree`); status and coverage answers read that row
-(`published_tree`). A compiler tier's worker also takes a tier the mirror's branch tip calls
-for, the commit it indexes next (`worker_owns`).
+Every writer of `git_head` (the commit walk, a bootstrap's last slice, a watermark reset,
+`loom code backfill`, `code.reindex`) publishes the tiers the new head's tree calls for
+under the entry's scope before it moves the head (`publish_tree`). The row keeps the entry
+of the head it replaces, so status and coverage answers (`published_tree`) and the
+compiler tiers' workers find the tree of the head they read on either side of the move. A
+compiler tier's worker also takes a tier the mirror's branch tip calls for, the commit it
+indexes next (`worker_owns`).
 """
 
 from __future__ import annotations

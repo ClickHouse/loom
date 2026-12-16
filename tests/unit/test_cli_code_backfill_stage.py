@@ -307,3 +307,32 @@ def test_a_full_backfill_publishes_the_stage_before_the_watermark(
     _coverage(store, embeddable=10, embedded=10)
     assert _backfill() == 0
     assert seen == ["embedding"]
+
+
+def test_a_full_backfill_publishes_the_tree_before_the_watermark(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The watermark write finds the head's tree already published, so the first
+    compiler-tier pass after a backfill judges that tree and not every tier."""
+    from server.code.app.index import producer_inference as pi
+    from tests.unit.code_fixtures import repo_config
+
+    store, _plan = _harness(monkeypatch, tmp_path, ["a.py"])
+
+    async def _tree(_cfg: Any, _sha: str) -> list[str]:
+        return ["python"]
+
+    monkeypatch.setattr(pi, "commit_producers", _tree)
+    seen: list[str] = []
+    write = store.set_state
+
+    async def _set_state(org: str, ns: str, key: str, value: str, **k: Any) -> None:
+        if key == "git_head":
+            seen.append(store.state.get(pi.TREE_KEY, ""))
+        await write(org, ns, key, value, **k)
+
+    store.set_state = _set_state
+    _coverage(store, embeddable=10, embedded=10)
+    assert _backfill() == 0
+    cfg = repo_config(org="acme", namespace="code-x", git_dir=str(tmp_path))
+    assert seen == [f"{'f' * 40}:{pi.tree_scope(cfg)}:python"]

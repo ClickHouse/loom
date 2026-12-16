@@ -626,7 +626,7 @@ async def _run_repo(
     if watermark == head:
         # No commit is in flight: a cursor left here names one that landed or one a rewind dropped
         await clear_slice(repo, org, ns)
-        # A head another writer moved (a bootstrap, a backfill, a reset, an older build)
+        # A head an older build moved, a publish that failed or a scope that changed
         await publish_tree(repo, cfg, head, only_if_missing=True)
         return plan  # nothing new; the walk is still owed
 
@@ -642,6 +642,8 @@ async def _run_repo(
             watermark[:12],
             head[:12],
         )
+        # The tree before the head: no reader sees the new head without its tree
+        await publish_tree(repo, cfg, head)
         await repo.set_state(org, ns, "git_head", head, detail="watermark reset")
         await clear_slice(repo, org, ns)  # the cursor named a commit of the old line
         result.note = "watermark reset (non-ancestor)"

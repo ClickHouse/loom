@@ -594,11 +594,14 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
             record_backfill_stamps,
             settle_embedding_stage,
         )
+        from server.code.app.index.producer_inference import publish_tree
 
         # A full run publishes the stage before the watermark: that is the evidence a
         # `queued` entry's watermark is not a sample's, and a run that ends in between
         # leaves `embedding`, which the worker finishes.
         embedding = not sample and await enter_embedding(repo, org, ns)
+        # The tree before the head: no reader sees the new head without its tree
+        await publish_tree(repo, cfg, head)
         await repo.set_state(org, ns, "git_head", head, detail="backfill")
         await record_backfill_stamps(repo, org, ns)
         if embedding:

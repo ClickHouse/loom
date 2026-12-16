@@ -770,3 +770,87 @@ def test_the_dashboard_producer_options_are_all_registrable() -> None:
             CodeRepoAddInput(org="o", repo="acme/x", scip_producer=producer).scip_producer
             == producer
         ), producer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("files", "tier"),
+    [
+        ({"go.mod": "module t\n", "main.go": "package main\n"}, "go"),
+        ({"pyproject.toml": "[project]\nname = 't'\n", "app.py": "x = 1\n"}, "python"),
+    ],
+    ids=["go", "python"],
+)
+async def test_the_first_worker_pass_after_a_bootstrap_runs_only_the_tiers_the_tree_calls_for(
+    tmp_path: Any, files: dict[str, str], tier: str
+) -> None:
+    """The bootstrap's last slice moves `git_head` with no ingest pass after it. The tree is
+    published before the head, so the first compiler-tier pass takes the tier the tree calls
+    for and no other, and coverage waits on that tier alone."""
+    from server.code.app.index import bootstrap as bs
+
+    head = _commit(tmp_path, files)
+    cfg = _Entry(git_dir=str(tmp_path / ".git"), git_branch="main", path_prefixes=("",))
+    repo = _HeadWatch({bs.CURSOR_KEY: str(len(files))}, cfg)  # every path indexed
+    progress = await bs.index_slice(cfg, repo, head)
+    assert progress["stage"] == "ready" and repo.state["git_head"] == head
+    owned = {p: await pi.worker_owns(repo, cfg, p) for p in pi.PRODUCERS}
+    assert owned == {p: p == tier for p in pi.PRODUCERS}
+    state = {k: {"value": v} for k, v in repo.state.items()}
+    assert pi.judged_producers(cfg, state) == (tier,)
+    assert repo.unknown == []
+
+
+@pytest.mark.asyncio
+async def test_a_watermark_reset_publishes_the_tree_before_the_head(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The watermark is no ancestor of the branch tip, so the pass resets it. The tip's tree
+    is published first: the first compiler-tier pass after the reset judges the tip, which
+    dropped package.json, and does not take TypeScript."""
+    from server.code.app.index import bootstrap, gitrepo, ingest_pass, registry
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.store import index as store_index
+
+    a = _commit(tmp_path, {"package.json": "{}\n"})
+    c = _commit(tmp_path, {"package.json": None, "go.mod": "module t\n"})
+    cfg = _Entry(git_dir=str(tmp_path / ".git"), path_prefixes=("",))
+    repo = _HeadWatch({"git_head": a, pi.TREE_KEY: f"{a}:{pi.tree_scope(cfg)}:typescript"}, cfg)
+    monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(registry, "ensure_registered", AsyncMock(return_value=False))
+    monkeypatch.setattr(bootstrap, "restrict_if_restricted", AsyncMock())
+    monkeypatch.setattr(ingest_pass, "fetch_entry", AsyncMock(return_value=True))
+    monkeypatch.setattr(ingest_pass.tier_lags, "publish", AsyncMock())
+    monkeypatch.setattr(ingest_pass, "_publish_clone_head", AsyncMock())
+    monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=c))
+    monkeypatch.setattr(gitrepo, "commits_between", AsyncMock(return_value=[]))
+    result = CodeIngestResult()
+    await ingest_pass._run_repo(cfg, result)
+    assert result.note == "watermark reset (non-ancestor)" and repo.state["git_head"] == c
+    assert repo.unknown == []
+    assert await pi.worker_owns(repo, cfg, "typescript") is False
+    assert await pi.worker_owns(repo, cfg, "go") is True
+
+
+@pytest.mark.asyncio
+async def test_code_reindex_publishes_the_tree_before_the_head(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`code.reindex` moves the head back to a Go-only commit. Its tree is published first, so
+    no compiler-tier pass takes TypeScript for it before the next ingest pass."""
+    from server.code.api.models_ingest import CodeReindexInput
+    from server.code.app import admin
+
+    a = _commit(tmp_path, {"go.mod": "module t\n"})
+    c = _commit(tmp_path, {"go.mod": None, "package.json": "{}\n"})
+    cfg = _Entry(git_dir=str(tmp_path / ".git"), path_prefixes=("",))
+    repo = _HeadWatch({"git_head": c, pi.TREE_KEY: f"{c}:{pi.tree_scope(cfg)}:typescript"}, cfg)
+    monkeypatch.setattr(admin, "require_code_intel", lambda: None)
+    monkeypatch.setattr(admin, "resolve_code_identity", lambda org, ns: ("o", "n"))
+    monkeypatch.setattr(admin, "repo_for_namespace", lambda org, ns: cfg)
+    monkeypatch.setattr(admin, "CodeRepo", lambda: repo)
+    out = await admin.handle_code_reindex(CodeReindexInput(org="o", namespace="n", git_head=a))
+    assert out.previous_head == c and repo.state["git_head"] == a
+    assert repo.unknown == []
+    assert await pi.worker_owns(repo, cfg, "typescript") is False
+    assert await pi.worker_owns(repo, cfg, "go") is True

@@ -575,8 +575,8 @@ async def index_slice(
     max_files: int | None = None,
     stop_after: float | None = None,
 ) -> dict[str, Any]:
-    """Index the next ``max_files`` paths of ``head``; on the last slice set the
-    git_head watermark and the extractor stamps and mark the entry ready.
+    """Index the next ``max_files`` paths of ``head``; on the last slice publish the head's
+    tree, set the git_head watermark and the extractor stamps and mark the entry ready.
     Returns the progress it wrote.
 
     The slice goes in rounds of `code_ingest_round_files` (the per-file resolution reads
@@ -596,7 +596,7 @@ async def index_slice(
     start = int(cursor) if cursor.isdigit() else 0
     total = len(paths)
     if start >= total:
-        await _finish(repo, org, ns, head, total)
+        await _finish(cfg, repo, head, total)
         return {"done": total, "total": total, "stage": "ready"}
 
     model_name = get_embedder().model_name
@@ -668,7 +668,7 @@ async def index_slice(
     rate = counters["files"] / max(time.monotonic() - started, 1e-9)
     _note_embed_outcome(cfg, embedder, counters)
     if done >= total:
-        stage = await _finish(repo, org, ns, head, total)
+        stage = await _finish(cfg, repo, head, total)
         return {"done": total, "total": total, "stage": stage}
     await set_stage(
         repo,
@@ -814,10 +814,15 @@ async def record_backfill_stamps(repo: Any, org: str, ns: str) -> None:
         )
 
 
-async def _finish(repo: Any, org: str, ns: str, head: str, total: int) -> str:
-    """The last slice: watermark, stamps, then `ready` when the vector leg
-    already covers the chunks (a slice embedded inline), else `embedding`
-    with the coverage; `maybe_finish_embedding` moves it on later."""
+async def _finish(cfg: Any, repo: Any, head: str, total: int) -> str:
+    """The last slice: the head's tree, the watermark, stamps, then `ready` when the vector
+    leg already covers the chunks (a slice embedded inline), else `embedding` with the
+    coverage; `maybe_finish_embedding` moves it on later."""
+    from server.code.app.index.producer_inference import publish_tree
+
+    org, ns = cfg.org, cfg.namespace
+    # The tree before the head: no reader sees the new head without its tree
+    await publish_tree(repo, cfg, head)
     await repo.set_state(org, ns, "git_head", head, detail="bootstrap")
     await repo.set_state(org, ns, CURSOR_KEY, "")
     await record_backfill_stamps(repo, org, ns)
