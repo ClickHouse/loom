@@ -251,7 +251,10 @@ async def stale_jobs(
     *, now: datetime, limit: int = STALE_SWEEP, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The jobs still owed or running past the due read's window, which it no longer takes,
-    until the TTL drops them."""
+    until the TTL drops them. No lease filter: the read is for a sweep that ends each job,
+    never a claim, so no pass runs a job twice through it. A job claimed just before it left
+    the window is read while its pass runs; of the sweep's end and the pass's, the newer
+    version is the job's state, and the suggestions the pass wrote stay either way."""
     return await (ch or _default_client()).query_all(
         f"""
         SELECT {_JOB_SELECT}

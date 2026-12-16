@@ -56,6 +56,12 @@ async def test_due_jobs_takes_owed_and_lapsed_leases(local: KeptCH) -> None:
         _job("leased", state="running", lease_until=NOW + timedelta(minutes=5)),
         _job("done", state="done"),
         _job("old", enqueued_at=NOW - timedelta(days=2)),
+        _job(
+            "old_leased",
+            state="running",
+            enqueued_at=NOW - timedelta(days=2),
+            lease_until=NOW + timedelta(minutes=2),
+        ),
         _job("refused", org="held"),
     ]
     await store.put_jobs(jobs, ch=local)
@@ -63,9 +69,10 @@ async def test_due_jobs_takes_owed_and_lapsed_leases(local: KeptCH) -> None:
     assert [r["capture_id"] for r in due] == ["owed", "lapsed"]
     job = store.Job.from_row(due[0])
     assert job.memory_ids == ("m-1", "m-2") and job.enqueued_at == NOW - timedelta(hours=2)
-    # Past the due read's window, the stale sweep finds what is still owed.
+    # Past the due read's window, the stale sweep finds what is still owed or running,
+    # whatever its lease: it ends jobs and claims none.
     stale = await store.stale_jobs(now=NOW, ch=local)
-    assert [r["capture_id"] for r in stale] == ["old"]
+    assert [r["capture_id"] for r in stale] == ["old", "old_leased"]
     # A claim reads the job's newest version.
     await store.put_jobs([store.job_version(job, now=NOW, state="running")], ch=local)
     claimed = await store.job("o", "team", "owed", ch=local)
