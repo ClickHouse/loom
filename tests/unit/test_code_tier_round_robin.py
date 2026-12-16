@@ -707,7 +707,8 @@ async def test_set_state_if_is_one_conditional_insert_whose_filter_pins_the_valu
     assert await repo.set_state_if("o", "code-a", "git_head", "", "h", "seeded") is False
     sql, params = ch.executed[1]  # [0] is next_version's version read
     assert sql.startswith("INSERT INTO loom.code_index_state")
-    assert "WHERE (SELECT state_value FROM loom.code_index_state FINAL" in sql
+    assert "WHERE ifNull((SELECT state_value FROM loom.code_index_state FINAL" in sql
+    assert "), '') = {expect:String}" in sql, "a missing row reads as the empty value"
     assert "= {expect:String}" in sql
     assert params["expect"] == "" and params["value"] == "h"
     assert ch.executed[2][0].startswith("SELECT max(version) AS v"), "the read-back lands after"

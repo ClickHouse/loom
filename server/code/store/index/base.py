@@ -469,17 +469,15 @@ class CodeRepoBase:
         version = await next_version(
             self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
         )
-        key_where = (
-            "org = {org:String} AND namespace = {ns:String} AND state_key = {key:String}"
-        )
+        key_where = "org = {org:String} AND namespace = {ns:String} AND state_key = {key:String}"
         with _fenced():
             await self._ch.execute(
                 f"INSERT INTO loom.code_index_state "
                 f"(org, namespace, state_key, state_value, detail, updated_at, version) "
                 f"SELECT {{org:String}}, {{ns:String}}, {{key:String}}, {{value:String}}, "
                 f"{{detail:String}}, now64(9), {{v:UInt64}} "
-                f"WHERE (SELECT state_value FROM loom.code_index_state FINAL WHERE {key_where} "
-                f"LIMIT 1) = {{expect:String}}",
+                f"WHERE ifNull((SELECT state_value FROM loom.code_index_state FINAL "
+                f"WHERE {key_where} LIMIT 1), '') = {{expect:String}}",
                 params={
                     "org": org,
                     "ns": ns,
