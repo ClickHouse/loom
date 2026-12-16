@@ -6196,13 +6196,13 @@ full stop covers it.
      the op that drafts documents from code answers, and that op waits until every
      replica runs a build that holds migration `CODE_DRAFT_READER_MIGRATION`
      (`server/knowledge/app/code_drafts.py`), the first migration merged after this
-     reader, so every replica it counts reads such a draft as open. In this build
-     nothing calls the route. N serves `DraftOut.creates`, `DraftOut.drafted_from` and
-     `OpenDraftOut.drafted_from`, which N-1 leaves out: a dashboard page from N reading
-     N-1's answer lists no new document's drafts and reads one as building on revision
-     0 until the upgrade completes. N-1 answers a trunk reader's read of a code draft
-     `draft: null`. The stored draft row is one N-1 reads, and nothing new is stored.
-     The mixed-version gate does not check this rule.
+     reader, so every replica it counts reads such a draft as open (rule 350). N serves
+     `DraftOut.creates`, `DraftOut.drafted_from` and `OpenDraftOut.drafted_from`, which
+     N-1 leaves out: a dashboard page from N reading N-1's answer lists no new
+     document's drafts and reads one as building on revision 0 until the upgrade
+     completes. N-1 answers a trunk reader's read of a code draft `draft: null`. The
+     stored draft row is one N-1 reads, and nothing new is stored. The mixed-version
+     gate does not check this rule.
 
 320. **The decision cascade, the deleted list and the decisions a restore brings back**
      (no migration): N's `decision_cascade` worker retires, purges, keeps and revives
@@ -6812,7 +6812,38 @@ full stop covers it.
      same words: nothing stored tells the two tombstones apart.
      The mixed-version gate does not check this rule.
 
-350. **A collection of an op input stops at its first invalid item on N only** (no
+350. **Documents drafted from code** (`code.draft_doc`, no migration): the op is N's
+     only; N-1 answers 404 for it, and `loom docs from-code` then prints that the server
+     does not draft documents from code yet. N answers 503 (`retry_after_s: 30`) until
+     `fleet_at(ch, CODE_DRAFT_GATE_MIGRATION)` (`server/code/app/draft_doc.py`), the
+     higher of `DECISION_LINKS_MIGRATION` (rule 336) and `CODE_DRAFT_READER_MIGRATION`
+     (rule 319), so no replica reads a draft of a new address as outdated or refuses the
+     `rests_on` links of the decisions a published document lists. Each write is a draft
+     through the route of rule 319, with metadata N-1 stores and serves as any document's;
+     nothing else is stored. The setting `code_draft_doc_model` is read by N only. The
+     mixed-version gate does not check this rule.
+
+351. **An MCP message with no `id`, a session id header, a client name and a refused
+     namespace follow N's rules on N only** (`POST /mcp`, `DELETE /mcp`; no migration,
+     no stored form): N runs nothing and sends no answer for a message with no `id`
+     member, whatever its method; N-1 runs most such messages and answers them under a
+     null id. A client sends a string or integer `id` with every request it wants run and
+     answered, which both builds serve. N reads an `Mcp-Session-Id` header as a session
+     only when it is 1 to 1,024 visible ASCII characters, and a `clientInfo.name` as a
+     client only when it is not blank and can be listed; N-1 takes any value. A session
+     whose header is outside the rule therefore opens its implicit run on an N-1 replica
+     only, and a client whose name is outside it writes on N as the agent its session
+     already has, else the agent its session id names, else the default agent. Every id
+     either build assigns is within the rule, so a session started on one build continues
+     on the other under the same run id. N refuses a `namespace` argument too long to be
+     listed with `NAMESPACE_NOT_ACCESSIBLE` on every tool but `loom_search`, which drops
+     the argument, as `(name not shown)` with no `namespace` field and before any grant
+     is read; N-1 repeats the name, and on a code or tracker tool can answer
+     `UNKNOWN_NAMESPACE` for it. A rollback leaves nothing behind.
+     `tests/unit/test_mcp_request_bounds.py` checks N's answers. The mixed-version gate
+     does not check this rule.
+
+352. **A collection of an op input stops at its first invalid item on N only** (no
      migration, no stored form): N stops a list or object of an op input at the first
      item it refuses where the collection states no maximum length, where it is an
      object whose values are checked, and where it is the widest of several lists whose

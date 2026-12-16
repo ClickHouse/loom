@@ -501,8 +501,8 @@ failed on the server, over 10 minutes, in the names an OTLP-to-Prometheus export
   exactly while every request fails. With no traffic at all the ratio is NaN, which no
   `>` comparison fires on.
 - The refusal terms count only `loom.surface="op"`: a request whose verified twin writes
-  a counted row. A refused MCP POST counts once per `tools/call` it carries. A refused
-  `tools/call` naming no registered tool, or one that would have run in a mirror
+  a counted row. A refused MCP POST counts once per `tools/call` with an `id` it carries.
+  A refused `tools/call` naming no registered tool, or one that would have run in a mirror
   namespace, counts though a verified one writes no counted row; and a process refusal
   counts every MCP POST, initialize and `tools/list` included, since the body is not read.
   Both biases read toward a fault, and only while the revocation list is unloaded or the

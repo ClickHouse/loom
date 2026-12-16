@@ -1215,3 +1215,225 @@ async def test_symbol_lesson_keep_after_event_clears_recheck(monkeypatch) -> Non
         pr_12_merged(monkeypatch, [row], cns="code-a")
         (lesson,) = await _lessons(monkeypatch, [_link("m1")], [row], definitions)
         assert ("event_recheck_needed" in lesson["use_guidance"]["reasons"]) is recheck
+
+
+# ---- the decisions a drafted document lists ----
+
+_AT = datetime(2026, 3, 2, 9)
+_H = "a" * 64
+
+
+def _decision_row(key: str, agent: str = "claude", **over: Any) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "memory_key": key,
+        "memory_id": f"id-{key}-{agent}",
+        "namespace": "code-shop",
+        "agent": agent,
+        "user_id": "-",
+        "session_id": "-",
+        "version": 1,
+        "content_sha256": _H,
+        "memory_type": "decision",
+        "tags": ["decision", "decision:decided"],
+        "pinned": 0,
+        "verified_by": "",
+        "verified_sha256": "",
+        "sensitivity": "low",
+        "files": ["svc/a.py"],
+    }
+    return row | over
+
+
+def _record(key: str, agent: str = "claude", user: str = "-", **payload: Any) -> Any:
+    from server.memory.store.records import DecisionRecord
+
+    body = {"scenario": f"scenario of {key}", "outcome": f"outcome of {key}"} | payload
+    return DecisionRecord(key, json.dumps(body), _AT, False, f"r-{key}", (agent, user, "-"))
+
+
+def _scope_world(
+    monkeypatch: pytest.MonkeyPatch,
+    decided: list[dict[str, Any]],
+    records: list[Any],
+    *,
+    undecided: int = 0,
+    heads: Any = None,
+) -> list[list[str]]:
+    from server.memory.app import for_file
+    from server.memory.store import code_plane_reads as reads
+    from server.memory.store import records as records_store
+
+    asked: list[list[str]] = []
+
+    async def scope_decided(org: str, trunk: str, **kw: Any) -> list[dict[str, Any]]:
+        assert kw == {"path": "svc", "exact": "", "prefix": "svc/", "limit": kw["limit"]}
+        return decided[: kw["limit"]]
+
+    async def scope_undecided_count(org: str, trunk: str, **kw: Any) -> int:
+        return undecided
+
+    async def active(org: str, ns: str, keys: list[str], **_: Any) -> list[Any]:
+        asked.append(list(keys))
+        return [r for r in records if r.memory_key in keys]
+
+    async def current(org: str, rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+        return (heads(rows) if heads else rows), 0
+
+    monkeypatch.setattr(reads, "scope_decided", scope_decided)
+    monkeypatch.setattr(reads, "scope_undecided_count", scope_undecided_count)
+    monkeypatch.setattr(records_store, "active_decision_records", active)
+    monkeypatch.setattr(for_file, "current_file_rows", current)
+    return asked
+
+
+def _in_scope(limit: int = 200) -> Any:
+    from server.code.domain.draft_doc import Scope
+
+    return asyncio.run(
+        code_plane_reads.decisions_in_scope("o", "code-shop", scope=Scope("svc", True), limit=limit)
+    )
+
+
+def test_scope_decisions_list_and_count_are_read_apart(monkeypatch: pytest.MonkeyPatch) -> None:
+    keys = [f"decision:{n:016x}" for n in range(5)]
+    _scope_world(
+        monkeypatch, [_decision_row(k) for k in keys], [_record(k) for k in keys], undecided=500
+    )
+    found = _in_scope(limit=5)
+    assert found.truncated is True and found.undecided == 500
+    assert [d.key for d in found.listed] == keys
+    assert _in_scope(limit=6).truncated is False
+
+
+def test_a_head_that_became_private_or_undecided_is_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    keys = ["decision:0000000000000001", "decision:0000000000000002", "decision:0000000000000003"]
+
+    def heads(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [
+            rows[0] | {"user_id": "u1"},
+            rows[1] | {"tags": ["decision", "decision:proposed"]},
+            rows[2],
+        ]
+
+    _scope_world(
+        monkeypatch,
+        [_decision_row(k) for k in keys],
+        [_record(k) for k in keys],
+        undecided=4,
+        heads=heads,
+    )
+    found = _in_scope()
+    assert [d.key for d in found.listed] == [keys[2]]
+    assert found.undecided == 4
+
+
+def test_the_line_text_is_the_active_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.domain.decision_statement import memory_value
+
+    payload = {"scenario": "retry delay", "outcome": "use backoff"}
+    row = _decision_row("decision:00000000000000aa", value=memory_value(payload))
+    _scope_world(monkeypatch, [row], [_record("decision:00000000000000aa", **payload)])
+    (listed,) = _in_scope().listed
+    assert listed.record["scenario"] == "retry delay"
+    assert listed.record["outcome"] == "use backoff"
+
+
+def test_two_team_writers_give_one_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    key = "decision:00000000000000d0"
+    rows = [_decision_row(key, "agent-b"), _decision_row(key, "agent-a")]
+    asked = _scope_world(monkeypatch, rows, [_record(key, "agent-b")])
+    found = _in_scope()
+    assert [d.key for d in found.listed] == [key]
+    assert asked == [[key]]
+
+
+def test_a_user_scoped_record_over_a_team_row_is_withheld(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key = "decision:00000000000000d0"
+    # The user's own row is not read: the statement shows no user-scoped row.
+    asked = _scope_world(monkeypatch, [_decision_row(key)], [_record(key, "claude", "U")])
+    assert _in_scope().listed == ()
+    assert asked == [[key]]
+
+
+def test_a_key_without_an_active_record_is_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    _scope_world(monkeypatch, [_decision_row("decision:00000000000000d0")], [])
+    assert _in_scope().listed == ()
+
+
+def test_the_newest_of_two_active_records_is_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.store.records import DecisionRecord
+
+    key = "decision:00000000000000d0"
+    old = DecisionRecord(key, '{"scenario": "old"}', _AT, False, "r1", ("claude", "-", "-"))
+    new = old._replace(record_json='{"scenario": "new"}', created_at=_AT.replace(hour=10))
+    _scope_world(monkeypatch, [_decision_row(key)], [new, old])
+    (listed,) = _in_scope().listed
+    assert listed.record["scenario"] == "new"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_scope_statements_read_files_and_links(tmp_path: Path) -> None:
+    """The decided list and the undecided count of a scope: a file under it, an absolute
+    path ending in one, the directory itself or a code link to a file of it; never a
+    sibling directory sharing its prefix, a bare file name, a private, sensitive or superseded
+    row, or another namespace's."""
+    from server.memory.store import code_plane_reads as reads
+
+    ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_code_links"))
+    decided = "['decision', 'decision:decided']"
+    proposed = "['decision', 'decision:proposed']"
+    rows = {  # key -> (files, tags, user_id, sensitivity, status, namespace)
+        "under": ("['svc/a.py']", decided, "-", "low", "active", "code-shop"),
+        "absolute": ("['/home/u/shop/svc/b.py']", decided, "-", "low", "active", "code-shop"),
+        "dir": ("['svc']", decided, "-", "low", "active", "code-shop"),
+        "linked": ("[]", decided, "-", "low", "active", "code-shop"),
+        "sibling": ("['svcx/a.py']", decided, "-", "low", "active", "code-shop"),
+        "bare": ("['a.py']", decided, "-", "low", "active", "code-shop"),
+        "user": ("['svc/a.py']", decided, "u1", "low", "active", "code-shop"),
+        "medium": ("['svc/a.py']", decided, "-", "medium", "active", "code-shop"),
+        "superseded": ("['svc/a.py']", decided, "-", "low", "superseded", "code-shop"),
+        "elsewhere": ("['svc/a.py']", decided, "-", "low", "active", "team"),
+        "open1": ("['svc/a.py']", proposed, "-", "low", "active", "code-shop"),
+        "open2": ("['svc/c.py']", proposed, "-", "low", "active", "code-shop"),
+        "open_user": ("['svc/a.py']", proposed, "u1", "low", "active", "code-shop"),
+    }
+    ids = {key: f"00000000-0000-4000-8000-{n:012d}" for n, key in enumerate(rows, 1)}
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, memory_type, value, version, tags, files, sensitivity, status) VALUES "
+        + ", ".join(
+            f"('o', '{ns}', 'a', '{user}', '-', '{key}', '{ids[key]}', 'decision', 'v', 1, "
+            f"{tags}, {files}, '{level}', '{status}')"
+            for key, (files, tags, user, level, status, ns) in rows.items()
+        )
+    )
+    await ch.execute(
+        "INSERT INTO loom.memory_code_links (org, code_namespace, path, qualified_name, "
+        f"namespace, memory_id, memory_key, state) VALUES ('o', 'code-shop', 'svc/d.py', "
+        f"'svc.d.f', 'code-shop', '{ids['linked']}', 'linked', 'fresh')"
+    )
+    where = {"path": "svc", "exact": "", "prefix": "svc/"}
+    found = await reads.scope_decided("o", "code-shop", **where, limit=50, ch=ch)
+    assert sorted(r["memory_key"] for r in found) == ["absolute", "dir", "linked", "under"]
+    assert await reads.scope_undecided_count("o", "code-shop", **where, ch=ch) == 2
+    one = await reads.scope_decided(
+        "o", "code-shop", path="svc/b.py", exact="svc/b.py", prefix="svc/b.py/", limit=50, ch=ch
+    )
+    assert [r["memory_key"] for r in one] == ["absolute"]
+    root = await reads.scope_decided(
+        "o", "code-shop", path="", exact="", prefix="", limit=50, ch=ch
+    )
+    assert sorted(r["memory_key"] for r in root) == [
+        "absolute",
+        "bare",
+        "dir",
+        "linked",
+        "sibling",
+        "under",
+    ]
+    assert len(await reads.scope_decided("o", "code-shop", **where, limit=2, ch=ch)) == 2

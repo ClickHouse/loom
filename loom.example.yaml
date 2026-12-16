@@ -422,6 +422,11 @@ settings:
   # File and module summary cards. [restart]
   # code_summary_model: ""
 
+  # code.draft_doc's Purpose paragraph, when no docstring or README states it. "" = the
+  # deployment's llm_model; with the fake provider or a provider without its key, no
+  # model writes a purpose and the document says it is not stated in the code. [restart]
+  # code_draft_doc_model: ""
+
   # --- tracker ---
 
   # tracker.duplicate_check's rerank call. [restart]

@@ -11,16 +11,20 @@ import { needsMaintainer, PAGE_OP_MIN_ROLE } from "../lib/callReason";
 import { docsText } from "../lib/docsText";
 import {
   accessRuleWords,
+  allDocumentsOnly,
   ASSIGN_WORDS,
   credentialLabel,
   INCLUDE_OPTIONS,
+  keptWithoutRetention,
   KIND_OPTIONS,
   MAX_GDRIVE_ITEMS,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
   MAX_SLACK_CHANNELS,
+  PRIVACY_WORDS,
   RECORDING_LINKS_HELP,
   RECORDING_LINKS_LABEL,
+  retentionNotReady,
   sharedOnlyKind,
   toggleInclude,
   type PlaceNoun,
@@ -29,6 +33,7 @@ import {
 import { needsRole } from "../lib/namespaceRole";
 import { NO_REPO, repoValue } from "../lib/readableRepos";
 import type { SourceDestination } from "./KnowledgeSourceDialog";
+import { RetentionFields } from "./RetentionFields";
 import { SourceAccountField, type useSourceAccount } from "./SourceAccountField";
 
 export type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]) => void;
@@ -182,6 +187,40 @@ function SlackFields({ form, set }: { form: SourceForm; set: SetField }) {
         </p>
       </div>
     </>
+  );
+}
+
+/** A shared source's retention from its first sync: off unless switched on; a kind this
+ *  build applies none to stays off, with why. */
+function SourceRetention({ form, set }: { form: SourceForm; set: SetField }) {
+  const notReady = retentionNotReady(form.kind);
+  const on = form.retentionOn && !notReady;
+  return (
+    <div className="space-y-3">
+      <div>
+        <Switch
+          label={PRIVACY_WORDS.deleteAutomatically}
+          checked={on}
+          disabled={!!notReady}
+          onCheckedChange={(v) => set("retentionOn", v === true)}
+          aria-describedby={on ? undefined : "ksrc-retention-help"}
+        />
+        {!on && (
+          <p id="ksrc-retention-help" className="mt-1 text-xs text-text-muted">
+            {notReady || keptWithoutRetention(form.kind)}
+          </p>
+        )}
+      </div>
+      {on && (
+        <RetentionFields
+          kind={form.kind}
+          days={form.retentionDays}
+          scope={allDocumentsOnly(form.kind) ? "all" : form.retentionScope}
+          onDays={(v) => set("retentionDays", v)}
+          onScope={(v) => set("retentionScope", v)}
+        />
+      )}
+    </div>
   );
 }
 
@@ -385,6 +424,8 @@ export function SourceRegistrationFields({
                 </p>
               </div>
             )}
+            {/* Only a source whose copies live here takes retention. */}
+            {form.credentialMode === "shared" && <SourceRetention form={form} set={set} />}
           </>
         )}
         {form.credentialMode === "shared" && repos.length > 0 && (

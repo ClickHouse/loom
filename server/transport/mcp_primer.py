@@ -38,6 +38,7 @@ from server.transport.mcp_descriptions import FIRST_STEP_HOOK
 from server.transport.mcp_identity import (
     _caller_default_context,
     _caller_defaults,
+    _client_name_to_agent,
     no_default_namespace_line,
     other_orgs_note,
 )
@@ -619,7 +620,7 @@ async def _emit_initialize_event(auth: Any, client_name: str | None) -> None:
             raw_args={
                 "org": (defaults or {}).get("org", "-"),
                 "namespace": (defaults or {}).get("namespace", "-"),
-                "agent": (defaults or {}).get("agent", client_name or "claude-desktop"),
+                "agent": (defaults or {}).get("agent", _client_name_to_agent(client_name)),
             },
             latency_ms=0,
             success=True,

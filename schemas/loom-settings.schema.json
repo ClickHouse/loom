@@ -1210,6 +1210,11 @@
           "type": "integer",
           "description": "Seconds an org's reconcile rests after a full cycle that re-parsed nothing; a crash-repair probe still runs every 10 minutes while it rests."
         },
+        "code_draft_doc_model": {
+          "default": "",
+          "type": "string",
+          "description": "code.draft_doc's Purpose paragraph, when no docstring or README states it. \"\" = the deployment's llm_model; with the fake provider or a provider without its key, no model writes a purpose and the document says it is not stated in the code."
+        },
         "code_edit_context_diff_reads": {
           "default": 64,
           "maximum": 64,

@@ -23,6 +23,7 @@ export const MODEL_JOBS = {
   code_search_concept_expand_model: "Concept expansion (optional)",
   code_bisect_llm_rerank_model: "Change-history ranking",
   code_summary_model: "Code summaries",
+  code_draft_doc_model: "Code document purposes",
   tracker_dupcheck_rerank_model: "Duplicate ranking",
   tracker_dupcheck_judge_model: "Duplicate judging",
   retrieval_judge_model: "Retrieval judging",
