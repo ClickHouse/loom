@@ -37,7 +37,9 @@ from server.auth.jwt import AuthInfo
 from server.code.app import repo_scope
 from server.core import request_work
 from server.core.errors import register_exception_handler
+from server.identity.app import policy_gate
 from server.identity.app.restricted_access import EVENT_TYPE
+from server.identity.domain import policy_rules
 from server.identity.domain.read_scope import row_in_read_scope
 from server.insights.app import mentor
 from server.insights.store import audit as audit_repo
@@ -379,6 +381,60 @@ def test_a_call_by_id_that_fails_after_its_check_leaves_the_row(env: _Env, trans
         assert "error" in env.wired.frames(env.fails, _UPDATE, batch=False).json()
     rows, env.audit[:] = list(env.audit), []
     _is_the_row_of(env, rows, env.fails, transport)
+
+
+def _a_rule_that_denies_in(
+    monkeypatch: pytest.MonkeyPatch, org: str, namespace: str
+) -> list[tuple[str, str]]:
+    """The deployment enforces history rules, and a rule of (`org`, `namespace`) denies
+    every call judged there: each (op, namespace) the policy gate was asked for."""
+    asked: list[tuple[str, str]] = []
+    denied = policy_rules.PolicyDecision(
+        decision="deny", determining_rules=["r"], errors=[], verdicts=[], enforcing_rules=["r"]
+    )
+
+    async def _gate(op: Operation, identity: dict[str, Any], _raw: Any, *, request_id: str) -> None:
+        asked.append((op.name, identity["namespace"]))
+        if (identity["org"], identity["namespace"]) == (org, namespace):
+            raise policy_gate.PolicyForbiddenError(f"{op.name} denied by policy r", denied)
+
+    monkeypatch.setattr(settings, "policy_mode", "enforce")
+    monkeypatch.setattr(policy_gate, "gate", _gate)
+    return asked
+
+
+def _left_refused(
+    env: _Env, op: Operation, body: dict[str, Any], transport: str
+) -> list[dict[str, Any]]:
+    """The restricted-access rows a call left that a history rule refused."""
+    nc._cache.clear()
+    before = len(env.audit)
+    if transport == "http":
+        response = env.wired.post(op, body)
+        refused = (response.status_code, response.json()["detail"]["code"])
+    else:
+        answer = env.wired.call(op, body)
+        refused = (403 if answer["isError"] else 200, answer["structuredContent"]["code"])
+    assert refused == (403, "POLICY_FORBIDDEN")
+    return env.audit[before:]
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+def test_a_call_by_id_a_history_rule_refuses_after_its_check_leaves_the_row(
+    env: _Env, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when `memory.get_by_id` of an id the restricted namespace holds, refused by a
+    history rule of that namespace once its handler's check has admitted the caller there,
+    leaves another number of rows for the namespace than one, or another row than a call
+    by key naming it leaves under the op's own name; when a call by key the same rule
+    refuses, at the transports' gate, leaves another row than a served one; or when the
+    call by id is refused before its handler asks for the namespace that holds the row."""
+    expected = _by_key_row(env, transport)
+    asked = _a_rule_that_denies_in(monkeypatch, "o", "n")
+    assert _left_refused(env, env.by_key, _BY_KEY, transport) == [expected]
+    by_id = _left_refused(env, _GET_BY_ID, _BY_ID, transport)
+    assert by_id == [{**expected, "op": _GET_BY_ID.name}]
+    assert asked == [(env.by_key.name, "n"), (_GET_BY_ID.name, "-"), (_GET_BY_ID.name, "n")]
 
 
 @pytest.mark.parametrize("transport", ["http", "mcp"])

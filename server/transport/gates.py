@@ -562,7 +562,9 @@ async def handled(
     op: Operation, auth: AuthInfo | None, target: Target | None, input_obj: Any, *, transport: str
 ) -> Any:
     """The handler's answer. Once the handler has answered or failed, the call leaves
-    what its handler's own admission leaves (`_row_admitted`)."""
+    what its handler's own admission leaves (`_row_admitted`). A call a history rule
+    refuses in its handler, after the handler's check (`policy_gate.gate_row`), leaves it
+    too, as a call `policy` refuses has left what `admitted` wrote."""
     try:
         result = await op.handler(input_obj)
     except Exception:  # raised again: the row is written for a call that failed too
