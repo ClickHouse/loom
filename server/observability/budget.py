@@ -10,12 +10,13 @@ its last refresh has not folded yet: the current hour and the 24 before it.
 
 Each process keeps one entry per namespace: its caps and alert inbox, its spend by
 operation and, where a user cap applies, by named user, read in one statement
-(`spend_sql`). A check is answered from an entry read within
-`budget_spend_cache_seconds`. A fail-open check (`namespace_over_cap`,
-`namespace_budget_ratio`) is also answered from an older one, up to
-`budget_spend_stale_seconds`, while the entry is read again in the background. A read
-that fails backs its namespace off: no background read of it is sent for a while, and
-for a second no read in line either.
+(`spend_sql`). Under the Postgres authority the caps and inbox are the registry head's,
+and the spend is one ClickHouse statement (`_SPEND_SQL`), matched to them by namespace.
+A check is answered from an entry read within `budget_spend_cache_seconds`. A fail-open
+check (`namespace_over_cap`, `namespace_budget_ratio`) is also answered from an older
+one, up to `budget_spend_stale_seconds`, while the entry is read again in the
+background. A read that fails backs its namespace off: no background read of it is sent
+for a while, and for a second no read in line either.
 
 Fail-open: any error in the budget read returns False (not over cap) so a
 transient ClickHouse blip never silently halts a worker; a caller that spends in the
@@ -33,7 +34,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from server.core import pg_mirrors
+from server.core import pg, pg_registry
 from server.core.background import detached_task
 from server.core.errors import BackendUnavailableError
 from server.core.event_source import ALL_EVENTS
@@ -99,6 +100,30 @@ def spend_sql(*, with_users: bool) -> str:
     """
 
 
+# `spend_sql`'s spend without the registry's rows, under the Postgres authority: the named
+# users are read for the pairs in `{read}`.
+_READ_USERS = "(org, namespace) IN {read:Array(Tuple(String, String))}"
+_SPEND_SQL = f"""
+    WITH ({SPEND_MARK_SQL}) AS mark,
+         toStartOfHour(now() - INTERVAL 1 DAY) AS since
+    SELECT org, namespace, scope, operation, user_id, toFloat64(sum(cost)) AS spent
+    FROM (
+        SELECT org, namespace, scope, operation, user_id, cost_usd AS cost
+        FROM loom.agent_spend_hourly
+        WHERE {_PAIRS} AND hour >= since
+          AND (scope = 'n' OR (scope = 'u' AND {_READ_USERS}))
+        UNION ALL
+        SELECT org, namespace, 't', operation,
+               if({_READ_USERS} AND {_NAMED}, user_id, ''), upstream_cost_usd
+        FROM {ALL_EVENTS}
+        WHERE {_PAIRS} AND ingested_at > mark AND upstream_cost_usd > 0 AND ts >= since
+    )
+    GROUP BY org, namespace, scope, operation, user_id
+"""
+# The registry columns a check reads.
+_POLICY = ("daily_cost_cap_usd", "daily_user_cost_cap_usd", "budget_alert_inbox")
+
+
 type _Key = tuple[str, str]
 
 
@@ -121,7 +146,8 @@ type _Users = Literal["none", "capped", "all"]
 
 
 async def _read(pairs: list[_Key], *, users: _Users, ch: Any | None = None) -> dict[_Key, _Entry]:
-    """One entry per pair, read in one statement."""
+    """One entry per pair, read in one statement; under the Postgres authority, the caps
+    from the registry's head, then the spend."""
     from server.core.ch import get_client
 
     started = time.monotonic()
@@ -129,16 +155,25 @@ async def _read(pairs: list[_Key], *, users: _Users, ch: Any | None = None) -> d
     params: dict[str, Any] = {"pairs": pairs}
     if users != "none":
         params["users"] = every
-    with pg_mirrors.reading(pg_mirrors.orgs(p[0] for p in pairs)):
-        rows = await (ch or get_client()).query_all(
-            spend_sql(with_users=users != "none"), params=params
-        )
     found: dict[_Key, tuple[dict[str, Any], dict[str, float], dict[str, float]]] = {
         pair: ({}, {}, {}) for pair in pairs
     }
     # A namespace's row says whether its users were read; with no row it has no user cap
     # of its own, and `{users}` alone decided.
     users_read = dict.fromkeys(pairs, bool(params.get("users")))
+    if pg.enabled():
+        for row in await pg_registry.keyed(("org", "namespace", *_POLICY), pairs):
+            pair = (row["org"], row["namespace"])
+            found[pair][0].update({c: row[c] for c in _POLICY})
+            users_read[pair] = users != "none" and (every or row["daily_user_cost_cap_usd"] > 0)
+        read = [pair for pair in pairs if users_read[pair]]
+        rows = await (ch or get_client()).query_all(
+            _SPEND_SQL, params={"pairs": pairs, "read": read}
+        )
+    else:
+        rows = await (ch or get_client()).query_all(
+            spend_sql(with_users=users != "none"), params=params
+        )
     for r in rows:
         pair = (str(r["org"]), str(r["namespace"]))
         policy, ops, figures = found[pair]
@@ -166,8 +201,8 @@ async def namespaces_over_cap(
     fail_open: bool = True,
     ch: Any | None = None,
 ) -> dict[tuple[str, str], bool]:
-    """`namespace_over_cap` for a set of namespaces in ONE uncached statement
-    (`spend_sql`); a namespace without a `namespaces` row, or with cap 0, takes
+    """`namespace_over_cap` for a set of namespaces in ONE uncached read (`_read`); a
+    namespace without a `namespaces` row, or with cap 0, takes
     `settings.default_daily_cost_cap_usd`; cap 0 on both tiers is uncapped. The
     entity extractor asks once per pass for the namespaces of the rows it is
     about to extract, instead of two point reads per namespace. With `operation`, a
