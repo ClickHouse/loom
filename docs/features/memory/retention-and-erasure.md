@@ -1029,11 +1029,13 @@ each workspace the namespace's Slack sources read) against the rows' address has
 against the clear addresses of person deletes, moves, restores and source retirements. A
 delete by a person, a move, an exclusion from a source and its letting back in, a restore,
 the delete a released hold lets run and an erasure that waited for a hold are found the
-same way. The answer's `document_sha256s` names the hashes the rows were matched on, so a
-client tells which list of an exclusion row names the document: one call may exclude one
-document and let another back in. **Check a document** in the dashboard's audit log and
-the SDK's `loom audit document` print the newest of them as one sentence, then each row,
-newest first:
+same way. The answer's `document_sha256s` names the hashes the rows were matched on (null
+on a read without `document`), so a client tells which list of an exclusion row names the
+document: one call may exclude one document and let another back in. **Check a document**
+in the dashboard's audit log and the SDK's `loom audit document` print the newest of them
+as one sentence, then each row, newest first. A sentence about a restorable delete ends
+with the day its 89-day restore window closes ("restorable until 2027-03-02"), or "no
+longer restorable" once it has:
 
 ```text
 $ loom audit document https://drive.google.com/file/d/1AbC/view?usp=sharing --namespace legal

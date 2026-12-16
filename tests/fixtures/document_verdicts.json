@@ -1,5 +1,6 @@
 {
-  "_about": "Audit rows of one document, in the subject shapes their writers emit, and the verdict, timeline and day groups the dashboard (auditGroups.ts) and `loom audit document` (cli_audit.py) build from them. `{when}` stands for the verdict row's time as each surface prints it; a case's `matched` holds the hashes `audit.list` answers in `document_sha256s`.",
+  "_about": "Audit rows of one document, in the subject shapes their writers emit, and the verdict, timeline and day groups the dashboard (auditGroups.ts) and `loom audit document` (cli_audit.py) build from them. `{when}` stands for the verdict row's time as each surface prints it, and `{until}` for the case's `until`, the UTC day its restore window ends, as each surface prints a day; verdicts are built at `now`; a case's `matched` holds the hashes `audit.list` answers in `document_sha256s`.",
+  "now": "2026-12-16T00:00:00Z",
   "kinds": {
     "board-calls": "recording",
     "weekly-planning": "recording",
@@ -39,12 +40,14 @@
       "timeline": [
         {
           "label": "Purged",
+          "actor": "worker:knowledge-document-purge",
           "cause": "deleted at Zoom",
           "item_type": "meeting_transcript",
           "item_time": "2026-11-04T15:00:00"
         },
         {
           "label": "Deleted for good",
+          "actor": "worker:knowledge-source-sync",
           "cause": "deleted at Zoom",
           "item_type": "meeting_transcript",
           "item_time": "2026-11-04T15:00:00"
@@ -85,12 +88,14 @@
       "timeline": [
         {
           "label": "Purged",
+          "actor": "worker:knowledge-document-purge",
           "cause": "deleted at the source",
           "item_type": "meeting_transcript",
           "item_time": "2026-11-04T15:00:00"
         },
         {
           "label": "Deleted for good",
+          "actor": "worker:knowledge-source-sync",
           "cause": "deleted at the source",
           "item_type": "meeting_transcript",
           "item_time": "2026-11-04T15:00:00"
@@ -116,6 +121,7 @@
       "timeline": [
         {
           "label": "Purged",
+          "actor": "worker:knowledge-document-purge",
           "cause": "retention passed",
           "item_type": "",
           "item_time": ""
@@ -141,6 +147,7 @@
       "timeline": [
         {
           "label": "Purged",
+          "actor": "worker:knowledge-document-purge",
           "cause": "mystery",
           "item_type": "",
           "item_time": ""
@@ -169,6 +176,7 @@
       "timeline": [
         {
           "label": "Deleted for good",
+          "actor": "worker:knowledge-source-sync",
           "cause": "retention passed",
           "item_type": "meeting_transcript",
           "item_time": "2026-11-04T15:00:00"
@@ -197,6 +205,7 @@
       "timeline": [
         {
           "label": "Deleted for good",
+          "actor": "worker:knowledge-source-sync",
           "cause": "matched an exclusion rule",
           "item_type": "meeting_transcript",
           "item_time": "2026-11-04T15:00:00"
@@ -225,6 +234,7 @@
       "timeline": [
         {
           "label": "Deleted for good",
+          "actor": "worker:knowledge-source-sync",
           "cause": "channel changed",
           "item_type": "slack_thread",
           "item_time": "2026-11-28T10:04:00"
@@ -253,6 +263,7 @@
       "timeline": [
         {
           "label": "Deleted for good",
+          "actor": "worker:knowledge-source-sync",
           "cause": "opted out",
           "item_type": "slack_thread",
           "item_time": "2026-11-28T10:04:00"
@@ -281,6 +292,7 @@
       "timeline": [
         {
           "label": "Deleted for good",
+          "actor": "worker:knowledge-source-sync",
           "cause": "erased",
           "item_type": "meeting_transcript",
           "item_time": "2026-11-04T15:00:00"
@@ -309,6 +321,7 @@
       "timeline": [
         {
           "label": "Deletion deferred by a legal hold",
+          "actor": "worker:knowledge-source-sync",
           "cause": "retention passed",
           "item_type": "meeting_transcript",
           "item_time": "2026-11-04T15:00:00"
@@ -337,6 +350,7 @@
       "timeline": [
         {
           "label": "Deletion deferred by a legal hold",
+          "actor": "worker:knowledge-source-sync",
           "cause": "deleted at Zoom",
           "item_type": "meeting_transcript",
           "item_time": "2026-11-04T15:00:00"
@@ -365,6 +379,7 @@
       "timeline": [
         {
           "label": "Deletion deferred by a legal hold",
+          "actor": "worker:knowledge-source-sync",
           "cause": "",
           "item_type": "meeting_transcript",
           "item_time": "2026-11-04T15:00:00"
@@ -393,6 +408,7 @@
       "timeline": [
         {
           "label": "Rewritten by a speaker erasure",
+          "actor": "worker:erasure",
           "cause": "",
           "item_type": "",
           "item_time": ""
@@ -421,6 +437,7 @@
       "timeline": [
         {
           "label": "Rewritten by a speaker erasure",
+          "actor": "worker:erasure",
           "cause": "",
           "item_type": "",
           "item_time": ""
@@ -446,6 +463,7 @@
       "timeline": [
         {
           "label": "Waiting erasure finished",
+          "actor": "worker:knowledge-source-sync",
           "cause": "",
           "item_type": "",
           "item_time": ""
@@ -471,10 +489,12 @@
           }
         }
       ],
-      "sentence": "Excluded from board-calls on {when}; restorable for 89 days.",
+      "sentence": "Excluded from board-calls on {when}; restorable until {until}.",
+      "until": "2027-03-02",
       "timeline": [
         {
           "label": "Deleted",
+          "actor": "ana@acme.com",
           "cause": "",
           "item_type": "",
           "item_time": ""
@@ -500,10 +520,12 @@
           }
         }
       ],
-      "sentence": "Retired with its source on {when}; restorable for 89 days.",
+      "sentence": "Retired with its source on {when}; restorable until {until}.",
+      "until": "2027-03-02",
       "timeline": [
         {
           "label": "Deleted",
+          "actor": "ana@acme.com",
           "cause": "",
           "item_type": "",
           "item_time": ""
@@ -529,10 +551,12 @@
           }
         }
       ],
-      "sentence": "Retired on {when} (copy expired); restorable for 89 days.",
+      "sentence": "Retired on {when} (copy expired); restorable until {until}.",
+      "until": "2027-03-02",
       "timeline": [
         {
           "label": "Deleted",
+          "actor": "worker:knowledge-source-sync",
           "cause": "",
           "item_type": "",
           "item_time": ""
@@ -558,10 +582,12 @@
           }
         }
       ],
-      "sentence": "Retired on {when} because the store no longer has it; restorable for 89 days.",
+      "sentence": "Retired on {when} because the store no longer has it; restorable until {until}.",
+      "until": "2027-03-02",
       "timeline": [
         {
           "label": "Deleted",
+          "actor": "worker:knowledge-source-sync",
           "cause": "",
           "item_type": "",
           "item_time": ""
@@ -602,16 +628,19 @@
           }
         }
       ],
-      "sentence": "Deleted after its legal hold was released on {when}, pass p_3a8b52e61d04; restorable for 89 days.",
+      "sentence": "Deleted after its legal hold was released on {when}, pass p_3a8b52e61d04; restorable until {until}.",
+      "until": "2027-03-02",
       "timeline": [
         {
           "label": "Deleted",
+          "actor": "worker:knowledge-source-sync",
           "cause": "",
           "item_type": "",
           "item_time": ""
         },
         {
           "label": "Deletion deferred by a legal hold",
+          "actor": "worker:knowledge-source-sync",
           "cause": "retention passed",
           "item_type": "meeting_transcript",
           "item_time": "2026-11-04T15:00:00"
@@ -634,10 +663,12 @@
           }
         }
       ],
-      "sentence": "Retired on {when} because the store no longer has it; restorable for 89 days.",
+      "sentence": "Retired on {when} because the store no longer has it; restorable until {until}.",
+      "until": "2027-03-02",
       "timeline": [
         {
           "label": "Deleted",
+          "actor": "worker:knowledge-source-sync",
           "cause": "",
           "item_type": "",
           "item_time": ""
@@ -660,10 +691,67 @@
           }
         }
       ],
-      "sentence": "Deleted on {when} by ana@acme.com; restorable for 89 days.",
+      "sentence": "Deleted on {when} by ana@acme.com; restorable until {until}.",
+      "until": "2027-03-02",
       "timeline": [
         {
           "label": "Deleted",
+          "actor": "ana@acme.com",
+          "cause": "",
+          "item_type": "",
+          "item_time": ""
+        }
+      ]
+    },
+    {
+      "name": "deleted by a process on the last day of its restore window",
+      "rows": [
+        {
+          "ts": "2026-09-18T06:00:00Z",
+          "event_type": "knowledge.delete",
+          "actor": "process:ci-bot",
+          "namespace": "legal",
+          "subject": {
+            "org": "acme",
+            "namespace": "legal",
+            "source_uri": "https://drive.google.com/file/d/1AbC/view",
+            "expected_revision": null
+          }
+        }
+      ],
+      "sentence": "Deleted on {when} by ci-bot (process); restorable until {until}.",
+      "until": "2026-12-16",
+      "timeline": [
+        {
+          "label": "Deleted",
+          "actor": "ci-bot (process)",
+          "cause": "",
+          "item_type": "",
+          "item_time": ""
+        }
+      ]
+    },
+    {
+      "name": "deleted by a person a day past its restore window",
+      "rows": [
+        {
+          "ts": "2026-09-17T18:00:00Z",
+          "event_type": "knowledge.delete",
+          "actor": "human:ana@acme.com",
+          "namespace": "legal",
+          "subject": {
+            "org": "acme",
+            "namespace": "legal",
+            "source_uri": "https://drive.google.com/file/d/1AbC/view",
+            "expected_revision": null
+          }
+        }
+      ],
+      "sentence": "Deleted on {when} by ana@acme.com; no longer restorable.",
+      "timeline": [
+        {
+          "label": "Deleted",
+          "actor": "ana@acme.com",
           "cause": "",
           "item_type": "",
           "item_time": ""
@@ -687,10 +775,12 @@
           }
         }
       ],
-      "sentence": "Deleted on {when} by ana@acme.com; restorable for 89 days.",
+      "sentence": "Deleted on {when} by ana@acme.com; restorable until {until}.",
+      "until": "2027-03-02",
       "timeline": [
         {
           "label": "Deleted",
+          "actor": "ana@acme.com",
           "cause": "",
           "item_type": "",
           "item_time": ""
@@ -717,6 +807,7 @@
       "timeline": [
         {
           "label": "Moved",
+          "actor": "ana@acme.com",
           "cause": "",
           "item_type": "",
           "item_time": ""
@@ -725,6 +816,9 @@
     },
     {
       "name": "excluded from its source",
+      "matched": [
+        "33aab98c3dec64180ab209683cbb3cd622d28a42d0e3a685ba2e3f8ba96a05f5"
+      ],
       "rows": [
         {
           "ts": "2026-12-03T14:12:00Z",
@@ -746,10 +840,12 @@
           }
         }
       ],
-      "sentence": "Excluded from board-calls on {when} by ana@acme.com; restorable for 89 days.",
+      "sentence": "Excluded from board-calls on {when} by ana@acme.com; restorable until {until}.",
+      "until": "2027-03-02",
       "timeline": [
         {
           "label": "Excluded from its source",
+          "actor": "ana@acme.com",
           "cause": "",
           "item_type": "",
           "item_time": ""
@@ -758,6 +854,9 @@
     },
     {
       "name": "let back in",
+      "matched": [
+        "33aab98c3dec64180ab209683cbb3cd622d28a42d0e3a685ba2e3f8ba96a05f5"
+      ],
       "rows": [
         {
           "ts": "2026-12-03T14:12:00Z",
@@ -802,12 +901,14 @@
       "timeline": [
         {
           "label": "Let back in",
+          "actor": "ana@acme.com",
           "cause": "",
           "item_type": "",
           "item_time": ""
         },
         {
           "label": "Excluded from its source",
+          "actor": "ana@acme.com",
           "cause": "",
           "item_type": "",
           "item_time": ""
@@ -846,6 +947,7 @@
       "timeline": [
         {
           "label": "Let back in",
+          "actor": "ana@acme.com",
           "cause": "",
           "item_type": "",
           "item_time": ""
@@ -880,10 +982,12 @@
           }
         }
       ],
-      "sentence": "Excluded from board-calls on {when} by ana@acme.com; restorable for 89 days.",
+      "sentence": "Excluded from board-calls on {when} by ana@acme.com; restorable until {until}.",
+      "until": "2027-03-02",
       "timeline": [
         {
           "label": "Excluded from its source",
+          "actor": "ana@acme.com",
           "cause": "",
           "item_type": "",
           "item_time": ""
@@ -912,6 +1016,7 @@
       "timeline": [
         {
           "label": "Restored",
+          "actor": "ana@acme.com",
           "cause": "",
           "item_type": "",
           "item_time": ""
@@ -936,7 +1041,7 @@
           }
         },
         {
-          "ts": "2026-12-02T02:00:00Z",
+          "ts": "2026-09-01T02:00:00Z",
           "event_type": "knowledge.delete",
           "actor": "human:ana@acme.com",
           "namespace": "legal",
@@ -948,17 +1053,19 @@
           }
         }
       ],
-      "sentence": "Deleted on {when} by ana@acme.com; restorable for 89 days.",
-      "verdict_ts": "2026-12-02T02:00:00Z",
+      "sentence": "Deleted on {when} by ana@acme.com; no longer restorable.",
+      "verdict_ts": "2026-09-01T02:00:00Z",
       "timeline": [
         {
           "label": "Restore refused",
+          "actor": "ana@acme.com",
           "cause": "",
           "item_type": "",
           "item_time": ""
         },
         {
           "label": "Deleted",
+          "actor": "ana@acme.com",
           "cause": "",
           "item_type": "",
           "item_time": ""
@@ -1008,6 +1115,7 @@
       "timeline": [
         {
           "label": "Deleted for good",
+          "actor": "worker:knowledge-source-sync",
           "cause": "retention passed",
           "item_type": "meeting_transcript",
           "item_time": "2026-11-04T15:00:00"
@@ -1105,16 +1213,19 @@
       {
         "address_sha256": "088de0da1f3175c51d5aa980e0331bab4eb9acf9aa101d9533c1ee56cd004e7d",
         "item_time": "2026-11-04T09:30:00",
-        "sentence": "Deleted after its legal hold was released on {when}, pass p_3a8b52e61d04; restorable for 89 days.",
+        "sentence": "Deleted after its legal hold was released on {when}, pass p_3a8b52e61d04; restorable until {until}.",
+        "until": "2027-03-02",
         "timeline": [
           {
             "label": "Deleted",
+            "actor": "worker:knowledge-source-sync",
             "cause": "",
             "item_type": "",
             "item_time": ""
           },
           {
             "label": "Deletion deferred by a legal hold",
+            "actor": "worker:knowledge-source-sync",
             "cause": "retention passed",
             "item_type": "meeting_transcript",
             "item_time": "2026-11-04T09:30:00"
@@ -1128,12 +1239,14 @@
         "timeline": [
           {
             "label": "Purged",
+            "actor": "worker:knowledge-document-purge",
             "cause": "retention passed",
             "item_type": "meeting_transcript",
             "item_time": "2026-11-04T15:00:00"
           },
           {
             "label": "Deleted for good",
+            "actor": "worker:knowledge-source-sync",
             "cause": "retention passed",
             "item_type": "meeting_transcript",
             "item_time": "2026-11-04T15:00:00"

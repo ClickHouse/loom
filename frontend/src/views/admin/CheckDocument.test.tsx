@@ -87,6 +87,8 @@ describe("CheckDocument by address", () => {
     open();
     await checkAddress("https://drive.google.com/file/d/2QrS/view");
     expect(await screen.findByText(/^Let back in on .* by ana@acme\.com\.$/)).toBeInTheDocument();
+    // The timeline names the actor as the sentence does.
+    expect(screen.getByRole("listitem")).toHaveTextContent(/ · Let back in · ana@acme\.com$/);
   });
 
   it("says when nothing was recorded", async () => {

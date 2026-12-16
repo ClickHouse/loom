@@ -83,8 +83,12 @@ def _ts_sql(ts: datetime) -> str:
 
 # The rows about one document: removed, deferred, purged or rewritten by Loom, a legal
 # hold's wait for it ended, and deleted, moved, restored or excluded by a person or a
-# sync. The first five and the exclusions name it by the sha256 of its address
-# (`removal_audit.address_sha256`), the person's rows by the address itself.
+# sync. Three ways name it: the per-document rows and the exclusions by the sha256 of its
+# address (`removal_audit.address_sha256`) in `address_sha256`, `address_sha256s` or
+# `released_sha256s`; a sync's listed retirement and the delete a released hold lets run
+# by that sha256 in `address_sha256s`; and a person's deletes, moves and restores, and a
+# sync retirement written before the hash lists, by the address itself in `source_uri` or
+# `source_uris`.
 DOCUMENT_EVENTS = (
     "knowledge.delete",
     "knowledge.bulk_delete",

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ FIXTURES = json.loads(
 )
 CASES = FIXTURES["cases"]
 DAY = FIXTURES["day"]
+NOW = datetime.fromisoformat(FIXTURES["now"])
 
 
 def _wire_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -28,23 +30,29 @@ def _wire_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _entry(e: dict[str, str]) -> dict[str, str]:
-    return {k: e[k] for k in ("label", "cause", "item_type", "item_time")}
+    return {k: e[k] for k in ("label", "actor", "cause", "item_type", "item_time")}
+
+
+def _sentence(want: dict[str, Any]) -> str:
+    """A fixture sentence as the command prints it: `{until}` is a UTC day, YYYY-MM-DD."""
+    return want["sentence"].replace("{until}", want.get("until", ""))
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_the_verdict_and_timeline_of_each_fixture(case: dict[str, Any]) -> None:
     """Fails when an exclusion call that excluded one document and let another back in
-    words both alike: the hashes `audit.list` matched tell them apart."""
+    words both alike (the hashes `audit.list` matched tell them apart), or when a delete
+    past its restore window reads restorable."""
     rows = _wire_rows(case["rows"])
     kinds = case.get("kinds", FIXTURES["kinds"])
     known = frozenset(case.get("matched", ()))
-    verdict = cli_audit._verdict(rows, kinds, known=known, when=lambda ts: "{when}")
+    verdict = cli_audit._verdict(rows, kinds, known, when=lambda ts: "{when}", now=NOW)
     if case["sentence"] is None:
         assert verdict is None
     else:
-        assert verdict is not None and verdict[1] == case["sentence"]
+        assert verdict is not None and verdict[1] == _sentence(case)
         assert verdict[0]["ts"] == case.get("verdict_ts", rows[0]["ts"])
-    entries = cli_audit.timeline(rows, kinds, known=known)
+    entries = cli_audit.timeline(rows, kinds, known)
     assert [_entry(e) for e in entries] == case["timeline"]
 
 
@@ -59,10 +67,10 @@ def test_the_day_groups_of_the_fixture() -> None:
     for (address, _, members), want in zip(groups, DAY["groups"], strict=True):
         known = frozenset({address})
         verdict = cli_audit._verdict(
-            members, FIXTURES["kinds"], known=known, when=lambda ts: "{when}"
+            members, FIXTURES["kinds"], known, when=lambda ts: "{when}", now=NOW
         )
-        assert verdict is not None and verdict[1] == want["sentence"]
-        entries = cli_audit.timeline(members, FIXTURES["kinds"], known=known)
+        assert verdict is not None and verdict[1] == _sentence(want)
+        entries = cli_audit.timeline(members, FIXTURES["kinds"], known)
         assert [_entry(e) for e in entries] == want["timeline"]
 
 
@@ -225,6 +233,19 @@ def test_json_exits_1_when_no_row_changed_the_document(
     wired(SOURCES, _page([refused]))
     code, out, _ = _run(capsys, DRIVE, "--namespace", "legal", "--json")
     assert code == 1 and json.loads(out) == _wire_rows([refused])
+
+
+def test_a_delete_past_its_restore_window_says_so(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command words every restorable delete as restorable, whatever its
+    age: the window is counted from the row's time to the clock's."""
+    wired(SOURCES, _page(_case("deleted by a person a day past its restore window")))
+    code, out, _ = _run(capsys, DRIVE, "--namespace", "legal")
+    assert code == 0
+    assert out.splitlines()[0] == (
+        "Deleted on 2026-09-17 18:00 UTC by ana@acme.com; no longer restorable."
+    )
 
 
 def test_the_sentence_and_timeline_name_the_actor_as_the_cli_does(

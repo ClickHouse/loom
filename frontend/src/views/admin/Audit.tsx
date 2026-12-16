@@ -56,6 +56,7 @@ import {
   groupLine,
   groupRows,
   isPreview,
+  letsBackInOnly,
   mergeRows,
   retentionLabel,
   subjectRecord,
@@ -218,7 +219,7 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
         return `${n} ${n === 1 ? "document" : "documents"}`;
       };
       const label = exclusionLabel(subject);
-      if (label === "Let back in") return `Let back in: ${docs("remove")} of ${s("name")}`;
+      if (letsBackInOnly(subject)) return `${label}: ${docs("remove")} of ${s("name")}`;
       const back = Number(subject["remove"] ?? 0) > 0 ? `; let back in: ${docs("remove")}` : "";
       return `${label}: ${docs("add")} of ${s("name")}${back}`;
     }
@@ -991,6 +992,8 @@ function eventRow(item: AuditItem, i: number, orgWide: boolean, filters: RowFilt
   return { id: `${row.ts}-${i}`, items };
 }
 
+const NO_KINDS: SourceKinds = {};
+
 /** An automatic pass's rows as one line: "214 meeting transcripts deleted for good from
  *  weekly-planning by the source's retention". Expanding reads the whole pass back (every
  *  row of its type from 15 minutes before the oldest loaded one that carries its pass id)
@@ -999,8 +1002,12 @@ function AuditGroup({ item, kinds }: { item: Extract<AuditItem, { kind: "group" 
   const identity = useIdentity();
   const [expanded, setExpanded] = useState(false);
   const [read, setRead] = useState<{ rows: AuditEntry[]; partial: boolean } | null>(null);
-  const label = groupLabel(item, kinds);
   const [first] = item.rows;
+  // `kinds` are the selected namespace's sources. An org-wide reader also sees other
+  // namespaces' passes, where a source of the same name may be of another kind: those
+  // read "the source".
+  const storeKinds = first.namespace === identity.namespace ? kinds : NO_KINDS;
+  const label = groupLabel(item, storeKinds);
   const oldest = item.rows.at(-1) ?? first;
   useAbortableEffect(
     (signal, live) => {
@@ -1063,7 +1070,7 @@ function AuditGroup({ item, kinds }: { item: Extract<AuditItem, { kind: "group" 
           <ul className="m-0 mt-1 list-none p-0" aria-busy={read === null || undefined}>
             {lines.map((row, i) => (
               <li key={`${row.ts}-${i}`} className="py-0.5">
-                {groupLine(row, lines, kinds)}
+                {groupLine(row, lines, storeKinds)}
               </li>
             ))}
           </ul>

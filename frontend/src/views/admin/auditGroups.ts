@@ -2,8 +2,9 @@
 // one document, from audit rows alone. Pure. `loom audit document` (sdk/python/loom/cli_audit.py)
 // builds the same sentences; tests/fixtures/document_verdicts.json holds the cases for both.
 import type { AuditEntry } from "../../api";
+import { parseChTime } from "../../lib/chTime";
 import { isRecord } from "../../lib/guards";
-import { listTimeTitle } from "../../lib/format";
+import { listTimeTitle, utcDate } from "../../lib/format";
 import { typeNoun } from "../../lib/knowledgeSources";
 import { causeBy, causeWords } from "../../lib/legalHolds";
 
@@ -18,7 +19,8 @@ const MOVE = "knowledge.move";
 const CASCADE = "decision.cascade";
 // The actor of a source sync's own retirements (server.knowledge.domain.sources).
 const SYNC_ACTOR = "worker:knowledge-source-sync";
-const RESTORABLE = "; restorable for 89 days.";
+// A restorable delete's window, from its time (server/knowledge/app/restore.py).
+const RESTORE_WINDOW_MS = 89 * 24 * 3600_000;
 
 /** Source name → kind, from the namespace's source list; a name it lacks reads "the source". */
 export type SourceKinds = Readonly<Record<string, string>>;
@@ -26,7 +28,6 @@ export type SourceKinds = Readonly<Record<string, string>>;
  *  (`document_sha256s`), or a day's transcript's. They tell which list of an exclusion row
  *  names it. */
 export type KnownHashes = ReadonlySet<string>;
-const NONE_KNOWN: KnownHashes = new Set();
 type Row = Pick<AuditEntry, "ts" | "event_type" | "actor" | "subject"> & { namespace?: string };
 
 /** A row's `subject` is JSON text (an already-parsed object is taken as is). Anything that
@@ -102,11 +103,16 @@ export function retentionLabel(subject: Record<string, unknown>): string {
   return RETENTION_LABELS[text(subject["action"])] ?? RETENTION_LABELS.set;
 }
 
+/** Whether an exclusion row only lets documents back in. Read from the counts, which
+ *  every build writes; a row an older build wrote has no hash lists. */
+export function letsBackInOnly(subject: Record<string, unknown>): boolean {
+  return Number(subject["add"] ?? 0) === 0 && Number(subject["remove"] ?? 0) > 0;
+}
+
 /** An exclusion row's label: "Excluded from its source", or "Let back in" for a row that
- *  only lets documents back in. Read from the counts, which every build writes; a row an
- *  older build wrote has no hash lists. */
+ *  only lets documents back in. */
 export function exclusionLabel(subject: Record<string, unknown>): string {
-  return Number(subject["add"] ?? 0) === 0 && Number(subject["remove"] ?? 0) > 0 ? LET_BACK_IN : EXCLUDED;
+  return letsBackInOnly(subject) ? LET_BACK_IN : EXCLUDED;
 }
 
 /** A row that deleted nothing: a dry run or a preview (set_retention's, a legal hold's). */
@@ -163,16 +169,12 @@ export function rewriteCounts(row: Row): [number, number] {
   return [count(s["turns"]), count(s["participants"])];
 }
 
-/** Whether an exclusion row lets the document back in rather than excludes it: by the
- *  document's hash when `known` holds it (one call may exclude one document and let another
- *  back in), else by which of the row's lists names any. */
+/** Whether an exclusion row lets the document back in rather than excludes it: its
+ *  `released_sha256s` holds one of the document's hashes. One call may exclude one document
+ *  and let another back in, and a check finds the row by one of its two lists. */
 function letBackIn(row: Row, known: KnownHashes): boolean {
-  const s = subjectRecord(row.subject);
-  const added = hashes(s["address_sha256s"]);
-  const released = hashes(s["released_sha256s"]);
-  if ([...known].some((h) => released.has(h))) return true;
-  if ([...known].some((h) => added.has(h))) return false;
-  return added.size === 0 && released.size > 0;
+  const released = hashes(subjectRecord(row.subject)["released_sha256s"]);
+  return [...known].some((h) => released.has(h));
 }
 
 /** A preview, or a restore that restored nothing. */
@@ -180,10 +182,28 @@ function changedNothing(row: Row): boolean {
   return isPreview(row) || (row.event_type === RESTORE && subjectRecord(row.subject)["restored"] === false);
 }
 
-/** An actor without its kind: `human:` and `process:` are dropped. */
-function person(actor: string): string {
-  for (const prefix of ["human:", "process:"]) if (actor.startsWith(prefix)) return actor.slice(prefix.length);
-  return actor || "-";
+/** How a check names an actor, as `loom audit document` does (`loom.cli_text.actor_text`):
+ *  `human:<subject>` as the subject, `process:<subject>` as "<subject> (process)",
+ *  `person:<hash>` (an erased person, stored hashed) as "the person (hashed)", anything else
+ *  as is. */
+export function actorText(actor: string): string {
+  const colon = actor.indexOf(":");
+  if (colon < 0) return actor;
+  const [kind, rest] = [actor.slice(0, colon), actor.slice(colon + 1)];
+  if (kind === "human") return rest;
+  if (kind === "process") return `${rest} (process)`;
+  if (kind === "person") return "the person (hashed)";
+  return actor;
+}
+
+/** Whether a restorable delete at `ts` can still be undone: "; restorable until Mar 2,
+ *  2027." inside its window, "; no longer restorable." after it, "." for a time that does
+ *  not parse. */
+function restorable(ts: string, now: number): string {
+  const at = parseChTime(ts);
+  if (!at) return ".";
+  const until = at.getTime() + RESTORE_WINDOW_MS;
+  return now <= until ? `; restorable until ${utcDate(new Date(until).toISOString())}.` : "; no longer restorable.";
 }
 
 function sentence(
@@ -192,12 +212,13 @@ function sentence(
   kinds: SourceKinds,
   known: KnownHashes,
   when: (ts: string) => string,
+  now: number,
 ): string {
   const s = subjectRecord(row.subject);
   const at = when(row.ts);
   const passed = text(s["pass_id"]) ? `, pass ${text(s["pass_id"])}` : "";
   const kind = kindOf(row, rows, kinds);
-  const who = person(row.actor);
+  const who = actorText(row.actor);
   switch (row.event_type) {
     case PURGED:
     case REMOVED:
@@ -221,44 +242,45 @@ function sentence(
     case EXCLUDE:
       return letBackIn(row, known)
         ? `Let back in on ${at} by ${who}.`
-        : `Excluded from ${text(s["name"])} on ${at} by ${who}${RESTORABLE}`;
+        : `Excluded from ${text(s["name"])} on ${at} by ${who}${restorable(row.ts, now)}`;
     default:
-      return deleteSentence(row, s, at, passed, who);
+      return `${deleteSentence(row, s, at, passed, who)}${restorable(row.ts, now)}`;
   }
 }
 
-/** A `knowledge.delete` or `knowledge.bulk_delete` row: a retirement by its reason, else a
- *  person's delete. */
+/** A `knowledge.delete` or `knowledge.bulk_delete` row, every one restorable: a retirement
+ *  by its reason, else a person's delete. */
 function deleteSentence(row: Row, s: Record<string, unknown>, at: string, passed: string, who: string): string {
   const reason = text(s["reason"]);
-  if (reason === "excluded") return `Excluded from ${text(s["source_name"])} on ${at}${RESTORABLE}`;
-  if (reason === "removed") return `Retired with its source on ${at}${RESTORABLE}`;
-  if (reason === "legal_hold_released")
-    return `Deleted after its legal hold was released on ${at}${passed}${RESTORABLE}`;
-  if (reason === "expired" || reason === "revoked")
-    return `Retired on ${at} (${causeWords("copy_expired")})${RESTORABLE}`;
+  if (reason === "excluded") return `Excluded from ${text(s["source_name"])} on ${at}`;
+  if (reason === "removed") return `Retired with its source on ${at}`;
+  if (reason === "legal_hold_released") return `Deleted after its legal hold was released on ${at}${passed}`;
+  if (reason === "expired" || reason === "revoked") return `Retired on ${at} (${causeWords("copy_expired")})`;
   if (reason === "reported" || (!reason && row.actor === SYNC_ACTOR))
-    return `Retired on ${at} because the store no longer has it${RESTORABLE}`;
-  if (reason) return `Retired on ${at}${RESTORABLE}`;
-  return `Deleted on ${at} by ${who}${RESTORABLE}`;
+    return `Retired on ${at} because the store no longer has it`;
+  if (reason) return `Retired on ${at}`;
+  return `Deleted on ${at} by ${who}`;
 }
 
 /** The newest row that changed the document, and its sentence; null when no row did.
- *  `rows` are newest first, as `audit.list` answers. */
+ *  `rows` are newest first, as `audit.list` answers; `now` (epoch ms) says whether a
+ *  restorable delete can still be undone. */
 export function documentVerdict<R extends Row>(
   rows: readonly R[],
   kinds: SourceKinds,
-  known: KnownHashes = NONE_KNOWN,
+  known: KnownHashes,
   when: (ts: string) => string = listTimeTitle,
+  now: number = Date.now(),
 ): { row: R; sentence: string } | null {
   const shown = rows.filter((r) => !isPreview(r));
   const row = shown.find((r) => !changedNothing(r));
-  return row ? { row, sentence: sentence(row, shown, kinds, known, when) } : null;
+  return row ? { row, sentence: sentence(row, shown, kinds, known, when, now) } : null;
 }
 
 export interface TimelineEntry {
   ts: string;
   label: string;
+  /** As `actorText` words it. */
   actor: string;
   /** The cause's words ("retention passed"); "" for a row without a cause. */
   cause: string;
@@ -274,7 +296,7 @@ function timelineLabel(row: Row, known: KnownHashes): string {
 
 /** One entry per row that is not a preview, newest first: its time, label, actor, the
  *  cause's words, and the document's item type and time; never a title. */
-export function timeline(rows: readonly Row[], kinds: SourceKinds, known: KnownHashes = NONE_KNOWN): TimelineEntry[] {
+export function timeline(rows: readonly Row[], kinds: SourceKinds, known: KnownHashes): TimelineEntry[] {
   const shown = rows.filter((r) => !isPreview(r));
   return shown.map((row) => {
     const cause = causeOf(row);
@@ -282,7 +304,7 @@ export function timeline(rows: readonly Row[], kinds: SourceKinds, known: KnownH
     return {
       ts: row.ts,
       label: timelineLabel(row, known),
-      actor: row.actor,
+      actor: actorText(row.actor),
       cause: cause ? causeWords(cause, kindOf(row, shown, kinds)) : "",
       item_type: text(facts["item_type"]),
       item_time: text(facts["item_time"]),

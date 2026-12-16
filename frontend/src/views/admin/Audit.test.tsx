@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
 import type { AuditEntry } from "../../api";
+import { listKnowledgeSources } from "../../api/knowledgeSources";
 import { useStore } from "../../lib/state";
 import { Audit, eventLabel, slackAudit, summarize } from "./Audit";
 import { ProblemsBanner } from "../../components/ProblemsBanner";
@@ -1265,6 +1266,47 @@ describe("Audit previews and passes", () => {
     ).toBeTruthy();
     expect(
       screen.getByText(line("1 meeting transcript deleted for good from weekly-planning by an exclusion rule")),
+    ).toBeTruthy();
+  });
+
+  // Fails when an org-wide reader's group of another namespace's rows takes a store's name
+  // from a source of the same name in the selected namespace, of another kind.
+  it("names a store only for a pass of the selected namespace", async () => {
+    // A namespace no other case reads: the page keeps one source list per namespace.
+    useStore.setState({
+      identity: { org: "dev", namespace: "kinds-ns", agent: "loom-ui" },
+      whoami: { authenticated: true, subject: "ana@acme.com", org: "dev", roles: ["ORG_ADMIN"] },
+    });
+    // Only the name and the kind are read.
+    vi.mocked(listKnowledgeSources).mockResolvedValueOnce({
+      enabled: true,
+      sources: [{ name: "meetings", kind: "recording" } as never],
+    });
+    const removal = (namespace: string, pass_id: string) => ({
+      ...row(
+        "worker:knowledge-source-sync",
+        JSON.stringify({
+          address_sha256: `h-${namespace}`,
+          item_time: "2026-11-04T15:00:00",
+          item_type: "meeting_transcript",
+          cause: "store_deleted",
+          pass_id,
+          source: "meetings",
+        }),
+        "knowledge.document.removed",
+      ),
+      namespace,
+    });
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [removal("kinds-ns", "p_1"), removal("other-ns", "p_2")],
+    });
+    render(<Audit />);
+    const line = (text: string) => (_: string, el: Element | null) => el?.tagName === "DIV" && el.textContent === text;
+    expect(
+      await screen.findByText(line("1 meeting transcript deleted for good from meetings after deletion at Zoom")),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(line("1 meeting transcript deleted for good from meetings after deletion at the source")),
     ).toBeTruthy();
   });
 

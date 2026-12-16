@@ -13,11 +13,10 @@ see org-wide; everyone else only their accessible namespaces).
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Annotated, Any
+from typing import Annotated
 
-from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
+from pydantic import BaseModel, Field
 
-from server.knowledge.api.models_legal_holds import omit_none
 from server.operations.read_projection import ProjectedRow
 
 _MAX_LIMIT = 500
@@ -93,10 +92,5 @@ class AuditListOutput(BaseModel):
     next_cursor: str | None = None
     # With `document`, or `document_source` with `document_day`: the sha256 of each
     # address the rows were matched on, so a client tells which list of an exclusion row
-    # (`address_sha256s` or `released_sha256s`) names the document; absent otherwise.
+    # (`address_sha256s` or `released_sha256s`) names the document; null otherwise.
     document_sha256s: list[str] | None = None
-
-    @model_serializer(mode="wrap")
-    def _omit_unchecked(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        # A read that checks no document answers as it did before the check existed.
-        return omit_none(handler(self), ("document_sha256s",))

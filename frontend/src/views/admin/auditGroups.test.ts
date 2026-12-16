@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { AuditEntry } from "../../api";
+import { utcDate } from "../../lib/format";
 import { repositoryText } from "../../test/opNames";
 import {
+  actorText,
   dayGroups,
   documentVerdict,
   eventLabel,
@@ -10,6 +12,7 @@ import {
   groupRows,
   isPreview,
   isZoomLink,
+  letsBackInOnly,
   mergeRows,
   timeline,
   type AuditItem,
@@ -20,7 +23,7 @@ import {
 // tests/fixtures/document_verdicts.json: audit rows in their writers' subject shapes, and
 // the sentence `loom audit document` (sdk/python/loom/cli_audit.py) prints for them too.
 type FixtureRow = Omit<AuditEntry, "subject" | "request_id"> & { subject: Record<string, unknown> };
-type Line = { label: string; cause: string; item_type: string; item_time: string };
+type Line = { label: string; actor: string; cause: string; item_type: string; item_time: string };
 type Case = {
   name: string;
   /** The hashes `audit.list` answers in `document_sha256s`. */
@@ -28,15 +31,19 @@ type Case = {
   rows: FixtureRow[];
   kinds?: SourceKinds;
   sentence: string | null;
+  /** The UTC day the verdict row's restore window ends, which `{until}` stands for. */
+  until?: string;
   verdict_ts?: string;
   timeline: Line[];
 };
 type Fixture = {
+  /** The time the verdicts are built at. */
+  now: string;
   kinds: SourceKinds;
   cases: Case[];
   day: {
     rows: FixtureRow[];
-    groups: { address_sha256: string; item_time: string; sentence: string; timeline: Line[] }[];
+    groups: { address_sha256: string; item_time: string; sentence: string; until?: string; timeline: Line[] }[];
   };
   zoom_links: [string, boolean][];
 };
@@ -47,14 +54,19 @@ const fixture = text === null ? null : (JSON.parse(text) as Fixture);
 /** The rows as `audit.list` serves them: each subject as JSON text. */
 const wire = (rows: FixtureRow[]): AuditEntry[] =>
   rows.map((r) => ({ ...r, subject: JSON.stringify(r.subject), request_id: "" }));
-const lines = (rows: AuditEntry[], kinds: SourceKinds, known?: KnownHashes): Line[] =>
-  timeline(rows, kinds, known).map(({ label, cause, item_type, item_time }) => ({
+const lines = (rows: AuditEntry[], kinds: SourceKinds, known: KnownHashes): Line[] =>
+  timeline(rows, kinds, known).map(({ label, actor, cause, item_type, item_time }) => ({
     label,
+    actor,
     cause,
     item_type,
     item_time,
   }));
 const WHEN = () => "{when}";
+const NOW = fixture ? Date.parse(fixture.now) : 0;
+/** A fixture sentence as the dashboard draws it: `{until}` is a day, "Mar 2, 2027". */
+const drawn = (want: { sentence: string | null; until?: string }) =>
+  want.sentence?.replace("{until}", utcDate(want.until)) ?? null;
 
 describe("documentVerdict over the shared fixtures", () => {
   it("words each case as loom audit document does", () => {
@@ -63,8 +75,8 @@ describe("documentVerdict over the shared fixtures", () => {
       const rows = wire(c.rows);
       const kinds = c.kinds ?? fixture.kinds;
       const known = new Set(c.matched ?? []);
-      const verdict = documentVerdict(rows, kinds, known, WHEN);
-      expect(verdict?.sentence ?? null, c.name).toBe(c.sentence);
+      const verdict = documentVerdict(rows, kinds, known, WHEN, NOW);
+      expect(verdict?.sentence ?? null, c.name).toBe(drawn(c));
       if (verdict) expect(verdict.row.ts, c.name).toBe(c.verdict_ts ?? rows[0].ts);
       expect(lines(rows, kinds, known), c.name).toEqual(c.timeline);
     }
@@ -78,7 +90,7 @@ describe("documentVerdict over the shared fixtures", () => {
     );
     groups.forEach((g, i) => {
       const known = new Set([g.address]);
-      expect(documentVerdict(g.rows, fixture.kinds, known, WHEN)?.sentence).toBe(fixture.day.groups[i].sentence);
+      expect(documentVerdict(g.rows, fixture.kinds, known, WHEN, NOW)?.sentence).toBe(drawn(fixture.day.groups[i]));
       expect(lines(g.rows, fixture.kinds, known)).toEqual(fixture.day.groups[i].timeline);
     });
   });
@@ -177,7 +189,7 @@ describe("isPreview", () => {
 
   it("keeps a preview newer than a removal out of the verdict", () => {
     const rows = [row("knowledge.source.set_retention", { action: "preview" }), removed("retention")];
-    expect(documentVerdict(rows, {}, undefined, WHEN)?.sentence).toBe(
+    expect(documentVerdict(rows, {}, new Set(), WHEN)?.sentence).toBe(
       "Deleted for good by the source's retention on {when}, pass p_1.",
     );
   });
@@ -188,6 +200,18 @@ describe("exclusionLabel", () => {
     expect(exclusionLabel({ name: "a", add: 0, remove: 2 })).toBe("Let back in");
     expect(exclusionLabel({ name: "a", add: 1, remove: 2 })).toBe("Excluded from its source");
     expect(exclusionLabel({ name: "a", add: 1, remove: 0 })).toBe("Excluded from its source");
+    expect(letsBackInOnly({ name: "a", add: 0, remove: 2 })).toBe(true);
+    expect(letsBackInOnly({ name: "a", add: 1, remove: 2 })).toBe(false);
+  });
+});
+
+describe("actorText", () => {
+  it("names an actor as loom.cli_text.actor_text does", () => {
+    expect(actorText("human:ana@acme.com")).toBe("ana@acme.com");
+    expect(actorText("process:ci-bot")).toBe("ci-bot (process)");
+    expect(actorText("person:5a75")).toBe("the person (hashed)");
+    expect(actorText("worker:knowledge-source-sync")).toBe("worker:knowledge-source-sync");
+    expect(actorText("ana")).toBe("ana");
   });
 });
 

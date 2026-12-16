@@ -177,8 +177,7 @@ async def test_the_answer_names_the_hashes_it_matched(
 ) -> None:
     """Fails when a check does not answer the hashes the rows were matched on: a client
     then cannot tell which list of an exclusion call that excluded one document and let
-    another back in names the one checked. A plain read answers as before the check
-    existed, without the field."""
+    another back in names the one checked. A plain read answers null."""
     fake = RecordingCH().on("AS h", [{"h": "a" * 64}]).on("SELECT ts", [])
     fake.install(monkeypatch, "server.insights.app.audit")
     checked = await handler.handle_audit_list(_check(namespace=NS, document=DOC))
@@ -187,8 +186,7 @@ async def test_the_answer_names_the_hashes_it_matched(
     by_day = await handler.handle_audit_list(_check(namespace=NS, **day))
     assert by_day.document_sha256s == ["a" * 64]
     plain = await handler.handle_audit_list(_check(namespace=NS))
-    assert plain.model_dump() == {"rows": [], "next_cursor": None}
-    assert checked.model_dump()["document_sha256s"] == checked.document_sha256s
+    assert plain.model_dump() == {"rows": [], "next_cursor": None, "document_sha256s": None}
 
 
 async def test_a_document_matches_every_row_kind_that_names_it(
