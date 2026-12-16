@@ -9296,7 +9296,7 @@ export interface KnowledgeSourceInspectOutput {
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
   missing_scope?: string;
-  /** Meeting and chat documents of the source by the time precision of their turn map: turn, marker, section, and pending for those an older build wrote and the back */
+  /** Meeting and chat documents of the source by the time precision of their turn map: turn, marker, section, and pending for those with no map (an older build's tra */
   time_precision_counts?: Record<string, number>;
   cascade?: CascadeCounts;
   decisions?: SourceDecisions;

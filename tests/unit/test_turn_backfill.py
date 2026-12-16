@@ -593,8 +593,8 @@ def test_past_failures_kept_the_smallest_address_is_dropped_and_the_largest_reac
 ) -> None:
     """More transcripts keep failing than the state keeps counts for (4 with 3 kept, 2
     read a pass). The state is stored with sorted keys, and each pass drops the smallest
-    address it did not try, never the oldest entry: the largest address keeps its count
-    across laps and reads `section` on its fifth try."""
+    address it has not tried yet, never the oldest entry: the largest address keeps its
+    count across laps and reads `section` on its fifth try."""
     monkeypatch.setattr(bf, "FAILURES_KEPT", 3)
     monkeypatch.setattr(bf, "ZOOM_FETCHES_PER_SOURCE", 2)
     src = _zoom_src()
@@ -889,8 +889,9 @@ def test_a_mirrored_source_whose_lease_is_held_adds_no_busy_figure(world: _World
         _zoom_src(credential_mode="connected"),
         _zoom_src(config={"provider": "meet", "ids": ["x"]}),
         KnowledgeSource(ORG, NS, "pages", "notion", "id-pages"),
+        KnowledgeSource(ORG, NS, "chat", "slack", "id-chat"),
     ],
-    ids=["mirrored-recording", "connected-recording", "not-zoom", "another-kind"],
+    ids=["mirrored-recording", "connected-recording", "not-zoom", "another-kind", "slack"],
 )
 def test_a_source_the_backfill_does_not_map_is_passed(world: _World, src: KnowledgeSource) -> None:
     world.sources = [src]

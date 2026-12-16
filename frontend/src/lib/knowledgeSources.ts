@@ -366,9 +366,10 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  older server. */
   decisions?: { unfrozen: number; frozen: number };
   /** Its meeting and chat documents by the time precision of their turn maps: `turn`,
-   *  `marker`, `section`, and `pending` for those an older build wrote that the backfill has
-   *  not reached. {} for a source with none, for a mirrored source and for a reader not shown
-   *  its details; absent from an older server. */
+   *  `marker`, `section`, and `pending` for those with no map (an older build's transcript
+   *  the backfill has not reached, or a document whose map write failed). {} for a source
+   *  with none, for a mirrored source and for a reader not shown its details; absent from an
+   *  older server. */
   time_precision_counts?: Record<string, number>;
 }
 

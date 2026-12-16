@@ -1991,21 +1991,21 @@ the public fallback. No reranking provider receives the provisional pools.
   registry rows, so a restore that loses a `loom.knowledge_mirrors` row orphans
   nothing), the maintenance workers (reindex and embedding-model rebuilds, tier and
   retention moves, the blob and originals sweeps, which keep a mirror's rows
-  referenced), and `discussion_turn_backfill`, which maps a mirrored Meet export from its
-  stored text, reach a mirror through the stores, never the gate, under the rule of the
-  bullet "the sync and the workers write nothing outside the mirror". Every `sql_v1_` view (each replaced by
-  a migration), the analytics export's statements and the org-wide reads of
-  `erasure.export` (`Shown.clause` carries the form) and of a `user_id` erasure's steps
-  and census leave it out too; a saga whose scope holds only `acl-` names is not found
-  for anyone but a platform admin; every scope a saga answers to anyone else, and every
-  audit row a saga writes, leaves `acl-` names out (a mirror-only saga's audit rows show
-  only that a platform admin erased something); so `audit.list`, the insights, usage and
-  cost reads, the SQL surface and a person's export name no mirror. `check_authorized`
-  refuses the form before its auth-off return, so no id-addressed check (`row_reach`) or
-  `audit.list` of a named namespace opens one. The deployment-wide admin reads
-  (`/v1/admin/`, outside the gate) leave a mirror's ledger rows out whole: until the
-  fold below carries a marked request's spend, a mirror's spend is in no fleet or
-  consumer total.
+  referenced), and `discussion_turn_backfill`, which maps a mirrored Meet export from
+  its stored text, reach a mirror through the stores, never the gate, under the rule of
+  the bullet "the sync and the workers write nothing outside the mirror". Every
+  `sql_v1_` view (each replaced by a migration), the analytics export's statements and
+  the org-wide reads of `erasure.export` (`Shown.clause` carries the form) and of a
+  `user_id` erasure's steps and census leave it out too; a saga whose scope holds only
+  `acl-` names is not found for anyone but a platform admin; every scope a saga answers
+  to anyone else, and every audit row a saga writes, leaves `acl-` names out (a
+  mirror-only saga's audit rows show only that a platform admin erased something); so
+  `audit.list`, the insights, usage and cost reads, the SQL surface and a person's
+  export name no mirror. `check_authorized` refuses the form before its auth-off return,
+  so no id-addressed check (`row_reach`) or `audit.list` of a named namespace opens one.
+  The deployment-wide admin reads (`/v1/admin/`, outside the gate) leave a mirror's
+  ledger rows out whole: until the fold below carries a marked request's spend, a
+  mirror's spend is in no fleet or consumer total.
 - **Private events have separate physical storage.** Ordinary events stay in
   `agent_events`; marked requests and mirror workers write `agent_events_private`.
   The ordinary table's CHECK excludes marked rows and mirror namespaces. Analysts

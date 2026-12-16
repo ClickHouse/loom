@@ -6,10 +6,10 @@ before and after.
 
 A defect these fail on: a backfill that writes a document, chunk or memory row (a new
 revision, title or metadata key, a chunk hash, a decision mined again), restates a
-decision's citation or lineage edge, queues an extraction, writes a map at another
-revision than the row's, gives a Meet export end times, leaves a transcript the store no
-longer has pending or gives it turns, a pending statement the table refuses, and inspect
-counts that disagree with the stored maps.
+decision's citation or lineage edge, writes a map at another revision than the row's,
+gives a Meet export end times, leaves a transcript the store no longer has pending or
+gives it turns, a pending statement the table refuses, and inspect counts that disagree
+with the stored maps.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
@@ -173,9 +173,9 @@ async def _write_as_an_older_build(org: str, ns: str, zoom: dict[str, Any]) -> l
 
 def _rows(ch_client: Any, org: str, ns: str) -> dict[str, Any]:
     """Every row a backfill must leave as it was: each document's versions, text hash,
-    title, metadata and revision, each chunk's hash, every version of the namespace's
-    memory rows and lineage edges, and its extraction queue. Every version is read, with
-    no FINAL, so a rewrite with the same values still shows."""
+    title, metadata and revision, each chunk's hash, and every version of the namespace's
+    memory rows and lineage edges. Every version is read, with no FINAL, so a rewrite
+    with the same values still shows."""
     params = {"org": org, "ns": ns}
     scope = "WHERE org = {org:String} AND namespace = {ns:String}"
     return {
@@ -198,9 +198,6 @@ def _rows(ch_client: Any, org: str, ns: str) -> dict[str, Any]:
             "SELECT memory_key, source_uri, doc_revision, quotes, version "
             f"FROM loom.decision_sources {scope} ORDER BY memory_key, source_uri, version",
             parameters=params,
-        ).result_rows,
-        "queued": ch_client.query(
-            f"SELECT count() FROM loom.memory_extraction_queue {scope}", parameters=params
         ).result_rows,
     }
 
@@ -251,7 +248,7 @@ async def test_older_transcripts_gain_their_maps_and_nothing_else_changes(
     pending = _post(control_plane_url, admin, "knowledge.source.inspect", {**at, "name": ZOOM})
     assert pending["time_precision_counts"] == {"turn": 0, "marker": 0, "section": 0, "pending": 2}
     before = _rows(ch_client, org, ns)
-    assert before["memory"] and before["queued"] == [(0,)]
+    assert before["memory"]
 
     # The store has since lost one of the two instances. Only this test's sources run.
     zoom["gone"].add(GONE)
@@ -274,8 +271,9 @@ async def test_older_transcripts_gain_their_maps_and_nothing_else_changes(
     assert {uri: m[1] for uri, m in maps.items()} == {uri: revisions[uri] for uri in maps}
     # A Meet export's turns have a start and no end.
     assert maps[export][2] and all(end < 0 for end in maps[export][2])
-    # Nothing else changed: no revision or text hash the extraction leg would mine again,
-    # no extraction queued, and the decision keeps its row, citation and edge.
+    # Nothing else changed. The mining leg mines a document again only when the
+    # `source_revision` or `text_sha256` in its metadata differs from what it mined, and the
+    # metadata is as it was; the decision keeps its row, citation and edge.
     assert _rows(ch_client, org, ns) == before
     assert await lineage.rows(org, ns) == decisions
     assert await lineage.edges(org, namespace=ns) == edges

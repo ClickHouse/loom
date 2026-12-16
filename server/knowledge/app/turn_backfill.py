@@ -117,8 +117,8 @@ class BackfillState:
     source_id: str
     cursor: str = ""  # the last address handled; '' from the start
     # "<source_uri>@<revision>" -> passes it failed, read in address order. Past
-    # FAILURES_KEPT the smallest address this pass did not try is dropped (`_attempt`), so
-    # while more keep failing the largest go on counting and reach `section`.
+    # FAILURES_KEPT the smallest address this pass has not tried yet is dropped (`_attempt`),
+    # so while more keep failing the largest go on counting and reach `section`.
     failures: dict[str, int] = field(default_factory=dict)
     # The documents' highest version when nothing was left pending; 0 never.
     done_at: int = 0
@@ -170,8 +170,8 @@ def _cursor_of(src: KnowledgeSource) -> str:
 def _backfilled(src: KnowledgeSource) -> bool:
     """Whether the backfill maps `src`: a source whose transcripts get turn maps
     (`turn_mapped`, the predicate inspect counts by) that this build serves or, for Drive,
-    writes into its namespace's mirror. A Slack conversation is always written with its
-    map."""
+    writes into its namespace's mirror. A Slack conversation gets its map only from the
+    sync's write of it: one whose map write failed waits for its next write."""
     return src.kind != "slack" and turn_mapped(src) and (served(src) or mirror_synced(src))
 
 
@@ -346,8 +346,8 @@ def _attempt(state: BackfillState, row: PendingDoc) -> TurnMap | None:
         return _section(row)
     state.failures[key] = tries
     while len(state.failures) > FAILURES_KEPT:
-        # The first key is the smallest address this pass did not try: the state is read
-        # in address order, and a try moves its key to the end.
+        # The first key is the smallest address this pass has not tried yet: the state is
+        # read in address order, and a try moves its key to the end.
         del state.failures[next(iter(state.failures))]
     return None
 

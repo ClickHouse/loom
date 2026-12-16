@@ -196,8 +196,8 @@ write that stored the row:
 
 A map write that fails never fails the stored document: it is counted `deferred` on
 `loom.knowledge.turn_map.writes` and logged, and the document reads `section` until it is
-written again or the backfill maps it. Only a move, which takes its copy back on a
-failure, raises it.
+written again or, for a Zoom or Drive source's transcript, the backfill maps it. Only a
+move, which takes its copy back on a failure, raises it.
 
 ### Backfill
 
@@ -233,11 +233,11 @@ at once.
   highest version once none was pending) is a `loom.code_index_state` row keyed
   `discussion_turn_backfill:<name>`: while the documents' highest version is unchanged, a
   settled source costs two keyed reads a pass. The state keeps the tries of at most
-  1,000 revisions; past that the smallest address the pass did not try is dropped, so
-  while more keep failing the largest go on counting to five. A pass whose sources failed
-  for most of the orgs it serves notes a failure, as a sync pass does. A mirrored Drive
-  source is handled inside its private scope, its maps and state (keyed by its source id)
-  under the mirror, and leaves only a `SYNC_FAILED` code when it fails.
+  1,000 revisions; past that the smallest address the pass has not tried yet is dropped,
+  so while more keep failing the largest go on counting to five. A pass whose sources
+  failed for most of the orgs it serves notes a failure, as a sync pass does. A mirrored
+  Drive source is handled inside its private scope, its maps and state (keyed by its
+  source id) under the mirror, and leaves only a `SYNC_FAILED` code when it fails.
 
 `knowledge.source.inspect` counts a namespace source's meeting and chat documents by
 their map's precision (`time_precision_counts`: `turn`, `marker`, `section`, and

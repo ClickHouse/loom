@@ -1372,9 +1372,10 @@ class KnowledgeSourceInspectOutput(BaseModel):
     time_precision_counts: dict[str, int] = Field(
         default_factory=dict,
         description="Meeting and chat documents of the source by the time precision of their "
-        "turn map: turn, marker, section, and pending for those an older build wrote and the "
-        "backfill has not reached; {} for a source with none, for a caller not shown its "
-        "details, and for a mirrored source, whose documents are counted for nobody.",
+        "turn map: turn, marker, section, and pending for those with no map (an older build's "
+        "transcript the backfill has not reached, or a document whose map write failed); {} "
+        "for a source with none, for a caller not shown its details, and for a mirrored "
+        "source, whose documents are counted for nobody.",
     )
     # Decisions mined from this source's documents that the cascade retired, deleted for
     # good or kept after their document was removed.
