@@ -858,6 +858,25 @@ def test_an_excluded_only_source_drops_a_member_a_config_cannot_keep(
     assert discover_umbrella_projects(tmp_path) == []
 
 
+def test_an_exclude_of_only_the_config_leaves_the_member_on_its_source(
+    tmp_path: Path,
+) -> None:
+    """The mirror of the R7 defect: `exclude: ["**/tsconfig.json"]` removes
+    the member's config from the root's program, not its source — the
+    member survives through the unexcluded source file, and the root keeps
+    its own files."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"include": ["**/*"], "exclude": ["**/tsconfig.json"]}),
+    )
+    _write(tmp_path, "main.ts", "export const m = 1;\n")
+    _write(tmp_path, "src/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "src/index.ts", "export const i = 1;\n")
+    _commit(tmp_path)
+    assert discover_umbrella_projects(tmp_path) == ["src", "."]
+
+
 def test_a_config_only_member_survives_a_directory_name_include(
     tmp_path: Path,
 ) -> None:
