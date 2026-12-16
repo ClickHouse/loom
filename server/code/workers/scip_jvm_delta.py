@@ -24,11 +24,13 @@ a refused path whatever was built.
 
 A note says what the last pass that succeeded left out. Each pass that succeeds keeps in
 `scip_commit_jvm_note` what its skips depend on outside the tree (the root rules of the
-harness's `jvm_roots.py` and the build tools on the job's PATH) and whether it left
-sources out. While it did, a pass with higher rules or a build tool that one lacked
-clears the watermark and runs in full, whatever record stands since. A set watermark
-beside no key that reads was moved by an upload or by a worker that keeps no key, maybe
-past sources it does not read, so it runs in full once too.
+harness's `jvm_roots.py` and the build tools on the job's PATH), the watermark it moved
+to and whether it left sources out. While it did, a pass with higher rules or a build
+tool that one lacked clears the watermark and runs in full, whatever record stands since.
+The key counts only at the watermark it names, and only while no note stands beside a key
+that says nothing was left out. Otherwise a writer that keeps no key (an upload, an
+earlier worker build) may have run the entry since, past sources it does not read, so the
+next pass runs in full once too.
 """
 
 from __future__ import annotations
@@ -105,7 +107,7 @@ NOTES: tuple[tuple[str, str], ...] = (
 # not a setting: the line run_jvm_delta.sh prints for each build root it skips
 ROOT_SKIPPED = ">> jvm root skipped: "
 # The state key each pass that succeeds writes: what its skips depend on outside the
-# tree, and whether it left sources out.
+# tree, the watermark it moved to, and whether it left sources out.
 NOTE_INPUTS = f"{WATERMARK}_note"
 
 
@@ -388,7 +390,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipJvmDeltaRes
             )
         note = _note(out)
         # first, so a note never stands without the inputs it was written under
-        await _keep_inputs(repo, cfg, state, _note_inputs(tools, left_out=note is not None))
+        await _keep_inputs(repo, cfg, state, _note_inputs(tools, target, left_out=note is not None))
         if note:
             kind, text = note
             await tier_health.note_unavailable(
@@ -590,23 +592,29 @@ def _root_rules() -> int:
     return int(module.ROOT_RULES)
 
 
-def _note_inputs(tools: _Tools, *, left_out: bool) -> str:
+def _note_inputs(tools: _Tools, at: str, *, left_out: bool) -> str:
     """What a pass's skips depend on outside the tree: the root rules that decide which
-    roots build and why one is skipped, and the build tools found on the job's PATH; with
-    `"left_out": false` after a pass that left no source out, which nothing rebuilds for."""
-    inputs = {"rules": _root_rules(), "tools": sorted(tools.build_tools)}
+    roots build and why one is skipped, and the build tools found on the job's PATH; the
+    watermark `at` the pass moved to; with `"left_out": false` after a pass that left no
+    source out, which nothing rebuilds for."""
+    inputs = {"rules": _root_rules(), "tools": sorted(tools.build_tools), "at": at}
     return json.dumps(inputs if left_out else {**inputs, "left_out": False})
 
 
 def _stored_inputs(state: IndexState) -> _Inputs | None:
     """The key the last pass that succeeded wrote; None when it is missing, empty or does
-    not read. A key without `left_out` was written beside a note."""
+    not read, or when the state contradicts it: its `at` is not the set watermark, which
+    a writer that keeps no key moved, or it says nothing was left out while a note stands,
+    which its pass did not write. A key without `left_out` was written beside a note."""
     try:
         stored = json.loads(str((state.get(NOTE_INPUTS) or {}).get("value") or ""))
         rules, tools = int(stored["rules"]), frozenset(map(str, stored["tools"]))
-        return _Inputs(rules, tools, stored.get("left_out") is not False)
+        at, left_out = stored["at"], stored.get("left_out") is not False
     except (ValueError, TypeError, KeyError):
         return None
+    if at != (state.get(WATERMARK) or {}).get("value") or (not left_out and _note_stands(state)):
+        return None
+    return _Inputs(rules, tools, left_out)
 
 
 def _full_pass_due(state: IndexState) -> bool:
@@ -614,10 +622,10 @@ def _full_pass_due(state: IndexState) -> bool:
     reads the toolchain). The key decides, not the record standing now, which a pass that
     failed since the key's pass may have replaced:
     - a key whose pass left nothing out: never, and _tools is not read;
-    - no key that reads: an upload, or a worker that writes no key or an empty one after
-      a pass that left nothing out, moved the watermark, maybe past sources this pass
-      reads, whatever the entry's roots. The full pass writes a key, so this happens
-      again only after such a build runs the entry again;
+    - no key that reads (_stored_inputs): a writer that keeps no key, an upload or an
+      earlier worker build, ran the entry since the key's pass, maybe past sources this
+      pass reads, whatever the entry's roots. The full pass writes a key at its
+      watermark, so this happens again only after such a writer runs the entry again;
     - a key whose pass left sources out: when this pass can build more, its root rules
       higher or a build tool that pass lacked. Lower stored rules never rebuild, so an
       older build that runs the entry during a roll leaves a newer build's key alone,
@@ -655,9 +663,9 @@ async def _rebuild_every_root(repo: CodeRepo, cfg: RepoConfig, state: IndexState
 
 
 async def _keep_inputs(repo: CodeRepo, cfg: RepoConfig, state: IndexState, inputs: str) -> None:
-    """The key written as `inputs` by a pass that succeeded, never empty, so the next pass
-    does not read it as a watermark a build that keeps no key moved. No write when it
-    holds `inputs` already."""
+    """The key written as `inputs` by a pass that succeeded, after it moved the watermark
+    the key names, so the next pass does not read the move as one a writer that keeps no
+    key made. No write when it holds `inputs` already: a full pass at that watermark."""
     if (state.get(NOTE_INPUTS) or {}).get("value") != inputs:
         await repo.set_state(cfg.org, cfg.namespace, NOTE_INPUTS, inputs)
 

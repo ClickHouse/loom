@@ -4,10 +4,10 @@ longer emits; the toolchain is checked before anything is written; the tier take
 cleans only a checkout it may own, and the entry's directory under `code_scip_jvm_cache`
 only when it is the tier's; nothing a pass wrote in `work/` stays; a tree no build root
 built, or one with sources left out, is a note, not a failure, and a pass that finds
-the tier current keeps it; each pass that succeeds keeps its inputs in the note key,
-and a set watermark beside no key runs in full once; a failed build records its own
-kind; the harness gets the list of the target's paths the entry's prefixes and denylist
-keep."""
+the tier current keeps it; each pass that succeeds keeps its inputs and its watermark
+in the note key, and a set watermark beside no key that reads runs in full once; a
+failed build records its own kind; the harness gets the list of the target's paths the
+entry's prefixes and denylist keep."""
 
 from __future__ import annotations
 
@@ -89,16 +89,18 @@ class _Repo:
         return [key for key, _, _ in self.writes[since:]]
 
 
-def _inputs(rules: int, *tools: str, left_out: bool = True) -> str:
-    """The note key a pass under `rules` that found `tools` writes."""
-    inputs = {"rules": rules, "tools": sorted(tools)}
+def _inputs(rules: int, *tools: str, at: str = HEAD, left_out: bool = True) -> str:
+    """The note key a pass under `rules` that found `tools` writes at watermark `at`."""
+    inputs = {"rules": rules, "tools": sorted(tools), "at": at}
     return json.dumps(inputs if left_out else {**inputs, "left_out": False})
 
 
 def _kept(**state: str) -> _Repo:
-    """An entry whose last pass succeeded and left nothing out, with the key it kept: a set
-    watermark beside no key runs in full once."""
-    return _Repo(**state, **{w.NOTE_INPUTS: _inputs(1, "mvn", left_out=False)})
+    """An entry whose last pass, of this build, succeeded at the set watermark and left
+    nothing out, with the key it kept: a watermark beside no key that reads runs in full
+    once."""
+    key = _inputs(w._root_rules(), "mvn", at=state["scip_commit_jvm"], left_out=False)
+    return _Repo(**state, **{w.NOTE_INPUTS: key})
 
 
 class _Host(SimpleNamespace):
@@ -1340,7 +1342,8 @@ def test_only_the_last_note_line_counts() -> None:
 
 
 # ---------------------------------------------------------------------------
-# the note's inputs: a note is rebuilt when the root rules rise or a build tool appears
+# the note's inputs: a note is rebuilt when the root rules rise or a build tool appears,
+# and a watermark without a key that reads runs in full once
 # ---------------------------------------------------------------------------
 
 _KEY = w.NOTE_INPUTS
@@ -1400,7 +1403,7 @@ async def test_note_inputs_written_with_the_note(
     repo = _Repo(git_head=HEAD)
     res = await _pass(repo)
     assert not res.errors, res.errors
-    assert json.loads(repo.state[_KEY]) == {"rules": 1, "tools": ["mvn"]}
+    assert json.loads(repo.state[_KEY]) == {"rules": 1, "tools": ["mvn"], "at": HEAD}
     keys = repo.keys_written()
     assert keys.index(_KEY) < keys.index("tier_health:jvm")  # never a note without its key
 
@@ -1494,7 +1497,7 @@ async def test_a_new_build_tool_rebuilds(host: _Host, monkeypatch: pytest.Monkey
     res = await _pass(repo)
     assert not res.errors, res.errors
     assert host.harness == [("--full", HEAD)]
-    assert json.loads(repo.state[_KEY]) == {"rules": 3, "tools": ["mvn", "sbt"]}
+    assert json.loads(repo.state[_KEY]) == {"rules": 3, "tools": ["mvn", "sbt"], "at": HEAD}
 
 
 @pytest.mark.asyncio
@@ -1606,13 +1609,21 @@ def test_sbt_the_job_cannot_see_is_no_build_tool(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "key", [None, "not json", '{"tools": ["mvn"]}'], ids=["missing", "unreadable", "no-rules"]
+    "key",
+    [
+        None,
+        "not json",
+        json.dumps({"tools": ["mvn"], "at": HEAD}),
+        json.dumps({"rules": 1, "tools": ["mvn"]}),
+    ],
+    ids=["missing", "unreadable", "no-rules", "no-watermark"],
 )
 async def test_note_without_inputs_rebuilds_once(
     host: _Host, monkeypatch: pytest.MonkeyPatch, key: str | None
 ) -> None:
-    """A note written before the key existed, or beside one that does not read, counts as
-    written under rules 0: one full pass, after which the note stands with its key."""
+    """A note written before the key existed, or beside one that does not read, has no
+    key: one full pass, after which the note stands with its key. A key that names no
+    watermark, an earlier build's, reads as none even under the same rules."""
     _rules(monkeypatch, 1)
     repo = _noted(key)
     host.out = f"{w.NOTHING_BUILT}{NOT_BUILT}\n"
@@ -1677,7 +1688,7 @@ async def test_no_toolchain_keeps_the_note(host: _Host, monkeypatch: pytest.Monk
     _rules(monkeypatch, 2)
     missing = "mvn missing (Maven on PATH or in LOOM_CODE_SCIP_JVM_BIN_DIR)"
     monkeypatch.setattr(w, "_tools", lambda: (None, missing))
-    window = _noted(_inputs(1, "mvn"), watermark=BASE)
+    window = _noted(_inputs(1, "mvn", at=BASE), watermark=BASE)
     note = window.record()
     res = await _pass(window)
     assert res.skipped == [f"code-jvm: {missing}"] and not res.errors
@@ -1692,10 +1703,10 @@ async def test_no_toolchain_keeps_the_note(host: _Host, monkeypatch: pytest.Monk
 async def test_a_pass_without_a_note_says_so_in_the_key(
     host: _Host, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A pass that succeeds and leaves nothing out writes the key with `"left_out": false`,
-    never empty, before the ok record: a later rise in the rules has nothing to rebuild
-    for, and _tools is not read. With that key in place already, such a pass writes no
-    key row."""
+    """A pass that succeeds and leaves nothing out writes the key with `"left_out": false`
+    at its watermark, never empty, before the ok record: a later rise in the rules has
+    nothing to rebuild for, and _tools is not read. A window from such a key is a window,
+    and the key moves with the watermark."""
     _rules(monkeypatch, 1)
     host.out = f"{w.NOTHING_BUILT}{NOT_BUILT}\n"
     repo = _kept(git_head=HEAD, scip_commit_jvm=BASE)
@@ -1707,7 +1718,7 @@ async def test_a_pass_without_a_note_says_so_in_the_key(
     res = await _pass(repo)
     assert not res.errors, res.errors
     keys = repo.keys_written(writes)
-    assert repo.state[_KEY] == _inputs(1, "mvn", left_out=False)
+    assert repo.state[_KEY] == _inputs(1, "mvn", at=NEXT, left_out=False)
     assert keys.index(_KEY) < keys.index("tier_health:jvm")
     assert repo.record().state == "ok"
     with monkeypatch.context() as m:
@@ -1720,7 +1731,8 @@ async def test_a_pass_without_a_note_says_so_in_the_key(
     assert repo.writes[writes:] == [] and looked == []
     other = _kept(git_head=HEAD, scip_commit_jvm=BASE)
     assert not (await _pass(other)).errors
-    assert host.harness[-1] == (BASE, HEAD) and _KEY not in other.keys_written()
+    assert host.harness[-1] == (BASE, HEAD) and not _cleared_rows(other)
+    assert other.state[_KEY] == _inputs(1, "mvn", left_out=False)
 
 
 @pytest.mark.asyncio
@@ -1770,21 +1782,89 @@ async def test_a_watermark_without_a_key_runs_in_full_once(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("record", ["ok", "note"])
+async def test_a_key_written_at_another_watermark_runs_in_full_once(
+    host: _Host, monkeypatch: pytest.MonkeyPatch, record: str
+) -> None:
+    """This build's pass at BASE left nothing out and wrote its key there. An upload, or an
+    earlier worker build that keeps no key, then moved the watermark to HEAD, maybe past
+    Kotlin under a Gradle root it does not read, and left the key alone: with no note, or
+    with a note of what it skipped. The key names BASE, not the set watermark, so it does
+    not read: the pass runs in full once, and the next pass runs nothing."""
+    _rules(monkeypatch, 2)
+    repo = _noted(_inputs(2, "mvn", at=BASE, left_out=False))
+    if record == "ok":
+        repo.state["tier_health:jvm"] = tier_health.recovered("jvm", T0).to_json()
+    kotlin = ["app/src/main/kotlin/com/acme/Item.kt"]
+    seen: list[tuple[str, str]] = []
+    _seen_watermark(
+        host,
+        repo,
+        seen,
+        lambda co, b, h, dirs: _write_delta(dirs.work / "delta.json", h, kotlin),
+    )
+    res = await _pass(repo)
+    assert not res.errors, res.errors
+    assert host.harness == [("--full", HEAD)]
+    assert seen == [("", "note inputs changed")]
+    assert host.applied[-1][0].paths == kotlin
+    assert repo.state["scip_commit_jvm"] == HEAD and repo.record().state == "ok"
+    assert repo.state[_KEY] == _inputs(2, "mvn", left_out=False)
+    writes = len(repo.writes)
+    res = await _pass(repo)
+    assert not res.errors and host.harness == [("--full", HEAD)]
+    assert repo.writes[writes:] == []
+
+
+@pytest.mark.asyncio
+async def test_a_note_beside_a_key_that_left_nothing_out_runs_in_full_once(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A note stands beside a key at the watermark that says nothing was left out: a
+    writer that keeps no key noted a pass at that commit, or the ok record of the key's
+    pass was not written. The key does not read: one full pass, which leaves nothing out
+    and replaces the note with an ok record, and the next pass at the same target runs
+    nothing."""
+    _rules(monkeypatch, 2)
+    key = _inputs(2, "mvn", left_out=False)
+    repo = _noted(key)
+    seen: list[tuple[str, str]] = []
+    _seen_watermark(
+        host,
+        repo,
+        seen,
+        lambda co, b, h, dirs: _write_delta(
+            dirs.work / "delta.json", h, ["src/main/java/App.java"]
+        ),
+    )
+    res = await _pass(repo)
+    assert not res.errors, res.errors
+    assert host.harness == [("--full", HEAD)]
+    assert seen == [("", "note inputs changed")]
+    assert repo.state["scip_commit_jvm"] == HEAD and repo.record().state == "ok"
+    assert repo.state[_KEY] == key
+    writes = len(repo.writes)
+    res = await _pass(repo)
+    assert not res.errors and host.harness == [("--full", HEAD)]
+    assert repo.writes[writes:] == []
+
+
+@pytest.mark.asyncio
 async def test_a_full_pass_that_leaves_nothing_out_writes_the_key(
     host: _Host, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A first pass, full, that leaves nothing out writes the key, so the next commit's
-    pass is a window, not another full pass, and keeps that key without a write."""
+    pass is a window, not another full pass, and moves that key to its watermark."""
     _rules(monkeypatch, 2)
     _delta_out(host, ["src/main/java/App.java"])
     repo = _Repo(git_head=HEAD)
     assert not (await _pass(repo)).errors
     assert repo.state[_KEY] == _inputs(2, "mvn", left_out=False)
     repo.state["git_head"] = NEXT
-    writes = len(repo.writes)
     assert not (await _pass(repo)).errors
-    assert host.harness == [("--full", HEAD), (HEAD, NEXT)]
-    assert repo.state["scip_commit_jvm"] == NEXT and _KEY not in repo.keys_written(writes)
+    assert host.harness == [("--full", HEAD), (HEAD, NEXT)] and not _cleared_rows(repo)
+    assert repo.state["scip_commit_jvm"] == NEXT
+    assert repo.state[_KEY] == _inputs(2, "mvn", at=NEXT, left_out=False)
 
 
 @pytest.mark.asyncio
@@ -1807,7 +1887,7 @@ async def test_a_failed_pass_keeps_the_inputs(host: _Host, monkeypatch: pytest.M
     """A window whose build fails, one whose checkout cannot move and one skipped for its
     mirror leave the key as it was; the first two replace the note's record."""
     _rules(monkeypatch, 1)
-    key = _inputs(1, "mvn")
+    key = _inputs(1, "mvn", at=BASE)
 
     async def no_checkout(*_a: Any, **_kw: Any) -> None:
         raise gitrepo.GitError("git checkout --force failed", 128)
@@ -1851,7 +1931,7 @@ async def test_a_failure_after_the_note_still_rebuilds_on_higher_rules(
     host.out = f"{w.LEFT_OUT}{LEFT_OUT}\n"
     _delta_out(host, ["svc/src/main/java/A.java"])
     assert not (await _pass(repo)).errors
-    key = _inputs(1, "mvn")
+    key = _inputs(1, "mvn", at=C1)
     assert repo.record().kind == "jvm_partly_built" and repo.state[_KEY] == key
     assert repo.state["scip_commit_jvm"] == C1
     host.on_harness, host.out = _fail, ""
@@ -1881,7 +1961,7 @@ async def test_a_failure_after_the_note_still_rebuilds_on_higher_rules(
     assert not res.errors, res.errors
     assert sorted(host.applied[-1][0].paths) == sorted(rebuilt)
     assert repo.state["scip_commit_jvm"] == C3 and repo.record().state == "ok"
-    assert repo.state[_KEY] == _inputs(2, "mvn", left_out=False)
+    assert repo.state[_KEY] == _inputs(2, "mvn", at=C3, left_out=False)
 
 
 # The harness's lines for a Gradle root without its wrapper beside a Maven root that builds
@@ -1936,7 +2016,7 @@ async def test_gradle_note_rebuilt_after_a_failure_at_the_upgrade(
         host.out = f"{w.LEFT_OUT}{LEFT_OUT}\n"
         _delta_out(host, ["svc/src/main/java/A.java"])
         assert not (await _pass(repo)).errors
-        assert repo.state[_KEY] == _inputs(1, "mvn")
+        assert repo.state[_KEY] == _inputs(1, "mvn", at=C1)
         host.on_harness, host.out = _fail, ""
         repo.state["git_head"] = C2
         assert (await _pass(repo)).errors
@@ -1950,7 +2030,7 @@ async def test_gradle_note_rebuilt_after_a_failure_at_the_upgrade(
     assert host.harness[-1] == ("--full", C3)
     assert sorted(host.applied[-1][0].paths) == sorted(rebuilt)
     assert repo.state["scip_commit_jvm"] == C3 and repo.record().state == "ok"
-    assert repo.state[_KEY] == _inputs(w._root_rules(), "mvn", left_out=False)
+    assert repo.state[_KEY] == _inputs(w._root_rules(), "mvn", at=C3, left_out=False)
 
 
 @pytest.mark.asyncio
