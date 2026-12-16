@@ -106,10 +106,9 @@ when the deployment indexes more than one repository.
   merged-PR history and for private remotes. On a Forgejo host the entry's
   `github_token` is that host's token, never `LOOM_CODE_GITHUB_TOKEN`
   ([PR history from Forgejo](../features/code-index/history-and-prs.md#forgejo-hosts)).
-  An entry with `forge: git` reads its PR history from the mirror's git history, with
-  no API call ([self-hosted servers](../features/code-index/history-and-prs.md#self-hosted-servers));
-  its fetches still send its `github_token`, or `LOOM_CODE_GITHUB_TOKEN` when it sets
-  none, to its host.
+  An entry with `forge: git` never inherits `LOOM_CODE_GITHUB_TOKEN` either: a private
+  repository needs the entry's own `github_token`. Its PR history comes from the
+  mirror's git history, with no API call ([self-hosted servers](../features/code-index/history-and-prs.md#self-hosted-servers)).
 
 ## Configure the entry
 

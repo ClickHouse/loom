@@ -50,12 +50,17 @@ class FirstParentCommit:
     body: str
 
 
-class Landed(NamedTuple):
-    """A first-parent commit that lands a pull request, with the PR's title and description."""
-
-    commit: FirstParentCommit
+class Change(NamedTuple):
+    number: int
     title: str
     body: str
+
+
+class Landed(NamedTuple):
+    """A first-parent commit and the pull request it lands."""
+
+    commit: FirstParentCommit
+    change: Change
 
 
 def parse_list(text: str) -> list[FirstParentCommit]:
@@ -99,24 +104,20 @@ def parse_numstat(text: str) -> dict[str, tuple[list[str], int, int]]:
     return out
 
 
-class Change(NamedTuple):
-    number: int
-    title: str
-    body: str
-
-
 def merged_change(subject: str, body: str) -> Change | None:
     """The pull request a first-parent commit lands, from the message its server writes;
     None for a commit that names none."""
     if m := _GITEA_MERGE.match(subject):
         return Change(int(m[2]), m[1], body)
+    if m := _BITBUCKET_SERVER.match(subject):
+        return Change(int(m[1]), m[2], body)
+    # A merge's subject ends in its branch, never ` (#N)`: a squash titled with one, as a
+    # backport's, lands the squash's number.
+    if m := _SQUASH.match(subject):
+        return Change(int(m[2]), m[1], body)
     if m := _GITHUB_MERGE.match(subject):
         head, _, rest = body.strip().partition("\n")  # the title, then the description
         return Change(int(m[1]), head.strip() or subject, rest.strip())
-    if m := _BITBUCKET_SERVER.match(subject):
-        return Change(int(m[1]), m[2], body)
     if m := _BITBUCKET_SERVER_OLD.match(subject):
         return Change(int(m[1]), subject, body)
-    if m := _SQUASH.match(subject):
-        return Change(int(m[2]), m[1], body)
     return None

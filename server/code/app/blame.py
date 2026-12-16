@@ -847,7 +847,7 @@ async def handle_code_blame_range(input: Any, *, lines_only: bool = False) -> An
         branch_points=points,
         repo=cfg.repo,  # past the window: only an entry's namespace has a mirror
         git_remote=cfg.git_remote,
-        forge=cfg.forge,
+        pr_source=cfg.pr_source,
         limit=max(input.limit, intro.STAGE_POOL) if introduced else input.limit,
     )
     await fill_merge_shas(git_dir, w.to_sha, candidates)

@@ -63,12 +63,16 @@ async def _backfill_prs(args: argparse.Namespace) -> int:
 async def _backfill_prs_git(args: argparse.Namespace, cfg: Any) -> int:
     """The worker's git-history read over the whole window back `--months`, up to the
     indexed head; the worker's cursor stays where it is."""
+    from server.code.app.index import erasing
     from server.code.store.index import CodeRepo
     from server.code.workers.pr_history import CodePrHistoryResult, sync_git
     from server.core.ch import get_client
     from server.settings import settings
 
     await connect_code_plane(get_client(), args)
+    if await erasing.being_erased(cfg.org, cfg.namespace):
+        print(f"backfill-prs: {cfg.label}: an erasure is purging the namespace", file=sys.stderr)
+        return 1
     result = CodePrHistoryResult()
     months = args.months or settings.code_pr_backfill_months
     read = await sync_git(cfg, CodeRepo(), result, backfill_months=months)

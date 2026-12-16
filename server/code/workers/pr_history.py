@@ -427,12 +427,14 @@ async def _merged_prs(cfg: Any, since: datetime) -> list[Any]:
 
 def no_source_note(cfg: Any) -> str:
     """Why an entry has no PR history, and for a self-hosted server how to read it."""
+    from server.code.domain.index.remote import public_provider
     from server.code.domain.index.repos import INDEXED_ELSEWHERE, externally_indexed
 
     if externally_indexed(cfg):
         return f"{cfg.label}: PR history not read: the entry {INDEXED_ELSEWHERE}"
-    note = f"PR history is not available for {cfg.provider} remotes"
-    if cfg.provider == "git" and cfg.forge != "git":
+    provider = public_provider(cfg.git_remote) or cfg.provider
+    note = f"PR history is not available for {provider} remotes"
+    if provider == "git":
         note += "; on a server whose #N names a pull request, set the entry's forge to git"
     return note
 
@@ -460,18 +462,18 @@ async def sync_git(
     if head == last:
         result.cursor = last
         return True
-    git = await mirrors.dir_on_disk(cfg)
-    if not git:
+    git_dir = await mirrors.dir_on_disk(cfg)
+    if not git_dir:
         result.note = f"{cfg.label}: PR history not read: no mirror on this host"
         return False
-    on_trunk = await _trunk_chain(cfg, git)
+    on_trunk = await _trunk_chain(cfg, git_dir)
     if on_trunk is None:
         result.note = f"{cfg.label}: PR history not read: the mirror has no trunk branch yet"
         return False
     months = settings.code_pr_backfill_months if backfill_months is None else backfill_months
     since = naive_utc_now() - timedelta(days=30 * months)
-    changes = await git_changes(git, head=head, last=last, since=since, on_trunk=on_trunk)
-    async for prs in git_merged_prs(cfg, repo, git, changes):
+    changes = await git_changes(git_dir, head=head, last=last, since=since, on_trunk=on_trunk)
+    async for prs in git_merged_prs(cfg, repo, git_dir, changes):
         rows = await pr_rows(repo, org, ns, prs)
         pass_context.check_stop()  # after the git reads: a lost lease writes nothing
         marks = await run_links.record_trailers(cfg, prs)
@@ -486,21 +488,21 @@ async def sync_git(
 
 
 async def git_changes(
-    git: str, *, head: str, last: str, since: datetime, on_trunk: set[str]
+    git_dir: str, *, head: str, last: str, since: datetime, on_trunk: set[str]
 ) -> dict[int, git_history.Landed]:
     """number -> the commit that lands it, for the PRs that the first-parent history of
-    the mirror `git` names up to `head`: of the newest `_GIT_LIST_MAX` commits, those
+    the mirror `git_dir` names up to `head`: of the newest `_GIT_LIST_MAX` commits, those
     committed since `since` (naive UTC) and, when `last` is an ancestor of `head`, after
     `last`. The first commit that names a number wins; commits in `on_trunk` are left
     out."""
     from server.code.app.index import gitrepo
 
     revs = [head]
-    bounded = bool(last) and await gitrepo.is_ancestor(git, last, head)
+    bounded = bool(last) and await gitrepo.is_ancestor(git_dir, last, head)
     if bounded:
         revs.append(f"^{last}")
     listing = await gitrepo.run(
-        git,
+        git_dir,
         "log",
         "-z",
         "--first-parent",
@@ -515,12 +517,12 @@ async def git_changes(
     for c in reversed(commits):
         change = None if c.sha in on_trunk else git_history.merged_change(c.subject, c.body)
         if change and change.number not in changes:
-            changes[change.number] = git_history.Landed(c, change.title, change.body)
+            changes[change.number] = git_history.Landed(c, change)
     return changes
 
 
 async def git_merged_prs(
-    cfg: Any, repo: Any, git: str, changes: dict[int, git_history.Landed]
+    cfg: Any, repo: Any, git_dir: str, changes: dict[int, git_history.Landed]
 ) -> AsyncIterator[list[Any]]:
     """`changes` (`git_changes`) as batches of `MergedPR`, with the files and line counts
     of each commit against its first parent, leaving out the numbers the ledger holds
@@ -537,7 +539,7 @@ async def git_merged_prs(
             continue
         stats = git_history.parse_numstat(
             await gitrepo.run(
-                git,
+                git_dir,
                 "log",
                 "--no-walk=unsorted",
                 "-z",
@@ -551,9 +553,9 @@ async def git_merged_prs(
         )
         # A merge's author is whoever merged it; the PR's is its second parent's.
         tips = [landed.commit.parents[1] for _, landed in batch if landed.commit.parents[1:]]
-        authors = await _authors(git, tips)
+        authors = await _authors(git_dir, tips)
         prs = []
-        for number, (c, title, body) in batch:
+        for number, (c, change) in batch:
             files, added, deleted = stats.get(c.sha, ([], 0, 0))
             if not files:
                 continue
@@ -561,7 +563,7 @@ async def git_merged_prs(
             prs.append(
                 MergedPR(
                     number=number,
-                    title=title[: git_history.TITLE_CHARS],
+                    title=change.title[: git_history.TITLE_CHARS],
                     author=authors.get(c.parents[1], c.author) if c.parents[1:] else c.author,
                     labels=[],
                     merge_commit_sha=c.sha,
@@ -570,7 +572,7 @@ async def git_merged_prs(
                     additions=added,
                     deletions=deleted,
                     files=files[: git_history.FILES_CAP],
-                    body=body,
+                    body=change.body,
                     target_branch=cfg.git_branch,
                 )
             )
@@ -578,7 +580,7 @@ async def git_merged_prs(
             yield prs
 
 
-async def _trunk_chain(cfg: Any, git: str) -> set[str] | None:
+async def _trunk_chain(cfg: Any, git_dir: str) -> set[str] | None:
     """The commits on the first-parent chain of the trunk branch's tip in the mirror, for
     a release-branch entry: its history from before the cut. A commit the trunk only
     reaches, such as a release branch merged back, stays the branch's own. Empty for an
@@ -594,7 +596,7 @@ async def _trunk_chain(cfg: Any, git: str) -> set[str] | None:
     # more first-parent commits since the cut than that leaves its older ones unmatched.
     ref = f"refs/heads/{trunk.git_branch}"
     chain = await gitrepo.run(
-        git,
+        git_dir,
         "rev-list",
         "--first-parent",
         f"-{_GIT_LIST_MAX}",
@@ -605,14 +607,14 @@ async def _trunk_chain(cfg: Any, git: str) -> set[str] | None:
     return set(chain.split()) or None
 
 
-async def _authors(git: str, shas: list[str]) -> dict[str, str]:
+async def _authors(git_dir: str, shas: list[str]) -> dict[str, str]:
     """sha -> author name of each commit in `shas`."""
     from server.code.app.index import gitrepo
 
     if not shas:
         return {}
     text = await gitrepo.run(
-        git, "log", "--no-walk=unsorted", "-z", "--format=%H%x1f%an", "--end-of-options", *shas
+        git_dir, "log", "--no-walk=unsorted", "-z", "--format=%H%x1f%an", "--end-of-options", *shas
     )
     return dict(r.strip().split("\x1f", 1) for r in text.split("\x00") if "\x1f" in r)
 

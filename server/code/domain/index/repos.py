@@ -179,10 +179,13 @@ class RepoConfig:
             return "forgejo"
         if self.provider == "github":
             return "github"
+        from server.code.domain.index.remote import public_provider
+
         # The entry says its server's `#N` names a pull request; Loom cannot tell from the
-        # remote, and every reader of the ledger takes `#N` for a PR.
-        local = self.provider == "git" and not externally_indexed(self)
-        return "git" if self.forge == "git" and local else ""
+        # remote, and every reader of the ledger takes `#N` for a PR. On gitlab.com and
+        # bitbucket.org, under any alias, `#N` is an issue whatever the entry says.
+        on_server = (public_provider(self.git_remote) or self.provider) == "git"
+        return "git" if self.forge == "git" and on_server and not externally_indexed(self) else ""
 
     @property
     def profile(self) -> str:
@@ -682,10 +685,11 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
                 # them. An entry that names none indexes its whole tree (the denylist
                 # governs); the scalar's prefixes belong to the scalar entry alone.
                 path_prefixes=_globs(e.get("path_prefixes")) or WHOLE_TREE,
-                # The deployment's GitHub token never goes to another forge's host
+                # The deployment's GitHub token never goes to a host the entry names as
+                # another server's (a Forgejo host, or a git server with `forge: git`)
                 github_token=str(
                     e.get("github_token")
-                    or ("" if _entry_forge(e) == "forgejo" else base.github_token)
+                    or ("" if _entry_forge(e) in ("forgejo", "git") else base.github_token)
                 ),
                 org_readable=org_readable,
                 classification=classification,

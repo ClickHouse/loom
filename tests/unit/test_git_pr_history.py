@@ -56,6 +56,8 @@ SINCE = datetime(2025, 1, 1)
             (7, "Merge pull request #7 in PROJ/widgets from feature/y to main", "* commit 'abc'"),
         ),
         ('Revert "Add w (#5)" (#6)', "body", (6, 'Revert "Add w (#5)"', "body")),
+        # A squash titled with a merge subject, as a backport's, is the squash.
+        ("Merge pull request #12 from a/b (#60)", "", (60, "Merge pull request #12 from a/b", "")),
         # A direct push, a commit that only mentions a number, a GitLab merge.
         ("Fix #41: the crash", "", None),
         ("Bump the version", "", None),
@@ -79,6 +81,8 @@ def test_blame_reads_the_same_forms() -> None:
     assert pr_number_of("Fix #41: the crash") == 41 and landed_pr_of("Fix #41: the crash") == 0
     revert = 'Revert "Merge pull request #12 from a/b" (#15)'
     assert pr_number_of(revert) == landed_pr_of(revert) == 15
+    backport = "Merge pull request #12 from a/b (#60)"
+    assert pr_number_of(backport) == landed_pr_of(backport) == 60
 
 
 def test_a_separator_in_a_message_stays_in_it() -> None:
@@ -110,16 +114,42 @@ def test_an_entry_reads_its_git_history_only_when_it_says_so() -> None:
     assert repo_config(git_remote=REMOTE).pr_source == ""
     assert repo_config(git_remote=REMOTE, forge="git", indexer="external").pr_source == ""
     assert repo_config(repo="acme/widgets", forge="git").pr_source == "github"
-    # On GitLab `#N` names an issue, whatever the entry says.
-    assert repo_config(git_remote=GITLAB, forge="git").pr_source == ""
+    # On GitLab and Bitbucket `#N` names an issue, whatever the entry says, under any alias.
+    for remote in (GITLAB, "git@altssh.gitlab.com:acme/w.git", "https://www.bitbucket.org/a/w"):
+        assert repo_config(git_remote=remote, forge="git").pr_source == "", remote
+
+
+def test_a_git_history_entry_never_inherits_the_deployment_github_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+
+    from server.code.domain.index import repos
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_github_token", "deploy-token")
+    entry = {"org": "o", "repo": "git.example.org/acme/widgets", "git_remote": REMOTE}
+    entries = [
+        {**entry, "namespace": "code-a", "forge": "git"},
+        {**entry, "namespace": "code-b", "forge": "git", "github_token": "host-token"},
+        {**entry, "namespace": "code-c"},
+    ]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    tokens = [c.github_token for c in repos.configured_repos()]
+    assert tokens == ["", "host-token", "deploy-token"]
 
 
 def test_a_git_history_entry_names_no_forge_and_no_link() -> None:
     readable: Any = SimpleNamespace(cfg=repo_config(git_remote=REMOTE, forge="git"))
     assert _forge(readable, "") == ""
     assert pr_web_url("git.example.org/acme/widgets", 2) == ""
-    assert pr_web_url("acme/widgets", 2, forge="git") == ""
-    assert pr_web_url("acme/widgets", 2, git_remote=REMOTE, forge="git") == ""
+    # The link follows where the history is read: none from git, GitHub's from its API.
+    ghe = repo_config(repo="acme/widgets", git_remote=REMOTE, forge="git")
+    github = repo_config(repo="acme/widgets", forge="git")
+    assert pr_web_url(ghe.repo, 2, git_remote=ghe.git_remote, pr_source=ghe.pr_source) == ""
+    assert pr_web_url(github.repo, 2, pr_source=github.pr_source) == (
+        "https://github.com/acme/widgets/pull/2"
+    )
 
 
 # ---- reading the mirror --------------------------------------------------------------
@@ -439,6 +469,8 @@ async def test_the_worker_notes_a_host_with_no_pr_source() -> None:
     assert result.note == "PR history is not available for gitlab remotes"
     # The opt-in is named only where it would help.
     assert w.no_source_note(repo_config(git_remote=GITLAB, forge="git")) == result.note
+    alias = repo_config(git_remote="git@altssh.gitlab.com:acme/w.git")
+    assert w.no_source_note(alias) == result.note
     external = repo_config(git_remote=REMOTE, forge="git", indexer="external")
     assert w.no_source_note(external) == (
         f"{external.label}: PR history not read: the entry is indexed by another Loom instance"
@@ -479,3 +511,14 @@ async def test_backfill_prs_rereads_the_window_or_says_why_it_read_nothing(
     assert "backfill-prs: 3 PRs from the git history" in out.out
     assert "backfill-prs: PR history is not available for gitlab remotes" in out.err
     assert f"backfill-prs: {cfg.label}: PR history not read: no mirror on this host" in out.err
+    # A namespace an erasure is purging is not written.
+    repo.reset_mock()
+    with (
+        patch.object(code_prs, "connect_code_plane", AsyncMock()),
+        patch("server.code.store.index.CodeRepo", return_value=repo),
+        patch.object(code_prs, "_repo_cfg", return_value=cfg),
+        patch("server.code.app.index.erasing.being_erased", AsyncMock(return_value=True)),
+    ):
+        assert await code_prs._backfill_prs(args) == 1
+    assert not repo.insert_rows.called
+    assert "an erasure is purging the namespace" in capsys.readouterr().err
