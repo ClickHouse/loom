@@ -2,27 +2,37 @@
 the row once the handler's check has admitted the caller on it, in the org the gate
 admitted the call in, and the row of a copy between two namespaces in the one it writes
 to. The row of an op addressed by a row's id that is filed before a handler's check named
-that namespace holds no text-class argument.
+that namespace holds no text-class argument, and a call answered as for an id no namespace
+holds is filed as that id's call is.
 
 Probe ops with the real ops' input models run behind the real router and MCP dispatch
 (`tests.unit.nesting_transports`), and their handlers call the real `namespace_for_id` and
-`authz.row_in_scope` over stand-in stores. The token reads namespace `n` of org `o`, and
-`(o, n)` is restricted unless a case says otherwise."""
+`authz.row_in_scope` over stand-in stores; `memory.get_by_id` runs there with its own
+handler. The token reads namespace `n` of org `o`, and `(o, n)` is restricted unless a case
+says otherwise."""
 
 from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import contextvars
 import dataclasses
 import inspect
-from collections.abc import Callable, Iterator
+import json
+from collections import Counter
+from collections.abc import AsyncIterator, Callable, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from pydantic import BaseModel
 
+import server.auth.bearer as bearer_mod
 import server.memory.store as memory_repo
 import tests.unit.test_op_transport_contract as contract
 from server.auth import authz
@@ -31,22 +41,37 @@ from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.core.errors import AuthInsufficientError, NotFoundError, register_exception_handler
 from server.identity.domain import policy_rules
+from server.identity.domain.read_scope import row_in_read_scope
 from server.insights.app import mentor
 from server.insights.store import mentor as mentor_store
+from server.memory.api.models_crud import (
+    MemoryApplyEverywhereInput,
+    MemoryApplyEverywhereOutput,
+    MemoryRedactOutput,
+    MemoryUpdateByIdOutput,
+    MemoryVerifyInput,
+    MemoryVerifyOutput,
+)
+from server.memory.api.models_decision import DecisionReviewInput
 from server.memory.api.models_lifecycle import MemoryCopyToInput, MemoryCrossPromoteInput
-from server.memory.app import copy_ops
+from server.memory.app import apply_everywhere, copy_ops, curation, decision_review, past_time
 from server.memory.app import handlers as memory_handlers
+from server.memory.app import update as memory_update
+from server.memory.app import verify as memory_verify
 from server.memory.app.id_namespace import namespace_for_id
+from server.memory.store import key_write_lock
 from server.memory.store import past_time as past_time_store
+from server.memory.store.rows import MemoryRow
 from server.observability import budget, event_args, ledger
 from server.observability.event_args import TEXT_KEYS
 from server.operations import registry
 from server.operations.base import Operation, Role
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+from server.settings import settings
 from server.transport import http as http_mod
 from server.transport._common import ledger_arguments, ledger_identity
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
-from tests.unit.nesting_transports import Transports, probe, wire
+from tests.unit.nesting_transports import Transports, probe, tool, wire
 from tests.unit.test_ledger_row_identity_strings import _endpoint
 
 MemoryUpdateByIdInput = OPERATIONS_BY_NAME["memory.update_by_id"].input_model
@@ -78,6 +103,22 @@ class _Directory:
         return (org, namespace) in self.restricted
 
 
+def _authz_without_a_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The role checks decide on the token's claims alone: no namespace is restricted or
+    a code namespace of the org, and no grant or cap is stored."""
+
+    async def _no(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    async def _none(*_a: Any, **_k: Any) -> None:
+        return None
+
+    for name in ("may_be_restricted", "is_org_readable_code_namespace"):
+        monkeypatch.setattr(authz, name, _no)
+    for name in ("_lookup_grant", "claim_cap"):
+        monkeypatch.setattr(authz, name, _none)
+
+
 @dataclasses.dataclass
 class _Env:
     wired: Transports
@@ -95,12 +136,6 @@ def env(monkeypatch: pytest.MonkeyPatch) -> _Env:
 
     async def _holders(_org: str, _memory_id: str, **_: Any) -> list[str]:
         return ["n", "other"]
-
-    async def _no(*_a: Any, **_k: Any) -> bool:
-        return False
-
-    async def _none(*_a: Any, **_k: Any) -> None:
-        return None
 
     async def _update(inp: Any) -> _Out:
         found = await namespace_for_id(inp.org, inp.memory_id, Role.VIEWER, strong=True)
@@ -122,10 +157,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> _Env:
         raise _Stopped
 
     monkeypatch.setattr(memory_repo, "namespaces_of_id", _holders)
-    for name in ("may_be_restricted", "is_org_readable_code_namespace"):
-        monkeypatch.setattr(authz, name, _no)
-    for name in ("_lookup_grant", "claim_cap"):
-        monkeypatch.setattr(authz, name, _none)
+    _authz_without_a_store(monkeypatch)
     monkeypatch.setattr(event_args, "directory", lambda: _Directory(("o", "n")))
 
     def by_row(name: str, model: type[BaseModel], handler: Any) -> Operation:
@@ -296,6 +328,43 @@ def test_a_call_that_failed_after_its_check_is_filed_in_the_checked_namespace(
     assert _text_entries(row) == []
 
 
+def test_a_batch_entrys_noted_namespace_names_no_other_entrys_row(
+    env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, in one JSON-RPC batch over MCP, the namespace a call's handler noted
+    names the row of the call after it, whose handler admitted the caller on none: each
+    entry's row is filed by what its own call noted, and the second holds no text-class
+    entry."""
+    monkeypatch.setattr(event_args, "directory", lambda: _Directory())
+    calls = [(env.by_id, _UPDATE), (env.unreached, _REDACT)]
+    frames = [
+        {
+            "jsonrpc": "2.0",
+            "id": number,
+            "method": "tools/call",
+            "params": {"name": tool(op), "arguments": body},
+        }
+        for number, (op, body) in enumerate(calls, 1)
+    ]
+
+    async def _post() -> httpx.Response:
+        transport = httpx.ASGITransport(app=env.wired.app)
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await client.post(
+                "http://test/mcp",
+                content=json.dumps(frames),
+                headers={"Content-Type": "application/json"},
+            )
+
+    answers = asyncio.run(_post()).json()
+    assert [(a["id"], a["result"]["isError"]) for a in answers] == [(1, False), (2, False)]
+    noting, unplaced = env.rows
+    assert (noting.operation, _tenant(noting)) == (env.by_id.name, ("o", "n"))
+    assert noting.args["value"].endswith(_DIGEST)
+    assert unplaced.operation == env.unreached.name
+    _is_unplaced(unplaced)
+
+
 @pytest.mark.parametrize("transport", ["http", "mcp"])
 def test_the_interrupted_row_of_a_call_by_id_is_filed_as_the_gate_admitted_it(
     env: _Env, transport: str
@@ -320,11 +389,14 @@ _EVERY_ORG = AuthInfo(
 )
 
 
-def _in_request(admitted: tuple[str, str], check: Callable[[], None]) -> None:
-    """Run `check` as a request the gate admitted in `admitted`, by a token of every org."""
+def _in_request(
+    admitted: tuple[str, str], check: Callable[[], None], auth: AuthInfo | None = _EVERY_ORG
+) -> None:
+    """Run `check` as a request the gate admitted in `admitted`, by a token of every org
+    or with the `auth` given (None: no token)."""
 
     def request() -> None:
-        set_current_auth(_EVERY_ORG)
+        set_current_auth(auth)
         request_work.begin().admitted = admitted
         check()
 
@@ -362,6 +434,13 @@ def test_the_noted_namespace_names_the_row_of_a_call_by_id_in_the_admitted_org()
             assert ledger_identity(name, {})["org"] == "o", name
             assert _namespace(name) == "n", name
         assert ledger_arguments("memory.update_by_id", _UPDATE, failed=False) == _UPDATE
+        # A noted name that is blank or padded names nothing: no gate admits such a name.
+        for name in ("", "  ", " n", "n "):
+            request_work.note_row_namespace("o", name)
+            assert _namespace("memory.copy_to") == "-", repr(name)
+            assert ledger_arguments("memory.update_by_id", _UPDATE, failed=False) == {
+                k: v for k, v in _UPDATE.items() if k != "value"
+            }
 
     _in_request(("o", "-"), no_namespace_admitted)
 
@@ -386,6 +465,62 @@ def test_the_noted_namespace_names_the_row_of_a_call_by_id_in_the_admitted_org()
     with request_work.http_owner({"type": "http"}):
         request_work.note_row_namespace("o", "n")
         assert request_work.row_namespace() is None
+
+
+_COPY = {"from_org": "install", "from_namespace": "a", "to_namespace": "b", "memory_key": "k"}
+
+
+def _copy_filed(op: str = "memory.copy_to") -> tuple[str, str]:
+    row = ledger_identity(op, _COPY)
+    return row["org"], row["namespace"]
+
+
+def _no_token(monkeypatch: pytest.MonkeyPatch, identity_provider: str) -> None:
+    """A server that verifies no token, under `identity_provider` ("" is the single-user
+    one such a server takes), whose own org is `install`."""
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(settings, "identity_provider", identity_provider)
+    monkeypatch.setattr(settings, "self_signup_org", "install")
+
+
+def test_a_copy_with_no_token_on_a_single_user_server_is_filed_in_the_namespace_it_writes_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a namespace noted in the org a row is filed under does not name the row
+    of a call the gate admitted under no org: a copy with no token on a single-user
+    server is filed under the install's own org, in the namespace it writes to, with its
+    arguments. Or when a note of another org than the row's names its namespace."""
+
+    def on_a_single_user_server() -> None:
+        assert _copy_filed() == ("install", "-")
+        request_work.note_row_namespace("install", "b")
+        for op in ("memory.copy_to", "memory.cross_promote"):
+            assert _copy_filed(op) == ("install", "b"), op
+        assert ledger_arguments("memory.copy_to", _COPY, failed=False) == _COPY
+        for org in ("-", "elsewhere"):
+            request_work.note_row_namespace(org, "b")
+            assert _copy_filed() == ("install", "-"), org
+
+    _no_token(monkeypatch, "")
+    _in_request(("-", "-"), on_a_single_user_server, auth=None)
+
+
+def test_a_note_names_no_namespace_on_a_row_under_no_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the row of a call with no token on a server that is not a single-user
+    one, which is filed under no org, names a namespace a handler's check noted, under
+    whichever org the note was written: a row under org `-` has namespace `-` and is
+    built from no argument."""
+
+    def under_no_org() -> None:
+        for org in ("-", "install"):
+            request_work.note_row_namespace(org, "b")
+            assert _copy_filed() == ("-", "-"), org
+            assert ledger_arguments("memory.copy_to", _COPY, failed=False) == {}
+
+    _no_token(monkeypatch, "gateway")
+    _in_request(("-", "-"), under_no_org, auth=None)
 
 
 @pytest.mark.parametrize(
@@ -420,6 +555,39 @@ def test_a_read_of_the_past_by_id_notes_the_one_namespace_whose_history_holds_it
         return answer, request_work.row_namespace()
 
     assert asyncio.run(read()) == (filed[1] if filed else None, filed)
+
+
+@pytest.mark.parametrize("admitted", [True, False])
+def test_a_redaction_notes_the_namespace_that_holds_the_version_it_names(
+    monkeypatch: pytest.MonkeyPatch, admitted: bool
+) -> None:
+    """Fails when `memory.redact`, once its check admitted the caller as an admin of the
+    namespace that holds the version it names, notes another namespace for its ledger row
+    or none; or notes one when that check refuses the caller."""
+    checked: list[tuple[str, str, Role]] = []
+
+    async def _target(_org: str, _memory_id: str, _version: int) -> Any:
+        return SimpleNamespace(namespace="n")
+
+    async def _reach(org: str, namespace: str, role: Role) -> bool:
+        checked.append((org, namespace, role))
+        return admitted
+
+    async def _redacted(*_a: Any, **_k: Any) -> MemoryRedactOutput:
+        return MemoryRedactOutput(redacted=True)
+
+    monkeypatch.setattr(memory_repo, "find_history_target", _target)
+    monkeypatch.setattr(authz, "row_reach", _reach)
+    monkeypatch.setattr(curation, "redact_version", _redacted)
+
+    async def redact() -> tuple[bool, tuple[str, str] | None]:
+        set_current_auth(_EVERY_ORG)  # in the task's own context
+        request_work.begin()
+        out = await curation.handle_memory_redact(MemoryRedactInput(**_REDACT))
+        return out.redacted, request_work.row_namespace()
+
+    assert asyncio.run(redact()) == ((True, ("o", "n")) if admitted else (False, None))
+    assert checked == [("o", "n", Role.ADMIN)]
 
 
 @pytest.mark.parametrize("op", ["memory.copy_to", "memory.cross_promote"])
@@ -531,42 +699,350 @@ def test_the_mentor_hint_of_a_call_by_id_is_for_the_namespace_its_row_is_filed_i
     assert (unplaced["org"], unplaced["namespace"]) == ("o", "")
 
 
-def _calls(path: Path) -> Iterator[ast.Call]:
-    text = path.read_text()
-    if "note_row_namespace" not in text and "files_row" not in text:
-        return
-    for node in ast.walk(ast.parse(text)):
-        if isinstance(node, ast.Call):
-            yield node
+_GET_BY_ID = OPERATIONS_BY_NAME["memory.get_by_id"]
+_UNHELD = "22222222-2222-2222-2222-222222222222"  # an id no namespace holds
+_THEN = "2024-03-01T00:00:00Z"
+
+
+def _held_row(**cols: Any) -> MemoryRow:
+    """The row namespace `n` holds under `_MID`, written by `their-user`."""
+    base: dict[str, Any] = {
+        "memory_id": _MID,
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "their-user",
+        "session_id": "-",
+        "memory_key": "k",
+        "memory_type": "semantic",
+        "value": "v",
+        "content_sha256": "abc",
+        "version": 7,
+        "confidence": 1.0,
+        "pinned": False,
+        "expires_at": None,
+        "created_at": datetime(2000, 1, 1),
+    }
+    return MemoryRow(**{**base, **cols})
+
+
+@dataclasses.dataclass
+class _ReadById:
+    """`memory.get_by_id` with its own handler behind both transports."""
+
+    wired: Transports
+    rows: list[Any]
+    hints: list[dict[str, Any]]
+    held: MemoryRow
+
+    def ask(self, transport: str, memory_id: str, **fields: Any) -> tuple[Any, Any, dict[str, Any]]:
+        """The call's answer, the row it left and the keywords the mentor was asked with."""
+        body = {"org": "o", "memory_id": memory_id, "agent": "a", **fields}
+        rows, hints = len(self.rows), len(self.hints)
+        if transport == "http":
+            response = self.wired.post(_GET_BY_ID, body)
+            assert response.status_code == 200
+            answer = response.json()
+        else:
+            answer = self.wired.call(_GET_BY_ID, body)
+            assert answer["isError"] is False
+        (row,) = self.rows[rows:]
+        (hint,) = self.hints[hints:]
+        assert (row.success, row.transport) == (True, transport)
+        return answer, row, hint
+
+
+@pytest.fixture
+def read_by_id(monkeypatch: pytest.MonkeyPatch) -> _ReadById:
+    """Namespace `n` holds `_MID` and no namespace holds `_UNHELD`. The head is read
+    inside the caller's read scope, and no history holds an id that has no live head."""
+    rows: list[Any] = []
+    hints: list[dict[str, Any]] = []
+
+    async def _holders(_org: str, memory_id: str, **_: Any) -> list[str]:
+        return ["n"] if memory_id == _MID else []
+
+    async def _no_history(_org: str, _memory_id: str) -> list[str]:
+        return []
+
+    async def _head(memory_id: str, *, scope: Any, **_: Any) -> MemoryRow | None:
+        row = read.held
+        inside = memory_id == _MID and row_in_read_scope(scope, row.user_id, row.session_id)
+        return row if inside else None
+
+    def _hint(_op: str, _arguments: Any, _result: Any, **kw: Any) -> None:
+        hints.append(kw)
+
+    monkeypatch.setattr(memory_repo, "namespaces_of_id", _holders)
+    monkeypatch.setattr(memory_repo, "get_by_id", _head)
+    monkeypatch.setattr(past_time_store, "namespaces_of_id", _no_history)
+    monkeypatch.setattr(mentor, "call_hint", _hint)
+    _authz_without_a_store(monkeypatch)
+    wired = wire(monkeypatch, [_GET_BY_ID], rows)
+    read = _ReadById(wired=wired, rows=rows, hints=hints, held=_held_row())
+    return read
+
+
+def _another_users_row(read: _ReadById, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The token reads the rows of its own user only, and the row is another user's."""
+    own = dataclasses.replace(read.wired.auth, read_scope="own_user", read_user_id="own-user")
+    read.wired.auth = own
+    monkeypatch.setattr(bearer_mod, "authenticate_token", AsyncMock(return_value=own))
+    return {}
+
+
+def _a_row_past_its_retention(read: _ReadById, _monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """A `high` row whose expiry has passed."""
+    read.held = _held_row(sensitivity="high", expires_at=datetime(2000, 1, 2))
+    return {}
+
+
+def _a_key_dropped_at_a_past_time(
+    _read: _ReadById, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    """A read at another time whose key the head check or an erasure's fence drops."""
+
+    async def _key(*_a: Any, **_k: Any) -> tuple[str, str, str, str]:
+        return ("a", "their-user", "-", "k")
+
+    async def _dropped(
+        _org: str, namespace: str, _identity: Any, keys: list[str], instants: Any, **_: Any
+    ) -> past_time.PastRead:
+        answer = past_time.judge(
+            ("a", "their-user", "-", keys[0]),
+            [],
+            None,
+            None,
+            instants,
+            window=None,
+            fence=past_time.Fence(whole=True),
+            stated_dates_only=False,
+            now=datetime(2030, 1, 1, tzinfo=UTC),
+        )
+        assert answer.dropped
+        coverage = past_time._coverage(
+            instants, namespace, [answer], history=past_time.HistoryStart(), window=None
+        )
+        return past_time.PastRead({keys[0]: answer}, coverage)
+
+    monkeypatch.setattr(past_time, "key_of_id", _key)
+    monkeypatch.setattr(past_time, "read_keys", _dropped)
+    return {"known_as_of": _THEN}
+
+
+def _a_key_outside_the_read_scope_at_a_past_time(
+    _read: _ReadById, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    """A read at another time of an id whose key the caller's read scope does not hold."""
+
+    async def _no_key(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(past_time, "key_of_id", _no_key)
+    return {"known_as_of": _THEN}
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+@pytest.mark.parametrize(
+    "not_there",
+    [
+        _another_users_row,
+        _a_row_past_its_retention,
+        _a_key_dropped_at_a_past_time,
+        _a_key_outside_the_read_scope_at_a_past_time,
+    ],
+)
+def test_a_read_by_id_answered_as_for_a_missing_row_is_filed_as_an_id_no_namespace_holds(
+    read_by_id: _ReadById,
+    monkeypatch: pytest.MonkeyPatch,
+    not_there: Callable[[_ReadById, pytest.MonkeyPatch], dict[str, Any]],
+    transport: str,
+) -> None:
+    """Fails when `memory.get_by_id` of an id a namespace the caller reads holds, answered
+    as for a missing row (the row is outside the token's read scope or past its retention,
+    or at another time its key is dropped or outside that scope), leaves another answer,
+    ledger row or mentor question than the same call of an id no namespace holds: the row
+    is filed as the gate admitted the call and the mentor is asked for no namespace."""
+    fields = not_there(read_by_id, monkeypatch)
+    answer, row, hint = read_by_id.ask(transport, _MID, **fields)
+    unheld_answer, unheld, unheld_hint = read_by_id.ask(transport, _UNHELD, **fields)
+    assert answer == unheld_answer
+    assert (_tenant(row), hint["org"], hint["namespace"]) == (("o", "-"), "o", "")
+    assert _filed_as(row, _MID) == _filed_as(unheld, _UNHELD)
+    assert hint == unheld_hint
+
+
+_DECISION = {"memory_type": "decision"}
+_SCOPED = {"tags": ["scope:session", "lineage:s1"]}
+
+# Each op addressed by a row's id that finds the row's namespace and then reads its head:
+# the call, the columns of the head it acts on, what it sends to act under the lock or
+# lease its write takes, and its answer for an id no namespace holds.
+_READS_ITS_HEAD: dict[str, tuple[Callable[..., Any], dict[str, Any], dict[str, Any], Any]] = {
+    "memory.update_by_id": (
+        lambda **more: memory_update.handle_memory_update_by_id(
+            MemoryUpdateByIdInput(org="o", memory_id=_MID, value="v", **more)
+        ),
+        {},
+        {"if_match_sha256": "0" * 64},
+        MemoryUpdateByIdOutput(updated=False),
+    ),
+    "memory.verify": (
+        lambda **more: memory_verify.handle_memory_verify(
+            MemoryVerifyInput(org="o", memory_id=_MID, **more)
+        ),
+        _DECISION,
+        {},
+        MemoryVerifyOutput(found=False),
+    ),
+    "memory.apply_everywhere": (
+        lambda **more: apply_everywhere.handle_memory_apply_everywhere(
+            MemoryApplyEverywhereInput(org="o", memory_id=_MID, **more)
+        ),
+        _SCOPED,
+        {},
+        MemoryApplyEverywhereOutput(applied=False, reason="not_found"),
+    ),
+    "decision.review": (
+        lambda **more: decision_review.handle_decision_review(
+            DecisionReviewInput(
+                org="o", namespace="mine", memory_id=_MID, action="withdraw", **more
+            )
+        ),
+        _DECISION,
+        {},
+        None,  # 404 NOT_FOUND
+    ),
+}
+
+
+@pytest.mark.parametrize("gone", ["before its head is read", "under the lock of its write"])
+@pytest.mark.parametrize("op", sorted(_READS_ITS_HEAD))
+def test_a_call_by_id_that_finds_no_live_row_leaves_no_namespace_noted(
+    monkeypatch: pytest.MonkeyPatch, op: str, gone: str
+) -> None:
+    """Fails when a call by id whose handler admitted the caller on the namespace that
+    holds the id, and then found no live row of it there (before its write, or under the
+    lock or lease its write takes), leaves that namespace noted for its ledger row: the
+    call answers as for an id no namespace holds, and its row is filed as that one's."""
+    call, columns, under_lock, not_there = _READS_ITS_HEAD[op]
+    first = gone == "before its head is read"
+    heads = [] if first else [_held_row(**columns)]
+    noted: list[tuple[str, str] | None] = []
+    left: list[tuple[str, str] | None] = []
+
+    async def _holders(_org: str, _memory_id: str, **_: Any) -> list[str]:
+        return ["n"]
+
+    async def _reach(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    async def _head(*_a: Any, **_k: Any) -> MemoryRow | None:
+        noted.append(request_work.row_namespace())
+        return heads.pop(0) if heads else None
+
+    async def _ready() -> bool:
+        return True
+
+    async def _no_head(_row: Any) -> Any:
+        return SimpleNamespace(head=await _head())
+
+    @contextlib.asynccontextmanager
+    async def _held(*_a: Any, **_k: Any) -> AsyncIterator[None]:
+        yield
+
+    monkeypatch.setattr(memory_repo, "namespaces_of_id", _holders)
+    monkeypatch.setattr(authz, "row_reach", _reach)
+    monkeypatch.setattr(memory_repo, "get_by_id", _head)
+    monkeypatch.setattr(memory_update, "get_client", lambda: object())
+    monkeypatch.setattr(decision_review, "review_fleet_ready", _ready)
+    monkeypatch.setattr(decision_review, "review_lease", _held)
+    monkeypatch.setattr(decision_review, "_review_reads", _no_head)
+    monkeypatch.setattr(key_write_lock.key_write_locks, "hold", _held)
+
+    async def answered() -> Any:
+        set_current_auth(_EVERY_ORG)  # in the task's own context
+        request_work.begin()
+        try:
+            return await call(**({} if first else under_lock))
+        except NotFoundError:
+            return None
+        finally:
+            left.append(request_work.row_namespace())
+
+    assert asyncio.run(answered()) == not_there
+    # The check had noted the namespace when the head was read, and the answer dropped it.
+    assert noted == [("o", "n")] * (1 if first else 2)
+    assert left == [None]
+
+
+def _filed_as(row: Any, memory_id: str) -> tuple[Any, ...]:
+    """A row's identity and its arguments, but for the id it names and the call's digest."""
+    assert row.args["memory_id"] == memory_id
+    args = {k: v for k, v in row.args.items() if k not in ("memory_id", "_sha256")}
+    return row.org, row.namespace, row.agent, row.user_id, row.session_id, args
+
+
+_NOTE_CALLS = ("note_row_namespace", "drop_row_namespace")
+
+
+class _Sites(ast.NodeVisitor):
+    """The call sites of one file that decide the namespace of a ledger row: each call of
+    a `_NOTE_CALLS` function and each call that passes `files_row`, under the function
+    that encloses it, with how many such calls that function makes."""
+
+    def __init__(self, file: str, found: Counter[tuple[str, str, str]]) -> None:
+        self.file, self.found = file, found
+        self.enclosing: list[str] = []
+
+    def _function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self.enclosing.append(node.name)
+        self.generic_visit(node)
+        self.enclosing.pop()
+
+    visit_FunctionDef = visit_AsyncFunctionDef = _function
+
+    def visit_Call(self, node: ast.Call) -> None:
+        func = node.func
+        called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        where = (self.file, ".".join(self.enclosing))
+        if called in _NOTE_CALLS:
+            self.found[(called, *where)] += 1
+        if any(keyword.arg == "files_row" for keyword in node.keywords):
+            self.found[("files_row", *where)] += 1
+        self.generic_visit(node)
 
 
 def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
-    """Fails when `request_work.note_row_namespace` is called outside the three checks
-    that note the namespace they admitted the caller on, or when a call outside
-    `server/auth/authz.py` passes `files_row` from a file other than the four handlers
-    whose check decides the namespace of the row their call acts on: a ledger row would
-    then be filed in a namespace no check admitted its caller on."""
-    notes: set[str] = set()
-    opted_in: set[str] = set()
+    """Fails when a call site in `server/` that decides the namespace of a ledger row is
+    added, moved or removed without this list. `request_work.note_row_namespace` is called
+    by the three checks that note the namespace they admitted the caller on, once each.
+    `files_row` is passed by the checks of the four handlers that decide the namespace of
+    the row their call acts on, and by no other check of those files. And
+    `request_work.drop_row_namespace` is called where a call by id answers that the row
+    is not there. A site outside the list would file a ledger row in a namespace no check
+    admitted its caller on, or in the namespace that holds an id the call answered as
+    missing."""
+    found: Counter[tuple[str, str, str]] = Counter()
     for path in sorted(_SERVER.rglob("*.py")):
-        name = path.relative_to(_SERVER.parent).as_posix()
-        for call in _calls(path):
-            func = call.func
-            called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-            if called == "note_row_namespace":
-                notes.add(name)
-            if any(keyword.arg == "files_row" for keyword in call.keywords):
-                opted_in.add(name)
-    assert notes == {
-        "server/auth/authz.py",
-        "server/memory/app/handlers.py",
-        "server/memory/app/id_namespace.py",
-    }
-    assert opted_in == {
-        "server/erasure/app/handlers.py",
-        "server/memory/app/blacklist.py",
-        "server/memory/app/copy_ops.py",
-        "server/memory/app/curation.py",
+        text = path.read_text()
+        if "files_row" in text or any(name in text for name in _NOTE_CALLS):
+            _Sites(path.relative_to(_SERVER.parent).as_posix(), found).visit(ast.parse(text))
+    assert dict(found) == {
+        ("note_row_namespace", "server/auth/authz.py", "row_in_scope"): 1,
+        ("note_row_namespace", "server/memory/app/handlers.py", "_history_namespace_of_id"): 1,
+        ("note_row_namespace", "server/memory/app/id_namespace.py", "namespace_for_id"): 1,
+        ("files_row", "server/erasure/app/handlers.py", "_authorize_status_read"): 3,
+        ("files_row", "server/memory/app/blacklist.py", "handle_blacklist_remove"): 1,
+        ("files_row", "server/memory/app/copy_ops.py", "handle_memory_copy_to"): 1,
+        ("files_row", "server/memory/app/copy_ops.py", "handle_memory_cross_promote"): 1,
+        ("files_row", "server/memory/app/curation.py", "handle_memory_redact"): 1,
+        ("drop_row_namespace", "server/memory/app/apply_everywhere.py", "_not_found"): 1,
+        ("drop_row_namespace", "server/memory/app/decision_review.py", "_not_found"): 1,
+        ("drop_row_namespace", "server/memory/app/handlers.py", "_memory_get_by_id_at.missing"): 1,
+        ("drop_row_namespace", "server/memory/app/handlers.py", "_not_served"): 1,
+        ("drop_row_namespace", "server/memory/app/update.py", "_no_live_row"): 1,
+        ("drop_row_namespace", "server/memory/app/verify.py", "_not_found"): 1,
     }
 
 

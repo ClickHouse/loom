@@ -101,7 +101,8 @@ class RequestWork:
     # row's tenant where the request named none.
     admitted: tuple[str, str] | None = None
     # The (org, namespace) a handler's check admitted the caller on as the namespace
-    # of the row the call acts on (`note_row_namespace`).
+    # of the row the call acts on (`note_row_namespace`); None again once the call
+    # answers that the row is not there (`drop_row_namespace`).
     row_namespace: tuple[str, str] | None = None
     # The call was answered from a stored idempotent result: no handler ran, so the usage
     # meter does not bill it again (`server.observability.usage_meter`).
@@ -307,9 +308,18 @@ def note_row_namespace(org: str, namespace: str) -> None:
         bag.row_namespace = (org, namespace)
 
 
+def drop_row_namespace() -> None:
+    """Drop the pair `note_row_namespace` kept. Called where a call addressed by a row's
+    id answers that the row is not there after a check noted the namespace that holds
+    the id: its ledger row is filed as the row of an id no namespace holds."""
+    bag = _current.get()
+    if bag is not None:
+        bag.row_namespace = None
+
+
 def row_namespace() -> tuple[str, str] | None:
     """The pair `note_row_namespace` kept for this request; None when no handler check
-    noted one or outside a request."""
+    noted one, when `drop_row_namespace` dropped it, or outside a request."""
     bag = _current.get()
     return bag.row_namespace if bag is not None else None
 
@@ -547,6 +557,7 @@ __all__ = [
     "admitted_scope",
     "begin",
     "current",
+    "drop_row_namespace",
     "mark_stage",
     "next_query_seq",
     "note_ch_refused",

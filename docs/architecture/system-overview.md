@@ -181,15 +181,16 @@ call. Its `org` and `namespace` are the ones the gate admitted the call in, and 
 not read for them. A call addressed by a row's id is filed in the namespace that holds the
 row once the handler has admitted the caller on it: `memory.get_by_id`,
 `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by id, `memory.redact`,
-`decision.review`,
-`blacklist.remove` of a namespace's pattern, and `erasure.status` of the erasure of a
-namespace or of a session. `memory.copy_to` and `memory.cross_promote` are filed in the
-namespace they write to. The org of such a row is the admitted one. Until a handler has
-named that namespace, the row of an op addressed by a row's id holds no text-class argument
-(the `value` of `memory.update_by_id`, the `reason` of `memory.redact` and
-`blacklist.remove`): whether the namespace is restricted is not known there, and a
-restricted namespace's row holds none.
-Before admission the row takes an `org` or a `namespace` only where the
+`decision.review`, `blacklist.remove` of a namespace's pattern, and `erasure.status` of the
+erasure of a namespace or of a session, read with a token. `memory.copy_to` and
+`memory.cross_promote` are filed in the namespace they write to. The check names the
+namespace of such a row and never its org, and only in the org the row is filed under. A
+call answered as for an id no namespace holds (a row outside the caller's read scope, past
+its retention or gone) is filed as the gate admitted it. Until a handler has named that
+namespace, the row of an op addressed by a row's id holds no text-class argument (the
+`value` of `memory.update_by_id`, the `reason` of `memory.redact` and `blacklist.remove`):
+whether the namespace is restricted is not known there, and a restricted namespace's row
+holds none. Before admission the row takes an `org` or a `namespace` only where the
 op's input has the field, and takes no org the token may not act in; a namespace sent with
 an org the row does not take names nothing either. An org that stays absent is the token's
 own, or with no token the install's own on a single-user server. A row whose org is still

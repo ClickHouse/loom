@@ -169,18 +169,23 @@ def _filed(named: dict[str, str], admitted: tuple[str, str] | None) -> dict[str,
 
 def _held_namespace(op_name: str) -> str | None:
     """The namespace that holds the row the call acts on, once a handler's check admitted
-    the caller on it (`request_work.row_namespace`) in the org the gate admitted the call
-    in. It names the row of a call the gate admitted under no namespace, and of a call to
-    an op that skips the gate's namespace check or is addressed by a row's id
+    the caller on it (`request_work.row_namespace`) in the org the row is filed under
+    (`_tenant`). It names the row of a call the gate admitted under no namespace, and of a
+    call to an op that skips the gate's namespace check or is addressed by a row's id
     (`row_scoped`), whose handler reads a `namespace` in the body only with a key. None
-    otherwise: the namespace the gate checked for any other op is not replaced."""
+    otherwise: the namespace the gate checked for any other op is not replaced, a row
+    under no org names no namespace, and neither does a noted name that is blank or
+    padded, which no gate admits as it is written."""
     from server.core import request_work
-    from server.core.naming import SENTINEL
+    from server.core.naming import SENTINEL, present
     from server.operations.registry import OPERATIONS_BY_NAME
 
     admitted = request_work.admitted_scope()
     held = request_work.row_namespace()
-    if admitted is None or held is None or held[0] != admitted[0]:
+    if admitted is None or held is None or present(held[1]) != held[1]:
+        return None
+    org = _tenant({}, admitted)[0]
+    if org == SENTINEL or held[0] != org:
         return None
     op = OPERATIONS_BY_NAME.get(op_name)
     by_row = op is not None and (op.skip_namespace_authz or op.row_scoped)
@@ -201,8 +206,9 @@ def ledger_identity(op_name: str, args: dict[str, Any], *, failed: bool = False)
     on a single-user server.
 
     Once a handler's check has admitted the caller on the namespace that holds the row
-    the call acts on, the row is filed in that namespace (`_held_namespace`); its org
-    stays the admitted one.
+    the call acts on, the row is filed in that namespace (`_held_namespace`), unless the
+    call then answers as for an id no namespace holds (`request_work.drop_row_namespace`).
+    The check never names the org of the row.
 
     An `agent`, `user_id` or `session_id` the op's input declares is what the call sent,
     in its string form. One the input does not declare was validated by no model and is
