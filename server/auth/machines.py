@@ -125,13 +125,20 @@ async def get(name: str, *, active_only: bool = True, ch: Any = None) -> Machine
     """The machine identity `name` (only an active one, unless `active_only` is
     off for an operator finishing a disable), read as of every write that
     landed: a replica a moment behind must not mint for a bot just disabled."""
+    row = await _stored(name, active_only=active_only, ch=ch)
+    return _machine(row) if row is not None else None
+
+
+async def _stored(name: str, *, active_only: bool, ch: Any = None) -> dict[str, Any] | None:
+    """The row saved for `name`, every column, as of every write that landed (only an
+    active one when `active_only`)."""
     active = " AND active = 1" if active_only else ""
     with own_write_reads():
-        row = await (ch or get_client()).query_one(
+        row: dict[str, Any] | None = await (ch or get_client()).query_one(
             f"SELECT * FROM {TABLE} FINAL WHERE name = {{name:String}}{active}",
             params={"name": name},
         )
-    return _machine(row) if row is not None else None
+    return row
 
 
 def _machine(row: dict[str, Any]) -> Machine:
@@ -194,33 +201,44 @@ async def active_namespaces(org: str, names: list[str]) -> set[str]:
     return {r["namespace"] for r in rows}
 
 
-async def naming(org: str, namespace: str, *, ch: Any = None) -> list[str]:
-    """The active bots naming (org, namespace)."""
+async def naming(
+    org: str, namespace: str, *, active_only: bool = True, ch: Any = None
+) -> list[str]:
+    """The bots naming (org, namespace): the active ones, or with `active_only` off the
+    disabled ones too."""
     ch = ch or get_client()
+    active = " AND active = 1" if active_only else ""
     with own_write_reads():
         rows = await ch.query_all(
-            f"SELECT name FROM {TABLE} FINAL WHERE org = {{org:String}} AND active = 1 "
+            f"SELECT name FROM {TABLE} FINAL WHERE org = {{org:String}}{active} "
             "AND arrayExists(r -> r.1 = {ns:String}, ns_roles)",
             params={"org": org, "ns": namespace},
         )
     return [str(r["name"]) for r in rows]
 
 
-async def forget_namespace(org: str, namespace: str, by: str, *, ch: Any = None) -> list[str]:
-    """Drop (org, namespace) from every active bot naming it: it was released,
-    and a next holder of the name is not who the bot was made for. Returns the
-    bots changed."""
+async def forget_namespace(org: str, namespace: str, *, ch: Any = None) -> list[str]:
+    """Drop (org, namespace) from every bot of `org` registered on it, a disabled one
+    included: it was released, and a next holder of the name is not who the bot was made
+    for. A bot keeps its state and its `updated_by`, which names the operator who last
+    registered, replaced or disabled it. Returns the bots changed."""
     ch = ch or get_client()
     from server.auth.grant_claims import bot_change
 
     changed = []
-    for name in await naming(org, namespace, ch=ch):
+    for name in await naming(org, namespace, active_only=False, ch=ch):
         async with bot_change(name):  # read again under it: a disable or replace may land
-            m = await get(name, ch=ch)
-            if m is not None:
-                m["ns_roles"] = [(ns, role) for ns, role in m["ns_roles"] if ns != namespace]
-                await save(m, by=by, ch=ch)
-                changed.append(m["name"])
+            row = await _stored(name, active_only=False, ch=ch)
+            if row is None or row["org"] != org:
+                continue  # a replace moved it: a pair it holds is another org's
+            m = _machine(row)
+            kept = [(ns, role) for ns, role in m["ns_roles"] if ns != namespace]
+            if len(kept) == len(m["ns_roles"]):
+                continue
+            m["ns_roles"] = kept
+            # `save` defaults to active: the state is the row's, read under the lock.
+            await save(m, by=row["updated_by"], active=bool(row["active"]), ch=ch)
+            changed.append(name)
     return changed
 
 

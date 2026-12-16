@@ -509,7 +509,8 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   sooner.
 
 - `loom bot list` shows them, each with every namespace and role it is
-  registered with, a restricted namespace's included;
+  registered with, a restricted namespace's included (a namespace's release
+  removes it from each bot listed, active or disabled);
   `loom bot disable --name …` refuses every later
   proof and revokes the tokens the bot holds, and `loom bot create --replace`
   (a new key, fewer roles) revokes them too. A platform admin does the same

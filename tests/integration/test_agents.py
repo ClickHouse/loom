@@ -150,11 +150,19 @@ async def test_a_released_namespace_is_dropped_from_the_bots_naming_it(ch: Any) 
         "ns_roles": [("team-a", "writer"), ("team-b", "viewer")],
         "agent_claim": "",
     }
+    disabled: machines.Machine = {**bot, "name": f"{name}-off", "ns_roles": [("team-a", "admin")]}
     await machines.save(bot, by="it")
-    assert await machines.forget_namespace(org, "team-a", "it") == [name]
+    await machines.save(disabled, by="it-disabler", active=False)
+    assert sorted(await machines.forget_namespace(org, "team-a")) == [name, disabled["name"]]
     kept = await machines.get(name)
     assert kept is not None and kept["ns_roles"] == [("team-b", "viewer")]
     assert kept["issuer"] == bot["issuer"]  # every other column carried forward
+    # The disabled bot loses the pair and stays disabled; each row keeps its writer.
+    assert await machines.get(disabled["name"]) is None
+    saved = {r["name"]: r for r in await machines.listed() if r["org"] == org}
+    off = saved[disabled["name"]]
+    assert (list(off["ns_roles"]), off["active"], off["updated_by"]) == ([], 0, "it-disabler")
+    assert (saved[name]["active"], saved[name]["updated_by"]) == (1, "it")
 
 
 async def test_an_agent_is_never_a_sign_in_and_owns_its_namespace(ch: Any) -> None:

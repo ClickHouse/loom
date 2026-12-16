@@ -7311,6 +7311,18 @@ full stop covers it.
      new shape, and a rollback needs no step. `tests/unit/test_policy_row_namespace.py`
      checks N's side; the mixed-version gate does not check this rule.
 
+379. **A namespace's release and the bots registered on it** (no migration): N's
+     release of a namespace removes it from every bot registered on it, a disabled one
+     included, and leaves each bot's state and `updated_by` as they were. A release is
+     served by the build of the replica it reaches, so this holds for every release
+     once every replica runs N. N rewrites no bot row at the upgrade: a bot's
+     registration stored before it stays as stored until a release of that namespace
+     runs on N, which removes the namespace from each bot that still names it and ends
+     no token, or until the bot is replaced. The rows N writes are ordinary bot rows,
+     which N-1 reads as it reads any other, and a rollback needs no step.
+     `tests/unit/test_namespace_release_bot_registry.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
