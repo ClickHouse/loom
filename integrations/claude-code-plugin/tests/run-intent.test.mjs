@@ -20,6 +20,7 @@ import {
   inCheckout,
   intentBody,
   intentDue,
+  msOf,
   pendingIntent,
   plain,
   readIntentState,
@@ -376,6 +377,15 @@ test("agoText reads as a person does", () => {
   assert.equal(agoText(30 * 3600 * s), "1 d ago");
   assert.equal(agoText(2 * 86400 * s), "2 d ago");
   assert.equal(agoText(-5), "just now");
+});
+
+test("msOf reads a server time as UTC unless it names a zone", () => {
+  const at = Date.parse("2026-09-20T11:20:00Z");
+  assert.equal(msOf("2026-09-20 11:20:00"), at);
+  assert.equal(msOf("2026-09-20T11:20:00"), at);
+  assert.equal(msOf("2026-09-20T11:20:00Z"), at);
+  assert.equal(msOf("2026-09-20T13:20:00+02:00"), at);
+  for (const none of ["", "  ", null, undefined, 0]) assert.ok(Number.isNaN(msOf(none)), String(none));
 });
 
 test("plain removes backticks and line breaks and cuts to its bound", () => {

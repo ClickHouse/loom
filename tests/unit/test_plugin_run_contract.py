@@ -14,20 +14,32 @@ import pytest
 from pydantic import BaseModel
 
 from server.code.domain.index.remote import repo_id_of, repo_tag
+from server.identity.api.models import NamespaceListMineInput
 from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.api.models_session_brief import SessionBriefSaveInput
+from server.operations.arguments import TRANSPORT_KEYS
+from server.operations.registry import OPERATIONS_BY_NAME
 from server.tasks.api.models_run import (
     Overlap,
+    RunActiveInput,
+    RunActiveOutput,
     RunBeginInput,
     RunCompleteInput,
     RunIntentInput,
     RunIntentOutput,
     RunProgressInput,
 )
-from server.tasks.api.models_task import TaskCountsOutput
+from server.tasks.api.models_task import (
+    TaskCountsInput,
+    TaskCountsOutput,
+    TaskListInput,
+    TaskListOutput,
+)
+from server.tasks.store.repo import TASK_READ_FIELDS
 from tests.unit.test_run_intent_transports import _health
 
-_PLUGIN = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin"
+_ROOT = Path(__file__).resolve().parents[2]
+_PLUGIN = _ROOT / "integrations/claude-code-plugin"
 
 _MODELS: dict[str, type[BaseModel]] = {
     "run.begin": RunBeginInput,
@@ -36,6 +48,10 @@ _MODELS: dict[str, type[BaseModel]] = {
     "run.intent": RunIntentInput,
     "session.brief_save": SessionBriefSaveInput,
     "decision.record": DecisionRecordInput,
+    "namespace.list_mine": NamespaceListMineInput,
+    "run.active": RunActiveInput,
+    "task.counts": TaskCountsInput,
+    "task.list": TaskListInput,
 }
 
 
@@ -63,8 +79,8 @@ def test_a_plugin_body_is_a_valid_request(key: str) -> None:
     body = _wire()["requests"][key]
     model = _model(key)
     # A field the server renames fails here, not in a user's session, where the server
-    # would name it in ignored_args and drop it.
-    assert body.keys() <= model.model_fields.keys()
+    # would name it in ignored_args and drop it. `consumer` is the transports' own key.
+    assert body.keys() - TRANSPORT_KEYS <= model.model_fields.keys()
     model.model_validate(body)
 
 
@@ -189,3 +205,31 @@ def test_the_plugin_reads_the_question_counts_the_server_gives() -> None:
         ("blocked", True),
         ("blocked", False),
     }
+
+
+def test_the_plugin_reads_the_runs_and_questions_the_server_gives() -> None:
+    # The listing script words these answers; the node tests hold it to the same rows.
+    runs = RunActiveOutput.model_validate(_wire()["responses"]["run.active"])
+    assert runs.runs and set(runs.namespaces_read) == {run.namespace for run in runs.runs}
+    # Each column the listing asks for is one the server reads (an unknown one is
+    # dropped without a word), and a row holds those and the identity columns only.
+    fields = _wire()["requests"]["task.list.questions"]["fields"]
+    assert set(fields) <= set(TASK_READ_FIELDS)
+    questions = TaskListOutput.model_validate(_wire()["responses"]["task.list"])
+    assert questions.tasks
+    for task in questions.tasks:
+        assert task.keys() <= {*fields, "org", "inbox", "task_id", "status", "version"}
+
+
+def test_the_listing_script_calls_only_read_only_ops() -> None:
+    """`bin/loom-runs.mjs` sends no op outside READ_OPS (its `read` throws first), and
+    each of those is a read the server declares as one: the listing changes nothing."""
+    claude = (_PLUGIN / "bin/loom-runs.mjs").read_text()
+    codex = (_ROOT / "integrations/codex-plugin/bin/loom-runs.mjs").read_text()
+    assert codex == claude
+    found = re.search(r"READ_OPS = Object\.freeze\(\[([^\]]*)\]\)", claude)
+    assert found, "bin/loom-runs.mjs declares READ_OPS"
+    ops = re.findall(r'"([a-z_.]+)"', found.group(1))
+    assert ops
+    for op in ops:
+        assert OPERATIONS_BY_NAME[op].read_only, op

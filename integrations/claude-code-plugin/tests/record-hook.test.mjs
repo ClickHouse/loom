@@ -268,6 +268,37 @@ test("a tool call's hook returns while the server has answered nothing, and the 
   }
 });
 
+test("a shell call that runs the listing script posts no observation; the next tool call does", async () => {
+  const box = sandbox();
+  const loom = await heldLoom({ now: ["observe.record"] });
+  try {
+    const hookEnv = env(box, loom.url, { LOOM_MODE: "both" });
+    // The loom-runs skill's call: its output is the person's runs and questions.
+    const listing =
+      'LR="${CLAUDE_PLUGIN_ROOT:-$(ls -d ~/.codex/plugins/cache/loom/loom/*/ 2>/dev/null | sort -V | tail -1)}"; ' +
+      'LU="${LR%/}/bin/loom-runs.mjs"; LN="${LR%/}/bin/loom-node"; sh "$LN" "$LU" list';
+    const listed = await runLauncher(
+      ["PostToolUse"],
+      hookEnv,
+      payload("PostToolUse", box, {
+        tool_input: { command: listing },
+        tool_response: { stdout: "Your active Loom runs" },
+      }),
+    );
+    assert.deepEqual(listed, { code: 0, stdout: "", stderr: "" });
+    await runLauncher(["PostToolUse"], hookEnv, payload("PostToolUse", box));
+    await arrived(loom, ["observe.record"]);
+    assert.ok(await quiet(box), `left behind: ${handedOff(box)}`);
+    const observed = loom.bodies.filter((b) => b.op === "observe.record").map((b) => b.raw);
+    assert.equal(observed.length, 1);
+    assert.match(observed[0], /npm test/);
+    assert.ok(!loom.bodies.some((b) => b.raw.includes("loom-runs.mjs") || b.raw.includes("Your active Loom runs")));
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
 test("with no credential the launcher hands nothing off", async () => {
   const box = sandbox();
   const loom = await heldLoom();

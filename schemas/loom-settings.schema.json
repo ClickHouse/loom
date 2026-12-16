@@ -6382,7 +6382,7 @@
         "mentor_max_hints_per_session": {
           "default": 6,
           "type": "integer",
-          "description": "At most this many hints per session, each code once."
+          "description": "At most this many hints per session, each code once, counted in each namespace the session calls and for each user it names there."
         },
         "mentor_ttl_seconds": {
           "default": 3600,
