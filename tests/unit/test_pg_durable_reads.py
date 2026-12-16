@@ -90,6 +90,9 @@ _CALLERS = {
     "server/knowledge/store/blobs.py": "keeps originals a commit owes; deletes none of them",
     "server/knowledge/store/datasets.py": "catalog rows to the caller; a write it decides "
     "(a carry, an approval) projects only its own commit",
+    "server/knowledge/store/document_purge.py": "a removed document's purge deletes in "
+    "Postgres before ClickHouse and sends ClickHouse only deletes; its residue check "
+    "counts what is left and sends nothing",
     "server/knowledge/store/documents.py": "reads beside the writer's own commit; "
     "the worker's sends are its durable claims; a read receipt of `knowledge.get` sends "
     "the served revision and version, never content, and may name a revision a failover "
@@ -103,6 +106,9 @@ _CALLERS = {
     "failover leaves unheld (a first version) or on the key's older revision, which it "
     "then reinforces",
     "server/memory/app/conflicts.py": "refuses a write before its commit",
+    "server/memory/app/decision_purge.py": "a decision purge deletes in Postgres before "
+    "ClickHouse and sends ClickHouse only deletes; a head its residue check reads keeps "
+    "its key unconfirmed for a later pass",
     "server/memory/app/curation.py": "scrubs delete; a row kept for a head a failover "
     "loses is residue the reconcile removes; the versions a history lists answer the "
     "caller and send nothing",

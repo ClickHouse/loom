@@ -541,7 +541,7 @@ def test_undecided_hits_are_labelled_and_the_reply_explains_each_label_once(
 def test_startup_leaves_undecided_hits_out_and_asks_for_more(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.memory.app.context_pack import OUT_OF_LINE_SLACK, STARTUP_UNDECIDED_SLACK
+    from server.memory.app.context_pack import OUT_OF_LINE_SLACK, STARTUP_SLACK
 
     _dead_other_sections(monkeypatch)
     idea = _undecided(_FACT, memory_key="idea", content_excerpt="an idea")
@@ -558,7 +558,7 @@ def test_startup_leaves_undecided_hits_out_and_asks_for_more(
             ContextPackInput(org="o", namespace="ns", agent="a", query="q", mode="startup", top_k=2)
         )
     )
-    assert asked == [2 + OUT_OF_LINE_SLACK + STARTUP_UNDECIDED_SLACK]
+    assert asked == [2 + OUT_OF_LINE_SLACK + STARTUP_SLACK]
     memories = out.sections["memories"]
     assert "an idea" not in memories and "undecided" not in memories
     assert [line.split("]")[0] for line in memories.splitlines()] == [

@@ -26,6 +26,7 @@ from server.knowledge.store import deletions, documents, source_exclusions
 from server.knowledge.store import sources as source_store
 from server.memory.app import decision_lineage
 from server.memory.app.decision_lineage import RestorableCounts
+from server.observability import degradations
 
 NOW = datetime.now(UTC).replace(microsecond=0)
 AT = (NOW - timedelta(days=2)).replace(tzinfo=None)
@@ -288,3 +289,26 @@ async def test_a_copy_past_its_sources_retention_says_so(
     rows = {r["source_uri"]: r for r in (await world.page()).rows}
     assert (rows["old.md"]["past_retention"], rows["old.md"]["retention_days"]) == (True, 30)
     assert not rows["young.md"]["past_retention"]
+
+
+async def test_an_unread_retention_answers_without_the_warning_and_says_so(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import source_controls as controls_store
+
+    sid = "11111111-2222-4333-8444-555555555555"
+    world.sources = [
+        KnowledgeSource(org="acme", namespace="eng", name="calls", kind="recording", source_id=sid)
+    ]
+    old = (NOW - timedelta(days=40)).isoformat()
+    world.rows = [doc("old.md", tags=("source:calls",)) | {"source_modified_at": old}]
+
+    async def down(org: str, ns: str, names: Any) -> dict[str, Any]:
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(controls_store, "read_controls", down)
+    with degradations.scoped() as notes:
+        [row] = (await world.page()).rows
+    assert (row["past_retention"], row["retention_days"]) == (False, 0)
+    assert notes == ["knowledge.list: retention_unread (RuntimeError)"]

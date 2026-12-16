@@ -1698,6 +1698,16 @@ async def _decision_target_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _scope_decision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """The decisions a document drafted from code lists and counts for its scope, each on
+    its own statement (`scope_decided`, `scope_undecided_count`)."""
+    from server.memory.store import code_plane_reads
+
+    where = {"path": "svc", "exact": "", "prefix": "svc/"}
+    await code_plane_reads.scope_decided(ORG, NS, **where, limit=200, ch=ch)
+    await code_plane_reads.scope_undecided_count(ORG, NS, **where, ch=ch)
+
+
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads that leave a curator pass's row out and that no other drive reaches:
     run.list's ungraded page and its count (a filled input takes the first value of
@@ -1720,6 +1730,34 @@ async def _brief_revision(ch: RecordingCH, c: dict[str, Any]) -> None:
     await session_briefs.by_revision(
         ch, ORG, NS, "handoff/example", 1, scope=scope, snapshot=c["snapshot"]
     )
+
+
+async def _brief_listing(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """session.brief_list's first read under each filter that adds a range or a join, then
+    the page's sections."""
+    from server.memory.store.session_briefs import ListFilters, listing, sections_for
+
+    filters = {
+        "none": ListFilters(owner_prefix=""),
+        "prefixes": ListFilters(owner_prefix="~u1~", key_prefixes=("work/", "auto/")),
+        "branch": ListFilters(owner_prefix="", repo="org/app", branch="main", saved_within_days=30),
+        "state": ListFilters(
+            owner_prefix="",
+            project="p",
+            agent="a",
+            from_session="s",
+            repo="org/app",
+            saved_within_days=30,
+            state="closed",
+        ),
+    }[c["filters"]]
+    scope = (
+        ReadFilters(scope="own_user", user_id="u1", session_id=None)
+        if filters.owner_prefix
+        else WHOLE_NAMESPACE
+    )
+    await listing(ch, ORG, NS, filters=filters, limit=10, scope=scope)
+    await sections_for(ch, ORG, NS, ["work/x"])
 
 
 async def _stewardship_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2433,6 +2471,26 @@ async def _discussion_turn_links(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.unlinked_keys(ORG, NS, tag, after="", limit=20, ch=ch)
     await store.source_document_count(ORG, NS, tag, ch=ch)
     await store.topics(ORG, [(NS, "doc://a", 3), ("n2", "doc://b", 1)], ch=ch)
+
+
+async def _discussion_turn_backfill(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The turn backfill's statements: a source's transcripts with no map past a cursor
+    and from the start, their count, the documents' highest version, the source's state
+    read and written; then the precision counts and per-document precisions
+    `knowledge.source.inspect` reads."""
+    from server.knowledge.store import discussion_turns as store
+    from server.knowledge.store import sources
+
+    tag = "source:calls"
+    await store.pending_documents(ORG, NS, tag, after="doc://a", limit=20, ch=ch)
+    await store.pending_documents(ORG, NS, tag, after="", limit=200, ch=ch)
+    await store.pending_count(ORG, NS, tag, ch=ch)
+    await store.source_max_version(ORG, NS, tag, ch=ch)
+    await sources.read_backfill_state(ORG, NS, "discussion_turn_backfill:calls", ch=ch)
+    detail = {"source_id": _UUID, "cursor": "doc://a", "failures": {}, "done_at": 0}
+    await sources.write_backfill_state(ORG, NS, "discussion_turn_backfill:calls", detail, ch=ch)
+    await store.precision_counts(ORG, NS, tag, ch=ch)
+    await store.precisions_of(ORG, NS, ["doc://a", "doc://b"], ch=ch)
 
 
 async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3239,6 +3297,14 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "scope_decisions.reads",
+            "server.memory.store.code_plane_reads",
+            _scope_decision_reads,
+            {},
+        )
+    )
+    out.append(
+        Case(
             "user_corrections.reads",
             "server.memory.store.user_corrections",
             _user_correction_reads,
@@ -3393,6 +3459,14 @@ def cases() -> list[Case]:
             "discussion_turns.links",
             "server.knowledge.store.discussion_turns",
             _discussion_turn_links,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "discussion_turns.backfill",
+            "server.knowledge.store.discussion_turns",
+            _discussion_turn_backfill,
             {},
         )
     )
@@ -3598,6 +3672,12 @@ def cases() -> list[Case]:
             "server.memory.store.session_briefs",
             _brief_revision,
             {"bound": (False, True), "snapshot": (None, (1, "a" * 64))},
+        ),
+        Case(
+            "session_brief_listing",
+            "server.memory.store.session_briefs",
+            _brief_listing,
+            {"filters": ("none", "prefixes", "branch", "state")},
         ),
         Case("stewardship_reads", "server.memory.store.stewardship", _stewardship_reads, {}),
         Case(

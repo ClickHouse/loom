@@ -19,8 +19,8 @@ import asyncpg
 import pytest
 from pydantic import ValidationError
 
-from server.core import idempotency, pg
-from server.knowledge.store import pg_documents, pg_jobs
+from server.core import election_fence, idempotency, pg
+from server.knowledge.store import pg_documents, pg_jobs, pg_uploads
 from server.memory.store import pg_delete_checks, pg_memory
 from server.observability import pg_pipeline
 from server.settings import Settings, settings
@@ -550,6 +550,7 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
         (pg_jobs, "expire", "expired_age"),
         (pg_delete_checks, "sweep_finished", "finished_age"),
         (pg_delete_checks, "sweep_expired", "expired_age"),
+        (pg_uploads, "expire", "expired_age"),
     ):
         d, a = fake(f"{module.__name__}.{delete}", rows)
         monkeypatch.setattr(module, delete, d)
@@ -580,7 +581,7 @@ def _fake_worker_stores(monkeypatch: pytest.MonkeyPatch, rows: int) -> dict[str,
         ),
         (
             "server.knowledge.workers.pg_retention_sweep",
-            ["expired_evidence", "swept_settled", "expired_jobs"],
+            ["expired_evidence", "swept_settled", "expired_jobs", "expired_uploads"],
         ),
     ],
 )
@@ -675,6 +676,7 @@ def _fetchrow(monkeypatch: pytest.MonkeyPatch, answer: Any) -> list[tuple[str, t
         (lambda after: pg_documents.sweep_erasure_evidence(50, after), "erased_at"),
         (lambda after: pg_documents.sweep_settled(50, after), "lease_until"),
         (lambda after: pg_jobs.expire(50, after), "updated_at"),
+        (lambda after: pg_uploads.expire(50, after), "expires_at"),
     ],
 )
 async def test_each_sweep_returns_its_count_and_largest_key_and_binds_after(
@@ -697,6 +699,17 @@ async def test_erasure_evidence_is_swept_after_its_hours(monkeypatch: pytest.Mon
     # The last two arguments are the fence's: no term outside a pass.
     assert seen[0][1] == (6, 50, None, False, None)
     assert "counters AS (DELETE FROM loom.memory_usage_counters" in seen[0][0]
+
+
+async def test_the_uploads_sweep_is_fenced_by_the_workers_term(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _fetchrow(monkeypatch, (0, None))
+    assert await pg_uploads.expire(50) == (0, None)
+    # The last two arguments are the fence's: no term outside a pass.
+    assert seen[0][1] == (50, None, False, None)
+    assert election_fence.fence(3, 4) in seen[0][0]
+    assert "server.knowledge.store.pg_uploads.expire" in registry.LEADER_WRITES
 
 
 async def test_job_expiry_is_one_autocommit_statement(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -730,6 +743,7 @@ def _fetchval(monkeypatch: pytest.MonkeyPatch, answer: Any) -> list[tuple[str, t
         pg_documents.erasure_evidence_age,
         pg_documents.settled_age,
         pg_jobs.expired_age,
+        pg_uploads.expired_age,
     ],
 )
 async def test_a_due_age_is_zero_for_none_and_binds_the_cursor(

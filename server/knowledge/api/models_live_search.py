@@ -6,11 +6,11 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from server.core.input_bounds import ClosedModel
 
-class LiveSourceRef(BaseModel):
+
+class LiveSourceRef(ClosedModel):
     """One connected source, by the namespace that holds it and its name."""
-
-    model_config = ConfigDict(extra="forbid")
 
     # The namespace the source is registered in; `@me` is the end user's personal
     # collection. One the request does not read answers as a missing source.

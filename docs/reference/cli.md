@@ -375,6 +375,46 @@ The exit code:
   handed to gh, a refusal of the server, a server out of reach, or a server that does not
   serve `decision.pr_block`.
 
+### Draft a document from code
+
+```bash
+loom docs from-code services/upload --repo acme/shop
+loom docs from-code services --tree --repo acme/shop
+loom docs from-code src --repo acme/shop --namespace team-arch
+```
+
+`loom docs from-code` drafts a cited document of a directory or a file from the code
+index with [`code.draft_doc`](../features/code-index/operations.md#draft-a-document-from-code),
+held as a draft until a person publishes it. The repository is `--repo`, else the
+checkout's origin; the path defaults to the root. The draft goes in the repository's
+trunk code namespace, where a maintainer publishes it, unless `--namespace` names a
+namespace you write.
+
+```text
+$ loom docs from-code services/upload --repo acme/shop
+code-doc:services/upload in code-shop  draft 7f3a9c1e  41 facts, 41 citations checked, 0 dropped, purpose from README
+Held as a draft; nobody's search returns it until a maintainer of acme/shop publishes it.
+Review:  loom docs diff 7f3a9c1e --uri knowledge:code-shop/code-doc:services/upload
+Publish: loom docs publish 7f3a9c1e --uri knowledge:code-shop/code-doc:services/upload
+```
+
+`--tree` drafts one document per module under the path, 10 a call, then an index page,
+and prints a row a document: `drafted`, `unchanged` (nothing changed since its last
+draft), `skipped` (a person rejected a draft at the same inputs) or `not drafted` (people
+edited it since its last draft). A skipped or edited row prints the command that drafts
+that one path anyway, with `--again` or `--replace-edits`; each acts on every document of
+a call, and an index page's command runs the whole tree again. The last line is the
+command that goes on, with `--resume` and the `--namespace`, `--again` and
+`--replace-edits` given, after how many modules are left (the count ends in `+` past 2,000
+modules) or why the call stopped: a drafts cap. One line follows for each part left out,
+such as a purpose no model wrote over the namespace's daily cost cap. `--json` prints the
+server's answer.
+
+The command exits 0 when the server answered, whatever it drafted, and 2 when it could
+not run: no repository named outside a checkout, a refusal of the server (the server's
+sentence names what to pass or whom to ask), or a server that does not serve
+`code.draft_doc`.
+
 ### Export and import
 
 ```bash
@@ -549,7 +589,7 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge sync` | Run one sync pass over a repository namespace's document sources now: list each source's changed files (every file with --full), write the changed ones as documents and retire those a full listing no… | `--org`, `--namespace`, `--source`, `--full` |
 | `loom knowledge source` | A namespace's document sources, over a running server. |  |
 | `loom knowledge source list` | List the namespace's sources, items and sync state. | `--namespace`, `--org`, `--server`, `--token`, `--profile` |
-| `loom knowledge source inspect` | Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list and its mined decisions (knowledge.source.inspect). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
+| `loom knowledge source inspect` | Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times and its mined decisions… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
 | `loom knowledge source check` | Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written (knowledge.source.check). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
 | `loom knowledge source add` | Register a source from links or items (a recording source: Zoom meeting ids), probed with the credential before anything is stored; a source added with a credential file is read by every reader of… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--kind`, `--link`, `--item-json`, `--include`, `--meeting-id`, `--recording-links`, `--no-recording-links`, `--credential-file`, `--retention-days`, `--retention-scope`, `--dry-run`, `--no-mining`, `--backfill-days`, `--members-notified` |
 | `loom knowledge source update` | Add and remove a source's items, read a Slack channel again, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; or pause or resume a… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--link`, `--item-json`, `--include`, `--remove-link`, `--remove-item-json`, `--read-again`, `--mining`, `--no-mining`, `--pause`, `--resume`, `--members-notified` |
@@ -841,6 +881,7 @@ python scripts/codegen/docs_reference.py
 | `loom docs confirm` | record that a section still holds after the change you read | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<document>`, `--repo`, `--section`, `--document`, `--seen`, `--seen-revision`, `--seen-decision`, `--mark`, `--row`, `--commit`, `--moved`, `--body`, `--returned`, `--note` |
 | `loom docs covering` | list the document sections that describe a file or a symbol, nearest first | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<path>`, `--symbol`, `--changed`, `--repo`, `--in`, `--limit` |
 | `loom docs check` | check stored documents, or the Markdown files of this checkout before they merge | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<document>`, `--repo`, `--changed`, `--local`, `--codes` |
+| `loom docs from-code` | draft a document of a directory or file from the code index (a person publishes it) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `<path>`, `--repo`, `--tree`, `--resume`, `--again`, `--replace-edits` |
 | `loom docs enable` | turn a repository's Markdown files into documents (a person, at a terminal) | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `--repo`, `--paths` |
 | `loom docs recheck-hidden` | re-extract documents from their stored originals to check them for hidden text | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `--apply`, `--resume` |
 | `loom docs drafts` | list the agents' document drafts waiting for review | `--namespace`, `--org`, `--server`, `--profile`, `--json`, `--mine` |

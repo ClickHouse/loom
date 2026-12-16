@@ -34,6 +34,7 @@ _MODELS = (
     "memory.get",
     "memory.search",
     "memory.aggregate",
+    "memory.touch",
     "code.conventions",
     "tracker.source.add",
     "knowledge.source.worker_register",
@@ -108,27 +109,31 @@ def _wire_size(result: dict[str, Any]) -> int:
 
 def test_a_refusal_lists_its_first_errors_and_counts_the_rest(env: dict[str, Any]) -> None:
     """Fails when a refusal lists more than `ERRORS_LISTED` errors, or does not say how
-    many it left out."""
-    op = env["ops"]["memory.set"]
-    body = {**IDENT, "memory_key": "k", "value": "v", "tags": list(range(10_000))}
+    many it left out. The list states a maximum, so every invalid item of it is counted."""
+    op = env["ops"]["memory.touch"]
+    body = {**IDENT, "memory_keys": list(range(1000))}
     over_http, over_mcp = _refused(env["wired"], op, body)
     listed = [
-        {"type": "string_type", "loc": ["tags", index], "msg": "Input should be a valid string"}
+        {
+            "type": "string_type",
+            "loc": ["memory_keys", index],
+            "msg": "Input should be a valid string",
+        }
         for index in range(ERRORS_LISTED)
     ]
     detail = over_http.json()["detail"]
     assert detail["errors"] == listed
-    assert detail["errors_more"] == 10_000 - ERRORS_LISTED
+    assert detail["errors_more"] == 1000 - ERRORS_LISTED
     assert len(over_http.content) < 8192
     assert over_mcp["structuredContent"]["errors"] == listed
-    assert over_mcp["structuredContent"]["errors_more"] == 10_000 - ERRORS_LISTED
+    assert over_mcp["structuredContent"]["errors_more"] == 1000 - ERRORS_LISTED
     text = over_mcp["content"][0]["text"]
     # Four lines of errors, and a count of every error after them, listed or not.
     assert text.count("Input should be a valid string") == 4
     assert text.splitlines()[1:5] == [
-        f"tags.{index}: Input should be a valid string [string_type]" for index in range(4)
+        f"memory_keys.{index}: Input should be a valid string [string_type]" for index in range(4)
     ]
-    assert "(+9996 more errors)" in text
+    assert "(+996 more errors)" in text
     assert _wire_size(over_mcp) < 8192
     assert env["ran"] == []
 

@@ -187,7 +187,8 @@ async def memory_with_repo_decisions(
     if not added:
         return base
     home = base._settled_input or mem_input
-    # the decisions whose code or upstream changed (marked by their own pass) move down
+    # the decisions whose code or upstream changed, or that are set aside (marked by their
+    # own pass), move down
     # among the merged rows, as the base's did; the two searches' scores do not compare,
     # so each keeps its own
     places = settings.memory_search_code_changed_places

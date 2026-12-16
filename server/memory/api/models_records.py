@@ -38,7 +38,7 @@ class SchemaFieldInput(BaseModel):
     # required with a concrete value; a record missing one is rejected, never
     # repaired.
     identity: bool = False
-    enum_values: list[str] = Field(default_factory=list)
+    enum_values: list[str] = Field(default_factory=list, fail_fast=True)
     # Constraints enforced at memory.record.write. Strings:
     # `pattern` (re.search, Python syntax), `min_length` / `max_length`.
     # Numbers and integers: `min_value` / `max_value` (inclusive). A
@@ -170,7 +170,7 @@ class MemoryRecordWriteInput(BaseModel):
     user_id: IdentityName = "-"
     session_id: IdentityName = "-"
     # Field name → value and state; names outside the schema or missing required ones are 400.
-    fields: dict[str, RecordFieldInput]
+    fields: dict[str, RecordFieldInput] = Field(fail_fast=True)
     # When the fact became true in the world; closes the superseded record's `valid_to`.
     valid_at: datetime | None = None
     # When the fact stops being true; None = open-ended.
@@ -222,9 +222,9 @@ class MemoryRecordQueryInput(BaseModel):
     # The schema whose active records are read.
     schema_name: str
     # Field name → exact string value (state `value`); all must match.
-    filters: dict[str, str] = Field(default_factory=dict)
+    filters: dict[str, str] = Field(default_factory=dict, fail_fast=True)
     # Typed comparisons or state checks, AND-composed with `filters`.
-    predicates: list[RecordPredicate] = Field(default_factory=list)
+    predicates: list[RecordPredicate] = Field(default_factory=list, fail_fast=True)
     # A world time: for each logical key, the record that applied then, read from the
     # records' version history; a record whose `valid_to` equals it is outside. None =
     # no bound.
