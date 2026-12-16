@@ -1445,6 +1445,9 @@ type DecisionTotals = wire.DecisionTotals
 // DecisionView is a model used by Loom operations.
 type DecisionView = wire.DecisionView
 
+// DecisionWarningOut is a model used by Loom operations.
+type DecisionWarningOut = wire.DecisionWarningOut
+
 // DecisionsNotRestored is a model used by Loom operations.
 type DecisionsNotRestored = wire.DecisionsNotRestored
 

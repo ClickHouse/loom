@@ -35,6 +35,7 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 | `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
 | `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to 50 source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
 | `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to 10 addresses in this namespace, or knowledge:<namespace>/<source_uri> in another you can write. |
+| `decisions` | `list[str]` | *(computed)* | Decisions this document rests on, merged into the decisions: list of its frontmatter (each once, comments kept): decision:<16 hex> (this namespace), <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>, optionally followed… |
 | `change_note` | `str` | `''` | What this write changes and why, up to 500 characters; kept on the revision (or the draft) and shown to reviewers. |
 | `expected_draft_sha256` | `str \| None` | `None` | Under Agent drafts: the content_sha256 of your open draft of this document, which this write then replaces. |
 
@@ -60,6 +61,7 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 | `anchor_warnings` | `list[AnchorWarningOut]` | Anchors the write could not track; the document is stored either way. |
 | `properties_skipped` | `list[str]` | Frontmatter values not served as properties, each `key: why`; the document is stored either way. |
 | `link_warnings` | `list[LinkWarningOut]` | Frontmatter `replaces` or `supersedes` entries stored but not linked; the document is stored either way. |
+| `decision_warnings` | `list[DecisionWarningOut]` | decisions: entries stored but not linked, or still linked to a decision that left, and decisions argument items not merged; the document is stored either way. |
 
 ## `knowledge.bulk_add`
 
@@ -2422,6 +2424,7 @@ Same fields as knowledge.add.
 | `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
 | `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to 50 source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
 | `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to 10 addresses in this namespace, or knowledge:<namespace>/<source_uri> in another you can write. |
+| `decisions` | `list[str]` | *(computed)* | Decisions this document rests on, merged into the decisions: list of its frontmatter (each once, comments kept): decision:<16 hex> (this namespace), <namespace>/decision:<16 hex> or memory:<namespace>/decision:<16 hex>, optionally followed… |
 | `change_note` | `str` | `''` | What this write changes and why, up to 500 characters; kept on the revision (or the draft) and shown to reviewers. |
 | `expected_draft_sha256` | `str \| None` | `None` | Under Agent drafts: the content_sha256 of your open draft of this document, which this write then replaces. |
 
@@ -2450,6 +2453,7 @@ Same fields as knowledge.add.
 | `anchor_warnings` | `list[AnchorWarningOut]` | Anchors the write could not track; the document is stored either way. |
 | `properties_skipped` | `list[str]` | Frontmatter values not served as properties, each `key: why`; the document is stored either way. |
 | `link_warnings` | `list[LinkWarningOut]` | Frontmatter `replaces` or `supersedes` entries stored but not linked; the document is stored either way. |
+| `decision_warnings` | `list[DecisionWarningOut]` | decisions: entries stored but not linked, or still linked to a decision that left, and decisions argument items not merged; the document is stored either way. |
 
 ## `knowledge.vector_search_set`
 

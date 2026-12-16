@@ -404,7 +404,7 @@ def _live_rows(
 def live_identities(read: KeysRead, key: str, now: datetime) -> set[KeyId]:
     """The identities holding a live row at `key` in `read`. Under the Postgres authority
     one whose head the history does not hold yet counts as live: a first write answers at
-    its commit, before its flush."""
+    its commit, before its publication."""
     live = {vs[-1].identity for vs in key_rows(read, key).values() if alive(vs[-1], now)}
     return live | {i for i in lagging_ids(read.versions, read.heads) if i[3] == key}
 
@@ -670,15 +670,27 @@ def upstream_flag(notes: RowNotes) -> UpstreamFlag | None:
     )
 
 
-async def upstream_changes(
-    org: str, row: MemoryRow, *, scope: ReadFilters, op: str
-) -> tuple[list[UpstreamChange], int]:
-    """The upstream changes `memory.get` lists for the row it serves, and how many more
-    there are; none for a row with no watched edge."""
+class RowUpstream(NamedTuple):
+    """What a single-row read serves of the row's upstream: its changes, newest first,
+    how many more there are, and its state, which its use guidance reads as a search
+    hit's does (`not_applicable` with no watched edge)."""
+
+    changes: list[UpstreamChange]
+    more: int
+    state: str = "not_applicable"
+
+
+async def upstream_changes(org: str, row: MemoryRow, *, scope: ReadFilters, op: str) -> RowUpstream:
+    """The upstream changes `memory.get` lists for the row it serves, how many more there
+    are, and the row's state; none for a row with no watched edge."""
     ref = RowRef(row.namespace, row.agent, row.user_id, row.session_id, row.memory_key)
     found = await notes_for_rows(org, [ref], scope=scope, with_others=True, op=op)
     notes = found.get(ref)
-    return change_entries(notes, row.namespace) if notes else ([], 0)
+    return (
+        RowUpstream(*change_entries(notes, row.namespace), notes.state)
+        if notes
+        else RowUpstream([], 0)
+    )
 
 
 async def row_flags(

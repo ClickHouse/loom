@@ -317,9 +317,10 @@ _INSTEAD: dict[str, str] = {
     "knowledge.legal_hold.update": _LEGAL_HOLD_PERSON,
     "knowledge.legal_hold.release": _LEGAL_HOLD_PERSON,
     "decision.review": (
-        "this needs the user: only a person confirms a decision or withdraws a confirmation. "
-        "Ask them to open the decision in the dashboard, where its panel offers Confirm, or "
-        "to run `loom review show <memory_id>`, naming its memory_id. "
+        "this needs the user: only a person confirms, edits or marks wrong a decision, or "
+        "withdraws their review. Ask them to open the decision in the dashboard, where its "
+        "panel offers Confirm and its Unconfirmed label leads to the review queue, or to run "
+        "`loom review show <memory_id>`, naming its memory_id. "
         f"{_NO_WORKAROUND}"
     ),
     "knowledge.source.set_retention": (

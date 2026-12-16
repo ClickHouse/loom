@@ -4140,12 +4140,17 @@ default 20) bounds the listed documents and every finding's samples.
   `loom decisions extract` writes it), per listed document and for the namespace. A
   citation of `doc#v2#Intro` counts for the document `doc#v2`, never for `doc`. Each
   stage is counted apart: `decided`, and `proposed` (a decision recorded with
-  `stage="proposed"`, tagged `decision:proposed`). Within a stage, the rows are counted
-  as confirmed (pinned or attested; for a proposal that backs its wording, not a
-  choice), unconfirmed, tagged `source-changed`, and with a recorded outcome. Rows the
-  extractor wrote into a repository's namespace are not counted. Its `definition` says
-  this in plain words, and its `refs` lists the field, citation format, command, op and
-  tag the definition means.
+  `stage="proposed"`, tagged `decision:proposed`). Within a stage, `total` splits into
+  `confirmed` (a person attested the current content, a correction they confirmed
+  included), `pinned` (pinned, with no person's confirmation; for a proposal a pin backs
+  its wording, not a choice) and `unconfirmed` (the rest), so the three add up to
+  `total`. `process_checked` counts the unconfirmed rows only a service account checked,
+  and `source_changed` and `outcome_known` the rows tagged `source-changed` and those with
+  a recorded outcome. Rows the extractor wrote into a repository's namespace are not
+  counted. Its `definition` says this in plain words, and its `refs` lists the field,
+  citation format, command, op and tag the definition means. The dashboard prints a
+  stage as "Decided: 12 (4 confirmed, 2 pinned, 6 unconfirmed, 1 checked by a process,
+  0 source changed, 1 with an outcome)".
 - **`findings`**: one per check, in the shape of the [audit's
   findings](./namespaces-and-sharing.md#reading-a-namespaces-health), a clean check at
   `info` with count 0. `documents_without_chunks`, `unembedded_chunks` and

@@ -17,9 +17,9 @@ authorization outcome the row's `status_class` reads: `answered_unverified`, set
 While a history policy mode judges calls, the bag holds the call the transport's gate
 judged, its arguments included, only until the call ends (`drop_policy_call`), and its
 repr leaves that call out.
-Like the cost accumulator, nothing is recorded when no bag is bound (the publication flush,
-a test) — a long-lived task never accumulates across requests. A worker pass binds a fresh
-bag of its own (`server.workers.supervisor`). Accounting helpers are best effort. A new
+Like the cost accumulator, nothing is recorded when no bag is bound (a publication lane, a
+test) — a long-lived task never accumulates across requests. A worker pass binds a fresh bag
+of its own (`server.workers.supervisor`). Accounting helpers are best effort. A new
 marked-event claim refuses without a marked logical call and a live required request tail.
 """
 
@@ -508,7 +508,7 @@ def note_pg_wait(ms: float) -> None:
 
 def next_query_seq() -> tuple[int, str] | None:
     """The request's next statement number and its nonce, or None when no bag is
-    bound (the publication flush, a test)."""
+    bound (a publication lane, a test)."""
     bag = current()
     if bag is None:
         return None

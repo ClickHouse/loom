@@ -170,6 +170,31 @@ func TestSearchSendsTheQueryAndReturnsTheHits(t *testing.T) {
 	}
 }
 
+func TestSearchHitCarriesADecisionsOriginConfirmationAndCheckFlags(t *testing.T) {
+	srv, _ := fakeServer(t, 200, `{"results":[
+		{"memory_key":"d1","memory_type":"decision","content_excerpt":"Ship on Tuesday.","similarity":0.8,"version":1,
+		 "origin":"meeting","confirmation":{"state":"unconfirmed","by":[]},
+		 "check_flags":[{"category":"number","text":"Tuesday","field":"outcome","char_start":8,"char_end":15}]},
+		{"memory_key":"f1","memory_type":"semantic","content_excerpt":"Deploys run Tue.","similarity":0.6}
+	]}`, nil)
+
+	out, err := newClient(srv).Search(context.Background(), "when do we ship?", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := out.Results[0]
+	if d.Origin != "meeting" || d.Confirmation == nil || d.Confirmation.State == nil || *d.Confirmation.State != "unconfirmed" {
+		t.Errorf("decision hit = %+v, want an unconfirmed meeting decision", d)
+	}
+	if len(d.CheckFlags) != 1 || d.CheckFlags[0].Text != "Tuesday" {
+		t.Errorf("check flags = %+v", d.CheckFlags)
+	}
+	f := out.Results[1]
+	if f.Origin != "" || f.Confirmation != nil || f.CheckFlags != nil {
+		t.Errorf("a row that is no decision carries no trust fields: %+v", f)
+	}
+}
+
 func TestSearchReturnsTheDegradedNotes(t *testing.T) {
 	srv, _ := fakeServer(t, 200, `{"results":[],"degraded":["memory.search: read_your_writes_unchecked (Timeout)"]}`, nil)
 

@@ -2349,7 +2349,8 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of the review record store (`server.memory.store.decision_reviews`):
-    a decision's records, the upgrade backfill's candidates and namespaces, the keyset
+    a decision's records, the corrections `reviewed_only` serves (S-R5), the upgrade
+    backfill's candidates and namespaces, the keyset
     pages of the reconcile leg and of its reject sweep and its stored state, the deletes
     of a purge and of an upgrade record an erasure reached; then the versions a
     correction's texts are read from."""
@@ -2358,6 +2359,9 @@ async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store.rows import Identity
 
     await store.records_of(ORG, [(NS, _UUID)], ch=ch)
+    await store.corrected_in_review(
+        ORG, [store.Correction(NS, "k1", _UUID, "human:ana", "a" * 64)], ch=ch
+    )
     await store.attested_without_records(ORG, NS, limit=500, ch=ch)
     await store.namespaces_with_attested_decisions(ORG, ch=ch)
     since = _dt.datetime(2026, 1, 2, 3, 4, 5)

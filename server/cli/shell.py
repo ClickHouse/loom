@@ -332,7 +332,8 @@ def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None
 def _hit_label(h: dict[str, Any]) -> str:
     """The one parenthetical a hit's line carries, as `loom_search` prints it
     (`served_label.line_label`): out of date, contradicted by a user, refuted or set
-    aside, undecided, or the hit's scope; "" for none."""
+    aside, undecided, an unconfirmed meeting or chat decision, or the hit's scope; "" for
+    none."""
     from server.memory.domain import served_label
 
     label = served_label.line_label(
@@ -342,6 +343,7 @@ def _hit_label(h: dict[str, Any]) -> str:
         not_current=served_label.not_current_of(h),
         contradicted_on=str(h.get("contradicted_by_user") or ""),
         scope=str(h.get("fact_scope_label") or ""),
+        unconfirmed=served_label.unconfirmed_of(h),
     )
     return _one_line(label)
 

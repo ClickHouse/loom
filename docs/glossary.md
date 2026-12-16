@@ -128,7 +128,8 @@ about itself, promoted to the namespace's knowledge.
 **Line of work** — the session line, repository branch and person a request works for,
 named by its `X-Loom-Lineage`, `X-Loom-Branch` and `X-Loom-Repo` headers and its session
 owner. The automatic surfaces serve a scoped memory only on its line. See
-[scoped memories](architecture/memory-architecture.md#scoped-memories).
+[scoped memories](architecture/memory-architecture.md#scoped-memories). Work a person names
+across branches and sessions is a **workstream**.
 
 **`log_comment`** — the ClickHouse query setting Loom fills with the calling op, worker
 or CLI command, so `system.query_log` attributes every statement.
@@ -288,3 +289,8 @@ highest of; every write of a memory (including a delete) is a new version.
 **Working memory** — scratchpad blocks (`working_memory.*`) for the current task: not
 embedded, not ranked, loaded ahead of durable memory by `context.pack`.
 See [working memory and profiles](features/memory/working-memory-and-profiles.md).
+
+**Workstream** — named work that spans sessions, branches and clients: one session brief at
+`work/<name>`, which every session bound to it saves to. Only the person binds a session to
+one, with `loom: work <name>`; `loom: work new <name>` starts one and `loom: work close`
+closes it. See [workstreams](features/plans-and-handoffs.md#workstreams).
