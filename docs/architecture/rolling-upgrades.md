@@ -7154,8 +7154,12 @@ full stop covers it.
      tombstones, as a deletion does, the compiler rows of each Go file of a window that no
      module holds once the window removed the `go.mod` above it (in a full run, of each
      such file with rows), and N's harness applies the files a removed module hands to
-     the module above it. N-1 reads such a mark as in force and empties it when it applies
-     the file. A window N-1 runs writes none of these: it leaves those rows unmarked,
+     the module above it, which N runs in full when it retries that module from a base
+     before the window and the base's run would not apply them (N-1 runs it from that
+     base, so a module added and removed since leaves its rows of such a file reading as
+     current on both builds until N's next run of the module that applies the file). N-1
+     reads such a mark as in force and empties it when it applies the file. A window N-1
+     runs writes none of these: it leaves those rows unmarked,
      reading as current on both builds, as they do on N-1 alone, until N's next full run
      or a window N runs that changes the file again. N's TypeScript harness likewise lists
      as deleted, in a window whose config change rebuilds projects, each tracked file that

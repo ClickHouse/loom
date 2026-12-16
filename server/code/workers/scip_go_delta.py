@@ -817,22 +817,55 @@ async def _runs(
     changed, and each a module it removed handed on (`_handed_on`) with no module above
     that one: no build at the target compiles them, and their rows describe a module that
     is gone. A module still to retry runs from the base it failed at, which covers any
-    later window that touched it."""
+    later window that touched it, but in full when the window handed it a file that
+    base's run does not answer for (`_rebuilt_whole`)."""
     scip_commit, target = window
     if not scip_commit:
         return {"": []}, set(), {}  # first run: the runner walks every go.mod
+    answers: dict[str, set[str]] = {}
+    unowned: set[str] = set()
+    touched: list[str] = []
+    if target != scip_commit:
+        async with _owing(repo, cfg, owing, scip_commit):
+            changed = await _changed_paths(Path(cfg.git_dir), scip_commit, target)
+            handed = await _handed_on(checkout, changed, dirs)
+            answers[scip_commit] = reached = {*changed, *handed}
+            retry = await _rebuilt_whole(repo, cfg, checkout, dirs, window, retry, handed, answers)
+        touched = [m for m in modules_for_window(changed, dirs) if m not in retry]
+        unowned = (await asyncio.to_thread(_by_module, reached, dirs)).get(None, set())
     runs: dict[str, list[str]] = {}
     for module, base in retry.items():
         runs.setdefault(base, []).append(module)
-    if target == scip_commit:
-        return runs, set(), {}
-    async with _owing(repo, cfg, owing, scip_commit):
-        changed = await _changed_paths(Path(cfg.git_dir), scip_commit, target)
-    if touched := [m for m in modules_for_window(changed, dirs) if m not in retry]:
+    if touched:
         runs.setdefault(scip_commit, []).extend(touched)
-    reached = {*changed, *await _handed_on(checkout, changed, dirs)}
-    unowned = (await asyncio.to_thread(_by_module, reached, dirs)).get(None, set())
-    return runs, unowned, {scip_commit: reached}
+    return runs, unowned, answers
+
+
+async def _rebuilt_whole(
+    repo: CodeRepo,
+    cfg: RepoConfig,
+    checkout: Path,
+    dirs: list[str],
+    window: tuple[str, str],
+    retry: dict[str, str],
+    handed: list[str],
+    answers: dict[str, set[str]],
+) -> dict[str, str]:
+    """`retry` with each module that runs again from a base before the `window`'s, and that
+    the window's removed modules `handed` a file its run from that base does not answer for
+    (`_answers_of`), retried from a full run's base "" instead. A module added after that
+    base and removed again holds no `go.mod` in that base's diff, so the run would not
+    hand the file on, and its rows, the removed module's build, would read as current;
+    the module's full run applies it."""
+    scip_commit, target = window
+    held = await asyncio.to_thread(_by_module, handed, dirs)
+    out = dict(retry)
+    for module, base in retry.items():
+        if base in ("", scip_commit) or not (files := held.get(module)):
+            continue
+        if files - await _answers_of(answers, repo, cfg, checkout, (base, target), dirs):
+            out[module] = ""
+    return out
 
 
 async def _record_pass(

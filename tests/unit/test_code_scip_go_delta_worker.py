@@ -1252,16 +1252,19 @@ async def _retiring_pass(
     gone_at_target: frozenset[str] = frozenset(),
     clone_holds_target: bool = True,
     edges_only: frozenset[str] = frozenset(),
+    changed_from: dict[str, list[str]] | None = None,
 ) -> tuple[
     AsyncMock, list[tuple[str, list[str], list[str], list[str]]], list[tuple[str, list[str]]]
 ]:
     """One pass over the target's modules `dirs` ('' for the root) whose window changed
-    `changed`, the checkout tracking `tracked`, the target's tree holding every file but
+    `changed` (a window from a base `changed_from` names, what it names), the checkout
+    tracking `tracked`, the target's tree holding every file but
     `gone_at_target` (in a bare clone that holds the target unless `clone_holds_target`
     is false) and the tier holding compiler rows for `rows`, of them edges alone for
     `edges_only` (which the symbols' own read, `live_scip_paths`, lacks), its marks in
     `state`.
-    The harness writes each module's output as `outputs` names it: a delta (`files`,
+    The harness writes each module's output as `outputs` names it, under (base, module)
+    for a run from that base ("--full" for a full run) or else under the module: a delta (`files`,
     `skipped`, `deleted`; an unnamed module's holds nothing), `"skip"` for nothing to
     build, or `"broken"` for a failed build. Each apply is recorded as (commit, the
     documents its delta holds, the paths it deletes, the ones it skips), in the repository's
@@ -1278,7 +1281,7 @@ async def _retiring_pass(
         log = []
         for m in modules or [d or "." for d in dirs]:
             name = "" if m == "." else urllib.parse.quote(m, safe="")
-            out = outputs.get(m, {})
+            out = outputs.get((base, m), outputs.get(m, {}))
             if out == "skip":
                 (out_dir / f"{name}.skip").touch()
                 log.append(f"skip {m} (0 go files)")
@@ -1349,7 +1352,11 @@ async def _retiring_pass(
     monkeypatch.setattr(gitrepo, "blob_paths_at", blobs)
     monkeypatch.setattr(gitrepo, "has_commit", holds)
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=dirs))
-    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=changed))
+
+    async def window(repo_dir, base, head, *, deleted_only=False):
+        return (changed_from or {}).get(base, changed)
+
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(side_effect=window))
     monkeypatch.setattr(w, "_tracked_files", listed)
     repo = _stateful_repo(state)
     repo.scip_rowed_paths.side_effect = covered
@@ -1649,6 +1656,43 @@ async def test_the_files_a_removed_module_hands_to_the_module_above_it_run_with_
         assert _marks(state) == marked
     assert rows == {"main.go", "svc/main.go", "svc/util.go", "svc/sub/x.go"}
     assert state["scip_commit_go"] == c
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("own", [False, True], ids=["added since its base", "at its base"])
+async def test_a_retry_runs_in_full_for_a_file_a_removed_module_hands_back_since_its_base(
+    monkeypatch, tmp_path: Path, own: bool
+) -> None:
+    """The root owned `svc/x.go` at `a`. At `b` a window added `svc/go.mod`, another module,
+    and changed `main.go`: `svc` built `svc/x.go` and the root failed, owed from `a`. At `c`
+    the branch is back at `a`'s tree, so the `b..c` window hands `svc/x.go` back to the
+    root, while the root's run from `a` finds no change and builds nothing: the rows `svc`
+    built would read as current. The root runs in full, and its delta applies the file.
+    When `svc` was a module at `a` already, the run from `a` lists its removal and hands the
+    file on itself (`run_go_monorepo_delta.sh`): it stays a run from `a`."""
+    a, b, c = "a" * 40, "b" * 40, "c" * 40
+    state = {"git_head": c, "scip_commit_go": b, "scip_commit_go_retry": json.dumps({".": a})}
+    rows = {"main.go", "svc/x.go"}
+    window = ["main.go", "svc/go.mod"]
+    _, applies, calls = await _retiring_pass(
+        monkeypatch,
+        tmp_path,
+        state,
+        dirs=[""],
+        changed=window,
+        changed_from={a: window if own else []},
+        tracked=["go.mod", "main.go", "svc/x.go"],
+        rows=rows,
+        outputs={
+            (a, "."): {"files": ["main.go", "svc/x.go"]} if own else "skip",
+            ("--full", "."): {"files": ["main.go", "svc/x.go"]},
+        },
+    )
+    assert calls == [(a if own else "--full", ["."])]
+    assert applies == [(c, ["main.go", "svc/x.go"], [], [])]
+    assert not _marks(state)
+    assert state["scip_commit_go"] == c
+    assert state["scip_commit_go_retry"] == ""
 
 
 _GROUPED_PATHS = [
