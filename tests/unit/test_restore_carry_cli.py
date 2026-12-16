@@ -4055,9 +4055,9 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
     k2 expired. Agent b's k3 expired with the text a deleted: b holds a point refusal of
     another value, and a's refusal is not its identity's. A redaction of a's deleted k5
     replaced the value its refusal's hash names and kept the empty hash, and so did one of
-    a's deleted duplicate k7; a's k6 was moved, and its redacted tombstone names the row
-    that serves the value; a's k8 was swept, which the delete read reads whatever its
-    hash."""
+    a's deleted duplicate k7; a's k6 was moved, and its redacted tombstone names the live
+    row that serves the value, while k9 was moved to a row deleted since; a's k8 was swept,
+    which the delete read reads whatever its hash."""
     from server.memory.domain.redaction_lineage import REDACTED_VALUE
     from server.memory.store.sql import SERVED_VALUE
     from tests.unit import clickhouse_local
@@ -4072,18 +4072,30 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
 
     marker = json.loads(REDACTED_VALUE)  # the value a redaction stores
     scrubbed = {"redacted_at": "2026-01-02 00:00:00"}
+    moved_to, deleted_to = str(uuid.uuid4()), str(uuid.uuid4())
+
+    def head(key: str, memory_id: str, **more: str) -> str:
+        row = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-"}
+        row |= {"memory_key": key, "memory_type": "semantic", "memory_id": memory_id}
+        return json.dumps(row | {"version": 1, "value": json.dumps("moved")} | more)
+
     rows = [
         version("a", "k1", "deleted"),
         version("a", "k2", "expired"),
         version("b", "k3", "deleted"),
         version("a", "k4", "deleted", sha="d" * 64),
         version("a", "k5", marker, "", **scrubbed),
-        version("a", "k6", marker, "", **scrubbed, duplicate_of=str(uuid.uuid4())),
+        version("a", "k6", marker, "", **scrubbed, duplicate_of=moved_to),
+        version("a", "k9", marker, "", **scrubbed, duplicate_of=deleted_to),
         version("a", "k7", marker, "", **scrubbed, duplicate_of="d", status="duplicate"),
         version("a", "k8", marker, "", **scrubbed, expire_reason="blacklist.sweep:pid-1"),
     ]
-    setup = [clickhouse_local.ddl(t) for t in ("memory_versions", "memory_refusals")]
+    setup = [clickhouse_local.ddl(t) for t in ("memory_versions", "memory_refusals", "memory")]
     setup += [_insert("memory_versions", r) for r in rows]
+    setup += [
+        _insert("memory", head("k6-new", moved_to)),
+        _insert("memory", head("k9-new", deleted_to, tombstoned_at="2026-01-03 00:00:00")),
+    ]
     served = clickhouse_local.run(
         setup, f"SELECT {SERVED_VALUE} AS s FROM loom.memory_versions WHERE memory_key = 'k1'"
     )[0]["s"]
@@ -4102,7 +4114,7 @@ def test_an_unhashed_tombstone_is_matched_to_a_refusal_of_its_own_identity(
         return [r async for r in restore_carry._unhashed(clickhouse_local.LocalCH(*setup), "o")]
 
     read_back = [(r["agent"], r["memory_key"]) for r in asyncio.run(read())]
-    assert read_back == [("a", "k1"), ("a", "k5"), ("a", "k7")]
+    assert read_back == [("a", "k1"), ("a", "k5"), ("a", "k7"), ("a", "k9")]
 
 
 def test_a_refusal_of_another_identity_of_the_value_does_not_stand_for_one(

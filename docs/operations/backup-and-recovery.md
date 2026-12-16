@@ -720,7 +720,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   see was written again above its tombstone. A delete of a row stored with no hash is
   told by the hash of its value that its refusal holds; once a redaction replaced that
   value, any such tombstone in a scope with a point refusal is read as a delete, except
-  one `memory.move` wrote, which names the row it moved the value to. A move by a build
+  one `memory.move` wrote, which names the row it moved the value to, while that row is
+  live. A move by a build
   before that name (1.4 among them) names none: its tombstone reads as a delete, and the
   apply removes the key from a copy that may not hold the moved row. It holds each
   redaction, the live blacklist
@@ -753,8 +754,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   the erasure ledger's 60-second clock bound and its second: two runs can overlap, and the
   earlier run's receipt, written after the later run's start, names a census that does
   not follow the later run's deletes. A receipt that names no run, an older build's or an
-  apply's, closes a start before its census. Another request's receipt of the session
-  closes it from 7 days after the start on, once the
+  apply's, closes a start before its census, or its own time when it names none. Another
+  request's receipt of the session closes it from 7 days after the start on, once the
   saga deletes no more: one before then may be followed by the saga's resumed deletes. A
   request for it again also removes the turns written to the session since. It names each,
   with its org's state when the org is suspended and the time from which a receipt closes
