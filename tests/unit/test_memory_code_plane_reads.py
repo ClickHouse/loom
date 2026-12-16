@@ -1196,6 +1196,33 @@ async def test_undecided_rows_left_out(tmp_path: Path) -> None:
     assert [r["memory_key"] for r in rows] == ["pinned"]
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_refuted_and_set_aside_rows_left_out(tmp_path: Path) -> None:
+    """A refuted hypothesis or a set-aside experiment is no lesson either, pinned or not:
+    a code read shows only the standing row."""
+    from server.memory.store.code_plane_reads import served_excerpts
+
+    kinds = {  # key -> (memory_type, tags)
+        "standing": ("semantic", "[]"),
+        "hyp:cache": ("hypothesis", "['kind-status:refuted', 'kind-status-by:writer']"),
+        "exp:batch": ("experiment", "['set-aside:priority', 'set-aside-on:2026-12-14']"),
+    }
+    ids = {key: f"22222222-0000-0000-0000-{n:012d}" for n, key in enumerate(kinds, 1)}
+    ch = KeptCH(tmp_path, ddl("memory"))
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, memory_type, value, version, tags, pinned) VALUES "
+        + ", ".join(
+            f"('o', 'ns', 'a', '-', '-', '{key}', '{ids[key]}', '{kind}', 'v', 1, {tags}, "
+            f"{int(key != 'standing')})"
+            for key, (kind, tags) in kinds.items()
+        )
+    )
+    linked = [("ns", "a", "-", "-", key, mid) for key, mid in ids.items()]
+    rows = await served_excerpts("o", ["ns"], linked, limit=5, ch=ch)
+    assert [r["memory_key"] for r in rows] == ["standing"]
+
+
 @pytest.mark.asyncio
 async def test_symbol_lesson_keep_after_event_clears_recheck(monkeypatch) -> None:
     """A lesson whose memory a merged PR made out of date asks for a recheck until its

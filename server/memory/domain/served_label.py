@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 
-from server.memory.domain import decision_statement, memory_stage
+from server.memory.domain import decision_statement, memory_stage, record_kinds
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.event_refs import EventFlag, phrase
 from server.settings import settings
@@ -48,6 +48,16 @@ CONTRADICTED_PART: Final = (
     "memory that it is wrong, so confirm it with them first, and if it still holds, the "
     "authors of the corrections or an admin of the namespace dismiss them with "
     "memory.user_corrections.dismiss {memory_key}"
+)
+# A refuted hypothesis and a row set aside (`kind_label`) stay findable; these say why
+# each is not current.
+REFUTED_PART: Final = (
+    "refuted: an experiment showed this hypothesis wrong: don't build on it, and read "
+    "memory.chain before reviving it"
+)
+SET_ASIDE_PART: Final = (
+    "set aside: the team stopped pursuing this for the reason shown, though it may still be "
+    "right: don't treat it as current, and ask the user before reviving it"
 )
 # How an upstream label starts (`upstream_label`); a line with it prints no code note.
 UPSTREAM_MARK: Final = "(upstream changed:"
@@ -91,6 +101,10 @@ LEGEND_PARTS: Final[tuple[LegendPart, ...]] = (
     LegendPart("(undecided", RULE_PART),
     LegendPart("(out of date:", OUT_OF_DATE_PART, OTHERS_CLAUSE, sign_in_only=True),
     LegendPart("(contradicted", CONTRADICTED_PART),
+    # Keyed on the word its sentence opens with, as the contradicted part is: every
+    # refuted label opens `(refuted by`.
+    LegendPart("(refuted", REFUTED_PART),
+    LegendPart("(set aside:", SET_ASIDE_PART),
     LegendPart(UPSTREAM_MARK, UPSTREAM_PART, OTHERS_CLAUSE, sign_in_only=True),
     LegendPart(" speaker=", SPEAKER_PART),
     LegendPart(" at=", AT_PART),
@@ -102,6 +116,7 @@ def label(
     stage: str,
     said_by: str,
     *,
+    not_current: str,
     out_of_date: str = "",
     contradicted_on: str = "",
     upstream: str = "",
@@ -109,16 +124,19 @@ def label(
     unverified_pr: bool = False,
 ) -> str:
     """The one parenthetical a line carries, or "". An out-of-date phrase wins, then the
-    day a user contradicted the row (`contradicted_on`), then an upstream change
-    (`upstream`, from `upstream_label`). Else an undecided row's label names an
-    unverified PR author (`unverified_pr`) and then carries the row's scope label
-    (`scope_label`) after its own words, `(undecided, this session only)`, so the legend
-    still tells the reader to ask before acting on it; a decided row's is its scope label
-    alone."""
+    day a user contradicted the row (`contradicted_on`), then the label of a refuted or
+    set-aside row (`not_current`, from `kind_label`; required, so no line that serves a row
+    leaves it out), then an upstream change (`upstream`, from `upstream_label`). Else an
+    undecided row's label names an unverified PR author (`unverified_pr`) and then carries
+    the row's scope label (`scope_label`) after its own words, `(undecided, this session
+    only)`, so the legend still tells the reader to ask before acting on it; a decided
+    row's is its scope label alone."""
     if out_of_date:
         return f"(out of date: {out_of_date})"
     if contradicted_on:
         return f"(contradicted by the user on {contradicted_on}; confirm first)"
+    if not_current:
+        return not_current
     if upstream:
         return upstream
     if stage != "undecided":
@@ -134,6 +152,7 @@ def line_label(
     said_by: str,
     event: EventFlag | Mapping[str, Any] | None,
     *,
+    not_current: str,
     contradicted_on: str = "",
     upstream: Any = None,
     scope: str = "",
@@ -141,11 +160,13 @@ def line_label(
 ) -> str:
     """The one parenthetical a line serving a memory prints: the out-of-date label when an
     event makes the memory out of date (`event`, a flag or its dump), else the label of the
-    day a user contradicted it, of a changed upstream (`upstream`, a search hit's
-    `upstream_change` or its dump), of its stage and of its scope (`label`)."""
+    day a user contradicted it, of a refuted or set-aside row (`not_current`), of a changed
+    upstream (`upstream`, a search hit's `upstream_change` or its dump), of its stage and
+    of its scope (`label`)."""
     return label(
         stage,
         said_by,
+        not_current=not_current,
         out_of_date=phrase(event) if event else "",
         contradicted_on=contradicted_on,
         upstream=upstream_label_of(upstream),
@@ -154,18 +175,89 @@ def line_label(
     )
 
 
+def kind_label(state: Any) -> str:
+    """The label of a row's kind state (a `record_kinds.State`, a `KindState` model or the
+    dump of either), or "" when it is neither refuted nor set aside. Refuted wins:
+    `(refuted by exp:latency-run, 14 Dec)`, or `(refuted by its writer, 14 Dec)` when no
+    experiment set the status; a set-aside row's is `set_aside_words` in parentheses."""
+    fields = record_kinds.fields_of(state)
+    if record_kinds.pursuit(fields) == "refuted":
+        by = str(fields.get("status_by") or "")
+        # No experiment named: the status is the one its writer stated.
+        who = "its writer" if by in ("", record_kinds.WRITER) else _shown_key(by)
+        return f"({_joined('refuted by ' + who, _day(fields.get('status_on')))})"
+    words = set_aside_words(fields)
+    return f"({words})" if words else ""
+
+
+def set_aside_words(state: Any) -> str:
+    """The set-aside label without its parentheses, `set aside: a constraint, "infra budget
+    cut", 15 Dec`: the reason's words (`record_kinds.REASON_WORDS`), the note's first words
+    in quotes, then the day; reason `other` prints the note alone. "" when the row is not
+    set aside, refuted or not."""
+    aside = record_kinds.fields_of(state).get("set_aside")
+    if not aside:
+        return ""
+    words = record_kinds.REASON_WORDS.get(str(aside.get("reason") or ""), "")
+    note = _first_words(str(aside.get("note") or ""))
+    quoted = f'"{note}"' if note else ""
+    return f"set aside: {_joined(words, quoted, _day(aside.get('on')))}".rstrip()
+
+
+def not_current_of(hit: Any) -> str:
+    """`kind_label` of the `kind_state` a hit or a served row carries (a model or its
+    dump), or "" for one with none."""
+    state = hit.get("kind_state") if isinstance(hit, Mapping) else getattr(hit, "kind_state", None)
+    return kind_label(state)
+
+
+# The note words a set-aside label quotes.
+NOTE_WORDS_CHARS: Final = 40
+
+
+def _first_words(note: str) -> str:
+    """`note` cleaned as a label prints it (`label_text`), cut at the last space within
+    `NOTE_WORDS_CHARS` characters (at that length when it holds none), ending in `…` when
+    cut."""
+    shown = label_text(note, len(note))
+    if len(shown) <= NOTE_WORDS_CHARS:
+        return shown
+    head = shown[: NOTE_WORDS_CHARS + 1]
+    space = head.rfind(" ")
+    return (head[:space] if space > 0 else head[:NOTE_WORDS_CHARS]).rstrip() + "…"
+
+
+def _joined(*parts: str) -> str:
+    """The non-empty `parts`, joined with ", "."""
+    return ", ".join(p for p in parts if p)
+
+
+def _day(iso_day: Any) -> str:
+    """`14 Dec` for a `YYYY-MM-DD` day, "" for none or one unreadable."""
+    try:
+        return written_day(datetime.strptime(str(iso_day or ""), "%Y-%m-%d"))
+    except ValueError:
+        return ""
+
+
 # The longest upstream key a label prints; a longer one ends in `…`.
 UPSTREAM_KEY_CHARS: Final = 60
 
 
-def upstream_label(key: str, change: str, at: datetime | None, more: int = 0) -> str:
-    """`(upstream changed: <key> <change> <d Mon>[, +N more])`: the key cleaned and cut to
-    `UPSTREAM_KEY_CHARS` (ending in `…` when cut, so the reader takes the whole key from
-    `upstream_changes`), and how many other upstreams changed."""
+def _shown_key(key: str) -> str:
+    """`key` cleaned and cut to `UPSTREAM_KEY_CHARS`, ending in `…` when cut, so the reader
+    takes the whole key from the field that serves it."""
     shown = label_text(key, UPSTREAM_KEY_CHARS)
     if len(label_text(key, UPSTREAM_KEY_CHARS + 1)) > UPSTREAM_KEY_CHARS:
         shown += "…"
-    words = " ".join(w for w in (shown, change, written_day(at)) if w)
+    return shown
+
+
+def upstream_label(key: str, change: str, at: datetime | None, more: int = 0) -> str:
+    """`(upstream changed: <key> <change> <d Mon>[, +N more])`: the key as `_shown_key`
+    cuts it (the whole key is in `upstream_changes`), the change in words (`set_aside` as
+    `set aside`), and how many other upstreams changed."""
+    words = " ".join(w for w in (_shown_key(key), change.replace("_", " "), written_day(at)) if w)
     return f"{UPSTREAM_MARK} {words}{f', +{more} more' if more > 0 else ''})"
 
 

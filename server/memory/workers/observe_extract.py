@@ -89,8 +89,11 @@ async def find_ready_sessions(
     refused: Sequence[str],
 ) -> list[dict[str, Any]]:
     """Return the (org, namespace, agent, user_id, session_id) tuples that
-    have at least one READY-but-not-DONE episodic observation, newest
-    activity first. One tuple = one extraction batch.
+    have at least one READY-but-not-DONE episodic observation. One tuple = one
+    extraction batch. The slots alternate between the sessions with the fewest
+    pending observations and those whose oldest pending one is oldest: a short
+    session is finished in one slot, and a session that writes faster than a pass
+    distils still moves, since a pass distils its oldest observations first.
 
     FINAL collapses the RMT so the tag state read is the latest version.
     """
@@ -117,7 +120,9 @@ async def find_ready_sessions(
     rows = await ch.query_all(
         f"""
         SELECT org, namespace, agent, user_id, session_id,
-               count() AS n, max(created_at) AS last_at
+               count() AS n, max(created_at) AS last_at,
+               row_number() OVER (ORDER BY n, last_at DESC) AS by_size,
+               row_number() OVER (ORDER BY min(created_at), n) AS by_age
         FROM loom.memory FINAL
         WHERE memory_type = 'episodic'
           AND has(tags, {{obs_tag:String}})
@@ -126,7 +131,7 @@ async def find_ready_sessions(
           AND tombstoned_at IS NULL
           {scope}
         GROUP BY org, namespace, agent, user_id, session_id
-        ORDER BY last_at DESC
+        ORDER BY least(by_size, by_age), by_size
         LIMIT {{lim:UInt32}}
         """,
         params=params,

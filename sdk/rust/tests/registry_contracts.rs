@@ -5806,6 +5806,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:missing_scope"
     );
     assert_eq!(
+        encoded["time_precision_counts"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "knowledge.source.inspect:time_precision_counts"
+    );
+    assert_eq!(
         encoded["cascade"],
         serde_json::from_str::<serde_json::Value>("{\"retired\":0,\"deleted\":0,\"kept\":0}")
             .unwrap(),
