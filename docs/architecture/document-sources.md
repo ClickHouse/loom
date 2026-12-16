@@ -2772,8 +2772,12 @@ the app.
 Within the turn only a channel change and a deleted item remove a document, each on
 Slack's own answers. A turn evaluates no document rule and no retention period: it sees
 one share-bounded listing of a channel at a time, and a removal on a rule or an age needs
-every stored copy, never part of a channel. The turn records no `blocked` state of its
-own either: unreadable holds skip only the removal legs, the one act a hold can forbid,
+every stored copy, never part of a channel. Like every served source's turn, a Slack
+turn starts behind the [sync gate](source-governance.md#the-sync-gate): when the
+namespace's legal holds or the source's retention settings cannot be read, nothing is
+listed or written and the source reads `blocked` until a turn reads them. The turn
+records no `blocked` state of its own: when its own read of the holds, made once the
+token is checked, fails, it skips only the removal legs, the one act a hold can forbid,
 while listing and writing go on.
 
 ### Token lanes

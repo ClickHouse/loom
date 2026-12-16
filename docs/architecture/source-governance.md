@@ -98,9 +98,12 @@ cancelled by the next pass's settle step.
 
 ## The sync gate
 
-A sync turn of a served source opens a gate before it lists: it reads the controls and
-the acting change rows, and the namespace's held set. When either cannot be read the turn
-lists nothing and the source shows `blocked` (below). With the gate open, each listed item
+A sync turn of a served source, Slack's included, opens a gate before it lists: it reads
+the controls and the acting change rows, and the namespace's held set. When either cannot
+be read the turn lists nothing and the source shows `blocked` (below). A Slack source
+takes no retention, so its gate keeps no item out; it still blocks the turn on unreadable
+holds, and on a controls row this build cannot read, such as a retention a later build
+set. With the gate open, each listed item
 is checked right after its address and before any fetch:
 
 - An item past the source's retention is kept out: never fetched, never written, none of
