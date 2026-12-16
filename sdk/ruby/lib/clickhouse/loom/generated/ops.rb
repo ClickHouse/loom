@@ -475,6 +475,7 @@ module ClickHouse
         "run.retract_credit" => OpSpec.new("run.retract_credit", "run", "retract_credit", true, false, "writer", "experimental", %w[org namespace run_id since until dry_run].freeze, %w[org namespace].freeze),
         "run.revision_runs" => OpSpec.new("run.revision_runs", "run", "revision_runs", true, true, "viewer", "experimental", %w[org namespace kind key report_id since until limit run_namespaces].freeze, %w[org namespace].freeze),
         "search.query" => OpSpec.new("search.query", "search", "query", true, true, "viewer", "experimental", %w[org namespace agent query phrase top_k tags kinds_first namespace_scope known_as_of as_of since until recipe bodies explain live reviewed_only include_scoped page include_turns].freeze, %w[org namespace query].freeze),
+        "session.brief_close" => OpSpec.new("session.brief_close", "session", "brief_close", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id brief_key state].freeze, %w[org namespace agent brief_key state].freeze),
         "session.brief_delete" => OpSpec.new("session.brief_delete", "session", "brief_delete", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id brief_key].freeze, %w[org namespace agent brief_key].freeze),
         "session.brief_get" => OpSpec.new("session.brief_get", "session", "brief_get", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id brief_key from_session project revision snapshot_id include_sections full].freeze, %w[org namespace agent].freeze),
         "session.brief_list" => OpSpec.new("session.brief_list", "session", "brief_list", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id project mine_only from_session limit].freeze, %w[org namespace agent].freeze),
@@ -3776,6 +3777,13 @@ module ClickHouse
 
       # The `session.*` operations.
       class SessionOps < OpGroup
+        # `session.brief_close` (writer, Idempotency-Key, experimental).
+        # Close a workstream brief (`work/<name>`) or reopen it. A person's act: MCP refuses it.
+        # Required: org, namespace, agent, brief_key, state.
+        def brief_close(body = nil, request_options: nil, **fields)
+          call_op("session.brief_close", body, fields, request_options)
+        end
+
         # `session.brief_delete` (writer, Idempotency-Key, experimental).
         # Required: org, namespace, agent, brief_key.
         def brief_delete(body = nil, request_options: nil, **fields)

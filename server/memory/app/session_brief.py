@@ -7,6 +7,8 @@ records it through the materialized view on the same INSERT. The model calls
 run unlocked; the head read, the revision check and the insert run under a
 claim per brief, and a head another save wrote meanwhile is rebased onto, so
 two concurrent saves keep both sessions' history.
+`session.brief_close` records a person's close or reopen of a workstream brief
+as a mark beside it, which `session.brief_get` reads.
 """
 
 from __future__ import annotations
@@ -20,15 +22,23 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from server.auth import machines
 from server.core import leases
 from server.core.ch import get_client
-from server.core.datetimes import ago, naive_utc_now
-from server.core.errors import BackendUnavailableError, OverloadedError, caller_text
+from server.core.datetimes import ago, naive_utc_now, naive_utc_now_ms
+from server.core.errors import (
+    BackendUnavailableError,
+    NotFoundError,
+    OverloadedError,
+    caller_text,
+)
 from server.core.naming import named
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.llm import customer
 from server.memory.api.models_session_brief import (
+    SessionBriefCloseInput,
+    SessionBriefCloseOutput,
     SessionBriefDeleteInput,
     SessionBriefDeleteOutput,
     SessionBriefGetInput,
@@ -653,6 +663,7 @@ async def handle_session_brief_get(inp: SessionBriefGetInput) -> SessionBriefGet
         return SessionBriefGetOutput(
             found=False, deleted=True, revision=int(row["revision"]), **base
         )
+    head = row
     if inp.revision:
         past = await repo.by_revision(
             ch,
@@ -669,12 +680,24 @@ async def handle_session_brief_get(inp: SessionBriefGetInput) -> SessionBriefGet
     deleted = False
     sections = sb_render.sections_from_json(str(row.get("sections") or "{}"))
     rendered = str(row.get("rendered") or "")
+    if inp.full:
+        rendered = sb_render.with_client_summary(rendered, sections)
+    branches, repos = sb.branch_history(
+        await repo.branch_rows(ch, inp.org, inp.namespace, [key]), head
+    )
+    closed_at, closed_by = None, ""
+    name = sb.work_name(key)
+    if name is not None:
+        marks = await repo.marks_for(ch, inp.org, inp.namespace, [key])
+        closed_at, closed_by = sb.closed_mark(marks.get(key), head)
+        header = sb_render.workstream_header(name, branches, repos, closed_at is not None)
+        rendered = f"{header}\n{rendered}"
     return SessionBriefGetOutput(
         found=True,
         revision=int(row.get("revision") or 0),
         snapshot_id=repo.snapshot_id(row),
         snapshot_key=key,
-        rendered=sb_render.with_client_summary(rendered, sections) if inp.full else rendered,
+        rendered=rendered,
         sections=sections if inp.include_sections else None,
         head_sha=str(row.get("head_sha") or ""),
         author=str(row.get("author") or ""),
@@ -686,6 +709,10 @@ async def handle_session_brief_get(inp: SessionBriefGetInput) -> SessionBriefGet
         source_chars=int(row.get("source_chars") or 0),
         brief_chars=int(row.get("brief_chars") or 0),
         deleted=deleted,
+        closed_at=closed_at,
+        closed_by=closed_by,
+        branches=branches,
+        repos=repos,
         **base,
     )
 
@@ -753,3 +780,48 @@ async def handle_session_brief_delete(inp: SessionBriefDeleteInput) -> SessionBr
     return SessionBriefDeleteOutput(
         deleted=True, brief_key=inp.brief_key, revision=int(row.get("revision") or 0)
     )
+
+
+async def handle_session_brief_close(inp: SessionBriefCloseInput) -> SessionBriefCloseOutput:
+    from server.memory.app.provenance import writer_actor
+
+    ch = get_client()
+    scope = request_scope()
+    key = _stored_key(inp.brief_key, scope)
+    if sb.work_name(key) is None:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "not_a_workstream",
+                "message": "only a workstream brief (work/<name>) can be closed or reopened",
+            },
+        )
+    row = await repo.current(ch, inp.org, inp.namespace, key, scope=scope)
+    # A brief outside the caller's read scope reads as a missing one.
+    if row is None or row.get("tombstoned_at") is not None:
+        raise NotFoundError("no workstream brief with this key")
+    if not await machines.fleet_at(ch, sb.BRIEF_MARKS_MIGRATION):
+        raise OverloadedError(
+            "a replica runs a build without workstream marks; retry once the rollout is done",
+            retry_after_s=30,
+        )
+    user_id, session_id = _row_owner(inp, key, row)
+    # Whole milliseconds, as the mark's DateTime64(3) keeps it: `at` is the `closed_at` a
+    # later get reads.
+    stamp = naive_utc_now_ms()
+    actor = writer_actor(fallback="process:session_brief")
+    await repo.insert_mark(
+        ch,
+        {
+            "org": inp.org,
+            "namespace": inp.namespace,
+            "brief_key": key,
+            "state": inp.state,
+            "actor": actor,
+            "agent": inp.agent,
+            "user_id": user_id,
+            "session_id": session_id,
+            "at": stamp,
+        },
+    )
+    return SessionBriefCloseOutput(brief_key=inp.brief_key, state=inp.state, at=stamp, by=actor)

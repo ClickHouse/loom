@@ -43,8 +43,11 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from datetime import datetime
+from operator import itemgetter
+from typing import Any, Final, Literal
 from urllib.parse import quote, unquote
 
 from pydantic import BaseModel, Field
@@ -236,6 +239,56 @@ def auto_brief_key(project: str, branch: str) -> str:
     p = part(project, 60) or "project"
     b = part(branch.replace("/", "-") if branch else "", 80) or "detached"
     return f"auto/{p}/{b}"
+
+
+# --------------------------------------------------------------------------
+# Workstreams: briefs at `work/<name>` that a person closes and reopens
+# --------------------------------------------------------------------------
+
+# 256_session_brief_workstreams.sql made loom.session_brief_marks: a build below it has no
+# erasure step for a mark, so session.brief_close writes none until every replica runs it.
+BRIEF_MARKS_MIGRATION: Final = 256  # tests/unit/test_brief_marks_migration_constant.py ties it
+# A workstream name: lower case, starting and ending with a letter or digit.
+WORK_NAME_PATTERN: Final = r"[a-z0-9](?:[a-z0-9._-]{0,58}[a-z0-9])?"
+_WORK_KEY_RE = re.compile(
+    r"(?:~[A-Za-z0-9_.%-]+~(?:[A-Za-z0-9_.%-]+~)?)?work/(" + WORK_NAME_PATTERN + ")"
+)
+# What a detached checkout or a save without a branch stores.
+_NO_BRANCH = frozenset({"", "HEAD"})
+
+
+def work_name(key: str) -> str | None:
+    """The workstream name of a stored or shown key `work/<name>` (owner prefix allowed),
+    else None."""
+    m = _WORK_KEY_RE.fullmatch(key)
+    return m.group(1) if m else None
+
+
+def closed_mark(
+    mark: Mapping[str, Any] | None, head: Mapping[str, Any]
+) -> tuple[datetime | None, str]:
+    """(at, actor) when the newest mark closes the brief and is no older than the head's
+    `created_at` (a deleted and re-created name reads open); (None, "") otherwise."""
+    if mark and mark["state"] == "closed" and mark["at"] >= head["created_at"]:
+        return mark["at"], str(mark["actor"])
+    return None, ""
+
+
+def branch_history(
+    rows: Iterable[Mapping[str, Any]], head: Mapping[str, Any]
+) -> tuple[list[str], list[str]]:
+    """The branches and repositories one brief's revisions were saved from since the head's
+    `created_at` (a re-created name starts fresh), first reached first, from `branch_rows`.
+    The head's own are added: revisions saved before the columns existed name none."""
+    since = head["created_at"]
+    reached = sorted((r for r in rows if r["last_at"] >= since), key=itemgetter("first_at"))
+    branches = dict.fromkeys(r["branch"] for r in reached)
+    repos = dict.fromkeys(r["repo"] for r in reached if r["repo"])
+    if head["branch"] not in _NO_BRANCH:
+        branches.setdefault(head["branch"])
+    if head["repo"]:
+        repos.setdefault(head["repo"])
+    return list(branches), list(repos)
 
 
 # --------------------------------------------------------------------------

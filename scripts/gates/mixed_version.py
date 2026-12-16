@@ -42,6 +42,10 @@ Then it writes from each build and reads from the other, and checks:
   `knowledge.schema_checks.set` as 404 (each skipped where N-1 carries the migration
   N waits for, and such an N-1 serves `knowledge.schema_checks.list`); N serves
   `knowledge.schema_checks.list` and `knowledge.schema_checks.get` beside either base;
+- a workstream brief each build saves from its own branch reads on N with both
+  branches, which the revisions view fills from the head row any build writes, and on
+  N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
+  and a 30-second retry (skipped where N-1 carries the marks table);
 - a report filed through N that cites a schema check's result as evidence
   (`schema_check:<result id>`) is served by N with the reference, and N takes more
   evidence on it; a base build that does not know the reference kind serves the report
@@ -532,6 +536,7 @@ class Scenario:
         self.held_capture_across()
         self.capture_offer_across()
         self.schema_checks_wait_for_the_fleet()
+        self.workstream_briefs_across()
         self.check_evidence_across()
         self.review_without_revision_across()
         for a, b in (("N", "N-1"), ("N-1", "N")):
@@ -1206,6 +1211,36 @@ class Scenario:
             self.refusal("N", "knowledge.query_history.add", add) == (503, 30),
             "N refuses a source for schema checks only with a 503 and a 30-second retry "
             "while N-1 serves",
+        )
+
+    def workstream_briefs_across(self) -> None:
+        """A workstream brief both builds save, each from its own branch. The revisions
+        view fills a revision's repository and branch from the head row every build
+        writes, so N serves both branches, and N-1 still reads both revisions. N-1's
+        erasure has no step for a workstream mark, so N refuses a close with a 503 and a
+        30-second retry while N-1 serves; a base build that carries the marks table is no
+        such replica."""
+        key = {**self.ident, "brief_key": "work/mixed"}
+        for label, branch in (("N-1", "release/1.0"), ("N", "main")):
+            sections = {"status": f"saved by {label}"}
+            body = {**key, "repo": "org/gate", "branch": branch, "sections": sections}
+            self.call(label, "session.brief_save", body)
+        self.check(
+            self.call("N", "session.brief_get", key).get("branches") == ["release/1.0", "main"],
+            "N serves the branches both builds saved a workstream brief from",
+        )
+        old = self.call("N-1", "session.brief_get", key)
+        self.check(
+            old.get("found") is True and old.get("revision") == 2,
+            "N-1 reads the workstream brief both builds saved",
+        )
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_session_brief_workstreams.sql")):
+            print("  skip  session.brief_close: N-1 has the marks table")
+            return
+        self.check(
+            self.refusal("N", "session.brief_close", {**key, "state": "closed"}) == (503, 30),
+            "N refuses a workstream close with a 503 and a 30-second retry while N-1 serves",
         )
 
     def check_evidence_across(self) -> None:

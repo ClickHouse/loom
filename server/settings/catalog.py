@@ -8235,6 +8235,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "run.revision_runs": 500,
     # The tracker leg is bounded at 3 s; the memory legs run beside it.
     "search.query": 3500,
+    # A close or reopen: a point read of the brief, the fleet's schema versions (`fleet_at`
+    # reads `instances.read_live` over every deployment, which is never cached) and one
+    # committed insert. namespace.register's `review_policy` shape prices the same fleet
+    # read and waited insert at 150.
+    "session.brief_close": 150,
     # One read and one insert + the tombstone row's wait.
     "session.brief_delete": 250,
     "session.brief_get": 200,

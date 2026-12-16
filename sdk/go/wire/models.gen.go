@@ -19263,6 +19263,30 @@ type ServedTo struct {
 	WithinDays int64 `json:"within_days"`
 }
 
+// SessionBriefCloseInput is the request to session.brief_close.
+type SessionBriefCloseInput struct {
+	Org       string  `json:"org"`
+	Namespace string  `json:"namespace"`
+	Agent     string  `json:"agent"`
+	UserID    *string `json:"user_id,omitempty"`
+	SessionID *string `json:"session_id,omitempty"`
+	RunID     *string `json:"run_id,omitempty"`
+	BriefKey  string  `json:"brief_key"`
+	State     string  `json:"state"`
+}
+
+// SessionBriefCloseOutput is the response from session.brief_close.
+type SessionBriefCloseOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	BriefKey    string             `json:"brief_key"`
+	State       string             `json:"state"`
+	At          string             `json:"at"`
+	By          *string            `json:"by,omitempty"`
+}
+
 // SessionBriefDeleteInput is the request to session.brief_delete.
 type SessionBriefDeleteInput struct {
 	Org       string  `json:"org"`
@@ -19329,6 +19353,10 @@ type SessionBriefGetOutput struct {
 	SourceChars    *int64                  `json:"source_chars,omitempty"`
 	BriefChars     *int64                  `json:"brief_chars,omitempty"`
 	Deleted        *bool                   `json:"deleted,omitempty"`
+	ClosedAt       Optional[string]        `json:"closed_at,omitempty"`
+	ClosedBy       *string                 `json:"closed_by,omitempty"`
+	Branches       *[]string               `json:"branches,omitempty"`
+	Repos          *[]string               `json:"repos,omitempty"`
 }
 
 // SessionBriefListInput is the request to session.brief_list.

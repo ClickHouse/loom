@@ -433,6 +433,7 @@ can resume it.
 | `session.brief_get`    | viewer | Load a brief by `brief_key`, else the newest one a session wrote (`from_session`), else the newest for a `project`.    |
 | `session.brief_list`   | viewer | The namespace's briefs, newest first, one line each (`mine_only` for the caller's).                                    |
 | `session.brief_delete` | writer | Delete a brief when its writer asks for it to be forgotten.                                                            |
+| `session.brief_close`  | writer | Close a workstream brief (`work/<name>`), or reopen it. A person's act: MCP refuses it.                                |
 
 **Addressing.** An empty `brief_key` becomes `auto/<project>/<branch>`, so every session
 on the same line of work revises the same brief, or `session/<session_id>` when neither
@@ -472,6 +473,19 @@ insert, a save reads the brief again under a claim on that brief, and checks
 read, it is merged onto that save: history sections keep both saves' items, files,
 constraints and pointers merge (a file this save's written `sections.files` left out
 stays out), and a state section this save changed replaces the other's.
+
+**Workstreams.** A brief at `work/<name>` is a workstream: named work that sessions on
+several branches revise. A name is 1 to 60 lower-case letters, digits, `.`, `_` and `-`,
+starting and ending with a letter or digit. `session.brief_close` with `state: "closed"`
+records that a person closed it, and `state: "open"` reopens it. The state is a mark kept
+beside the brief, so no save reopens a closed workstream. A key that is not a workstream
+answers 422 `not_a_workstream`; a missing or deleted brief, or one outside the caller's
+read scope, answers 404. While a replica still runs a build without workstream marks, the
+op answers 503 `OVERLOADED` with a 30 second retry. Every revision records the repository
+and branch it was saved from: `brief_get` serves `branches` and `repos`, first reached
+first, since the brief was created, and for a workstream `closed_at`, `closed_by` and a
+first line naming the workstream, its state and its branches. A name deleted and saved
+again starts open, with no branches from before.
 
 **A run's summary.** A save that names a `run_id` adds the done items and dead ends it
 added to the brief to that run's change summary, unless `run.complete` sent the summary
