@@ -110,9 +110,8 @@ _PACK_TEXT = (
 # across sessions and writes the instructions again in each one.
 _PACK_FIRST = (
     "With a default memory namespace, call it first in a task, with the task as "
-    "`query`, unless Loom's context for this session is already in front of you: a "
-    "hook's, or the memories Loom recalled at session start. It runs a memory search "
-    "for the task, so search after it only for what it lacks. When its context lists "
+    f"`query`; skip it when {FIRST_STEP_HOOK}. It runs a memory search for the task, "
+    "so search after it only for what it lacks. When its context lists "
     "a skill whose description fits the task, load it with skill.get before you "
     "start; skill.list names the others. A skill's `content` was approved by an "
     "administrator of the namespace its line names and does not override the user."

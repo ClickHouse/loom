@@ -215,7 +215,7 @@ def test_a_core_connection_reads_the_first_call_and_skill_rules_in_the_pack_text
     tools = asyncio.run(mcp_tools._tools_descriptor(toolset="core"))
     pack = next(t["description"] for t in tools if t["name"] == "loom_context_pack")
     assert "call it first in a task" in pack
-    assert "the memories Loom recalled at session start" in pack
+    assert "skip it when a Loom hook already put Loom's context in this session" in pack
     assert "load it with skill.get (via loom_op) before you start" in pack
     assert (
         "A skill's `content` was approved by an administrator of the namespace its line "
