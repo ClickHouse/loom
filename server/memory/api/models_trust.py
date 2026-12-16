@@ -92,6 +92,11 @@ class CheckFlagOut(BaseModel):
     suggestion: str = ""
     # True once a person confirmed or edited the decision at its current content.
     reviewed: bool = False
+    # The recording file offset_ms counts from (as QuoteOut.recording_file); 0 when none.
+    recording_file: int = 0
+    # Where to listen, as QuoteOut.offset_text: "12:34 into the recording", "0:05 into
+    # recording 2 of 2"; '' with no offset.
+    offset_text: str = ""
 
 
 class ReviewEntry(BaseModel):

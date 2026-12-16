@@ -19,11 +19,9 @@ from fastapi import HTTPException
 
 from server.core import scan_slots
 from server.core.ch import get_client, own_write_reads, sequential_reads
-from server.core.ch_errors import is_connection_failure
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import (
     BackendUnavailableError,
-    DependsOnNotLinkedError,
     LoomServerError,
     NotFoundError,
     PreconditionFailedError,
@@ -57,10 +55,15 @@ from server.memory.app import upstream_settle
 from server.memory.app.answer_provenance import record_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.decision_supersede import SupersedeResult, named_keys, supersede_keys
-from server.memory.app.kind_edges import edge_input, edge_keys, link_structural
-from server.memory.app.kind_records import ensure_kind_schema, writer_heads
-from server.memory.app.sensitivity_level import decoded_text, resolve_level
-from server.memory.app.set_commit import count_attribute_tags, count_write
+from server.memory.app.kind_edges import (
+    edge_input,
+    edge_keys,
+    link_structural,
+    not_linked,
+    write_status,
+)
+from server.memory.app.kind_records import checked_text, ensure_kind_schema, writer_heads
+from server.memory.app.set_commit import count_attribute_tags
 from server.memory.app.upstream import RowRef
 from server.memory.domain.decision_digest import NO_OUTCOME, claims_digest, outcome_digest
 from server.memory.domain.decision_provenance import DecisionProvenance, known_answered_via
@@ -78,8 +81,6 @@ from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.sensitivity import (
     ATTRIBUTE_TAG_PREFIX,
     SENSITIVITY_TAG_PREFIX,
-    Sensitivity,
-    attribute_tags,
 )
 from server.memory.domain.upstream import watches_upstream
 from server.memory.store import (
@@ -331,7 +332,17 @@ async def _write_decision(
 
     with own_write_reads():
         await ensure_kind_schema(org, namespace, KINDS[SCHEMA_NAME])
-    statement, sensitivity, added = await _checked_statement(org, namespace, payload, tags)
+    # The stage rides the row's tag, not the record.
+    statement = memory_value(payload, proposed=PROPOSED_TAG in tags)
+    sensitivity, added = await checked_text(
+        org,
+        namespace,
+        statement,
+        # Every field: the statement leaves out the category, maker and run.
+        blacklist_text="\n".join(svc.blacklist_fields(payload)),
+        labels=svc.label_fields(payload),
+        tags=tags,
+    )
 
     async def check_revised() -> None:
         if revises is None:
@@ -393,47 +404,6 @@ async def _write_decision(
     return WrittenDecision(str(rec_out.record_id), stored._row)
 
 
-async def _checked_statement(
-    org: str, namespace: str, payload: dict[str, Any], tags: list[str]
-) -> tuple[str, Sensitivity, list[str]]:
-    """Run memory.set's blacklist, sensitivity and attribute checks on the whole decision
-    before the record is written, since the row's statement leaves some fields out. Returns
-    (statement, sensitivity, attribute labels to add). A blacklisted decision raises."""
-    from server.memory.app.blacklist_guard import enforce_on_insert
-
-    # The stage rides the row's tag, not the record.
-    statement = memory_value(payload, proposed=PROPOSED_TAG in tags)
-    try:
-        # Every field: the statement leaves out the category, maker and run, and memory.set
-        # checks only it.
-        full_text = "\n".join(svc.blacklist_fields(payload))
-        await enforce_on_insert(org=org, namespace=namespace, value=full_text)
-    except HTTPException:
-        count_write("blacklisted")
-        raise
-    except Exception:
-        # An accounting hook, as in memory.set: an outage counts as `error`, re-raised.
-        count_write("error")
-        raise
-    fields = svc.label_fields(payload)
-    sensitivity = await resolve_level("", await decoded_text([*fields, statement]))
-    added: list[str] = []
-    for field in fields:
-        added += attribute_tags(field, [*tags, *added])
-    return statement, sensitivity, added
-
-
-def _write_status(e: BaseException) -> int:
-    """The status a write that failed once the decision was recorded (an edge, a
-    supersede) answers under: a server error's own, 503 when ClickHouse did not answer or
-    timed out, else 500; never a 4xx, which would read as the request's fault."""
-    if isinstance(e, LoomServerError) and e.status_code >= 500:
-        return e.status_code
-    if isinstance(e, TimeoutError) or is_connection_failure(e):
-        return 503
-    return 500
-
-
 def _edge_options(input: DecisionRecordInput) -> dict[str, Any]:
     """The confidence and run of a decision's edges: the call's."""
     return {
@@ -482,22 +452,6 @@ def _resting_detail(key: str, resting: RestingDocuments) -> tuple[str, dict[str,
         "resting_documents_total": resting.total,
     }
     return (f". {resting.sentence([key])}" if resting.total else ""), fields
-
-
-def _not_linked(
-    failed: dict[str, BaseException], key: str, record_id: str, resting: RestingDocuments
-) -> DependsOnNotLinkedError:
-    sentence, fields = _resting_detail(key, resting)
-    return DependsOnNotLinkedError(
-        f"decision {key} is recorded; the edges to these depends_on keys were not written: "
-        "call decision.record again with the same fields, which restates the decision and "
-        f"writes them, or add them with memory.link{sentence}",
-        status=max(_write_status(e) for e in failed.values()),
-        memory_key=key,
-        record_id=record_id,
-        depends_on_failed=list(failed),
-        **fields,
-    )
 
 
 async def handle_decision_record(
@@ -556,7 +510,13 @@ async def handle_decision_record(
         input.namespace, input.agent, input.user_id or "-", input.session_id or "-", key
     )
     statement = memory_value(payload, proposed=PROPOSED_TAG in tags)
-    check = await upstream_settle.check_depends_on(input.org, writer, depends_on, statement)
+    check = await upstream_settle.check_edges(
+        input.org,
+        writer,
+        [(k, "depends_on") for k in depends_on],
+        statement,
+        op="decision.record",
+    )
     written = await _record(input, key, payload, tags)
     # Decided before a step that can fail: the same call sent again finds these claims stored.
     revised = [key] if prior is not None and prior_claims != claims_digest(payload) else []
@@ -577,7 +537,16 @@ async def handle_decision_record(
     edges = await _link_causes(input, key, payload["outcome"], evidence)
     if failed:
         resting = await _resting(input.org, input.namespace, revised)
-        raise _not_linked(failed, key, written.record_id, resting)
+        sentence, fields = _resting_detail(key, resting)
+        raise not_linked(
+            failed,
+            key,
+            written.record_id,
+            kind="decision",
+            op="decision.record",
+            sentence=sentence,
+            **fields,
+        )
     supersede = await _supersede(input, key, written, revised)
     changed = [*supersede.superseded_keys, *revised]
     resting = await _resting(input.org, input.namespace, changed)
@@ -650,13 +619,13 @@ def _supersede_failed(
     """The answer to a supersede of `keys` that failed once the decision `key` was
     recorded, naming it, the op and the documents `resting` on its revised claims: a
     server error's own code, status and detail (a retry hint, a timeout's bound), 503
-    BACKEND_UNAVAILABLE when the store did not answer, else 500 (`_write_status`)."""
+    BACKEND_UNAVAILABLE when the store did not answer, else 500 (`write_status`)."""
     sentence, fields = _resting_detail(key, resting)
     message = (
         f"decision {key} is recorded; superseding {', '.join(keys)} failed: call "
         f"decision.record again with the same fields{sentence}"
     )
-    status = _write_status(e)
+    status = write_status(e)
     if isinstance(e, LoomServerError) and e.status_code == status:
         cause = e
     else:

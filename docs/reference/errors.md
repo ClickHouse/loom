@@ -99,16 +99,20 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   dashboard's line names the first four and counts the others the same way. The Python,
   TypeScript, Ruby, Rust, Java and .NET clients keep both fields on the error's
   `detail`; the Go client's error carries the code and the message. A list or object of
-  an op's input that states no maximum length, and an object whose values are checked,
+  an op's input, or of the declared body of a route that is not an op, that states no
+  maximum length, and an object whose values are checked,
   stops at its first invalid item, so the errors listed for it are that item's; so does
   the widest list of an input whose stated maxima multiply past 20,000 errors, such as
   `entries` of `memory.bulk_set`. A nested object that takes no unknown key and holds
   more than 20 keys over its fields is one error of type `too_many_keys`, with `max_keys`
-  and `keys` in `ctx`. Over MCP the tool
+  and `keys` in `ctx`; in the declared body of a route that is not an op that object can
+  be the body itself, at `loc` `["body"]`. Over MCP the tool
   result's `structuredContent` carries the same `errors` and `errors_more`, and the
   [MCP reference](./mcp.md#errors) describes the example call the tool error shows. A
   422 from a route that is not an op has the list itself as `detail`, under the same
-  rules, and no count.
+  rules, and no count; a
+  [cell administration](../architecture/cells.md#administration-across-cells) action
+  whose context parses answers its `invalid_arguments` refusal envelope instead.
 - The `X-Request-Id` response header (echoed from your request when it is 1 to 64
   letters, digits, `.`, `_` or `-`, else a fresh UUID)
   identifies the call on the server's ledger and in its logs. Quote it in a bug
@@ -299,7 +303,7 @@ Raised in `server/router/app.py`. Category `configuration`, retryable: no.
 
 #### `ADMISSION_CONTENDED`
 
-HTTP 503, raised as `server.memory.store.pg_memory.AdmissionContendedError`. 503 — commits kept landing in this write's scope faster than it could re-check against them. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
+HTTP 503, raised as `server.memory.store.pg_memory.AdmissionContendedError`. 503 — commits kept landing in this write's scope faster than it could re-check against them, or a hypothesis's status kept changing while `hypothesis.record` set it. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
 
 #### `AMBIGUOUS_KEY`
 
@@ -599,7 +603,7 @@ HTTP 422, raised as `server.core.errors.DefinitionPromotionRefusedError`. 422 �
 
 #### `DEPENDS_ON_NOT_LINKED`
 
-HTTP 500, raised as `server.core.errors.DependsOnNotLinkedError`. 500, or the failed write's own server status (503 when ClickHouse did not answer or timed out) — `decision.record` recorded the decision, and the edges to some of its `depends_on` keys were not… Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
+HTTP 500, raised as `server.core.errors.DependsOnNotLinkedError`. 500, or the failed write's own server status (503 when ClickHouse did not answer or timed out) — a record op (`decision.record`, `requirement.record`, `hypothesis.record`) recorded its row and record… Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
 
 #### `DIRECTORY_RECONCILING`
 
@@ -783,7 +787,7 @@ Raised in `server/main.py`.
 
 #### `MISSING_IDENTITY_FIELD`
 
-Raised in `server/memory/app/decision.py`, `server/memory/app/records.py`.
+Raised in `server/memory/app/decision.py`, `server/memory/app/kind_records.py`, `server/memory/app/records.py`.
 
 #### `MISSING_REQUIRED_FIELD`
 

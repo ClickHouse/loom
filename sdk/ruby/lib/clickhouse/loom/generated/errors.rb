@@ -15,7 +15,7 @@ module ClickHouse
       CODE = "ADMINISTRATION_UNPROVISIONED"
     end
 
-    # `ADMISSION_CONTENDED`: HTTP 503. 503 — commits kept landing in this write's scope faster than it could re-check against them.
+    # `ADMISSION_CONTENDED`: HTTP 503. 503 — commits kept landing in this write's scope faster than it could re-check against them, or a hypothesis's status kept changing while `hypothesis.record` set it.
     class AdmissionContended < Error
       CODE = "ADMISSION_CONTENDED"
     end
@@ -390,7 +390,7 @@ module ClickHouse
       CODE = "DEFINITION_PROMOTION_REFUSED"
     end
 
-    # `DEPENDS_ON_NOT_LINKED`: HTTP 500. 500, or the failed write's own server status (503 when ClickHouse did not answer or timed out) — `decision.record` recorded the decision, and the edges to some of its `depends_on` keys were not…
+    # `DEPENDS_ON_NOT_LINKED`: HTTP 500. 500, or the failed write's own server status (503 when ClickHouse did not answer or timed out) — a record op (`decision.record`, `requirement.record`, `hypothesis.record`) recorded its row and record…
     class DependsOnNotLinked < Error
       CODE = "DEPENDS_ON_NOT_LINKED"
     end

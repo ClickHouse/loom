@@ -1925,6 +1925,11 @@ isolation gate: reads of ClickHouse alone, among them `memory.keys`, `memory.sta
 `memory.aggregate`, show a write the authority holds once it is published. A decision
 record's writer counts as live only if the authority holds its
 decision head; whether a live decision is still proposed is read from ClickHouse alone.
+Records of every kind and the edges between rows are read from ClickHouse under both
+authorities: `hypothesis.record` and `requirement.record` read the writer's active record
+there and its live row from the authority, and a hypothesis's status reads the key's
+active records and evidence edges from ClickHouse and the heads of the key and of the
+experiments linked to it from the authority.
 
 The blacklist sweep waits until ClickHouse holds the memory rows committed in the
 pattern's scope (503 `PROJECTION_BEHIND` past its wait), matches there with a sequential

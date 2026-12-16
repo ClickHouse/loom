@@ -16,7 +16,7 @@ The parser's canonical behaviour:
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, overload
 
 # ClickHouse DateTime is 32-bit epoch-seconds: it can only represent
@@ -134,6 +134,13 @@ def iso_utc_ms(value: Any) -> str:
 def to_naive_utc_second(dt: datetime) -> datetime:
     """`dt` as naive UTC to the second, as a ClickHouse DateTime holds it."""
     return to_naive_utc(dt).replace(microsecond=0)
+
+
+def end_of_second(t: datetime) -> datetime:
+    """The last tick of the second holding `t`. A DateTime column stores a time to the
+    second and an event time keeps the microsecond, so a stored second reads as its end:
+    an event in that second counts as before it."""
+    return t.replace(microsecond=0) + timedelta(seconds=1, microseconds=-1)
 
 
 @overload

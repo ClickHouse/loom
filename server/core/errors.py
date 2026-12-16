@@ -526,11 +526,12 @@ class PreconditionFailedError(LoomServerError):
 
 class DependsOnNotLinkedError(LoomServerError):
     """500, or the failed write's own server status (503 when ClickHouse did not answer or
-    timed out) — `decision.record` recorded the decision, and the edges to some of its
-    `depends_on` keys were not written. `memory_key` and `record_id` name the recorded
-    decision and `depends_on_failed` the keys: call `decision.record` again with the same
-    fields, which restates the decision and writes them, or add them with `memory.link`.
-    `resting_documents` and `resting_documents_total` name the documents resting on the
+    timed out) — a record op (`decision.record`, `requirement.record`, `hypothesis.record`)
+    recorded its row and record, and the edges to some of its `depends_on` or
+    `derived_from` keys were not written. `memory_key` and `record_id` name what was
+    recorded and `depends_on_failed` the keys: call the op again with the same fields,
+    which restates the record and writes them, or add them with `memory.link`.
+    `resting_documents` and `resting_documents_total` name the documents resting on a
     decision when the call changed its claims. The same call sent again, which an SDK sends
     on its own after this 5xx, names none: `memory.backlinks` on the key lists them."""
 
@@ -1150,7 +1151,8 @@ class OverloadedError(LoomServerError):
     brief's close (`session.brief_close`) while a live replica lacks the workstream marks
     table (`retry_after_s` 30); a `memory.move` of a requirement, hypothesis, experiment or
     decision row that holds kind status or set-aside tags while a live replica runs a build
-    that drops them (`retry_after_s` 30; nothing was written).
+    that drops them, and a `hypothesis.record` or `requirement.record` while one does
+    (`retry_after_s` 30; nothing was written).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
