@@ -236,11 +236,11 @@ async def announced(
 
 
 async def changed(org: str, subjects: Iterable[str] | None = None, *, kind: str = GRANTS) -> None:
-    """A change of `kind` in `org` was written (a grant, a group, the tree):
-    drop it here at once, and move the org's watermark of `kind` so every other
-    process drops it: an `acl_versions` row each process polls, or under Postgres
-    a generation bump it hears. A watermark that is never written leaves the
-    change to the TTL."""
+    """A change of `kind` in `org` was written (a grant, a group, the tree): drop it here
+    (under Postgres, once its bump transaction ends), and move the org's watermark of `kind`
+    so every other process drops it: an `acl_versions` row each process polls, or under
+    Postgres a generation bump it hears. A watermark that is never written leaves the change
+    to the TTL."""
     from server.core import pg
 
     if pg.enabled():
@@ -263,9 +263,10 @@ async def changed(org: str, subjects: Iterable[str] | None = None, *, kind: str 
 
 
 async def _changed_in_postgres(org: str, subjects: Iterable[str] | None, kind: str) -> None:
-    """Bump the org's generation of `kind` and its policy in one transaction (who may read
-    which peer changed: a write admitted before it starts over), drop the change here even
-    when that fails (the write it follows may have landed), and notify after a commit."""
+    """Bump the org's generation of `kind` and the org's policy in one transaction, so a
+    memory write admitted under the old grants starts over. Drop the change here once the
+    transaction ends, even when it fails (the write it follows may have landed), and notify
+    after a commit."""
     from server.core import pg, pg_generations
 
     try:
