@@ -209,6 +209,10 @@ test("movedOperands: both sides of a git mv and what a git rm removed; no dry ru
   assert.deepEqual(movedOperands("PostToolUse", sh("git mv src/a.py src/b.py")), ["/w/src/a.py", "/w/src/b.py"]);
   assert.deepEqual(movedOperands("PostToolUse", sh("git rm -r --cached old")), ["/w/old"]);
   assert.deepEqual(movedOperands("PostToolUse", sh("cd api && git mv -f x.py y.py")), ["/w/api/x.py", "/w/api/y.py"]);
+  // A PowerShell call reads the same, up to a move it does not follow.
+  const ps = (command) => sh(command, { tool_name: "PowerShell" });
+  assert.deepEqual(movedOperands("PostToolUse", ps("cd api; git mv a b")), ["/w/api/a", "/w/api/b"]);
+  assert.deepEqual(movedOperands("PostToolUse", ps("git rm a; Set-Location ../web; git mv b c")), ["/w/a"]);
   assert.deepEqual(movedOperands("PostToolUse", sh("git -C lib rm -- -odd.py")), ["/w/lib/-odd.py"]);
   assert.deepEqual(movedOperands("PostToolUse", sh("git rm -n a.py")), []);
   assert.deepEqual(movedOperands("PostToolUse", sh("git rm 'src/*.py'")), []);

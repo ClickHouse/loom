@@ -66,6 +66,7 @@ import {
   normalisedName,
   NOTHING_CHANGED,
   probeCount,
+  RECORDING_LINKS_NOT_APPLIED,
   retiredMessage,
   sharedOnlyKind,
   slackFormChange,
@@ -152,6 +153,7 @@ function ProbeResult({
           ))}
         </ul>
       )}
+      {!connected && missingScopeLine(probe) && <p className="text-xs text-text-muted">{missingScopeLine(probe)}</p>}
       {children}
     </div>
   );
@@ -503,6 +505,9 @@ function SourceRegistration({
         const [unsaved] = notApplied(out, ["repo"]);
         if (unsaved) toast(docsText("ui.not_saved_write", { field: unsaved }), "info");
         if (notApplied(out, ["members_notified"]).length) toast(MEMBERS_NOTIFIED_NOT_APPLIED, "info");
+        // A server a release behind adds a recording source without the links it was sent.
+        if (form.kind === "recording" && form.recordingLinks && notApplied(out, ["recording_links"]).length)
+          toast(RECORDING_LINKS_NOT_APPLIED, "info");
         onOpenChange(false);
       }
     } catch (e) {

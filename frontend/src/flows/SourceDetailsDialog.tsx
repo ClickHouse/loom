@@ -33,6 +33,8 @@ import {
   letInLabel,
   NO_DOCUMENT_LIMIT,
   NONE_EXCLUDED,
+  participantsUnavailableLine,
+  RECORDING_LINKS_LABEL,
   RETIREMENT_HELD,
   SHOW_ITS_DOCUMENTS,
   SIGN_IN_TO_EXCLUDE,
@@ -437,8 +439,14 @@ export function SourceDetailsDialog({
       {!error && detail === null && <Loading label="Loading the source" />}
       {detail && (
         <div className="space-y-4">
+          {detail.kind === "recording" && detail.participants === "unavailable" && (
+            <p className="text-sm">{participantsUnavailableLine(detail.missing_scope ?? "")}</p>
+          )}
           <MetaList>
             <MetaRow label="Kind">{kindLabel(detail.kind)}</MetaRow>
+            {detail.kind === "recording" && detail.recording_links !== undefined && (
+              <MetaRow label={RECORDING_LINKS_LABEL}>{detail.recording_links ? "On" : "Off"}</MetaRow>
+            )}
             {/* Answered to a namespace admin alone: the holds that name the source, and its
                 documents any hold preserves. */}
             {detail.on_hold || detail.documents_on_hold || waiting.total ? (

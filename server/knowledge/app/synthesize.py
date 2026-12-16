@@ -428,6 +428,7 @@ def _located(
             title="",
             source_link=None,
             item_time=None,
+            link_source=None,  # with no kind, `_with_row` sets it from the document's row
         )
         located.append(out)
     return located

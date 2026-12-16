@@ -187,6 +187,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # A person decides which names are one entity, from where a wrong join shows; an
         # agent reads the decisions with entity.history and tells the user.
         "entity.decide",
+        # Only a person closes or reopens a workstream, by typing a loom: work switch.
+        "session.brief_close",
         # A regression suite holds the answers an agent is graded against: an agent on
         # its developer's admin token must not pull them into its context.
         "knowledge.suites.publish",

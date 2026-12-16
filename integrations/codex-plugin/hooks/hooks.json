@@ -150,6 +150,17 @@
         ]
       },
       {
+        "matcher": "Bash|shell|exec_command|local_shell",
+        "hooks": [
+          {
+            "type": "command",
+            "statusMessage": "Loom: Offer PR decisions",
+            "command": "sh \"${PLUGIN_ROOT}/bin/loom-node\" \"${PLUGIN_ROOT}/hooks/loom-pr-offer.mjs\" PostToolUse codex",
+            "commandWindows": "node \"${PLUGIN_ROOT}/hooks/loom-pr-offer.mjs\" PostToolUse codex"
+          }
+        ]
+      },
+      {
         "matcher": "*",
         "hooks": [
           {

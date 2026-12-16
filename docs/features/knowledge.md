@@ -2181,9 +2181,9 @@ refused file, and checked once more on each periodic full listing and on a full 
 request. A transcript whose download link is not on the store's own hosts is given up
 on under `transcript_off_host`, and the token is never sent there.
 
-| `provider` | `ids`               | Credential                                                                                                                                                                   | A recording                                                                                                                         |
-| ---------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `zoom`     | numeric meeting ids | A server-to-server app's JSON (`account_id`, `client_id`, `client_secret`), with the read-only meeting and recording scopes only (`meeting:read…`, `cloud_recording:read…`). | One ended instance of a meeting; the `TRANSCRIPT` file (WebVTT) of its cloud recording, downloaded from the store's own hosts only. |
+| `provider` | `ids`               | Credential                                                                                                                                                                   | A recording                                                                                                                           |
+| ---------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `zoom`     | numeric meeting ids | A server-to-server app's JSON (`account_id`, `client_id`, `client_secret`), with the read-only meeting and recording scopes only (`meeting:read…`, `cloud_recording:read…`). | One ended instance of a meeting; every `TRANSCRIPT` file (WebVTT) of its cloud recording, downloaded from the store's own hosts only. |
 
 The transcript becomes one `# mm:ss–mm:ss: <first words>` section per five minutes of
 the meeting, timed from the recording's start, so a chunk and its citation name the
@@ -2191,10 +2191,20 @@ minute; inside a section each speaker turn is a paragraph `<speaker>: <text>`. B
 that unchanged text the write stores the transcript's turn map: each turn's speaker, its
 start and end in the recording, its UTC time when the recording's start is known, and
 its paragraph's char range ([discussion contract](../architecture/discussion-contract.md)).
-The document's address is the store's API address of the recording, its title
-`Meeting <meeting id> <start time>`, its `ingested_format` `transcript`, its source date
-the meeting's start, and its revision the instance's start: a stored transcript is not
-fetched again. An incremental listing reaches a day behind the stamp, since the store
+A meeting stopped and started again has one transcript file per recording: every file
+is read, in the order the recordings started, and written as one document on the first
+file's timeline, while each turn's offset counts from the start of its own file and
+names that file (`recording_file`), and no speaker turn runs across two files. When a
+file cannot be read within the download bound, or does not say when its recording
+started, the document holds the first file alone, and the pass counts the instance in
+`transcript_files_skipped`.
+The document's address is the store's API address of the recording, its title the
+meeting's topic and start (`Weekly sync · 2026-11-03 14:00 UTC`, or
+`Meeting <meeting id> <start time>` when the store names no topic), its
+`ingested_format` `transcript`, its source date the meeting's start, and its revision
+the instance's start: a stored transcript is not fetched again, so it keeps the title it
+was written with. `knowledge.list` answers a transcript's `topic` beside its title, and
+the Library shows it in front of a title written before topics. An incremental listing reaches a day behind the stamp, since the store
 finishes a transcript some time after the meeting; the periodic full listing finds a
 later one. A full listing (and probe) reads the instances that started in the last 30
 days, so the old instances of a long recurring meeting cost no check; documents written
@@ -2215,6 +2225,34 @@ A credential whose token answer holds any scope that is not `<resource>:read…`
 names no scope, is refused: `add` and `rotate` answer `CREDENTIAL_REFUSED`, `check`
 answers `reachable: false` with that summary, and a turn ends `credential_invalid`, so a
 stored credential can never change the store.
+
+With a scope that reads past meetings' participants
+(`meeting:read:list_past_participants:admin`, `meeting:read:list_past_participants`,
+`meeting:read:admin` or `meeting:read`), each new instance stores who joined it: each
+person's name and email once, up to 1,000. `check`, `list` and `inspect` answer
+`participants: "available"`; without the scope they answer `"unavailable"` with the
+scope in `missing_scope`, the transcript is written with no participants, and nothing
+else changes. A meeting whose participants the store refuses
+is written without them; one whose participants the store does not answer waits for a
+later pass (`participants_unreadable`) and is never written as having none. After three
+passes without an answer it is given up, and read again after the next completed full
+listing or a full sync request. A rate limit ends the turn, and so does a refused
+credential. A reader of the namespace sees the participants' names; their emails go to
+its admins only ([discussion contract](../architecture/discussion-contract.md)).
+
+**Recording links.** A source's `recording_links` switch decides whether a citation of
+its transcripts carries the meeting's Zoom share link: the share page's address with
+no passcode, so a person needs the meeting's passcode or a Zoom sign-in to play it,
+and an agent may paste the link into its answer. The switch is off by default on
+`knowledge.source.add` (the dashboard's form turns it on) and set with
+`recording_links: true`. `knowledge.source.update` turns it on with
+`confirm` equal to the source's name, and without it answers `CONFIRM_REQUIRED` with
+the number of transcripts in `detail.transcripts`; turning it off needs no confirm.
+Links appear over the next sync passes, which add each stored meeting's link. Turning
+them off stops serving them on the next read, and the next pass removes the stored
+links. While the source's controls cannot be read, no link is served. While links are
+off, the Library says so on the transcript's row and in its turn list. The SDK CLI's
+`loom sources links --name NAME --on|--off` sets it; `loom sources show` prints it.
 
 A recording its store no longer lists retires nothing: the store deletes recordings
 and transcripts on its own retention schedule, so absence is not the writer asking. A recording's document goes with
@@ -3025,7 +3063,9 @@ decision. A notes-by mark names a recording only in a title with a meeting word 
 of the words listed above; otherwise it signs a person's notes, read by the rule above. A
 person's dated meeting notes signed with a clock time, as in
 `Storage sync 2026-03-04 10:00 - notes by Ana`, read as a recording, so their discussion
-stays content. The rules leave a section as content when unsure.
+stays content. A recording source's transcript is judged by its sections alone: the
+title Loom writes for it, a meeting topic included, never makes it notes. The rules
+leave a section as content when unsure.
 
 A hit reports `noise`. With `LOOM_KNOWLEDGE_NOISE_FILTER` on (the default), a noise hit
 moves below the last hit close to the query (cosine similarity 0.30 or more, or the

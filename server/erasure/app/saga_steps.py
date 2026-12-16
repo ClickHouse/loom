@@ -860,6 +860,8 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("knowledge_suites.delete", ledger_steps.delete_knowledge_suites_by_namespace),
     ("tasks.delete", ledger_steps.delete_tasks_by_namespace),
     ("agent_runs.delete", ledger_steps.delete_agent_runs_by_namespace),
+    # Under the Postgres authority, the run ids claimed by begins that never released them.
+    ("pg_run_claims.delete", pg_steps.delete_pg_run_claims_by_namespace),
     ("run_ledger.delete", ledger_steps.delete_run_ledger_by_namespace),
     ("curation.tombstone", ledger_steps.delete_curation_by_namespace),
     ("consolidation_runs.delete", ledger_steps.delete_consolidation_runs_by_namespace),
@@ -883,6 +885,8 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("delete_version_checks.delete", ledger_steps.delete_delete_version_checks_by_user),
     ("memory_webhook_outbox.delete", ledger_steps.delete_memory_webhook_outbox_by_user),
     ("agent_runs.delete", ledger_steps.delete_agent_runs_by_user),
+    # Under the Postgres authority, the run ids the user's begins claimed and never released.
+    ("pg_run_claims.delete", pg_steps.delete_pg_run_claims_by_user),
     ("run_ledger.delete", _step_delete_run_ledger_by_user),
     ("learnings_queue.delete", ledger_steps.delete_learnings_queue_by_user),
     ("pg_learnings.delete", pg_steps.delete_pg_learnings_by_user),
@@ -905,6 +909,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_cell_jobs.delete",
         "pg_suites.delete",
         "pg_learnings.delete",
+        "pg_run_claims.delete",
     }
 )
 

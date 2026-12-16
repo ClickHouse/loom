@@ -4534,6 +4534,9 @@
                 "link",
                 "item_json",
                 "include",
+                "meeting_id",
+                "recording_links",
+                "recording_links",
                 "credential_file",
                 "dry_run",
                 "no_mining",
@@ -4542,7 +4545,15 @@
                ]
               }
              ],
-             "mutually_exclusive": [],
+             "mutually_exclusive": [
+              {
+               "required": false,
+               "dests": [
+                "recording_links",
+                "recording_links"
+               ]
+              }
+             ],
              "arguments": [
               {
                "option_strings": [
@@ -4709,6 +4720,51 @@
                "type": null,
                "required": false,
                "help": "gdrive: a file kind to read (docs, slides, pdf, pptx, docx); repeatable",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--meeting-id"
+               ],
+               "dest": "meeting_id",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A numeric Zoom meeting id (9 to 12 digits); repeat for several, up to 20; recording only",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--recording-links"
+               ],
+               "dest": "recording_links",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Citations carry the Zoom share link with no passcode; agents may paste it (default off)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--no-recording-links"
+               ],
+               "dest": "recording_links",
+               "action": "_StoreFalseAction",
+               "default": true,
+               "const": false,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Citations carry no Zoom link (the default)",
                "metavar": null
               },
               {
@@ -5117,6 +5173,164 @@
                "type": null,
                "required": false,
                "help": "slack: say you posted the notice in each channel added; a dry run, or a call without it, prints the notice and writes nothing",
+               "metavar": null
+              }
+             ]
+            },
+            "rotate": {
+             "prog": "loom knowledge source rotate",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_source:_cmd_rotate"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "profile",
+                "name",
+                "credential_file"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The namespace the source's documents live in",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url",
+                "--server"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
+              },
+              {
+               "option_strings": [
+                "--name"
+               ],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The source's name in the namespace",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--credential-file"
+               ],
+               "dest": "credential_file",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The file holding the replacement credential, of the same form as add's; - reads it from stdin",
                "metavar": null
               }
              ]
@@ -9528,6 +9742,7 @@
             "check": "loom knowledge source check",
             "add": "loom knowledge source add",
             "update": "loom knowledge source update",
+            "rotate": "loom knowledge source rotate",
             "sync-now": "loom knowledge source sync-now",
             "assign": "loom knowledge source assign",
             "remove": "loom knowledge source remove",
@@ -9566,13 +9781,18 @@
             },
             {
              "dest": "add",
-             "help": "Register a source from links or items, probed with the credential before anything is stored; a source added with a credential file is read by every reader of the namespace (knowledge.source.add).",
+             "help": "Register a source from links or items (a recording source: Zoom meeting ids), probed with the credential before anything is stored; a source added with a credential file is read by every reader of the namespace (knowledge.source.add).",
              "metavar": "add"
             },
             {
              "dest": "update",
              "help": "Add and remove a source's items, read a Slack channel again, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; or pause or resume a worker source (knowledge.source.update).",
              "metavar": "update"
+            },
+            {
+             "dest": "rotate",
+             "help": "Replace a source's credential, probed before it is stored; a probe that fails stores nothing (knowledge.source.rotate).",
+             "metavar": "rotate"
             },
             {
              "dest": "sync-now",
@@ -43765,7 +43985,7 @@
     "sources": {
      "prog": "loom sources",
      "usage": null,
-     "description": "`loom sources`: one source's retention, read, previewed, confirmed and cancelled.\n\n  loom sources show --namespace legal --name board-calls\n  loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run\n  loom sources retention --namespace legal --name board-calls --cancel-pending pc_31\n\nSigns in with the `loom login` session (pip install clickhouse-loom). `show` prints what the\ncaller may read of the source; every other command needs a namespace admin. A change that\ndeletes stored documents is previewed first and confirmed with the source's name and the\npreview's hash. Adding a source, its items or channels, and letting an excluded document\nback in are the server CLI's `loom knowledge source` (in the server package and image; it\nreaches a remote server with --server-url and a minted token).\n",
+     "description": "`loom sources`: one source's retention, read, previewed, confirmed and cancelled, and a\nZoom source's recording links turned on or off.\n\n  loom sources show --namespace legal --name board-calls\n  loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run\n  loom sources retention --namespace legal --name board-calls --cancel-pending pc_31\n  loom sources links --namespace legal --name board-calls --on\n\nSigns in with the `loom login` session (pip install clickhouse-loom). `show` prints what the\ncaller may read of the source; every other command needs a namespace admin. A change that\ndeletes stored documents is previewed first and confirmed with the source's name and the\npreview's hash; turning recording links on is confirmed with the source's name. Adding a\nsource, its items or channels, and letting an excluded document back in are the server\nCLI's `loom knowledge source` (in the server package and image; it reaches a remote server\nwith --server-url and a minted token).\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -44218,11 +44438,207 @@
            "metavar": null
           }
          ]
+        },
+        "links": {
+         "prog": "loom sources links",
+         "usage": null,
+         "description": "Turn a Zoom source's recording links on or off: whether citations of its transcripts carry the meeting's Zoom share link with no passcode, which agents may paste. Turning them on asks for the source's name; turning them off needs nothing. A new source sets them with the server CLI's `loom knowledge source add --recording-links`.",
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "name",
+            "namespace",
+            "json",
+            "org",
+            "server",
+            "profile",
+            "on",
+            "off",
+            "confirm"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": true,
+           "dests": [
+            "on",
+            "off"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--name"
+           ],
+           "dest": "name",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the source's name",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the source's namespace (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the operation's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--on"
+           ],
+           "dest": "on",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "turn the source's recording links on",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--off"
+           ],
+           "dest": "off",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "turn the source's recording links off",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--confirm"
+           ],
+           "dest": "confirm",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the source's name, to turn links on",
+           "metavar": "NAME"
+          }
+         ]
         }
        },
        "aliases_of": {
         "retention": "loom sources retention",
-        "show": "loom sources show"
+        "show": "loom sources show",
+        "links": "loom sources links"
        },
        "choices_help": [
         {
@@ -44234,6 +44650,11 @@
          "dest": "show",
          "help": "print one source's retention",
          "metavar": "show"
+        },
+        {
+         "dest": "links",
+         "help": "turn a Zoom source's recording links on or off",
+         "metavar": "links"
         }
        ]
       }
@@ -62901,7 +63322,7 @@
     },
     {
      "dest": "sources",
-     "help": "Read and change one source's retention, previewed and confirmed (`loom sources --help`); adding a source or its channels is the server CLI's `loom knowledge source`.",
+     "help": "Read and change one source's retention, previewed and confirmed, and turn a Zoom source's recording links on or off (`loom sources --help`); adding a source or its channels is the server CLI's `loom knowledge source`.",
      "metavar": "sources"
     },
     {
