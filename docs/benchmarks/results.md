@@ -772,14 +772,17 @@ the 2.5% and 97.5% points of 10,000 bootstrap draws over distinct tasks.
   [−29.1, +3.9] and takes −26.4% [−35.1, −12.3]. Without sympy/sympy the newer group's seconds
   a session read −7.6% [−27.4, +9.0], so the time result rests largely on one repository.
 - **Run-to-run noise is large in the older group too.** Its floor reads +44.7% [−2.1, +227.9]
-  dollars per resolved issue. 143 of the 230 sessions of the counted repetitions ran while the host's one-minute
-  load was above its core count, about as many in each arm.
+  dollars per resolved issue. 143 of the 230 sessions of the counted repetitions ran while
+  the host's one-minute load was above its core count, about as many in each arm.
 - **What the Loom arm received and used.** `bench/results/issue_fix_long_hook_text.tsv` counts
   it for every counted session. All 115 Loom sessions were given context by the plugin's hooks
   at the session's start (132,981 characters in all) and at the prompt (117,560), and 74 of
   them after tool calls (69,359). The first request's prompt is 21,087 tokens on average with
-  Loom and 19,016 without. No session called a Loom tool. The pre-tool hook ran 4,465 times,
-  answered no call and rewrote the input of one command. So the treatment in this run is the
+  Loom and 19,016 without. The hooks' context at the start and the prompt, about 2,180
+  characters a session, is only part of that gap; the rest is what the plugin lists in the
+  prompt, which the file does not break down. No session called a Loom tool. The pre-tool
+  hook ran 4,465 times, gave no context, answered no call and rewrote the input of one
+  command. So the treatment in this run is what the plugin puts into the prompt and its
   hooks' text; the code index's tools and its read path were not used. The product's own
   usage report is missing: the server was not reachable when the run's reader asked for it.
 - **Memory at a session's start.** A namespace started a repetition with none to three of the

@@ -85,18 +85,31 @@ def test_hook_text_file_holds_the_quoted_counts() -> None:
     assert total(loom, "UserPromptSubmit_context_chars") == 117560
     assert total(loom, "PostToolUse_context_chars") == 69359
     assert sum(int(r["PostToolUse_context_chars"]) > 0 for r in loom) == 74
-    assert all(
-        int(r["SessionStart_context_chars"]) and int(r["UserPromptSubmit_context_chars"])
-        for r in loom
-    )
+    assert all(int(r["SessionStart_context_chars"]) > 0 for r in loom)
+    assert all(int(r["UserPromptSubmit_context_chars"]) > 0 for r in loom)
     assert round(total(loom, "first_request_prompt_tokens") / 115) == 21087
     assert round(total(none, "first_request_prompt_tokens") / 111) == 19016
     assert total(loom, "PreToolUse_hook_runs") == 4465
-    assert (
-        total(loom, "PreToolUse_answers") == 0 and total(loom, "PreToolUse_rewritten_inputs") == 1
-    )
+    assert total(loom, "PreToolUse_context_chars") == 0
+    assert total(loom, "PreToolUse_answers") == 0
+    assert total(loom, "PreToolUse_rewritten_inputs") == 1
     assert total(loom, "loom_tool_calls") == 0
-    assert all(int(v) == 0 for r in none for k, v in r.items() if "hook" in k or "PreToolUse" in k)
+    counts = head[head.index("first_request_prompt_tokens") + 1 :]
+    assert all(int(r[k]) == 0 for r in none for k in counts)
+    rows_file = (ROOT / "bench/results/issue_fix_long_sessions.tsv").read_text(encoding="utf-8")
+    sessions = [x.split("\t")[:4] for x in rows_file.splitlines()[1:]]
+    assert sessions == [r[:4] for r in rows]  # the same 226 sessions, in the same order
+    assert round(sum(float(x.split("\t")[4]) for x in rows_file.splitlines()[1:]), 2) == 49.22
+
+
+def test_reader_refuses_a_row_that_is_not_nine_cells(tmp_path: Path) -> None:
+    rows = (ROOT / "bench/results/issue_fix_long_sessions.tsv").read_text(encoding="utf-8")
+    head, first, *_ = rows.splitlines()
+    for bad in (first + "\tyes", first.rsplit("\t", 2)[0]):  # ten cells, eight cells
+        (tmp_path / "rows.tsv").write_text(f"{head}\n{bad}\n", encoding="utf-8")
+        cmd = [sys.executable, str(BENCH / "read.py"), str(tmp_path / "rows.tsv")]
+        got = subprocess.run([*cmd, str(BENCH / "tasks.json")], capture_output=True, text=True)
+        assert got.returncode != 0 and "nine tab-separated cells" in got.stderr, bad
 
 
 def test_sealed_texts_are_byte_for_byte() -> None:
