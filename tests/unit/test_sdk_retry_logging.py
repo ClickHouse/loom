@@ -488,12 +488,22 @@ def test_a_log_line_shows_a_header_as_its_row_says(name: str, value: str, shown:
         ("X-Api-Key", 12345678901),
         ("X-Api-Key", None),
         ("X-Api-Key", ["made-up-key-0001"]),
+        ("X-Api-Key", True),
         ("X-Api-Key", b"made-up-key-0001"),
+        ("Authorization", 12345678901),
+        ("Authorization", None),
+        ("Authorization", ["made-up-key-0001"]),
+        ("Authorization", True),
         ("Authorization", b"Basic bWFkZTp1cC1wYXNzd29yZA=="),
+        (5, "made-up-key-0001"),
+        (None, "made-up-key-0001"),
         (b"X-Api-Key", "made-up-key-0001"),
         (b"X-Team", "made-up-team"),
     ],
-    ids=["a number", "None", "a list", "bytes", "a Basic credential as bytes"]
+    ids=["a number", "None", "a list", "a boolean", "bytes"]
+    + ["a number as Authorization", "None as Authorization", "a list as Authorization"]
+    + ["a boolean as Authorization", "a Basic credential as bytes"]
+    + ["a number as the name", "None as the name"]
     + ["a bytes name", "a bytes name outside the rule"],
 )
 def test_a_log_line_shows_a_credential_header_that_is_not_text_as_an_ellipsis_alone(

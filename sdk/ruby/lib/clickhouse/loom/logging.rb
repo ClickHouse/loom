@@ -5,7 +5,9 @@ require "uri"
 module ClickHouse
   module Loom
     # Logging with one redaction point, the same lines and rules as the TypeScript
-    # (logging.ts) and Python (_logging.py) SDKs.
+    # (logging.ts) and Python (_logging.py) SDKs. Two rows differ by design: a binary
+    # String is text here, where those two show a value of bytes as "…" alone, and the
+    # last four characters of a secret are shown only when they are ASCII.
     #
     # Logging is opt-in: a client logs only when it is given a logger (Client.new(logger:)
     # or ClickHouse::Loom.configure), any object with debug, info, warn and error, such as
@@ -82,13 +84,18 @@ module ClickHouse
       end
       private_class_method :after_scheme
 
-      # The value of header +name+ as it may appear in a log line.
+      # The value of header +name+ as it may appear in a log line. A name that is neither
+      # a String nor a Symbol is a credential header, and a credential that is not a
+      # String is never converted: no character of it is shown.
       def redact_header_value(name, value)
+        return "…" unless name.is_a?(String) || name.is_a?(Symbol)
+
         name = name.to_s.strip.downcase
         return value if name == NOT_A_CREDENTIAL || !name.end_with?(*CREDENTIAL_SUFFIXES)
+        return "…" unless value.is_a?(String)
 
         # The eight characters are counted on the last word, so a short one shows no character.
-        words = value.to_s.split
+        words = value.split
         scheme = words.first if words.size > 1 && name.end_with?("authorization")
         return redact_secret(words.last) unless scheme && SCHEMES.include?(scheme.downcase)
 

@@ -236,9 +236,39 @@ class LoggingTest < LoomTest
     assert_equal "…0001", Loom::Logging.redact_header_value("X-Api-Key", "made-up-key-0001".b)
   end
 
-  def test_a_header_name_or_value_that_is_no_string_is_read_as_its_text
+  # A header whose name or value is not text, and what a log line shows for it. The
+  # TypeScript and Python clients' suites hold the same rows in the types of their
+  # language.
+  NOT_TEXT_ROWS = [
+    ["X-Api-Key", 12_345_678_901, "…"],
+    ["X-Api-Key", nil, "…"],
+    ["X-Api-Key", ["made-up-key-0001"], "…"],
+    ["X-Api-Key", true, "…"],
+    ["Authorization", 12_345_678_901, "…"],
+    ["Authorization", nil, "…"],
+    ["Authorization", ["made-up-key-0001"], "…"],
+    ["Authorization", true, "…"],
+    [5, "made-up-key-0001", "…"],
+    [nil, "made-up-key-0001", "…"],
+    ["X-Team", 5, 5],
+  ].freeze
+
+  NOT_TEXT_ROWS.each_with_index do |(name, value, shown), row|
+    define_method(format("test_a_log_line_shows_the_header_that_is_not_text_of_row_%02d_as_the_row_says", row + 1)) do
+      assert_equal shown, Loom::Logging.redact_header_value(name, value), "#{name.inspect}: #{value.inspect}"
+    end
+  end
+
+  def test_a_header_name_that_is_a_symbol_is_read_as_its_text
     assert_equal "Bearer …0001", Loom::Logging.redact_header_value(:authorization, "Bearer made-up-token-0001")
-    assert_equal "…", Loom::Logging.redact_header_value("X-Api-Key", nil)
+    assert_equal "…", Loom::Logging.redact_header_value(:x_api_key, 12_345_678_901)
+    assert_equal "made-up-team", Loom::Logging.redact_header_value(:team, "made-up-team")
+  end
+
+  def test_the_header_copy_shows_a_name_or_a_credential_value_that_is_not_text_as_an_ellipsis_alone
+    shown = Loom::Logging.redact_headers("X-Api-Key" => 12_345_678_901, "X-Team" => 5, nil => "made-up-key-0001")
+
+    assert_equal({ "X-Api-Key" => "…", "X-Team" => 5, nil => "…" }, shown)
   end
 
   # Loom::Logging.redact_headers answered by +double+ while the block runs, and by the
