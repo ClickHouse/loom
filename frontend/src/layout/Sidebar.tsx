@@ -347,7 +347,10 @@ export function Sidebar() {
   useAfterPaint(() => {
     if (!identity || !pollsBadges) return;
     let cancelled = false;
+    let started = 0;
+    let published = 0;
     const fetch_ = async () => {
+      const poll = ++started;
       const tasks: Promise<void>[] = [];
       const next: AdminBadges = { conflicts: null, overCap: false, newAgents: 0 };
       // The first read after a decision counts again, where a minute's poll takes what is held.
@@ -441,7 +444,9 @@ export function Sidebar() {
       agentsTick.current += 1;
       // One answer once every read settles: a failed read hides its badge.
       await Promise.allSettled(tasks);
-      if (cancelled) return;
+      // A draft count can fall back to a second request and finish after the next poll.
+      if (cancelled || poll < published) return;
+      published = poll;
       // Counted once a count is shown: a read cut off by a re-run or refused leaves the next one fresh.
       if (next.conflicts !== null) decisionsCounted.current = decisions;
       useStore.setState({ adminBadges: next });

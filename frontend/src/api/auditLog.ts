@@ -1,6 +1,3 @@
-// The audit-log read and the parse of a row's subject. Apart from audit.ts, whose
-// retirement probe the sidebar imports at boot: only pages read the log, so this module
-// loads with them.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 

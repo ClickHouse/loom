@@ -13,7 +13,7 @@ async function painted(): Promise<void> {
 }
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, ReviewCounts, WhoAmI } from "../api";
-import { afterPaint } from "../lib/afterPaint";
+import { afterPaint, readSession } from "../lib/afterPaint";
 import { DOCS_URL } from "../lib/docsLinks";
 import { useStore, viewHref } from "../lib/state";
 import { Sidebar } from "./Sidebar";
@@ -413,6 +413,39 @@ describe("Sidebar admin drawer", () => {
     expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("3");
     // Five draws of the sidebar, each with its badge reads.
   }, 15_000);
+
+  it("keeps the newer badge when a slow draft count finishes after the next poll", async () => {
+    sessionStorage.clear();
+    const intervals = vi.spyOn(globalThis, "setInterval");
+    const now = vi.spyOn(Date, "now");
+    try {
+      let finish!: () => void;
+      vi.mocked(countReviewDrafts)
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finish = () => resolve({ skillDrafts: 1, documentDrafts: null });
+            }),
+        )
+        .mockResolvedValueOnce({ skillDrafts: 3, documentDrafts: 2 });
+      seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
+      useStore.setState({ view: "admin:health" });
+      render(<Sidebar />);
+      await painted();
+      const [minute] = intervals.mock.calls.filter(([, ms]) => ms === 60_000).pop() ?? [];
+      now.mockReturnValue(Date.now() + 60_000);
+      act(() => (minute as () => void)());
+      await painted();
+      const newer = { skillDrafts: 3, documentDrafts: 2 };
+      expect(useStore.getState().adminBadges).toMatchObject(newer);
+      await act(async () => finish());
+      expect(useStore.getState().adminBadges).toMatchObject(newer);
+      expect(readSession("badges:dev/team-a", 60_000)).toMatchObject(newer);
+    } finally {
+      now.mockRestore();
+      intervals.mockRestore();
+    }
+  });
 
   // One upstream change can flag hundreds of memories: the entry says notes wait with a
   // dot, never a count. Fails if the notes join the number, if no dot shows while notes
