@@ -214,8 +214,8 @@ to reply with the switch's answer; a save's hand-off and a work switch's request
 first, within the hook's 15-second timeout, and what a save kept arrives with the next
 prompt. Codex shows the agent a verbatim save's line, quoted text included, and tells it
 not to carry out the lines after it. A workstream's brief reaches the agent with the
-switch's answer. Right after loom: save, a work switch can answer that Loom is still
-saving the brief; send it again once the save is reported. The switches,
+switch's answer. Right after loom: save, a compaction or another work switch, a work switch
+can answer that Loom is still saving the brief; send it again in a minute. The switches,
 what they stop and what they do not are in
 [off the record](claude-code.md#off-the-record); they take effect once the plugin's
 hooks are [approved](#approve-the-hooks).

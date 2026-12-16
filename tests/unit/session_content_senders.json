@@ -117,25 +117,25 @@
       "category": "scope",
       "reason": "Sends repository routing, namespace identity or fixed listing limits; no prompt, transcript or changed-file payload."
     },
-    "integrations/claude-code-plugin/lib/switch-actions.mjs:session.brief_close:782809fceeebd34aa23a:1": {
+    "integrations/claude-code-plugin/lib/switch-actions.mjs:session.brief_close:ac2214ff1503d9d0a897:1": {
       "category": "scope",
-      "reason": "Sends the organization, namespace, session id, the workstream key `work/<name>` the session is bound to or a person named in a `loom: work` switch, and a fixed state; no prompt text, transcript or changed-file payload."
+      "reason": "Sends the organization, namespace, agent, session id, the workstream key `work/<name>` the session is bound to or a person named in a `loom: work` switch, and a fixed state; no prompt text, transcript or changed-file payload."
     },
-    "integrations/claude-code-plugin/lib/switch-actions.mjs:session.brief_close:d083aa4b8f69120402d7:1": {
+    "integrations/claude-code-plugin/lib/switch-actions.mjs:session.brief_close:250de7529a281d96e335:1": {
       "category": "scope",
-      "reason": "Sends the organization, namespace, session id, the workstream key `work/<name>` the session is bound to or a person named in a `loom: work` switch, and a fixed state; no prompt text, transcript or changed-file payload."
+      "reason": "Sends the organization, namespace, agent, session id, the workstream key `work/<name>` the session is bound to or a person named in a `loom: work` switch, and a fixed state; no prompt text, transcript or changed-file payload."
     },
-    "integrations/claude-code-plugin/lib/switch-actions.mjs:session.brief_get:04b245935ac3c017e973:1": {
+    "integrations/claude-code-plugin/lib/switch-actions.mjs:session.brief_get:275e46be659e921354f2:1": {
       "category": "scope",
-      "reason": "Sends the organization, namespace, session id and the workstream key `work/<name>` built from the name a person typed in a `loom: work` switch, with a fixed include-sections flag; no prompt text, transcript or changed-file payload."
+      "reason": "Sends the organization, namespace, agent, session id and the workstream key `work/<name>` a person typed in `loom: work new`; no prompt text, transcript or changed-file payload."
     },
-    "integrations/claude-code-plugin/lib/switch-actions.mjs:session.brief_get:d7610371bf87e1298001:1": {
+    "integrations/claude-code-plugin/lib/switch-actions.mjs:session.brief_get:bdbd7230b868a45da386:1": {
       "category": "scope",
-      "reason": "Sends the organization, namespace, session id and the workstream key `work/<name>` built from the name a person typed in a `loom: work` switch, with a fixed include-sections flag; no prompt text, transcript or changed-file payload."
+      "reason": "Sends the organization, namespace, agent, session id and the workstream key `work/<name>` built from the name a person typed in a `loom: work` switch, with a fixed include-sections flag; no prompt text, transcript or changed-file payload."
     },
-    "integrations/claude-code-plugin/lib/switch-actions.mjs:session.brief_list:996224ebb9a47156e465:1": {
+    "integrations/claude-code-plugin/lib/switch-actions.mjs:session.brief_list:e99c116b52dc7a8ac96a:1": {
       "category": "scope",
-      "reason": "Sends the organization, namespace, session id, the fixed `work/` key prefix and a fixed limit; no prompt, transcript or changed-file payload."
+      "reason": "Sends the organization, namespace, agent, session id, the fixed `work/` key prefix and a fixed limit; no prompt, transcript or changed-file payload."
     },
     "integrations/claude-code-plugin/lib/tracker-shunt.mjs:code.repos:7e64a7a652508549b0c9:1": {
       "category": "scope",
@@ -261,25 +261,25 @@
       "category": "scope",
       "reason": "Sends repository routing, namespace identity or fixed listing limits; no prompt, transcript or changed-file payload."
     },
-    "integrations/codex-plugin/lib/switch-actions.mjs:session.brief_close:782809fceeebd34aa23a:1": {
+    "integrations/codex-plugin/lib/switch-actions.mjs:session.brief_close:ac2214ff1503d9d0a897:1": {
       "category": "scope",
-      "reason": "Sends the organization, namespace, session id, the workstream key `work/<name>` the session is bound to or a person named in a `loom: work` switch, and a fixed state; no prompt text, transcript or changed-file payload."
+      "reason": "Sends the organization, namespace, agent, session id, the workstream key `work/<name>` the session is bound to or a person named in a `loom: work` switch, and a fixed state; no prompt text, transcript or changed-file payload."
     },
-    "integrations/codex-plugin/lib/switch-actions.mjs:session.brief_close:d083aa4b8f69120402d7:1": {
+    "integrations/codex-plugin/lib/switch-actions.mjs:session.brief_close:250de7529a281d96e335:1": {
       "category": "scope",
-      "reason": "Sends the organization, namespace, session id, the workstream key `work/<name>` the session is bound to or a person named in a `loom: work` switch, and a fixed state; no prompt text, transcript or changed-file payload."
+      "reason": "Sends the organization, namespace, agent, session id, the workstream key `work/<name>` the session is bound to or a person named in a `loom: work` switch, and a fixed state; no prompt text, transcript or changed-file payload."
     },
-    "integrations/codex-plugin/lib/switch-actions.mjs:session.brief_get:04b245935ac3c017e973:1": {
+    "integrations/codex-plugin/lib/switch-actions.mjs:session.brief_get:275e46be659e921354f2:1": {
       "category": "scope",
-      "reason": "Sends the organization, namespace, session id and the workstream key `work/<name>` built from the name a person typed in a `loom: work` switch, with a fixed include-sections flag; no prompt text, transcript or changed-file payload."
+      "reason": "Sends the organization, namespace, agent, session id and the workstream key `work/<name>` a person typed in `loom: work new`; no prompt text, transcript or changed-file payload."
     },
-    "integrations/codex-plugin/lib/switch-actions.mjs:session.brief_get:d7610371bf87e1298001:1": {
+    "integrations/codex-plugin/lib/switch-actions.mjs:session.brief_get:bdbd7230b868a45da386:1": {
       "category": "scope",
-      "reason": "Sends the organization, namespace, session id and the workstream key `work/<name>` built from the name a person typed in a `loom: work` switch, with a fixed include-sections flag; no prompt text, transcript or changed-file payload."
+      "reason": "Sends the organization, namespace, agent, session id and the workstream key `work/<name>` built from the name a person typed in a `loom: work` switch, with a fixed include-sections flag; no prompt text, transcript or changed-file payload."
     },
-    "integrations/codex-plugin/lib/switch-actions.mjs:session.brief_list:996224ebb9a47156e465:1": {
+    "integrations/codex-plugin/lib/switch-actions.mjs:session.brief_list:e99c116b52dc7a8ac96a:1": {
       "category": "scope",
-      "reason": "Sends the organization, namespace, session id, the fixed `work/` key prefix and a fixed limit; no prompt, transcript or changed-file payload."
+      "reason": "Sends the organization, namespace, agent, session id, the fixed `work/` key prefix and a fixed limit; no prompt, transcript or changed-file payload."
     },
     "integrations/codex-plugin/lib/tracker-shunt.mjs:code.repos:7e64a7a652508549b0c9:1": {
       "category": "scope",
@@ -563,7 +563,7 @@
     "integrations/claude-code-plugin/lib/repo-scope.mjs": "ac0abc255cf09bfc86459747dc0b03c67809786d77e3df0b7165b046180ed0a9",
     "integrations/claude-code-plugin/lib/session-brief.mjs": "95d86824facbf6fcf43cca2917c4c36e662971c1f3f6d3ce032abcf732f17f16",
     "integrations/claude-code-plugin/lib/session-start.mjs": "50241c1d90f83542ae52509b6344ed8dcfae36cfc3268d73eb1b67bcc76339e8",
-    "integrations/claude-code-plugin/lib/switch-actions.mjs": "7b46fab78c43b3c895750ca3f1162a9faae9f3a144791309520fb24e4230d85e",
+    "integrations/claude-code-plugin/lib/switch-actions.mjs": "c0b4bfa209671cd1fbbd71d12be6298d0e10faf442b532eb1b7bc0860f612d19",
     "integrations/claude-code-plugin/lib/task-inbox.mjs": "affe67093395a8d1f9def48b3a2f5d5e4913fcce315ac29e8a85b2bf5e356f53",
     "integrations/claude-code-plugin/lib/test-cost.mjs": "89e05d997d1b53a785b066662b81a63dd21615d577241b4860f790bfc36ca139",
     "integrations/claude-code-plugin/lib/tracker-shunt.mjs": "3f78e1c71805c5a009d01684e26821d4cb6cb107cc9a5cb7050fce7fcf70875a",
@@ -588,7 +588,7 @@
     "integrations/codex-plugin/lib/repo-scope.mjs": "ac0abc255cf09bfc86459747dc0b03c67809786d77e3df0b7165b046180ed0a9",
     "integrations/codex-plugin/lib/session-brief.mjs": "95d86824facbf6fcf43cca2917c4c36e662971c1f3f6d3ce032abcf732f17f16",
     "integrations/codex-plugin/lib/session-start.mjs": "50241c1d90f83542ae52509b6344ed8dcfae36cfc3268d73eb1b67bcc76339e8",
-    "integrations/codex-plugin/lib/switch-actions.mjs": "7b46fab78c43b3c895750ca3f1162a9faae9f3a144791309520fb24e4230d85e",
+    "integrations/codex-plugin/lib/switch-actions.mjs": "c0b4bfa209671cd1fbbd71d12be6298d0e10faf442b532eb1b7bc0860f612d19",
     "integrations/codex-plugin/lib/task-inbox.mjs": "affe67093395a8d1f9def48b3a2f5d5e4913fcce315ac29e8a85b2bf5e356f53",
     "integrations/codex-plugin/lib/test-cost.mjs": "89e05d997d1b53a785b066662b81a63dd21615d577241b4860f790bfc36ca139",
     "integrations/codex-plugin/lib/tracker-shunt.mjs": "3f78e1c71805c5a009d01684e26821d4cb6cb107cc9a5cb7050fce7fcf70875a",

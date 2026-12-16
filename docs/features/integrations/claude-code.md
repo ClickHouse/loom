@@ -420,8 +420,8 @@ go there, across branches, and the agent gets the workstream's brief with the ne
 ([workstreams](../plans-and-handoffs.md#workstreams)). `loom: work new <name>` starts one,
 and `loom: work close` closes the session's workstream and unbinds it. A `work` line that
 holds anything else, such as `loom: work in progress`, is refused with the forms and the
-name rule. Right after loom: save, a work switch can answer that Loom is still saving the
-brief; send it again once the save is reported.
+name rule. Right after loom: save, a compaction or another work switch, a work switch can
+answer that Loom is still saving the brief; send it again in a minute.
 
 While a session is off the record, its hooks send nothing it says or does: no capture,
 no conversation turn, no recall or file context, no session memory, brief, working-memory

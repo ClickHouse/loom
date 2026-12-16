@@ -156,8 +156,8 @@ with the forms. The agent cannot set a workstream: no op or tool binds one.
 - **Which brief a save goes to.** `LOOM_SESSION_BRIEF_KEY`, when set, wins every save, and a workstream
   then only tags the session's memories with `work:<name>`. Otherwise a bound session saves to
   `work/<name>` and an unbound one to `auto/<project>/<branch>`.
-- **Busy brief.** Right after loom: save, a work switch can answer that Loom is still saving the brief;
-  send it again once the save is reported.
+- **Busy brief.** Right after loom: save, a compaction or another work switch, a work switch can
+  answer that Loom is still saving the brief; send it again in a minute.
 - **Where it fails.** A request that fails, or a binding the plugin cannot record, changes nothing on this
   machine, and the answer says why. Off the record, a work switch answers that it cannot look up or change
   workstreams. Cline answers that workstreams are not available. Against an older server, a work switch

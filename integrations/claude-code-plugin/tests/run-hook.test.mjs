@@ -9,6 +9,7 @@ import {
   markedBegin,
   readRecalledStash,
   readRunState,
+  relayContext,
   retainFor,
   runIdFor,
   servedMemoryKeys,
@@ -245,4 +246,22 @@ test("the run's state keeps the commit its begin started from, when it is a full
     writeRunBegun("s2", "cc-s2", { tmp, startHead: bad });
     assert.equal("start_head" in readRunState("s2", tmp), false, String(bad));
   }
+});
+
+test("relayContext puts a workstream brief after the person's line, or after the agent's line when there is none", () => {
+  const sw = { kind: "work" };
+  const brief = "Loom workstream brief work/ledger-move (revision 3, saved 2 hours ago).";
+  const only = "The user's prompt is only a Loom switch. Reply with this line, word for word, and nothing else: ";
+  assert.equal(
+    relayContext({ sw, person: "Loom: this session continues ledger-move.", agent: "", briefs: [brief] }, "codex"),
+    `${only}Loom: this session continues ledger-move.\n${brief}`,
+  );
+  // A prompt with text after the switch and a due save line for the agent.
+  assert.equal(
+    relayContext({ sw: { ...sw, rest: "fix it" }, person: "P.", agent: "A.", briefs: [brief] }, "codex"),
+    `A.\nStart your reply with this line, word for word, then answer the rest of the prompt: P.\n${brief}`,
+  );
+  assert.equal(relayContext({ sw: {}, person: "", agent: "A.", briefs: [brief] }, "codex"), `A.\n${brief}`);
+  assert.equal(relayContext({ sw: {}, person: "", agent: "", briefs: [brief] }, "codex"), brief);
+  assert.equal(relayContext({ sw: {}, person: "", agent: "" }, "codex"), "");
 });

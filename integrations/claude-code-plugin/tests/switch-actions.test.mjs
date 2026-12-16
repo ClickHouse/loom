@@ -943,6 +943,29 @@ test("a leave window below the bar moves the brief cursor and the next hand-off 
   assert.deepEqual([events.includes("Renamed it."), events.includes("Third:")], [false, true]);
 });
 
+test("work new or close after a continue leaves the brief of the workstream left undelivered", async () => {
+  const routes = {
+    "session.brief_get": ok(got("a")),
+    "session.brief_save": ok({ brief_key: "work/b", revision: 1, changed: true }),
+    "session.brief_close": ok({ brief_key: "work/a", state: "closed" }),
+  };
+  for (const [op, name] of [
+    ["new", "b"],
+    ["close", undefined],
+  ]) {
+    const p = payload();
+    await work("continue", "a", fake(routes), { p });
+    // Claude Code blocks a prompt that is only a switch, so no prompt delivered the brief.
+    await work(op, name, fake(routes), { p, view: viewOf("a") });
+    assert.deepEqual(takeNotices(p.session_id, NOW + 1000).briefs, [], op);
+  }
+  // A binding that does not move keeps the brief owed.
+  const p = payload();
+  await work("continue", "a", fake(routes), { p });
+  await work("close", undefined, fake(routes, { binds: false }), { p, view: viewOf("a") });
+  assert.equal(takeNotices(p.session_id, NOW + 1000).briefs.length, 1);
+});
+
 test("a binding that cannot be recorded answers WS-NEW-FAILED for new and WS-UNREACHABLE for continue and close, and queues no brief notice", async () => {
   const routes = {
     "session.brief_save": ok({ brief_key: "work/x", revision: 1, changed: true }),

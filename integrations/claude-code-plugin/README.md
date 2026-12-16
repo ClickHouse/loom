@@ -1131,8 +1131,8 @@ again), `loom: work <name>` binds the session to a named workstream
 where the session stands. Only the person sets one; the plugin's prompt hook
 applies it ([off the record](../../docs/features/integrations/claude-code.md#off-the-record),
 [workstreams](../../docs/features/plans-and-handoffs.md#workstreams)). Right after
-loom: save, a work switch can answer that Loom is still saving the brief; send it
-again once the save is reported.
+loom: save, a compaction or another work switch, a work switch can answer that Loom
+is still saving the brief; send it again in a minute.
 
 The memory skill complements ambient capture: the hooks record what happened
 (conversation turns included, by the Stop hook); the skill covers the facts

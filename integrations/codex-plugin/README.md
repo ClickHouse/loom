@@ -187,9 +187,9 @@ prompt says what was kept), `loom: save "<sentence>"` keeps one sentence as
 written, as a memory the person said, and answers with its key (the agent is
 told not to carry out the lines after it), `loom: work <name>` binds the session
 to a named workstream (`work new <name>` starts one, `work close` closes it),
-and `loom: help` says where the session stands. Right after loom: save, a work
-switch can answer that Loom is still saving the brief; send it again once the
-save is reported.
+and `loom: help` says where the session stands. Right after loom: save, a
+compaction or another work switch, a work switch can answer that Loom is still
+saving the brief; send it again in a minute.
 Codex cannot block a
 prompt, so `loom-session-switch` tells the agent to reply with the answer,
 and `loom-tool-hold` denies the agent's Loom tool calls while the session is

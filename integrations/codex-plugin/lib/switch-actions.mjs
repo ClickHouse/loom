@@ -19,7 +19,8 @@
 //                Before the binding changes, the turns since the brief cursor
 //                go to the brief they belong to (`leave`). A continued
 //                workstream's brief goes to the notices file, which the next
-//                prompt that reaches the model gives the agent.
+//                prompt that reaches the model gives the agent, unless the
+//                binding moves first.
 //
 // Imported by the prompt hooks only (hooks/loom-record.mjs,
 // hooks/loom-session-switch.mjs): lib/session-switches.mjs is in the code
@@ -41,7 +42,7 @@ import {
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { sessionRunId } from "./run-hook.mjs";
 import { msOf, plain } from "./run-intent.mjs";
-import { NOTICE_LINE_MAX, appendNotice, failedLine, noticeBytes, noticesPath } from "./save-report.mjs";
+import { NOTICE_LINE_MAX, appendNotice, failedLine, forgetBriefs, noticeBytes, noticesPath } from "./save-report.mjs";
 import { briefBody, briefBranch, briefEnabled, resolveBriefKey, spokenAge } from "./session-brief.mjs";
 import { briefHandOff, memoryHandOff, newWindowId, workTags } from "./session-handoff.mjs";
 import { boundWorkName, setSessionWork } from "./session-lineage.mjs";
@@ -403,13 +404,15 @@ async function workAction(action, payload, { view, env, now, deadline, deps }) {
     session_id: sid,
     ...extra,
   });
-  const bound = () => ({ timeoutMs: Math.max(1, Math.min(requestTimeoutMs(), deadline - Date.now())) });
-  const bind = (name) =>
-    deps.setSessionWork(payload, name && { name, org: scope.org, namespace: scope.namespace, at_ms: now }, {
-      client: action.client,
-      now,
-      env,
-    });
+  const requestOpts = () => ({ timeoutMs: Math.max(1, Math.min(requestTimeoutMs(), deadline - Date.now())) });
+  // Once the binding moves, a brief still owed is of a workstream the session
+  // left: a blocked switch prompt delivers none, so a later prompt would.
+  const bind = (name) => {
+    const work = name && { name, org: scope.org, namespace: scope.namespace, at_ms: now };
+    if (!deps.setSessionWork(payload, work, { client: action.client, now, env })) return false;
+    forgetBriefs(sid, now);
+    return true;
+  };
   // The turns before the switch go to the brief they belong to, before the
   // binding changes the key a save resolves. The cursor moves past them
   // whatever the hand-off answers, so they never go to the new brief. The
@@ -428,7 +431,11 @@ async function workAction(action, payload, { view, env, now, deadline, deps }) {
 
   if (sw.op === "close") {
     if (await busy()) return answer(busyLine(old));
-    const c = await deps.post("session.brief_close", body({ brief_key: `work/${old}`, state: "closed" }), bound());
+    const c = await deps.post(
+      "session.brief_close",
+      body({ brief_key: `work/${old}`, state: "closed" }),
+      requestOpts(),
+    );
     // A brief that is gone has nothing left to close.
     if (outcomeOf(c) === "ok" || (c.status === 404 && c.body?.detail?.code === "RESOURCE_NOT_FOUND")) {
       return answer(bind(null) ? closedLine(old) : WORK_UNREACHABLE);
@@ -454,13 +461,13 @@ async function workAction(action, payload, { view, env, now, deadline, deps }) {
       if_revision: 0,
       sections: {},
     };
-    const res = await deps.post("session.brief_save", created, bound());
+    const res = await deps.post("session.brief_save", created, requestOpts());
     if (outcomeOf(res) === "ok") {
       if (!bind(name)) return answer(newFailedLine(name, "could not record it on this machine"));
       return answer(startedWorkLine(name, old));
     }
     if (res.status === 409) {
-      const g = bodyOf(await deps.post("session.brief_get", body({ brief_key: key }), bound()));
+      const g = bodyOf(await deps.post("session.brief_get", body({ brief_key: key }), requestOpts()));
       if (!g?.found) return answer(newFailedLine(name, "it already exists"));
       const age = ageOf(g.updated_at, now);
       return answer(
@@ -470,11 +477,15 @@ async function workAction(action, payload, { view, env, now, deadline, deps }) {
     return answer(outcomeOf(res) === "refused" ? newFailedLine(name, reasonOf(res)) : WORK_UNREACHABLE);
   }
 
-  const got = await deps.post("session.brief_get", body({ brief_key: key, include_sections: true }), bound());
+  const got = await deps.post("session.brief_get", body({ brief_key: key, include_sections: true }), requestOpts());
   const g = bodyOf(got);
   if (!g) return answer(failedWork(got));
   if (!g.found) {
-    const listed = await deps.post("session.brief_list", body({ key_prefixes: ["work/"], limit: LIST_LIMIT }), bound());
+    const listed = await deps.post(
+      "session.brief_list",
+      body({ key_prefixes: ["work/"], limit: LIST_LIMIT }),
+      requestOpts(),
+    );
     // An older server ignores key_prefixes and lists every brief.
     const names = (bodyOf(listed)?.briefs ?? [])
       .map((b) => String(b?.brief_key ?? ""))
@@ -497,7 +508,7 @@ async function workAction(action, payload, { view, env, now, deadline, deps }) {
   // Before the reopen, so a busy lease changes nothing.
   if (!same && (await busy())) return answer(busyLine(old));
   if (closed) {
-    const c = await deps.post("session.brief_close", body({ brief_key: key, state: "open" }), bound());
+    const c = await deps.post("session.brief_close", body({ brief_key: key, state: "open" }), requestOpts());
     if (outcomeOf(c) !== "ok") return answer(closeFailed(c));
   }
   if (!same && !bind(name)) return answer(WORK_UNREACHABLE);

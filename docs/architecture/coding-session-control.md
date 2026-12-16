@@ -639,9 +639,10 @@ deadline:
   brief cursor stays past the turns before the switch whatever the post answers, and a
   window under the bar or with no events is passed over, so none of those turns reaches
   the next workstream's brief. Its lease wait is at most 2 seconds and leaves one request
-  bound for the post after it. A lease still held then (a Stop's or a save's brief job)
-  changes nothing, and the answer says the brief is still being saved, since binding
-  anyway would send the turns from before the switch to the new brief. With
+  bound for the post after it. A lease still held then (the brief job of a save, a
+  compaction or another work switch) changes nothing, and the answer says the brief is
+  still being saved, since binding anyway would send the turns from before the switch to
+  the new brief. With
   `LOOM_SESSION_BRIEF_KEY` set or briefs off, `leave` runs no hand-off: the key does not
   change.
 - **New.** `session.brief_save` with `if_revision: 0`, empty sections and trigger
@@ -674,9 +675,13 @@ notices line, 4,000 UTF-8 bytes, so concurrent appends do not interleave: it dro
 questions, then next steps, from the last, then cuts the status and the goal to the
 longest prefix that fits, never the header or the block's close tag. `withDueNotices`
 delivers the newest brief not yet told as agent context at the next prompt that reaches
-the model, and marks older ones told unshown; off the record it waits. The brief must
-reach the agent inline, and Claude Code shows a hook's text whole only up to 10,000
-characters (`PRIMER_TEXT_MAX`): on a prompt that carries a brief, `mergedAnswer` in
+the model, and marks older ones told unshown; off the record it waits. Each binding the
+switch records marks the briefs not yet told as told (`forgetBriefs`), before a continue
+queues its own: under Claude Code a prompt that is only a switch is blocked and delivers
+nothing, so after `work new` or `work close` the next prompt would otherwise give the
+agent the brief of a workstream the session has left. The brief must reach the agent
+inline, and Claude Code shows a hook's text whole only up to 10,000 characters
+(`PRIMER_TEXT_MAX`): on a prompt that carries a brief, `mergedAnswer` in
 `hooks/loom-record.mjs` drops whole script contexts from the last until the answer fits,
 never the switch line or the brief. Under Codex, `relayContext` puts it after the
 person's line.

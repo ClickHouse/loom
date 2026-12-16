@@ -13,7 +13,9 @@
 //   unknown {id, at}                        a save whose outcome could not be learned
 //   brief   {id, key, text, at}             a workstream the session now continues: its
 //                                           brief for the agent (lib/switch-actions.mjs)
-//   told    {id, what, at}                  a line was delivered: "pending" or "final"
+//   told    {id, what, at}                  a line was delivered: "pending" or "final";
+//                                           a brief is also told when the session leaves
+//                                           its workstream first (forgetBriefs)
 // Each line stays under NOTICE_LINE_MAX, so concurrent O_APPEND writes from a
 // hook and a flusher do not interleave. SessionEnd removes the file and the
 // day-old sweep removes one a session left behind.
@@ -287,6 +289,17 @@ export function takeNotices(sid, now = Date.now(), { agentKeys = true, skip, tmp
   const file = noticesPath(sid, { tmp });
   for (const ev of due.told) appendNotice(file, ev);
   return due;
+}
+
+/** A `told` event for each workstream brief of this session not yet told:
+ *  the binding moved, so the session has left that workstream. */
+export function forgetBriefs(sid, now = Date.now(), { tmp } = {}) {
+  const events = readNotices(sid, { tmp });
+  const told = new Set(events.filter((ev) => ev.e === "told").map((ev) => ev.id));
+  const file = noticesPath(sid, { tmp });
+  for (const ev of events) {
+    if (ev.e === "brief" && !told.has(ev.id)) appendNotice(file, { e: "told", id: ev.id, what: "final", at: now });
+  }
 }
 
 const joined = (a, b) => [a, b].filter(Boolean).join(" ");

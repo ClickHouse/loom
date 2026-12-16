@@ -272,7 +272,8 @@ be written ([Cline hooks](../../cline/README.md#off-the-record)).
   brief, cut to 2,000 characters, goes to the notices file, and the next
   prompt that reaches the model gives it to the agent right after the
   switch's line, with the waited scripts' contexts cut whole to keep the
-  answer within 10,000 characters. Each request is bounded by the request
+  answer within 10,000 characters; a binding recorded before that prompt
+  drops it, since the session has left that workstream. Each request is bounded by the request
   bound and the action's 12 seconds. A request that fails, or a binding the
   record cannot keep, binds nothing; an off session sends nothing; Cline
   answers that workstreams are not available.
