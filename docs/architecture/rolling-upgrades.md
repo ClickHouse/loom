@@ -6879,7 +6879,11 @@ full stop covers it.
      error of the same call, then lists that item's errors. N answers one error of type
      `too_many_keys` for a nested object that takes no unknown key and holds more than
      20 keys over its fields. N-1 validates every item and names every unknown key,
-     lists the first 20 errors and counts the rest in `errors_more`. A call one build
+     lists the first 20 errors and counts the rest in `errors_more`. The declared body
+     of a route that is not an op follows the same rule on N, the body itself included
+     when it takes no unknown key, and its 422 lists the errors as `detail`, with no
+     count; a cell administration action whose context parses answers its
+     `invalid_arguments` refusal envelope instead, on both builds. A call one build
      accepts the other accepts, and a call one refuses the other refuses. A client reads
      `type`, `loc` and `msg` of the errors listed, which both builds serve, and treats
      an unknown `type` as it treats any other. No fleet gate, and a rollback leaves
@@ -7167,7 +7171,25 @@ full stop covers it.
      `tests/integration/test_learnings_boot.py` checks it on a live ClickHouse and
      Postgres; the mixed-version gate does not check this rule.
 
-371. **The compiler tiers a head's tree calls for** (`tree_producers` in
+371. **Check flags on meeting decisions** (no migration): only N's extractor finds check
+     flags, into the `check_flags` column the lineage edge already has; an edge an older
+     build wrote reads `[]` until N mines its transcript again. N-1 writes `[]` when it
+     writes a meeting edge: a new one, or a stored one it rewrites because its quotes,
+     section, revision or source name changed. N-1 never rewrites an edge for its flags
+     alone, so the flags an N mine found stay through N-1's mines of the same text. N
+     serves the flags with `recording_file` and `offset_text`, additive fields, prints a
+     `Check …` line under the decision in agent text, and cuts a section never between a
+     decision and its check lines. N-1's memory reads and agent text serve no flags and
+     print no check line, while its `decision.review_queue` serves the stored flags
+     without `recording_file` and `offset_text`, as do its dashboard's queue rows and
+     `loom review list` read from it, and its `decision.review` counts them in
+     `check_flags_reviewed`. So the same decision reads with or without its flags by
+     replica and surface. A flag's `reviewed` is read from the review records both builds
+     write, and a confirm on either build reviews every flag. A rollback leaves the flags
+     on the edges, which N-1 serves as above; erasure empties them with the edge's quotes
+     on both builds. The mixed-version gate does not check this rule.
+
+372. **The compiler tiers a head's tree calls for** (`tree_producers` in
      `code_index_state`; no migration): each of N's writers of `git_head` publishes the
      row before it moves the head to a commit, from that commit's tree in the mirror,
      with a digest of the entry's prefixes and denylist settings, and keeps the entry of
@@ -7195,7 +7217,7 @@ full stop covers it.
      `tests/unit/test_code_coverage_watch.py` checks the ordering N-1 writes in and that a
      delivery N-1 made stands; the mixed-version gate does not check this rule.
 
-372. **A branch keeps the compiler tiers its entry excludes**
+373. **A branch keeps the compiler tiers its entry excludes**
      (`loom.code_repos.scip_excluded_producers`, migration
      `261_code_repo_excluded_producers.sql`): N's `code.repo.add_branch` writes the source
      entry's `scip_excluded_producers` into the branch's row, and N reads it back into the

@@ -99,16 +99,20 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   dashboard's line names the first four and counts the others the same way. The Python,
   TypeScript, Ruby, Rust, Java and .NET clients keep both fields on the error's
   `detail`; the Go client's error carries the code and the message. A list or object of
-  an op's input that states no maximum length, and an object whose values are checked,
+  an op's input, or of the declared body of a route that is not an op, that states no
+  maximum length, and an object whose values are checked,
   stops at its first invalid item, so the errors listed for it are that item's; so does
   the widest list of an input whose stated maxima multiply past 20,000 errors, such as
   `entries` of `memory.bulk_set`. A nested object that takes no unknown key and holds
   more than 20 keys over its fields is one error of type `too_many_keys`, with `max_keys`
-  and `keys` in `ctx`. Over MCP the tool
+  and `keys` in `ctx`; in the declared body of a route that is not an op that object can
+  be the body itself, at `loc` `["body"]`. Over MCP the tool
   result's `structuredContent` carries the same `errors` and `errors_more`, and the
   [MCP reference](./mcp.md#errors) describes the example call the tool error shows. A
   422 from a route that is not an op has the list itself as `detail`, under the same
-  rules, and no count.
+  rules, and no count; a
+  [cell administration](../architecture/cells.md#administration-across-cells) action
+  whose context parses answers its `invalid_arguments` refusal envelope instead.
 - The `X-Request-Id` response header (echoed from your request when it is 1 to 64
   letters, digits, `.`, `_` or `-`, else a fresh UUID)
   identifies the call on the server's ledger and in its logs. Quote it in a bug

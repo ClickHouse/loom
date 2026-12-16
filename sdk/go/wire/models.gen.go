@@ -921,16 +921,18 @@ type ChangedFile struct {
 
 // CheckFlagOut is a model used by Loom operations.
 type CheckFlagOut struct {
-	Category   string           `json:"category"`
-	Text       string           `json:"text"`
-	Field      string           `json:"field"`
-	QuoteIndex Optional[int64]  `json:"quote_index,omitempty"`
-	CharStart  int64            `json:"char_start"`
-	CharEnd    int64            `json:"char_end"`
-	OffsetMs   Optional[int64]  `json:"offset_ms,omitempty"`
-	SaidAt     Optional[string] `json:"said_at,omitempty"`
-	Suggestion *string          `json:"suggestion,omitempty"`
-	Reviewed   *bool            `json:"reviewed,omitempty"`
+	Category      string           `json:"category"`
+	Text          string           `json:"text"`
+	Field         string           `json:"field"`
+	QuoteIndex    Optional[int64]  `json:"quote_index,omitempty"`
+	CharStart     int64            `json:"char_start"`
+	CharEnd       int64            `json:"char_end"`
+	OffsetMs      Optional[int64]  `json:"offset_ms,omitempty"`
+	SaidAt        Optional[string] `json:"said_at,omitempty"`
+	Suggestion    *string          `json:"suggestion,omitempty"`
+	Reviewed      *bool            `json:"reviewed,omitempty"`
+	RecordingFile *int64           `json:"recording_file,omitempty"`
+	OffsetText    *string          `json:"offset_text,omitempty"`
 }
 
 // CheckIn is a model used by Loom operations.

@@ -2980,6 +2980,10 @@ pub struct CheckFlagOut {
     pub suggestion: String,
     #[serde(default = "default_check_flag_out_reviewed")]
     pub reviewed: bool,
+    #[serde(default = "default_check_flag_out_recording_file")]
+    pub recording_file: Integer,
+    #[serde(default = "default_check_flag_out_offset_text")]
+    pub offset_text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98745,6 +98749,12 @@ fn default_check_flag_out_suggestion() -> String {
 }
 fn default_check_flag_out_reviewed() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_check_flag_out_recording_file() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_check_flag_out_offset_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_context_use_guidance_check_flags() -> Option<Vec<CheckFlagOut>> {
     serde_json::from_str("null").expect("schema default")

@@ -1042,6 +1042,8 @@ export interface CheckFlagOut {
   said_at?: string | null;
   suggestion?: string;
   reviewed?: boolean;
+  recording_file?: number;
+  offset_text?: string;
 }
 
 export interface QuoteOut {
