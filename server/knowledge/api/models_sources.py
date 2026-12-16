@@ -258,6 +258,8 @@ _STORE_CHECK = (
     "Recording sources, namespace admins only: the Zoom check follow_store is turned on "
     "against; absent for everyone else and for another kind."
 )
+# The fields a source read answers only to a namespace admin, dropped when None.
+_ADMIN_FIELDS = (*HOLD_FIELDS, "store_check")
 _RETENTION_UNREADABLE = (
     "True when Loom could not read the source's stored retention: retention_days and "
     "retention_scope then show the defaults, not the stored values, and the source stays "
@@ -1011,8 +1013,8 @@ class KnowledgeSourceEntry(BaseModel):
     )
 
     @model_serializer(mode="wrap")
-    def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return omit_none(handler(self), (*HOLD_FIELDS, "store_check"))
+    def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return omit_none(handler(self), _ADMIN_FIELDS)
 
 
 class KnowledgeSourceListInput(BaseModel):
@@ -1713,8 +1715,8 @@ class KnowledgeSourceInspectOutput(BaseModel):
     decisions: SourceDecisions = Field(default_factory=SourceDecisions)
 
     @model_serializer(mode="wrap")
-    def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return omit_none(handler(self), (*HOLD_FIELDS, "store_check"))
+    def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return omit_none(handler(self), _ADMIN_FIELDS)
 
 
 class KnowledgeSourceCheckInput(BaseModel):

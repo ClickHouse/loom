@@ -268,15 +268,17 @@ For each source, under its turn lease:
    candidates of an applied `store_check` change and those of its follow sweeps
    ([follow-the-store](#follow-the-store)). With the switch off the leg removes nothing:
    an applied `store_check` change turned it on, so off means it was turned off since, and
-   step 5 cancels those candidates. A follow id in `unsettled` is a turn-off whose own
-   cancel did not finish: step 5 cancels it before the leg reads it again.
+   step 5 cancels those candidates. A follow id in `unsettled` is a turn-off governance
+   has not settled yet: step 5 cancels it, again if the op's own cancel finished, before
+   the leg reads it again.
 5. Settle each of the row's `unsettled` ids: an applied rule change once its rule is
    swept or no longer active (removed, or never written); another applied change once
-   the visit's legs have finished (a short page, or nothing to apply); either once it is
-   more than 8 days old; a cancelled change, or an id with no change row that reads (such
-   as the follow and check ids that turning `follow_store` off leaves), at once. Its
-   candidate records are cancelled once, by the change id (a Zoom store check's by its
-   check id), and the id leaves the row. A change still pending is left.
+   the visit's legs, the store leg among them, have finished (a short page, or nothing to
+   remove); either once it is more than 8 days old; a cancelled change, or an id with no
+   change row that reads (such as the follow and check ids that turning `follow_store`
+   off leaves), at once. Its candidate records are cancelled once, by the change id (a
+   Zoom store check's by its check id), and the id leaves the row. A change still pending
+   is left.
 6. Write the counts, and clear or set `blocked`.
 
 A source the pass cannot finish (its budget ran out) is first in the next pass. The

@@ -618,8 +618,9 @@ async def _store_deletions(
     """What Zoom deleted, while the source follows the store: the candidates of its applied
     `store_check` changes and its own follow candidates. Off, nothing: an applied
     `store_check` change turned it on, so off means it was turned off since, and the
-    settle step cancels them. The follow id in `unsettled` is a turn-off whose cancel did
-    not finish: the settle step cancels it first. Answers whether every id was drained."""
+    settle step cancels them. A follow id in `unsettled` is a turn-off governance has not
+    settled yet: the settle step cancels it, again if the op's own cancel finished, before
+    this leg reads it again. Answers whether every id was drained."""
     if not stored.controls.follow_store:
         return True
     state = read.states.get(src.name)
