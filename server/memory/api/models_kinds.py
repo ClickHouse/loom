@@ -14,9 +14,15 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import asdict
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    model_serializer,
+)
 
 from server.core.naming import SENTINEL
 from server.memory.api.models_common import IdentityName
@@ -107,6 +113,11 @@ class StatusSet(BaseModel):
     status_on: str = ""
 
 
+# Text a record op needs, stored stripped: whitespace alone answers 422 before any write.
+_Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+_Sentences = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+
+
 class KindRecordInput(BaseModel):
     """The writer identity and options every kind record op takes."""
 
@@ -121,7 +132,7 @@ class KindRecordInput(BaseModel):
     # joined by -).
     memory_key: str = Field(default="", max_length=256)
     # A short name, the row's title.
-    name: str = Field(min_length=1, max_length=200)
+    name: _Name
     # Keys of memories this rests on; each becomes a watched depends_on edge, and a change
     # to one flags this row.
     depends_on: list[str] = Field(default_factory=list, max_length=20)
@@ -133,7 +144,7 @@ class KindRecordInput(BaseModel):
 
 class HypothesisRecordInput(KindRecordInput):
     # The claim, as one or two sentences.
-    claim: str = Field(min_length=1, max_length=2000)
+    claim: _Sentences
     # What result would show the claim wrong.
     refutation_criterion: str = Field(default="", max_length=1000)
     # Why the team expects it to hold.
@@ -145,7 +156,7 @@ class HypothesisRecordInput(KindRecordInput):
 
 class RequirementRecordInput(KindRecordInput):
     # What is required, as one or two sentences.
-    statement: str = Field(min_length=1, max_length=2000)
+    statement: _Sentences
     # Why it is required.
     rationale: str = Field(default="", max_length=4000)
     # Where it comes from: a customer, a contract, a regulation, a person.

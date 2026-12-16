@@ -169,7 +169,9 @@ class MemoryRecordWriteInput(BaseModel):
     agent: str = ""
     user_id: IdentityName = "-"
     session_id: IdentityName = "-"
-    # Field name → value and state; names outside the schema or missing required ones are 400.
+    # Field name → value and state; names outside the schema or missing required ones are 400,
+    # and a hypothesis record's stated_status, stated_at and stated_by 422: hypothesis.record
+    # sets them.
     fields: dict[str, RecordFieldInput] = Field(fail_fast=True)
     # When the fact became true in the world; closes the superseded record's `valid_to`.
     valid_at: datetime | None = None

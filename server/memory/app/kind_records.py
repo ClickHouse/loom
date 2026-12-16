@@ -58,6 +58,7 @@ from server.memory.domain.record_kinds import (
     KINDS,
     KINDS_MIGRATION,
     SCHEMA_FIELDS,
+    STATED_FIELDS,
     STATUS_BY,
     STATUS_FAMILY,
     KindSpec,
@@ -81,10 +82,6 @@ from server.memory.store.lifecycle import is_live
 from server.memory.store.reads import kind_heads
 
 log = logging.getLogger(__name__)
-
-# A hypothesis record's stated status: the status, when and by whom, copied forward by a
-# re-record that states none.
-_STATED = ("stated_status", "stated_at", "stated_by")
 
 
 async def kinds_open() -> bool:
@@ -239,7 +236,7 @@ async def record_kind(
     None keeps the stated one). Nothing is written while the kinds gate is closed, nor for
     a key the writer holds a row of another type at."""
     from server.memory.app.kind_status import recompute
-    from server.memory.app.records import handle_memory_record_write
+    from server.memory.app.records import write_record
     from server.memory.app.write import handle_memory_set
 
     await require_kinds_open()
@@ -312,7 +309,7 @@ async def record_kind(
         )
     count_attribute_tags(added)
     with own_write_reads():
-        record = await handle_memory_record_write(
+        record = await write_record(
             MemoryRecordWriteInput(
                 org=org,
                 namespace=namespace,
@@ -401,7 +398,7 @@ def _with_stated(
     if prior_json is None or spec.kind != "hypothesis":
         return fields
     kept = parse_record_json(prior_json)
-    return {**fields, **{name: str(kept[name]) for name in _STATED if kept.get(name)}}
+    return {**fields, **{name: str(kept[name]) for name in STATED_FIELDS if kept.get(name)}}
 
 
 async def _written_state(
@@ -443,8 +440,8 @@ async def handle_hypothesis_record(input: HypothesisRecordInput) -> HypothesisRe
         KINDS["hypothesis"],
         input,
         {
-            "name": input.name.strip(),
-            "claim": input.claim.strip(),
+            "name": input.name,
+            "claim": input.claim,
             "refutation_criterion": input.refutation_criterion.strip(),
             "rationale": input.rationale.strip(),
         },
@@ -469,8 +466,8 @@ async def handle_requirement_record(input: RequirementRecordInput) -> Requiremen
         KINDS["requirement"],
         input,
         {
-            "name": input.name.strip(),
-            "statement": input.statement.strip(),
+            "name": input.name,
+            "statement": input.statement,
             "rationale": input.rationale.strip(),
             "source": input.source.strip(),
             "exception": input.exception.strip(),

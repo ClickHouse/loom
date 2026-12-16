@@ -2184,7 +2184,7 @@ Write one typed record (schema name + fields, optional validity window); a newer
 | `agent` | `str` | `''` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
-| `fields` | `dict[str, RecordFieldInput]` | required | Field name → value and state; names outside the schema or missing required ones are 400. |
+| `fields` | `dict[str, RecordFieldInput]` | required | Field name → value and state; names outside the schema or missing required ones are 400, and a hypothesis record's stated_status, stated_at and stated_by 422: hypothesis.record sets them. |
 | `valid_at` | `datetime \| None` | `None` | When the fact became true in the world; closes the superseded record's `valid_to`. |
 | `valid_to` | `datetime \| None` | `None` | When the fact stops being true; None = open-ended. |
 

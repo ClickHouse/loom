@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -130,8 +131,10 @@ def test_recompute_writes_the_latest_assessment_and_answers_it(world: _World) ->
 
 
 def test_a_writers_stated_status_is_an_assessment(world: _World) -> None:
-    fields = '{"stated_status": "supported", "stated_at": "2026-12-16T08:00:00+00:00"}'
-    world.records = [KindRecord(HYP, ("a", "-", "-"), "rec-1", fields, T0)]
+    stated = T0 + timedelta(days=2)
+    fields = json.dumps({"stated_status": "supported", "stated_at": stated.isoformat()})
+    written = stated.replace(tzinfo=None) + timedelta(seconds=1)
+    world.records = [KindRecord(HYP, ("a", "-", "-"), "rec-1", fields, written)]
     world.heads["exp:a"] = _exp("exp:a")
     world.edges = [_edge("exp:a", "refutes")]
     out = _recompute()
@@ -139,8 +142,24 @@ def test_a_writers_stated_status_is_an_assessment(world: _World) -> None:
         ("supported", "writer", "2026-12-16")
     ]
     # Another writer's record states nothing for this row.
-    world.records = [KindRecord(HYP, ("b", "-", "-"), "rec-2", fields, T0)]
+    world.records = [KindRecord(HYP, ("b", "-", "-"), "rec-2", fields, written)]
     assert _recompute()[0].status_by == "exp:a"
+
+
+def test_a_stated_time_reads_no_later_than_the_second_its_record_was_written(
+    world: _World,
+) -> None:
+    # A stored stated_at past the record's own write (an older build's memory.record.write
+    # took one) reads as the end of that second, so a later experiment still outranks it.
+    fields = '{"stated_status": "supported", "stated_at": "2099-01-01T00:00:00+00:00"}'
+    world.records = [KindRecord(HYP, ("a", "-", "-"), "rec-1", fields, T0.replace(tzinfo=None))]
+    out = _recompute()
+    assert [(s.status, s.status_by, s.status_on) for s in out] == [
+        ("supported", "writer", "2026-12-14")
+    ]
+    world.heads["exp:a"] = _exp("exp:a")
+    world.edges = [_edge("exp:a", "refutes", T0 + timedelta(seconds=1))]
+    assert [(s.status, s.status_by) for s in _recompute()] == [("refuted", "exp:a")]
 
 
 def test_a_recompute_that_read_older_evidence_does_not_overwrite_a_newer_status(

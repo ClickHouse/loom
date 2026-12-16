@@ -267,6 +267,10 @@ def test_status_from_breaks_a_tie_refuted_first() -> None:
     # At one instant and one outcome, an experiment over the writer, then the first key.
     win = rk.status_from([_writer("refuted"), _exp("exp:b", "refuted"), _exp("exp:a", "refuted")])
     assert win is not None and win.key == "exp:a"
+    # A key that another key extends sorts first, in either order given.
+    for told in (["exp:ab", "exp:a"], ["exp:a", "exp:ab"]):
+        win = rk.status_from([_exp(k, "refuted") for k in told])
+        assert win is not None and win.key == "exp:a"
 
 
 def test_tests_assesses_nothing() -> None:

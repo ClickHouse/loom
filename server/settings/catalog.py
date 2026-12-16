@@ -7695,7 +7695,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # statements on ClickHouse, 75 in all with one depends_on). Against a local server,
     # timed over HTTP after 20 warm-up calls, three runs of 200 calls alternating `status`
     # measured p50 1,080, 1,116 and 1,091 ms, p99 2,652, 1,411 and 1,830 ms, at a
-    # statement p99 of 40 to 42 ms.
+    # statement p99 of 40 to 42 ms. Priced as statements times the statement p99, it would
+    # be 75 at 41 ms, about 3,100 ms; it stays 1,500 because the same machine runs
+    # memory.set at p50 410 ms against its 250 ms budget, and a reference run re-prices it.
     "hypothesis.record": 1500,
     "inbox.list": 800,
     "inbox.policy_list": 800,

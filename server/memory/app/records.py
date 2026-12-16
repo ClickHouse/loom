@@ -12,6 +12,7 @@ from fastapi import HTTPException
 
 from server.core.ch import CHClient, caller_shaped, get_client
 from server.core.datetimes import naive_utc_now, utc_now
+from server.core.errors import ValidationError
 from server.core.past_time import resolve_instants
 from server.memory.api.models_records import (
     MemoryRecordConflictRow,
@@ -37,7 +38,7 @@ from server.memory.api.models_records import (
 )
 from server.memory.app.past_time_records import query_at
 from server.memory.domain import record_constraints
-from server.memory.domain.record_kinds import KINDS, NON_DECISION_KINDS
+from server.memory.domain.record_kinds import KINDS, NON_DECISION_KINDS, STATED_FIELDS
 from server.memory.domain.record_values import FIELD_RE, _check_record_fields, coerce_record_value
 from server.memory.store import active_record, next_version, supersede_active_record
 from server.memory.store.record_query import _build_record_query, active_record_tally
@@ -535,6 +536,23 @@ async def _carry_folded_fields(
 async def handle_memory_record_write(
     input: MemoryRecordWriteInput,
 ) -> MemoryRecordWriteOutput:
+    """`memory.record.write`: `write_record`, except that a hypothesis record naming its
+    stated status is refused. That status is `hypothesis.record`'s alone, stamped with the
+    server's time and actor, and it outranks every earlier experiment."""
+    if input.schema_name == KINDS["hypothesis"].schema and (
+        named := [f for f in STATED_FIELDS if f in input.fields]
+    ):
+        raise ValidationError(
+            "stated_status, stated_at and stated_by are set by hypothesis.record",
+            reason="field_not_allowed",
+            field=named[0],
+        )
+    return await write_record(input)
+
+
+async def write_record(input: MemoryRecordWriteInput) -> MemoryRecordWriteOutput:
+    """Write a record of an active schema over the key's active record (its writer's own,
+    for a requirement, hypothesis or experiment), any field the schema holds."""
     schema = await _schema_by_name(input.org, input.namespace, input.schema_name)
     if not schema or str(schema.get("status")) != "active":
         raise HTTPException(

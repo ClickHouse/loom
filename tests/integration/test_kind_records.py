@@ -1,7 +1,8 @@
 """hypothesis.record and requirement.record end to end.
 
 A recorded hypothesis is searchable by its type and reads `open` until assessed. A status
-its writer states labels it by its writer, and a re-record without a status keeps it.
+its writer states labels it by its writer, and a re-record without a status keeps it;
+`memory.record.write` cannot state one.
 Two writers of one key keep two rows and two active records, each row labelled by its own
 writer's status. A requirement recorded again writes its `depends_on` edge again with the
 time it was first declared. An experiment row linked `refutes` to the key before any hypothesis holds
@@ -98,6 +99,30 @@ async def test_a_re_record_without_status_keeps_refuted(agent: Any) -> None:
     got = await agent.call("memory.get", memory_key=KEY)
     assert _status(got["kind_state"]) == ("refuted", "writer")
     assert "measured on the staging fleet" in got["value"]
+
+
+async def test_memory_record_write_cannot_state_a_hypothesis_status(agent: Any) -> None:
+    from loom.errors import ValidationError
+
+    await _hypothesis(agent)
+    fields = {"name": {"value": NAME}, "claim": {"value": CLAIM}}
+    forged = {"stated_status": {"value": "supported"}, "stated_at": {"value": "2099-01-01"}}
+    with pytest.raises(ValidationError) as e:
+        await agent.call(
+            "memory.record.write",
+            schema_name="hypothesis",
+            memory_key=KEY,
+            agent=AGENT,
+            fields=fields | forged,
+        )
+    assert e.value.status == 422
+    assert (e.value.detail["reason"], e.value.detail["field"]) == (
+        "field_not_allowed",
+        "stated_status",
+    )
+    # The writer's next record states nothing it did not state through hypothesis.record.
+    out = await _hypothesis(agent, rationale="a second look")
+    assert out["status_set"] == [] and _status(out["kind_state"]) == ("open", "")
 
 
 async def test_two_identities_keep_their_own_stated_status(agent: Any) -> None:

@@ -96,6 +96,9 @@ EVIDENCE: Final[Mapping[str, str | None]] = {
     "tests": None,
 }
 EVIDENCE_RELATIONS: Final = frozenset(EVIDENCE)
+# A hypothesis record's stated status, when and by whom: only `hypothesis.record` writes
+# them, at the server's time and as the server's actor.
+STATED_FIELDS: Final = ("stated_status", "stated_at", "stated_by")
 # not a setting: the longest key a record op derives from a name, after its prefix
 SLUG_CHARS: Final = 64
 
@@ -301,14 +304,10 @@ def status_from(assessments: Iterable[Assessment]) -> Assessment | None:
     told = [a for a in assessments if a.outcome]
     if not told:
         return None
+    # `max` keeps the first of equal items, so key order settles the last tie.
     return max(
-        told,
-        key=lambda a: (
-            a.at,
-            _RANK.get(a.outcome, 0),
-            a.source == "experiment",
-            tuple(-ord(c) for c in a.key),
-        ),
+        sorted(told, key=lambda a: a.key),
+        key=lambda a: (a.at, _RANK.get(a.outcome, 0), a.source == "experiment"),
     )
 
 

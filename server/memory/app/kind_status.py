@@ -164,18 +164,19 @@ def _winners(
 
 
 def _stated(record: KindRecord) -> list[Assessment]:
-    """The status a hypothesis's writer stated in `record`, if any, at the time stated."""
+    """The status a hypothesis's writer stated in `record`, if any, at the time stated and
+    no later than the second the record was written: a stored later time would outrank
+    every experiment until then."""
     fields: Mapping[str, object] = parse_record_json(record.record_json)
     status = str(fields.get("stated_status") or "")
     if not status:
         return []
+    written = end_of_second(as_aware_utc(record.created_at))
     try:
-        at = datetime.fromisoformat(str(fields.get("stated_at")))
+        at = min(as_aware_utc(datetime.fromisoformat(str(fields.get("stated_at")))), written)
     except ValueError:
-        at = record.created_at
-    return [
-        Assessment("writer", "", "", status, as_aware_utc(at), str(fields.get("stated_by") or ""))
-    ]
+        at = written
+    return [Assessment("writer", "", "", status, at, str(fields.get("stated_by") or ""))]
 
 
 def _status_set(row: MemoryRow, tags: list[str]) -> StatusSet:

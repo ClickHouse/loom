@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from fastapi import HTTPException
+from pydantic import ValidationError as PydanticValidationError
 
 from server.core.ch import sequential_reads_active
 from server.core.errors import OverloadedError, ValidationError
@@ -127,7 +128,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(kind_records, "tombstone_kind_records", nothing)
     monkeypatch.setattr(kind_records, "kind_heads", kind_heads)
     monkeypatch.setattr(write, "handle_memory_set", memory_set)
-    monkeypatch.setattr(records, "handle_memory_record_write", record_write)
+    monkeypatch.setattr(records, "write_record", record_write)
     monkeypatch.setattr(ops, "link_edge", link_edge)
     monkeypatch.setattr(kind_status, "recompute", recompute)
     return w
@@ -189,6 +190,22 @@ def test_a_name_with_no_letter_or_digit_and_no_key_is_refused(world: _World) -> 
     assert e.value.status_code == 400 and e.value.detail["code"] == "MISSING_IDENTITY_FIELD"
     assert world.events == []
     assert _hypothesis(name="?! —", memory_key="hyp:mine").memory_key == "hyp:mine"
+
+
+@pytest.mark.parametrize(
+    ("record", "blank"),
+    [(_hypothesis, "name"), (_hypothesis, "claim"), (_requirement, "statement")],
+)
+def test_whitespace_alone_is_refused_before_any_write(
+    world: _World, record: Any, blank: str
+) -> None:
+    with pytest.raises(PydanticValidationError) as e:
+        record(memory_key="k:x", **{blank: " \t\n "})
+    assert [err["loc"] for err in e.value.errors()] == [(blank,)]
+    assert world.events == []
+    # Text around the words is dropped.
+    record(memory_key="k:x", **{blank: "  Ledger p99  "})
+    assert _record_values(world)[blank] == "Ledger p99"
 
 
 def test_a_re_record_without_status_keeps_the_stated_status(world: _World) -> None:

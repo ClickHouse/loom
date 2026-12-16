@@ -148,7 +148,9 @@ LIMIT 1"""
 _ACTIVE_RECORD_ROW = _active_record_row()
 _ACTIVE_RECORD_ROW_OF = _active_record_row(_OF_WRITER)
 
-# Each identity's active record of one schema at a key list.
+# Each identity's newest active record of one schema at a key list: two writes of one
+# identity that race both close the older record and both insert, and `active_record`
+# reads the newer.
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
 _ACTIVE_KIND_RECORDS = f"""
 SELECT memory_key, identity_agent, user_id, session_id, toString(record_id) AS rid,
@@ -156,8 +158,10 @@ SELECT memory_key, identity_agent, user_id, session_id, toString(record_id) AS r
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE}
   AND memory_key IN {{keys:Array(String)}}
+ORDER BY memory_key, identity_agent, user_id, session_id, version DESC
+LIMIT 1 BY memory_key, identity_agent, user_id, session_id
 LIMIT {{lim:UInt32}}"""
-# not a setting: the most writers' active records one key's read returns
+# not a setting: the read's cap is this many writers' records a key, times the keys
 KIND_RECORDS_PER_KEY = 50
 
 # The active decision records of several keys, each with its version's id and whether
@@ -498,8 +502,8 @@ async def active_kind_records(
     *,
     ch: _CHClient | None = None,
 ) -> list[KindRecord]:
-    """Each writer's active record of `schema` at `keys`, the keys bound a slice at a
-    time. Read from ClickHouse under either authority, as every record is."""
+    """Each writer's newest active record of `schema` at `keys`, the keys bound a slice at
+    a time. Read from ClickHouse under either authority, as every record is."""
     if not keys:
         return []
     params = {

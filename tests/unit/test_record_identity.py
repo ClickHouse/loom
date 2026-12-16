@@ -299,6 +299,25 @@ def test_a_re_record_clears_an_emptied_field() -> None:
     assert "old reason" not in ch.inserts[0][1][0]["record_json"]
 
 
+@pytest.mark.parametrize("named", ["stated_status", "stated_at", "stated_by"])
+def test_memory_record_write_refuses_a_hypothesis_records_stated_status(named: str) -> None:
+    from server.core.errors import ValidationError
+
+    ch = _KindCH({})
+    fields = {"name": "x", "claim": "c", named: "2099-01-01T00:00:00+00:00"}
+    with pytest.raises(ValidationError) as e:
+        _kind_write("hypothesis", "agent-a", fields, ch, [*HYP_FIELDS, "stated_at", "stated_by"])
+    assert e.value.status_code == 422
+    assert (e.value.extra["reason"], e.value.extra["field"]) == ("field_not_allowed", named)
+    # Named empty too: the record would restate it.
+    with pytest.raises(ValidationError):
+        _kind_write("hypothesis", "agent-a", {**fields, named: ""}, ch, HYP_FIELDS)
+    assert ch.reads == ch.executes == ch.inserts == []
+    # Another schema's field of that name is the caller's.
+    out = _kind_write("incident", "agent-a", {named: "2099-01-01"}, ch, [named])
+    assert out.record_id and named in ch.inserts[0][1][0]["record_json"]
+
+
 def test_a_decision_record_still_supersedes_key_wide() -> None:
     ch = _KindCH({("agent-a", "-", "-"): {"outcome": "rollback"}})
     out = _kind_write("decision", "agent-b", {"outcome": "hotfix"}, ch, ["outcome"])
