@@ -1367,6 +1367,8 @@ async def test_completed_since_refuses_a_row_with_no_census_time(monkeypatch) ->
     monkeypatch.setattr(living_steps, "count_before", no_store_call)
     monkeypatch.setattr(living_steps, "delete_by_namespace", no_store_call)
     monkeypatch.setattr(living_steps, "delete_by_user", no_store_call)
+    monkeypatch.setattr(living_steps, "resting_pages_by_namespace", no_store_call)
+    monkeypatch.setattr(living_steps, "resting_pages_by_user", no_store_call)
     monkeypatch.setattr(living_steps, "count_drafts_before", no_store_call)
     monkeypatch.setattr(living_steps, "delete_drafts_by_namespace", no_store_call)
     monkeypatch.setattr(living_steps, "delete_drafts_by_user", no_store_call)
@@ -1387,7 +1389,8 @@ async def test_completed_since_deletes_parse_records_and_anchors_up_to_the_censu
 ) -> None:
     """A saga a build with no step for them completed left the parse records, anchors and
     marks in its scope: a namespace's and a user's go up to the census under the saga's
-    step name, then a recount."""
+    step name, then a recount. The pages resting on what goes are queued to settle
+    before the deletes: a rerun after a failure finds no link row naming them."""
     from datetime import datetime
 
     from server.cli import hygiene
@@ -1397,23 +1400,32 @@ async def test_completed_since_deletes_parse_records_and_anchors_up_to_the_censu
     spellings = [] if scope_type == "namespace" else ["alice", "alice@example.com"]
     counts = iter([5, 0])
     steps: list[Any] = []
+    resting = ("notes", "doc://rests.md")
 
     async def counted(org, st, sv, *, spellings: list[str], verified_at, ch=None):
         assert (org, st, sv, verified_at) == ("o", scope_type, scope, since)
         return next(counts)
 
+    async def resting_by_namespace(org, namespace, *, before=None, ch=None):
+        assert (org, namespace, before) == ("o", scope, since)
+        return {resting}
+
+    async def resting_by_user(org, folded, *, before=None, ch=None):
+        assert (org, list(folded), before) == ("o", spellings, since)
+        return {resting}
+
     async def by_namespace(org, namespace, *, before=None, ch=None):
         steps.append((org, namespace, before, erasure_mutations.current_saga()))
-        return 5, {("notes", "doc://built.md")}
+        return 5, {("notes", "doc://built.md"), resting}
 
     async def by_user(org, folded, *, before=None, ch=None):
         steps.append((org, list(folded), before, erasure_mutations.current_saga()))
-        return 5, {("docs", "doc://a.md")}
+        return 5, {("docs", "doc://a.md"), resting}
 
     focused: list[Any] = []
 
     async def focus(org, *, documents, live_only=False, settle=False):
-        focused.append((org, list(documents), live_only, settle))
+        focused.append((org, list(documents), live_only, settle, len(steps)))
 
     async def no_residue(org, namespaces, *, ch=None):
         assert (org, namespaces) == ("o", scope)
@@ -1422,6 +1434,8 @@ async def test_completed_since_deletes_parse_records_and_anchors_up_to_the_censu
     from server.knowledge.app import anchor_reconcile, resting_documents
 
     monkeypatch.setattr(living_steps, "count_before", counted)
+    monkeypatch.setattr(living_steps, "resting_pages_by_namespace", resting_by_namespace)
+    monkeypatch.setattr(living_steps, "resting_pages_by_user", resting_by_user)
     monkeypatch.setattr(living_steps, "delete_by_namespace", by_namespace)
     monkeypatch.setattr(living_steps, "delete_by_user", by_user)
     monkeypatch.setattr(anchor_reconcile, "focus", focus)
@@ -1433,11 +1447,11 @@ async def test_completed_since_deletes_parse_records_and_anchors_up_to_the_censu
     assert left == 0
     named = scope if scope_type == "namespace" else spellings
     assert steps == [("o", named, since, ("c1", "living_documents.delete"))]
-    # a user's repair has the reconcile parse the touched documents still live again, a
-    # namespace's observe the pages whose edges to its documents were scrubbed; both
-    # settle their decision marks
+    # the resting pages are settled before the delete; then a user's repair has the
+    # reconcile parse the touched documents still live again, a namespace's observe the
+    # pages whose edges to its documents were scrubbed
     touched = ("docs", "doc://a.md") if scope_type == "user" else ("notes", "doc://built.md")
-    assert focused == [("o", [touched], True, True)]
+    assert focused == [("o", [resting], True, True, 0), ("o", [touched], True, False, 1)]
     assert "parse records, anchors, marks and links before the census: deleted 5; left 0" in (
         capsys.readouterr().out
     )
@@ -1560,6 +1574,7 @@ async def test_completed_since_only_counts_parse_records_and_anchors_without_res
     from server.knowledge.app import resting_documents
 
     monkeypatch.setattr(living_steps, "count_before", counted)
+    monkeypatch.setattr(living_steps, "resting_pages_by_namespace", no_step)
     monkeypatch.setattr(living_steps, "delete_by_namespace", no_step)
     monkeypatch.setattr(living_steps, "scrub_decision_addresses", no_step)
     monkeypatch.setattr(resting_documents, "erased_residue", residue)
@@ -1575,7 +1590,8 @@ async def test_completed_since_scrubs_decision_marks_naming_an_erased_decision(
 ) -> None:
     """Fails when a namespace's repair leaves another namespace's decision mark rows
     naming one of its decisions that holds no row, scrubs them with nothing found before
-    the census and no residue left to count, or does not settle the pages it scrubbed."""
+    the census and no residue left to count, or does not queue the pages it scrubs to
+    settle before the scrub (a rerun after it finds no residue naming them)."""
     from datetime import datetime
 
     from server.cli import hygiene
@@ -1598,7 +1614,7 @@ async def test_completed_since_scrubs_decision_marks_naming_an_erased_decision(
         return 2
 
     async def focus(org, *, documents, live_only=False, settle=False):
-        focused.append((org, list(documents), live_only, settle))
+        focused.append((org, list(documents), live_only, settle, len(scrubbed)))
 
     async def no_step(*a, **k):
         raise AssertionError("nothing before the census to delete")
@@ -1614,7 +1630,7 @@ async def test_completed_since_scrubs_decision_marks_naming_an_erased_decision(
     )
     assert left == 0
     assert scrubbed == [("o", pages, {address}, ("c1", "living_documents.delete"))]
-    assert focused == [("o", list(pages), True, True)]
+    assert focused == [("o", list(pages), True, True, 0), ("o", [], True, False, 1)]
     out = capsys.readouterr().out
     assert "decision marks naming an erased decision: scrubbed 2; left 0" in out
 

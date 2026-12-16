@@ -483,6 +483,50 @@ async def test_erasing_ds_namespace_closes_the_part_gone(
     assert await _settle_items(world.org) == []
 
 
+async def test_a_retried_namespace_step_still_settles_its_resting_pages(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace step that fails after its deletes and runs again leaves S queued to
+    settle: the first run queued it before any write, and once a merge drops the mark
+    versions from before the scrub, the retry finds no link or mark row naming D's
+    namespace. The reconcile then closes S's part `decision_gone`."""
+    from server.core.ch import get_client
+    from server.erasure.app import saga_steps
+    from server.erasure.store import steps_living_documents as living_steps
+    from server.knowledge.app.anchor_pass import AnchorPassResult
+    from server.settings import settings
+
+    d = await _decide(world, "Retry delay for failed parts")
+    await _write(world, d)
+    await _decide(world, "Retry delay for failed parts", outcome="Retry each part twice.")
+    await _pass()
+    assert [p["key"] for p in await _open_parts(world)] == [world.address(d)]
+
+    monkeypatch.setattr(settings, "code_doc_anchors_enabled", False)
+    scrub_cursors = living_steps.scrub_anchor_cursors
+
+    async def fails_once(*a: Any, **kw: Any) -> None:
+        monkeypatch.setattr(living_steps, "scrub_anchor_cursors", scrub_cursors)
+        raise RuntimeError("the step fails after its deletes")
+
+    monkeypatch.setattr(living_steps, "scrub_anchor_cursors", fails_once)
+    with pytest.raises(RuntimeError, match="after its deletes"):
+        await _erase_namespace(world.org, world.dns)
+    for table in (document_marks.OPEN, document_marks.EPISODES):
+        await get_client().execute(f"OPTIMIZE TABLE {table} FINAL")
+    await saga_steps._step_delete_living_documents_by_ns(world.org, world.dns)
+    assert await _naming(world, f"{world.dns}/") == 0
+    items = await _settle_items(world.org)
+    assert [(i["docs"], i.get("settle")) for i in items] == [([[world.ns, S]], True)]
+
+    monkeypatch.setattr(settings, "code_doc_anchors_enabled", True)
+    result = AnchorPassResult()
+    await anchor_reconcile.reconcile(result, until=time.monotonic() + 60)
+    assert not result.errors, result.errors
+    assert result.decision_parts_closed == 1
+    assert await _open_parts(world) == []
+
+
 async def test_a_chunk_mark_does_not_raise_a_planes_read(world: _World) -> None:
     """A namespace's planes read takes its memory mark and not a later chunk mark."""
     from server.core import namespace_write_marks as W

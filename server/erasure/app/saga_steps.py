@@ -226,14 +226,17 @@ async def _step_delete_living_documents_by_user(org: str, user_id: str) -> int:
     or a repository's documents options record them as a setter; the anchor reconcile
     then parses the documents still live again, so another writer's anchors and marks
     come back from the text, and observes the pages built from the user's documents,
-    which find them gone, and settles their decision marks: a decision whose only
-    writer was the user holds no row now. The rows deleted, not those rewritten."""
+    which find them gone. The pages whose rests_on edges go are queued first to settle
+    their decision marks (a decision whose only writer was the user holds no row now):
+    once their link rows go, a retried step finds none. The rows deleted, not those
+    rewritten."""
     from server.knowledge.app import anchor_reconcile
 
-    deleted, documents = await living_steps.delete_by_user(
-        org, await folded_spellings(org, user_id)
-    )
-    await anchor_reconcile.focus(org, documents=sorted(documents), live_only=True, settle=True)
+    spellings = await folded_spellings(org, user_id)
+    resting = await living_steps.resting_pages_by_user(org, spellings)
+    await anchor_reconcile.focus(org, documents=sorted(resting), live_only=True, settle=True)
+    deleted, documents = await living_steps.delete_by_user(org, spellings)
+    await anchor_reconcile.focus(org, documents=sorted(documents - resting), live_only=True)
     return deleted
 
 
@@ -241,12 +244,17 @@ async def _step_delete_living_documents_by_ns(org: str, namespace: _NS) -> int:
     """The namespace's parse records, anchors, marks, anchor rules and links, the links
     naming its documents or resting on its decisions, and its decisions' addresses in
     other namespaces' decision marks; the anchor reconcile then observes the pages of
-    other namespaces built from them, which find them gone, and settles the decision
-    marks of those resting on them."""
+    other namespaces built from them, which find them gone. The pages resting on its
+    decisions are queued first to settle their decision marks, then scrubbed, before
+    the deletes: once the scrub and the deletes land, no row names them, and a retried
+    step would find none."""
     from server.knowledge.app import anchor_reconcile
 
+    resting = await living_steps.resting_pages_by_namespace(org, namespace)
+    await anchor_reconcile.focus(org, documents=sorted(resting), live_only=True, settle=True)
+    await living_steps.scrub_namespace_addresses(org, resting, namespace)
     deleted, scrubbed = await living_steps.delete_by_namespace(org, namespace)
-    await anchor_reconcile.focus(org, documents=sorted(scrubbed), live_only=True, settle=True)
+    await anchor_reconcile.focus(org, documents=sorted(scrubbed - resting), live_only=True)
     return deleted
 
 

@@ -177,25 +177,29 @@ async def naming(
     targets: Sequence[tuple[str, str]],
     *,
     kind: Kind,
-    limit: int,
+    limit: int | None,
     per_target: int | None = None,
     include_ended: bool = False,
     ch: _CHClient | None = None,
 ) -> list[LinkRow]:
     """S2: the live edges of `kind` whose newest version names one of `targets` (or every
     such edge with `include_ended`: a history names ended ones), at most `limit` however
-    many statements the list takes: keys from the reverse table's point ranges, decided on
-    this table's newest versions, the exact address matched (a key collision names
-    nothing). With `per_target`, at most that many of each target's, the first by declaring
-    address, so one target cannot take another's share of `limit`."""
+    many statements the list takes, every one with None (the decision-link planner, which
+    must reach each document resting on a key it plans; the reverse table's point ranges
+    bound the read): keys from those point ranges, decided on this table's newest
+    versions, the exact address matched (a key collision names nothing). With
+    `per_target`, at most that many of each target's, the first by declaring address, so
+    one target cannot take another's share of `limit`."""
     wanted = [(t, (t[0], rules.target_key(org, *t))) for t in sorted(set(targets))]
     live = "" if include_ended else " AND tombstoned_at IS NULL"
     each, bound = "", {}
     if per_target is not None:
         each = " ORDER BY namespace, source_uri LIMIT {each:UInt32} BY target_namespace, target_uri"
         bound = {"each": per_target}
+    cap = "" if limit is None else "LIMIT {limit:UInt32}"
     out: list[LinkRow] = []
     for part in ch_params.chunks_multi(wanted, widths=_naming_widths):
+        left = {} if limit is None else {"limit": limit - len(out)}
         rows = await (ch or _default_client()).query_all(
             f"""
             SELECT * FROM {TABLE} FINAL
@@ -207,19 +211,19 @@ async def naming(
                     AND kind = {{kind:String}}{live})
               AND (target_namespace, target_uri) IN {{targets:Array(Tuple(String, String))}}{live}
               {each}
-            LIMIT {{limit:UInt32}}
+            {cap}
             """,
             {
                 "org": org,
                 "kind": kind,
                 "keys": [k for _, k in part],
                 "targets": [t for t, _ in part],
-                "limit": limit - len(out),
             }
-            | bound,
+            | bound
+            | left,
         )
         out += [_row(r) for r in rows]
-        if len(out) >= limit:
+        if limit is not None and len(out) >= limit:
             break
     return out
 
@@ -417,29 +421,20 @@ async def linked_slice(
     found = [int(r["target_key"]) for r in rows]
     if not found:
         return [], None
-    edges = await rests_on_edges(org, namespace, target_keys=found, ch=ch)
+    edges = await rests_on_edges(org, namespace, found, ch=ch)
     return edges, (found[-1] if len(found) >= limit else None)
 
 
-RESTING_PER_KEY = 1_000  # not a setting: the live edges one decision key's read takes
-
-
 async def rests_on_edges(
-    org: str,
-    namespace: str,
-    keys: Sequence[str] = (),
-    *,
-    target_keys: Sequence[int] = (),
-    ch: _CHClient | None = None,
+    org: str, namespace: str, target_keys: Sequence[int], *, ch: _CHClient | None = None
 ) -> list[LinkRow]:
-    """The live rests_on edges naming the decision `keys` of `namespace` (the exact key
-    matched) or the target keys `target_keys`: the reverse table's prefix (org,
-    target_namespace, target_key IN, kind) for their edge keys, then this table's newest
-    versions by those keys."""
-    names, wanted = set(keys), set(target_keys)
-    hashes = wanted | {rules.target_key(org, namespace, k) for k in names}
+    """Every live rests_on edge into `namespace` whose target key is one of `target_keys`
+    (the sweep knows its keys by hash alone; `naming` serves a decision key): the reverse
+    table's prefix (org, target_namespace, target_key IN, kind) for their edge keys, then
+    this table's newest versions by those keys. No LIMIT: the sweep plans each document
+    resting on a key it reads, and the prefix bounds the read to those keys' edges."""
     out: list[LinkRow] = []
-    for part in ch_params.chunks(sorted(hashes)):
+    for part in ch_params.chunks(sorted(set(target_keys))):
         rows = await (ch or _default_client()).query_all(
             f"""
             SELECT * FROM {TABLE} FINAL
@@ -450,13 +445,10 @@ async def rests_on_edges(
                     AND target_key IN {{tk:Array(UInt64)}} AND kind = 'rests_on'
                     AND tombstoned_at IS NULL)
               AND target_namespace = {{ns:String}} AND tombstoned_at IS NULL
-            LIMIT {{n:UInt32}}
             """,
-            {"org": org, "ns": namespace, "tk": part, "n": RESTING_PER_KEY * len(part)},
+            {"org": org, "ns": namespace, "tk": part},
         )
-        out += [
-            _row(r) for r in rows if str(r["target_uri"]) in names or int(r["target_key"]) in wanted
-        ]
+        out += [_row(r) for r in rows]
     return out
 
 

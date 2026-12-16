@@ -13,14 +13,16 @@ An edge declared outside the scope that names a document inside it is scrubbed f
 new version names nothing (no address, key, owner or hash), so the page keeps its edge
 and the links leg finds it gone. Every version that still names an erased document or
 was declared by one goes. The pages whose edges were scrubbed are returned, for the
-caller to have them observed. A page of another namespace resting on a decision of an
-erased namespace loses that rests_on edge, and its decision mark rows, open or closed,
-stop naming the erased namespace's decisions (each address rewritten `erased:<i>`); it
-is returned too, for the caller to have its decision parts settled. A page of the user's
-scope that a legal hold keeps keeps its edges until the release scrubs them; a
-namespace erasure scrubs the edges other
+caller to have them observed. A page of the user's scope that a legal hold keeps keeps
+its edges until the release scrubs them; a namespace erasure scrubs the edges other
 namespaces' pages declare into it whatever holds those pages, since a hold reaches no
 further than its own namespace (docs/architecture/legal-holds.md).
+
+The pages resting on a decision in the scope (`resting_pages_by_namespace`,
+`resting_pages_by_user`) are found before the step's writes, for the caller to queue the
+settle of their decision parts first: once their rests_on link rows go, and a namespace's
+addresses leave their decision mark rows, open or closed (each rewritten `erased:<i>`,
+`scrub_namespace_addresses`), no row names them for a retried step.
 
 A namespace's rows go with it. A user's rows go by whole key: every version of a row
 shares its key, so deleting only the versions the user wrote would let FINAL serve an
@@ -189,10 +191,8 @@ async def delete_by_namespace(
     """Delete every row of the namespace (or namespaces), or with `before` only the rows
     written before that time: a key written since keeps its newer versions, which FINAL
     still serves. The edges other namespaces' pages hold to its documents are scrubbed
-    first, and (without `before`) the addresses of its decisions in other namespaces'
-    decision mark rows, found from the rests_on link rows and the mark rows themselves.
-    The rows deleted and the pages scrubbed or resting on it. The anchor worker's cursors
-    naming one of its documents are rewritten."""
+    first. The rows deleted and the pages scrubbed. The anchor worker's cursors naming one
+    of its documents are rewritten."""
     ch = ch or _default_client()
     namespaces = [namespace] if isinstance(namespace, str) else list(namespace)
     params: dict[str, Any] = {"ns": namespace}
@@ -211,21 +211,6 @@ async def delete_by_namespace(
             ch, org, _TARGET_NS_IN, NS_IN, {**params, "ns": namespaces}, before=before
         )
     )
-    resting: set[tuple[str, str]] = set()
-    if not released:
-        resting = await _resting_pages(ch, org, namespaces, before=before)
-    if not released and before is None:
-        # The saga step: every address in the erased namespaces holds no row now (the
-        # memory and records steps ran), so it leaves other namespaces' mark rows here. A
-        # repair (`before`) judges addresses by their state (`scrub_decision_addresses`).
-        resting |= await _marked_pages(ch, org, namespaces)
-        await _scrub_decision_parts(
-            ch,
-            org,
-            resting,
-            namespace_needles(namespaces),
-            lambda parts: addresses_in(parts, namespaces),
-        )
     n = 0
     for table in (*LIVING_TABLES, *LINK_TABLES, RULES):
         scope = _LINKS_NS if table in LINK_TABLES else NS_EQ
@@ -236,15 +221,86 @@ async def delete_by_namespace(
         await scrub_anchor_cursors(org, set(), set(f.docs), ch=ch)
     else:
         await scrub_anchor_cursors(org, set(namespaces), set(), ch=ch)
-    return n, scrubbed | resting
+    return n, scrubbed
+
+
+async def resting_pages_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    before: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> set[tuple[str, str]]:
+    """The pages of other namespaces resting on a decision of the namespace (or
+    namespaces): those with a rests_on link row into it (with `before`, a version written
+    before that time, which a repair deletes) and, without `before`, those whose decision
+    mark rows name one of its addresses. None under a release runner's or an erasable
+    page's filter: the erasure's own run found them."""
+    f = current_doc_filter()
+    if f is not None and f.mode == "include":
+        return set()
+    ch = ch or _default_client()
+    namespaces = [namespace] if isinstance(namespace, str) else list(namespace)
+    pages = await _resting_pages(ch, org, namespaces, before=before)
+    if before is None:
+        # A repair judges an address by its state (`scrub_decision_addresses`): a
+        # namespace of the same name may hold decisions again.
+        pages |= await _marked_pages(ch, org, namespaces)
+    return pages
+
+
+async def scrub_namespace_addresses(
+    org: str,
+    pages: Collection[tuple[str, str]],
+    namespace: str | Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Rewrite every address in the namespace (or namespaces) to `erased:<i>` in the
+    `decision` mark rows of `pages`, open or closed, newest version whatever its time:
+    the saga step, where the memory and records steps before it left every such address
+    with no row. The rows rewritten."""
+    namespaces = [namespace] if isinstance(namespace, str) else list(namespace)
+    return await _scrub_decision_parts(
+        ch or _default_client(),
+        org,
+        pages,
+        namespace_needles(namespaces),
+        lambda parts: addresses_in(parts, namespaces),
+    )
+
+
+async def resting_pages_by_user(
+    org: str,
+    spellings: Sequence[str],
+    *,
+    before: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> set[tuple[str, str]]:
+    """The pages whose rests_on edges `delete_by_user` deletes: those with a rests_on link
+    row the user (`spellings`, lower-cased) wrote or naming a decision of the user, any
+    version (with `before`, written before that time), a held page left out as it is
+    there."""
+    kept, kept_params = doc_filter_sql(PARSES)
+    params: dict[str, Any] = {"org": org, "uids": list(spellings), **kept_params}
+    cut = _written_before(before, params)
+    with sequential_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            f"SELECT DISTINCT namespace, source_uri FROM {LINKS}"
+            " WHERE org = {org:String} AND kind = 'rests_on'"
+            f" AND ({_USER_IN} OR {_TARGET_USER}){cut}{kept}",
+            params,
+            "uids",
+        )
+    return {(str(r["namespace"]), str(r["source_uri"])) for r in rows}
 
 
 async def _resting_pages(
     ch: _CHClient, org: str, namespaces: Sequence[str], *, before: datetime | None
 ) -> set[tuple[str, str]]:
     """The pages of other namespaces with a rests_on edge into `namespaces` (with
-    `before`, a version written before it): the step deletes those edges, and the
-    pages' decision parts are settled."""
+    `before`, a version written before it)."""
     params: dict[str, Any] = {"org": org, "ns": list(namespaces)}
     cut = _written_before(before, params)
     with sequential_reads():

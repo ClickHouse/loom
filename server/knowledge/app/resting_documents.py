@@ -81,9 +81,8 @@ async def resting_documents(
     return RestingDocuments(listed, len(live))
 
 
-FOCUS_RESTING_MAX: Final = (
-    10_000  # not a setting: pages one purge group focuses; past it, the sweep
-)
+# not a setting: pages one purge group focuses; past it, the sweep
+FOCUS_RESTING_MAX: Final = 10_000
 
 
 async def focus_resting(org: str, namespace: str, keys: Sequence[str]) -> int:

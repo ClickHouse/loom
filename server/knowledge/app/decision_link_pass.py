@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import time
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
@@ -100,6 +101,7 @@ PUBLIC: Final = frozenset(
 Target = tuple[str, str]  # (org, target namespace)
 DocKey = tuple[str, str]  # (namespace, source_uri)
 _EPOCH: Final = datetime(1970, 1, 1)
+_KEY_HEX: Final = re.compile(r"[0-9a-f]{16}")  # a target key in the sweep's cursor
 
 
 @dataclass(slots=True)
@@ -230,7 +232,9 @@ def _read_cursor(raw: str) -> dict[str, Any]:
     """The cursor `_write_cursor` wrote. One that does not parse (a value cut short, a
     hand edit) is logged once at warning and replaced by the last cursor this process
     wrote, which keeps the sweep's start and the low-water mark; with none (a fresh
-    process) it is `{}`, the first run's cursor."""
+    process) it is `{}`, the first run's cursor. A part of the wrong shape (a hand edit
+    that still parses) reads as absent, as `_ring` reads `a`: a sweep position the sweep
+    cannot resume from starts a new cycle, a `w` that is no integer is no mark."""
     global _CURSOR_WARNED
     try:
         got = json.loads(raw) if raw else None
@@ -239,9 +243,29 @@ def _read_cursor(raw: str) -> dict[str, Any]:
         if not _CURSOR_WARNED:
             _CURSOR_WARNED = True
             log.warning("%s: unreadable cursor, resuming from this process's last", WORKER)
-    if isinstance(got, dict):
-        return got
-    return json.loads(json.dumps(_LAST_CURSOR)) if _LAST_CURSOR else {}
+    if not isinstance(got, dict):
+        return json.loads(json.dumps(_LAST_CURSOR)) if _LAST_CURSOR else {}
+    if not _resumable(got.get("s")):
+        got.pop("s", None)
+    if not isinstance(got.get("w"), int):
+        got.pop("w", None)
+    return got
+
+
+def _resumable(sweep: Any) -> bool:
+    """Whether `sweep` is a position `sweep_step` resumes from: its `n` None, or [index,
+    tag, '' or the 16 hex of a target key]."""
+    if not isinstance(sweep, dict):
+        return False
+    n = sweep.get("n")
+    return n is None or (
+        isinstance(n, list)
+        and len(n) == 3
+        and isinstance(n[0], int)
+        and isinstance(n[1], str)
+        and isinstance(n[2], str)
+        and (n[2] == "" or _KEY_HEX.fullmatch(n[2]) is not None)
+    )
 
 
 def _write_cursor(cursor: Mapping[str, Any]) -> str:
@@ -480,7 +504,8 @@ async def _check(
     #    each takes what room is left; the backfill waits for phase 2.
     forced = dict(_oldest(seen.retry, CHANGED_MAX))
     waiting = {k: t for k, t in seen.retry.items() if k not in forced}
-    lapse = seen.lapse or LapseCursor(until)
+    assert seen.lapse is not None  # a cold start sets it, and every check moves it
+    lapse = seen.lapse
     if (room := CHANGED_MAX - len(forced)) > 0:
         lapses = await decision_targets.lapsed_since(org, ns, lapse, until=until, limit=room)
     else:  # no room: the lapse read waits where it is, and keeps the namespace due
@@ -664,11 +689,14 @@ async def _plan_keys(
 ) -> set[str]:
     """Plan the documents resting on `keys` and write what changed; the keys with a
     document another claim held are returned. `edges`: the keys' live rests_on edges when
-    the caller read them (the sweep's slice), else read here."""
+    the caller read them (the sweep's slice), else read here, every one: a key planned
+    with some of its documents left out would be kept planned, and the rest never marked."""
     if not keys:
         return set()
     if edges is None:
-        edges = await document_links.rests_on_edges(org, ns, keys)
+        edges = await document_links.naming(
+            org, [(ns, k) for k in keys], kind="rests_on", limit=None
+        )
     wanted = set(keys)
     mine = [e for e in edges if e["target_namespace"] == ns and e["target_uri"] in wanted]
     counts["links_checked"] += len(mine)
@@ -803,19 +831,23 @@ async def _scrub_rows(
         for episode in found:
             if (*d, str(episode["mark_id"])) in written:
                 continue
-            if (row := _scrubbed_episode(org, episode, gone[d], at)) is not None:
-                plan.episodes.append(row)
+            if (got := _scrubbed(org, episode, gone[d], at)) is not None:
+                plan.episodes.append(document_marks.mark_row(*got))
     for state in open_rows:
         d = (state["namespace"], state["source_uri"])
         if d in moved and state["section_key"] == DOCUMENT_KEY:
             continue
-        if (open_row := _scrubbed_open_row(org, state, gone[d], at)) is not None:
-            plan.open_rows.append(open_row)
+        if (got := _scrubbed(org, state, gone[d], at)) is not None:
+            plan.open_rows.append(
+                document_marks.open_row(*got, tombstoned_at=state["tombstoned_at"])
+            )
 
 
-def _scrubbed_episode(
-    org: str, row: MarkRow, gone: Collection[str], at: datetime
-) -> MarkRow | None:
+def _scrubbed(
+    org: str, row: MarkRow | OpenMarkRow, gone: Collection[str], at: datetime
+) -> tuple[Mark, DocRow] | None:
+    """The mark of a stored row with the addresses of `gone` scrubbed, and the identity
+    and version its new row takes; None when it names none of them."""
     mark = document_marks.mark_of(row)
     scrubbed = marks.scrub_addresses(mark, gone)
     if scrubbed is mark:
@@ -827,24 +859,7 @@ def _scrubbed_episode(
         {},
         version_after(int(row["version"]), at),
     )
-    return document_marks.mark_row(scrubbed, w)
-
-
-def _scrubbed_open_row(
-    org: str, row: OpenMarkRow, gone: Collection[str], at: datetime
-) -> OpenMarkRow | None:
-    mark = document_marks.mark_of(row)
-    scrubbed = marks.scrub_addresses(mark, gone)
-    if scrubbed is mark:
-        return None
-    w = DocRow(
-        org,
-        document_marks.identity_of(row),
-        marks.WORKER_ACTOR,
-        {},
-        version_after(int(row["version"]), at),
-    )
-    return document_marks.open_row(scrubbed, w, tombstoned_at=row["tombstoned_at"])
+    return scrubbed, w
 
 
 async def sweep_step(

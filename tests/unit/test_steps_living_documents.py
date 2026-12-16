@@ -532,27 +532,12 @@ def _decision_row(*parts: marks.Part, uri: str = "doc://rests.md") -> dict[str, 
     }
 
 
-def _scoped(monkeypatch: pytest.MonkeyPatch, ch: RecordingCH) -> list[int]:
-    """Stub the scoped deletes, each recording how many statements ran before it."""
-    at: list[int] = []
-
-    async def delete_scoped(table: str, **_: Any) -> int:
-        at.append(len(ch.calls))
-        return 1
-
-    monkeypatch.setattr(living_steps, "delete_scoped", delete_scoped)
-    return at
-
-
-async def test_namespace_erasure_returns_pages_resting_on_it(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_the_pages_resting_on_an_erased_namespace_are_found() -> None:
     """Fails when a page of another namespace with a rests_on edge into the erased
-    namespaces is not returned for the reconcile to settle, or the read counts pages of
-    the erased namespaces or edges of another kind."""
+    namespaces is not found for the step to settle, or the read counts pages of the
+    erased namespaces or edges of another kind."""
     ch = _user_ch(resting=[("notes", "doc://rests.md")])
-    _scoped(monkeypatch, ch)
-    _, pages = await living_steps.delete_by_namespace("acme", ["docs", "kb"], ch=ch)
+    pages = await living_steps.resting_pages_by_namespace("acme", ["docs", "kb"], ch=ch)
     assert pages == {("notes", "doc://rests.md")}
     (read,) = ch.statements("SELECT DISTINCT namespace, source_uri FROM loom.document_link_targets")
     assert "kind = 'rests_on'" in read.sql
@@ -560,15 +545,12 @@ async def test_namespace_erasure_returns_pages_resting_on_it(
     assert read.params["ns"] == ["docs", "kb"]
 
 
-async def test_namespace_erasure_finds_pages_from_the_mark_rows(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_the_pages_resting_on_an_erased_namespace_are_found_from_the_mark_rows() -> None:
     """Fails when a page whose decision mark rows name an erased address, with no link
-    row left, is not returned, or the mark rows are read by anything other than the
-    opening of a quoted address in an erased namespace."""
+    row left, is not found, or the mark rows are read by anything other than the opening
+    of a quoted address in an erased namespace."""
     ch = _user_ch(marked=[("notes", "doc://old.md")])
-    _scoped(monkeypatch, ch)
-    _, pages = await living_steps.delete_by_namespace("acme", ["docs", "kb"], ch=ch)
+    pages = await living_steps.resting_pages_by_namespace("acme", ["docs", "kb"], ch=ch)
     assert pages == {("notes", "doc://old.md")}
     reads = ch.statements("SELECT DISTINCT namespace, source_uri FROM loom.document_")
     marked = [r for r in reads if "PREWHERE" in r.sql]
@@ -582,18 +564,28 @@ async def test_namespace_erasure_finds_pages_from_the_mark_rows(
         assert read.params["needles"] == ['"docs/decision:', '"kb/decision:']
 
 
-async def test_namespace_erasure_scrubs_decision_addresses_before_the_deletes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when an erased address stays in a resting page's decision parts, an address
-    of another namespace is scrubbed, or the scrub runs after the deletes (a failed
-    delete would leave a page naming an erased decision with no link to find it by)."""
+async def test_a_release_run_finds_no_resting_page() -> None:
+    """Fails when a release runner's or an erasable page's run reads the pages resting
+    on the namespace: the erasure's own run found and settled them."""
+    from server.erasure.domain.held_scope import DocFilter
+    from server.erasure.store import mutations
+
+    ch = _user_ch(resting=[("notes", "doc://rests.md")])
+    page = DocFilter(mode="include", doc_keys=((13,),), docs=(("docs", "doc://free"),))
+    with mutations.doc_filter_scope(page):
+        assert await living_steps.resting_pages_by_namespace("acme", "docs", ch=ch) == set()
+    assert ch.calls == []
+
+
+async def test_the_namespace_scrub_rewrites_its_addresses_only() -> None:
+    """Fails when an erased address stays in a resting page's decision parts, or an
+    address of another namespace is scrubbed."""
     row = _decision_row(_decision_part(KEPT, successor=ERASED), _decision_part(ERASED))
-    ch = _user_ch(resting=[("notes", "doc://rests.md")], decision_open=[row])
-    at = _scoped(monkeypatch, ch)
-    await living_steps.delete_by_namespace("acme", ["docs"], ch=ch)
+    ch = _user_ch(decision_open=[row])
+    await living_steps.scrub_namespace_addresses(
+        "acme", [("notes", "doc://rests.md")], "docs", ch=ch
+    )
     (write,) = ch.statements("INSERT INTO loom.document_open_marks", kind="execute")
-    assert ch.calls.index(write) < at[0]
     assert write.params["ids"] == [MARK_ID]
     assert write.params["docs"] == [("notes", "doc://rests.md")]
     parts = marks.decode_parts(write.params["vals"][0])
@@ -603,15 +595,14 @@ async def test_namespace_erasure_scrubs_decision_addresses_before_the_deletes(
     assert not ch.statements("INSERT INTO loom.document_marks", kind="execute")
 
 
-async def test_the_scrub_reads_closed_open_marks_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_scrub_reads_closed_open_marks_rows() -> None:
     """Fails when the scrub skips a tombstoned open-marks row or a closed episode (a
     closed part keeps its address for good), or drops a row's tombstone on rewrite."""
     row = _decision_row(_decision_part(ERASED))
-    ch = _user_ch(
-        resting=[("notes", "doc://rests.md")], decision_open=[row], decision_episodes=[row]
+    ch = _user_ch(decision_open=[row], decision_episodes=[row])
+    await living_steps.scrub_namespace_addresses(
+        "acme", [("notes", "doc://rests.md")], "docs", ch=ch
     )
-    _scoped(monkeypatch, ch)
-    await living_steps.delete_by_namespace("acme", ["docs"], ch=ch)
     reads = ch.statements("toString(mark_id) AS mark_id, parts FROM loom.document_")
     assert len(reads) == 2
     assert all("tombstoned_at" not in r.sql for r in reads)
@@ -621,20 +612,35 @@ async def test_the_scrub_reads_closed_open_marks_rows(monkeypatch: pytest.Monkey
     assert all("tombstoned_at" not in w.sql for w in writes)
 
 
-async def test_a_repair_scrubs_no_decision_part_by_namespace_name(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a repair (`before`) reads mark rows or scrubs addresses by namespace:
-    an address written again since holds a row, and the repair judges addresses by
-    their state (`scrub_decision_addresses`)."""
+async def test_a_repair_finds_resting_pages_by_link_rows_alone() -> None:
+    """Fails when a repair (`before`) reads mark rows by namespace: an address written
+    again since holds a row, and the repair judges addresses by their state
+    (`scrub_decision_addresses`)."""
     ch = _user_ch(resting=[("notes", "doc://rests.md")])
-    _scoped(monkeypatch, ch)
     cut = datetime(2026, 12, 1, tzinfo=UTC)
-    _, pages = await living_steps.delete_by_namespace("acme", ["docs"], before=cut, ch=ch)
+    pages = await living_steps.resting_pages_by_namespace("acme", ["docs"], before=cut, ch=ch)
     assert pages == {("notes", "doc://rests.md")}
     (read,) = ch.statements("SELECT DISTINCT namespace, source_uri FROM loom.document_link_targets")
     assert read.params["cut"] == cut
-    assert not [c for c in ch.calls if "PREWHERE" in c.sql or "AS mark_id, parts" in c.sql]
+    assert not [c for c in ch.calls if "PREWHERE" in c.sql]
+
+
+async def test_the_pages_whose_rests_on_edges_a_user_erasure_deletes_are_found() -> None:
+    """Fails when a page with a rests_on edge the user wrote, or naming a decision of the
+    user, is not found for the step to settle before its link rows go, or the read takes
+    another kind's edges."""
+    ch = RecordingCH().on(
+        "SELECT DISTINCT namespace, source_uri FROM loom.document_links WHERE",
+        [{"namespace": "notes", "source_uri": "doc://rests.md"}],
+    )
+    cut = datetime(2026, 12, 1, tzinfo=UTC)
+    pages = await living_steps.resting_pages_by_user("acme", ["ada"], before=cut, ch=ch)
+    assert pages == {("notes", "doc://rests.md")}
+    (read,) = ch.calls
+    assert "FINAL" not in read.sql and "kind = 'rests_on'" in read.sql
+    assert "lowerUTF8(user_id) IN {uids:Array(String)}" in read.sql
+    assert "lowerUTF8(target_user_id) IN {uids:Array(String)}" in read.sql
+    assert (read.params["uids"], read.params["cut"]) == (["ada"], cut)
 
 
 async def test_scrub_decision_addresses_rewrites_the_named_addresses_only() -> None:
@@ -658,33 +664,54 @@ async def test_scrub_decision_addresses_rewrites_the_named_addresses_only() -> N
     assert await living_steps.scrub_decision_addresses("acme", pages, [], ch=ch) == 0
 
 
-async def test_the_erasure_steps_queue_settle_items(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when an erasure step's focus on the pages it returns is not a live-only
-    settle: a page resting on an erased decision keeps an open part for it."""
-    focused: list[tuple[str, list[tuple[str, str]], dict[str, Any]]] = []
+async def test_the_erasure_steps_queue_settle_items_before_their_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an erasure step queues the settle of the pages resting on its scope
+    after a write that leaves no row naming them (a retried step would find none, and
+    their parts would stay open), or the namespace step scrubs after its deletes."""
+    ran: list[tuple[Any, ...]] = []
+    resting, built = {("notes", "doc://b.md"), ("notes", "doc://a.md")}, ("notes", "doc://c.md")
 
     async def focus(org: str, *, documents: Any, **kw: Any) -> None:
-        focused.append((org, documents, kw))
+        ran.append(("focus", documents, kw))
+
+    async def resting_by_ns(org: str, namespace: Any) -> set[tuple[str, str]]:
+        return set(resting)
+
+    async def resting_by_user(org: str, spellings: Any) -> set[tuple[str, str]]:
+        assert spellings == ["ana", "ana@example.com"]
+        return set(resting)
+
+    async def scrub(org: str, pages: Any, namespace: Any) -> int:
+        ran.append(("scrub", sorted(pages)))
+        return 1
 
     async def by_ns(org: str, namespace: Any) -> tuple[int, set[tuple[str, str]]]:
-        return 3, {("notes", "doc://b.md"), ("notes", "doc://a.md")}
+        ran.append(("delete",))
+        return 3, {("notes", "doc://a.md"), built}
 
     async def by_user(org: str, spellings: Any) -> tuple[int, set[tuple[str, str]]]:
-        return 2, {("notes", "doc://c.md")}
+        ran.append(("delete",))
+        return 2, {("notes", "doc://b.md"), built}
 
     async def spellings(org: str, user_id: str) -> list[str]:
-        return [user_id]
+        return [user_id, f"{user_id}@example.com"]
 
     monkeypatch.setattr(anchor_reconcile, "focus", focus)
+    monkeypatch.setattr(living_steps, "resting_pages_by_namespace", resting_by_ns)
+    monkeypatch.setattr(living_steps, "resting_pages_by_user", resting_by_user)
+    monkeypatch.setattr(living_steps, "scrub_namespace_addresses", scrub)
     monkeypatch.setattr(living_steps, "delete_by_namespace", by_ns)
     monkeypatch.setattr(living_steps, "delete_by_user", by_user)
     monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
     assert await saga_steps._step_delete_living_documents_by_ns("acme", "docs") == 3
+    settle = ("focus", sorted(resting), _SETTLE)
+    observe = ("focus", [built], {"live_only": True})
+    assert ran == [settle, ("scrub", sorted(resting)), ("delete",), observe]
+    ran.clear()
     assert await saga_steps._step_delete_living_documents_by_user("acme", "ana") == 2
-    assert focused == [
-        ("acme", [("notes", "doc://a.md"), ("notes", "doc://b.md")], _SETTLE),
-        ("acme", [("notes", "doc://c.md")], _SETTLE),
-    ]
+    assert ran == [settle, ("delete",), observe]
 
 
 _SETTLE = {"live_only": True, "settle": True}

@@ -550,12 +550,14 @@ async def test_re_verify_keeps_what_was_written_since_a_users_census(
     """A user erased by a build that missed these tables: each key holding a version of
     theirs from before the census loses every version from before it, another writer's
     older one included, and keeps what anyone wrote since; a key only someone else wrote
-    stays. The documents touched are handed to the reconcile to parse again."""
+    stays. The pages resting on what goes (none here) are queued to settle first, then
+    the documents touched are handed to the reconcile to parse again."""
     focused: list[Any] = []
 
-    async def focus(org: str, *, documents: Any, live_only: bool = False, settle: bool) -> None:
-        assert settle
-        focused.append((org, list(documents), live_only))
+    async def focus(
+        org: str, *, documents: Any, live_only: bool = False, settle: bool = False
+    ) -> None:
+        focused.append((org, list(documents), live_only, settle))
 
     monkeypatch.setattr(anchor_reconcile, "focus", focus)
     cut = datetime(2026, 1, 5, 12, 0)
@@ -593,7 +595,8 @@ async def test_re_verify_keeps_what_was_written_since_a_users_census(
     ]
     parses = await ch.query_all("SELECT source_uri FROM loom.document_parses")
     assert parses == [{"source_uri": "doc://since.md"}]
-    assert focused == [("acme", [("docs", "doc://erased.md"), ("docs", "doc://guide.md")], True)]
+    touched = [("docs", "doc://erased.md"), ("docs", "doc://guide.md")]
+    assert focused == [("acme", [], True, True), ("acme", touched, True, False)]
 
 
 async def test_a_users_erasure_blanks_each_of_their_names_in_the_anchor_rules(
@@ -889,3 +892,42 @@ async def test_the_section_index_of_a_get_reads_its_frontmatter_links(ch: KeptCH
     row = (await document_parses.section_index("acme", [key], links=True, ch=ch))[key]  # type: ignore[arg-type]
     assert (row["fm_links"], row["link_warnings"]) == (links, warned)
     assert row["sections"] == record["sections"]
+
+
+async def test_a_user_erasure_finds_the_pages_whose_rests_on_edges_it_deletes(
+    ch: KeptCH,
+) -> None:
+    """The user step's resting-page read on real SQL: a rests_on edge the user wrote and
+    one naming a decision of the user, under any case of their id, before the cut; not
+    another writer's edge, a derived_from edge or a version written since."""
+    from server.knowledge.store import document_links
+
+    cut = datetime(2026, 1, 5, 12, 0)
+
+    def edge(uri: str, *, kind: str = "rests_on", at: datetime = AT, **kw: Any) -> Any:
+        row = document_links.link_row(
+            org="acme",
+            namespace="notes",
+            source_uri=uri,
+            kind=kind,
+            edge_id=f"00000000-0000-4000-8000-{len(uri):012d}",
+            declared_by="frontmatter",
+            target_namespace="team-arch",
+            target_uri="decision:8899aabbccddeeff",
+            target_key=1,
+            **kw,
+        )
+        return {**row, "version": version_ns(at - timedelta(days=1))}
+
+    await document_links.insert(  # type: ignore[arg-type]
+        [
+            edge("doc://by.md", user_id="Ada"),
+            edge("doc://naming-it.md", target_user_id="ada"),
+            edge("doc://others.md", user_id="bo", target_user_id="bo"),
+            edge("doc://derived-x.md", kind="derived_from", user_id="ada"),
+            edge("doc://written-since.md", user_id="ada", at=cut + timedelta(days=2)),
+        ],
+        ch=ch,
+    )
+    found = await living_steps.resting_pages_by_user("acme", ["ada"], before=cut, ch=ch)  # type: ignore[arg-type]
+    assert found == {("notes", "doc://by.md"), ("notes", "doc://naming-it.md")}

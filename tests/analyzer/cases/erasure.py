@@ -407,6 +407,7 @@ async def _document_steps(ch: RecordingCH, user: bool, scope: Any) -> None:
             functools.partial(memory.delete_ingestions_by_user, ORG, "alice"),
             functools.partial(memory.delete_documents_by_user, ORG, "alice"),
             functools.partial(living.scrub_document_people, ORG, ["alice"]),
+            functools.partial(living.resting_pages_by_user, ORG, ["alice"]),
             functools.partial(living.delete_by_user, ORG, ["alice"]),
             functools.partial(living.delete_drafts_by_user, ORG, ["alice"]),
             functools.partial(turns.delete_by_user, ORG, ["alice"]),
@@ -420,6 +421,7 @@ async def _document_steps(ch: RecordingCH, user: bool, scope: Any) -> None:
             functools.partial(memory.delete_blob_uploads_by_namespace, ORG, scope),
             functools.partial(memory.delete_ingestions_by_namespace, ORG, scope),
             functools.partial(memory.delete_documents_by_namespace, ORG, scope),
+            functools.partial(living.resting_pages_by_namespace, ORG, scope),
             functools.partial(living.delete_by_namespace, ORG, scope),
             functools.partial(living.delete_drafts_by_namespace, ORG, scope),
             functools.partial(turns.delete_by_namespace, ORG, scope),
@@ -473,12 +475,17 @@ def _decision_scrub_rows():
 async def _decision_scrub(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A namespace erasure's decision scrub (the pages resting on its decisions, the
     pages its decisions' addresses name, the decision rows of those pages and their
-    rewrites) and a repair's scrub of named addresses."""
+    rewrites), a repair's resting pages and its scrub of named addresses, and a user
+    erasure's resting pages before its census."""
     from server.erasure.store import steps_living_documents as living
 
+    pages = await living.resting_pages_by_namespace(ORG, ["n", "n2"], ch=ch)
     with contextlib.suppress(Exception):
-        await living.delete_by_namespace(ORG, ["n", "n2"], ch=ch)
+        await living.scrub_namespace_addresses(ORG, pages, ["n", "n2"], ch=ch)
+    cut = datetime(2026, 1, 1)
+    await living.resting_pages_by_namespace(ORG, ["n", "n2"], before=cut, ch=ch)
     await living.scrub_decision_addresses(ORG, [("n3", "doc://r")], [_ERASED_ADDRESS], ch=ch)
+    await living.resting_pages_by_user(ORG, ["alice"], before=cut, ch=ch)
 
 
 async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:

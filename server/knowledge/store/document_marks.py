@@ -397,7 +397,6 @@ async def decision_open_rows(
     return [cast(OpenMarkRow, r) for r in rows]
 
 
-PAGES_NAMING_MAX = 10_000  # not a setting: the pages one purge group focuses
 # The documents whose `decision` rows of one mark table hold one of the needles in their
 # parts. `org` and `cause` are sort-key columns of both tables, so the PREWHERE skips the
 # org's other marks.
@@ -412,7 +411,7 @@ async def pages_naming(
     org: str,
     needles: Sequence[str],
     *,
-    limit: int = PAGES_NAMING_MAX,
+    limit: int,
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str]]:
     """(namespace, source_uri) of every document with a `decision` row in either mark

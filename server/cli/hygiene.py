@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -660,9 +660,10 @@ async def _living_documents_left(
     FINAL serves no other writer's older one. For a namespace, also the decision mark rows
     of other namespaces whose newest version names one of its decisions that holds no row
     (`resting_documents.erased_residue`), whatever that version's time: counted, and with
-    `resume` scrubbed. The anchor reconcile then parses the touched documents still live
-    again, observes the pages whose links were scrubbed and settles their decision marks.
-    How many are left."""
+    `resume` scrubbed. The pages resting on what goes are queued first to settle their
+    decision marks, so a rerun after a failure, which finds no row naming them, leaves
+    none unsettled; the anchor reconcile then parses the touched documents still live
+    again and observes the pages whose links were scrubbed. How many are left."""
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_living_documents
     from server.knowledge.app import anchor_reconcile, resting_documents
@@ -692,14 +693,25 @@ async def _living_documents_left(
 
     documents: set[tuple[str, str]] = set()
 
+    async def settle(pages: Collection[tuple[str, str]]) -> None:
+        await anchor_reconcile.focus(org, documents=sorted(pages), live_only=True, settle=True)
+
     async def delete() -> int:
         if scope_type == "namespace":
+            resting = await steps_living_documents.resting_pages_by_namespace(
+                org, scope, before=cut, ch=ch
+            )
+            await settle(resting)
             n, docs = await steps_living_documents.delete_by_namespace(
                 org, scope, before=cut, ch=ch
             )
         else:
+            resting = await steps_living_documents.resting_pages_by_user(
+                org, spellings, before=cut, ch=ch
+            )
+            await settle(resting)
             n, docs = await steps_living_documents.delete_by_user(org, spellings, before=cut, ch=ch)
-        documents.update(docs)
+        documents.update(docs - resting)
         return n
 
     deleted = scrubbed = 0
@@ -713,11 +725,11 @@ async def _living_documents_left(
                 org, scope_type, scope, delete, user_id=_held_user(scope_type, scope), ch=ch
             )
         if named.rows:
+            await settle(named.pages)
             scrubbed = await steps_living_documents.scrub_decision_addresses(
                 org, named.pages, named.addresses, ch=ch
             )
-            documents.update(named.pages)
-        await anchor_reconcile.focus(org, documents=sorted(documents), live_only=True, settle=True)
+        await anchor_reconcile.focus(org, documents=sorted(documents), live_only=True)
     left, left_named = await count(), (await residue()).rows
     print(
         f"    parse records, anchors, marks and links before the census: deleted {deleted};"

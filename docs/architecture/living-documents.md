@@ -2372,8 +2372,9 @@ frontier). The head cursor goes back `DELTA_OVERLAP_NS` (ten minutes) each pass,
 version that reaches ClickHouse late within that window is read; a key read again in the
 overlap is planned only when its `key_states` fingerprint or its live edge count moved,
 which plans a late lower version and a late edge on the next due pass. No pass holds the
-linked keys of a namespace in memory. `_plan_keys` reads the edges of the planned keys
-(`document_links.rests_on_edges`, through the reverse table's prefix), plans each document
+linked keys of a namespace in memory. `_plan_keys` reads every live edge of the planned
+keys (`document_links.naming` with no limit, through the reverse table's prefix: a key
+planned with some of its documents left out would be kept planned), plans each document
 (`decision_marks.plan_document`) and claims only the documents whose plan writes; a
 document another claim holds goes to the retry set, and so does a key whose state lags
 (Postgres replication). A head read cut by its limit, or not made because retries and
@@ -2410,16 +2411,20 @@ pass that wrote what it planned plans nothing on the next.
 **Erasure and purge.** A decision's address is a key, not text, but it names the
 decision's namespace, so no mark row of another namespace keeps it once the decision holds
 no row. A namespace erasure's `living_documents.delete` step finds the pages of other
-namespaces resting on the erased namespaces from the `rests_on` link rows
-(`_resting_pages`) and from the `decision` mark rows themselves (`_marked_pages`, every
-version, closed episodes included), and before it deletes the edges rewrites every address
-in the erased namespaces, in those pages' open-marks rows (a tombstoned one keeps its
-`tombstoned_at`) and episodes, to `erased:<i>` (`_scrub_decision_parts`, through
+namespaces resting on the erased namespaces from the `rests_on` link rows and from the
+`decision` mark rows themselves (`steps_living_documents.resting_pages_by_namespace`,
+every version, closed episodes included), and before it deletes the edges rewrites every
+address in the erased namespaces, in those pages' open-marks rows (a tombstoned one keeps
+its `tombstoned_at`) and episodes, to `erased:<i>` (`scrub_namespace_addresses`, through
 `marks.scrub_parts`; a successor in them becomes `''`). It does so whatever the anchors
-switch reads. The erasure steps of both scopes, and `purge_decisions` once a group is
-confirmed (`resting_documents.focus_resting`, which adds the pages whose mark rows name a
-purged address, `document_marks.pages_naming`), queue their pages as `settle` focus items
-(`anchor_reconcile.focus(..., settle=True)`), written whatever the anchors switch. The
+switch reads. A user erasure's step finds the pages whose `rests_on` edges it deletes
+(`resting_pages_by_user`: an edge the user wrote, or naming a decision of the user). Both
+steps queue those pages as `settle` focus items (`anchor_reconcile.focus(...,
+settle=True)`) before any write: once the scrub and the deletes land no row names them, so
+a step that fails after them and runs again still leaves them queued. `purge_decisions`
+does the same once a group is confirmed (`resting_documents.focus_resting`, which adds the
+pages whose mark rows name a purged address, `document_marks.pages_naming`). The items are
+written whatever the anchors switch reads. The
 reconcile serves a `settle` item with `decision_link_pass.settle_documents`, the only focus
 items that read decisions: it reads the pages' open marks, live edges and decision
 episodes before any claim, the state of every address they name once a namespace, and
@@ -2432,9 +2437,9 @@ only decision was purged before it keeps the address. `loom erasure-re-verify` c
 for a namespace saga, the `decision` mark rows of other namespaces whose newest version
 names an address in the erased namespaces whose decision holds no row, whatever that
 version's time (`resting_documents.erased_residue`), and `--resume` rewrites exactly those
-addresses (`steps_living_documents.scrub_decision_addresses`) and settles the pages, so a
-step run by an older build leaves nothing and a reference to a decision recorded since in
-a namespace of the same name stays.
+addresses (`steps_living_documents.scrub_decision_addresses`), queuing the pages to settle
+first, so a step run by an older build leaves nothing and a reference to a decision
+recorded since in a namespace of the same name stays.
 
 **Reads.** `knowledge.list` narrows a stale list by `cause` (one predicate on the open
 marks) and lists the documents that rest on one decision with `rests_on`

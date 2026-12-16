@@ -666,6 +666,35 @@ async def test_unreadable_cursor_keeps_the_cycle_start(world: World) -> None:
     assert _cursor(world)["s"]["b"] == b
 
 
+_MALFORMED_SWEEPS: dict[str, Callable[[str], Any]] = {
+    "not_an_object": lambda tag: [0, tag, ""],
+    "no_key": lambda tag: {"n": [0, tag]},
+    "key_not_hex": lambda tag: {"n": [0, tag, "zz"]},
+    "key_short": lambda tag: {"n": [0, tag, "abc"]},
+    "position_not_a_list": lambda tag: {"n": tag},
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_MALFORMED_SWEEPS))
+async def test_a_cursor_part_of_the_wrong_shape_reads_as_absent(world: World, shape: str) -> None:
+    """Fails when a hand-edited cursor that still parses stops every pass at the sweep: a
+    sweep position it cannot resume from starts a new cycle, and a `w` that is no
+    integer is no low-water mark."""
+    sweep = _MALFORMED_SWEEPS[shape](dlp._tag((ORG, NS)))
+    world.cursor = json.dumps({"s": sweep, "w": "soon"})
+    assert dlp._read_cursor(world.cursor) == {}
+    world.slices = [([D], None)]
+    await dlp.run()
+    assert [c[1] for c in world.calls if c[0] == "linked_slice"] == [(NS, 0, dlp.SWEEP_KEYS)]
+    assert "oldest_live_version" in world.names()  # no mark: the first pass's floor
+
+
+async def test_a_resumable_sweep_position_is_kept() -> None:
+    tag, key = dlp._tag((ORG, NS)), f"{2**64 - 1:016x}"
+    for sweep in ({"n": None, "b": 1}, {"n": [3, tag, ""]}, {"n": [3, tag, key], "b": 1}):
+        assert dlp._read_cursor(json.dumps({"s": sweep, "w": 5})) == {"s": sweep, "w": 5}
+
+
 async def test_lapse_plans_its_key(world: World) -> None:
     world.linked = {D: 1}
     world.versions = {NS: [(D, _ns(NOW) - 20 * 10**9)]}
@@ -783,8 +812,14 @@ def docs(monkeypatch: pytest.MonkeyPatch) -> Docs:
         found = {k: s.states.get(f"{ns}/{k}") for k in keys}
         return {k: v for k, v in found.items() if v is not None}
 
-    async def rests_on_edges(org: str, ns: str, keys: Any = (), **kw: Any) -> list:
-        return [e for e in s.edges if e["target_uri"] in set(keys) and e["tombstoned_at"] is None]
+    async def naming(org: str, targets: Any, *, kind: str, limit: int | None, **kw: Any) -> list:
+        assert kind == "rests_on" and limit is None  # every edge of a planned key
+        named = set(targets)
+        return [
+            e
+            for e in s.edges
+            if (e["target_namespace"], e["target_uri"]) in named and e["tombstoned_at"] is None
+        ]
 
     async def for_each_claimed_wave(
         org: str, wanted: Any, plan: Callable[[list], Awaitable[WavePlan]]
@@ -800,7 +835,7 @@ def docs(monkeypatch: pytest.MonkeyPatch) -> Docs:
         s.focused.append(kw)
 
     monkeypatch.setattr(document_links, "of_documents", of_documents)
-    monkeypatch.setattr(document_links, "rests_on_edges", rests_on_edges)
+    monkeypatch.setattr(document_links, "naming", naming)
     monkeypatch.setattr(document_marks, "open_of_documents", open_of_documents)
     monkeypatch.setattr(document_marks, "open_rows_of_documents", open_rows_of_documents)
     monkeypatch.setattr(document_marks, "decision_episodes", decision_episodes)
@@ -982,3 +1017,39 @@ async def test_a_changed_key_marks_its_documents(docs: Docs) -> None:
     assert t.before is None and t.after.parts[0]["key"] == f"{NS}/{D}"
     assert counts["marks_opened"] == 1 and wave.links[0]["state"] == "revised"
     assert wave.links[0]["target_revision"] == 2 and wave.links[0]["actor"] == marks.WORKER_ACTOR
+
+
+async def test_a_purged_decision_settles_its_resting_pages(docs: Docs) -> None:
+    """Fails when the pass, finding a decision that holds no row (a purge whose focus
+    failed or was never queued), leaves the edge live, the part open or the address in
+    the page's mark rows: the edge ends, the part closes `decision_gone`, a second version
+    scrubs the address, and a closed episode naming it is rewritten."""
+    addr = f"{NS}/{D}"
+    docs.edges = [_edge(D)]
+    open_row, _ = _rows_of(_opened_mark(PAGE, addr))
+    old = marks.close_parts(
+        _opened_mark(PAGE, addr, at=NOW - timedelta(days=9)),
+        [addr],
+        marks.Close("confirmed", "agent:a1", "agent", "mcp", NOW - timedelta(days=8)),
+    )
+    assert old is not None
+    old = type(old)(**{**old.__dict__, "mark_id": "11111111-0000-0000-0000-000000000001"})
+    _, episode = _rows_of(old, version=100)
+    docs.open_rows = [open_row]
+    docs.episodes = [episode]
+    counts: Counter[str] = Counter()
+    assert await dlp._plan_keys(ORG, NS, [D], {D: _gone(D)}, NOW, counts) == set()
+    assert docs.claimed == [[PAGE]]
+    (wave,) = docs.waves
+    (end,) = wave.links
+    assert end["target_uri"] == D and end["tombstoned_at"] == NOW
+    close, scrub = wave.marks.transitions
+    shut = marks.closed_parts(close.before, close.after)
+    assert [(p["key"], p["how"]) for p in shut] == [(addr, "decision_gone")]
+    assert scrub.before is close.after
+    assert [p["key"] for p in scrub.after.parts] == ["erased:0"]
+    (ep,) = wave.episodes
+    assert ep["mark_id"] == old.mark_id and "erased:0" in ep["parts"]
+    assert not _names(wave.episodes, f"{NS}/decision:")
+    assert wave.open_rows == []  # the transitions write the open row
+    assert counts["parts_closed"] == 1
