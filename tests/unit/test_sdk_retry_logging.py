@@ -25,7 +25,7 @@ from loom._logging import (
     redact_headers,
     redact_text,
 )
-from loom.errors import BackendUnavailable, NotFound, Overloaded
+from loom.errors import BackendUnavailable, LoomError, NotFound, Overloaded
 from loom.retry import DEFAULT_RETRY_POLICY, RetryPolicy, coerce_policy
 from loom.transport import Transport
 
@@ -586,18 +586,22 @@ async def test_the_header_copy_of_the_debug_line_is_built_only_for_a_line_that_i
     assert [c["X-Loom-Retry-Count"] for c in copies] == ["0", "1"]
 
 
-async def test_a_header_value_the_http_library_does_not_carry_raises_that_library_s_error(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Fails when a value that is neither `str` nor `bytes` fails in the redactor for a
-    credential header, where any other header raises the HTTP library's `TypeError`."""
+async def test_a_header_value_that_is_not_text_is_refused_alike_for_a_credential_header_and_another() -> (
+    None
+):
+    """Fails when a value that is not text is refused in another class or text for a
+    credential header than for another."""
     t = Transport("http://x", api_key=KEY)
     _mock(t, lambda req: httpx.Response(200, json={}))
     for name in ("X-Api-Key", "X-Team"):
         extra: Any = {name: 12345678901}
-        with caplog.at_level(logging.WARNING, logger="loom"), pytest.raises(TypeError) as refused:
+        with pytest.raises(LoomError) as refused:
             await t.post_with_meta("/v1/memory.get", {}, extra_headers=extra)
-        assert "Header value must be str or bytes" in str(refused.value)
+        assert type(refused.value) is LoomError
+        assert str(refused.value) == (
+            "/v1/memory.get: not sent: a header value of extra_headers must be printable "
+            "ASCII text with no space at either end"
+        )
     await t.close()
 
 

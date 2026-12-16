@@ -352,7 +352,7 @@ async def walk_window(
         except GitHubError as e:
             out.error = e
         if read:
-            rows = await pr_rows(repo, org, ns, read)
+            rows = await pr_rows(repo, org, ns, read, repository=cfg.repo)
             pass_context.check_stop()  # after the reads: a lost lease writes nothing
             # While the full bodies are in hand: the ledger keeps an excerpt.
             marks = await run_links.record_trailers(cfg, read)
@@ -384,19 +384,22 @@ def _pass_budget() -> Any:
     return PassBudget(started, started + deadline * _BUDGET_FRACTION)
 
 
-async def pr_rows(repo: Any, org: str, ns: str, prs: list[Any]) -> list[dict[str, Any]]:
-    """Full code_pr_history rows for fetched PRs, lexemes included: title +
+async def pr_rows(
+    repo: Any, org: str, ns: str, prs: list[Any], *, repository: str
+) -> list[dict[str, Any]]:
+    """Full code_pr_history rows for fetched PRs of `repository` (the entry's
+    `owner/name`; `repo` is the store), lexemes included: title +
     description with the template stripped + the titles of
     the linked issues the items sync already holds. The title lookup is one
     read; a missing title leaves the numbers in linked_issues regardless.
-    The numbers are parsed out of the full description without its Loom block, not the
-    capped excerpt."""
+    The numbers are the issues the full description without its Loom block closes in
+    `repository`, not the capped excerpt's."""
     from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS, linked_issues
     from server.code.store.index.rows import pr_history_row
     from server.memory.domain.pr_block import strip_block
 
     bodies = {pr.number: strip_block(pr.body) for pr in prs}
-    linked = {n: linked_issues(body) for n, body in bodies.items()}
+    linked = {n: linked_issues(body, repo=repository) for n, body in bodies.items()}
     wanted = sorted({n for numbers in linked.values() for n in numbers})
     titles: dict[int, str] = {}
     if wanted:
@@ -512,7 +515,7 @@ async def sync_git(
     since = naive_utc_now() - timedelta(days=30 * months)
     changes = await git_changes(git_dir, head=head, last=last, since=since, on_trunk=on_trunk)
     async for prs in git_merged_prs(cfg, repo, git_dir, changes):
-        rows = await pr_rows(repo, org, ns, prs)
+        rows = await pr_rows(repo, org, ns, prs, repository=cfg.repo)
         pass_context.check_stop()  # after the git reads: a lost lease writes nothing
         marks = await run_links.record_trailers(cfg, prs)
         await repo.insert_rows("code_pr_history", rows)
@@ -704,7 +707,7 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult) -> bool:
         result.cursor = cursor_raw
         return True
 
-    rows = await pr_rows(repo, org, ns, prs)
+    rows = await pr_rows(repo, org, ns, prs, repository=cfg.repo)
     pass_context.check_stop()  # after the GitHub reads: a lost lease writes nothing
     # While the full bodies are in hand: the ledger keeps an excerpt.
     marks = await run_links.record_trailers(cfg, prs)
