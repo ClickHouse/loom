@@ -8,7 +8,9 @@ promises hold on a real Keeper in `tests/integration/test_control_state_live_ch.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from typing import Any, Literal
 
 import pytest
@@ -239,8 +241,9 @@ async def test_a_sweep_is_bounded_in_documents_and_in_time(
         return True
 
     cs.register_dead("f:", slow)
-    assert await cs.sweep_dead(max_docs=100, budget_s=1.0) == 1
-    assert len(deleted) == 1
+    assert await cs.sweep_dead(max_docs=100, budget_s=1.0) == 0
+    assert len(deleted) == 0
+    assert cs._sweep_cursor == (0, "f:k0")
 
 
 def _prefix_of(row: dict[str, Any]) -> Any:
@@ -564,6 +567,45 @@ async def test_mutate_stores_a_nested_edit_and_its_revision(
     done = await cs.mutate(keys, "f:k", mark_ready)
     assert done == cs.Done("ok", 2)
     assert (keys.rev, keys.body) == (2, {"nested": {"ready": True}})
+
+
+@pytest.mark.parametrize("stall", ["predicate", "delete"])
+async def test_a_stalled_key_cannot_starve_the_next_key(
+    monkeypatch: pytest.MonkeyPatch, stall: str
+) -> None:
+    """A predicate or delete await is bounded by the remaining page time: a key that never
+    returns ends the pass at its own key and the next pass moves on to the next one."""
+    monkeypatch.setattr(cs, "_DEAD", {})
+    docs = [cs.Versioned(f"f:{name}", 1, f"g{name}", "x", {"dead": True}) for name in ("a", "b")]
+    deleted: list[str] = []
+
+    class _State:
+        async def read_prefix(
+            self, prefix: str, *, limit: int | None = None, after_key: str | None = None
+        ) -> list[cs.Versioned]:
+            rows = [doc for doc in docs if after_key is None or doc.key > after_key]
+            return rows if limit is None else rows[:limit]
+
+        async def delete_if(self, key: str, rev: int, gen: str) -> bool:
+            if stall == "delete" and key == "f:a":
+                await asyncio.sleep(60)
+            deleted.append(key)
+            return True
+
+    monkeypatch.setattr(cs, "control_state", lambda _ch=None: _State())
+
+    async def is_dead(doc: cs.Versioned) -> bool:
+        if stall == "predicate" and doc.key == "f:a":
+            await asyncio.sleep(60)
+        return True
+
+    cs.register_dead("f:", is_dead)
+    started = time.monotonic()
+    first = await asyncio.wait_for(cs.sweep_dead(max_docs=10, budget_s=0.05), timeout=2.0)
+    assert first == 0 and time.monotonic() - started < 1.0
+    assert deleted == []
+    second = await asyncio.wait_for(cs.sweep_dead(max_docs=10, budget_s=1.0), timeout=2.0)
+    assert second == 1 and deleted == ["f:b"]
 
 
 async def test_the_sweep_cursor_continues_past_a_live_page_and_across_prefixes(
