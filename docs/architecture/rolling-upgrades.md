@@ -7117,7 +7117,24 @@ full stop covers it.
      takes as none. **Rollback** is safe: the rows and records N retired are ordinary
      superseded rows and records. The mixed-version gate does not check this rule.
 
-369. **The startup slot of a pack stays inside the read scope** (no migration, no stored
+369. **Exclusion rules wait for the whole fleet** (migration 260,
+     `knowledge_source_rules`): N-1 reads no exclusion rule, so a sync turn it runs
+     fetches and writes an item a rule excludes. Every rule write
+     (`knowledge.source.set_rules` that writes, and `knowledge.source.add` with `rules`)
+     answers 503 `OVERLOADED` with `retry_after_s` 30 until every live replica runs
+     migration 260 (`machines.fleet_at`); a dry run is answered. N-1 has no `set_rules`
+     route, which the dashboard, the SDKs and the SDK CLI report as not supported, and
+     names `rules` of an add in `ignored_args`, which the server CLI reports as not added.
+     The governance pass's rule leg and the `("*", "rule")` release evaluator are N's: an
+     N-1 leader deletes no rule match and leaves a deferral of that cause waiting. The list
+     and inspect fields `rule_counts`, `excluded_items` and `rules` are N's; N-1 omits
+     them, and the dashboard and `loom sources show` then list no rule. A rollback leaves
+     the table, which N-1 never reads: N-1 reads again what a rule excluded, and matches N
+     had not deleted stay until N runs again
+     ([source governance](source-governance.md#exclusion-rules)). The mixed-version gate
+     does not check this rule.
+
+370. **The startup slot of a pack stays inside the read scope** (no migration, no stored
      form): on N the `out_of_date` slot of a session-start `context.pack` lists a request
      narrowed to one user or session only memories inside its read scope, counts only
      those in `total`, sets `gap` from them alone, or with no memory read where none can

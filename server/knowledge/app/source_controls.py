@@ -43,9 +43,10 @@ from server.knowledge.api.models_sources import (
     PendingChange,
     RetentionByType,
     RetentionValues,
+    RuleOut,
     WouldDelete,
 )
-from server.knowledge.app import document_removals, legal_holds
+from server.knowledge.app import document_removals, legal_holds, source_rules
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, unreadable_message
@@ -87,6 +88,8 @@ from server.knowledge.domain.source_controls import (
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import source_controls as store
 from server.knowledge.store import source_governance as gov_store
+from server.knowledge.store import source_rules as rules_store
+from server.knowledge.store import sources as sync_store
 from server.memory.app import decision_lineage
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.lineage import ITEM_TYPES
@@ -450,10 +453,17 @@ class GovernanceView:
     pending: int  # held included for an admin, left out otherwise
     pending_changes: list[PendingChange]
     recording_links: bool = False  # a recording source's switch; off when unreadable
+    rules_unreadable: bool = False  # a rule row did not decode, or the rules were unread
+    rule_counts: dict[str, int] = field(default_factory=dict)
+    excluded_items: dict[str, int] = field(default_factory=dict)
+    rules: list[RuleOut] | None = None  # namespace admins only
 
     def fields(self) -> dict[str, Any]:
         """The entry fields list and inspect set."""
         return {
+            "rule_counts": self.rule_counts,
+            "excluded_items": self.excluded_items,
+            "rules": self.rules,
             "retention_days": self.retention_days,
             "retention_scope": self.retention_scope,
             "effective_retention": self.effective,
@@ -466,10 +476,16 @@ class GovernanceView:
 
 
 async def governance_views(
-    org: str, namespace: str, sources: Sequence[KnowledgeSource], *, admin: bool
+    org: str,
+    namespace: str,
+    sources: Sequence[KnowledgeSource],
+    *,
+    admin: bool,
+    syncs: Mapping[str, Mapping[str, str]] | None = None,
 ) -> dict[str, GovernanceView]:
-    """One view per served source: three statements (controls, acting changes, governance
-    rows) and the namespace's retention, whatever the count. A failed read answers every
+    """One view per served source: four statements (controls, acting changes, governance
+    rows, exclusion rules) and the namespace's retention, whatever the count, and the
+    sync states when the caller has not read them (`syncs`). A failed read answers every
     view unreadable (the source's sync reads blocked too), never the defaults."""
     served = [s for s in sources if domain.served(s)]
     if not served:
@@ -482,6 +498,11 @@ async def governance_views(
             org, namespace, names, states=ACTING_STATES, since=now - CHANGES_WINDOW
         )
         states = await gov_store.read_states(org, namespace, names)
+        rule_rows = await rules_store.read_active(org, namespace, names)
+        if syncs is None:
+            syncs = await sync_store.read_states(
+                org, namespace, {s.name: s.source_id for s in served}
+            )
         ns_days, ns_owner = await namespace_retention(org, namespace)
     except Exception as e:  # noqa: BLE001 — the list answers; the sources read unreadable
         degradations.partial("knowledge.source", "governance_unread", e)
@@ -489,8 +510,12 @@ async def governance_views(
     by_source: dict[str, list[Mapping[str, Any]]] = {}
     for r in changes:
         by_source.setdefault(str(r["source_name"]), []).append(r)
-    return {
-        s.name: _view(
+    rules_by: dict[str, list[Mapping[str, Any]]] = {}
+    for r in rule_rows:
+        rules_by.setdefault(str(r["source_name"]), []).append(r)
+    views: dict[str, GovernanceView] = {}
+    for s in served:
+        view = _view(
             s,
             controls.get(s.name),
             by_source.get(s.name, []),
@@ -499,13 +524,47 @@ async def governance_views(
             ns_owner,
             admin=admin,
         )
-        for s in served
-    }
+        sync = domain.json_object((syncs.get(s.name) or {}).get("detail", ""))
+        _rules_view(view, s, rules_by.get(s.name, []), states.get(s.name), sync, admin=admin)
+        views[s.name] = view
+    return views
+
+
+def _rules_view(
+    view: GovernanceView,
+    src: KnowledgeSource,
+    rows: Sequence[Mapping[str, Any]],
+    state: gov_store.StoredState | None,
+    sync: Mapping[str, Any],
+    *,
+    admin: bool,
+) -> None:
+    """The view's rule fields: counts for every reader, the rules for an admin."""
+    ruleset, bad = source_rules.decoded(src, rows)
+    view.rules_unreadable = bool(bad)
+    view.rule_counts = source_rules.rule_counts(ruleset, bad)
+    view.excluded_items = source_rules.excluded_items(ruleset, sync)
+    if admin:
+        view.rules = source_rules.rule_outs(
+            ruleset,
+            bad,
+            gov_detail=state.detail
+            if state is not None and state.source_id == src.source_id
+            else {},
+            sync_detail=sync,
+            pending={
+                p.cause.removeprefix("rule:"): p.id
+                for p in view.pending_changes
+                if p.cause.startswith("rule:")
+            },
+        )
 
 
 def _unread_view(src: KnowledgeSource) -> GovernanceView:
     controls = defaults(src.kind, src.source_id)
-    return GovernanceView(True, True, 0, controls.retention_scope, None, 0, 0, [])
+    return GovernanceView(
+        True, True, 0, controls.retention_scope, None, 0, 0, [], rules_unreadable=True
+    )
 
 
 def _view(
@@ -764,10 +823,11 @@ async def _record_change_candidates(
             src.org,
             src.namespace,
             uris[start : start + CANDIDATE_PAGE],
-            cause="retention",
+            cause=change.cause,
             source=src,
             change_id=change.change_id,
             deletes_at=change.deletes_at,
+            rule_id=change.rule_id,
         )
     with sequential_reads():
         rows = await store.read_changes(src.org, src.namespace, [src.name], states=("pending",))

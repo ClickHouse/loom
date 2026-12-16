@@ -415,6 +415,22 @@ and retention…** for an admin. The add form's **Delete automatically** sets th
 a shared source starts with, and retiring a source without its documents says that its
 retention ends. See [retention of a source](knowledge.md#retention-of-a-source).
 
+The dialog's **Exclusion rules** section lists every rule of the source by number, with
+who added it, when, and how many items it deleted, and under each what removing it reads
+again. **Add a rule** offers the kinds the source takes ("Never read meetings whose title
+contains…", "Never read meetings attended by…", "Never read this series…", "Never read
+one occurrence…" on Zoom; the title and attendee kinds on Drive; the title kind on Notion
+and Linear) and previews the matches with up to 20 samples, the items it cannot check
+and a warning for a name-only attendee or a rule that matches more than half the stored
+items. A rule that deletes stored items asks "Add this exclusion rule to _name_?" with
+the counts, and **Delete and add rule** stays off until the source's name is typed; one
+that matches nothing saves on **Add rule**. **Remove…** counts what comes back now
+before the typed confirm, and a `document` rule's asks to let its document back in. A
+rule's pending deletion on the source's row has **Cancel**, which removes the rule and
+deletes nothing, and a source blocked on rules Loom could not read offers **Save the
+exclusion rules again**, which opens the section to remove them. See
+[exclusion rules](knowledge.md#exclusion-rules).
+
 While a source of the place has copies that are withheld, the **Sources** button carries
 a warning mark and its name says how many sources have withheld copies; the source's
 row says how many copies, since when nobody verified its connection, and when they are
@@ -447,8 +463,12 @@ model gateway refused their embedding call for the namespace.
 
 A source that keeps an exclusion list, one assigned to a worker subject or one added
 with a shared credential whose copies are in the namespace itself, has an **Excluded**
-section in its details, with **Let back in** on each entry and "No document is
-excluded." when there is none. Where the details list the source's documents, each has
+section in its details: the one list of what the source excludes. Each restorable entry
+carries "Restorable" and **Let back in**; for an admin, each exclusion rule follows by
+number ("Rule r_14 · Title contains '[privileged]'") with how many items it deleted for
+good and **Open the rule**, which opens **Privacy and retention…** with the focus on that
+rule's **Remove…**. Anyone else reads how many rules there are ("3 exclusion rules"),
+never their values or notes. "No document is excluded." shows when there is nothing. Where the details list the source's documents, each has
 **Exclude**. An assigned source's details list none: opened from the Library they read
 "This source's documents are listed in the Library." and offer **Show its documents**,
 which closes the dialog and filters the Library to them, and opened from a repository's
@@ -464,7 +484,7 @@ a Library document that is a source's copy has **Exclude from its source…** in
 menu. An assigned source's details show **Assigned to**, **Reader**, **Reads**,
 **Document limit**, **Assigned by** and **Address prefix**. A source whose exclusion
 list Loom cannot read is not synced, and its details say so. See
-[excluding a document of a source](knowledge.md#excluding-a-document-of-a-source).
+[excluding documents from a source](knowledge.md#excluding-documents-from-a-source).
 
 A source whose files a required regression suite holds counts them on its row ("2 held
 by a suite") beside what its last sync listed and wrote, here and on a repository's
