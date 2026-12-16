@@ -423,7 +423,8 @@ async def test_a_shared_tombstone_marks_on_its_retirements_connection(
 async def test_a_shared_vector_tombstone_marks_on_its_publications_connection(
     monkeypatch: pytest.MonkeyPatch, conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]]
 ) -> None:
-    """Demote's mirror tombstone, published with embeddings=True and no delivery."""
+    """Demote's mirror tombstone, published with embeddings=True and no delivery: a content
+    send, whose row opens before the transaction and closes before the markers."""
     from server.memory.store import inserts
 
     async def sources(_ch: Any, rows: Any) -> Any:
@@ -441,7 +442,7 @@ async def test_a_shared_vector_tombstone_marks_on_its_publications_connection(
     vector = {**KEYED["loom.memory_embeddings"], "agent": "_shared"}
     tomb = {**vector, "tombstoned_at": datetime(2026, 1, 1)}
     await inserts.insert_embedding_rows([tomb], ch=ch)
-    assert _kinds(log) == ["BEGIN", "lock", "insert", "mark", "COMMIT"]
+    assert _kinds(log) == ["open", "BEGIN", "lock", "insert", "close", "mark", "COMMIT"]
 
 
 @pytest.mark.usefixtures("admitted", "replicated")
