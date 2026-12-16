@@ -901,8 +901,8 @@ def test_a_token_a_header_cannot_carry_is_refused_where_it_is_resolved(
 ) -> None:
     """Fails when `resolve_token` answers, from any of its sources, a token that holds a
     character outside printable ASCII, or ends other than with exit 1 and the one line
-    that names the source; or when `found_token`, whose callers put the token on no
-    header, refuses it or prints."""
+    that names the source; or when `found_token`, whose callers compare the token or
+    judge it themselves, refuses it or prints."""
     token = "sk-made\nup-key"
     explicit, env, named = _keyed(source, token, home)
     assert _client.found_token(explicit, home, env) == (token, named)
@@ -916,7 +916,7 @@ def test_a_token_a_header_cannot_carry_is_refused_where_it_is_resolved(
     assert no_part(out.err)
 
 
-def test_a_refused_flag_token_reads_no_session_and_no_saved_token(
+def test_a_refused_flag_token_reads_no_session_token_and_no_saved_token(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when `connect`, given a `--token` a header cannot carry, reads the stored
@@ -972,10 +972,11 @@ def test_the_rule_and_the_words_of_the_refusal_are_the_sdks() -> None:
     assert _client.token_refusal(stored, "login:work") == str(refused.value)
 
 
-def test_only_the_callers_that_send_no_token_read_one_unjudged() -> None:
+def test_only_the_callers_that_compare_or_judge_a_token_read_one_unjudged() -> None:
     """Fails when a module of `server/cli` other than the one that defines it and the
-    two whose callers compare or report a token reads one through `found_token`, which
-    refuses nothing: that module could put the token on a header."""
+    two whose callers compare a token or judge it themselves reads one through
+    `found_token`, which refuses nothing: that module could put on a header a token
+    nothing judged."""
     root = Path(_client.__file__).parent
     named = set()
     for path in root.rglob("*.py"):

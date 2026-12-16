@@ -230,9 +230,10 @@ def found_token(
     explicit: str | None, home: Path | None = None, env: Mapping[str, str] | None = None
 ) -> tuple[str, str]:
     """(token, source) in the order of `resolve_token`, with no token refused: for a
-    caller that puts the token on no header. `install.printed_token` compares it with
-    the run's, and the client checks of `loom doctor` report one `token_refusal` refuses
-    as a failed check."""
+    caller that only compares the token or judges it itself with `token_refusal`.
+    `install.printed_token` compares it with the run's, and the client checks of
+    `loom doctor` present one `token_refusal` refuses to no request and report it as a
+    failed check."""
     return _given_token(explicit, env) or _named_file_token(env) or _saved_token(home, env)
 
 
@@ -345,8 +346,8 @@ def connect(args: argparse.Namespace) -> tuple[str, str]:
     that is not printable ASCII: no saved token stands in for a session that ended or
     for a token a header cannot carry. A token from any other source that is not
     printable ASCII exits 1 as in `resolve_token`, and one from the flag, `LOOM_API_KEY`
-    or the named file does so with no session read. An agent and an install without the
-    SDK read no session."""
+    or the named file does so before a session's token is read. An agent and an install
+    without the SDK read no session."""
     url, token = getattr(args, "server_url", None), getattr(args, "token", None)
     if not hasattr(args, "server_url_given"):
         # The first call alone holds the flag's value: a second one reads the resolved
