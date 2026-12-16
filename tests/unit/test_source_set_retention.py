@@ -561,11 +561,44 @@ def test_a_running_check_is_answered_as_it_is(world: World) -> None:
     assert world.check() == first and world.leases == 1
 
 
-def test_a_new_check_cancels_the_old_ones_candidates_first(world: World) -> None:
+def test_a_new_check_names_the_one_it_replaces_for_its_first_slice_to_cancel(
+    world: World,
+) -> None:
     world.done_check("zoom://rec/1", check_id="sc_old")
     call(start_store_check=True)
-    assert world.cancelled == ["sc_old"] and world.check().check_id != "sc_old"
-    assert world.store_states("sc_old") == {"zoom://rec/1": "cancelled"}
+    assert world.check().check_id != "sc_old" and world.check().replaces == "sc_old"
+    assert world.cancelled == [] and world.store_states("sc_old") == {"zoom://rec/1": "candidate"}
+
+
+def test_a_source_that_follows_the_store_takes_no_check(world: World) -> None:
+    """Its sweeps ask Zoom; a check's candidates would hide their addresses from the
+    follow sweeps, and governance never removes them."""
+    world.done_check("zoom://rec/1", days_ago=8)
+    _following(world)
+    before = world.check_row
+    with pytest.raises(BadConfigError) as e:
+        call(start_store_check=True)
+    assert e.value.extra["reason"] == "follow_store_on"
+    assert world.check_row == before and world.leases == 0 and world.cancelled == []
+
+
+def test_follow_store_turned_on_meanwhile_refuses_the_start_under_the_lease(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = source_controls.read_state
+    reads = 0
+
+    async def read_state(src: KnowledgeSource) -> source_controls.SourceState:
+        nonlocal reads
+        reads += 1
+        if reads == 2:  # the re-read under the lease
+            _following(world)
+        return await real(src)
+
+    monkeypatch.setattr(source_controls, "read_state", read_state)
+    with pytest.raises(BadConfigError) as e:
+        call(start_store_check=True)
+    assert e.value.extra["reason"] == "follow_store_on" and world.check_row is None
 
 
 def test_start_store_check_goes_alone_on_recording_sources_while_sync_runs(
@@ -644,10 +677,14 @@ def test_a_done_check_that_found_nothing_turns_it_on_at_once(world: World) -> No
 
 def test_follow_store_names_its_product_on_kinds_that_always_follow(world: World) -> None:
     world.src = KnowledgeSource(org=ORG, namespace=NS, name=NAME, kind="gdrive", source_id=SID)
-    with pytest.raises(BadConfigError) as e:
-        call(follow_store=True, dry_run=True)
-    assert e.value.extra["reason"] == "follow_store_fixed"
-    assert str(e.value).startswith("Documents deleted in Google Drive are always removed")
+    for follow in (True, False):
+        with pytest.raises(BadConfigError) as e:
+            call(follow_store=follow, dry_run=True)
+        assert e.value.extra["reason"] == "follow_store_fixed"
+        assert str(e.value).startswith("Documents deleted in Google Drive are always removed")
+    with pytest.raises(BadConfigError):
+        call(follow_store=False)
+    assert world.writes() == 0 and world.cancelled == []
 
 
 def test_follow_store_goes_in_a_save_of_its_own(world: World) -> None:
@@ -668,7 +705,7 @@ def test_a_pending_store_check_change_refuses_a_new_check(world: World) -> None:
     assert world.check_row == before and world.cancelled == []
     call(cancel_pending="pc_1")
     assert call(start_store_check=True).store_check.state == "running"
-    assert world.cancelled == ["pc_1", "sc_1"]
+    assert world.cancelled == ["pc_1"] and world.check().replaces == "sc_1"
 
 
 def test_cancelling_a_pending_store_check_change_keeps_the_checks_candidates(
@@ -736,6 +773,10 @@ def test_the_audit_names_the_store_check_and_the_switch_asked(world: World) -> N
     )
     subject = source_controls.set_retention_audit_subject(body, out.model_dump(mode="json"))
     assert subject["action"] == "store_check"
+    assert subject["check_id"] == out.store_check.check_id == world.check().check_id
+    again = call(start_store_check=True)  # the running check, answered as it is
+    subject = source_controls.set_retention_audit_subject(body, again.model_dump(mode="json"))
+    assert (subject["action"], subject["check_id"]) == ("unchanged", "")
     dry = KnowledgeSourceSetRetentionInput(
         org=ORG, namespace=NS, name=NAME, follow_store=True, dry_run=True
     )

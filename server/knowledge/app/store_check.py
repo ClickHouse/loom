@@ -67,7 +67,9 @@ log = logging.getLogger(__name__)
 WORKER = "knowledge_store_check"
 MAX_PASS_SECONDS = 240.0  # not a setting: within the 300 s cadence
 LANE_SHARE = 0.8  # not a setting: lanes stop asking at this share of the pass deadline
-RATE_WAIT = timedelta(seconds=60)  # not a setting: how long a rate-limited credential waits
+# not a setting: how long a credential waits after the store limited its rate or failed to
+# answer its token or listing request
+STORE_WAIT = timedelta(seconds=60)
 # not a setting: how long a following source waits after the store refused its credential
 # or showed none of its meetings (a check fails instead)
 FOLLOW_WAIT = timedelta(hours=1)
@@ -125,7 +127,6 @@ class Pacer:
 class Lane:
     """The sources of one credential: one pacer, one store session."""
 
-    key: str
     pacer: Pacer = field(default_factory=Pacer)
     token: str = ""
 
@@ -159,7 +160,7 @@ async def run_once() -> Tally:
             tally.behind = True
         served = keys[:LANES]
         for result in await asyncio.gather(
-            *(run_lane(lanes[k], stop_at, refused=refused, key=k) for k in served)
+            *(run_lane(lanes[k], stop_at, refused=refused) for k in served)
         ):
             tally.add(result)
         pass_context.check_stop()
@@ -211,25 +212,23 @@ def _sweep_due(state: CheckState, now: datetime) -> bool:
 
 
 async def run_lane(
-    sources: Sequence[Due],
-    stop_at: float,
-    *,
-    refused: Collection[str] | None,
-    key: str = "",
+    sources: Sequence[Due], stop_at: float, *, refused: Collection[str] | None
 ) -> Tally:
     """The slices of one credential's sources until `stop_at`: running checks first,
     oldest first, each an equal share of the checks' time, which leaves FOLLOW_FLOOR of
     the lane to the follow sources while one of them has a sweep due; the follow sources
     share the rest. Each source only while `org_registry.takes_work` says its org may
-    be served."""
-    lane = Lane(key)
+    be served. A source the store made wait has no slice and is not left work: the
+    first pass after its wait takes it up."""
+    lane = Lane()
     tally = Tally()
     now = utc_now()
+    ready = [d for d in sources if not d.state.waits(now)]
     running = sorted(
-        (d for d in sources if d.state.state == "running"),
+        (d for d in ready if d.state.state == "running"),
         key=lambda d: (d.state.started_at or now, d.src.name),
     )
-    sweeping = [d for d in sources if d.follows and _sweep_due(d.state, now)]
+    sweeping = [d for d in ready if d.follows and _sweep_due(d.state, now)]
     end = check.checks_end(_clock(), stop_at, follow_due=bool(sweeping))
     for i, due in enumerate(running):
         if org_registry.takes_work(due.src.org, refused):
@@ -262,7 +261,7 @@ async def _slice(src: KnowledgeSource, mode: str, lane: Lane, until: float, tall
                     after, part = await check_slice(src, ran, lane, until)
                 else:
                     after, part = await follow_slice(src, ran, lane, until)
-                written = await save(src, ran, after)
+                written = await save(src, ran, after) if after != ran else ran
                 if written.check_id != ran.check_id and ran.check_id:
                     # An op started another check meanwhile: what this slice wrote under the
                     # old id is never confirmed.
@@ -272,11 +271,14 @@ async def _slice(src: KnowledgeSource, mode: str, lane: Lane, until: float, tall
     except (leases.LeaseBusy, leases.LeaseLost):
         tally.behind = True
     except Exception as e:  # noqa: BLE001 — one source's failure must not stop the lane
+        # Not left work: the noted failure takes the supervisor's retry wait, which backs off.
         pass_context.note_failure(e, "store check")
-        tally.behind = True
 
 
 def _left(state: CheckState, mode: str, now: datetime) -> bool:
+    """Whether the source has work the next pass can do at once."""
+    if state.waits(now):
+        return False
     if mode == "check":
         return state.state == "running"
     return _sweep_due(state, now)
@@ -311,6 +313,7 @@ def view(state: CheckState, now: datetime) -> StoreCheck:
     """The wire form, `stale` computed now."""
     return StoreCheck(
         state=state.shown(now),  # type: ignore[arg-type]
+        check_id=state.check_id,
         checked=state.checked,
         total=max(state.total, state.checked),
         missing_at_store=state.missing_at_store,
@@ -327,8 +330,8 @@ def view(state: CheckState, now: datetime) -> StoreCheck:
 
 
 class _Stop(Exception):
-    """The slice ends: its time is out, the store limited the rate, or refused the
-    credential or every meeting (`why`)."""
+    """The slice ends: its time is out, the store limited the rate, failed to answer the
+    token or a listing, or refused the credential or every meeting (`why`)."""
 
     def __init__(self, why: str) -> None:
         super().__init__(why)
@@ -480,8 +483,8 @@ class _Run:
     def stopped(self, why: str) -> None:
         """The state after a slice the store or the clock ended."""
         now = utc_now()
-        if why == RATE:
-            self.state = replace(self.state, next_attempt_at=now + RATE_WAIT)
+        if why in (RATE, UNKNOWN):
+            self.state = replace(self.state, next_attempt_at=now + STORE_WAIT)
         elif why in (REFUSED, NOTHING) and self.mode == "follow":
             self.state = replace(self.state, next_attempt_at=now + FOLLOW_WAIT)
         elif why in (REFUSED, NOTHING):
@@ -500,7 +503,11 @@ async def check_slice(
 ) -> tuple[CheckState, Tally]:
     """The check's stored transcripts after its cursor until `until`: a missing one gets a
     candidate record under the check id. At the end the retry list is asked once, then
-    the check is done."""
+    the check is done. Its first slice cancels the open candidates of the check it
+    replaced, which would hide their addresses from its records."""
+    if state.replaces:
+        await document_removals.cancel_candidates(src.org, src.namespace, state.replaces)
+        state = replace(state, replaces="")
     run = _Run(src, lane, until, "check", state.check_id, state)
     if state.waits(utc_now()):
         return state, run.tally

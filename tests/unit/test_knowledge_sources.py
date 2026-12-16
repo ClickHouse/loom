@@ -3768,6 +3768,24 @@ def test_removing_a_following_recording_source_leaves_its_store_ids_to_settle(
     assert governed.cancelled == [(follow, False), ("sc_9", False)]
 
 
+def test_removing_a_source_before_its_new_check_ran_cancels_the_check_it_replaced(
+    fake: _Store, governed: _Governed
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    src = fake.rows[key] = dataclasses.replace(fake.rows[key], kind="recording")
+    governed.checks["design-decks"] = _done_check(
+        src, "sc_9", state="running", finished_at=None, replaces="sc_8"
+    )
+    governed.states["design-decks"] = (src.source_id, {"unsettled": []})
+    body = KnowledgeSourceRemoveInput(
+        org=ORG, namespace=NS, name="design-decks", confirm="design-decks"
+    )
+    asyncio.run(app.handle_knowledge_source_remove(body))
+    assert governed.states["design-decks"][1]["unsettled"] == ["sc_9", "sc_8"]
+    assert governed.cancelled == [("sc_9", False), ("sc_8", False)]
+
+
 def test_retiring_a_namespace_s_sources_leaves_their_ids_to_governance(
     fake: _Store, governed: _Governed
 ) -> None:
@@ -3793,12 +3811,12 @@ DROP_GOVERNANCE_STATEMENTS = (
 )
 
 
-def _done_check(src: KnowledgeSource, check_id: str = "sc_1") -> Any:
+def _done_check(src: KnowledgeSource, check_id: str = "sc_1", **more: Any) -> Any:
     from server.knowledge.domain import store_check as check
     from server.knowledge.store.store_check import StoredCheck
 
-    done = check.CheckState(state="done", check_id=check_id, finished_at=datetime.now(UTC))
-    return StoredCheck(src.source_id, check.encode(done))
+    fields = {"state": "done", "finished_at": datetime.now(UTC), **more}
+    return StoredCheck(src.source_id, check.encode(check.CheckState(check_id=check_id, **fields)))
 
 
 def _sources(count: int, prefix: str, **kw: Any) -> list[KnowledgeSource]:

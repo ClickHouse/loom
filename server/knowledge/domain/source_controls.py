@@ -187,7 +187,7 @@ class RetentionRequest:
 def merge(kind: str, stored: StoredControls, request: RetentionRequest) -> Controls:
     """Partial update: an omitted field keeps its value. BadConfigError (`detail.reason`)."""
     before = stored.controls
-    if request.follow_store and kind != "recording":
+    if request.follow_store is not None and kind != "recording":
         raise store_kind_refused(kind, "follow_store")
     days = before.retention_days if request.retention_days is None else request.retention_days
     explicit = request.retention_scope or stored.raw_scope

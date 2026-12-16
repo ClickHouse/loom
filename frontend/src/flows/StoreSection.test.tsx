@@ -303,7 +303,6 @@ describe("store words", () => {
       text: "Zoom check finished: Zoom no longer has 412 of 1,030 transcripts. You can turn on deletion from this check until Dec 20, 2026.",
       action: "review",
     });
-    expect(storeCheckRowLine(check("done"), true)).toBeNull();
     expect(storeCheckRowLine(check("failed", { error: "Zoom refused the credential: rotate it." }), false)).toEqual({
       text: "Zoom check stopped: Zoom refused the credential: rotate it.",
       action: "again",
@@ -311,6 +310,11 @@ describe("store words", () => {
     expect(storeCheckRowLine(check("stale"), false)).toEqual({ text: STORE_WORDS.stale, action: "again" });
     expect(storeCheckRowLine(check("none"), false)).toBeNull();
     expect(storeCheckRowLine(null, false)).toBeNull();
+  });
+
+  it("draws no row line for a source that deletes what Zoom deleted already", () => {
+    for (const state of ["running", "done", "failed", "stale"] as const)
+      expect(storeCheckRowLine(check(state, { error: "Zoom refused the credential: rotate it." }), true)).toBeNull();
   });
 
   it("says what keeps a following source's transcripts and what always follows", () => {

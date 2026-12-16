@@ -68,6 +68,11 @@ class StoreCheck(BaseModel):
         description="none: never checked; running; done; failed (error says why); stale: done "
         "more than 7 days ago, so it no longer turns follow_store on.",
     )
+    check_id: str = Field(
+        "",
+        description="The check's id, as the next.check_id of the store_check change confirmed "
+        "against it names it; '' when no check ran.",
+    )
     checked: int = Field(0, description="Transcripts the check has asked Zoom about.")
     total: int = Field(0, description="Transcripts Loom held when the check started.")
     missing_at_store: int = Field(

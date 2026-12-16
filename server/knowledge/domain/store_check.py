@@ -89,7 +89,10 @@ class CheckState:
     cursor: str = ""  # the last address the check asked about; '' at its start
     swept: bool = False  # the walk reached the end: only the retry list is left
     retry: tuple[str, ...] = ()  # addresses with an unknown answer, at most RETRY_RECORDED
-    next_attempt_at: datetime | None = None  # the store limited the credential's rate
+    next_attempt_at: datetime | None = None  # the store made the credential wait
+    # The check this one replaced: its first slice cancels that check's open candidates,
+    # which would hide their addresses from this check's records.
+    replaces: str = ""
     recent: Sweep = field(default_factory=Sweep)  # follow mode: transcripts inside FOLLOW_RECENT
     all: Sweep = field(default_factory=Sweep)  # follow mode: every transcript
 
@@ -105,16 +108,19 @@ class CheckState:
         return "stale" if until is not None and until <= now else self.state
 
     def waits(self, now: datetime) -> bool:
-        """The store limited the credential's rate, or refused it, until a later time."""
+        """The store limited the credential's rate, failed to answer it or refused it, and
+        its wait has not ended."""
         return self.next_attempt_at is not None and now < self.next_attempt_at
 
 
 def started(stored: CheckState, check_id: str, total: int, now: datetime) -> CheckState:
-    """A new check over `stored`: its sweeps and the store's wait kept."""
+    """A new check over `stored`: its sweeps and the store's wait kept, the check it
+    replaces named."""
     return replace(
         stored,
         state="running",
         check_id=check_id,
+        replaces=stored.check_id,
         checked=0,
         total=total,
         missing_at_store=0,
@@ -221,6 +227,7 @@ def decode(state_value: str, detail: str, *, source_id: str) -> CheckState:
             swept=raw.get("swept", False) is True,
             retry=tuple(_text(r) for r in retry[:RETRY_RECORDED]),
             next_attempt_at=_time(raw.get("next_attempt_at")),
+            replaces=_text(raw.get("replaces", "")),
             recent=_sweep(raw.get("recent")),
             all=_sweep(raw.get("all")),
         )

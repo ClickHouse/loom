@@ -7718,9 +7718,13 @@ ClickHouse-only reads and writes those tables in ClickHouse as before.
      nothing; it drops `retention.follow_store` of an add without naming it, so the
      dashboard and `loom knowledge source add --follow-store` read the source back and
      say that the server can't apply it yet. Such a replica reads and writes the
-     `follow_store` column as it is, so it never turns the switch off; while it holds the
-     workers lease no check advances, and while it leads, governance leaves the
-     candidates and the `("recording", "store_deleted")` deferrals waiting. **Rollback**:
+     `follow_store` column as it is, so it never turns the switch off, and while it holds
+     the workers lease no check advances. While it leads, its governance applies a
+     confirmed `store_check` change, which turns `follow_store` on, and when it settles
+     that change it cancels the check's candidates instead of removing their transcripts;
+     it leaves the follow candidates and the `("recording", "store_deleted")` deferrals
+     waiting. Once N leads, its follow sweeps find the transcripts of those cancelled
+     candidates again within a week, and governance removes them. **Rollback**:
      the state rows and the open candidates stay and are ignored; no transcript Zoom
      deleted is removed until N runs again. `tests/unit/test_store_check.py` and
      `tests/unit/test_source_set_retention.py` check N's side; the mixed-version gate does

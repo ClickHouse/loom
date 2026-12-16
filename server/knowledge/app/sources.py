@@ -2432,9 +2432,9 @@ async def _drop_governance(
     stops a running governance leg before its next batch), each active rule written
     `removed` and blanked, and the governance rows reset keeping their `unsettled` ids
     plus the changes just cancelled. A recording source's store check row is written
-    empty, and its follow-mode id and its check's id join those ids. Answers {name: ids
-    cancelled}, whose candidates the caller cancels after the lease. The caller holds the
-    sources lease."""
+    empty, and its follow-mode id, its check's id and the id of the check that one
+    replaced join those ids. Answers {name: ids cancelled}, whose candidates the caller
+    cancels after the lease. The caller holds the sources lease."""
     served = [s for s in srcs if domain.served(s)]
     if not served:
         return {}
@@ -2479,8 +2479,8 @@ async def _drop_governance(
         if stored is not None and stored.source_id == s.source_id:
             emptied[s.name] = check_store.StoredCheck("", "")
             ran = check_domain.decode(stored.source_id, stored.detail, source_id=s.source_id)
-            if ran.check_id:
-                cancelled.setdefault(s.name, []).append(ran.check_id)
+            if ids := [i for i in (ran.check_id, ran.replaces) if i]:
+                cancelled.setdefault(s.name, []).extend(ids)
     governed = {s.name for s in blanks} | set(cancelled) | set(states)
     if emptied:
         await check_store.write_checks(org, namespace, emptied)

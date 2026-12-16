@@ -115,6 +115,10 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _STALE = "The documents changed since this preview. Review the new counts and confirm again."
 _SYNC_OFF = "Loom cannot ask Zoom while source syncing is off on this deployment; ask the operator."
 _CHECK_REQUIRED = "Loom needs a finished Zoom check first."
+_FOLLOWING = (
+    "This source already deletes the transcripts Zoom deletes: Loom asks Zoom about each one "
+    "every week, so there is no check to start."
+)
 T = TypeVar("T")
 
 
@@ -752,7 +756,7 @@ def _request(input: KnowledgeSourceSetRetentionInput) -> RetentionRequest:
 def _refuse_follow(input: KnowledgeSourceSetRetentionInput, src: KnowledgeSource) -> None:
     """`follow_store` on a kind other than `recording`, or beside a retention field:
     follow-the-store is a retention setting, saved in a change of its own."""
-    if input.follow_store and src.kind != "recording":
+    if input.follow_store is not None and src.kind != "recording":
         raise store_kind_refused(src.kind, "follow_store")
     if input.follow_store is not None and (
         input.retention_days is not None or input.retention_scope
@@ -778,13 +782,27 @@ def _pending_check(state: SourceState) -> Change | None:
     )
 
 
+def _follows(state: SourceState) -> bool:
+    return state.stored is not None and state.stored.controls.follow_store
+
+
+def _start_refusal(state: SourceState) -> Exception | None:
+    """Why a check cannot start: a pending `store_check` change (a new check would cancel
+    the candidates that change is bound to), or a source that follows the store already
+    (its sweeps ask Zoom, and governance would never remove what a check found)."""
+    if (waiting := _pending_check(state)) is not None:
+        return _change_pending(waiting)
+    if _follows(state):
+        return BadConfigError(_FOLLOWING, reason="follow_store_on")
+    return None
+
+
 async def _start_store_check(
     input: KnowledgeSourceSetRetentionInput, name: str
 ) -> KnowledgeSourceSetRetentionOutput:
-    """Start a store check, or answer the one running. A pending `store_check` change
-    refuses: a new check would cancel the candidates that change is bound to. The old
-    check's candidates are cancelled before the new one starts, so none of its open
-    records hides an address from the new one."""
+    """Start a store check, or answer the one running (`_start_refusal` first). The new
+    check's first slice cancels the old check's candidates (`CheckState.replaces`), so
+    none of its open records hides an address from the new one."""
     if (
         input.retention_days is not None
         or input.retention_scope
@@ -805,8 +823,8 @@ async def _start_store_check(
     state = await read_state(src)
     if not state.changes_readable:
         raise _change_unreadable(state)
-    if (waiting := _pending_check(state)) is not None:
-        raise _change_pending(waiting)
+    if (refusal := _start_refusal(state)) is not None:
+        raise refusal
     current = await store_check.read_check(src)
     controls, unreadable = _in_force(src, state)
     if current.state == "running":
@@ -817,27 +835,23 @@ async def _start_store_check(
             unreadable=unreadable,
             store_check=store_check.view(current, utc_now()),
         )
-    if current.check_id:
-        await document_removals.cancel_candidates(src.org, src.namespace, current.check_id)
     total = await sources_store.count_documents(src.org, src.namespace, domain.source_tag(src.name))
     written: CheckState | None = None
     async with source_ops.sources_lease(input.org, input.namespace):  # five statements
         with sequential_reads():
             again = await source_ops._source_or_404(input.org, input.namespace, name)
         fresh = await read_state(again)
-        waiting = _pending_check(fresh)
+        refusal = _start_refusal(fresh)
         now_check = await store_check.read_check(again)
-        if waiting is None and now_check.state != "running":
+        if refusal is None and now_check.state != "running":
             written = started(now_check, new_check_id(), total, utc_now())
             await check_store.write_checks(
                 src.org,
                 src.namespace,
                 {src.name: check_store.StoredCheck(src.source_id, check.encode(written))},
             )
-    if waiting is not None:
-        raise _change_pending(waiting)
-    if written is not None and now_check.check_id not in ("", current.check_id):
-        await document_removals.cancel_candidates(src.org, src.namespace, now_check.check_id)
+    if refusal is not None:
+        raise refusal
     return await _answer(
         src,
         controls,
@@ -1432,7 +1446,7 @@ def set_retention_audit_subject(
     would = response.get("would_delete") or {}
     if input.cancel_pending:
         action = "cancel"
-    elif input.start_store_check:
+    elif input.start_store_check and response["changed"]:
         action = "store_check"
     elif input.dry_run:
         action = "preview"
@@ -1454,6 +1468,9 @@ def set_retention_audit_subject(
         else would.get("documents", 0),
         "by_type": change.get("by_type", {}) if action == "pending" else would.get("by_type", {}),
         "restored": response.get("restored", ""),
+        "check_id": (response.get("store_check") or {}).get("check_id", "")
+        if action == "store_check"
+        else "",
     }
 
 

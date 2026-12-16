@@ -1393,6 +1393,32 @@ def test_no_follow_store_prints_what_it_keeps(
     assert "board-calls keeps transcripts Zoom deleted." in out
 
 
+@pytest.mark.parametrize("following", [True, False], ids=["following", "not-following"])
+def test_a_no_follow_store_dry_run_says_what_it_keeps_and_deletes_nothing(
+    wired: Wire, capsys: pytest.CaptureFixture[str], following: bool
+) -> None:
+    server = wired(
+        ScriptedServer(
+            knowledge_source_set_retention=[_answer(follow_store=following)],
+            knowledge_source_inspect=[_inspect()],
+        )
+    )
+    code, out, _ = _run(capsys, "retention", "--no-follow-store", "--dry-run")
+    sent = server.sent(SET)[0]
+    assert code == 0 and sent["follow_store"] is False and sent["dry_run"] is True
+    assert "Retention of" not in out
+    if not following:
+        assert (
+            out.strip() == "board-calls keeps transcripts Zoom deleted already; nothing to change."
+        )
+        return
+    assert out.splitlines()[0] == (
+        "board-calls would keep transcripts Zoom deleted; turning this off deletes nothing."
+    )
+    (apply,) = [line.strip() for line in out.splitlines() if line.strip().startswith("loom ")]
+    assert _retention_body(apply) == {"name": NAME, "follow_store": False}
+
+
 @pytest.mark.parametrize(
     ("following", "check", "line"),
     [
@@ -1417,8 +1443,10 @@ def test_no_follow_store_prints_what_it_keeps(
             "--namespace legal --name board-calls --check-store --org acme",
         ),
         (True, _check("done"), None),
+        (True, _check("failed", error="Zoom refused the credential: rotate it."), None),
+        (True, _check("stale"), None),
     ],
-    ids=["running", "done", "failed", "stale", "following"],
+    ids=["running", "done", "failed", "stale", "following", "following-failed", "following-stale"],
 )
 def test_show_prints_the_switch_and_the_store_check(
     wired: Wire,
@@ -1436,6 +1464,6 @@ def test_show_prints_the_switch_and_the_store_check(
     kept = "while Zoom has them" if following else "until someone deletes them in Loom"
     assert any(kept in x for x in lines), lines
     if line is None:
-        assert not any("Zoom check" in x for x in lines)
+        assert not any("Zoom check" in x or "--check-store" in x for x in lines)
     else:
         assert line in lines

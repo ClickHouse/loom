@@ -357,13 +357,16 @@ def store_check_line(
     following: bool = False,
 ) -> str:
     """A Zoom check's state in one line, with the command to run next; '' when no check
-    ran, and for a done check of a source that follows the store already."""
+    ran, and for a source that follows the store already, whose sweeps ask Zoom and which
+    takes no check."""
+    if following:
+        return ""
     state = str(check.get("state") or "")
     checked, total = _count(check.get("checked")), _count(check.get("total"))
     again = command(namespace, name, args, "--check-store")
     if state == "running":
         return f"Checking Zoom: {checked} of {total} transcripts."
-    if state == "done" and not following:
+    if state == "done":
         missing = _count(check.get("missing_at_store"))
         apply = command(namespace, name, args, "--follow-store", "--dry-run")
         return (
@@ -536,12 +539,28 @@ def follow_preview_lines(
     return lines
 
 
+def follow_off_preview_lines(
+    answer: Mapping[str, Any], namespace: str, args: argparse.Namespace
+) -> list[str]:
+    """A dry run of turning follow-the-store off, which deletes nothing, and the command
+    that applies it."""
+    name = str(answer.get("name") or args.name)
+    if not answer.get("follow_store"):
+        return [f"{_line(name)} keeps transcripts Zoom deleted already; nothing to change."]
+    return [
+        f"{_line(name)} would keep transcripts Zoom deleted; turning this off deletes nothing.",
+        "Nothing was changed (--dry-run). Apply it with:",
+        f"  {command(namespace, name, args, '--no-follow-store')}",
+    ]
+
+
 def preview_lines(
     answer: Mapping[str, Any], namespace: str, args: argparse.Namespace, kind: str
 ) -> list[str]:
     """A dry run in words, and the command that applies it."""
-    if args.follow_store:
-        return follow_preview_lines(answer, namespace, args)
+    if args.follow_store is not None:
+        follow = follow_preview_lines if args.follow_store else follow_off_preview_lines
+        return follow(answer, namespace, args)
     name = str(answer.get("name") or args.name)
     days = 0 if args.no_retention else args.retention_days
     asked = retention_clause(

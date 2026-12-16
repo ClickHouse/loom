@@ -9640,6 +9640,8 @@ export interface RetentionByType {
 export interface StoreCheck {
   /** none: never checked; running; done; failed (error says why); stale: done more than 7 days ago, so it no longer turns follow_store on. */
   state: "none" | "running" | "done" | "failed" | "stale";
+  /** The check's id, as the next.check_id of the store_check change confirmed against it names it; '' when no check ran. */
+  check_id?: string;
   /** Transcripts the check has asked Zoom about. */
   checked?: number;
   /** Transcripts Loom held when the check started. */

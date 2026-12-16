@@ -21011,6 +21011,7 @@ type StillHeld struct {
 // StoreCheck is a model used by Loom operations.
 type StoreCheck struct {
 	State          string           `json:"state"`
+	CheckID        *string          `json:"check_id,omitempty"`
 	Checked        *int64           `json:"checked,omitempty"`
 	Total          *int64           `json:"total,omitempty"`
 	MissingAtStore *int64           `json:"missing_at_store,omitempty"`

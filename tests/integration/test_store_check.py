@@ -143,10 +143,10 @@ async def _start(
 
     at = {"org": ORG, "namespace": ns, "name": NAME}
     over_http = _post(url, token, OP, {**at, "start_store_check": True})
-    if over_http.status_code != 422:
-        body = over_http.json()
-        return over_http.status_code, body.get("detail", body)
-    assert over_http.json()["detail"]["reason"] == "sync_off", over_http.text[:300]
+    answer = over_http.json()
+    detail = answer.get("detail", answer)
+    if over_http.status_code != 422 or detail.get("reason") != "sync_off":
+        return over_http.status_code, detail
     monkeypatch.setattr(settings, "knowledge_source_sync_enabled", True)
     body = KnowledgeSourceSetRetentionInput(**at, start_store_check=True)
     try:
@@ -240,6 +240,9 @@ async def test_a_store_check_turns_on_deleting_what_zoom_deleted(
     assert _live(url, admin, ns, kept) and _live(url, admin, ns, refused)
     after = _post(url, admin, "knowledge.source.inspect", at).json()
     assert (after["follow_store"], after["pending_changes"]) == (True, [])
+    # A source that follows the store takes no check: its sweeps ask Zoom.
+    status, following = await _start(url, admin, ns, monkeypatch)
+    assert (status, following["reason"]) == (422, "follow_store_on"), following
 
     off = _post(url, admin, OP, {**at, "follow_store": False})
     assert off.status_code == 200 and off.json()["follow_store"] is False

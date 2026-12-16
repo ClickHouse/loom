@@ -2417,9 +2417,11 @@ loom sources retention --namespace legal --name board-calls --no-follow-store
 The switch is a retention setting: it is saved in a change of its own, and while a
 retention change is pending, a change of it answers `change_pending`. A new source holds
 nothing yet, so `retention.follow_store` on `knowledge.source.add` (`loom knowledge
-source add --follow-store`, or the switch in the Zoom add form) is on at once. The source's
-row shows the check while it runs, when it is done (with **Review and turn on…**), and
-when it failed or went stale (with **Check again**). The design is
+source add --follow-store`, or the switch in the Zoom add form) is on at once. A source
+that follows the store takes no check: its sweeps ask Zoom, and `start_store_check`
+answers `BAD_CONFIG`. Until then the source's row shows the check while it runs, when it
+is done (with **Review and turn on…**), and when it failed or went stale (with **Check
+again**). The design is
 [follow-the-store](../architecture/source-governance.md#follow-the-store).
 
 ### A Slack source

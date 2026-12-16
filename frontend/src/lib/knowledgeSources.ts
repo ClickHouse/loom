@@ -1114,18 +1114,17 @@ export function storeCheckIntro(check: StoreCheck | null | undefined, held: numb
 }
 
 /** A source row's line of its Zoom check, for an admin, with the action it offers; null
- *  when no check ran, or for a done check of a source that deletes what Zoom deleted
- *  already. */
+ *  when no check ran, and for a source that deletes what Zoom deleted already, whose
+ *  sweeps ask Zoom and which takes no check. */
 export function storeCheckRowLine(
   check: StoreCheck | null | undefined,
   following: boolean,
 ): { text: string; action: "review" | "again" | null } | null {
-  if (!check) return null;
+  if (!check || following) return null;
   switch (check.state) {
     case "running":
       return { text: `Checking Zoom: ${count(check.checked)} of ${count(check.total)} transcripts.`, action: null };
     case "done":
-      if (following) return null;
       return {
         text: ["Zoom check finished:", storeMissingLine(check), storeUsableLine(check)].filter(Boolean).join(" "),
         action: "review",

@@ -20992,6 +20992,7 @@ class StoreCheck(TypedDict, total=False):
     "A recording source's Zoom check: Loom asked Zoom about each transcript it holds, the"
 
     state: Required[Literal["none", "running", "done", "failed", "stale"]]
+    check_id: NotRequired[str]
     checked: NotRequired[int]
     total: NotRequired[int]
     missing_at_store: NotRequired[int]

@@ -1439,7 +1439,7 @@ def test_a_check_slice_asks_once_per_transcript_and_downloads_nothing(
     monkeypatch.setattr(document_removals, "record_candidates", record)
     monkeypatch.setattr(app, "_sleep", nap)
     running = check.CheckState(state="running", check_id="sc_1", total=3)
-    lane = app.Lane(app.pace_key(src))
+    lane = app.Lane()
     state, tally = asyncio.run(app.check_slice(src, running, lane, app._clock() + 60))
     asked = [r for r in stores.requests if r.url.path.endswith("/recordings")]
     assert len(asked) == 3

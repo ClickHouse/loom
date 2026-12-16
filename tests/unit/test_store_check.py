@@ -308,12 +308,12 @@ class World:
     # ---- running ----
 
     def check_slice(self, src: KnowledgeSource, seconds: float = 1000.0) -> tuple[CheckState, Any]:
-        lane = app.Lane(app.pace_key(src))
+        lane = app.Lane()
         until = self.clock.now + seconds
         return self.clock.run(app.check_slice(src, self.state(src), lane, until))
 
     def follow_slice(self, src: KnowledgeSource, seconds: float = 1000.0) -> tuple[CheckState, Any]:
-        lane = app.Lane(app.pace_key(src))
+        lane = app.Lane()
         until = self.clock.now + seconds
         return self.clock.run(app.follow_slice(src, self.state(src), lane, until))
 
@@ -426,10 +426,10 @@ def test_a_rate_limit_ends_the_slice_with_no_verdict_and_a_wait(world: World) ->
     state, _ = world.check_slice(src)
     assert world.verdicts == [("check", "present")]  # the limited request is not a verdict
     assert state.state == "running" and state.cursor == "zoom://board/1"
-    assert state.next_attempt_at == NOW + app.RATE_WAIT
-    assert state.waits(NOW) and not state.waits(NOW + app.RATE_WAIT)
+    assert state.next_attempt_at == NOW + app.STORE_WAIT
+    assert state.waits(NOW) and not state.waits(NOW + app.STORE_WAIT)
     calls = len(world.requests)
-    again, _ = world.clock.run(app.check_slice(src, state, app.Lane("k"), world.clock.now + 100))
+    again, _ = world.clock.run(app.check_slice(src, state, app.Lane(), world.clock.now + 100))
     assert again == state and len(world.requests) == calls  # still waiting: nothing asked
 
 
@@ -517,6 +517,49 @@ def test_a_check_replaced_meanwhile_keeps_the_new_one_and_cancels_the_old(
     assert world.cancelled == ["sc_old"] and tally.checked == 1
 
 
+def test_a_checks_first_slice_cancels_the_check_it_replaced_before_recording(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = world.source("board")
+    world.transcript(src, "zoom://board/1", answer="not_found")
+    world.running(src, replaces="sc_old")
+    seen: list[list[str]] = []
+    real = document_removals.record_candidates
+
+    async def record(org: str, ns: str, uris: Any, **kw: Any) -> int:
+        seen.append(list(world.cancelled))
+        return await real(org, ns, uris, **kw)
+
+    monkeypatch.setattr(document_removals, "record_candidates", record)
+    world.lane(src, seconds=100)
+    assert seen == [["sc_old"]] and world.missing("sc_1") == ["zoom://board/1"]
+    assert world.state(src).replaces == "" and world.state(src).state == "done"
+
+
+def test_a_failed_cancel_leaves_the_replaced_check_for_the_next_slice(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = world.source("board")
+    world.transcript(src, "zoom://board/1", answer="not_found")
+    world.running(src, replaces="sc_old")
+
+    async def down(*_: Any, **__: Any) -> int:
+        raise RuntimeError("ClickHouse is away")
+
+    monkeypatch.setattr(document_removals, "cancel_candidates", down)
+    tally, ctx = world.pass_()
+    assert world.state(src).replaces == "sc_old" and world.asked() == []
+    assert ctx.count == 1 and not ctx.behind and not tally.behind  # the retry wait, not 15 s
+
+
+def test_a_slice_that_changes_nothing_writes_nothing(world: World) -> None:
+    src = world.source("board")
+    world.transcripts(src, 3)
+    world.running(src)
+    tally = world.lane(src, seconds=0.2)  # the token, then the slice's time is out
+    assert world.writes == 0 and world.state(src).checked == 0 and tally.behind
+
+
 # ---- follow sweeps -------------------------------------------------------------------
 
 
@@ -565,6 +608,41 @@ def test_a_refused_follow_source_waits_an_hour(world: World) -> None:
     state, tally = world.follow_slice(src)
     assert state.next_attempt_at == NOW + app.FOLLOW_WAIT and state.state == "none"
     assert tally.failed == 0
+
+
+def test_a_refused_follow_source_leaves_the_pass_idle_and_unwritten(world: World) -> None:
+    src = world.source("board")
+    world.transcript(src, "zoom://board/1", days_old=3)
+    world.follow(src)
+    world.token_error = recording.CredentialRefused("no", status=401)
+    tally, ctx = world.pass_()
+    assert world.state(src).waits(NOW) and not tally.behind and not ctx.behind
+    writes, calls = world.writes, len(world.requests)
+    for _ in range(3):  # every pass of the hour it waits
+        tally, ctx = world.pass_()
+        assert ctx.idle and not ctx.behind and not tally.behind
+    assert world.writes == writes and len(world.requests) == calls
+    world.now = NOW + app.FOLLOW_WAIT
+    world.token_error = None
+    world.pass_()
+    assert len(world.asked()) == 2  # the recent sweep, then the one over all
+
+
+def test_a_server_error_on_the_listing_waits_a_minute_and_is_not_left_work(
+    world: World,
+) -> None:
+    src = world.source("board")
+    world.transcript(src, "zoom://board/1", answer="not_found")
+    world.running(src)
+    world.instances[MEETING] = recording.VendorError("down", status=502)
+    tally, ctx = world.pass_()
+    state = world.state(src)
+    assert state.state == "running" and state.next_attempt_at == NOW + app.STORE_WAIT
+    assert not tally.behind and not ctx.behind and world.asked() == []
+    world.instances[MEETING] = []
+    world.now = NOW + app.STORE_WAIT
+    world.pass_()
+    assert world.state(src).state == "done" and world.missing("sc_1") == ["zoom://board/1"]
 
 
 # ---- lanes and the pass --------------------------------------------------------------

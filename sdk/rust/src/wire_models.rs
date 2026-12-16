@@ -47931,6 +47931,8 @@ pub enum StoreCheckState {
 #[non_exhaustive]
 pub struct StoreCheck {
     pub state: StoreCheckState,
+    #[serde(default = "default_store_check_check_id")]
+    pub check_id: String,
     #[serde(default = "default_store_check_checked")]
     pub checked: Integer,
     #[serde(default = "default_store_check_total")]
@@ -108592,6 +108594,9 @@ fn default_knowledge_source_inspect_output_retention_unreadable() -> bool {
 }
 fn default_knowledge_source_inspect_output_follow_store() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_store_check_check_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_store_check_checked() -> Integer {
     serde_json::from_str("0").expect("schema default")

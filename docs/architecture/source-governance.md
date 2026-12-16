@@ -401,7 +401,7 @@ source again every 10 seconds; from a done check, **Review and turn on…** send
 run and then the same typed confirm as a retention change. Another kind shows that
 documents deleted at the store are always removed. Each recording source's row shows the
 check to admins: running, done (with **Review and turn on…**), failed or stale (with
-**Check again**). The row of a served source with no retention and no pending deletion says
+**Check again**), and nothing once the source follows the store. The row of a served source with no retention and no pending deletion says
 what keeps its documents ("No retention: kept while Drive has them"), as `loom sources
 show` does, and Source details summarise the
 retention, the pending deletions and what removals did to the decisions mined from the
@@ -433,7 +433,7 @@ transcript's meeting instance (`metadata.ingested_from`):
 | 404 or no transcript file          | no, or not known                 | unknown                                                    |
 | 403 on the recording               | any                              | unknown                                                    |
 | a server error or a timeout        | any                              | unknown, asked once more at the end of the sweep           |
-| 429                                | any                              | none: the slice ends and resumes after 60 s                |
+| 429                                | any                              | none: the slice ends and the credential waits 60 s         |
 | 401, or a refused token exchange   | any                              | the check fails: "Zoom refused the credential: rotate it." |
 
 A series is visible when Zoom answers its instance listing for the meeting id. A
@@ -451,14 +451,23 @@ Zoom deletes it for good (up to 30 days later), and Loom's copy goes then.
 ### The store check and its states
 
 `set_retention` with `start_store_check`, sent alone, starts a check (`sc_` and 12 hex
-characters): it cancels the previous check's candidates and writes the state row
-`running`, with `total` from the source's document count, under the sources lease (five
-statements). A running check is answered as is; a pending `store_check` change refuses
-with `change_pending`, since a new check would cancel the candidates that change is bound
-to; source syncing off on the deployment refuses with `BAD_CONFIG` (`sync_off`).
+characters): it writes the state row `running`, with `total` from the source's document
+count and the id of the check it replaces, under the sources lease (five statements). The
+new check's first slice cancels the replaced check's open candidates before it records
+any, since an open record of an address hides it from a new one; when that cancel fails,
+the id stays for the next slice. A running check is answered as is; a pending
+`store_check` change refuses with `change_pending`, since a new check would cancel the
+candidates that change is bound to; a source that follows the store refuses with
+`BAD_CONFIG` (`follow_store_on`), since its sweeps ask Zoom already and governance removes
+only the follow and confirmed candidates; source syncing off on the deployment refuses
+with `BAD_CONFIG` (`sync_off`). The answer's `store_check.check_id` is the id a later
+`store_check` change names in `next.check_id`; the audit row of a start has the action
+`store_check` and the same `check_id`, and a call answered with the running check reads
+`unchanged`.
 
 The state row in `loom.code_index_state` holds the source id in `state_value` and a JSON
-`detail`: the check's id, state, `checked`, `total`, `missing_at_store`, start and end,
+`detail`: the check's id, the id of the check it replaced until its first slice cancels
+that one's candidates, state, `checked`, `total`, `missing_at_store`, start and end,
 error, keyset cursor, the retry list (at most 200), `next_attempt_at`, and the two follow
 sweeps. A row of another source id reads as `none`; a row that does not decode reads
 `failed` ("Loom couldn't read this check; check again."), never `done`. Every write is a
@@ -502,6 +511,13 @@ follow sweeps keep at least a quarter of the lane's time (`FOLLOW_FLOOR`) while 
 runs. A follow sweep reads the stored transcripts of the last 30 days every day and every
 stored transcript every week, each resuming from its cursor, and writes `store_deleted`
 candidates under the change id `follow_store:<source id>`.
+
+A source the store made wait has no slice and is not counted as work left, so it does not
+keep the worker on its 15 s cadence: a 429, or a server error on the token exchange or an
+instance listing, waits 60 s; a follow source whose credential Zoom refused, or which
+sees none of its meetings, waits an hour (a check fails instead). The first pass after
+the wait takes it up. A slice that changed nothing writes no state row, and a slice that
+raised is noted as the pass's failure, which takes the supervisor's retry wait.
 
 The worker never deletes and never takes a source's turn lease: the governance pass
 removes the candidates (step 3 of [the pass](#the-governance-pass)), decided on each

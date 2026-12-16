@@ -19,7 +19,12 @@ from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.source_controls import utc_instant
 from server.knowledge.domain.store_check import STATE_KEY_PREFIX, state_key
-from server.knowledge.store.source_governance import _OWN, ITEM_TIME_SQL, STATE_TABLE, _params
+from server.knowledge.store.source_governance import (
+    ITEM_TIME_SQL,
+    OWN_COPIES,
+    STATE_TABLE,
+    own_params,
+)
 
 # not a setting: running checks and following sources the worker reads in one pass
 DISCOVERY_READ = 10_000
@@ -123,7 +128,7 @@ async def checking_rows(
 _TRANSCRIPT_COLUMNS = (
     "SELECT source_uri, title, JSONExtractString(metadata, 'ingested_from') AS uuid, "
     "JSONExtractString(metadata, 'source_meeting_id') AS meeting_id, "
-    f"{ITEM_TIME_SQL} AS item_time {_OWN} "
+    f"{ITEM_TIME_SQL} AS item_time {OWN_COPIES} "
 )
 
 
@@ -156,7 +161,7 @@ async def transcripts_at(
         rows = await client.query_all(
             _TRANSCRIPT_COLUMNS + "AND source_uri IN {uris:Array(String)} "
             "ORDER BY source_uri LIMIT {limit:UInt32}",
-            params=_params(org, namespace, tag, uris=part, limit=len(part)),
+            params=own_params(org, namespace, tag, uris=part, limit=len(part)),
         )
         out.extend(_transcripts(rows))
     return out
@@ -179,7 +184,7 @@ async def stored_transcripts(
         "AND ({recent_after:Nullable(DateTime64(3, 'UTC'))} IS NULL "
         f"OR {ITEM_TIME_SQL} >= {{recent_after:Nullable(DateTime64(3, 'UTC'))}}) "
         "ORDER BY source_uri LIMIT {limit:UInt32}",
-        params=_params(
+        params=own_params(
             org, namespace, tag, after=after, recent_after=recent_after, limit=max(0, int(limit))
         ),
     )
