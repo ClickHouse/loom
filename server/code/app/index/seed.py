@@ -772,8 +772,13 @@ async def _carry(
     for key in sorted(set(owed) | stale):
         value, detail = owed.get(key, ("", ""))
         if hold_ownership is not None:
-            await hold_ownership()
             observed = await repo.get_state(cfg.org, cfg.namespace, key)
+            # The recheck runs after the read and before the write: a pause inside the
+            # read returns to a row a resumed build just wrote, and a value that happens
+            # to match what this pass read is not its to clear — the reservation check,
+            # not the value match, is what stops the stale write.
+            # The generation it read also re-pins the marker clear below.
+            pinned = await hold_ownership()
             if not await repo.set_state_if(cfg.org, cfg.namespace, key, observed, value, detail):
                 raise seed_state.SeedMoved(
                     f"{cfg.namespace}: the give-up's drop lost the row it read"
@@ -783,7 +788,8 @@ async def _carry(
         await write(cfg.org, cfg.namespace, key, value, detail)
     if not base_ns:
         # The marker clear is the drop's last write: pinned to the generation the last
-        # ownership recheck read, it never clears a marker a resumed build noted.
+        # ownership recheck read, it never clears a marker a resumed build noted, and a
+        # note that only moved the revision while this pass was paused takes it too.
         await seed_state.note(cfg.org, cfg.namespace, carried_from="", expect_generation=pinned)
 
 

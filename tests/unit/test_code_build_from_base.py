@@ -719,6 +719,88 @@ async def test_a_give_up_drop_clears_no_rows_of_a_new_build() -> None:
     assert _doc().get("carried_from") == "code-main", "the new build keeps its carried marker"
 
 
+async def test_a_give_up_marker_clear_survives_a_note_that_only_moves_the_revision() -> None:
+    """Guard (green before and after the reordering fix): a note that only moves the
+    revision (same epoch, still `giving_up` — the recheck passes it) while the drop is
+    paused at its last row write leaves the marker clear pinned to a stale generation,
+    so the note writes nothing — and the give-up's own settle, which ends the document
+    with no carried state, must still take the marker with it. The pin may lose a write
+    to a document that moved; it must never leave the ended build holding a marker."""
+    h1 = "c" * 40
+    _hold(seed.HEAL, base="code-main", carried_from="code-main")
+    repo = _Repo(
+        {
+            "code-feat": {
+                "git_head": {"value": h1, "detail": "seeded"},
+                "dependents_pending": {"value": '["a.rb"]'},
+            }
+        }
+    )
+    state = {"moved": False}
+    original = repo.set_state_if
+
+    async def noting_write(
+        org: str, ns: str, key: str, expect: str, value: str, detail: str = ""
+    ) -> bool:
+        if key == "dependents_pending" and not state["moved"]:
+            state["moved"] = True
+            # a second pass notes a verdict: same epoch, still giving_up, newer revision
+            await seed_state.note(_ORG, "code-feat", payload_empty={"a.rb": True})
+        return await original(org, ns, key, expect, value, detail)
+
+    repo.set_state_if = noting_write  # type: ignore[method-assign]
+    await seed._give_up(repo, _cfg(), "a full build is under way", expect=(seed.HEAL,))
+    assert await repo.get_state(_ORG, "code-feat", "dependents_pending") == ""
+    assert _doc().get("carried_from") in ("", None), (
+        "the marker clear is pinned to the last recheck's generation, not the drop's start"
+    )
+
+
+async def test_a_give_up_drop_rechecks_ownership_after_reading_a_row() -> None:
+    """The recheck must run between the row read and its compare-and-set, not before the
+    read: pause the give-up inside the read of the row it is about to clear, let a second
+    pass settle the reservation and carry a new build's row, and the resumed write must
+    find the reservation gone — not clear the new row by matching its freshly read value."""
+    h1, h2 = "c" * 40, "e" * 40
+    _hold(seed.HEAL, base="code-main", carried_from="code-main")
+    repo = _Repo(
+        {
+            "code-feat": {
+                "git_head": {"value": h1, "detail": "seeded"},
+                "dependents_pending": {"value": '["a.rb"]'},
+            }
+        }
+    )
+    state = {"second": False}
+
+    async def second_pass() -> None:
+        if state["second"]:
+            return
+        state["second"] = True
+        await seed._give_up(_Repo(), _cfg(), "the base is no longer an index here")
+        await seed_state.advance(
+            _ORG, "code-feat", seed.HEAL, expect=("done",), head=h2, base="code-main"
+        )
+        await seed_state.note(_ORG, "code-feat", carried_from="code-main")
+        await repo.set_state(_ORG, "code-feat", "dependents_pending", '["new.rb"]')
+
+    original = repo.get_state
+
+    async def pausing_read(org: str, ns: str, key: str) -> str:
+        value = await original(org, ns, key)
+        if key == "dependents_pending":
+            await second_pass()  # the row is read; the reservation ends during the pause
+        return value
+
+    repo.get_state = pausing_read  # type: ignore[method-assign]
+    with pytest.raises(seed_state.SeedMoved, match="ended the give-up"):
+        await seed._give_up(repo, _cfg(), "a full build is under way", expect=(seed.HEAL,))
+    assert await repo.get_state(_ORG, "code-feat", "dependents_pending") == '["new.rb"]', (
+        "the stale drop clears no row of the resumed build"
+    )
+    assert _doc().get("carried_from") == "code-main"
+
+
 async def test_a_give_up_cursor_clear_blanks_no_new_builds_cursor() -> None:
     """The sibling of the drop: the give-up's slice-cursor blank was a recheck then an
     unowned write. Pause inside the blank, let a second pass settle the reservation and
