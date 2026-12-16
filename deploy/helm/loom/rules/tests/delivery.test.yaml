@@ -229,7 +229,7 @@ tests:
     interval: 1m
     input_series:
       - series: loom_pg_mirror_oldest_owed_age_s_seconds{job="loom/loom.loom",instance="web-1",table="loom.namespaces"}
-        values: 31x3 _x3
+        values: 31x3 0x3
       - series: loom_pg_mirror_parked_ratio{job="loom/loom.loom",instance="web-1",table="loom.namespaces"}
         values: 0x6
     alert_rule_test:
